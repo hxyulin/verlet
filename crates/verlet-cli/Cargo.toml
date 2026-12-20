@@ -1,0 +1,15 @@
+[package]
+name = "verlet-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Inspect targets and watch embedded signals from the command line"
+
+[[bin]]
+name = "verlet"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+verlet-core.workspace = true

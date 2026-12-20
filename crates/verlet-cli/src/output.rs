@@ -1,0 +1,550 @@
+//! Text and JSON forms of targets, capabilities and values.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+use serde_json::{Value as Json, json};
+use verlet_core::{
+    Availability, Binding, Capability, Descriptor, Length, Limits, Reading, Schema, Selector,
+    Signature, Target, TargetId, Type, Value, Watch, WatchEvent,
+};
+
+/// Each capture describes one schema and stream.
+const SCHEMA_ID: u32 = 1;
+const STREAM_ID: u32 = 1;
+
+pub(crate) fn targets_json<'a>(targets: impl Iterator<Item = &'a Target>) -> Json {
+    targets
+        .map(|target| {
+            json!({
+                "id": target.id.as_str(),
+                "device": target.connection.device.to_string(),
+                "interface": target.connection.interface.to_string(),
+                "transport": target.connection.transport.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn write_targets(out: &mut impl Write, targets: &[&Target]) -> io::Result<()> {
+    let width = targets
+        .iter()
+        .map(|target| target.id.as_str().chars().count())
+        .max()
+        .unwrap_or_default();
+    for target in targets {
+        let connection = &target.connection;
+        writeln!(
+            out,
+            "{:<width$}  {} · {} · {}",
+            target.id.as_str(),
+            connection.device,
+            connection.interface,
+            connection.transport
+        )?;
+    }
+    Ok(())
+}
+
+type Entry<'a> = (&'a Capability, &'a [Binding]);
+
+fn value_ref(schema: &Schema<'_>, descriptor: &Descriptor) -> Json {
+    let index = schema
+        .id(&descriptor.ty)
+        .expect("descriptor was included in this schema");
+    let mut result = json!({"type": index.index()});
+    add_constraints(&mut result, descriptor);
+    result
+}
+
+fn add_constraints(result: &mut Json, descriptor: &Descriptor) {
+    if let Some(unit) = &descriptor.unit {
+        result["unit"] = json!(unit.to_string());
+    }
+    if let Some(bounds) = descriptor.limits {
+        let (min, max) = match bounds {
+            Limits::F32(a, b) => (json!(a), json!(b)),
+            Limits::U64(a, b) => (json!(a.to_string()), json!(b.to_string())),
+        };
+        result["min"] = min;
+        result["max"] = max;
+    }
+}
+
+fn types_json(schema: &Schema<'_>) -> Json {
+    schema
+        .types()
+        .iter()
+        .map(|ty| match ty {
+            Type::Scalar(scalar) => json!(scalar.to_string()),
+            Type::InvocationId => json!("invocation_id"),
+            Type::Record { name, fields } => json!({
+                "record": name,
+                "fields": fields.iter().map(|field| {
+                    let mut info = value_ref(schema, &field.value);
+                    info["name"] = json!(field.name);
+                    info
+                }).collect::<Vec<_>>(),
+            }),
+            Type::Array { element, length } => {
+                let index = schema
+                    .id(&element.ty)
+                    .expect("schema includes the array element type");
+                let mut array = json!({"array":index.index()});
+                if element.unit.is_some() || element.limits.is_some() {
+                    let mut metadata = json!({});
+                    add_constraints(&mut metadata, element);
+                    array["element"] = metadata;
+                }
+                match length {
+                    Length::Fixed(n) => array["count"] = json!(n),
+                    Length::AtMost(n) => array["max_count"] = json!(n),
+                }
+                array
+            }
+        })
+        .collect()
+}
+
+fn selection_json(path: &[Selector]) -> Json {
+    path.iter()
+        .map(|step| match step {
+            Selector::Field(name) => json!({"field":name}),
+            Selector::Index(index) => json!({"index":index}),
+        })
+        .collect()
+}
+
+fn primary(cap: &Capability) -> &Descriptor {
+    cap.operations
+        .iter()
+        .find_map(Signature::output)
+        .or_else(|| cap.operations.iter().find_map(Signature::input))
+        .expect("validated capability has at least one operation")
+}
+
+pub(crate) fn capabilities_json(entries: &[Entry<'_>]) -> Json {
+    entries.iter().map(|&(cap, bindings)| {
+        let mut schema = Schema::default();
+        let signatures: Vec<_> = cap.operations.iter().map(|sig| {
+            let mut entry = json!({"operation":sig.operation().to_string()});
+            for (key, descriptor) in [("input",sig.input()),("output",sig.output())] {
+                if let Some(d) = descriptor {
+                    schema.include(&d.ty);
+                    entry[key] = value_ref(&schema, d);
+                }
+            }
+            entry
+        }).collect();
+        json!({
+            "id":cap.id.as_str(), "path":cap.path,
+            "roles":cap.roles.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "operations":signatures, "types":types_json(&schema),
+            "bindings":bindings.iter().map(|binding| {
+                let mut entry = json!({"id": binding.id.as_str(), "source":binding.source.to_string(),
+                    "operation":binding.operation.to_string(), "status":binding.status.to_string()});
+                if let Some(spec) = binding.subscription {
+                    entry["acquisition"] = json!(spec.acquisition.to_string());
+                    entry["clock"] = json!(spec.clock.to_string());
+                    entry["max_rate_hz"] = json!(spec.max_rate_hz);
+                }
+                if let Some(reason) = binding.status.reason() { entry["reason"] = json!(reason); }
+                entry
+            }).collect::<Vec<_>>(),
+        })
+    }).collect()
+}
+
+pub(crate) fn write_capabilities(
+    out: &mut impl Write,
+    target: &TargetId,
+    entries: &[Entry<'_>],
+) -> io::Result<()> {
+    writeln!(out, "{target}")?;
+    let mut root = Node::default();
+    for &(capability, bindings) in entries {
+        let mut node = &mut root;
+        for segment in capability.path.split('.') {
+            node = node.children.entry(segment).or_default();
+        }
+        node.entries.push((capability, bindings));
+    }
+    root.write_children(out, "")
+}
+
+/// Paths group entries for display. Only the capability ID identifies an entry.
+#[derive(Default)]
+struct Node<'a> {
+    children: BTreeMap<&'a str, Node<'a>>,
+    entries: Vec<Entry<'a>>,
+}
+
+impl Node<'_> {
+    fn write_children(&self, out: &mut impl Write, prefix: &str) -> io::Result<()> {
+        let width = self
+            .children
+            .keys()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or_default();
+        for (index, (name, node)) in self.children.iter().enumerate() {
+            let (branch, indent) = if index + 1 == self.children.len() {
+                ("└── ", "    ")
+            } else {
+                ("├── ", "│   ")
+            };
+            if node.entries.is_empty() {
+                writeln!(out, "{prefix}{branch}{name}")?;
+            }
+            for (i, &(capability, bindings)) in node.entries.iter().enumerate() {
+                if i == 0 {
+                    write!(out, "{prefix}{branch}{name:<width$}")?;
+                } else {
+                    write!(out, "{prefix}{indent}{:width$}", "")?;
+                }
+                write!(out, "  {}", capability.id)?;
+                if let [Signature::Invoke { input, output }] = capability.operations.as_slice() {
+                    write!(out, " · {} → {}", input.ty, output.ty)?;
+                } else {
+                    write!(out, " · {}", describe(primary(capability)))?;
+                }
+                for role in &capability.roles {
+                    write!(out, " · {role}")?;
+                }
+                if bindings.is_empty() {
+                    for signature in &capability.operations {
+                        write!(out, " · {}", signature.operation())?;
+                    }
+                }
+                for binding in bindings {
+                    if let Some(spec) = binding.subscription {
+                        write!(
+                            out,
+                            "\n{prefix}{indent}    subscribe via {} · {} · {} clock · up to {} Hz",
+                            binding.id, spec.acquisition, spec.clock, spec.max_rate_hz
+                        )?;
+                    } else {
+                        write!(out, " · {} via {}", binding.operation, binding.id)?;
+                    }
+                    if binding.status != Availability::Available {
+                        write!(out, " ({})", binding.status)?;
+                        if let Some(reason) = binding.status.reason() {
+                            write!(out, " {reason}")?;
+                        }
+                    }
+                }
+                writeln!(out)?;
+                let value = match capability.operations.as_slice() {
+                    [Signature::Invoke { input, .. }] => input,
+                    _ => primary(capability),
+                };
+                write_fields(out, value, &format!("{prefix}{indent}"))?;
+            }
+            node.write_children(out, &format!("{prefix}{indent}"))?;
+        }
+        Ok(())
+    }
+}
+
+fn describe(descriptor: &Descriptor) -> String {
+    let mut label = descriptor.ty.to_string();
+    if let Some(unit) = &descriptor.unit {
+        label.push_str(&format!(" · {unit}"));
+    }
+    match descriptor.limits {
+        Some(Limits::F32(a, b)) => label.push_str(&format!(" · {a}..={b}")),
+        Some(Limits::U64(a, b)) => label.push_str(&format!(" · {a}..={b}")),
+        None => {}
+    }
+    label
+}
+
+fn write_fields(out: &mut impl Write, descriptor: &Descriptor, prefix: &str) -> io::Result<()> {
+    if let Type::Record { fields, .. } = &descriptor.ty {
+        for (i, field) in fields.iter().enumerate() {
+            let (branch, indent) = if i + 1 == fields.len() {
+                ("└── ", "    ")
+            } else {
+                ("├── ", "│   ")
+            };
+            writeln!(
+                out,
+                "{prefix}{branch}{}  {}",
+                field.name,
+                describe(&field.value)
+            )?;
+            write_fields(out, &field.value, &format!("{prefix}{indent}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn selected_label(cap: &Capability, path: &[Selector]) -> String {
+    let mut label = cap.id.to_string();
+    for (i, step) in path.iter().enumerate() {
+        if i == 0 {
+            label.push_str(" --select ");
+        } else if matches!(step, Selector::Field(_)) {
+            label.push('.');
+        }
+        label.push_str(&step.to_string());
+    }
+    label
+}
+
+/// Reads embed the type table. Watches send it once in a separate schema record.
+fn observation_metadata(
+    target: &TargetId,
+    capability: &Capability,
+    binding: &Binding,
+    descriptor: &Descriptor,
+    selection: &[Selector],
+) -> (Json, Json) {
+    let mut schema = Schema::default();
+    schema.include(&descriptor.ty);
+    let mut metadata = value_ref(&schema, descriptor);
+    metadata["target"] = json!(target.as_str());
+    metadata["capability"] = json!(capability.id.as_str());
+    metadata["binding"] = json!(binding.id.as_str());
+    if !selection.is_empty() {
+        metadata["select"] = selection_json(selection);
+    }
+    (metadata, types_json(&schema))
+}
+
+pub(crate) fn reading_json(target: &TargetId, reading: &Reading<'_>) -> Json {
+    let (mut result, types) = observation_metadata(
+        target,
+        reading.capability,
+        reading.binding,
+        reading.descriptor,
+        &reading.selection,
+    );
+    result["types"] = types;
+    result["time_us"] = json!(reading.time_us.to_string());
+    result["value"] = value_json(&reading.value);
+    result
+}
+
+fn show_value(value: &Value, d: &Descriptor) -> String {
+    match &d.unit {
+        Some(unit) => format!("{value} {unit}"),
+        None => value.to_string(),
+    }
+}
+
+pub(crate) fn write_reading(out: &mut impl Write, reading: &Reading<'_>) -> io::Result<()> {
+    writeln!(
+        out,
+        "{}  {}  ({})",
+        selected_label(reading.capability, &reading.selection),
+        show_value(&reading.value, reading.descriptor),
+        reading.descriptor.ty
+    )
+}
+
+/// The schema, stream and clock records that precede the samples.
+pub(crate) fn stream_header(target: &TargetId, watch: &Watch) -> [Json; 3] {
+    let (mut stream, types) = observation_metadata(
+        target,
+        watch.capability(),
+        watch.binding(),
+        watch.descriptor(),
+        watch.selection(),
+    );
+    stream["kind"] = json!("stream");
+    stream["id"] = json!(STREAM_ID);
+    stream["schema"] = json!(SCHEMA_ID);
+    stream["rate_hz"] = json!(watch.rate_hz());
+    stream["acquisition"] = json!(watch.acquisition().to_string());
+    [
+        json!({"kind":"schema","id":SCHEMA_ID,"types":types}),
+        stream,
+        json!({ "kind": "clock", "stream": STREAM_ID, "source": watch.clock_source().to_string(), "unit": "us" }),
+    ]
+}
+
+pub(crate) fn write_watch_header(out: &mut impl Write, watch: &Watch) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} · {} · {} Hz · {} via {} · {} clock",
+        selected_label(watch.capability(), watch.selection()),
+        describe(watch.descriptor()),
+        watch.rate_hz(),
+        watch.acquisition(),
+        watch.binding().id,
+        watch.clock_source()
+    )
+}
+
+pub(crate) fn event_json(event: &WatchEvent) -> Json {
+    match event {
+        WatchEvent::Sample(sample) => json!({
+            "kind": "sample",
+            "stream": STREAM_ID,
+            "sequence": sample.sequence.to_string(),
+            "time_us": sample.time_us.to_string(),
+            "value": value_json(&sample.value),
+        }),
+        WatchEvent::Gap {
+            sequence,
+            time_us,
+            count,
+            reason,
+        } => json!({
+            "kind": "gap",
+            "stream": STREAM_ID,
+            "sequence": sequence.to_string(),
+            "time_us": time_us.to_string(),
+            "count": count.to_string(),
+            "code": reason.code(),
+            "reason": reason.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn write_event(
+    out: &mut impl Write,
+    event: &WatchEvent,
+    descriptor: &Descriptor,
+) -> io::Result<()> {
+    match event {
+        WatchEvent::Sample(sample) => {
+            writeln!(
+                out,
+                "{} us  {}",
+                sample.time_us,
+                show_value(&sample.value, descriptor)
+            )
+        }
+        WatchEvent::Gap {
+            time_us,
+            count,
+            reason,
+            ..
+        } => writeln!(out, "{time_us} us  gap ({count} missing)  {reason}"),
+    }
+}
+
+/// Encodes a value without losing bits or producing invalid JSON numbers.
+fn value_json(value: &Value) -> Json {
+    match value {
+        Value::F32(v) if v.is_finite() => json!(v),
+        Value::F32(v) if v.is_nan() => json!("NaN"),
+        Value::F32(v) if *v > 0.0 => json!("Infinity"),
+        Value::F32(_) => json!("-Infinity"),
+        Value::U64(v) | Value::InvocationId(v) => json!(v.to_string()),
+        Value::Record(fields) => fields
+            .iter()
+            .map(|(key, v)| (key.clone(), value_json(v)))
+            .collect(),
+        Value::Array(values) => values.iter().map(value_json).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verlet_core::{GapReason, MockSignal, MockTarget, Operation, Role, Sample, Unit};
+
+    #[test]
+    fn capability_metadata_is_rendered_without_sampling() {
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        let signal = MockSignal::f32("adc.0".parse().unwrap(), "mV".parse().unwrap(), |_| {
+            panic!("listing capabilities must not sample a source")
+        })
+        .with_roles([Role::Signal, "lab.voltage".parse().unwrap()])
+        .with_status(
+            Operation::Subscribe,
+            Availability::Blocked("clock_missing".into()),
+        );
+        target.add_signal(signal).unwrap();
+        let session = target.open().unwrap();
+        let live: Vec<_> = session.discovery().collect();
+        let entries = capabilities_json(&live);
+        assert_eq!(entries[0]["roles"], json!(["signal", "lab.voltage"]));
+        assert_eq!(entries[0]["types"], json!(["f32"]));
+        assert_eq!(
+            entries[0]["operations"][0]["output"],
+            json!({"type":0,"unit":"mV"})
+        );
+        assert_eq!(
+            entries[0]["bindings"],
+            json!([
+                {"id":"mock", "source":"mock", "operation":"read", "status":"available"},
+                {"id":"mock", "source":"mock", "operation":"subscribe", "acquisition":"poll", "clock":"target", "max_rate_hz":1000, "status":"blocked", "reason":"clock_missing"}
+            ])
+        );
+
+        let mut text = Vec::new();
+        let visible: Vec<_> = session.discovery().collect();
+        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        let tree = String::from_utf8(text).unwrap();
+        for label in ["lab.voltage", "mV", "blocked", "clock_missing"] {
+            assert!(tree.contains(label), "missing {label} in {tree}");
+        }
+    }
+
+    #[test]
+    fn a_shared_path_keeps_both_capability_ids_visible() {
+        let ids = ["left.speed", "right.speed"];
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        for id in ids {
+            let signal = MockSignal::u64(id.parse().unwrap(), Unit::Count, |time| time);
+            target.add_signal(signal.with_path("motors.speed")).unwrap();
+        }
+        let session = target.open().unwrap();
+        let mut text = Vec::new();
+        let visible: Vec<_> = session.discovery().collect();
+        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        let tree = String::from_utf8(text).unwrap();
+        for id in ids {
+            assert!(tree.contains(id), "missing {id} in {tree}");
+        }
+    }
+
+    #[test]
+    fn watch_integers_round_trip_beyond_f64_precision() {
+        let n = 9_007_199_254_740_993;
+        let sample = WatchEvent::Sample(Sample {
+            sequence: n,
+            time_us: n,
+            value: Value::U64(u64::MAX),
+        });
+        let gap = WatchEvent::Gap {
+            sequence: n,
+            time_us: n,
+            count: n,
+            reason: GapReason::BufferOverrun,
+        };
+        for (event, key, expected) in [(sample, "value", u64::MAX), (gap, "count", n)] {
+            let line = event_json(&event).to_string();
+            let record: Json = serde_json::from_str(&line).unwrap();
+            for (field, value) in [("sequence", n), ("time_us", n), (key, expected)] {
+                assert_eq!(
+                    record[field].as_str().unwrap().parse::<u64>().unwrap(),
+                    value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn values_json_cannot_represent_become_strings() {
+        assert_eq!(
+            value_json(&Value::InvocationId(u64::MAX)),
+            json!(u64::MAX.to_string())
+        );
+        assert_eq!(value_json(&Value::F32(0.5)), json!(0.5));
+        assert_eq!(value_json(&Value::F32(f32::NAN)), json!("NaN"));
+        assert_eq!(value_json(&Value::F32(f32::INFINITY)), json!("Infinity"));
+        assert_eq!(
+            value_json(&Value::F32(f32::NEG_INFINITY)),
+            json!("-Infinity")
+        );
+        assert_eq!(
+            value_json(&Value::U64(u64::MAX)),
+            json!(u64::MAX.to_string())
+        );
+    }
+}

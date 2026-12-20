@@ -1,0 +1,148 @@
+# Live memory watches with probe-rs
+
+The optional `probe-rs` feature in `verlet-core` supports two explicit ways
+to attach over SWD. Neither is the default. Both use the same typed RAM
+reader. Only fake probes have been tested. The choice for live control
+stays open until we can measure the effect on the board.
+
+- `AttachMode::MemAp` opens the Arm memory access port without starting a
+  core debug session. It cannot use devices that need extra core setup.
+- `AttachMode::Debug` creates a standard probe-rs session. Opening and
+  closing it can halt the CPU and clear breakpoints. The client still
+  has read-only access to the declared signals.
+
+Run the [driver tests](../crates/verlet-core/src/probe/tests.rs) without
+a board. They use the probe-rs fake core and never enumerate USB devices.
+
+```sh
+cargo test -p verlet-core --features probe-rs --lib probe::
+```
+
+## Why the attachment matters
+
+In probe-rs 0.32.0, both [session creation][open] and [drop][drop] call
+[`clear_all_hw_breakpoints`][clear]. It uses [`halted_access`][halt] to stop
+running cores and resume them afterwards. This happens even for one RAM read
+with no breakpoints installed. The halt timeout gives no bound on time stopped.
+Keeping one connection open reduces the number of interruptions but leaves
+the first and last one.
+
+For a motor controller, a pause can separate sampling the clock from queuing
+a CAN command. A reply deadline based on that old timestamp may already have
+expired when the command enters the queue. Keep the firmware's queue-time
+timestamp even if the host no longer asks the MCU to halt.
+
+### What the prototype showed
+
+An isolated test used `FakeProbe::with_mocked_core()`, the built-in
+`STM32H723VG` definition, SWD and one aligned read at `0x24000000`. The
+trace covers open through close. A halt request means a write to DHCSR
+with `C_HALT` set. The last column counts all writes logged by the fake core.
+
+| Path | Halt on open | Halt on close | Writes |
+| --- | --- | --- | --- |
+| Stock 0.32.0 debug session | Yes | Yes | 24 |
+| Debug session with automatic breakpoint cleanup disabled | No | No | 4 |
+| Stock 0.32.0 MEM-AP | No | No | 0 |
+
+All three returned the same fake word. The patched default produced the
+stock trace. With cleanup disabled, the session still wrote the H7
+[debug control register][h7] twice, enabled halting debug and cleared debug
+fault status. The fake does not model probe firmware, debug port traffic,
+bus contention, caches or elapsed time. Zero logged writes is specific to
+the fake core. The probe still configures the debug port and access port.
+
+### When a patch would help
+
+Switching to the MEM-AP after calling `Probe::attach` is too late. The
+session has already cleared breakpoints and will do so again on drop.
+The direct path gives up the high-level core, flashing and RTT APIs.
+Even consuming an [RTT up channel][rtt] can write a read pointer into RAM.
+Give those operations their own access checks when adding them.
+
+If a later operation requires a full `probe_rs::Session`, an opt-in
+breakpoint policy is feasible. Keep automatic cleanup as the upstream
+default. Store the policy when constructing the session so it applies on
+every exit, including failed setup. Skip only the two automatic clears.
+Keep device shutdown hooks and explicit breakpoint operations intact.
+
+Preserving breakpoints leaves stale comparators armed. Enabling debug with
+one installed can itself cause a halt. A client that installs breakpoints
+must clean up its own. Other chips can also run different attach sequences.
+Name the option for breakpoint preservation and make no promise of uninterrupted
+execution. Carrying a fork would require rechecking these paths on upgrades.
+Start without a fork and revisit this policy if a full session becomes necessary.
+
+## Opening a live watch
+
+1. `ProbeSelector::list` enumerates probes without attaching. Pick an
+   unambiguous interface. A probe selector cannot identify the board or
+   its running firmware.
+2. Pass the target ID, selector, exact chip name, nonzero SWD speed in kHz,
+   attachment mode and `F32Signal` declarations to `ProbeTarget::attach`.
+   A declaration gives the capability ID, byte address and unit. Set
+   `max_rate_hz` to `None` for read only or `Some(rate)` to also allow polls.
+3. Before opening a probe, the [driver](../crates/verlet-core/src/probe.rs)
+   checks the complete layout against the built-in chip definition.
+   It requires one Cortex-M core, the default debug port and APv1.
+   Each aligned word must fit entirely in a readable RAM region accessible
+   to that core. This check cannot prove the firmware type or address.
+4. The driver [reserves the interface](sessions.md#one-owner-per-open-interface)
+   and sets SWD speed. `ProbeTarget::speed_khz` reports the actual speed.
+   The [connection](../crates/verlet-core/src/probe/link.rs) uses either
+   [`attach_to_unspecified`][attach] with the chip's Arm sequence or a
+   standard debug attachment with default permissions. It never switches
+   modes on error. Changing modes requires closing the owner first.
+
+## From one word to a shared watch
+
+Call `ProbeTarget::open` for each client. The sessions share the same probe
+and subscription registry. Each `Session::read` makes a fresh transfer.
+Both modes borrow [`memory_interface`][memory] on the core's configured
+port and issue one `read_word_32`. The signal decodes the little-endian
+word using `f32::from_bits`. No probe handle crosses the client boundary.
+
+Polling is synchronous. Call `ProbeTarget::sample_due` when a watch starts
+and whenever `next_poll_in` reaches zero. Recheck the delay when a reader
+joins. Clients call `Watch::poll` to drain their own cursors. Compatible
+watches share one transfer per deadline. The host stamps completed reads
+with a monotonic clock. Missed slots keep their scheduled times.
+
+One mutex serializes transfers outside the session registry lock. A failed
+read stops the affected watch. Recognized transport loss [disconnects all
+clients](failures.md#reads-and-watches). Closing the owner releases the probe
+after in-flight work, even if sessions or watches still exist.
+
+## Still open
+
+- Read the symbol and type from a [matching ELF](capabilities.md#where-declarations-come-from).
+  Today the caller must supply the layout and verify firmware identity and
+  RAM freshness. A single word provides no multiword coherence guarantee.
+- Move scheduling and I/O to the [managed probe worker](runtime.md#probe-io).
+  Keep the synchronous driver available for direct use.
+- Compare both modes and the isolated breakpoint-preserving prototype on
+  the same board. The optional driver uses unmodified probe-rs 0.32.0.
+
+## Acceptance checks
+
+- Trace open, one read, repeated polls, failed setup and close. Reject any
+  core halt, step, reset, breakpoint change or target-memory write in the
+  MEM-AP path. Test busy probes and inaccessible RAM without escalation.
+- Attach two readers, drop one and confirm the transfer count stays at one
+  per deadline. Rejoin, unplug during a read and check both clients' terminal
+  errors.
+- On an inert bench with outputs disabled, record an independent GPIO
+  heartbeat and CAN traffic before, during and after repeated attachments.
+  Compare maximum gaps, missed deadlines, boot identity and feedback loss
+  against an unattached baseline. Include a cold start without a prior
+  debugger session. Test the actual probe model, firmware and SWD speed.
+  A successful read or eventual recovery cannot establish timing continuity.
+
+[open]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/session.rs.html#180-214
+[drop]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/session.rs.html#1054-1073
+[clear]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/session.rs.html#1005-1027
+[halt]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/session.rs.html#593-623
+[h7]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/vendor/st/sequences/stm32h7.rs.html#63-96
+[attach]: https://docs.rs/probe-rs/0.32.0/probe_rs/probe/struct.Probe.html#method.attach_to_unspecified
+[memory]: https://docs.rs/probe-rs/0.32.0/probe_rs/architecture/arm/trait.ArmDebugInterface.html#tymethod.memory_interface
+[rtt]: https://docs.rs/probe-rs/0.32.0/src/probe_rs/rtt/channel.rs.html#376-434

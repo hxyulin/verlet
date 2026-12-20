@@ -1,0 +1,663 @@
+//! The `verlet` command-line client.
+
+mod demo;
+mod output;
+
+use std::{
+    ffi::OsStr,
+    fmt,
+    io::{self, Write},
+    process::ExitCode,
+    time::Duration,
+};
+
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use verlet_core::{
+    Binding, BindingId, Capability, CapabilityId, Client, ClockSource, Error, MockTarget, Receive,
+    Runtime, RuntimeError, Selector, TargetId, Watch, WatchOptions,
+};
+
+/// Inspect and watch values on embedded targets.
+#[derive(Debug, Parser)]
+#[command(version)]
+struct Cli {
+    /// Target ID, as listed by `verlet targets`
+    #[arg(long, global = true, value_name = "ID", default_value = demo::TARGET_ID)]
+    target: TargetId,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// List available targets
+    Targets {
+        /// Print a JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what the target can do
+    Capabilities {
+        /// Inspect all declarations, including operations omitted at runtime
+        #[arg(long)]
+        catalog: bool,
+        /// Print a JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read one value
+    Read {
+        /// Capability ID, as listed by `verlet capabilities`
+        id: CapabilityId,
+        /// Field or array path within the result, e.g. `speed` or `motors[1].current`
+        #[arg(long, value_name = "PATH", value_parser = parse_path)]
+        select: Option<FieldPath>,
+        /// Print a JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stream values until interrupted
+    Watch {
+        /// Capability ID, as listed by `verlet capabilities`
+        id: CapabilityId,
+        /// Field or array path within the result, e.g. `speed` or `motors[1].current`
+        #[arg(long, value_name = "PATH", value_parser = parse_path)]
+        select: Option<FieldPath>,
+        /// Require this subscription binding ID, as listed by capabilities
+        #[arg(long, value_name = "ID")]
+        binding: Option<BindingId>,
+        /// Require timestamps from the host or target clock
+        #[arg(long, value_name = "SOURCE", value_parser = parse_clock)]
+        clock: Option<ClockSource>,
+        /// Sample rate in hertz, from 1 to 1000
+        #[arg(long, value_name = "HZ", default_value_t = 10)]
+        rate: u32,
+        /// Stop after this many sample or gap records
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        count: Option<u64>,
+        /// Print JSON Lines
+        #[arg(long)]
+        jsonl: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct FieldPath(Vec<Selector>);
+
+fn parse_clock(text: &str) -> Result<ClockSource, &'static str> {
+    match text {
+        "host" => Ok(ClockSource::Host),
+        "target" => Ok(ClockSource::Target),
+        _ => Err("expected host or target"),
+    }
+}
+
+fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
+    let mut steps = Vec::new();
+    for (i, part) in text.split('.').enumerate() {
+        let mut pieces = part.split('[');
+        let name = pieces.next().unwrap_or_default();
+        if name.is_empty() {
+            if i != 0 || !part.starts_with('[') {
+                return Err("expected a field name");
+            }
+        } else {
+            if name.contains(']') {
+                return Err("unmatched closing bracket");
+            }
+            steps.push(Selector::Field(name.to_owned()));
+        }
+        for subscript in pieces {
+            let digits = subscript
+                .strip_suffix(']')
+                .ok_or("missing closing bracket")?;
+            if !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return Err("expected an array index");
+            }
+            steps.push(Selector::Index(
+                digits.parse().map_err(|_| "invalid array index")?,
+            ));
+        }
+    }
+    Ok(FieldPath(steps))
+}
+
+#[derive(Debug)]
+enum CliError {
+    Runtime(RuntimeError),
+    AmbiguousTarget(TargetId),
+    Io(io::Error),
+}
+
+impl CliError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Runtime(error) => error.code(),
+            Self::AmbiguousTarget(_) => "ambiguous_target",
+            Self::Io(_) => "io_error",
+        }
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Runtime(error) => fmt::Display::fmt(error, f),
+            Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
+            Self::Io(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl From<verlet_core::Error> for CliError {
+    fn from(error: verlet_core::Error) -> Self {
+        Self::Runtime(RuntimeError::Target(error))
+    }
+}
+
+impl From<RuntimeError> for CliError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+impl From<io::Error> for CliError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn main() -> ExitCode {
+    // Clap discards parsed flags on failure, so find the requested error format first.
+    let structured = std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != OsStr::new("--"))
+        .any(|arg| arg == OsStr::new("--json") || arg == OsStr::new("--jsonl"));
+
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if structured && error.use_stderr() => {
+            // Keep the message, without the usage and help hints that follow a blank line.
+            let text = error.to_string();
+            let message = text.split("\n\n").next().unwrap_or(&text);
+            let message = message.strip_prefix("error: ").unwrap_or(message);
+            print_json_error(&mut io::stderr(), "invalid_arguments", message.trim());
+            return ExitCode::from(2);
+        }
+        Err(error) => error.exit(),
+    };
+
+    let result = demo::target()
+        .map_err(CliError::from)
+        .and_then(|target| run(&cli, target, &mut io::stdout().lock()));
+    finish(result, structured, &mut io::stderr().lock())
+}
+
+fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Write) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        // The reader has what it wanted, as with `verlet watch ID | head`.
+        Err(CliError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            if structured {
+                print_json_error(stderr, error.code(), &error.to_string());
+            } else {
+                // Nothing is left to report to if stderr is closed.
+                let _ = writeln!(stderr, "error: {error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_json_error(stderr: &mut impl Write, code: &str, message: &str) {
+    let error = json!({ "code": code, "message": message });
+    // Nothing is left to report to if stderr is closed.
+    let _ = writeln!(stderr, "{error}");
+}
+
+fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliError> {
+    if let Command::Capabilities {
+        catalog: true,
+        json,
+    } = cli.command
+    {
+        if target.descriptor().id != cli.target {
+            return Err(Error::UnknownTarget(cli.target.clone()).into());
+        }
+        let entries = target
+            .catalog()
+            .capabilities()
+            .map(|cap| (cap, &[][..]))
+            .collect::<Vec<_>>();
+        capabilities(out, &cli.target, &entries, json)?;
+    } else {
+        let runtime = Runtime::new();
+        runtime.attach_mock(target)?;
+        let result = run_live(cli, &runtime.client(), out);
+        // Always stop and join the worker, including on a closed output pipe.
+        result.and(runtime.shutdown().map_err(CliError::from))?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn capabilities(
+    out: &mut impl Write,
+    target: &TargetId,
+    entries: &[(&Capability, &[Binding])],
+    json: bool,
+) -> io::Result<()> {
+    if json {
+        writeln!(out, "{}", output::capabilities_json(entries))
+    } else {
+        output::write_capabilities(out, target, entries)
+    }
+}
+
+fn run_live(cli: &Cli, client: &Client, out: &mut impl Write) -> Result<(), CliError> {
+    let targets = client.targets()?;
+    let open = || -> Result<_, CliError> {
+        let mut matching = targets.iter().filter(|(_, target)| target.id == cli.target);
+        let (id, _) = matching
+            .next()
+            .ok_or_else(|| Error::UnknownTarget(cli.target.clone()))?;
+        if matching.next().is_some() {
+            return Err(CliError::AmbiguousTarget(cli.target.clone()));
+        }
+        Ok(client.open(*id)?)
+    };
+    match &cli.command {
+        Command::Targets { json } => {
+            let targets = targets.iter().map(|(_, target)| target);
+            if *json {
+                writeln!(out, "{}", output::targets_json(targets))?;
+            } else {
+                output::write_targets(out, &targets.collect::<Vec<_>>())?;
+            }
+        }
+        Command::Capabilities { json, .. } => {
+            let session = open()?;
+            capabilities(
+                out,
+                &cli.target,
+                &session.discovery().collect::<Vec<_>>(),
+                *json,
+            )?;
+        }
+        Command::Read { id, json, select } => {
+            let session = open()?;
+            let reading =
+                session.read_selected(id, select.as_ref().map_or(&[], |p| p.0.as_slice()))?;
+            if *json {
+                writeln!(out, "{}", output::reading_json(&cli.target, &reading))?;
+            } else {
+                output::write_reading(out, &reading)?;
+            }
+        }
+        Command::Watch {
+            id,
+            select,
+            binding,
+            clock,
+            rate,
+            count,
+            jsonl,
+        } => {
+            let subscription = open()?.watch_with(
+                id,
+                select.as_ref().map_or(&[], |p| p.0.as_slice()),
+                WatchOptions {
+                    rate_hz: *rate,
+                    binding: binding.clone(),
+                    clock: *clock,
+                },
+            )?;
+            watch(out, &cli.target, subscription, *count, *jsonl)?;
+        }
+    }
+    Ok(())
+}
+
+fn watch(
+    out: &mut impl Write,
+    target_id: &TargetId,
+    mut watch: Watch,
+    count: Option<u64>,
+    jsonl: bool,
+) -> Result<(), CliError> {
+    if jsonl {
+        for record in output::stream_header(target_id, &watch) {
+            writeln!(out, "{record}")?;
+        }
+    } else {
+        output::write_watch_header(out, &watch)?;
+    }
+    out.flush()?;
+
+    let mut printed = 0;
+    loop {
+        let event = match watch.recv_timeout(Duration::from_secs(1))? {
+            Receive::Event(event) => event,
+            Receive::TimedOut => continue,
+            Receive::Closed => return Ok(()),
+        };
+        if jsonl {
+            writeln!(out, "{}", output::event_json(&event))?;
+        } else {
+            output::write_event(out, &event, watch.descriptor())?;
+        }
+        out.flush()?;
+        printed += 1;
+        if count == Some(printed) {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value as Json;
+    use verlet_core::{
+        Descriptor, Length, Limits, MockSignal, Operation, ScalarType, SourceError, Unit, Value,
+    };
+
+    fn execute(signal: MockSignal, args: &[&str]) -> (ExitCode, Vec<Json>, Vec<Json>) {
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        target.add_signal(signal).unwrap();
+        let cli = Cli::try_parse_from(
+            ["verlet", "--target", "bench"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let status = finish(run(&cli, target, &mut out), true, &mut err);
+        let records = |bytes: Vec<u8>| {
+            String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Json>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        (status, records(out), records(err))
+    }
+
+    #[test]
+    fn a_blocked_header_does_not_stop_telemetry_and_a_gap_counts_as_one_record() {
+        use std::sync::mpsc;
+        use verlet_core::{MockHandlers, Signature};
+
+        struct SlowOutput {
+            bytes: Vec<u8>,
+            ready: Option<mpsc::Receiver<()>>,
+        }
+
+        impl Write for SlowOutput {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.write(buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                // Block the CLI at the header until more than one history buffer
+                // has been published. Only the acquisition worker can unblock it.
+                if let Some(ready) = self.ready.take() {
+                    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+                }
+                Ok(())
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        target
+            .add_capability(
+                Capability::new(
+                    "frames".parse().unwrap(),
+                    vec![],
+                    vec![Signature::Subscribe(Descriptor::scalar(ScalarType::U64))],
+                ),
+                &[Operation::Subscribe],
+                MockHandlers::default()
+                    .subscriptions([Binding::stream(
+                        "telemetry".parse().unwrap(),
+                        1000,
+                        ClockSource::Target,
+                    )])
+                    .scheduled_stream("telemetry".parse().unwrap())
+                    .sample(move |us| {
+                        if us == 65_000 {
+                            tx.send(()).unwrap();
+                            return Err(SourceError::Failed("end".into()));
+                        }
+                        Ok(Value::U64(us))
+                    }),
+            )
+            .unwrap();
+        let cli = Cli::try_parse_from([
+            "verlet", "--target", "bench", "watch", "frames", "--rate", "1000", "--count", "1",
+            "--jsonl",
+        ])
+        .unwrap();
+        let mut out = SlowOutput {
+            bytes: Vec::new(),
+            ready: Some(rx),
+        };
+        run(&cli, target, &mut out).unwrap();
+        let lines: Vec<Json> = String::from_utf8(out.bytes)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[3]["code"], "buffer_overrun");
+        assert_eq!(lines[3]["time_us"], "0");
+        assert_eq!(lines[3]["count"], "1");
+    }
+
+    #[test]
+    fn live_commands_reject_ambiguous_target_names() {
+        let runtime = Runtime::new();
+        let first = runtime.attach_mock(demo::target().unwrap()).unwrap();
+        runtime.attach_mock(demo::target().unwrap()).unwrap();
+        let cli = Cli::try_parse_from(["verlet", "read", "sim.counter", "--json"]).unwrap();
+        let mut out = Vec::new();
+        let client = runtime.client();
+        assert_eq!(
+            run_live(&cli, &client, &mut out).unwrap_err().code(),
+            "ambiguous_target"
+        );
+        assert!(out.is_empty());
+        runtime.detach(first).unwrap();
+        run_live(&cli, &client, &mut out).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Json>(&out).unwrap()["time_us"],
+            "0"
+        );
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn offline_catalog_needs_no_live_attachment() {
+        let target = demo::target().unwrap();
+        target.disconnect();
+        let cli = Cli::try_parse_from(["verlet", "capabilities", "--catalog"]).unwrap();
+        let mut out = Vec::new();
+        run(&cli, target, &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("home"));
+    }
+
+    #[test]
+    fn a_failed_read_and_an_unsupported_watch_emit_no_stdout() {
+        let make = || {
+            MockSignal::try_f32("adc.0".parse().unwrap(), "mV".parse().unwrap(), |_| {
+                Err(SourceError::Failed("no voltage".into()))
+            })
+            .only(Operation::Read)
+        };
+        let (status, out, err) = execute(make(), &["read", "adc.0", "--json"]);
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(out.is_empty());
+        assert_eq!(err[0]["code"], "source_failed");
+        let (status, out, err) = execute(make(), &["watch", "adc.0", "--count", "1", "--jsonl"]);
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(out.is_empty());
+        assert_eq!(err[0]["code"], "unsupported_operation");
+    }
+
+    #[test]
+    fn a_gap_preserves_sequence_and_a_disconnect_keeps_previous_records() {
+        let signal =
+            MockSignal::try_u64("sensor.raw".parse().unwrap(), Unit::Count, |us| match us {
+                1000 => Err(SourceError::Gap("missing_frame".into())),
+                3000 => Err(SourceError::Disconnected),
+                _ => Ok(us),
+            });
+        let (status, out, err) = execute(
+            signal,
+            &[
+                "watch",
+                "sensor.raw",
+                "--rate",
+                "1000",
+                "--count",
+                "5",
+                "--jsonl",
+            ],
+        );
+        assert_eq!(status, ExitCode::FAILURE);
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0]["code"], "disconnected");
+        assert_eq!(out.len(), 6);
+        assert_eq!(out[1]["target"], "bench");
+        assert_eq!(out[3]["value"], "0");
+        assert_eq!(
+            out[4],
+            json!({"kind":"gap","stream":1,"sequence":"1","time_us":"1000","count":"1","code":"sample_gap","reason":"missing_frame"})
+        );
+        assert_eq!(out[5]["sequence"], "2");
+        assert_eq!(out[5]["value"], "2000");
+    }
+
+    #[test]
+    fn bounded_capture_finishes_even_if_every_sample_is_missing() {
+        let signal = MockSignal::try_u64("sensor.raw".parse().unwrap(), Unit::Count, |_| {
+            Err(SourceError::Gap("late_poll".into()))
+        });
+        let (status, out, err) =
+            execute(signal, &["watch", "sensor.raw", "--count", "1", "--jsonl"]);
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(err.is_empty());
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[3]["kind"], "gap");
+        assert_eq!(out[3]["code"], "sample_gap");
+        assert_eq!(out[3]["reason"], "late_poll");
+    }
+
+    #[test]
+    fn array_lengths_and_indices_are_numbers_but_u64_limits_are_strings() {
+        let make = || {
+            MockSignal::structured(
+                "bank".parse().unwrap(),
+                Descriptor::array(
+                    Descriptor::scalar(ScalarType::U64)
+                        .with_unit(Unit::Count)
+                        .with_limits(Limits::U64(0, u64::MAX)),
+                    Length::Fixed(1),
+                ),
+                |_| Ok(Value::Array(vec![Value::U64(u64::MAX)])),
+            )
+        };
+        let (_, read, _) = execute(make(), &["read", "bank", "--json"]);
+        let element = json!({"unit":"count", "min":"0", "max":"18446744073709551615"});
+        assert_eq!(read[0]["type"], 1);
+        assert_eq!(
+            read[0]["types"],
+            json!(["u64", {"array":0, "count":1, "element":element}])
+        );
+        let (_, watch, _) = execute(
+            make(),
+            &[
+                "watch", "bank", "--select", "[0]", "--count", "1", "--jsonl",
+            ],
+        );
+        assert_eq!(watch[0]["types"], json!(["u64"]));
+        assert_eq!(watch[1]["type"], 0);
+        assert_eq!(watch[1]["select"], json!([{"index":0}]));
+        for key in ["unit", "min", "max"] {
+            assert_eq!(watch[1][key], element[key]);
+        }
+        assert_eq!(watch[3]["value"], read[0]["value"][0]);
+    }
+
+    #[test]
+    fn a_short_array_is_absent_on_read_and_recoverable_on_watch() {
+        let make = |short_at| {
+            MockSignal::structured(
+                "bank".parse().unwrap(),
+                Descriptor::array(Descriptor::scalar(ScalarType::U64), Length::AtMost(2)),
+                move |time| {
+                    let len = if time == short_at { 1 } else { 2 };
+                    Ok(Value::Array(vec![Value::U64(time); len]))
+                },
+            )
+        };
+        let (status, out, err) = execute(make(0), &["read", "bank", "--select", "[1]", "--json"]);
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(out.is_empty());
+        assert_eq!(err[0]["code"], "element_absent");
+        let (status, out, err) = execute(
+            make(1000),
+            &[
+                "watch", "bank", "--select", "[1]", "--rate", "1000", "--count", "3", "--jsonl",
+            ],
+        );
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(err.is_empty());
+        assert_eq!(out.len(), 6);
+        assert_eq!(out[3]["value"], "0");
+        assert_eq!(
+            out[4],
+            json!({
+                "kind": "gap", "stream": 1, "sequence": "1", "time_us": "1000", "count": "1",
+                "code": "element_absent", "reason": "index 1 is absent from an array of length 1"
+            })
+        );
+        assert_eq!(out[5]["sequence"], "2");
+        assert_eq!(out[5]["value"], "2000");
+    }
+
+    #[test]
+    fn malformed_source_results_report_invalid_result() {
+        let signal = MockSignal::structured(
+            "bank".parse().unwrap(),
+            Descriptor::scalar(ScalarType::U64),
+            |_| Ok(Value::F32(0.0)),
+        );
+        let (status, out, err) = execute(signal, &["read", "bank", "--json"]);
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(out.is_empty());
+        assert_eq!(err[0]["code"], "invalid_result");
+    }
+    #[test]
+    fn selector_syntax_preserves_field_and_index_steps() {
+        assert_eq!(
+            parse_path("motors[1].current").unwrap().0,
+            [
+                Selector::Field("motors".into()),
+                Selector::Index(1),
+                Selector::Field("current".into())
+            ]
+        );
+        assert_eq!(
+            parse_path("[0][2]").unwrap().0,
+            [Selector::Index(0), Selector::Index(2)]
+        );
+        for bad in ["", "a..b", "a.[1]", "a[]", "a[-1]", "[", "a[1]b"] {
+            assert!(parse_path(bad).is_err(), "{bad}");
+        }
+    }
+}

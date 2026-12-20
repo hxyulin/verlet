@@ -1,0 +1,384 @@
+//! In-process attachment ownership and client discovery.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::thread::{self, JoinHandle};
+
+use crate::owner::SessionOwner;
+use crate::{Connection, Error, MockStream, MockTarget, Session, Target, Watch};
+
+/// Opaque identity of one managed attachment within this process.
+/// All clients of that attachment share the same ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId {
+    runtime: u64,
+    local: u64,
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.runtime, self.local)
+    }
+}
+
+/// Lifecycle of a published attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    /// Clients may open new handles.
+    Running,
+    /// The connection has closed and the worker is finishing in-flight work.
+    Closing,
+}
+
+/// A discovery snapshot. Retaining it cannot keep the attachment alive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    /// Use this ID to open the session, even when target names coincide.
+    pub id: SessionId,
+    /// Target and connection description.
+    pub target: Target,
+    /// State at discovery time.
+    pub state: SessionState,
+}
+
+/// A failure managing or locating an attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeError {
+    /// The runtime has shut down or been dropped.
+    Stopped,
+    /// The ID is foreign or retired.
+    UnknownSession(SessionId),
+    /// This attachment no longer accepts operations.
+    Closing(SessionId),
+    /// The target rejected setup or a mock stream request.
+    Target(Error),
+    /// The operating system could not start an acquisition thread.
+    WorkerStart(std::io::ErrorKind),
+    /// An acquisition worker unwound. Its readers were disconnected.
+    WorkerPanicked(SessionId),
+    /// No more attachment IDs are available.
+    IdExhausted,
+}
+
+impl RuntimeError {
+    /// Stable machine-readable category.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Stopped => "runtime_stopped",
+            Self::UnknownSession(_) => "unknown_session",
+            Self::Closing(_) => "session_closing",
+            Self::Target(error) => error.code(),
+            Self::WorkerStart(_) => "worker_start_failed",
+            Self::WorkerPanicked(_) => "worker_panicked",
+            Self::IdExhausted => "session_id_exhausted",
+        }
+    }
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("runtime stopped"),
+            Self::UnknownSession(id) => write!(f, "unknown session {id}"),
+            Self::Closing(id) => write!(f, "session {id} is closing"),
+            Self::Target(error) => error.fmt(f),
+            Self::WorkerStart(kind) => write!(f, "could not start acquisition worker: {kind}"),
+            Self::WorkerPanicked(id) => write!(f, "acquisition worker for session {id} panicked"),
+            Self::IdExhausted => f.write_str("session IDs exhausted"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Target(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Managed {
+    session: Session,
+    worker: JoinHandle<()>,
+}
+
+#[derive(Debug, Default)]
+struct Registry {
+    sessions: BTreeMap<SessionId, Managed>,
+    stopped: bool,
+    failed: Option<SessionId>,
+}
+
+/// Owns independent, automatically paced mock sessions. Dropping the runtime
+/// requests close. Use [`Self::shutdown`] to also wait for worker completion.
+///
+/// ```
+/// use std::time::Duration;
+/// use verlet_core::{CapabilityId, MockSignal, MockTarget, Receive, Runtime, Unit};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut board = MockTarget::new("bench".parse()?);
+/// let id: CapabilityId = "encoder.speed".parse()?;
+/// board.add_signal(MockSignal::f32(id.clone(), Unit::RadiansPerSecond, |_| 1.5))?;
+/// let runtime = Runtime::new();
+/// let session_id = runtime.attach_mock(board)?;
+/// let mut recorder = runtime.client().open(session_id)?.watch(&id, 100)?;
+/// let mut plot = runtime.client().open(session_id)?.watch(&id, 100)?;
+/// let event = recorder.recv_timeout(Duration::from_secs(1))?;
+/// assert!(matches!(event, Receive::Event(_)));
+/// let _ = plot.poll()?;
+/// runtime.shutdown()?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct Runtime {
+    instance: u64,
+    next: AtomicU64,
+    registry: Arc<Mutex<Registry>>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Runtime {
+    /// Create an empty runtime. Workers start only when a target is attached.
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            instance: NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("runtime IDs exhausted"),
+            next: AtomicU64::new(1),
+            registry: Arc::default(),
+        }
+    }
+
+    /// Create an independent client without extending the runtime's lifetime.
+    pub fn client(&self) -> Client {
+        Client {
+            registry: Arc::downgrade(&self.registry),
+        }
+    }
+
+    /// Transfer the mock to a worker. Its clock advances to pending poll
+    /// and scheduled frame deadlines. Attaching two mocks with the same target name is allowed.
+    ///
+    /// # Errors
+    /// Fails for a disconnected target, exhausted IDs or a thread creation error.
+    pub fn attach_mock(&self, target: MockTarget) -> Result<SessionId, RuntimeError> {
+        let owner = target.into_owner();
+        let session = owner.open().map_err(RuntimeError::Target)?;
+        let local = self
+            .next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| RuntimeError::IdExhausted)?;
+        let id = SessionId {
+            runtime: self.instance,
+            local,
+        };
+        // Publish the join handle before the worker can sample or retire itself.
+        // Thread creation failure drops the target outside the registry lock.
+        let (start, ready) = mpsc::sync_channel::<SessionOwner>(1);
+        let registry = Arc::downgrade(&self.registry);
+        let worker = thread::Builder::new()
+            .name(format!("verlet-{id}"))
+            .spawn(move || {
+                let _retire = Retire { id, registry };
+                if let Ok(owner) = ready.recv() {
+                    owner.run_mock();
+                }
+            })
+            .map_err(|error| RuntimeError::WorkerStart(error.kind()))?;
+        session.shared.set_id(id);
+        self.registry
+            .lock()
+            .expect("runtime registry poisoned")
+            .sessions
+            .insert(id, Managed { session, worker });
+        start
+            .send(owner)
+            .map_err(|_| RuntimeError::WorkerPanicked(id))?;
+        Ok(id)
+    }
+
+    /// Supply frames to a managed mock stream without holding a reader slot.
+    ///
+    /// # Errors
+    /// Rejects stale IDs, foreign watches, polls and scheduled streams.
+    pub fn mock_stream(&self, id: SessionId, watch: &Watch) -> Result<MockStream, RuntimeError> {
+        let session = self.client().open(id)?;
+        session
+            .shared
+            .stream_producer(watch)
+            .map(MockStream)
+            .map_err(RuntimeError::Target)
+    }
+
+    /// Request close, waking readers and the worker. In-flight work can finish
+    /// after this returns. Repeated requests during teardown are harmless.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::UnknownSession`] for foreign or retired IDs.
+    pub fn detach(&self, id: SessionId) -> Result<(), RuntimeError> {
+        let session = self.client().lookup(id)?;
+        session.shared.disconnect();
+        Ok(())
+    }
+
+    fn stop(&self) -> Registry {
+        let mut state = self.registry.lock().expect("runtime registry poisoned");
+        let previous = std::mem::replace(
+            &mut *state,
+            Registry {
+                stopped: true,
+                ..Registry::default()
+            },
+        );
+        drop(state);
+        for managed in previous.sessions.values() {
+            managed.session.shared.disconnect();
+        }
+        previous
+    }
+
+    /// Close every attachment before joining any worker. When called from a
+    /// worker, that worker finishes on return from its callback.
+    ///
+    /// # Errors
+    /// Reports the first observed worker panic after waiting for the others.
+    pub fn shutdown(self) -> Result<(), RuntimeError> {
+        let mut registry = self.stop();
+        for (id, managed) in registry.sessions {
+            if managed.worker.thread().id() != thread::current().id()
+                && managed.worker.join().is_err()
+            {
+                registry.failed.get_or_insert(id);
+            }
+        }
+        match registry.failed {
+            Some(id) => Err(RuntimeError::WorkerPanicked(id)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Runs after the session owner drops, including during unwind. Shutdown can
+/// take the join handle first, in which case the join reports any panic.
+struct Retire {
+    id: SessionId,
+    registry: Weak<Mutex<Registry>>,
+}
+
+impl Drop for Retire {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut registry = registry.lock().expect("runtime registry poisoned");
+            let retired = registry.sessions.remove(&self.id);
+            if thread::panicking() && retired.is_some() {
+                registry.failed.get_or_insert(self.id);
+            }
+            drop(registry);
+            drop(retired);
+        }
+    }
+}
+
+/// A cloneable view of the runtime. Clients cannot detach another client.
+#[derive(Debug, Clone)]
+pub struct Client {
+    registry: Weak<Mutex<Registry>>,
+}
+
+impl Client {
+    fn inspect<T>(&self, read: impl FnOnce(&Registry) -> T) -> Result<T, RuntimeError> {
+        let registry = self.registry.upgrade().ok_or(RuntimeError::Stopped)?;
+        let registry = registry.lock().expect("runtime registry poisoned");
+        if registry.stopped {
+            return Err(RuntimeError::Stopped);
+        }
+        Ok(read(&registry))
+    }
+
+    fn lookup(&self, id: SessionId) -> Result<Session, RuntimeError> {
+        self.inspect(|r| r.sessions.get(&id).map(|m| m.session.clone()))?
+            .ok_or(RuntimeError::UnknownSession(id))
+    }
+
+    /// Join an attachment without opening another device or starting a worker.
+    ///
+    /// # Errors
+    /// Rejects stopped runtimes and unknown or closing sessions.
+    pub fn open(&self, id: SessionId) -> Result<Session, RuntimeError> {
+        let session = self.lookup(id)?;
+        session
+            .shared
+            .check_open()
+            .map_err(|_| RuntimeError::Closing(id))?;
+        Ok(session)
+    }
+
+    /// List published sessions in attachment order, including pending teardown.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::Stopped`] after runtime shutdown.
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>, RuntimeError> {
+        let entries: Vec<_> = self.inspect(|r| {
+            r.sessions
+                .iter()
+                .map(|(&id, managed)| (id, managed.session.clone()))
+                .collect()
+        })?;
+        Ok(entries
+            .into_iter()
+            .map(|(id, session)| SessionInfo {
+                id,
+                state: if session.shared.check_open().is_ok() {
+                    SessionState::Running
+                } else {
+                    SessionState::Closing
+                },
+                target: session.target,
+            })
+            .collect())
+    }
+
+    /// List running target routes. Equal names can have different session IDs.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::Stopped`] after runtime shutdown.
+    pub fn targets(&self) -> Result<Vec<(SessionId, Target)>, RuntimeError> {
+        Ok(self
+            .sessions()?
+            .into_iter()
+            .filter(|s| s.state == SessionState::Running)
+            .map(|s| (s.id, s.target))
+            .collect())
+    }
+
+    /// List the virtual connections supplied by currently managed mocks.
+    /// This never probes USB or opens a device.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::Stopped`] after runtime shutdown.
+    pub fn devices(&self) -> Result<Vec<(SessionId, Connection)>, RuntimeError> {
+        Ok(self
+            .targets()?
+            .into_iter()
+            .map(|(id, target)| (id, target.connection))
+            .collect())
+    }
+}

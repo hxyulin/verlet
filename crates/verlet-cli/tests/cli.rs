@@ -1,0 +1,396 @@
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_verlet"))
+        .args(args)
+        .output()
+        .expect("could not launch verlet")
+}
+
+fn success(args: &[&str]) -> String {
+    let output = run(args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).expect("CLI output must be UTF-8")
+}
+
+fn parse(line: &str) -> Value {
+    serde_json::from_str(line).unwrap_or_else(|err| panic!("{err} in {line:?}"))
+}
+
+#[test]
+fn discover_then_read_by_advertised_id() {
+    let targets = parse(&success(&["targets", "--json"]));
+    let target = targets[0]["id"].as_str().expect("missing target ID");
+    assert_eq!(target, "sim-1");
+    for field in ["device", "interface", "transport"] {
+        assert!(targets[0][field].is_string(), "missing {field}");
+    }
+
+    let tree = parse(&success(&["--target", target, "capabilities", "--json"]));
+    let entries = tree.as_array().expect("capabilities must be an array");
+    for (id, ty, unit) in [
+        ("sim.speed", "f32", "rad/s"),
+        ("sim.counter", "u64", "count"),
+    ] {
+        let entry = entries
+            .iter()
+            .find(|e| e["id"] == id)
+            .expect("missing signal");
+        assert_eq!(entry["roles"], json!(["signal"]));
+        assert!(entry.get("type").is_none() && entry.get("unit").is_none());
+        assert_eq!(entry["types"], json!([ty]));
+        let output = json!({"type": 0, "unit": unit});
+        assert_eq!(
+            entry["operations"],
+            json!([
+                {"operation":"read", "output":output},
+                {"operation":"subscribe", "output":output}
+            ])
+        );
+        assert_eq!(
+            entry["bindings"],
+            json!([
+                {"id":"mock", "source":"mock", "operation":"read", "status":"available"},
+                {"id":"mock", "source":"mock", "operation":"subscribe", "acquisition":"poll", "clock":"target", "max_rate_hz":1000, "status":"available"}
+            ])
+        );
+
+        let result = parse(&success(&["read", id, "--target", target, "--json"]));
+        assert_eq!(result["target"], target);
+        assert_eq!(result["capability"], id);
+        assert_eq!(result["time_us"], "0");
+        assert_eq!(result["binding"], entry["bindings"][0]["id"]);
+        assert_eq!(result["types"], entry["types"]);
+        assert_eq!(result["type"], output["type"]);
+        assert_eq!(result["unit"], output["unit"]);
+        assert!(result.get("type_id").is_none());
+        if ty == "u64" {
+            assert_eq!(result["value"], "9007199254740993");
+        } else {
+            assert!(result["value"].is_number());
+        }
+    }
+}
+
+#[test]
+fn watch_describes_the_stream_once_and_preserves_large_integers() {
+    let output = success(&[
+        "watch",
+        "sim.counter",
+        "--count",
+        "3",
+        "--rate",
+        "1000",
+        "--jsonl",
+    ]);
+    let lines: Vec<_> = output.lines().map(parse).collect();
+    assert_eq!(lines.len(), 6, "{output}");
+    let schema = &lines[0];
+    let stream = &lines[1];
+    assert_eq!(schema["kind"], "schema");
+    assert_eq!(schema["types"], json!(["u64"]));
+    assert_eq!(stream["kind"], "stream");
+    assert_eq!(stream["schema"], schema["id"]);
+    assert_eq!(stream["type"], 0);
+    assert_eq!(stream["capability"], "sim.counter");
+    assert_eq!(stream["unit"], "count");
+    assert_eq!(stream["rate_hz"], 1000);
+    assert_eq!(lines[2]["kind"], "clock");
+    assert_eq!(lines[2]["stream"], stream["id"]);
+    assert_eq!(lines[2]["source"], "target");
+    assert_eq!(lines[2]["unit"], "us");
+    for (i, sample) in lines[3..].iter().enumerate() {
+        assert_eq!(sample["kind"], "sample");
+        assert_eq!(sample["stream"], stream["id"]);
+        assert_eq!(sample["sequence"], i.to_string());
+        assert_eq!(sample["time_us"], (i * 1000).to_string());
+        assert!(sample.get("time").is_none());
+        assert_eq!(
+            sample["value"],
+            (9_007_199_254_740_993_u64 + i as u64).to_string()
+        );
+    }
+}
+
+#[test]
+fn human_output_exposes_ids_and_units() {
+    assert!(success(&["targets"]).contains("sim-1"));
+    let tree = success(&["capabilities"]);
+    for label in ["firmware", "sim.speed", "sim.counter", "rad/s", "u64"] {
+        assert!(tree.contains(label), "missing {label} in {tree}");
+    }
+    assert!(success(&["read", "sim.counter"]).contains("9007199254740993"));
+    let watch = success(&["watch", "sim.speed", "--count", "1"]);
+    assert!(
+        watch.contains("sim.speed") && watch.contains("rad/s"),
+        "{watch}"
+    );
+}
+
+#[test]
+fn structured_failures_leave_stdout_empty() {
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["--target", "missing", "capabilities", "--json"],
+            "unknown_target",
+        ),
+        (&["read", "missing", "--json"], "unknown_capability"),
+        (
+            &["read", "motor.state.speed", "--json"],
+            "unknown_capability",
+        ),
+        (&["read", "motor.home", "--json"], "unknown_capability"),
+        (
+            &["read", "motor.state", "--select", "unknown", "--json"],
+            "invalid_selection",
+        ),
+        (
+            &["read", "motor.state", "--select", "bad[", "--json"],
+            "invalid_arguments",
+        ),
+        (
+            &["watch", "motor.config", "--count", "1", "--jsonl"],
+            "unsupported_operation",
+        ),
+        (
+            &[
+                "watch",
+                "sim.speed",
+                "--select",
+                "x",
+                "--count",
+                "1",
+                "--jsonl",
+            ],
+            "invalid_selection",
+        ),
+        (&["read", "", "--json"], "invalid_arguments"),
+        (
+            &["--target", "bad id", "capabilities", "--json"],
+            "invalid_arguments",
+        ),
+        (
+            &["watch", "missing", "--count", "1", "--jsonl"],
+            "unknown_capability",
+        ),
+        (
+            &[
+                "watch",
+                "sim.speed",
+                "--rate",
+                "1001",
+                "--count",
+                "1",
+                "--jsonl",
+            ],
+            "invalid_rate",
+        ),
+        (
+            &[
+                "watch",
+                "motor.state",
+                "--binding",
+                "unknown",
+                "--count",
+                "1",
+                "--jsonl",
+            ],
+            "unknown_binding",
+        ),
+        (
+            &[
+                "watch",
+                "motor.state",
+                "--binding",
+                "mock",
+                "--rate",
+                "101",
+                "--count",
+                "1",
+                "--jsonl",
+            ],
+            "invalid_rate",
+        ),
+        (
+            &[
+                "watch",
+                "motor.state",
+                "--binding",
+                "telemetry",
+                "--clock",
+                "host",
+                "--count",
+                "1",
+                "--jsonl",
+            ],
+            "clock_mismatch",
+        ),
+        (
+            &["watch", "sim.speed", "--count", "0", "--jsonl"],
+            "invalid_arguments",
+        ),
+    ];
+    for &(args, code) in cases {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let err = parse(std::str::from_utf8(&output.stderr).expect("invalid stderr"));
+        assert_eq!(err["code"], code, "{args:?}: {err}");
+        assert!(err["message"].is_string(), "{err}");
+    }
+}
+
+#[test]
+fn catalog_and_runtime_agree_on_shapes_but_have_different_operations() {
+    let runtime = parse(&success(&["capabilities", "--json"]));
+    let catalog = parse(&success(&["capabilities", "--catalog", "--json"]));
+    for entries in [&runtime, &catalog] {
+        for cap in entries.as_array().unwrap() {
+            assert!(
+                cap.get("type").is_none() && cap.get("unit").is_none(),
+                "{cap}"
+            );
+        }
+    }
+    let find = |entries: &Value, id: &str| {
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|cap| cap["id"] == id)
+            .cloned()
+    };
+    let cfg = find(&runtime, "motor.config").unwrap();
+    let full = find(&catalog, "motor.config").unwrap();
+    assert_eq!(
+        cfg["operations"],
+        json!([{"operation":"read","output":{"type":1}}])
+    );
+    assert_eq!(cfg["types"], full["types"]);
+    assert_eq!(
+        cfg["types"][1]["fields"][0],
+        json!({"name":"kp","min":0.0,"max":100.0,"type":0})
+    );
+    assert_eq!(
+        full["operations"][1],
+        json!({"operation":"write","input":{"type":1}})
+    );
+    assert_eq!(full["bindings"], json!([]));
+    assert!(find(&runtime, "motor.home").is_none());
+    let home = find(&catalog, "motor.home").unwrap();
+    assert_eq!(home["operations"][0]["operation"], "invoke");
+    assert_eq!(home["types"][1]["record"], "HomeRequest");
+    assert_eq!(home["operations"][0]["input"]["type"], 1);
+    assert_eq!(home["operations"][0]["output"]["type"], 2);
+    assert_eq!(home["types"][2], "invocation_id");
+    let tree = success(&["capabilities"]);
+    assert!(tree.contains("speed") && tree.contains("temperature") && !tree.contains("motor.home"));
+}
+
+#[test]
+fn structured_reads_and_streams_have_resolvable_field_types() {
+    let read = parse(&success(&["read", "motor.state", "--json"]));
+    assert_eq!(read["value"]["speed"], 8.0);
+    assert_eq!(read["type"], 1);
+    assert!(read.get("type_id").is_none());
+    assert_eq!(read["types"][1]["record"], "MotorState");
+    let field = parse(&success(&[
+        "read",
+        "motor.state",
+        "--select",
+        "current",
+        "--json",
+    ]));
+    assert_eq!(
+        field,
+        json!({
+            "target":"sim-1", "capability":"motor.state", "binding":"mock",
+            "select":[{"field":"current"}], "types":["f32"], "type":0, "unit":"A",
+            "time_us":"0", "value":read["value"]["current"]
+        })
+    );
+    let whole = success(&["watch", "motor.state", "--count", "1", "--jsonl"]);
+    let records: Vec<_> = whole.lines().map(parse).collect();
+    assert_eq!(records[0]["types"], read["types"]);
+    assert_eq!(records[1]["type"], read["type"]);
+    assert_eq!(records[3]["value"], read["value"]);
+    let selected = success(&[
+        "watch",
+        "motor.state",
+        "--select",
+        "current",
+        "--count",
+        "1",
+        "--jsonl",
+    ]);
+    let records: Vec<_> = selected.lines().map(parse).collect();
+    assert_eq!(records[0]["types"], field["types"]);
+    for key in ["target", "capability", "binding", "select", "type", "unit"] {
+        assert_eq!(records[1][key], field[key], "{key}");
+    }
+    assert_eq!(records[3]["value"], field["value"]);
+    assert_eq!(records[3]["time_us"], field["time_us"]);
+}
+
+#[test]
+fn selected_read_retains_the_fields_limits_without_the_parent_type() {
+    let gain = parse(&success(&[
+        "read",
+        "motor.config",
+        "--select",
+        "kp",
+        "--json",
+    ]));
+    assert_eq!(
+        gain,
+        json!({
+            "target":"sim-1", "capability":"motor.config", "binding":"mock",
+            "select":[{"field":"kp"}], "types":["f32"], "type":0,
+            "min":0.0, "max":100.0, "time_us":"0", "value":2.0
+        })
+    );
+}
+
+#[test]
+fn motor_watch_resolves_and_reports_routes_before_emitting_frames() {
+    let capabilities = parse(&success(&["capabilities", "--json"]));
+    let state = capabilities
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "motor.state")
+        .unwrap();
+    let bindings = &state["bindings"];
+    assert_eq!(bindings[1]["max_rate_hz"], 100);
+    assert_eq!(bindings[2]["max_rate_hz"], 1000);
+    for (args, index, interval) in [
+        (&["--rate", "100"][..], 1, "10000"),
+        (&["--rate", "500"][..], 2, "2000"),
+        (&["--binding", "telemetry", "--rate", "100"][..], 2, "10000"),
+        (&["--clock", "target"][..], 2, "100000"),
+    ] {
+        let mut command = vec![
+            "watch",
+            "motor.state",
+            "--select",
+            "speed",
+            "--count",
+            "2",
+            "--jsonl",
+        ];
+        command.extend(args);
+        let output = success(&command);
+        let lines: Vec<_> = output.lines().map(parse).collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[1]["binding"], bindings[index]["id"]);
+        assert_eq!(lines[1]["acquisition"], bindings[index]["acquisition"]);
+        assert_eq!(lines[2]["source"], bindings[index]["clock"]);
+        assert_eq!(lines[3]["time_us"], "0");
+        assert_eq!(lines[3]["value"], 8.0);
+        assert_eq!(lines[4]["time_us"], interval);
+        assert_eq!(lines[4]["sequence"], "1");
+    }
+}

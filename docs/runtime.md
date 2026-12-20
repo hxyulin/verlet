@@ -1,9 +1,9 @@
 # Host session runtime
 
-The [Rust runtime](../crates/verlet-core/src/runtime.rs) manages mock
+The [Rust runtime](../crates/verlet-core/src/runtime.rs) manages mock and SWD
 connections within one process. It schedules polls and generated frames,
 and delivers external frames. The CLI uses this runtime for live commands.
-Managed probes and the local service are planned.
+Cross-process sharing is planned.
 [Firmware runtime exposure](firmware.md#what-happens-at-runtime)
 still determines which operations firmware offers.
 
@@ -55,15 +55,16 @@ runtime.shutdown()?;
 
 `Runtime::attach_mock` takes ownership of the mock and seals its catalog.
 Existing handles and watches stay valid. `Session::id()` returns `Some(id)`
-after handoff and `None` on a direct target. A [probe target](probe-rs.md)
-still uses its own synchronous driver.
+after handoff and `None` on a direct target. For [SWD](probe-rs.md), pass a validated
+`ProbeLayout`, selector, requested clock and explicit mode to
+`Runtime::attach_probe`. The direct `ProbeTarget` API remains synchronous.
 
 ## Discovery and identity
 
 - `Client::sessions()` returns `SessionInfo` snapshots in attachment order,
   including connections that are closing.
 - `Client::targets()` pairs each running target with its session ID.
-- `Client::devices()` pairs each managed virtual connection with its ID.
+- `Client::devices()` pairs each managed connection with its ID.
   It never enumerates USB devices. Direct probe discovery remains available
   through `ProbeSelector::list()` with the optional probe feature.
 
@@ -81,13 +82,14 @@ to reject stale requests across restarts.
 | Running | Open handles, inspect the catalog and use exposed operations. | Explicit detach, runtime shutdown, driver loss or worker failure starts closing. |
 | Closing | Drain buffered events. Reject new opens and work. | Retire the ID after device cleanup and release. |
 
-The runtime publishes a session after the worker starts. Setup failure
-publishes nothing. The registry lock never spans callbacks, teardown or a
+The runtime registers a worker before starting setup. Discovery sees the
+session only after setup succeeds. Shutdown wakes callers waiting for setup
+and prevents late publication. The worker releases any acquired interface
+before it exits. The registry lock never spans callbacks, teardown or a
 thread join. A concurrent close can disconnect a newly opened handle.
 
 The registry keeps a session snapshot for opens, a shutdown signal and
-the worker handle. Each worker takes the existing `SessionOwner` from its
-mock. Workers hold no strong runtime reference.
+the worker handle. Each worker owns the connection and its scheduler. Workers hold no strong runtime reference.
 
 Dropping the last watch stops its subscription. Dropping the last client
 leaves the attachment available until the runtime closes it. The standalone
@@ -99,8 +101,9 @@ Opening a closing attachment returns `session_closing`. After retirement,
 the same ID returns `unknown_session`. Reconnection requires a new attachment,
 discovery and watches.
 
-Explicit `shutdown()` consumes the runtime and requests close on every
-attachment before joining workers. A worker never joins itself. A panicking
+Explicit `shutdown(&self)` permanently stops the runtime and requests close on
+every attachment before joining workers. It can race setup on another thread.
+Subsequent calls return `RuntimeError::Stopped`. A worker never joins itself. A panicking
 worker disconnects its readers and retires its ID. Shutdown reports the
 first observed worker panic. Dropping the runtime requests close without
 joining. Clients then return `RuntimeError::Stopped`.
@@ -166,32 +169,37 @@ the producer. Compatible readers share a history and retain separate cursors.
 
 ### CLI
 
-The [CLI](../crates/verlet-cli/src/main.rs) attaches one demo target and uses
-`Client::targets()` for discovery. Live commands open the matching session ID.
-If two sessions share a target name, the command reports `ambiguous_target`.
-`capabilities --catalog` reads the full declaration set before attachment.
+The [CLI](../crates/verlet-cli/src/main.rs) distinguishes USB probe enumeration
+from declared targets. The [hardware commands](../crates/verlet-cli/src/hardware.rs)
+check the layout, requested operation, selection and rate before opening
+a device. Each read or watch opens a managed session. The demo requires
+the `mock` feature and `--mock`. The CLI rejects ambiguous target names.
 
 A watch writes the header, waits with `recv_timeout` and flushes each event.
 A timeout leaves the capture running. A slow pipe can cause a reader-local
-`buffer_overrun`. Reaching the requested count or closing the pipe drops the
+`buffer_overrun`. Reaching the requested count, Ctrl-C or a broken pipe ends the
 watch and shuts down the runtime. The [JSON and JSON Lines formats](types.md#host-output)
 stay the same.
 
 ### Probe I/O
 
-Managed probe I/O is planned. Reserve the physical interface before opening
-it and reject competing attachments. A worker will open, use and drop the
-selected backend. Keep both [attachment modes](probe-rs.md) explicit.
-Queue one-shot reads in a
-bounded mailbox. Execute due polls directly on the worker using the same
-validated memory plans. Never send a synchronous request back to that worker.
+The [probe worker](../crates/verlet-core/src/owner/worker.rs) opens, uses
+and closes the backend. A process-wide lease excludes another owner of
+the same interface, including a direct `ProbeTarget`. During teardown the
+lease remains held until the backend closes.
 
-When both classes are ready, alternate a queued read with a due poll,
-rotating among due subscriptions. Recheck close and liveness between
-transfers. Reject a full mailbox before dispatch. Closing must wake the
-worker even when the mailbox is full. Measure completed transfers on the
-host clock and [report skipped slots](subscriptions.md#joining-a-running-schedule)
-instead of replaying missed hardware reads.
+Each managed probe accepts 32 pending one-shot reads in FIFO order plus
+one active transfer. The next request fails with `queue_full` before dispatch.
+Polls use the same validated plans directly. When both classes are ready,
+the worker alternates one read with one poll. It rotates among due subscriptions
+and rechecks liveness and deadlines between transfers. The host clock stamps
+completed reads. Late polls report [skipped slots](subscriptions.md#joining-a-running-schedule).
+
+Closing releases waiting readers, including the caller of an in-flight read.
+The worker discards late results. A synchronous USB call must return before
+the worker can finish teardown and `shutdown()` can finish joining it.
+Transport loss closes the whole session. Reconnect explicitly with a fresh
+layout and session ID.
 
 ## Verification and remaining work
 
@@ -201,8 +209,11 @@ and worker failure. The [owner tests](../crates/verlet-core/src/owner/tests.rs)
 advance simulated elapsed time to check idle wakeup, changing deadlines, host
 stalls and reader-local overruns.
 
-1. Add managed probe I/O using both fake-probe paths. Test queue pressure,
-   fairness, shutdown during setup and I/O, and lease release.
-2. Host the runtime in `verletd` for separate processes. Map client loss to
-   dropping that client's handles. Add explicit administrative access for
-   attach and detach.
+The [probe tests](../crates/verlet-core/src/probe/tests.rs) exercise both fake
+backends, queue pressure, scheduling order, shutdown during setup and I/O,
+lease release and reconnection. Physical [board checks](probe-rs.md#acceptance-checks)
+remain open.
+
+The next host milestone is `verletd` for separate processes. Map client loss
+to dropping that client's handles. Give attach and detach explicit administrative
+access.

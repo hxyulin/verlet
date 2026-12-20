@@ -119,6 +119,10 @@ pub enum Error {
     UnknownBinding(BindingId),
     /// No candidate provides the requested timestamp domain.
     ClockMismatch(CapabilityId),
+    /// A managed device cannot accept another pending read.
+    QueueFull,
+    /// Another owner holds this probe interface in this process.
+    ProbeBusy,
     /// The stream has stopped or its last watch detached.
     StreamClosed,
     /// The requested rate is outside the supported range.
@@ -153,6 +157,8 @@ impl Error {
             Self::Unavailable(..) => "binding_unavailable",
             Self::UnknownBinding(_) => "unknown_binding",
             Self::ClockMismatch(_) => "clock_mismatch",
+            Self::QueueFull => "queue_full",
+            Self::ProbeBusy => "probe_busy",
             Self::StreamClosed => "stream_closed",
             Self::InvalidRate(_) => "invalid_rate",
             Self::TimeOverflow => "time_overflow",
@@ -197,6 +203,8 @@ impl fmt::Display for Error {
             Self::ClockMismatch(id) => {
                 write!(f, "no binding for {id} provides the requested clock")
             }
+            Self::QueueFull => f.write_str("device read queue is full"),
+            Self::ProbeBusy => f.write_str("probe interface is already in use"),
             Self::StreamClosed => f.write_str("stream closed"),
             Self::InvalidRate(rate) => {
                 write!(f, "unsupported subscription rate {rate} Hz")

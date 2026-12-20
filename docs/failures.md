@@ -102,6 +102,14 @@ see a `late_poll` gap covering three slots. A reader that misses a retained
 gap due to [buffer eviction](subscriptions.md#bounded-delivery) sees
 `buffer_overrun` for the lost range. It never counts those slots twice.
 
+## Managed probes
+
+A competing attachment to an interface already reserved in this process
+fails with `probe_busy`. A full read queue returns `queue_full` without
+issuing a transfer. A caller can submit a fresh read later. Closing a
+connection returns `disconnected` to blocked readers. A reconnect creates
+a new attachment. The runtime never retries through a different mode.
+
 ## CLI and scripts
 
 Invalid arguments exit with 2.

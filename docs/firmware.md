@@ -6,8 +6,8 @@ author defines the records in the project's language, then connects operations
 to existing functions.
 
 The [host demo](../crates/verlet-cli/src/demo.rs) implements this catalog
-directly in Rust. Run `cargo run -- capabilities --catalog` to see the full
-declarations and `cargo run -- capabilities` to see the mock runtime subset.
+directly in Rust. Run `cargo run --features mock -- --mock capabilities --catalog` to see the full
+declarations and `cargo run --features mock -- --mock capabilities` to see the mock runtime subset.
 
 ## Full ELF catalog
 

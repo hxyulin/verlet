@@ -12,6 +12,9 @@ use crate::{
     Operation, Session, SourceError, Target, Value, Watch,
 };
 
+#[cfg(feature = "probe-rs")]
+mod worker;
+
 fn disconnected() -> Error {
     Error::Source(SourceError::Disconnected)
 }
@@ -31,6 +34,8 @@ impl SessionOwner {
             live: Some(Live {
                 driver,
                 plans: Vec::new(),
+                #[cfg(feature = "probe-rs")]
+                queue: None,
             }),
             subscriptions: BTreeMap::new(),
             next_subscription: 0,
@@ -169,6 +174,8 @@ impl Drop for SessionOwner {
 struct Live {
     driver: Driver,
     plans: Vec<Plan>,
+    #[cfg(feature = "probe-rs")]
+    queue: Option<worker::ReadQueue>,
 }
 
 struct Active {
@@ -264,37 +271,46 @@ impl SessionState {
         let now = live.driver.now();
         self.subscriptions
             .iter_mut()
-            .filter_map(|(&subscription, active)| {
-                let sub = &mut active.history;
-                let (delivery, sample) = match &mut active.stream {
-                    Some(StreamHandle::Scheduled {
-                        schedule,
-                        next,
-                        sample,
-                    }) => {
-                        if !sub.is_open() || schedule.deadline(*next)? > now {
-                            return None;
-                        }
-                        // A late manual step generates one actual frame. Never
-                        // infer lost incoming frames from elapsed time.
-                        *next = schedule.latest_due(now) + 1;
-                        (Delivery::Frame(now), &*sample)
-                    }
-                    _ => {
-                        let slot = sub.claim(now)?;
-                        let Plan::Poll(sample) = &live.plans[sub.route.0] else {
-                            unreachable!("a polling schedule requires a poll plan")
-                        };
-                        (Delivery::Poll(slot), sample)
-                    }
-                };
-                Some(Claim {
-                    subscription,
-                    delivery,
-                    snapshot: live.driver.reserve(&sub.entry, sample),
-                })
-            })
+            .filter_map(|(&id, active)| live.claim(id, active, now))
             .collect()
+    }
+}
+
+impl Live {
+    fn claim(
+        &mut self,
+        subscription: SubscriptionId,
+        active: &mut Active,
+        now: u64,
+    ) -> Option<Claim> {
+        let sub = &mut active.history;
+        let (delivery, sample) = match &mut active.stream {
+            Some(StreamHandle::Scheduled {
+                schedule,
+                next,
+                sample,
+            }) => {
+                if !sub.is_open() || schedule.deadline(*next)? > now {
+                    return None;
+                }
+                // A late manual step generates one actual frame. Never
+                // infer lost incoming frames from elapsed time.
+                *next = schedule.latest_due(now) + 1;
+                (Delivery::Frame(now), &*sample)
+            }
+            _ => {
+                let slot = sub.claim(now)?;
+                let Plan::Poll(sample) = &self.plans[sub.route.0] else {
+                    unreachable!("a polling schedule requires a poll plan")
+                };
+                (Delivery::Poll(slot), sample)
+            }
+        };
+        Some(Claim {
+            subscription,
+            delivery,
+            snapshot: self.driver.reserve(&sub.entry, sample),
+        })
     }
 }
 
@@ -374,7 +390,17 @@ impl Shared {
             let Plan::Read { clock, sample } = &live.plans[route.0] else {
                 return Err(Error::InvalidMetadata("read plan"));
             };
-            (*clock, live.driver.reserve(entry, sample))
+            let clock = *clock;
+            let snapshot = live.driver.reserve(entry, sample);
+            #[cfg(feature = "probe-rs")]
+            if let Some(queue) = &mut live.queue {
+                let reply = queue.submit(snapshot)?;
+                self.0.schedule.notify_one();
+                drop(state);
+                let (time_us, value) = reply.recv().map_err(|_| disconnected())??;
+                return Ok((clock, time_us, value));
+            }
+            (clock, snapshot)
         };
         let (time_us, value) = self.observe(&snapshot, Operation::Read)?;
         Ok((clock, time_us, value))

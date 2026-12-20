@@ -1,9 +1,12 @@
+#![cfg(feature = "mock")]
+
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_verlet"))
+        .arg("--mock")
         .args(args)
         .output()
         .expect("could not launch verlet")

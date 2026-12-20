@@ -9,7 +9,11 @@ description = "Inspect targets and watch embedded signals from the command line"
 name = "verlet"
 path = "src/main.rs"
 
+[features]
+mock = []
+
 [dependencies]
+ctrlc = "3.5"
 clap.workspace = true
 serde_json.workspace = true
-verlet-core.workspace = true
+verlet-core = { workspace = true, features = ["probe-rs"] }

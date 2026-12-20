@@ -78,10 +78,12 @@ Start without a fork and revisit this policy if a full session becomes necessary
 1. `ProbeSelector::list` enumerates probes without attaching. Pick an
    unambiguous interface. A probe selector cannot identify the board or
    its running firmware.
-2. Pass the target ID, selector, exact chip name, nonzero SWD speed in kHz,
-   attachment mode and `F32Signal` declarations to `ProbeTarget::attach`.
-   A declaration gives the capability ID, byte address and unit. Set
-   `max_rate_hz` to `None` for read only or `Some(rate)` to also allow polls.
+2. Create a `ProbeLayout` from a target ID, exact chip name and `F32Signal`
+   declarations. Each declaration gives the capability ID, byte address and
+   unit. Set `max_rate_hz` to `None` for read only or `Some(rate)` to allow
+   polls. Call `Runtime::attach_probe(layout, selector, speed_khz, mode)`
+   with a nonzero SWD speed and explicit attachment mode. The
+   [CLI examples](../README.md#read-and-watch-a-board) use this path.
 3. Before opening a probe, the [driver](../crates/verlet-core/src/probe.rs)
    checks the complete layout against the built-in chip definition.
    It requires one Cortex-M core, the default debug port and APv1.
@@ -96,13 +98,19 @@ Start without a fork and revisit this policy if a full session becomes necessary
 
 ## From one word to a shared watch
 
-Call `ProbeTarget::open` for each client. The sessions share the same probe
-and subscription registry. Each `Session::read` makes a fresh transfer.
+Each client calls `runtime.client().open(id)` with the returned session ID.
+All handles share one probe and subscription registry. Each `Session::read` makes a fresh transfer.
 Both modes borrow [`memory_interface`][memory] on the core's configured
 port and issue one `read_word_32`. The signal decodes the little-endian
 word using `f32::from_bits`. No probe handle crosses the client boundary.
 
-Polling is synchronous. Call `ProbeTarget::sample_due` when a watch starts
+The [managed worker](runtime.md#probe-io) schedules shared polls and services
+one-shot reads. Use `Watch::recv_timeout` to wait for an event. On shutdown
+or disconnect, the worker finishes any in-flight transfer and releases the
+interface. A stale handle cannot submit work on a replacement.
+
+For direct, synchronous control, use `ProbeTarget::attach` and
+`ProbeTarget::open`. Call `ProbeTarget::sample_due` when a watch starts
 and whenever `next_poll_in` reaches zero. Recheck the delay when a reader
 joins. Clients call `Watch::poll` to drain their own cursors. Compatible
 watches share one transfer per deadline. The host stamps completed reads
@@ -118,8 +126,6 @@ after in-flight work, even if sessions or watches still exist.
 - Read the symbol and type from a [matching ELF](capabilities.md#where-declarations-come-from).
   Today the caller must supply the layout and verify firmware identity and
   RAM freshness. A single word provides no multiword coherence guarantee.
-- Move scheduling and I/O to the [managed probe worker](runtime.md#probe-io).
-  Keep the synchronous driver available for direct use.
 - Compare both modes and the isolated breakpoint-preserving prototype on
   the same board. The optional driver uses unmodified probe-rs 0.32.0.
 

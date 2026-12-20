@@ -57,8 +57,10 @@ target to a worker. Each client can open the same session ID. The worker
 paces virtual deadlines and sleeps when idle. Readers use `Watch::poll` or
 `Watch::recv_timeout` to drain the same cursor.
 
-Each live CLI command owns a fresh in-process runtime. The worker generates
-demo telemetry on the same virtual clock as polls. The CLI reads events
+Each live CLI command owns a fresh in-process runtime. A managed probe
+worker alternates queued reads and due polls on a monotonic host clock.
+With `--mock` the worker generates demo telemetry on the same virtual clock
+as polls. The CLI reads events
 from its watch. A blocked pipe can cause a buffer overrun for that reader.
 Sharing a target across processes remains a later milestone.
 
@@ -90,7 +92,7 @@ Support Windows, macOS and Linux from the first working session.
 
 ## One owner per connection
 
-The [host session runtime](runtime.md) manages mock owners in process
+The [host session runtime](runtime.md) manages probe and mock owners in process
 and drives acquisition independently of readers. Later, an on-demand local
 service, `verletd`, will host the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain

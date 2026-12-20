@@ -20,7 +20,7 @@ impl Lease {
     pub(super) fn reserve(selector: &ProbeSelector) -> Result<Self, Error> {
         let mut open = OPEN.lock().map_err(|_| failed("probe registry poisoned"))?;
         if open.contains(selector) {
-            return Err(failed(format!("probe {selector} is busy")));
+            return Err(Error::ProbeBusy);
         }
         open.push(selector.clone());
         Ok(Self(selector.clone()))

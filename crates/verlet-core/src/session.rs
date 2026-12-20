@@ -108,6 +108,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns lookup, binding and source errors, including missing observations.
+    /// A managed probe rejects excess pending reads with [`Error::QueueFull`].
     pub fn read(&self, id: &CapabilityId) -> Result<Reading<'_>, Error> {
         self.read_selected(id, &[])
     }

@@ -2,23 +2,60 @@
 
 Real-time debugging and instrumentation for embedded systems.
 
-Verlet lets you inspect a mock target and watch typed signals from Rust or the CLI.
-The Rust API also has an optional [SWD memory reader](docs/probe-rs.md).
-Its tests use fake probes. The CLI still uses the mock target.
+Verlet reads and watches typed signals from Rust and the CLI. The CLI uses
+[probe-rs over SWD](docs/probe-rs.md). The Rust library enables this backend
+with the `probe-rs` feature. Both attachment modes have been tested with fake
+probes. Physical board validation is still pending.
+
+## Inspect a hardware layout
+
+Run these commands from the workspace root. Rustup selects the pinned toolchain.
+
+```sh
+cargo run -- probes --json
+cargo run -- --chip STM32H723VG --target bench --f32 encoder.speed:0x24000000:rad/s:100 targets
+cargo run -- --chip STM32H723VG --target bench --f32 encoder.speed:0x24000000:rad/s:100 capabilities --json
+```
+
+`probes` lists USB selectors without attaching. `targets` and `capabilities`
+inspect the supplied layout offline. Without a layout, `targets --json`
+returns `[]`. The target name defaults to `board`.
+
+Repeat `--f32 ID:ADDRESS:UNIT[:MAX_HZ]` for each little-endian word.
+Addresses accept decimal or hexadecimal with a `0x` prefix. Omit the maximum
+rate to expose only reads. The example address illustrates the syntax.
+Verify the chip, address, type and unit against the running image.
+
+## Read and watch a board
+
+Set `PROBE` to an exact selector from `probes`, `CHIP` to the exact chip
+name, `ADDRESS` to the verified RAM address and `KHZ` to the requested SWD clock.
+
+```sh
+cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
+  --f32 "encoder.speed:${ADDRESS}:rad/s:100" read encoder.speed --json
+cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
+  --f32 "encoder.speed:${ADDRESS}:rad/s:100" watch encoder.speed --rate 10 --count 5 --jsonl
+```
+
+**Choose the mode explicitly.** `mem-ap` opens the Arm memory port.
+`debug` can halt cores and clear breakpoints on attach and exit. Neither
+mode guarantees uninterrupted execution. Verlet never switches modes on
+failure. Each invocation opens one connection and closes it on exit.
 
 ## Try the mock target
 
-Run these commands from the workspace root. Rustup selects the pinned toolchain.
-The demo needs no probe, firmware or background service.
+Build with the `mock` feature and select `--mock` explicitly. The demo needs
+no probe, firmware or background service.
 
 ```sh
-cargo run -- targets
-cargo run -- capabilities
-cargo run -- capabilities --catalog
-cargo run -- read motor.state
-cargo run -- watch motor.state --select speed --rate 10 --count 5
-cargo run -- watch motor.state --select current --binding telemetry --count 2 --jsonl
-cargo run -- read sim.speed
+cargo run --features mock -- --mock targets
+cargo run --features mock -- --mock capabilities
+cargo run --features mock -- --mock capabilities --catalog
+cargo run --features mock -- --mock read motor.state
+cargo run --features mock -- --mock watch motor.state --select speed --rate 10 --count 5
+cargo run --features mock -- --mock watch motor.state --select current --binding telemetry --count 2 --jsonl
+cargo run --features mock -- --mock read sim.speed
 ```
 
 The `targets` command lists available targets. Other commands open a fresh session
@@ -39,7 +76,7 @@ runtime binding. The CLI only issues reads and subscriptions.
 Pass `--select` separately from the ID. For example, `read motor.config --select kp`
 reads one gain. Nested records and arrays use paths such as `'motors[1].current'`.
 
-Each live command starts a fresh in-process runtime with one mock target at
+Each demo command starts a fresh in-process runtime with one mock target at
 time zero. The worker schedules both polls and demo telemetry. At a given
 target time, all watches see the same counter value regardless of their rate.
 
@@ -65,12 +102,12 @@ from zero so you can compare the same waveform through either route.
 ## Use the CLI from a script
 
 ```sh
-cargo run --quiet -- targets --json
-cargo run --quiet -- --target sim-1 capabilities --json
-cargo run --quiet -- capabilities --catalog --json
-cargo run --quiet -- watch motor.state --select current --count 2 --jsonl
-cargo run --quiet -- read sim.counter --json
-cargo run --quiet -- watch sim.counter --count 3 --jsonl
+cargo run --quiet --features mock -- --mock targets --json
+cargo run --quiet --features mock -- --mock --target sim-1 capabilities --json
+cargo run --quiet --features mock -- --mock capabilities --catalog --json
+cargo run --quiet --features mock -- --mock watch motor.state --select current --count 2 --jsonl
+cargo run --quiet --features mock -- --mock read sim.counter --json
+cargo run --quiet --features mock -- --mock watch sim.counter --count 3 --jsonl
 ```
 
 Discovery and capability queries return JSON arrays. Each capability lists its
@@ -102,6 +139,7 @@ writes one object with `code` and `message` to stderr.
 | Exit status | Error codes |
 | --- | --- |
 | 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error` |
+| 1 (probe) | `probe_busy`, `queue_full` |
 | 1 (runtime) | `runtime_stopped`, `unknown_session`, `session_closing`, `worker_start_failed`, `worker_panicked`, `session_id_exhausted` |
 | 2 | `invalid_arguments` |
 

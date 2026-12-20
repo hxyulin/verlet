@@ -56,7 +56,7 @@ must define its own encoder. Firmware remains responsible for validating request
 
 ## Field selection
 
-The CLI accepts `--select speed` with `read motor.state` or `watch motor.state`.
+The `--mock` demo accepts `--select speed` with `read motor.state` or `watch motor.state`.
 The Rust equivalents are `Session::read_selected` and `Session::watch_selected`.
 Structured output keeps the parent ID and records the selection as a sequence
 of field and index steps. A selected stream describes only its emitted type.

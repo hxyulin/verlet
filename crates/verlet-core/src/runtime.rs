@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 
-use crate::owner::SessionOwner;
 use crate::{Connection, Error, MockStream, MockTarget, Session, Target, Watch};
 
 /// Opaque identity of one managed attachment within this process.
@@ -101,9 +100,24 @@ impl std::error::Error for RuntimeError {
 }
 
 #[derive(Debug)]
+enum Publication {
+    Opening(mpsc::Sender<Result<SessionId, RuntimeError>>),
+    Ready(Session),
+}
+
+#[derive(Debug)]
 struct Managed {
-    session: Session,
+    publication: Publication,
     worker: JoinHandle<()>,
+}
+
+impl Managed {
+    fn session(&self) -> Option<&Session> {
+        match &self.publication {
+            Publication::Opening(_) => None,
+            Publication::Ready(session) => Some(session),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -113,7 +127,7 @@ struct Registry {
     failed: Option<SessionId>,
 }
 
-/// Owns independent, automatically paced mock sessions. Dropping the runtime
+/// Owns independent, automatically paced sessions. Dropping the runtime
 /// requests close. Use [`Self::shutdown`] to also wait for worker completion.
 ///
 /// ```
@@ -174,8 +188,19 @@ impl Runtime {
     /// # Errors
     /// Fails for a disconnected target, exhausted IDs or a thread creation error.
     pub fn attach_mock(&self, target: MockTarget) -> Result<SessionId, RuntimeError> {
-        let owner = target.into_owner();
-        let session = owner.open().map_err(RuntimeError::Target)?;
+        self.start_worker(move |_| {
+            let owner = target.into_owner();
+            Ok((owner.open()?, move || owner.run_mock()))
+        })
+    }
+
+    /// Register the join handle before setup. Only publish a usable session.
+    /// The factory and its returned loop both run on the device thread.
+    pub(crate) fn start_worker<S, F>(&self, setup: S) -> Result<SessionId, RuntimeError>
+    where
+        S: FnOnce(&dyn Fn() -> bool) -> Result<(Session, F), Error> + Send + 'static,
+        F: FnOnce(),
+    {
         let local = self
             .next
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -184,29 +209,70 @@ impl Runtime {
             runtime: self.instance,
             local,
         };
-        // Publish the join handle before the worker can sample or retire itself.
-        // Thread creation failure drops the target outside the registry lock.
-        let (start, ready) = mpsc::sync_channel::<SessionOwner>(1);
+        let (send, ready) = mpsc::channel();
+        // Keep setup (and any destructors it owns) outside the registry lock,
+        // including on a thread creation failure.
+        let (start, receive) = mpsc::sync_channel::<S>(1);
         let registry = Arc::downgrade(&self.registry);
         let worker = thread::Builder::new()
             .name(format!("verlet-{id}"))
             .spawn(move || {
-                let _retire = Retire { id, registry };
-                if let Ok(owner) = ready.recv() {
-                    owner.run_mock();
+                let retire = Retire { id, registry };
+                let Ok(setup) = receive.recv() else { return };
+                let cancelled = || {
+                    retire.registry.upgrade().is_none_or(|registry| {
+                        registry.lock().expect("runtime registry poisoned").stopped
+                    })
+                };
+                if cancelled() {
+                    return;
                 }
+                let result = setup(&cancelled);
+                let Some(registry) = retire.registry.upgrade() else {
+                    return;
+                };
+                let mut state = registry.lock().expect("runtime registry poisoned");
+                let Some(managed) = state.sessions.get_mut(&id) else {
+                    // Shutdown removed the opening and woke the caller.
+                    drop(state);
+                    return;
+                };
+                let Publication::Opening(reply) = &managed.publication else {
+                    unreachable!("a worker publishes exactly once")
+                };
+                let (session, run) = match result {
+                    Ok(started) => started,
+                    Err(error) => {
+                        let _ = reply.send(Err(RuntimeError::Target(error)));
+                        return;
+                    }
+                };
+                session.shared.set_id(id);
+                let _ = reply.send(Ok(id));
+                managed.publication = Publication::Ready(session);
+                drop(state);
+                drop(registry);
+                run();
             })
             .map_err(|error| RuntimeError::WorkerStart(error.kind()))?;
-        session.shared.set_id(id);
-        self.registry
-            .lock()
-            .expect("runtime registry poisoned")
-            .sessions
-            .insert(id, Managed { session, worker });
+        let mut state = self.registry.lock().expect("runtime registry poisoned");
+        if state.stopped {
+            return Err(RuntimeError::Stopped);
+        }
+        state.sessions.insert(
+            id,
+            Managed {
+                publication: Publication::Opening(send),
+                worker,
+            },
+        );
+        drop(state);
         start
-            .send(owner)
+            .send(setup)
             .map_err(|_| RuntimeError::WorkerPanicked(id))?;
-        Ok(id)
+        ready
+            .recv()
+            .unwrap_or(Err(RuntimeError::WorkerPanicked(id)))
     }
 
     /// Supply frames to a managed mock stream without holding a reader slot.
@@ -244,7 +310,12 @@ impl Runtime {
         );
         drop(state);
         for managed in previous.sessions.values() {
-            managed.session.shared.disconnect();
+            match &managed.publication {
+                Publication::Opening(reply) => {
+                    let _ = reply.send(Err(RuntimeError::Stopped));
+                }
+                Publication::Ready(session) => session.shared.disconnect(),
+            }
         }
         previous
     }
@@ -254,8 +325,12 @@ impl Runtime {
     ///
     /// # Errors
     /// Reports the first observed worker panic after waiting for the others.
-    pub fn shutdown(self) -> Result<(), RuntimeError> {
+    /// A second shutdown request returns [`RuntimeError::Stopped`].
+    pub fn shutdown(&self) -> Result<(), RuntimeError> {
         let mut registry = self.stop();
+        if registry.stopped {
+            return Err(RuntimeError::Stopped);
+        }
         for (id, managed) in registry.sessions {
             if managed.worker.thread().id() != thread::current().id()
                 && managed.worker.join().is_err()
@@ -314,7 +389,7 @@ impl Client {
     }
 
     fn lookup(&self, id: SessionId) -> Result<Session, RuntimeError> {
-        self.inspect(|r| r.sessions.get(&id).map(|m| m.session.clone()))?
+        self.inspect(|r| r.sessions.get(&id).and_then(Managed::session).cloned())?
             .ok_or(RuntimeError::UnknownSession(id))
     }
 
@@ -339,7 +414,7 @@ impl Client {
         let entries: Vec<_> = self.inspect(|r| {
             r.sessions
                 .iter()
-                .map(|(&id, managed)| (id, managed.session.clone()))
+                .filter_map(|(&id, managed)| Some((id, managed.session()?.clone())))
                 .collect()
         })?;
         Ok(entries
@@ -369,7 +444,7 @@ impl Client {
             .collect())
     }
 
-    /// List the virtual connections supplied by currently managed mocks.
+    /// List connections supplied by currently managed sessions.
     /// This never probes USB or opens a device.
     ///
     /// # Errors

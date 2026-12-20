@@ -3,8 +3,8 @@
 The host implements one open connection per `MockTarget` or [`ProbeTarget`](probe-rs.md).
 The [owner](../crates/verlet-core/src/owner.rs) and [operation plans](../crates/verlet-core/src/provider.rs)
 are private to `verlet-core`. The current probe driver serializes memory
-access in process. The [host runtime](runtime.md) manages mock acquisition and
-client lifetimes in process. RTT and the local service are
+access in process. The [host runtime](runtime.md) manages probe and mock acquisition
+and client lifetimes in process. RTT and the local service are
 planned extensions.
 
 ## One owner per open interface
@@ -36,9 +36,9 @@ also invalidates all old routes and write permissions.
 
 The probe driver reserves the selected interface before opening it. Call
 `ProbeTarget::open` to share that owner. A second `ProbeTarget::attach` on the
-same selector fails while it is busy. Runtime clients share a mock attachment by
-opening its session ID. For future managed probes, keep the reservation
-until the driver has released the interface. Flashing and core control will need exclusive access through
+same selector fails while it is busy. Runtime clients share either kind of
+attachment by opening its session ID. The managed probe worker holds the
+reservation until it has released the interface. Flashing and core control will need exclusive access through
 that owner. Leave active captures running if the request cannot be granted.
 
 ## What crosses the boundary
@@ -191,5 +191,5 @@ check that disconnect releases a callback that captured a session. The
 selection, history, gaps and stale producers through the public API.
 
 Mock callbacks are synchronous. Either a test or a runtime worker drives
-the clock. The probe worker, cross-process ownership in `verletd`, multiple interfaces per target and a
-public provider API remain future work.
+the clock. Cross-process ownership in `verletd`, multiple interfaces per target
+and a public provider API remain future work.

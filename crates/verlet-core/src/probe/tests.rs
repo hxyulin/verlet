@@ -216,3 +216,283 @@ fn each_read_is_fresh_and_each_shared_deadline_transfers_once() {
     assert_eq!(target.next_poll_in(), None);
     drop(fake("counts", AttachMode::MemAp, vec![signal(RAM)]).unwrap());
 }
+
+use crate::Receive;
+use std::sync::mpsc;
+use std::thread;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn layout() -> ProbeLayout {
+    ProbeLayout::new("board".parse().unwrap(), CHIP, vec![signal(RAM)]).unwrap()
+}
+
+fn managed(
+    runtime: &Runtime,
+    layout: ProbeLayout,
+    serial: &str,
+    mode: AttachMode,
+) -> Result<SessionId, RuntimeError> {
+    runtime.attach_with(
+        layout,
+        selector(serial),
+        NonZeroU32::new(1000).unwrap(),
+        mode,
+        |_| Ok(FakeProbe::with_mocked_core().into_probe()),
+    )
+}
+
+fn wait_for(condition: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(
+            start.elapsed() < WAIT,
+            "worker did not reach expected state"
+        );
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn managed_modes_share_one_lease_with_direct_owners_and_reopen_with_new_identity() {
+    let runtime = Runtime::new();
+    let other = Runtime::new();
+    let client = runtime.client();
+    let mut previous = None;
+    for mode in [AttachMode::MemAp, AttachMode::Debug] {
+        let id = managed(&runtime, layout(), "managed", mode).unwrap();
+        assert_ne!(previous, Some(id));
+        previous = Some(id);
+        let session = client.open(id).unwrap();
+        let speed = signal(RAM).id;
+        assert_eq!(session.read(&speed).unwrap().value, Value::F32(0.0));
+        let mut reader = client.open(id).unwrap().watch(&speed, 1).unwrap();
+        assert!(
+            matches!(reader.recv_timeout(WAIT), Ok(Receive::Event(WatchEvent::Sample(s))) if s.value == Value::F32(0.0))
+        );
+        assert_eq!(
+            managed(&other, layout(), "managed", mode),
+            Err(RuntimeError::Target(Error::ProbeBusy))
+        );
+        assert_eq!(
+            fake("managed", mode, vec![signal(RAM)]).unwrap_err(),
+            Error::ProbeBusy
+        );
+        runtime.detach(id).unwrap();
+        assert_eq!(
+            session.read(&speed).unwrap_err(),
+            Error::Source(SourceError::Disconnected)
+        );
+        wait_for(|| client.sessions().unwrap().is_empty());
+        assert_eq!(
+            client.open(id).unwrap_err(),
+            RuntimeError::UnknownSession(id)
+        );
+        drop(fake("managed", mode, vec![signal(RAM)]).unwrap());
+    }
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn shutdown_during_setup_cancels_publication_and_keeps_the_lease_until_return() {
+    let runtime = Runtime::new();
+    let (started, entered) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            runtime.attach_with(
+                layout(),
+                selector("opening"),
+                NonZeroU32::new(1000).unwrap(),
+                AttachMode::Debug,
+                move |_| {
+                    started.send(()).unwrap();
+                    resume.recv_timeout(WAIT).unwrap();
+                    Ok(FakeProbe::with_mocked_core().into_probe())
+                },
+            )
+        });
+        entered.recv_timeout(WAIT).unwrap();
+        assert!(runtime.client().sessions().unwrap().is_empty());
+        let stop = scope.spawn(|| runtime.shutdown());
+        assert_eq!(start.join().unwrap(), Err(RuntimeError::Stopped));
+        assert_eq!(
+            fake("opening", AttachMode::Debug, vec![signal(RAM)]).unwrap_err(),
+            Error::ProbeBusy
+        );
+        release.send(()).unwrap();
+        stop.join().unwrap().unwrap();
+    });
+    assert_eq!(
+        managed(&runtime, layout(), "opening", AttachMode::Debug),
+        Err(RuntimeError::Stopped)
+    );
+    drop(fake("opening", AttachMode::MemAp, vec![signal(RAM)]).unwrap());
+}
+
+#[test]
+fn failed_setup_and_transport_loss_release_the_interface_and_require_reopening() {
+    let runtime = Runtime::new();
+    let speed = signal(RAM).id;
+    let serial = "recover";
+    let result = runtime.attach_with(
+        layout(),
+        selector(serial),
+        NonZeroU32::new(1000).unwrap(),
+        AttachMode::MemAp,
+        |_| Err(failed("open failed")),
+    );
+    assert_eq!(result, Err(RuntimeError::Target(failed("open failed"))));
+    assert!(runtime.client().sessions().unwrap().is_empty());
+    let mut device = layout();
+    let mut loss = signal(RAM + 4);
+    loss.id = "loss".parse().unwrap();
+    loss.register(&mut device.owner, || Err(SourceError::Disconnected))
+        .unwrap();
+    let first = managed(&runtime, device, serial, AttachMode::MemAp).unwrap();
+    let old = runtime.client().open(first).unwrap();
+    let mut watch = old.watch(&speed, 1).unwrap();
+    assert!(matches!(
+        watch.recv_timeout(WAIT),
+        Ok(Receive::Event(WatchEvent::Sample(_)))
+    ));
+    let disconnected = Error::Source(SourceError::Disconnected);
+    assert_eq!(
+        old.read(&"loss".parse().unwrap()).unwrap_err(),
+        disconnected
+    );
+    assert_eq!(watch.recv_timeout(WAIT), Err(disconnected.clone()));
+    assert_eq!(watch.recv_timeout(WAIT), Ok(Receive::Closed));
+    wait_for(|| runtime.client().sessions().unwrap().is_empty());
+    let second = managed(&runtime, layout(), serial, AttachMode::MemAp).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(old.read(&speed).unwrap_err(), disconnected);
+    assert_eq!(
+        runtime
+            .client()
+            .open(second)
+            .unwrap()
+            .read(&speed)
+            .unwrap()
+            .value,
+        Value::F32(0.0)
+    );
+    runtime.shutdown().unwrap();
+}
+
+// Instrument real managed plans. The worker must release the session lock while
+// a transfer is blocked so tests can enqueue, subscribe, advance or disconnect.
+struct Gate {
+    started: mpsc::Receiver<(&'static str, thread::ThreadId)>,
+    release: mpsc::Sender<()>,
+}
+
+fn gated(runtime: &Runtime, serial: &str) -> (Session, Gate) {
+    let (tx, started) = mpsc::channel();
+    let (release, rx) = mpsc::channel();
+    let rx = Arc::new(Mutex::new(rx));
+    let mut device = layout();
+    for name in ["read", "left", "right"] {
+        let mut item = signal(RAM);
+        item.id = name.parse().unwrap();
+        let tx = tx.clone();
+        let rx = Arc::clone(&rx);
+        item.register(&mut device.owner, move || {
+            tx.send((name, thread::current().id())).unwrap();
+            rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+            Ok(42f32.to_bits())
+        })
+        .unwrap();
+    }
+    let id = runtime
+        .attach_with(
+            device,
+            selector(serial),
+            NonZeroU32::new(1000).unwrap(),
+            AttachMode::MemAp,
+            move |_| {
+                tx.send(("open", thread::current().id())).unwrap();
+                Ok(FakeProbe::with_mocked_core().into_probe())
+            },
+        )
+        .unwrap();
+    (
+        runtime.client().open(id).unwrap(),
+        Gate { started, release },
+    )
+}
+
+#[test]
+fn bounded_admission_and_shutdown_wake_queued_and_in_flight_callers() {
+    let runtime = Runtime::new();
+    let (session, gate) = gated(&runtime, "pressure");
+    let read = || session.read(&"read".parse().unwrap()).map(|r| r.value);
+    thread::scope(|scope| {
+        let active = scope.spawn(read);
+        let (_, worker) = gate.started.recv_timeout(WAIT).unwrap();
+        assert_eq!(gate.started.recv_timeout(WAIT).unwrap(), ("read", worker));
+        let pending: Vec<_> = (0..32).map(|_| scope.spawn(read)).collect();
+        wait_for(|| session.shared.queued_reads() == 32);
+        assert_eq!(read(), Err(Error::QueueFull));
+        let stop = scope.spawn(|| runtime.shutdown());
+        for request in pending.into_iter().chain([active]) {
+            assert_eq!(
+                request.join().unwrap(),
+                Err(Error::Source(SourceError::Disconnected))
+            );
+        }
+        assert!(gate.started.try_recv().is_err());
+        assert_eq!(
+            fake("pressure", AttachMode::MemAp, vec![signal(RAM)]).unwrap_err(),
+            Error::ProbeBusy
+        );
+        gate.release.send(()).unwrap();
+        stop.join().unwrap().unwrap();
+    });
+    drop(fake("pressure", AttachMode::MemAp, vec![signal(RAM)]).unwrap());
+}
+
+#[test]
+fn worker_alternates_reads_and_due_polls_and_rotates_across_subscriptions() {
+    let runtime = Runtime::new();
+    let (session, gate) = gated(&runtime, "fairness");
+    let (opened, worker) = gate.started.recv_timeout(WAIT).unwrap();
+    assert_eq!(opened, "open");
+    assert_ne!(worker, thread::current().id());
+    let read = || session.read(&"read".parse().unwrap()).map(|r| r.value);
+    thread::scope(|scope| {
+        let reads: Vec<_> = (0..3).map(|_| scope.spawn(read)).collect();
+        assert_eq!(gate.started.recv_timeout(WAIT).unwrap(), ("read", worker));
+        wait_for(|| session.shared.queued_reads() == 2);
+        let mut left = session.watch(&"left".parse().unwrap(), 1).unwrap();
+        let right = session.watch(&"right".parse().unwrap(), 1).unwrap();
+        for expected in ["left", "read", "right", "read", "left"] {
+            session
+                .shared
+                .with_driver(|driver| {
+                    let Driver::Uncached(origin) = driver else {
+                        panic!("expected host clock")
+                    };
+                    *origin -= Duration::from_secs(2);
+                    Ok(())
+                })
+                .unwrap();
+            gate.release.send(()).unwrap();
+            assert_eq!(gate.started.recv_timeout(WAIT).unwrap(), (expected, worker));
+        }
+        assert!(matches!(
+            left.poll(),
+            Ok(Some(WatchEvent::Gap {
+                reason: crate::GapReason::LatePoll,
+                ..
+            }))
+        ));
+        assert!(matches!(left.poll(), Ok(Some(WatchEvent::Sample(s))) if s.time_us >= 2_000_000));
+        for read in reads {
+            assert_eq!(read.join().unwrap(), Ok(Value::F32(42.0)));
+        }
+        drop((left, right));
+        gate.release.send(()).unwrap();
+    });
+    runtime.shutdown().unwrap();
+}

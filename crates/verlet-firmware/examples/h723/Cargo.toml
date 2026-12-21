@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "h723"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "h723"
+test = false
+bench = false
+
+[dependencies]
+cortex-m = "0.7.10"
+cortex-m-rt = { version = "0.7.7", features = ["set-vtor"] }
+panic-halt = "1"
+stm32-metapac = { version = "21", features = ["stm32h723vg", "rt"] }
+verlet-firmware = { path = "../.." }
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = true
+opt-level = "s"
+panic = "abort"

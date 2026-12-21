@@ -2,8 +2,8 @@
 
 The optional `probe-rs` feature in `verlet-core` supports two explicit ways
 to attach over SWD. Neither is the default. Both use the same typed RAM
-reader. Only fake probes have been tested. The choice for live control
-stays open until we can measure the effect on the board.
+reader. We tested both modes on an [STM32H723VG bench](../crates/verlet-firmware/examples/h723/)
+with a J-Link OB at 1 MHz SWD. The choice for live control stays open.
 
 - `AttachMode::MemAp` opens the Arm memory access port without starting a
   core debug session. It cannot use devices that need extra core setup.
@@ -31,6 +31,20 @@ For a motor controller, a pause can separate sampling the clock from queuing
 a CAN command. A reply deadline based on that old timestamp may already have
 expired when the command enters the queue. Keep the firmware's queue-time
 timestamp even if the host no longer asks the MCU to halt.
+
+### What we measured on OmniCtrl 2 Pro
+
+The first MEM-AP sample after reset already showed 43 missed 1 ms periods
+and a maximum update interval of 44,530 µs. The count stayed at 43 across
+11 MEM-AP sessions. We then alternated five standard debug sessions with
+five MEM-AP checks. Each debug session added 81 to 83 missed periods,
+including the interval through close. Four more MEM-AP sessions left the
+count at 454. The maximum stayed at 44,530 µs throughout.
+
+Both AXI words advanced between the surrounding DTCM heartbeat reads in
+all 25 sessions with D-cache enabled. These sequential reads cannot prove
+cache coherence. The timer measures firmware update intervals. It cannot
+identify the cause of a pause or exclude stalls shorter than a period.
 
 ### What the prototype showed
 

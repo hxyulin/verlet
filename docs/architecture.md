@@ -102,7 +102,7 @@ Support Windows, macOS and Linux from the first working session.
 
 The [host session runtime](runtime.md) manages probe and mock owners in process
 and drives acquisition independently of readers. Later, an on-demand local
-service, `verletd`, will host the runtime for clients in separate processes.
+service, [`verletd`](daemon.md), will host the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
 sockets on macOS and Linux and named pipes on Windows.
 

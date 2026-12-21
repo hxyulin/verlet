@@ -1,7 +1,7 @@
 use crate::{charts::Side, model::Snapshot, reader::time};
 use rxui::{
     CustomElement, CustomPrepare, ElementInfo, UiError,
-    drawing::{LineCap, LineDraw, PaintSession},
+    drawing::{LineCap, LineDraw, PaintSession, Rect, ShapeDraw},
 };
 use std::sync::Arc;
 use verlet_core::{Value, WatchEvent};
@@ -30,7 +30,7 @@ impl Window {
     }
 }
 
-fn number(v: &Value, base: u64) -> Option<f64> {
+pub fn number(v: &Value, base: u64) -> Option<f64> {
     let n = match v {
         Value::U64(n) => return Some((i128::from(*n) - i128::from(base)) as f64),
         Value::F32(n) if n.is_finite() => f64::from(*n),
@@ -54,6 +54,9 @@ fn value(event: &WatchEvent) -> Option<&Value> {
 }
 
 pub fn nearest(events: &[WatchEvent], us: u64) -> Option<&WatchEvent> {
+    if us > time(events.last()?) {
+        return None;
+    }
     let idx = events.partition_point(|e| time(e) <= us);
     let left = events.get(idx.checked_sub(1)?)?;
     if time(left) == us || value(left).is_none() {
@@ -173,11 +176,21 @@ struct Paths {
 }
 
 #[derive(PartialEq)]
+pub struct Guides {
+    pub at: [u64; 2],
+    pub active: usize,
+    pub colors: [Color; 2],
+    pub points: Vec<(usize, u64)>,
+    pub levels: Vec<(f32, Color)>,
+}
+
+#[derive(PartialEq)]
 pub struct Plot {
     paths: Paths,
     pub left: Axis,
     pub right: Axis,
     cursor: Option<f64>,
+    pub guides: Option<Guides>,
 }
 
 pub fn visible(data: &Snapshot, window: Window) -> &[WatchEvent] {
@@ -212,6 +225,7 @@ impl Plot {
                 warning,
             },
             cursor,
+            guides: None,
         }
     }
 }
@@ -308,7 +322,89 @@ impl CustomElement for Plot {
         element: &ElementInfo<'_>,
         paint: &mut PaintSession<'_, '_>,
     ) -> Result<(), UiError> {
+        let b = element.content_bounds;
+        let window = self.paths.window;
+        let x_at = |t| b.x + window.x(t) * b.width;
+        let contains = |t| t >= window.start && t <= window.at(1.);
+        if let Some(g) = &self.guides {
+            let [a, d] = g.at.map(|t| x_at(t.clamp(window.start, window.at(1.))));
+            let mut fill = g.colors[0];
+            fill[3] = 0.11;
+            if a != d {
+                paint.draw_shape(ShapeDraw::rect(
+                    Rect::new(a.min(d), b.y, (a - d).abs(), b.height),
+                    fill,
+                ))?;
+            }
+        }
         paint.draw_lines(&state.lines)?;
+        let mut dot = |index: usize, us: u64, r: f32| -> Result<(), UiError> {
+            let s = &self.paths.series[index];
+            let axis = if s.side == Side::Left {
+                self.left
+            } else {
+                self.right
+            };
+            if let Some(e) = nearest(&s.data.0, us)
+                && contains(time(e))
+                && let Some(v) = value(e).and_then(|v| number(v, axis.base))
+            {
+                let y = b.y + ((axis.high - v) / (axis.high - axis.low)) as f32 * b.height;
+                paint.draw_shape(ShapeDraw::ellipse(
+                    Rect::new(x_at(time(e)) - r, y - r, 2. * r, 2. * r),
+                    s.ink,
+                ))?;
+            }
+            Ok(())
+        };
+        for i in 0..self.paths.series.len() {
+            if let Some(g) = &self.guides {
+                for us in g.at {
+                    if contains(us) {
+                        dot(i, us, 3.5)?;
+                    }
+                }
+                for &(which, us) in &g.points {
+                    if which == i && contains(us) {
+                        dot(i, us, 5.)?;
+                    }
+                }
+            } else if let Some(f) = self.cursor {
+                dot(i, window.at(f), 3.)?;
+            }
+        }
+        if let Some(g) = &self.guides {
+            for i in [1 - g.active, g.active] {
+                let us = g.at[i];
+                if !contains(us) {
+                    continue;
+                }
+                let x = x_at(us);
+                let color = g.colors[i];
+                let width = if i == g.active { 2. } else { 1. };
+                paint
+                    .draw_line(LineDraw::new([x, b.y], [x, b.y + b.height], color).width(width))?;
+                paint.draw_shape(ShapeDraw::rounded_rect(
+                    Rect::new(x - 6., b.y, 12., 7.),
+                    2.,
+                    color,
+                ))?;
+            }
+            for &(_, us) in &g.points {
+                if !contains(us) {
+                    continue;
+                }
+                let x = x_at(us);
+                paint.draw_line(LineDraw::new([x, b.y], [x, b.y + b.height], element.color))?;
+            }
+            for &(f, color) in &g.levels {
+                if !(0.0..=1.0).contains(&f) {
+                    continue;
+                }
+                let y = b.y + f * b.height;
+                paint.draw_line(LineDraw::new([b.x, y], [b.x + b.width, y], color))?;
+            }
+        }
         if let Some(fraction) = self.cursor {
             let b = element.content_bounds;
             let x = b.x + fraction as f32 * b.width;

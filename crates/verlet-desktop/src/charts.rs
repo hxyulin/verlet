@@ -1,5 +1,6 @@
 //! Tab-local layout. Signal IDs address the immutable discovery tree or file
 //! catalog, never the mutable watch list. Undo holds no readers or samples.
+use crate::measure::{Metric, Selection};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
 
@@ -31,13 +32,14 @@ pub struct Trace {
     pub color: usize,
     pub label: String,
     pub hidden: bool,
+    pub pins: Vec<Metric>,
 }
 
 impl Trace {
     fn new(source: Source, original: Option<Trace>, side: Side) -> Self {
-        let (color, label) = original
-            .map(|t| (t.color, t.label))
-            .unwrap_or_else(|| (source.id.0 % 5, String::new()));
+        let (color, label, pins) = original
+            .map(|t| (t.color, t.label, t.pins))
+            .unwrap_or_else(|| (source.id.0 % 5, String::new(), vec![]));
         Self {
             signal: source.id,
             unit: source.unit,
@@ -45,6 +47,7 @@ impl Trace {
             color,
             label,
             hidden: false,
+            pins,
         }
     }
 }
@@ -134,6 +137,7 @@ pub struct Charts {
     history: VecDeque<Layout>,
     next_id: usize,
     pub document: crate::workspace::Document,
+    pub selection: Option<Selection>,
     pub cursor: Option<(ClockSource, f64, Option<ChartId>)>,
     pub menu: Option<Menu>,
     pub input: String,
@@ -151,6 +155,7 @@ pub enum Edit {
     Toggle(ChartId, SignalId),
     Solo(ChartId, SignalId),
     Color(ChartId, SignalId, usize),
+    Pin(ChartId, SignalId, Metric),
     Remove(ChartId, SignalId),
     Duplicate(ChartId),
     Reorder(ChartId, isize),
@@ -224,6 +229,7 @@ impl Charts {
                 continue;
             }
             self.layout = layout;
+            self.check_focus();
             self.menu = None;
             self.error = None;
             self.cursor = None;
@@ -234,6 +240,7 @@ impl Charts {
     // Removing a reader or changing its time base invalidates references
     // even in layouts that are currently only reachable through undo.
     pub fn forget(&mut self, id: SignalId) {
+        self.selection = None;
         for layout in self.history.iter_mut().chain([&mut self.layout]) {
             for c in &mut layout.charts {
                 c.remove(id);
@@ -263,6 +270,18 @@ impl Charts {
         }
     }
 
+    fn check_focus(&mut self) {
+        if let Some(s) = &self.selection
+            && !self.list().iter().any(|c| {
+                c.id == s.focus.chart
+                    && c.shows(s.focus.signal)
+                    && self.maximized().is_none_or(|id| id == c.id)
+            })
+        {
+            self.selection = None;
+        }
+    }
+
     pub fn edit(&mut self, edit: Edit) -> Result<(), String> {
         let before = self.layout.clone();
         let result = self.apply(edit).and_then(|_| self.layout.check_limits());
@@ -275,6 +294,7 @@ impl Charts {
                 self.history.pop_front();
             }
             self.history.push_back(before);
+            self.check_focus();
         }
         self.menu = None;
         self.error = None;
@@ -368,6 +388,14 @@ impl Charts {
                 layout.trace(c, id)?;
                 let chart = layout.chart(c)?;
                 chart.solo = (chart.solo != Some(id)).then_some(id);
+            }
+            Pin(c, id, metric) => {
+                let pins = &mut layout.trace(c, id)?.pins;
+                if pins.contains(&metric) {
+                    pins.retain(|m| *m != metric);
+                } else {
+                    pins.push(metric);
+                }
             }
             Color(c, id, color) => layout.trace(c, id)?.color = color,
             Remove(c, id) => layout.chart(c)?.remove(id),

@@ -151,9 +151,17 @@ impl<'a> Active<'a> {
                 range: "auto".into(),
             };
             let mut traces = vec![];
+            let mut measurements = vec![];
             for t in &c.traces {
+                let signal = names.get(&t.signal).ok_or("Missing chart signal")?.clone();
+                if !t.pins.is_empty() {
+                    measurements.push(format::Pins {
+                        signal: signal.clone(),
+                        metrics: t.pins.clone(),
+                    });
+                }
                 traces.push(Placement {
-                    signal: names.get(&t.signal).ok_or("Missing chart signal")?.clone(),
+                    signal,
                     label: t.label.clone(),
                     axis: t.side,
                     color: COLORS[t.color].into(),
@@ -168,6 +176,7 @@ impl<'a> Active<'a> {
                 left: axis(c.axis(Side::Left).ok_or("Missing left axis")?),
                 right: c.axis(Side::Right).map(axis),
                 traces,
+                measurements,
             });
         }
         let name = original.map(|f| f.name.clone()).unwrap_or_else(|| {

@@ -51,6 +51,18 @@ fn native_controls_and_charts() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert!(ui.click("measure").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.frozen));
+    assert!(ui.click("handle-A").unwrap());
+    let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
+    key(&mut ui, rxui::KeyboardKey::ArrowRight);
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
+        [before[0] + 10_000, before[1]]
+    );
+    assert!(ui.click("measure").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.frozen));
+    assert!(ui.click("freeze").unwrap());
     assert!(ui.click("freeze").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
     ui.resize([960, 660]);
@@ -63,6 +75,73 @@ fn native_controls_and_charts() {
     assert!(window.focus_next(false));
     assert!(window.activate_focused(runtime).unwrap());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list()[0].traces.len()), 2);
+    let rect = ui.element("chart-1").unwrap().unwrap().content_bounds;
+    let pos = |x: f32| [rect.x + rect.width * x, rect.y + rect.height * 0.5];
+    let modifiers = rxui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    ui.pointer(rxui::PointerEvent::Down {
+        position: pos(0.04),
+        button: rxui::PointerButton::Primary,
+        modifiers,
+    })
+    .unwrap();
+    ui.pointer(rxui::PointerEvent::Motion {
+        position: pos(0.14),
+        modifiers,
+    })
+    .unwrap();
+    ui.pointer(rxui::PointerEvent::Up {
+        position: pos(0.14),
+        button: rxui::PointerButton::Primary,
+        modifiers,
+    })
+    .unwrap();
+    let range = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
+    assert!(range[1] > range[0], "{range:?} rect {rect:?}");
+    key(&mut ui, rxui::KeyboardKey::ArrowLeft);
+    let adjusted = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
+    assert_eq!(adjusted, [range[0], range[1] - 10_000]);
+    assert!(ui.click(format!("trace-1-{current}")).unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
+        adjusted
+    );
+    assert!(ui.click("maximum").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click("measure-more").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click(format!("pin-1-{current}-Mean")).unwrap());
+    assert!(ui.click("marker-name").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("start".into()))
+        .unwrap();
+    assert!(ui.click("mark-point").unwrap());
+    assert!(ui.click("measure-more").unwrap());
+    assert!(ui.click("reference-value").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("1.6".into()))
+        .unwrap();
+    assert!(ui.click("add-reference").unwrap());
+    assert!(ui.read(|d| {
+        d.tabs[0]
+            .work
+            .charts
+            .selection
+            .as_ref()
+            .unwrap()
+            .notes
+            .len()
+            == 2
+    }));
+    ui.render().unwrap();
+    assert!(ui.click("measure-more").unwrap());
+    assert!(ui.click("close-measures").unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.list()[0].traces[1].pins.clone()),
+        [measure::Metric::Mean]
+    );
+    assert!(ui.click("measure").unwrap());
+    ui.click("undo-chart").unwrap();
     assert!(ui.click(format!("trace-1-{current}")).unwrap());
     assert!(ui.click("move-0").unwrap());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
@@ -461,7 +540,12 @@ fn native_controls_for_offline_replay() {
         "Motor"
     );
     ui.click("play").unwrap();
+    assert!(ui.click("measure").unwrap());
+    assert!(ui.read(|d| !d.media.files[0].playing(Instant::now())
+        && d.media.files[0].charts.selection.is_some()));
     ui.render().unwrap();
+    ui.click("next").unwrap();
+    assert!(ui.read(|d| d.media.files[0].charts.selection.is_none()));
     ui.click("close-file").unwrap();
     assert!(ui.read(|d| d.media.files.is_empty() && d.tabs.is_empty()));
     ui.render().unwrap();

@@ -28,7 +28,18 @@ fn schema_rejects_unimplemented_features_and_invalid_references() {
         ("type = \"f32\"", "type = \"f64\""),
         ("field = \"current\"", "index = -1"),
         ("axis = \"right\"", "axis = \"left\""),
-        ("height = 1", "height = 1\nmeasurements = []"),
+        (
+            "height = 1",
+            "height = 1\nmeasurements = [{signal = \"unknown\", metrics = [\"min\"]}]",
+        ),
+        (
+            "height = 1",
+            "height = 1\nmeasurements = [{signal = \"speed\", metrics = [\"min\", \"min\"]}]",
+        ),
+        (
+            "height = 1",
+            "height = 1\nmeasurements = [{signal = \"speed\", metrics = [\"fft\"]}]",
+        ),
         ("version = 1", "version = 1\nrun = true"),
     ] {
         assert!(File::parse(&EXAMPLE.replace(from, to)).is_err(), "{to}");
@@ -56,6 +67,9 @@ fn live_round_trip_and_close_keep_the_original_session_running() {
         .edit(Edit::Place(current.clone(), Some(first)))
         .unwrap();
     w.charts.edit(Edit::Toggle(first, current.id)).unwrap();
+    w.charts
+        .edit(Edit::Pin(first, current.id, crate::measure::Metric::Mean))
+        .unwrap();
     w.charts
         .edit(Edit::Rename(first, Some(current.id), "Motor #1".into()))
         .unwrap();

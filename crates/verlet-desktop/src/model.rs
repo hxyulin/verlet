@@ -324,6 +324,7 @@ impl Workspace {
         self.host_offset = 0;
         self.target_offset = 0;
         self.charts.cursor = None;
+        self.charts.selection = None;
         self.dragging = None;
     }
 

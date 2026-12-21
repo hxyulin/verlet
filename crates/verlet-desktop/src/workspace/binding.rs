@@ -264,6 +264,12 @@ impl Preview {
                         .ok_or("Unknown color")?,
                     label: t.label.clone(),
                     hidden: !t.visible,
+                    pins: panel
+                        .measurements
+                        .iter()
+                        .find(|m| m.signal == t.signal)
+                        .map(|m| m.metrics.clone())
+                        .unwrap_or_default(),
                 });
             }
             let clock = loaded.file.signals[&panel.traces[0].signal].domain()?;

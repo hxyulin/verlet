@@ -231,6 +231,14 @@ impl Board<'_> {
             .fill_width()
             .gap(3.)
             .child(self.rename(cx, c, Some(signal)))
+            .child(
+                quiet("Measure")
+                    .key("measure-trace")
+                    .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
+                    .on_click(
+                        cx.listener(move |app, _, _| app.start_measure(Some((id, signal)), None)),
+                    ),
+            )
             .child(colors)
             .child(action(
                 cx,

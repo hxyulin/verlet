@@ -18,6 +18,9 @@ and current charts. Choose **+ Trace** on the speed chart and select current
 to overlay it on the right axis. **Freeze** holds the charts while **Latest**
 keeps updating. Choose **Live** to follow incoming samples again.
 
+Shift-drag across a plot to [measure an interval](docs/desktop.md#measure-a-time-interval).
+Choose **More** to compare traces and pin statistics below the charts.
+
 Choose **Workspace → Save as** to reuse a layout on a live session or an
 MCAP recording. Try the [motor workspace](docs/examples/motor.verlet.toml).
 

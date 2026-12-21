@@ -107,7 +107,20 @@ coverage. Do not impute missing values. Use exact integer comparisons and
 differences for counters, with an explicit rounding policy for aggregates.
 Empty ranges display an explanation. One sample has no period.
 
+The [desktop controls](desktop.md#measure-a-time-interval) use the
+[measurement engine](../crates/verlet-desktop/src/measure.rs). It computes
+over the retained observations. Integer extrema, sums and differences
+remain exact. Integer means and midranges round to six decimal places,
+with ties away from zero. RMS and population deviation use floating point.
+For integer deviation, subtract the first integer before conversion.
+Boolean values count as zero or one. The arithmetic mean weights each
+sample equally. A missing endpoint, a gap or a non-finite sample marks
+the result partial. Missing counts include gap records starting inside
+the interval.
+
 ### Find oscillations
+
+This section describes planned analysis beyond the cursor reciprocal.
 
 **Analyze → Frequency** uses the focused trace and A–B, or the visible
 interval if no cursors are set. Start with repeating rising crossings at

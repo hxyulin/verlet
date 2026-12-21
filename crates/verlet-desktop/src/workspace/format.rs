@@ -145,6 +145,14 @@ pub struct Panel {
     pub left: Axis,
     pub right: Option<Axis>,
     pub traces: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<Pins>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pins {
+    pub signal: String,
+    pub metrics: Vec<crate::measure::Metric>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +251,22 @@ impl File {
                 }
                 if t.visible {
                     visible.insert(&t.signal);
+                }
+            }
+            let mut pinned = HashSet::new();
+            for (j, pin) in c.measurements.iter().enumerate() {
+                if !seen.contains(&pin.signal)
+                    || !pinned.insert(&pin.signal)
+                    || pin.metrics.is_empty()
+                    || pin
+                        .metrics
+                        .iter()
+                        .enumerate()
+                        .any(|(k, m)| pin.metrics[..k].contains(m))
+                {
+                    return Err(format!(
+                        "{at}.measurements[{j}]: expected one list of unique metrics for an existing trace"
+                    ));
                 }
             }
             for side in [Side::Left, Side::Right] {

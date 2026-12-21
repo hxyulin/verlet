@@ -35,6 +35,7 @@ signals. Live watches also count against the app-wide 32-row limit.
 | `time_groups` | Default span in microseconds from 100,000 through 10,000,000. Host and target clocks stay separate. |
 | `charts` | ID, title, time group, height from 1 to 4, left and optional right axes with automatic ranges, and ordered traces. |
 | `traces` | Signal name, optional label, left or right axis, color and initial visibility. Colors are blue, teal, amber, purple and pink. |
+| `measurements` | Optional chart entries with a trace's signal name and the unique metrics pinned to that trace. |
 | `extensions` | Optional application-specific TOML data. The desktop preserves this table without interpreting it. |
 
 A missing binding means automatic selection. Live saves include watch-table
@@ -44,9 +45,17 @@ zoom, cursor, selection, frozen history, session IDs and open handles stay
 out of the file. Choose **Use … as default view** before saving to change
 the initial span.
 
+Each chart can pin `min`, `max`, `mean`, `peak_to_peak`, `rms`, `std_dev`,
+`midrange` and `count`. For example, place this line inside a chart that
+contains `speed`.
+
+```toml
+measurements = [{ signal = "speed", metrics = ["min", "max", "mean"] }]
+```
+
 The parser rejects unsupported versions, duplicate IDs, dangling references,
 incompatible units, mixed clocks on a chart and unknown fields. Formulas,
-manual scales, line styles and pinned measurements in the
+manual scales and line styles in the
 [analysis proposal](examples/analysis.verlet.toml) are future work.
 
 ## Binding a workspace
@@ -100,6 +109,5 @@ new-run warning. The timestamp alone cannot establish file identity.
 
 Keep geometry, recent paths, pane sizes and crash recovery local. Save
 annotations and loop ranges only against an identified run and clock.
-Add [cursors and analysis](charts.md#measure-an-interval), derived signals
-and pinned measurements after the raw format. Keep comparison across runs
-as a separate step.
+Add [frequency analysis](charts.md#find-oscillations) and derived signals.
+Keep comparison across runs as a separate step.

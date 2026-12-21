@@ -86,6 +86,35 @@ watch. Removing a watch removes its traces from all charts and undo history.
 Each tab holds up to 32 charts, 64 placements, 32 visible signals and
 64 undo steps. Save edits before closing the tab.
 
+## Measure a time interval
+
+Choose **Measure** to freeze live charts or pause replay. To start on a
+particular trace, click its name and choose **Measure**. Shift-drag across
+a chart to set both cursors directly. Live acquisition, **Latest** and
+recording continue while the chart is frozen.
+
+- Drag the blue A or amber B handle to a sample. Drag the shaded interval
+  to move both. Focus a handle or the plot and use the left and right
+  arrows to step through finite samples.
+- Click another legend name to inspect the same interval on a linked
+  trace. The strip shows signed Δt and Δy, extrema, mean and sample
+  coverage. Read the actual sample times beside A and B. A gap or a
+  cursor beyond the recorded extent can leave a reading unavailable.
+- Click **Min** or **Max** to mark the first occurrence. **More** offers
+  time midpoint, midrange and a table of the linked traces. The cursor
+  reciprocal is 1 / |Δt|. It does not detect oscillations.
+- Click a metric in the table to pin it below a chart. Click a pinned
+  value to remove it. Pins use A–B during measurement and the visible
+  window otherwise. Saving the workspace keeps the metric choices.
+- Under **More**, name a point at the active cursor or enter a value
+  for a horizontal reference line. Click a marker label below the chart
+  to remove it. Each measurement session holds up to eight annotations.
+
+**Done** clears cursors and temporary annotations and leaves the view
+paused. **Live** resumes following. Playing or seeking a recording clears
+the selection. Zoom preserves the source timestamps. To select another
+part of a recording after zooming out, Shift-drag a new interval.
+
 ## Save and reopen a layout
 
 Choose **Workspace → Save as** to create a `.verlet.toml` file. To keep
@@ -97,7 +126,7 @@ choose **Apply in new tab**. Unresolved signals keep their places. Choose
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
 The [chart design](charts.md) covers planned drag gestures, scale controls,
-measurements and derived signals.
+frequency analysis and derived signals.
 
 ## Planned firmware and probe workflow
 

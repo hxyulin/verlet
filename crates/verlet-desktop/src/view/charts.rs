@@ -1,10 +1,12 @@
 //! Shared chart stack. Only the adapters below know how to acquire a window
 //! from a live watch or an indexed recording.
+mod measure;
 mod menus;
 use super::{C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, status};
 use crate::{
     Desk,
     charts::{Chart, ChartId, Charts, Edit, Menu, Side, SignalId, Trace},
+    measure::Focus,
     media::Playback,
     model::{Snapshot, Workspace},
     plot::{Axis, Plot, Series, Window, nearest, visible},
@@ -105,7 +107,20 @@ impl<'a> Board<'a> {
     pub(super) fn view(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
         let book = self.charts();
         let anchor = AnchorHandle::new();
+        let measuring = book.selection.is_some();
         let toolbar = toolbar
+            .child(
+                quiet(if measuring { "Done" } else { "Measure" })
+                    .key("measure")
+                    .disabled(!measuring && book.list().is_empty())
+                    .on_click(cx.listener(move |app, _, _| {
+                        if measuring {
+                            app.charts().selection = None;
+                        } else {
+                            app.start_measure(None, None);
+                        }
+                    })),
+            )
             .child(
                 icon_button(Icon::ROTATE_CCW)
                     .key("undo-chart")
@@ -126,6 +141,7 @@ impl<'a> Board<'a> {
             ));
         let mut stack = grow(
             column()
+                .key("chart-stack")
                 .fill_width()
                 .scroll_y()
                 .gap(10.)
@@ -138,43 +154,26 @@ impl<'a> Board<'a> {
                 .child(heading("No charts"))
                 .child(small("Choose + Chart or plot a signal from the browser."));
         }
-        let shown = || {
-            book.list()
-                .iter()
-                .filter(|c| book.maximized().is_none_or(|id| c.id == id))
-        };
-        let right = shown().any(|c| c.axis(Side::Right).is_some());
+        let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
         let mut target = None;
-        for c in shown() {
+        for c in self.shown() {
             let group = match c.clock {
                 ClockSource::Host => &mut host,
                 ClockSource::Target => &mut target,
             };
-            let mut view = *group.get_or_insert_with(|| self.viewport(c.clock));
-            // A fully stopped chart retains its own final window. A stopped
-            // trace in a moving overlay stays at its actual source timestamps.
-            if let Self::Live(w) = self {
-                let rows = || {
-                    c.traces
-                        .iter()
-                        .filter(|t| c.visible(t))
-                        .filter_map(|t| w.row(t.signal.0))
-                };
-                if !rows().any(|r| r.running()) {
-                    view.isolated = Some(c.id);
-                    view.end = rows()
-                        .filter_map(|r| r.visible().latest())
-                        .max()
-                        .unwrap_or_default();
-                    view.window = Window::new(view.end, w.span, w.offset(c.clock));
-                }
-            }
+            let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
             stack = stack.child(self.chart(cx, c, view, right, &anchor));
         }
         let mut root = panel().child(toolbar);
         if let Some(error) = &book.error {
             root = root.child(small(error.clone()).padding_x(16.).color(C::Danger));
+        }
+        if let Some(selection) = &book.selection {
+            root = root.child(self.strip(selection, cx));
+            if selection.more {
+                root = root.child(self.details(selection, cx));
+            }
         }
         root = root.child(stack);
         if let Some(menu) = book.menu {
@@ -200,6 +199,9 @@ impl<'a> Board<'a> {
             .filter(|(domain, _, isolated)| *domain == clock && *isolated == view.isolated)
             .map(|(_, x, _)| x);
         let cursor = hover.or_else(|| {
+            if self.linked(c, view).is_some() {
+                return None;
+            }
             view.playhead
                 .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
         });
@@ -242,6 +244,41 @@ impl<'a> Board<'a> {
                 &t.label
             };
             let color = ink(t.color, cx);
+            let name_button = quiet(name)
+                .key(format!("trace-{}-{}", id.0, signal.0))
+                .padding_x(2.)
+                .height(24.)
+                .text_align(TextAlign::Left)
+                .text_overflow(TextOverflow::Ellipsis);
+            let name_button = if let Some(selection) = &self.charts().selection
+                && shown
+            {
+                let focus = Focus {
+                    chart: id,
+                    signal,
+                    clock,
+                    isolated: view.isolated,
+                };
+                name_button
+                    .color(if selection.focus == focus {
+                        color
+                    } else {
+                        cx.theme().color(C::Text)
+                    })
+                    .on_click(cx.listener(move |app, _, _| {
+                        if let Some(s) = &mut app.charts().selection
+                            && s.focus.clock == clock
+                            && s.focus.isolated == focus.isolated
+                            && s.stats(signal).is_some()
+                        {
+                            s.select(focus)
+                        } else {
+                            app.start_measure(Some((id, signal)), None);
+                        }
+                    }))
+            } else {
+                self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
+            };
             let mut entry = line()
                 .gap(4.)
                 .fill_width()
@@ -262,19 +299,7 @@ impl<'a> Board<'a> {
                         cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal))),
                     ),
                 )
-                .child(grow(
-                    self.trigger(
-                        cx,
-                        anchor,
-                        Menu::Trace(id, signal),
-                        quiet(name)
-                            .key(format!("trace-{}-{}", id.0, signal.0))
-                            .padding_x(2.)
-                            .height(24.)
-                            .text_align(TextAlign::Left)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    ),
-                ));
+                .child(grow(name_button));
             if let Self::Live(w) = self
                 && let Some(r) = w.row(signal.0)
                 && !r.running()
@@ -329,13 +354,14 @@ impl<'a> Board<'a> {
             }
             legend = legend.child(entry);
         }
-        let plot = Plot::new(
+        let mut plot = Plot::new(
             series,
             window,
             cx.theme().color(C::Divider),
             cx.theme().color(C::Warning),
             cursor,
         );
+        plot.guides = self.guides(c, view, &plot, cx);
         let (left_axis, right_axis) = (plot.left, plot.right);
         let mut header = line()
             .fill_width()
@@ -401,9 +427,14 @@ impl<'a> Board<'a> {
             .key(format!("chart-{}", id.0))
             .accessibility_label(format!("Chart {} over time", id.0));
         let active = |side| c.traces.iter().any(|t| t.side == side && c.visible(t));
+        let primary = c
+            .traces
+            .iter()
+            .find(|t| c.visible(t) && !self.charts().document.missing.contains_key(&t.signal))
+            .map(|t| (c.id, t.signal));
         let mut body = grow(line().fill_width())
             .child(labels(active(Side::Left), left_axis, TextAlign::Right))
-            .child(self.interact(cx, graph, clock, view, hover));
+            .child(self.interact(cx, graph, clock, view, hover, primary));
         if right {
             body = body.child(labels(active(Side::Right), right_axis, TextAlign::Left));
         }
@@ -418,7 +449,11 @@ impl<'a> Board<'a> {
                     .font_size(11.)
                     .color(C::TextMuted)
             }));
-        column()
+        let pins = self.pins(c, view, cx);
+        if pins.is_some() {
+            extra += 24.;
+        }
+        let chart = column()
             .fill_width()
             .flex_grow(f32::from(c.height))
             .flex_basis(0.)
@@ -430,7 +465,12 @@ impl<'a> Board<'a> {
             .child(header)
             .child(legend)
             .child(body)
-            .child(ticks)
+            .child(ticks);
+        if let Some(pins) = pins {
+            chart.child(pins)
+        } else {
+            chart
+        }
     }
 
     fn interact(
@@ -440,11 +480,30 @@ impl<'a> Board<'a> {
         clock: ClockSource,
         view: Viewport,
         hover: Option<f64>,
+        primary: Option<(ChartId, SignalId)>,
     ) -> Element {
         let isolated = view.isolated;
         let end = view.end;
         let graph = graph
-            .on_key_down(cx.listener(|app, e: &KeyInput, _| {
+            .on_key_down(cx.listener(move |app, e: &KeyInput, _| {
+                if let Some(s) = &mut app.charts().selection
+                    && s.focus.clock == clock
+                    && s.focus.isolated == isolated
+                {
+                    match e.event.key {
+                        KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight => {
+                            s.step(e.event.key == KeyboardKey::ArrowRight);
+                            e.prevent_default();
+                            return;
+                        }
+                        KeyboardKey::Escape => {
+                            app.charts().selection = None;
+                            e.prevent_default();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 if e.event.key == KeyboardKey::Space && !e.event.repeat {
                     if app.media.selected.is_some() {
                         app.playback().toggle(Instant::now());
@@ -455,6 +514,12 @@ impl<'a> Board<'a> {
                 }
             }))
             .on_pointer_move(cx.listener(move |app, e: &PointerInput, _| {
+                if let Some(s) = &mut app.charts().selection
+                    && s.focus.clock == clock
+                    && s.focus.isolated == isolated
+                {
+                    s.drag_to(view.window.at(fraction(e)));
+                }
                 app.charts().cursor = Some((clock, fraction(e), isolated));
                 if app.media.selected.is_none() {
                     let w = &mut app.active().work;
@@ -488,21 +553,38 @@ impl<'a> Board<'a> {
                 }
                 e.prevent_default();
             }));
-        if matches!(self, Self::Replay(..)) {
-            return graph;
-        }
         graph
             .on_pointer_down(cx.listener(move |app, e: &PointerInput, _| {
-                if e.button == Some(PointerButton::Primary) {
+                if e.button != Some(PointerButton::Primary) {
+                    return;
+                }
+                e.capture_pointer();
+                e.focus();
+                let us = view.window.at(fraction(e));
+                let selection = app
+                    .charts()
+                    .selection
+                    .as_mut()
+                    .filter(|s| s.focus.clock == clock && s.focus.isolated == isolated);
+                if e.modifiers.shift {
+                    if let Some((chart, signal)) = primary {
+                        let signal = selection
+                            .filter(|s| s.focus.chart == chart)
+                            .map_or(signal, |s| s.focus.signal);
+                        app.start_measure(Some((chart, signal)), Some(us));
+                    }
+                } else if let Some(s) = selection {
+                    let tolerance =
+                        (view.window.span as f64 * 8. / f64::from(e.bounds.width.max(1.))) as u64;
+                    s.press(us, tolerance);
+                } else if app.media.selected.is_none() {
                     let w = &mut app.active().work;
                     w.dragging = Some(w.offset(clock));
                     w.charts.cursor = Some((clock, fraction(e), isolated));
-                    e.capture_pointer();
-                    e.focus();
                 }
             }))
-            .on_pointer_up(cx.listener(|app, _, _| app.active().work.dragging = None))
-            .on_pointer_cancel(cx.listener(|app, _, _| app.active().work.dragging = None))
+            .on_pointer_up(cx.listener(|app, _, _| app.end_drag()))
+            .on_pointer_cancel(cx.listener(|app, _, _| app.end_drag()))
     }
 }
 

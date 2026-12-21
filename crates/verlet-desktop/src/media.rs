@@ -352,6 +352,8 @@ impl Playback {
         self.started.is_some() && self.position(now) < self.recording.duration_us()
     }
     pub fn seek(&mut self, us: u64) {
+        self.charts.selection = None;
+        self.charts.cursor = None;
         self.anchor = us.min(self.recording.duration_us());
         self.started = None;
     }
@@ -369,7 +371,8 @@ impl Playback {
     }
     pub fn change_speed(&mut self, speed: f64, now: Instant) {
         let playing = self.playing(now);
-        self.seek(self.position(now));
+        self.anchor = self.position(now);
+        self.started = None;
         self.speed = speed;
         if playing {
             self.started = Some(now);
@@ -430,12 +433,26 @@ impl Playback {
         {
             return data.clone();
         }
+        let data = self.project(track, window, false);
+        track.cache.replace(Some((window, data.clone())));
+        data
+    }
+
+    // One bracketing observation on each side lets a slower trace resolve
+    // cursor values at window boundaries without extrapolating.
+    pub fn measure_history(&self, track: &Track, window: Window) -> Snapshot {
+        self.project(track, window, true)
+    }
+
+    fn project(&self, track: &Track, window: Window, bracket: bool) -> Snapshot {
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
         let start = indices.partition_point(|&i| time(&all[i].observation) < window.start);
         let end = indices.partition_point(|&i| time(&all[i].observation) <= window.at(1.));
-        let indices = &indices[start..end.min(start + LIMIT)];
-        let data = Snapshot(
+        let pad = usize::from(bracket);
+        let indices = &indices
+            [start.saturating_sub(pad)..(end + pad).min(indices.len()).min(start + LIMIT + pad)];
+        Snapshot(
             indices
                 .iter()
                 .map(|&i| {
@@ -464,9 +481,7 @@ impl Playback {
                     }
                 })
                 .collect(),
-        );
-        track.cache.replace(Some((window, data.clone())));
-        data
+        )
     }
 }
 

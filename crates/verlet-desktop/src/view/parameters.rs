@@ -62,7 +62,7 @@ impl Tab {
             }
             let editable = info.read_only.is_none();
             let blocked = !self.connected || r.busy();
-            if editable && self.work.board.is_some() {
+            if editable && info.write_binding.as_deref() == Some("debug-ram") {
                 list = list
                     .child(small("Direct RAM · bypasses firmware validation").color(C::Warning));
             }

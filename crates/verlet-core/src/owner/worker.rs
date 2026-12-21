@@ -18,6 +18,7 @@ type TransferResult = Result<Vec<(u64, Arc<Value>)>, Error>;
 pub(super) enum Request {
     One(Snapshot),
     Write(u64, Value),
+    Parameter(crate::probe::SdkPort, crate::CapabilityId, f32, f32),
     Many(Batch, Vec<Snapshot>),
 }
 
@@ -222,6 +223,21 @@ impl Interface {
 impl Request {
     fn run(self, shared: &Shared, memory: &mut dyn Memory) -> (Interface, TransferResult) {
         match self {
+            Self::Parameter(port, id, before, after) => {
+                let result = port.apply(memory, before, after);
+                let interface = match &result {
+                    Ok(()) | Err(crate::CallError::Rejected(_)) => Interface::Usable,
+                    Err(_) => Interface::Reopen,
+                };
+                (
+                    interface,
+                    result.map(|()| Vec::new()).map_err(|cause| Error::Call {
+                        id,
+                        operation: Operation::Write,
+                        cause,
+                    }),
+                )
+            }
             Self::Write(address, value) => {
                 // A store occupies one turn and is never part of a retry batch.
                 let result = memory.write(address, &value);

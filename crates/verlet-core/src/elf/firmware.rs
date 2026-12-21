@@ -1,9 +1,10 @@
 //! Versioned SDK metadata is evidence of intent, never permission to write RAM.
-use super::{ElfIndex, Error, SymbolId, SymbolQuery};
+use super::{ElfIndex, Error, Problem, SymbolId, SymbolQuery};
 use crate::{Capability, Descriptor, MemoryRead, MemoryType, Operation, Role, Selector, Signature};
 use object::{Object, ObjectSection};
 use serde::Deserialize;
 use std::collections::HashSet;
+use verlet_firmware::swd::wire;
 
 const MAX_SECTION: u64 = 4 << 20;
 const MAX_LINE: usize = 16 << 10;
@@ -14,11 +15,17 @@ const MAX_DECLARATIONS: usize = 4096;
 pub struct FirmwareCapability {
     pub(crate) declaration: Capability,
     pub(crate) mirror: Option<Mirror>,
+    pub(crate) mailbox: Option<u64>,
 }
 
 impl FirmwareCapability {
     pub fn declaration(&self) -> &Capability {
         &self.declaration
+    }
+
+    /// A checked write route separate from the read-only mirror.
+    pub fn swd_mailbox(&self) -> Option<u64> {
+        self.mailbox
     }
 
     pub fn mirror(&self) -> Option<&Mirror> {
@@ -58,6 +65,7 @@ struct Row {
     roles: Vec<String>,
     operations: Vec<String>,
     mirror: Option<Exposure>,
+    swd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +99,7 @@ pub(super) fn load(
 fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error> {
     let mut entries = Vec::new();
     let mut ids = HashSet::new();
+    let mut selectors = HashSet::new();
     for (i, line) in data.lines().enumerate() {
         if i >= MAX_DECLARATIONS || line.len() > MAX_LINE {
             return Err(Error::Limit);
@@ -101,7 +110,27 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
         if !ids.insert(row.id.clone()) {
             return Err(context(Error::Malformed("duplicate capability ID")));
         }
+        if row.swd.is_some() && !selectors.insert(wire::key(&row.id)) {
+            return Err(context(Error::Malformed("duplicate SWD selector")));
+        }
         entries.push(row.resolve(index).map_err(context)?);
+    }
+    if let Some(base) = entries.iter().find_map(|e| e.mailbox) {
+        let mut ranges = vec![(base, base + (wire::WORDS * 4) as u64)];
+        for e in &entries {
+            if let Some(m) = &e.mirror {
+                let size = if e.mailbox.is_some() {
+                    12
+                } else {
+                    m.read.ty.width()
+                };
+                ranges.push((m.read.address, m.read.address + size));
+            }
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(Error::Malformed("overlapping SDK storage"));
+        }
     }
     entries.sort_unstable_by(|a, b| a.declaration.id.as_str().cmp(b.declaration.id.as_str()));
     Ok(entries)
@@ -109,7 +138,10 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
 
 impl Row {
     fn resolve(self, index: &ElfIndex) -> Result<FirmwareCapability, Error> {
-        if self.v != 1 {
+        if !matches!(
+            (self.v, self.swd.as_deref()),
+            (1, None) | (2, Some(wire::SYMBOL))
+        ) {
             return Err(Error::Invalid(format!(
                 "unsupported .verlet version {}",
                 self.v
@@ -150,19 +182,54 @@ impl Row {
         }
         let declaration = Capability::new(id, roles, signatures);
         declaration.validate().map_err(Error::Plan)?;
+        let mailbox = if self.swd.is_some() {
+            if ty != MemoryType::F32
+                || !declaration.roles.contains(&Role::Parameter)
+                || declaration.signature(Operation::Write).is_none()
+                || self
+                    .mirror
+                    .as_ref()
+                    .is_none_or(|m| !m.operations.iter().any(|op| op == "read"))
+            {
+                return Err(Error::Malformed(
+                    "expected a readable, writable f32 parameter",
+                ));
+            }
+            let root = index.resolve(SymbolQuery::Linkage(wire::SYMBOL.as_bytes()))?;
+            let size = (wire::WORDS * 4) as u64;
+            let address = root.address.ok_or(Problem::DynamicLocation)?;
+            if root.problem.is_some()
+                || root.section.is_none()
+                || root.size != Some(size)
+                || !address.is_multiple_of(4)
+                || address > (1u64 << 32) - size
+            {
+                return Err(Error::Malformed("invalid SWD mailbox"));
+            }
+            Some(address)
+        } else {
+            None
+        };
         let mirror = self
             .mirror
-            .map(|m| m.resolve(index, &declaration, ty))
+            .map(|m| m.resolve(index, &declaration, ty, mailbox.is_some()))
             .transpose()?;
         Ok(FirmwareCapability {
             declaration,
             mirror,
+            mailbox,
         })
     }
 }
 
 impl Exposure {
-    fn resolve(self, index: &ElfIndex, cap: &Capability, ty: MemoryType) -> Result<Mirror, Error> {
+    fn resolve(
+        self,
+        index: &ElfIndex,
+        cap: &Capability,
+        ty: MemoryType,
+        swd: bool,
+    ) -> Result<Mirror, Error> {
         if self.symbol != format!("verlet.{}", cap.id) || self.operations.is_empty() {
             return Err(Error::Malformed("invalid SDK mirror"));
         }
@@ -178,10 +245,35 @@ impl Exposure {
             operations.push(op);
         }
         let root = index.resolve(SymbolQuery::Linkage(self.symbol.as_bytes()))?;
-        if root.size != Some(ty.width()) {
+        if root.size != Some(if swd { 12 } else { ty.width() }) {
             return Err(Error::Malformed("mirror size differs from declaration"));
         }
         let mut fields = index.search_members(Some(root.id), "")?;
+        if swd {
+            let base = root.address.ok_or(Problem::DynamicLocation)?;
+            if !base.is_multiple_of(4) || base > (1u64 << 32) - 12 || fields.len() != 3 {
+                return Err(Error::Malformed("invalid SWD parameter layout"));
+            }
+            fields.sort_by_key(|f| f.info.address);
+            for (i, name) in ["active", "revision", "key"].iter().enumerate() {
+                let field = &fields[i];
+                let read = field.info.memory_read()?;
+                if field.path.first() != Some(&Selector::Field((*name).into()))
+                    || read.address != base + 4 * i as u64
+                    || read.ty
+                        != if i == 0 {
+                            MemoryType::F32
+                        } else {
+                            MemoryType::U32
+                        }
+                    || !read.guards().is_empty()
+                    || !field.info.union_steps.is_empty()
+                {
+                    return Err(Error::Malformed("invalid SWD parameter fields"));
+                }
+            }
+            fields.truncate(1);
+        }
         if fields.len() != 1 {
             return Err(Error::Malformed("expected one SDK mirror scalar"));
         }
@@ -211,6 +303,26 @@ mod tests {
 
     const MOTOR: &[u8] = include_bytes!("../../../verlet-firmware/tests/fixtures/motor.elf");
     const SPEED: &str = r#"{"v":1,"id":"motor.speed","type":"f32","roles":["signal"],"operations":["read","subscribe"],"mirror":{"symbol":"verlet.motor.speed","operations":["subscribe"]}}"#;
+
+    #[test]
+    fn a_write_route_needs_versioned_evidence_and_a_matching_layout() {
+        let image = include_bytes!("../../../verlet-firmware/tests/fixtures/swd.elf");
+        let index = ElfIndex::from_bytes(image).unwrap();
+        let file = object::File::parse(image.as_slice()).unwrap();
+        let data = file.section_by_name(".verlet").unwrap().data().unwrap();
+        let text = std::str::from_utf8(data).unwrap();
+        assert!(parse(&index, text).is_ok());
+        for bad in [
+            text.replace("\"v\":2", "\"v\":1"),
+            text.replace("swd-v1", "swd-v2"),
+            text.replace("f32", "u32"),
+            text.replace(",\"write\"", ""),
+            text.replace("\"parameter\",", ""),
+            text.replace("\"subscribe\"]}", "\"write\"]}"),
+        ] {
+            assert!(parse(&index, &bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn rejects_ambiguous_or_inconsistent_exposure() {

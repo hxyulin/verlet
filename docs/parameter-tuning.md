@@ -8,6 +8,31 @@ available with the `mock` feature.
 cargo run --locked -p verlet-desktop --features mock
 ```
 
+## Edit an SDK parameter
+
+Choose **Load SDK mirrors** with the matching ELF and open **Parameters**.
+Select a parameter, read its value, change the draft and choose **Apply**.
+The `swd-parameter` binding sends a request to the firmware. A declaration
+with only a read mirror stays read-only. An active desktop session can also
+serve edits through the shared CLI and MCP tools.
+
+With the desktop disconnected, use a standalone probe session. For example,
+on the tunnel infantry chassis with the initial drive gain of 1.2, run
+
+```sh
+verlet --elf "$ELF" --chip STM32H723VG capabilities --json
+verlet --elf "$ELF" --chip STM32H723VG --probe "$PROBE" read tuning.drive.kp
+verlet --elf "$ELF" --chip STM32H723VG --probe "$PROBE" write tuning.drive.kp 1.3 --expect 1.2 --json
+```
+
+A changed baseline cancels dispatch. Firmware can reject an edit on its
+control tick. Success reports `verified` only after matching readback.
+After a lost reply, a pending edit can still apply. Check the board and
+read again before making another edit. Changes last until reset.
+The [SWD mailbox](firmware-sdk.md#write-over-swd) supports one finite
+`f32` at a time. Use the matching firmware build. Never mix direct RAM
+edits and SDK writes to the same field.
+
 ## Edit a scalar in RAM
 
 Use this debugger workflow only with a known firmware image and initialized,
@@ -275,8 +300,9 @@ that used the new value.
 
 The [firmware SDK](firmware-sdk.md#accept-a-write-on-the-control-tick)
 can validate one scalar write per control tick and return a revision and
-tick. The queue runs in firmware memory. A host transport for that queue
-is still pending. A debugger RAM edit does not call this API.
+tick. The SWD worker verifies the revision. The host journal records the
+reply and readback without a target timestamp. A debugger RAM edit bypasses
+firmware validation.
 
 ## Future work
 

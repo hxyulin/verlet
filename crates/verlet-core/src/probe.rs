@@ -22,6 +22,8 @@ use crate::{
 };
 
 mod link;
+mod mailbox;
+pub(crate) use mailbox::Port as SdkPort;
 mod ram;
 use link::Link;
 use ram::Ram;
@@ -265,6 +267,12 @@ impl Session {
                     "naturally aligned read in accessible RAM",
                 ));
             }
+            if signal
+                .port
+                .is_some_and(|port| !port.accessible(&catalog.ram))
+            {
+                return Err(Error::InvalidMetadata("SDK mailbox outside accessible RAM"));
+            }
             if signal.editable() {
                 if !read.guards().is_empty()
                     || !read.deref_offsets.is_empty()
@@ -276,8 +284,14 @@ impl Session {
                 // writable ID for any of the same bytes.
                 if catalog.signals.iter().chain(&additions).any(|old| {
                     old.editable()
-                        && old.read.address < read.address + read.ty.width()
-                        && read.address < old.read.address + old.read.ty.width()
+                        && (old.read.address < read.address + read.ty.width()
+                            && read.address < old.read.address + old.read.ty.width()
+                            || old
+                                .port
+                                .is_some_and(|p| p.overlaps(read.address, read.ty.width()))
+                            || signal
+                                .port
+                                .is_some_and(|p| p.overlaps(old.read.address, old.read.ty.width())))
                 }) {
                     return Err(Error::InvalidMetadata("overlapping RAM edits"));
                 }
@@ -922,6 +936,7 @@ impl MemorySignal {
 /// [`MemorySignal`]s never expose a write binding.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeEntry {
+    port: Option<SdkPort>,
     capability: Capability,
     read: MemoryRead,
     max_rate_hz: Option<u32>,
@@ -936,6 +951,7 @@ impl From<MemorySignal> for ProbeEntry {
             operations.push(Signature::Subscribe(descriptor));
         }
         Self {
+            port: None,
             capability: Capability::new(signal.id, vec![Role::Signal], operations),
             read: signal.read,
             max_rate_hz: signal.max_rate_hz,
@@ -949,8 +965,18 @@ impl crate::elf::FirmwareCapability {
     /// cannot turn a mirror into a debugger parameter.
     pub fn probe_entry(&self) -> Option<ProbeEntry> {
         let mirror = self.mirror.as_ref()?;
+        let port = self.mailbox.map(|mailbox| SdkPort {
+            mailbox,
+            slot: mirror.read.address,
+            key: verlet_firmware::swd::wire::key(self.declaration.id.as_str()),
+        });
+        let mut operations = mirror.operations.clone();
+        if port.is_some() {
+            operations.push(Operation::Write);
+        }
         Some(ProbeEntry {
-            capability: self.declaration.subset(&mirror.operations).ok()?,
+            port,
+            capability: self.declaration.subset(&operations).ok()?,
             read: mirror.read.clone(),
             max_rate_hz: mirror
                 .operations
@@ -979,6 +1005,11 @@ impl ProbeEntry {
         self.capability.signature(Operation::Write).is_some()
     }
 
+    /// Check all transfers used by the declared operations before opening a probe.
+    pub fn fits(&self, chip: &ProbeMemory) -> bool {
+        chip.accepts(&self.read) && self.port.is_none_or(|p| p.accessible(&chip.ram))
+    }
+
     /// Inspect potential bindings offline, before validating the selected chip.
     pub fn bindings(&self) -> Vec<Binding> {
         self.capability
@@ -988,7 +1019,11 @@ impl ProbeEntry {
                 let operation = sig.operation();
                 Binding {
                     id: if operation == Operation::Write {
-                        "debug-ram"
+                        if self.port.is_some() {
+                            "swd-parameter"
+                        } else {
+                            "debug-ram"
+                        }
                     } else {
                         "swd"
                     }
@@ -1016,7 +1051,9 @@ impl ProbeEntry {
                 let plan = match binding.operation {
                     Operation::Read => read_plan.clone(),
                     Operation::Subscribe => poll_plan.clone(),
-                    Operation::Write => Plan::MemoryWrite(self.read.address),
+                    Operation::Write => self
+                        .port
+                        .map_or(Plan::MemoryWrite(self.read.address), Plan::ParameterWrite),
                     Operation::Invoke => unreachable!("no procedures in RAM layouts"),
                 };
                 (binding, plan)

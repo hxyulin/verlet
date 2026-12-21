@@ -3,7 +3,7 @@
 This is a design proposal. The macros, headers and build tools shown here
 do not exist yet. The [Rust firmware crate](firmware-sdk.md) supports scalar
 declarations, RAM mirrors and an in-memory queue for checked scalar writes.
-It uses a different syntax and has no host transport yet. Both examples
+It also supports [checked writes over SWD](firmware-sdk.md#write-over-swd). Both examples
 describe the same motor controller. A firmware author defines the records in the
 project's language, then connects operations to existing functions.
 

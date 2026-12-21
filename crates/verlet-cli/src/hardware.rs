@@ -164,9 +164,8 @@ fn sdk_capabilities(
             (false, Some(entry)) => {
                 let mut bindings = entry.bindings();
                 if let Some(chip) = &chip {
-                    let address = item.mirror().expect("mirror route").read.address;
                     for binding in &mut bindings {
-                        binding.status = if chip.contains_byte(address) {
+                        binding.status = if entry.fits(chip) {
                             verlet_core::Availability::Available
                         } else {
                             verlet_core::Availability::Blocked("outside accessible RAM".into())
@@ -219,6 +218,11 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             out,
         );
     }
+    if matches!(cli.command, Command::Write { .. }) && !hw.elf.sdk() {
+        return Err(CliError::Arguments(
+            "write requires a firmware --elf without a symbol selection",
+        ));
+    }
     if hw.elf.sdk() {
         if !hw.view.is_empty()
             || !signals.is_empty()
@@ -243,11 +247,12 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             Command::Read { .. }
                 | Command::Watch { .. }
                 | Command::Record(_)
+                | Command::Write { .. }
                 | Command::WriteRam { .. }
         )
     {
         return Err(CliError::Arguments(
-            "use ELF options with symbols, capabilities, read, watch, record or write-ram",
+            "use ELF options with symbols, capabilities, read, watch, record, write or write-ram",
         ));
     }
     if let Command::Probes { json } = cli.command {
@@ -311,29 +316,42 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         signals.push(signal);
     }
     let declared = matches!(cli.command, Command::Attach { .. }).then(|| signals.clone());
-    let mut replacement = None;
+    let mut edit_type = ScalarType::F32;
     let entries = if hw.elf.sdk() {
         hw.elf.mirrors(&cli.command, &mut origins)?
-    } else if let Command::WriteRam {
-        id, expect, value, ..
-    } = &cli.command
-    {
+    } else if let Command::WriteRam { id, .. } = &cli.command {
         if signals.len() != 1 || signals[0].id != *id {
             return Err(CliError::Arguments(
                 "select exactly one RAM scalar with the requested ID",
             ));
         }
         let signal = signals.remove(0);
-        let ty = ScalarType::from(signal.read.ty);
-        let parse = |s: &str| {
-            ty.parse_input(s).ok_or(CliError::Arguments(
-                "expected finite values at the selected scalar type and width",
-            ))
-        };
-        replacement = Some((parse(expect)?, parse(value)?));
+        edit_type = ScalarType::from(signal.read.ty);
         vec![signal.into_debug_parameter()]
     } else {
         signals.into_iter().map(Into::into).collect()
+    };
+    let replacement = match &cli.command {
+        Command::Write {
+            id,
+            expect,
+            value,
+            json,
+        }
+        | Command::WriteRam {
+            id,
+            expect,
+            value,
+            json,
+        } => {
+            let parse = |s: &str| {
+                edit_type.parse_input(s).ok_or(CliError::Arguments(
+                    "expected finite values at the selected scalar type and width",
+                ))
+            };
+            Some((id, *json, parse(expect)?, parse(value)?))
+        }
+        _ => None,
     };
     let layout = memory.layout_entries(target.clone(), entries)?;
     match &cli.command {
@@ -376,7 +394,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
         }
         // The layout above is the whole request. The service checks it again.
-        Command::Attach { .. } | Command::WriteRam { .. } => {}
+        Command::Attach { .. } | Command::Write { .. } | Command::WriteRam { .. } => {}
         Command::Desktop(_)
         | Command::Mcp
         | Command::Replay(_)
@@ -409,15 +427,13 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     let runtime = Runtime::new();
     let sid = runtime.attach_probe(layout, probe, speed, mode)?;
-    if let (Command::WriteRam { id, json, .. }, Some((expected, value))) =
-        (&cli.command, replacement)
-    {
+    if let Some((id, json, expected, value)) = replacement {
         let result = (|| {
             let session = runtime.client().open(sid)?;
             let outcome = session.write_checked_if(id, &expected, value.clone(), || {
                 !super::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             })?;
-            report_edit(out, id, &value, outcome, *json, &origins[id])
+            report_edit(out, id, &value, outcome, json, &origins[id], hw.elf.sdk())
         })();
         return result.and(runtime.shutdown().map_err(CliError::from));
     }
@@ -431,11 +447,16 @@ fn report_edit(
     outcome: CheckedWrite,
     json: bool,
     origin: &Origin,
+    sdk: bool,
 ) -> Result<(), CliError> {
     let status = match outcome {
         CheckedWrite::Conflict(actual) => {
-            return Err(CliError::RamEdit(
-                "ram_conflict",
+            return Err(CliError::Edit(
+                if sdk {
+                    "parameter_conflict"
+                } else {
+                    "ram_conflict"
+                },
                 format!("{id} is now {actual}. Nothing written"),
             ));
         }
@@ -446,16 +467,24 @@ fn report_edit(
         CheckedWrite::Applied {
             readback: Ok(actual),
         } => {
-            return Err(CliError::RamEdit(
-                "ram_mismatch",
+            return Err(CliError::Edit(
+                if sdk {
+                    "parameter_mismatch"
+                } else {
+                    "ram_mismatch"
+                },
                 format!("Wrote {id}, read back {actual}. Read again before retrying"),
             ));
         }
         CheckedWrite::Applied {
             readback: Err(error),
         } => {
-            return Err(CliError::RamEdit(
-                "ram_unverified",
+            return Err(CliError::Edit(
+                if sdk {
+                    "parameter_unverified"
+                } else {
+                    "ram_unverified"
+                },
                 format!("Wrote {id} but could not verify it. Read again before retrying. {error}"),
             ));
         }
@@ -464,11 +493,12 @@ fn report_edit(
         writeln!(
             out,
             "{}",
-            json!({"id":id.as_str(), "binding":"debug-ram", "status":status, "value":output::value_json(value), "origin": origin.json()})
+            json!({"id":id.as_str(), "binding":if sdk {"swd-parameter"} else {"debug-ram"}, "status":status, "value":output::value_json(value), "origin": origin.json()})
         )?;
     } else {
         origin.write(out)?;
-        writeln!(out, "{id} = {value} · RAM {status}")?;
+        let label = if sdk { "SDK" } else { "RAM" };
+        writeln!(out, "{id} = {value} · {label} {status}")?;
     }
     Ok(())
 }
@@ -489,7 +519,7 @@ mod tests {
         let id = "gain".parse().unwrap();
         let report = |result| {
             let mut out = vec![];
-            report_edit(&mut out, &id, &requested, result, true, &origin)?;
+            report_edit(&mut out, &id, &requested, result, true, &origin, false)?;
             Ok::<serde_json::Value, CliError>(serde_json::from_slice(&out).unwrap())
         };
         let applied = |readback| CheckedWrite::Applied { readback };

@@ -34,8 +34,8 @@
 //! A [`Parameter`] is a scalar the control loop reads and a request can
 //! replace. An [`Exchange`] carries each [`Request`] from a transport context
 //! to the control tick and its [`Reply`] back, in a fixed number of slots.
-//! Both live in ordinary memory. This crate has no transport, and nothing
-//! here lets a debug probe write.
+//! For SWD, [`swd_parameters!`] declares an independent single-request
+//! mailbox. Firmware checks each replacement before updating a slot.
 
 #![no_std]
 
@@ -47,6 +47,7 @@ mod exchange;
 mod mirror;
 mod parameter;
 mod snapshot;
+pub mod swd;
 
 pub use exchange::{Client, Control, Exchange, Reply, Request, SubmitError};
 pub use mirror::{Mirror, Scalar};

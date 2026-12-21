@@ -20,3 +20,4 @@ build baseline ""
 build declarations declarations
 build motor declarations,mirrors
 build parameters declarations,mirrors,parameters
+build swd swd

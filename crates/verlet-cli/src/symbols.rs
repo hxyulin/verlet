@@ -293,6 +293,7 @@ impl ElfArgs {
         use verlet_core::{Availability, Error, Operation};
         let (first, rest, op) = match command {
             Command::Read { id, additional, .. } => (id, additional.as_slice(), Operation::Read),
+            Command::Write { id, .. } => (id, &[][..], Operation::Write),
             Command::Watch { id, .. } => (id, &[][..], Operation::Subscribe),
             Command::Record(args) => (&args.id, args.additional.as_slice(), Operation::Subscribe),
             _ => unreachable!("validated hardware command"),
@@ -318,12 +319,15 @@ impl ElfArgs {
             }
             let mirror = item
                 .mirror()
-                .filter(|m| m.operations.contains(&op))
+                .filter(|m| {
+                    m.operations.contains(&op)
+                        || (op == Operation::Write && item.swd_mailbox().is_some())
+                })
                 .ok_or_else(|| {
                     Error::Unavailable(
                         id.clone(),
                         op,
-                        Availability::Unsupported("no SDK mirror exposes this operation".into()),
+                        Availability::Unsupported("no SDK binding exposes this operation".into()),
                     )
                 })?;
             let root = index.resolve(SymbolQuery::Id(mirror.symbol))?;

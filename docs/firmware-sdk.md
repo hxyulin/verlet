@@ -4,8 +4,8 @@
 capabilities in the ELF and publishes chosen values through RAM, where a debug
 probe can read them. It also holds [writable parameters](#accept-a-write-on-the-control-tick)
 and the slots that carry a write request to the control tick and its reply
-back. There is no registration call, runtime catalog or transport, and no way
-for a probe to write. The crate assumes no chip, board or runtime.
+back. For a single debug probe, use the [SWD mailbox](#write-over-swd).
+The crate assumes no chip, board or runtime.
 
 This is a first prototype. The [full proposal](firmware.md) also covers records,
 procedures and runtime connections.
@@ -197,11 +197,9 @@ let reply = client.take();
 3. `take` returns replies in request order and frees their slots.
 4. The next `publish` shows the active value.
 
-Nothing here reaches the host yet. The crate has no transport, so firmware
-code or a test calls `submit`. The `capabilities!` macro does not create a
-`Parameter`, and `.verlet` does not describe one.
-[Debugger edits](parameter-tuning.md#edit-a-scalar-in-ram) bypass this queue.
-SDK mirrors remain read-only.
+Firmware code or a test calls `submit`. The `capabilities!` macro does not
+create a `Parameter`. [Debugger edits](parameter-tuning.md#edit-a-scalar-in-ram)
+bypass this queue. SDK mirrors remain read-only.
 
 ### Who owns what
 
@@ -335,6 +333,58 @@ The decision is called through a table, so a parameter of a type already in
 use adds no code. A second `f32` parameter adds 36 bytes of RAM and 8 bytes
 to its `Control`.
 
+## Write over SWD
+
+Use one mailbox per firmware image and one probe owner. This path accepts
+`f32` parameters on targets with 32-bit compare-and-swap. Place the mailbox
+and slots in non-cacheable, probe-visible RAM. Startup must initialize both
+`.data` and `.bss`. Link the declarations and retain DWARF as for mirrors.
+
+```rust
+use verlet_firmware::{Parameter, swd::Control, swd_parameters};
+
+swd_parameters! {
+    static PORT;
+    KP: "motor.kp";
+}
+
+let mut kp = 1.0;
+let mut control = Control::new(&PORT, [(&KP, Parameter::new(kp).limits(0.0, 2.0))]);
+// At the start of each tick, before using kp:
+control.service(tick, |_, value| kp = value);
+```
+
+Construct `Control` once. Each entry pairs a slot with its default and checks.
+The callback receives the entry index and accepted value. Install that value
+in the corresponding controller field before returning. Keep that field under
+the control task's sole ownership. A raw debugger store to the underlying
+field would leave the SDK's view stale.
+
+The host uses [checked writes](parameter-tuning.md#edit-an-sdk-parameter).
+The SWD mailbox holds one outstanding request. It uses the same validation
+as `Exchange` without a second queue.
+
+1. The probe checks the ready marker and requires equal submit and reply
+   numbers. It reads the active value, revision and ID selector from the slot.
+2. The probe writes the selector, expected value bits, revision and new value
+   to the mailbox. It flushes a new nonzero submit number last.
+3. On the next tick, firmware checks the selector, exact old bits, revision,
+   finite value, limits and optional predicate. On success it calls the
+   installer and publishes the new active value and revision. It returns a
+   status and tick, then acknowledges the submit number last.
+4. The worker checks the reply and reads the mirror back after acceptance.
+   An idle tick costs two atomic loads. A pending edit scans at most the
+   number of declared slots. The mailbox takes 36 bytes and each published
+   slot takes 12 bytes, plus the controller's parameter state and code.
+
+A host waits up to 100 ms for the acknowledgement between probe transfers.
+That wait occupies the probe worker and may delay watches. A timeout leaves
+the outcome unknown. No request is retried or overwritten. A paused board
+can still apply it when it resumes. There is no boot ID, persistent storage
+or proof of the running image. Recheck the image and values after a reset.
+The revision protects the interval from submission to the tick. A value that
+changed and returned to its original bits before submission looks unchanged.
+
 ## Coherent snapshots
 
 A `Parameter` uses this protocol inside the crate for its value, revision and
@@ -369,7 +419,8 @@ The crate keeps its `Snapshot` private until a host can read it correctly.
 
 ## The `.verlet` section
 
-The section holds one UTF-8 JSON object per line, in any order. This is version 1.
+The section holds one UTF-8 JSON object per line, in any order. A version 1
+row can declare a write operation without providing a route for it.
 
 ```json
 {"v":1,"id":"motor.kp","type":"f32","roles":["parameter","signal"],"operations":["read","write"],"mirror":{"symbol":"verlet.motor.kp","operations":["read"]}}
@@ -383,6 +434,13 @@ scalar of the declared type, size and address. An unsupported version,
 a duplicate ID or inconsistent evidence rejects the SDK catalog as a
 whole. Raw ELF inspection still works independently.
 
+A version 2 row adds `"swd":"verlet.swd-v1"` for an explicitly writable
+`f32` parameter. Its mirror still exposes only read operations. The host
+checks the mailbox size and alignment and the slot's three DWARF fields
+(`active`, `revision`, `key`). It rejects overlapping storage and duplicate
+selectors. The selector is the 32-bit FNV-1a of the ID, with zero mapped to
+one. It identifies a slot within the image. It cannot authenticate the board.
+
 ## Check a change
 
 The tests read checked-in images of the motor example, so they run without an
@@ -395,8 +453,8 @@ sh crates/verlet-firmware/tests/fixtures/generate.sh
 cargo test -p verlet-firmware
 ```
 
-The script builds four images covering the baseline, declarations, mirrors
-and a parameter. Linux CI checks the SDK on Cortex-M0, rebuilds the images
+The script builds five images covering the baseline, declarations, mirrors,
+a parameter queue and SWD. Linux CI checks the SDK on Cortex-M0, rebuilds the images
 for Cortex-M7 and runs the round-trip tests against those fresh images.
 The tests compare loadable segments and declarations. Debug symbols can
 vary across builds. These offline images have no vector table or startup code.

@@ -119,6 +119,18 @@ enum Command {
         #[arg(long)]
         fake_probes: bool,
     },
+    /// Ask firmware to apply one SDK parameter on its control tick
+    Write {
+        /// Writable parameter ID from the firmware ELF
+        id: CapabilityId,
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+        /// Required current value. A mismatch cancels the request
+        #[arg(long, allow_negative_numbers = true)]
+        expect: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Edit one direct RAM scalar. Bypasses firmware validation. Never retries
     WriteRam {
         /// ID of the single explicit ELF selection or RAM declaration
@@ -247,7 +259,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
-    RamEdit(&'static str, String),
+    Edit(&'static str, String),
     Parameter(Box<verlet_inspect::ParameterReply>),
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
@@ -265,7 +277,7 @@ enum CliError {
 impl CliError {
     fn code(&self) -> &str {
         match self {
-            Self::RamEdit(code, _) => code,
+            Self::Edit(code, _) => code,
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
@@ -284,7 +296,7 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RamEdit(_, message) => f.write_str(message),
+            Self::Edit(_, message) => f.write_str(message),
             Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
@@ -377,7 +389,8 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     if matches!(
         cli.command,
-        Command::WriteRam { .. }
+        Command::Write { .. }
+            | Command::WriteRam { .. }
             | Command::Watch { session: None, .. }
             | Command::Read { session: None, .. }
             | Command::Record(_)
@@ -430,7 +443,10 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         if !cli.hardware.is_empty()
             || matches!(
                 cli.command,
-                Command::WriteRam { .. } | Command::Probes { .. } | Command::Symbols { .. }
+                Command::Write { .. }
+                    | Command::WriteRam { .. }
+                    | Command::Probes { .. }
+                    | Command::Symbols { .. }
             )
         {
             return Err(CliError::Arguments(
@@ -660,7 +676,10 @@ fn run_live(
         Command::Desktop(_) | Command::Mcp | Command::Replay(_) => {
             return Err(CliError::Arguments("command does not use a session"));
         }
-        Command::WriteRam { .. } | Command::Probes { .. } | Command::Symbols { .. } => {
+        Command::Write { .. }
+        | Command::WriteRam { .. }
+        | Command::Probes { .. }
+        | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }
         Command::Attach { .. }

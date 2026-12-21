@@ -760,3 +760,28 @@ fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
     finish(&mut ui);
     assert_eq!(ui.read(read), Value::F32(0.));
 }
+
+#[test]
+fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
+    let mut s = setup();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    let desk = attached(s, Action::Firmware, "swd");
+    let tab = &desk.tabs[0];
+    assert_eq!(tab.parameters.rows.len(), 1);
+    let info = &tab.parameters.rows[0].spec.info;
+    assert_eq!(info.write_binding.as_deref(), Some("swd-parameter"));
+    assert!(info.read_only.is_none());
+    // The generic mock has zeroed RAM and no running consumer.
+    let id = "motor.gain".parse().unwrap();
+    let session = &tab.work.session;
+    assert!(matches!(
+        session.write_checked(&id, &Value::F32(0.0), Value::F32(1.5)),
+        Err(verlet_core::Error::Call {
+            cause: verlet_core::CallError::Rejected(_),
+            ..
+        })
+    ));
+    assert_eq!(session.read(&id).unwrap().value, Value::F32(0.0));
+}

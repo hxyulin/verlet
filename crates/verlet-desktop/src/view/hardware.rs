@@ -199,6 +199,7 @@ impl Setup {
             match image.firmware() {
                 Ok(caps) if !caps.is_empty() => {
                     let n = caps.iter().filter(|c| c.mirror().is_some()).count();
+                    let writable = caps.iter().filter(|c| c.swd_mailbox().is_some()).count();
                     source = source.child(rxui::tooltip(
                         cx,
                         quiet(format!("Load {n} SDK mirrors"))
@@ -208,7 +209,7 @@ impl Setup {
                                 cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
                             ),
                         format!(
-                            "{} declared · {n} published. Connect without starting watches.",
+                            "{} declared · {n} published · {writable} writable. Connect without starting watches.",
                             caps.len()
                         ),
                     ));

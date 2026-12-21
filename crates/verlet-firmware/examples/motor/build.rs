@@ -3,6 +3,10 @@ fn main() {
     println!("cargo::rustc-link-arg-bins=-T{dir}/link.x");
     println!("cargo::rustc-link-arg-bins=-Tverlet.x");
     println!("cargo::rerun-if-changed=link.x");
+    if std::env::var_os("CARGO_FEATURE_SWD").is_some() {
+        println!("cargo::rustc-link-arg-bins=--undefined=swd_start");
+        println!("cargo::rustc-link-arg-bins=--undefined=swd_tick");
+    }
     // Nothing in this image calls the tuning functions. Keep them linked so
     // the image shows what they cost.
     if std::env::var_os("CARGO_FEATURE_PARAMETERS").is_some() {

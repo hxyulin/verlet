@@ -22,7 +22,7 @@ const REVISION: usize = 3;
 const TICK: usize = 4;
 
 /// The outcome as stored above the handle. Zero is a request still waiting.
-const fn code(result: Result<(), Reject>) -> u32 {
+pub(crate) const fn code(result: Result<(), Reject>) -> u32 {
     match result {
         Ok(()) => 1,
         Err(Reject::UnknownHandle) => 2,
@@ -33,7 +33,7 @@ const fn code(result: Result<(), Reject>) -> u32 {
     }
 }
 
-const fn outcome(code: u32) -> Option<Result<(), Reject>> {
+pub(crate) const fn outcome(code: u32) -> Option<Result<(), Reject>> {
     Some(match code {
         1 => Ok(()),
         2 => Err(Reject::UnknownHandle),

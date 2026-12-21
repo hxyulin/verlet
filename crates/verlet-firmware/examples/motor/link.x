@@ -5,6 +5,8 @@ SECTIONS
 {
   .text 0x08000000 : { *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) }
-  .bss 0x20000000 (NOLOAD) : { *(.bss .bss.*) }
+  . = 0x20000000;
+  .data : { *(.data .data.*) }
+  .bss (NOLOAD) : { *(.bss .bss.*) }
   /DISCARD/ : { *(.ARM.exidx .ARM.exidx.*) }
 }

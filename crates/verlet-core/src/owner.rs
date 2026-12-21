@@ -500,6 +500,7 @@ impl Shared {
         _guard: &WriteGuard<'_>,
         route: RouteId,
         value: Value,
+        _expected: Option<&Value>,
     ) -> Result<Sent, Error> {
         let plan = self.plan(route)?;
         let (reply, dispatched_us, ticket) = match plan {
@@ -511,7 +512,16 @@ impl Shared {
                 (write((now, value.clone())), now, ticket)
             }
             #[cfg(feature = "probe-rs")]
-            Plan::MemoryWrite(address) => {
+            Plan::MemoryWrite(_) | Plan::ParameterWrite(_) => {
+                let request = match (&plan, _expected, &value) {
+                    (Plan::MemoryWrite(address), _, _) => {
+                        worker::Request::Write(*address, value.clone())
+                    }
+                    (Plan::ParameterWrite(port), Some(Value::F32(before)), Value::F32(after)) => {
+                        worker::Request::Parameter(*port, _guard.id.clone(), *before, *after)
+                    }
+                    _ => return Err(Error::InvalidMetadata("expected checked f32 parameter")),
+                };
                 let (receiver, now, ticket) = {
                     let mut state = self.lock();
                     let live = state.live.as_mut().ok_or_else(disconnected)?;
@@ -519,7 +529,7 @@ impl Shared {
                         .queue
                         .as_mut()
                         .ok_or(Error::InvalidMetadata("missing probe worker"))?;
-                    let receiver = queue.submit(worker::Request::Write(address, value.clone()))?;
+                    let receiver = queue.submit(request)?;
                     (receiver, live.driver.now(), state.journal.dispatch())
                 };
                 self.0.schedule.notify_one();
@@ -528,6 +538,7 @@ impl Shared {
                     Err(_) | Ok(Err(Error::Source(SourceError::Disconnected))) => {
                         Err(CallError::Disconnected)
                     }
+                    Ok(Err(Error::Call { cause, .. })) => Err(cause),
                     Ok(Err(error)) => Err(CallError::Failed(error.to_string())),
                 };
                 (reply, now, ticket)

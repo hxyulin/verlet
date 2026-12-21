@@ -755,3 +755,53 @@ fn ram_edits_preflight_selection_type_and_baseline_before_usb() {
         );
     }
 }
+
+#[test]
+fn sdk_edits_require_an_explicit_firmware_route_before_usb() {
+    const SWD: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-firmware/tests/fixtures/swd.elf"
+    );
+    let caps = success(run(&[
+        "--elf",
+        SWD,
+        "--chip",
+        "STM32H723VG",
+        "capabilities",
+        "--json",
+    ]));
+    assert_eq!(caps[0]["bindings"][2]["id"], "swd-parameter");
+    assert_eq!(caps[0]["bindings"][2]["operation"], "write");
+    let write = |elf, id, value| {
+        run(&[
+            "--elf",
+            elf,
+            "--chip",
+            "STM32H723VG",
+            "write",
+            id,
+            value,
+            "--expect",
+            "1",
+            "--json",
+        ])
+    };
+    error(write(MOTOR, "motor.kp", "1.5"), 1, "binding_unavailable");
+    error(
+        write(MOTOR, "motor.speed", "1.5"),
+        1,
+        "unsupported_operation",
+    );
+    error(write(SWD, "motor.gain", "nan"), 2, "invalid_arguments");
+    error(
+        layout(&["write", "drive.speed", "1.5", "--expect", "1", "--json"]),
+        2,
+        "invalid_arguments",
+    );
+    let out = write(SWD, "motor.gain", "1.5");
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("select an exact --probe")
+    );
+}

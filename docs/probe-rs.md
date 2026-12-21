@@ -16,11 +16,16 @@ word store at its natural alignment and flushes the transfer. A probe that
 cannot store that width fails the request. Verlet never rewrites a wider
 word to edit one lane.
 
+For an [SDK parameter](firmware-sdk.md#write-over-swd), the worker writes
+only to the firmware mailbox. It checks the reply before reading back the
+published value. The session rejects direct RAM edits overlapping either the
+parameter slot or its mailbox.
+
 Run the [driver tests](../crates/verlet-core/src/probe/tests.rs) without
 a board. They use the probe-rs fake core and never enumerate USB devices.
 
 ```sh
-cargo test -p verlet-core --features probe-rs-batch --lib probe::
+cargo test -p verlet-core --features probe-rs-batch,elf --lib probe::
 ```
 
 ## Driver source

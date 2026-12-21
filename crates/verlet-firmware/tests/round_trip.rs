@@ -150,3 +150,33 @@ fn a_parameter_and_its_exchange_add_code_and_no_static_ram() {
     assert_eq!(flash(PARAMETERS) - flash(MOTOR), 864);
     assert_eq!(footprint(PARAMETERS).1, footprint(MOTOR).1);
 }
+
+#[test]
+fn swd_parameters_publish_an_active_value_and_a_distinct_mailbox() {
+    let swd = include_bytes!("fixtures/swd.elf");
+    let index = ElfIndex::from_bytes(swd).unwrap();
+    let entries = index.firmware().unwrap();
+    assert_eq!(entries.len(), 1);
+    let gain = &entries[0];
+    assert_eq!(gain.declaration().id.as_str(), "motor.gain");
+    let mirror = gain.mirror().unwrap();
+    assert_eq!(
+        mirror.operations,
+        [
+            verlet_core::Operation::Read,
+            verlet_core::Operation::Subscribe
+        ]
+    );
+    assert_eq!(mirror.read.ty, MemoryType::F32);
+    assert!(index.resolve_edit(mirror.symbol, &mirror.path).is_err());
+    let port = index
+        .resolve(SymbolQuery::Linkage(b"verlet.swd-v1"))
+        .unwrap();
+    assert_eq!(gain.swd_mailbox(), port.address);
+    assert_ne!(gain.swd_mailbox(), Some(mirror.read.address));
+    assert_eq!(
+        port.size,
+        Some(size_of::<verlet_firmware::swd::Mailbox>() as u64)
+    );
+    assert_eq!(size_of::<verlet_firmware::swd::Slot>(), 12);
+}

@@ -21,6 +21,7 @@ publish = false
 [workspace.dependencies]
 verlet-core = { path = "crates/verlet-core" }
 verlet-daemon = { path = "crates/verlet-daemon" }
+verlet-firmware = { path = "crates/verlet-firmware" }
 verlet-inspect = { path = "crates/verlet-inspect" }
 verlet-recording = { path = "crates/verlet-recording" }
 

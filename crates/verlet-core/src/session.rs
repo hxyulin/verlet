@@ -283,10 +283,12 @@ impl Session {
     pub fn write(&self, id: &CapabilityId, value: Value) -> Result<(), Error> {
         let (route, binding, input) = self.write_route(id, &value)?;
         if binding.source == Source::Memory {
-            return Err(Error::InvalidMetadata("RAM edits require write_checked"));
+            return Err(Error::InvalidMetadata(
+                "memory writes require write_checked",
+            ));
         }
         let guard = self.shared.reserve_write(id)?;
-        let mut sent = self.shared.write(&guard, route, value)?;
+        let mut sent = self.shared.write(&guard, route, value, None)?;
         self.publish(&mut sent, id, binding, input, || None);
         sent.result(&guard)
     }
@@ -385,7 +387,9 @@ impl Session {
         if !authorized() {
             return Err(Error::WriteCancelled(id.clone()));
         }
-        let mut sent = self.shared.write(&guard, route, value)?;
+        let mut sent = self
+            .shared
+            .write(&guard, route, value, Some(&before.value))?;
         // The journal reuses these two reads. It never adds one.
         let readback = sent.reply.is_ok().then(|| self.read_fresh(id));
         self.publish(&mut sent, id, binding, input, || {

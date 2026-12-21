@@ -9,7 +9,7 @@ use crate::{
     GapReason, Operation, Selector, Signature, Source, Target, Value, WatchOptions,
 };
 
-/// Highest subscription rate supported by the mock target.
+/// Upper bound on requested subscription rates, independent of transport throughput.
 pub const MAX_RATE_HZ: u32 = 1_000;
 
 #[derive(Debug)]
@@ -44,6 +44,8 @@ pub struct Session {
     pub(crate) target: Target,
     pub(crate) entries: Arc<Vec<Arc<Entry>>>,
     pub(crate) shared: Shared,
+    #[cfg(feature = "probe-rs")]
+    pub(crate) probe: Option<Arc<crate::probe::ProbeCatalog>>,
 }
 
 impl Session {
@@ -111,6 +113,50 @@ impl Session {
     /// A managed probe rejects excess pending reads with [`Error::QueueFull`].
     pub fn read(&self, id: &CapabilityId) -> Result<Reading<'_>, Error> {
         self.read_selected(id, &[])
+    }
+
+    /// Read independent values in caller order. A managed probe may group
+    /// direct RAM words and reuse a word for repeated IDs or byte lanes.
+    /// Values in one transfer share a host timestamp, without atomicity.
+    /// Call [`Self::read`] separately when acquisition order matters.
+    ///
+    /// # Errors
+    /// Checks every read binding before sampling. Returns the first failure
+    /// without a partial result. Earlier transfers may have completed.
+    pub fn read_many(&self, ids: &[CapabilityId]) -> Result<Vec<Reading<'_>>, Error> {
+        let entries = ids
+            .iter()
+            .map(|id| self.resolve(id, Operation::Read))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut readings = Vec::with_capacity(entries.len());
+        #[cfg(feature = "probe-rs")]
+        let limit = crate::probe::MAX_SCATTER_WORDS;
+        #[cfg(not(feature = "probe-rs"))]
+        let limit = 1;
+        for group in entries.chunks(limit) {
+            #[cfg(feature = "probe-rs")]
+            if group.len() > 1
+                && let Some(result) = self.shared.read_batch(group)
+            {
+                for (&(entry, binding), (time_us, value)) in group.iter().zip(result?) {
+                    readings.push(Reading {
+                        capability: &entry.capability,
+                        source: binding.source,
+                        binding,
+                        clock: ClockSource::Host,
+                        time_us,
+                        descriptor: entry.output(Operation::Read)?,
+                        selection: Vec::new(),
+                        value: (*value).clone(),
+                    });
+                }
+                continue;
+            }
+            for &(entry, _) in group {
+                readings.push(self.read(&entry.capability.id)?);
+            }
+        }
+        Ok(readings)
     }
 
     /// Reads part of an operation result, sharing the original observation.
@@ -193,6 +239,7 @@ impl Session {
             timing,
             first_slot,
             cursor: first_slot,
+            last_observation_us: 0,
             stopped: false,
         })
     }
@@ -278,7 +325,8 @@ pub enum WatchEvent {
     Gap {
         /// First missing sequence number.
         sequence: u64,
-        /// Time of the first missing observation on this watch’s clock.
+        /// First missing timestamp, bounded below by the preceding observation
+        /// for polls that completed after the next deadline.
         time_us: u64,
         /// Number of missing observations.
         count: u64,
@@ -315,6 +363,7 @@ pub struct Watch {
     timing: Timing,
     first_slot: u64,
     cursor: u64,
+    last_observation_us: u64,
     stopped: bool,
 }
 
@@ -365,9 +414,11 @@ impl Watch {
             .acquisition
     }
 
-    /// Deadline of the next unread position, in target microseconds.
+    /// Scheduled deadline of the next unread position on the watch's clock, in microseconds.
     ///
-    /// It can point into buffered history. Streams and completed watches have no deadline. Use
+    /// A slow read can finish after this deadline. Inspect it before polling
+    /// to recover the original start of a skipped range. Streams and
+    /// completed watches have no deadline. Use
     /// [`MockTarget::next_due_us`](crate::MockTarget::next_due_us) to schedule acquisition.
     pub fn next_due_us(&self) -> Option<u64> {
         if self.stopped {
@@ -429,6 +480,8 @@ impl Watch {
         let (time_us, reason) = match record {
             Record::Gap(reason) => (None, reason),
             Record::Observed { time_us, value } => {
+                // An absent selection also reports the parent observation time.
+                self.last_observation_us = time_us;
                 match value.select(&self.selection).cloned() {
                     Ok(value) => {
                         return Ok(Receive::Event(WatchEvent::Sample(Sample {
@@ -448,6 +501,12 @@ impl Watch {
         let time_us = time_us
             .or_else(|| timing.time_us(slots.start))
             .ok_or(Error::TimeOverflow)?;
+        // A blocking read may span later deadlines. Keep those slots and
+        // counts, but never send this reader back before its last sample.
+        let time_us = match timing {
+            Timing::Poll(_) => time_us.max(self.last_observation_us),
+            Timing::Stream(_) => time_us,
+        };
         Ok(Receive::Event(WatchEvent::Gap {
             sequence,
             time_us,

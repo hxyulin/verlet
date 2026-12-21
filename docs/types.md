@@ -142,7 +142,9 @@ losing two frames.
 
 `time_us` is the source timestamp on reads, samples and gaps. A gap starts at
 the first missing sequence and covers `count` observations. The example loses
-sequences 1 and 2.
+sequences 1 and 2. Within each stream, timestamps can tie. Keep sequence
+order when a [late polling gap](subscriptions.md#bounded-delivery) starts
+at the same time as the preceding sample.
 
 Booleans use JSON booleans. Integers up to 32 bits use JSON numbers.
 Timestamps, sequences, gap counts, `u64` values and limits, and invocation IDs

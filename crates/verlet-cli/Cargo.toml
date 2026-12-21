@@ -17,7 +17,7 @@ verlet-recording.workspace = true
 ctrlc = { version = "3.5", features = ["termination"] }
 clap.workspace = true
 serde_json.workspace = true
-verlet-core = { workspace = true, features = ["probe-rs", "elf"] }
+verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 
 [dev-dependencies]
 tempfile.workspace = true

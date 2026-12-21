@@ -1,32 +1,58 @@
 //! Managed probe I/O. The session mutex guards admission, deadlines and
 //! cancellation together. The device thread executes one transfer at a time.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{Claim, SessionOwner, SessionState, SubscriptionId, disconnected};
-use crate::provider::Snapshot;
-use crate::{Error, Operation, Session, Value};
+use super::{AcquisitionPass, disconnected};
+use super::{Active, Claim, Live, SessionOwner, SessionState, Shared, SubscriptionId};
+use crate::probe::{Batch, Block, Memory, MemoryDevice, RamRead};
+use crate::provider::{Plan, Snapshot};
+use crate::{Error, Operation, Session, SourceError, Value};
 
 const MAX_PENDING: usize = 32;
 type Reply = Result<(u64, Arc<Value>), Error>;
+type ReadResult = Result<Vec<(u64, Arc<Value>)>, Error>;
+
+pub(super) enum Request {
+    One(Snapshot),
+    Many(Batch, Vec<Snapshot>),
+}
 
 #[derive(Default)]
 pub(super) struct ReadQueue {
-    pending: VecDeque<(Snapshot, mpsc::Sender<Reply>)>,
+    scatter: bool,
+    pending: VecDeque<(Request, mpsc::Sender<ReadResult>)>,
     // Disconnect drops all senders, including for a transfer still in USB.
-    in_flight: Option<mpsc::Sender<Reply>>,
+    in_flight: Option<mpsc::Sender<ReadResult>>,
 }
 
 impl ReadQueue {
-    pub(super) fn submit(&mut self, snapshot: Snapshot) -> Result<mpsc::Receiver<Reply>, Error> {
+    pub(super) fn submit(&mut self, request: Request) -> Result<mpsc::Receiver<ReadResult>, Error> {
         if self.pending.len() == MAX_PENDING {
             return Err(Error::QueueFull);
         }
         let (send, recv) = mpsc::channel();
-        self.pending.push_back((snapshot, send));
+        self.pending.push_back((request, send));
         Ok(recv)
+    }
+}
+
+/// Claims that one turn on the device resolves.
+enum Poll {
+    /// A callback or a pointer chain, whose addresses are not known in advance.
+    Alone(Claim),
+    /// Direct reads in one batch. Several claims can share a word.
+    Batch(Batch, Vec<Claim>),
+}
+
+impl Poll {
+    fn claims(&self) -> &[Claim] {
+        match self {
+            Self::Alone(claim) => std::slice::from_ref(claim),
+            Self::Batch(_, claims) => claims,
+        }
     }
 }
 
@@ -34,102 +60,370 @@ impl ReadQueue {
 struct Schedule {
     last_poll: Option<SubscriptionId>,
     prefer_read: bool,
+    /// Words of a failed batch, read one by one to isolate the bad source.
+    /// They precede new polls so each history stays in slot order.
+    retries: VecDeque<(u64, Vec<Claim>)>,
 }
 
 enum Work {
-    Read(Snapshot),
-    Poll(Claim),
+    Read(Request),
+    Poll(Poll),
+}
+
+enum Step {
+    Run(Work),
     Wait(Option<Duration>),
     Closed,
 }
 
 impl Schedule {
-    fn next(&mut self, state: &mut SessionState) -> Work {
+    fn next(&mut self, state: &mut SessionState) -> Step {
         let Some(live) = &mut state.live else {
-            return Work::Closed;
+            return Step::Closed;
         };
-        let queue = live.queue.as_mut().expect("managed probe has a read queue");
+        let queue = live.queue.as_ref().expect("managed probe has a read queue");
         let now = live.driver.now();
-        let pending = !queue.pending.is_empty();
-        if !pending || !self.prefer_read {
-            // Start after the last serviced subscription, wrapping at the end.
-            let due = state
-                .subscriptions
-                .iter()
-                .filter(|(_, active)| active.next_due_us().is_some_and(|t| t <= now))
-                .map(|(&id, _)| id)
-                .min_by_key(|&id| (Some(id) <= self.last_poll, id));
-            if let Some(id) = due {
-                let active = state
-                    .subscriptions
-                    .get_mut(&id)
-                    .expect("selected under lock");
-                let claim = live.claim(id, active, now).expect("due probe poll");
-                self.last_poll = Some(id);
+        if queue.pending.is_empty() || !self.prefer_read {
+            let scatter = queue.scatter;
+            let poll = self
+                .next_retry(&state.subscriptions)
+                .or_else(|| self.next_due(live, &mut state.subscriptions, now, scatter));
+            if let Some(poll) = poll {
                 self.prefer_read = true;
-                return Work::Poll(claim);
+                return Step::Run(Work::Poll(poll));
             }
         }
-        if let Some((snapshot, reply)) = queue.pending.pop_front() {
+        let queue = live.queue.as_mut().expect("managed probe has a read queue");
+        if let Some((request, reply)) = queue.pending.pop_front() {
             self.prefer_read = false;
             queue.in_flight = Some(reply);
-            return Work::Read(snapshot);
+            return Step::Run(Work::Read(request));
         }
-        Work::Wait(
+        Step::Wait(
             state
                 .next_due_us()
                 .map(|t| Duration::from_micros(t.saturating_sub(now))),
         )
     }
-}
 
-impl SessionOwner {
-    pub(crate) fn enable_queue(&self) -> Result<Session, Error> {
-        let mut state = self.session.shared.lock();
-        let live = state.live.as_mut().ok_or_else(disconnected)?;
-        live.queue = Some(ReadQueue::default());
-        Ok(self.session.clone())
+    fn next_retry(&mut self, subscriptions: &BTreeMap<SubscriptionId, Active>) -> Option<Poll> {
+        while let Some((word, mut claims)) = self.retries.pop_front() {
+            claims.retain(|claim| {
+                subscriptions
+                    .get(&claim.subscription)
+                    .is_some_and(|active| active.history.is_open())
+            });
+            if !claims.is_empty() {
+                return Some(Poll::Batch(Batch::Block(Block::word(word)), claims));
+            }
+        }
+        None
     }
 
-    pub(crate) fn run_probe(self) {
-        let shared = &self.session.shared;
-        let wake = &shared.0.schedule;
-        let mut schedule = Schedule::default();
-        let mut state = shared.lock();
-        loop {
-            match schedule.next(&mut state) {
-                Work::Closed => return,
-                Work::Wait(None) => state = wake.wait(state).expect("session state lock poisoned"),
-                Work::Wait(Some(delay)) => {
-                    (state, _) = wake
-                        .wait_timeout(state, delay)
-                        .expect("session state lock poisoned");
-                }
-                Work::Poll(claim) => {
-                    drop(state);
-                    self.execute(std::slice::from_ref(&claim));
-                    state = shared.lock();
-                }
-                Work::Read(snapshot) => {
-                    drop(state);
-                    let result = shared.observe(&snapshot, Operation::Read);
-                    state = shared.lock();
-                    if let Some(reply) = state
-                        .live
-                        .as_mut()
-                        .and_then(|live| live.queue.as_mut())
-                        .and_then(|queue| queue.in_flight.take())
-                    {
-                        let _ = reply.send(result);
-                    }
-                }
+    /// Pick the oldest deadline. All watches served by a block advance past
+    /// `now`, so a dense block cannot take one turn per member under load.
+    fn next_due(
+        &mut self,
+        live: &mut Live,
+        subscriptions: &mut BTreeMap<SubscriptionId, Active>,
+        now: u64,
+        scatter: bool,
+    ) -> Option<Poll> {
+        let (_, _, id) = subscriptions
+            .iter()
+            .filter_map(|(&id, active)| {
+                let deadline = active.next_due_us()?;
+                (deadline <= now).then_some((deadline, Some(id) <= self.last_poll, id))
+            })
+            .min()?;
+        self.last_poll = Some(id);
+        let first = &subscriptions[&id];
+        let Some((read, word)) = live.due_word(first, now) else {
+            let active = subscriptions.get_mut(&id).expect("selected under lock");
+            return live.claim(id, active, now).map(Poll::Alone);
+        };
+        let due = subscriptions
+            .values()
+            .filter_map(|active| live.due_word(active, now).map(|(_, word)| word));
+        let batch = read.batch(word, due, scatter);
+        let mut claims = Vec::new();
+        for (&id, active) in subscriptions {
+            if live
+                .due_word(active, now)
+                .is_some_and(|(_, word)| batch.index(word).is_some())
+            {
+                claims.extend(live.claim(id, active, now));
+            }
+        }
+        Some(Poll::Batch(batch, claims))
+    }
+
+    fn retry_words(&mut self, claims: Vec<Claim>) {
+        let mut words = BTreeMap::<u64, Vec<Claim>>::new();
+        for claim in claims {
+            words.entry(claim.direct().1).or_default().push(claim);
+        }
+        self.retries.extend(words);
+    }
+}
+
+impl Live {
+    /// The word a due poll reads, if it is known without following a pointer.
+    fn due_word(&self, active: &Active, now: u64) -> Option<(&RamRead, u64)> {
+        if active.next_due_us()? > now {
+            return None;
+        }
+        let Plan::MemoryPoll(read) = &self.plans[active.history.route.0] else {
+            return None;
+        };
+        Some((read, read.direct_word()?))
+    }
+}
+
+impl Claim {
+    fn direct(&self) -> (&RamRead, u64) {
+        self.snapshot
+            .memory()
+            .and_then(|read| Some((read, read.direct_word()?)))
+            .expect("batches hold only direct reads")
+    }
+}
+
+/// Whether the interface can serve another request. Missing pointers and
+/// invalid values are ordinary results of successful transfers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interface {
+    Usable,
+    Reopen,
+}
+
+impl Interface {
+    fn after<T>(result: &Result<T, SourceError>) -> Self {
+        match result {
+            Ok(_) | Err(SourceError::Gap(_)) => Self::Usable,
+            Err(SourceError::Failed(_) | SourceError::Disconnected) => Self::Reopen,
+        }
+    }
+}
+
+impl Request {
+    fn run(self, shared: &Shared, memory: &mut dyn Memory) -> (Interface, ReadResult) {
+        match self {
+            Self::One(snapshot) => {
+                let (interface, value) = shared.observe_with(&snapshot, Operation::Read, memory);
+                (interface, value.map(|item| vec![item]))
+            }
+            Self::Many(batch, snapshots) => {
+                let words = batch.read(memory);
+                let end = Instant::now();
+                let interface = Interface::after(&words);
+                let result = words.map_err(Error::Source).and_then(|words| {
+                    snapshots
+                        .iter()
+                        .map(|snapshot| {
+                            let read = snapshot.memory().expect("batch contains only RAM");
+                            let index = read
+                                .direct_word()
+                                .and_then(|w| batch.index(w))
+                                .expect("the batch covers each requested word");
+                            snapshot.settle(Operation::Read, read.decode(words[index]), end)
+                        })
+                        .collect()
+                });
+                (interface, shared.check_loss(result))
             }
         }
     }
 }
 
+impl SessionOwner {
+    pub(crate) fn enable_queue(&self, scatter: bool) -> Result<Session, Error> {
+        let mut state = self.session.shared.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        live.queue = Some(ReadQueue {
+            scatter,
+            ..ReadQueue::default()
+        });
+        Ok(self.session.clone())
+    }
+
+    /// Serve the connection until it closes, keeping one interface open between
+    /// transfers. The borrow ends here, before the caller tears down the device.
+    pub(crate) fn run_probe(self, device: &mut dyn MemoryDevice) {
+        let mut schedule = Schedule::default();
+        let mut next = self.next_work(&mut schedule);
+        while let Some(work) = next {
+            next = self.serve(device, work, &mut schedule);
+        }
+    }
+
+    /// Run work on one open interface. Return the next work once a transfer has
+    /// failed, so the caller reopens the port and reprograms its registers.
+    fn serve(
+        &self,
+        device: &mut dyn MemoryDevice,
+        mut work: Work,
+        schedule: &mut Schedule,
+    ) -> Option<Work> {
+        let mut opened = device.open();
+        loop {
+            let interface = match &mut opened {
+                Ok(memory) => self.perform(work, &mut **memory, schedule),
+                Err(error) => {
+                    self.perform(work, &mut Unavailable(error.clone()), schedule);
+                    Interface::Reopen
+                }
+            };
+            let next = self.next_work(schedule)?;
+            if interface == Interface::Reopen {
+                return Some(next);
+            }
+            work = next;
+        }
+    }
+
+    /// Wait for a request or a deadline. Return `None` once the session closes.
+    fn next_work(&self, schedule: &mut Schedule) -> Option<Work> {
+        let shared = &self.session.shared;
+        let wake = &shared.0.schedule;
+        let mut state = shared.lock();
+        loop {
+            match schedule.next(&mut state) {
+                Step::Run(work) => return Some(work),
+                Step::Closed => return None,
+                Step::Wait(None) => state = wake.wait(state).expect("session state lock poisoned"),
+                Step::Wait(Some(delay)) => {
+                    (state, _) = wake
+                        .wait_timeout(state, delay)
+                        .expect("session state lock poisoned");
+                }
+            }
+        }
+    }
+
+    /// Run one turn and deliver its results outside the session lock.
+    fn perform(&self, work: Work, memory: &mut dyn Memory, schedule: &mut Schedule) -> Interface {
+        let shared = &self.session.shared;
+        let poll = match work {
+            Work::Poll(poll) => poll,
+            Work::Read(request) => {
+                let (interface, result) = request.run(shared, memory);
+                let mut state = shared.lock();
+                if let Some(reply) = state
+                    .live
+                    .as_mut()
+                    .and_then(|live| live.queue.as_mut())
+                    .and_then(|queue| queue.in_flight.take())
+                {
+                    let _ = reply.send(result);
+                }
+                return interface;
+            }
+        };
+        let mut pass = AcquisitionPass {
+            shared,
+            pending: poll.claims(),
+        };
+        match &poll {
+            Poll::Alone(claim) => {
+                let (interface, result) =
+                    shared.observe_with(&claim.snapshot, Operation::Subscribe, memory);
+                shared.publish(claim, result);
+                pass.pending = &[];
+                interface
+            }
+            Poll::Batch(batch, claims) => {
+                let result = batch.read(memory);
+                let end = Instant::now();
+                let interface = Interface::after(&result);
+                if !batch.is_single() && matches!(result, Err(SourceError::Failed(_))) {
+                    pass.pending = &[];
+                    drop(pass);
+                    if let Poll::Batch(_, claims) = poll {
+                        schedule.retry_words(claims);
+                    }
+                    return interface;
+                }
+                for claim in claims {
+                    let (read, word) = claim.direct();
+                    let index = batch.index(word).expect("claims were chosen by batch");
+                    let value = result
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|words| read.decode(words[index]));
+                    let value = claim.snapshot.settle(Operation::Subscribe, value, end);
+                    shared.publish(claim, shared.check_loss(value));
+                }
+                pass.pending = &[];
+                interface
+            }
+        }
+    }
+}
+
+/// Stands in for an interface that did not open, so its first user reports why.
+struct Unavailable(SourceError);
+
+impl Memory for Unavailable {
+    fn read(&mut self, _: u64, _: &mut [u32]) -> Result<(), SourceError> {
+        Err(self.0.clone())
+    }
+}
+
+impl Shared {
+    /// A single queue slot can cover a group only if all words fit one turn.
+    /// Otherwise the caller issues ordinary reads, leaving room for due polls.
+    pub(crate) fn read_batch(
+        &self,
+        entries: &[(&Arc<super::Entry>, &crate::Binding)],
+    ) -> Option<ReadResult> {
+        let mut state = self.lock();
+        let live = state.live.as_mut()?;
+        let queue = live.queue.as_mut()?;
+        let mut snapshots = Vec::with_capacity(entries.len());
+        let mut addresses = Vec::with_capacity(entries.len());
+        for &(entry, binding) in entries {
+            let Plan::MemoryRead(read) = &live.plans[entry.route(binding).0] else {
+                return None;
+            };
+            addresses.push(read.direct_word()?);
+            snapshots.push(live.driver.reserve_memory(entry, read));
+        }
+        let first = snapshots.first()?.memory()?;
+        let batch = first.batch(addresses[0], addresses.iter().copied(), queue.scatter);
+        if addresses.iter().any(|&word| batch.index(word).is_none()) {
+            return None;
+        }
+        let reply = match queue.submit(Request::Many(batch, snapshots)) {
+            Ok(reply) => reply,
+            Err(error) => return Some(Err(error)),
+        };
+        self.0.schedule.notify_one();
+        drop(state);
+        Some(reply.recv().unwrap_or_else(|_| Err(disconnected())))
+    }
+
+    fn observe_with(
+        &self,
+        snapshot: &Snapshot,
+        operation: Operation,
+        memory: &mut dyn Memory,
+    ) -> (Interface, Reply) {
+        let Some(read) = snapshot.memory() else {
+            return (Interface::Usable, self.observe(snapshot, operation));
+        };
+        let result = read.sample_with(memory);
+        let interface = Interface::after(&result);
+        let reply = snapshot.settle(operation, result, Instant::now());
+        (interface, self.check_loss(reply))
+    }
+}
+
 #[cfg(test)]
-impl super::Shared {
+mod tests;
+
+#[cfg(test)]
+impl Shared {
     pub(crate) fn queued_reads(&self) -> usize {
         self.lock()
             .live()

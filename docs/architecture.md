@@ -49,7 +49,7 @@ So does a write or invocation that succeeded or may have changed the target.
 Local validation failures and explicit rejections preserve cached observations.
 Overriding a signal or clearing its override invalidates just that observation.
 
-The first watch starts a schedule at the current target time. A compatible
+The first mock watch starts a schedule at the current target time. A compatible
 watch joins at the first unclaimed deadline at or after its start time.
 Each watch numbers its events from zero. `MockTarget::next_due_us` tells the
 driver when to sample. `Watch::next_due_us` tracks that reader's next
@@ -61,8 +61,12 @@ target to a worker. Each client can open the same session ID. The worker
 paces virtual deadlines and sleeps when idle. Readers use `Watch::poll` or
 `Watch::recv_timeout` to drain the same cursor.
 
+The desktop shares one runtime across tabs. It can [add RAM signals](runtime.md)
+to a managed SWD session while desktop and recording readers keep sampling.
 Each live CLI command owns a fresh in-process runtime. A managed probe
-worker alternates queued reads and due polls on a monotonic host clock.
+worker alternates queued reads and [batches of due RAM polls](runtime.md#probe-io)
+on a monotonic host clock. Equal-rate watches share a time grid so adjacent
+words can travel in one transfer even when the watches started at different times.
 With `--mock` the worker generates demo telemetry on the same virtual clock
 as polls. The CLI reads events
 from its watch. A blocked pipe can cause a buffer overrun for that reader.

@@ -49,7 +49,11 @@ impl Job {
                     options: WatchOptions::new(r.options.rate_hz)
                         .binding(r.binding.clone())
                         .clock(r.clock),
-                    origin_json: None,
+                    origin_json: tab
+                        .work
+                        .board
+                        .as_ref()
+                        .and_then(|b| b.origins.get(&s.id).map(ToString::to_string)),
                 }
             })
             .collect();

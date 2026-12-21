@@ -1,6 +1,7 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
 mod analysis;
 mod charts;
+mod hardware;
 mod history;
 mod measure;
 mod media;
@@ -159,10 +160,14 @@ impl Tab {
         tab
     }
 
-    fn select(&mut self, index: Index) {
+    fn highlight(&mut self, index: Index) {
         let key = Key::from(index);
         self.tree
             .set_selection([key.clone()], Some(key.clone()), Some(key));
+    }
+
+    fn select(&mut self, index: Index) {
+        self.highlight(index);
         self.inspect(Some(index));
     }
 
@@ -172,7 +177,12 @@ impl Tab {
         self.reading = None;
         self.error = None;
         let row = index.and_then(|i| self.work.row(i));
-        self.rate = row.map_or(100, |r| r.options.rate_hz).to_string();
+        let default_rate = if self.work.board.is_some() {
+            hardware::DEFAULT_POLL_HZ
+        } else {
+            100
+        };
+        self.rate = row.map_or(default_rate, |r| r.options.rate_hz).to_string();
         self.route = row.and_then(|r| r.options.binding.clone());
     }
 
@@ -208,6 +218,7 @@ struct Desk {
     runtime: Arc<Runtime>,
     pump: Pump,
     opening: Option<Task>,
+    setup: Option<hardware::Setup>,
     error: Option<String>,
     search_focus: FocusHandle,
     changes: ScrollHandle,
@@ -235,6 +246,7 @@ impl Desk {
             dashboard: workspace::Manager::default(),
             current: 0,
             opening: None,
+            setup: None,
             error: None,
             search_focus: FocusHandle::new(),
             changes: ScrollHandle::new(),
@@ -249,6 +261,17 @@ impl Desk {
         if let Some(tab) = self.tabs.get_mut(self.current) {
             for row in &mut tab.work.rows {
                 row.refresh();
+            }
+            if tab.connected
+                && tab.work.board.is_some()
+                && tab.work.rows.iter().any(|r| r.failure.is_some())
+                && self.runtime.client().open(tab.work.id).is_err()
+            {
+                let id = tab.work.id;
+                for t in self.tabs.iter_mut().filter(|t| t.work.id == id) {
+                    t.connected = false;
+                    t.read_task = None;
+                }
             }
         }
     }
@@ -417,6 +440,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
                     {
                         app.load_dashboard(path, false, cx)
+                    } else if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("elf"))
+                        || path.extension().is_none()
+                    {
+                        app.load_elf(path, cx)
                     } else {
                         app.load_recording(path, cx)
                     }

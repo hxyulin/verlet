@@ -53,17 +53,23 @@ cargo run --locked -p verlet-desktop -- run.mcap
 
 ## Hardware
 
-The CLI and Rust API can search Rust and C++ symbols, select fields with
+The desktop, CLI and Rust API can search Rust and C++ symbols, select fields with
 DWARF and read RAM over SWD. Try the included ARM image offline.
 
 ```sh
 cargo run --locked -- --elf crates/verlet-core/tests/fixtures/elf/app.elf symbols GIMBAL
 ```
 
-The desktop currently supports live mock sessions and Verlet MCAP recordings.
-For a board, use the [CLI or Rust API](docs/guide.md#read-and-watch-a-board).
+Run `cargo run --locked -p verlet-desktop` and choose
+[Connect](docs/desktop.md#connect-a-board). Select a field from the running
+build's ELF or enter a typed RAM address. **+ Add** plots another signal
+through the same connection. The [CLI](docs/guide.md#read-and-watch-a-board)
+and desktop default to MEM-AP with automatic SWD clock selection.
+
 We tested live reads and recording on an STM32H723VG with a J-Link OB.
 Review the [attachment behavior](docs/probe-rs.md) before connecting.
+Cargo fetches a [pinned probe-rs fork](docs/probe-rs.md#driver-source)
+for batched SWD reads. No manual patch step is needed.
 Debug attachment can halt the processor and clear breakpoints.
 
 ## Documentation

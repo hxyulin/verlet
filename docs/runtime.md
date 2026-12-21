@@ -56,8 +56,16 @@ runtime.shutdown()?;
 `Runtime::attach_mock` takes ownership of the mock and seals its catalog.
 Existing handles and watches stay valid. `Session::id()` returns `Some(id)`
 after handoff and `None` on a direct target. For [SWD](probe-rs.md), pass a validated
-`ProbeLayout`, selector, requested clock and explicit mode to
-`Runtime::attach_probe`. The direct `ProbeTarget` API remains synchronous.
+`ProbeLayout`, selector, clock and mode to `Runtime::attach_probe`. Use
+`SwdSpeed::Auto` and `AttachMode::MemAp` for the desktop and CLI defaults.
+The direct `ProbeTarget` API remains synchronous.
+
+`Runtime::add_probe_signal(id, signal)` validates and appends a RAM declaration
+under the same session ID. It returns a current session handle. New opens
+see the updated catalog, while existing handles keep their snapshots and
+readers. An identical declaration reuses its routes. Conflicting IDs fail.
+Removing a watch releases its reader. Up to 4,096 declarations remain
+available until detach, including signals with no active readers.
 
 ## Discovery and identity
 
@@ -190,10 +198,38 @@ lease remains held until the backend closes.
 
 Each managed probe accepts 32 pending one-shot reads in FIFO order plus
 one active transfer. The next request fails with `queue_full` before dispatch.
-Polls use the same validated plans directly. When both classes are ready,
-the worker alternates one read with one poll. It rotates among due subscriptions
-and rechecks liveness and deadlines between transfers. The host clock stamps
-completed reads. Late polls report [skipped slots](subscriptions.md#joining-a-running-schedule).
+The worker opens a memory interface on first use and keeps it across
+transfers. Each one-shot read fetches fresh data. When both classes are
+ready, the worker alternates one queued read with one polling turn.
+
+The worker picks the oldest deadline and rotates through ties. It gathers
+only due watches and reads each distinct aligned RAM word once per batch.
+The [planner](../crates/verlet-core/src/probe/ram.rs) groups consecutive
+addresses into blocks of up to 128 words within one RAM region and one
+1 KiB address page. The [patched driver](probe-rs.md#driver-source) can
+send multiple independent packets for a block. For sparse layouts on
+CMSIS-DAP, the worker sends up to 64 explicit addresses in a turn. No
+transfer covers the holes between them. Other backends keep contiguous
+blocks and separate polling turns for scattered addresses. Pointer chains
+run separately.
+
+Use `Session::read_many` for independent one-shot reads. It checks every
+binding first, preserves caller order and repeats results for duplicate
+IDs. Groups of up to 64 requests can use one queue slot and one batch.
+Groups that include a pointer or cannot fit one batch use individual reads.
+An error discards the returned group. Separate `Session::read` calls always
+issue separate requests.
+
+The worker decodes each value from the returned words. All values in the
+batch share a host completion timestamp. Firmware can update memory during
+the transfer, so the values can belong to different target ticks.
+Late polls report [skipped slots](subscriptions.md#joining-a-running-schedule).
+
+If a multiword poll fails without losing the connection, the worker
+reopens the port and retries each distinct word separately. A failing word
+then stops only its own watches. A decode error such as an invalid boolean
+affects only that value. A CMSIS-DAP packet error during a batch can leave
+USB replies out of sync. The worker disconnects that session without retries.
 
 Closing releases waiting readers, including the caller of an in-flight read.
 The worker discards late results. A synchronous USB call must return before

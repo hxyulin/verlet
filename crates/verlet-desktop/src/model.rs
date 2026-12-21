@@ -158,6 +158,7 @@ pub struct Row {
     pub live: Snapshot,
     pub frozen: Option<Snapshot>,
     pub failure: Option<String>,
+    pub missing: u64,
     buffer: Option<Buffer>,
 }
 
@@ -176,6 +177,7 @@ impl Row {
             self.live.events = history.events.iter().cloned().collect();
             self.live.before_us = history.before_us;
             self.live.total = history.total;
+            self.missing = history.missing;
         }
         if let Some(end) = &history.end {
             self.failure = end.as_ref().err().map(ToString::to_string);
@@ -198,6 +200,7 @@ impl Row {
 
 pub struct Workspace {
     pub session: Session,
+    pub board: Option<Arc<crate::hardware::Board>>,
     pub id: SessionId,
     pub nodes: Vec<Node>,
     pub rows: Vec<Row>,
@@ -213,6 +216,7 @@ impl Workspace {
     pub fn empty(session: Session) -> Result<Self, String> {
         Ok(Self {
             id: session.id().ok_or("Expected a managed session")?,
+            board: None,
             nodes: discover(&session),
             session,
             rows: vec![],
@@ -331,6 +335,7 @@ impl Workspace {
             live: Snapshot::new(Arc::default()),
             frozen: None,
             failure: None,
+            missing: 0,
             buffer: Some(pump.subscribe(watch)?),
         };
         if plot {

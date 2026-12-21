@@ -1,9 +1,9 @@
 # Live memory watches with probe-rs
 
-The optional `probe-rs` feature in `verlet-core` supports two explicit ways
-to attach over SWD. Neither is the default. Both use the same typed RAM
-reader. We tested both modes on an [STM32H723VG bench](../crates/verlet-firmware/examples/h723/README.md)
-with a J-Link OB at 1 MHz SWD. The choice for live control stays open.
+The CLI and desktop default to **MEM-AP** over SWD. The optional `probe-rs`
+feature in `verlet-core` supplies the same typed RAM reader for both modes.
+We tested both on an [STM32H723VG bench](../crates/verlet-firmware/examples/h723/README.md)
+with a J-Link OB at 1 MHz SWD. Neither mode guarantees uninterrupted execution.
 
 - `AttachMode::MemAp` opens the Arm memory access port without starting a
   core debug session. It cannot use devices that need extra core setup.
@@ -15,8 +15,26 @@ Run the [driver tests](../crates/verlet-core/src/probe/tests.rs) without
 a board. They use the probe-rs fake core and never enumerate USB devices.
 
 ```sh
-cargo test -p verlet-core --features probe-rs --lib probe::
+cargo test -p verlet-core --features probe-rs-batch --lib probe::
 ```
+
+## Driver source
+
+The [workspace manifest](../Cargo.toml) pins `probe-rs` and `probe-rs-target`
+to the [same fork revision](https://github.com/hxyulin/probe-rs/tree/7f433c5e7b06a7d3718a56bb7fc690bafc5405d3).
+The [three changes since 0.32.0](https://github.com/hxyulin/probe-rs/compare/48f5e4d53c690a1d40c2454033c6f785b4f4f95c...7f433c5e7b06a7d3718a56bb7fc690bafc5405d3)
+combine address and data transfers, pipeline independent RAM reads, and pack
+scattered words. Attachment and breakpoint handling are unchanged.
+
+The CLI and desktop enable `verlet-core/probe-rs-batch`. In a separate
+Rust workspace, copy both patch entries to the root manifest to use that
+feature. Cargo ignores patches in dependency manifests. The base `probe-rs`
+feature works with the published release. Linux CI tests that combination
+in a separate copy without the Git overrides.
+
+Keep the two revisions together on upgrades. Recheck the attach and drop
+paths, compare the [bench results](swd-performance.md), and remove the
+overrides once an upstream release supports the required APIs.
 
 ## Why the attachment matters
 
@@ -72,7 +90,7 @@ fault status. The fake does not model probe firmware, debug port traffic,
 bus contention, caches or elapsed time. Zero logged writes is specific to
 the fake core. The probe still configures the debug port and access port.
 
-### When a patch would help
+### Breakpoint preservation
 
 Switching to the MEM-AP after calling `Probe::attach` is too late. The
 session has already cleared breakpoints and will do so again on drop.
@@ -90,8 +108,38 @@ Preserving breakpoints leaves stale comparators armed. Enabling debug with
 one installed can itself cause a halt. A client that installs breakpoints
 must clean up its own. Other chips can also run different attach sequences.
 Name the option for breakpoint preservation and make no promise of uninterrupted
-execution. Carrying a fork would require rechecking these paths on upgrades.
-Start without a fork and revisit this policy if a full session becomes necessary.
+execution. Revisit this policy if a full session becomes necessary.
+
+## SWD clock and polling rate
+
+**Auto** requests 4,000 kHz. Only a driver rejection of an unsupported
+clock before attachment retries at 2,000, 1,000 and finally 400 kHz.
+An explicit clock such as `--speed-khz 10000` makes one request.
+Link errors, timeouts and failed attachments never trigger a retry or a
+switch to Debug. If a probe accepts a clock but SWD traffic fails, select
+1,000 or 400 kHz and reconnect.
+
+The OmniCtrl probe reported a 48 MHz base clock and a minimum divisor of
+24. Its [J-Link driver](https://docs.rs/crate/probe-rs/0.32.0/source/src/probe/jlink/speed.rs)
+computes a 2 MHz ceiling before talking to the MCU. Other adapters have
+different limits. [CMSIS-DAP](https://arm-software.github.io/CMSIS-DAP/latest/group__DAP__SWJ__Clock.html)
+accepts a maximum frequency and returns status. Its probe-rs driver reports
+the requested maximum. Measuring SWCLK requires external equipment.
+
+The desktop starts a RAM watch at 50 Hz. The host accepts 1 to 1,000 Hz
+per watch. The [managed worker](runtime.md#probe-io) groups adjacent RAM words
+that are due together. On CMSIS-DAP it can also pack separated addresses
+without reading the intervening words. Each pointer
+hop adds a transfer. USB latency and probe
+firmware can dominate transfer time even at 10 MHz. A clock setting alone
+cannot predict the sustainable watch rate. Increase rates while checking
+the missed count and [gap events](subscriptions.md). The scheduler skips
+late slots and preserves their count instead of issuing a burst of stale reads.
+These limits apply to host polling. SWD reads require no firmware protocol
+or on-target sample buffer.
+
+See the [DM-MC02 measurements](swd-performance.md) for the cost of opening
+a memory interface, combining reads and keeping multiple USB requests in flight.
 
 ## Opening a live watch
 
@@ -105,7 +153,8 @@ Start without a fork and revisit this policy if a full session becomes necessary
    The `F32Signal` constructor path and `ProbeMemory::bind_elf` for one
    inferred scalar remain available.
    Call `Runtime::attach_probe(layout, selector, speed_khz, mode)`
-   with a nonzero SWD speed and explicit attachment mode. The
+   with `SwdSpeed::Auto` or a nonzero speed in kHz, and `AttachMode::MemAp`
+   or an explicit `AttachMode::Debug`. The
    [CLI examples](guide.md#read-and-watch-a-board) use this path.
 3. Before opening a probe, the [driver](../crates/verlet-core/src/probe.rs)
    checks the complete layout against the built-in chip definition.
@@ -113,7 +162,8 @@ Start without a fork and revisit this policy if a full session becomes necessary
    Each aligned word must fit entirely in a readable RAM region accessible
    to that core. This check cannot prove the firmware type or address.
 4. The driver [reserves the interface](sessions.md#one-owner-per-open-interface)
-   and sets SWD speed. `ProbeTarget::speed_khz` reports the actual speed.
+   and sets SWD speed. `Session::probe_speed_khz` and `ProbeTarget::speed_khz`
+   expose the driver-reported value.
    The [connection](../crates/verlet-core/src/probe/link.rs) uses either
    [`attach_to_unspecified`][attach] with the chip's Arm sequence or a
    standard debug attachment with default permissions. It never switches
@@ -121,7 +171,7 @@ Start without a fork and revisit this policy if a full session becomes necessary
 
 ## Memory reads
 
-A direct read uses one aligned `read_word_32` through the core's
+A direct scalar read uses one aligned word through the core's
 [`memory_interface`][memory]. For an 8- or 16-bit value the reader extracts
 the corresponding little-endian bytes from the containing word. The
 entire word must be readable RAM. Halfwords require even addresses.
@@ -170,7 +220,8 @@ For direct, synchronous control, use `ProbeTarget::attach` and
 and whenever `next_poll_in` reaches zero. Recheck the delay when a reader
 joins. Clients call `Watch::poll` to drain their own cursors. Compatible
 watches share one acquisition per deadline. The host stamps completed reads
-with a monotonic clock. Missed slots keep their scheduled times.
+with a monotonic clock. A [gap after a slow read](subscriptions.md#bounded-delivery)
+can share the previous sample's timestamp.
 
 One mutex serializes transfers outside the session registry lock. A failed
 port transfer stops the affected watch. Recognized transport loss [disconnects all
@@ -182,7 +233,7 @@ after in-flight work, even if sessions or watches still exist.
 - Verify the running build independently of the [host ELF](elf.md).
   Today the caller must verify firmware identity and RAM freshness. A single word provides no multiword coherence guarantee.
 - Compare both modes and the isolated breakpoint-preserving prototype on
-  the same board. The optional driver uses unmodified probe-rs 0.32.0.
+  the same board. The memory-read fork keeps upstream's breakpoint behavior.
 
 ## Acceptance checks
 

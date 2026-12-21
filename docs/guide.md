@@ -49,8 +49,9 @@ MCAP recording. Try the [motor workspace](examples/motor.verlet.toml).
 cargo run -p verlet-desktop --features mock -- docs/examples/motor.verlet.toml
 ```
 
-The desktop can record mock sessions and open completed Verlet recordings.
-Use the CLI or Rust API for firmware inspection and live probes.
+To use a board, run `cargo run -p verlet-desktop` and choose
+[Connect](desktop.md#connect-a-board). The desktop records both SWD and mock
+sessions and opens completed Verlet recordings.
 
 ## Record and replay
 
@@ -121,18 +122,20 @@ See [ELF and DWARF discovery](elf.md) for the Rust API and limits.
 
 ## Read and watch a board
 
-**Choose the mode explicitly.** `mem-ap` opens the Arm memory port.
-`debug` can halt cores and clear breakpoints on attach and exit. Neither
+**MEM-AP is the default.** It opens the Arm memory port. Opting into
+`--attach debug` can halt cores and clear breakpoints on attach and exit. Neither
 mode guarantees uninterrupted execution. Verlet never switches modes on
 failure. Each invocation opens one connection and closes it on exit.
 
 Set `PROBE` to an exact selector from `probes`, `CHIP` to the exact chip
-name, `ADDRESS` to the verified RAM address and `KHZ` to the requested SWD clock.
+name and `ADDRESS` to the verified RAM address. The default clock starts at
+4,000 kHz. Use `--speed-khz 10000` for a faster probe or `--speed-khz 1000`
+for a slower link. Explicit requests disable [clock fallback](probe-rs.md#swd-clock-and-polling-rate).
 
 ```sh
-cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
+cargo run -- --probe "$PROBE" --chip "$CHIP" \
   --f32 "encoder.speed:${ADDRESS}:rad/s:100" read encoder.speed --json
-cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
+cargo run -- --probe "$PROBE" --chip "$CHIP" \
   --f32 "encoder.speed:${ADDRESS}:rad/s:100" watch encoder.speed --rate 10 --count 5 --jsonl
 ```
 
@@ -141,14 +144,18 @@ an exact selection. This example assumes your firmware has the same
 `GIMBAL` layout as the example above. Set `FIRMWARE` to your own image.
 
 ```sh
-cargo run -- --elf "$FIRMWARE" --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" \
-  --attach mem-ap watch motor.current --symbol app::control::GIMBAL \
+cargo run -- --elf "$FIRMWARE" --probe "$PROBE" --chip "$CHIP" \
+  watch motor.current --symbol app::control::GIMBAL \
   --member 'motors[1].current' --unit A --rate 10 --count 5 --jsonl
 ```
 
 Use `read ticks ready --json` with the two manual declarations above and
 your attachment options to read both values through one connection.
-Reads run in order. Each has its own timestamp. A watch streams one ID.
+Reads run in order. Each has its own timestamp. For independent values,
+use `read ticks ready --batch --json`. The [worker](runtime.md#probe-io)
+can group the reads and return both with the same completion time.
+Output stays in argument order. Omit `--batch` when reading the same
+address twice to see whether it changed. A watch streams one ID.
 
 Memory reads require natural alignment and readable RAM. For an explicit
 interpretation, use `--as TYPE`. Add `--offset BYTES` before any pointer

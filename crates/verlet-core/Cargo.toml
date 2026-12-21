@@ -9,6 +9,8 @@ description = "Typed embedded instrumentation sessions for Verlet"
 mock = []
 elf = ["dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
 probe-rs = ["dep:probe-rs", "dep:probe-rs-target"]
+# The pinned driver provides independent block and scattered reads.
+probe-rs-batch = ["probe-rs"]
 
 [dependencies]
 object = { version = "0.40", optional = true, default-features = false, features = ["read_core", "elf", "compression"] }

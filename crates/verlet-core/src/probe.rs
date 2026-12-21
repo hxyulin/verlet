@@ -1,6 +1,6 @@
 //! Experimental, opt-in SWD reads for single-core Cortex-M targets.
 //!
-//! Pick an attachment explicitly. Neither mode guarantees uninterrupted execution.
+//! MEM-AP is the default attachment. Neither mode guarantees uninterrupted execution.
 //! Supply the RAM layout for the running firmware. Use [`Runtime::attach_probe`]
 //! for automatic polling or [`ProbeTarget::sample_due`] for manual operation.
 
@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use probe_rs::config::Registry;
-use probe_rs::probe::{DebugProbeSelector, Probe, WireProtocol, list::Lister};
+use probe_rs::probe::{DebugProbeError, DebugProbeSelector, Probe, WireProtocol, list::Lister};
 use probe_rs_target::{ApAddress, CoreAccessOptions};
 
 use crate::owner::SessionOwner;
-use crate::provider::{Driver, Plan, Sampler};
+use crate::provider::{Driver, Plan};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
     Descriptor, Device, Error, Interface, MemoryRead, MemoryType, Operation, Role, Runtime,
@@ -25,14 +25,185 @@ mod link;
 mod ram;
 use link::Link;
 use ram::Ram;
+pub(crate) use ram::{Batch, Block, MAX_SCATTER_WORDS};
+
+/// Word access through one open memory interface.
+pub(crate) trait Memory {
+    /// Fill `words` from consecutive addresses. After an error the interface
+    /// may hold stale register state, so drop it and open another.
+    fn read(&mut self, address: u64, words: &mut [u32]) -> Result<(), SourceError>;
+
+    fn read_word(&mut self, address: u64) -> Result<u32, SourceError> {
+        let mut word = [0];
+        self.read(address, &mut word)?;
+        Ok(word[0])
+    }
+
+    /// Only for independent, prevalidated RAM words. Discard all values on failure.
+    fn read_scattered(&mut self, words: &mut [(u64, u32)]) -> Result<(), SourceError> {
+        for (address, word) in words {
+            *word = self.read_word(*address)?;
+        }
+        Ok(())
+    }
+}
+
+/// A connection that lends its memory interface. The loan ends before teardown.
+pub(crate) trait MemoryDevice {
+    fn open(&mut self) -> Result<Box<dyn Memory + '_>, SourceError>;
+}
+
+type SharedLink = Arc<Mutex<Option<Link>>>;
+
+/// A validated read, kept as data so that a worker can run it on the interface
+/// it already holds and combine it with other reads due at the same time.
+pub(crate) struct RamRead {
+    read: MemoryRead,
+    ram: Ram,
+    link: SharedLink,
+}
+
+impl RamRead {
+    /// Open an interface for this read alone, on the calling thread.
+    pub fn sample(&self) -> Result<Value, SourceError> {
+        let mut guard = self.link.lock().map_err(|_| SourceError::Disconnected)?;
+        let link = guard.as_mut().ok_or(SourceError::Disconnected)?;
+        let result = link
+            .open()
+            .and_then(|mut memory| self.sample_with(&mut *memory));
+        if matches!(result, Err(SourceError::Disconnected)) {
+            *guard = None;
+        }
+        result
+    }
+
+    pub fn sample_with(&self, memory: &mut dyn Memory) -> Result<Value, SourceError> {
+        self.ram
+            .sample(&self.read, |address| memory.read_word(address))
+    }
+
+    /// The aligned word holding the value. A pointer chain has no fixed word.
+    pub fn direct_word(&self) -> Option<u64> {
+        self.read
+            .deref_offsets
+            .is_empty()
+            .then_some(self.read.address & !3)
+    }
+
+    /// Interpret the contents of [`Self::direct_word`].
+    pub fn decode(&self, word: u32) -> Result<Value, SourceError> {
+        ram::decode(self.read.ty, self.read.address, word)
+    }
+
+    pub fn batch(&self, anchor: u64, due: impl Iterator<Item = u64>, scatter: bool) -> Batch {
+        self.ram.batch(anchor, due, scatter)
+    }
+}
 
 /// How to establish access to the same RAM. There is no fallback between modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AttachMode {
     /// Open the Arm memory port without initializing core debugging.
+    #[default]
     MemAp,
     /// Allow probe-rs to halt cores and clear breakpoints on attach and drop.
     Debug,
+}
+
+/// Requested SWD clock. Only an explicit rejection before attachment permits retry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwdSpeed {
+    /// Try 4 MHz, then 2 MHz, 1 MHz and 400 kHz on slower adapters.
+    #[default]
+    Auto,
+    /// Request this clock alone. The driver may report a rounded value.
+    Khz(NonZeroU32),
+}
+
+impl From<NonZeroU32> for SwdSpeed {
+    fn from(speed: NonZeroU32) -> Self {
+        Self::Khz(speed)
+    }
+}
+
+impl SwdSpeed {
+    fn configure(
+        self,
+        mut set: impl FnMut(u32) -> Result<u32, DebugProbeError>,
+    ) -> Result<u32, Error> {
+        if let Self::Khz(speed) = self {
+            return set(speed.get()).map_err(failed);
+        }
+        for khz in [4000, 2000, 1000] {
+            match set(khz) {
+                Err(DebugProbeError::UnsupportedSpeed(_)) => continue,
+                result => return result.map_err(failed),
+            }
+        }
+        set(400).map_err(failed)
+    }
+}
+
+/// Maximum number of distinct declarations retained until disconnect.
+pub const MAX_PROBE_SIGNALS: usize = 4096;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProbeCatalog {
+    ram: Ram,
+    link: std::sync::Weak<Mutex<Option<Link>>>,
+    speed_khz: Option<u32>,
+    signals: Vec<MemorySignal>,
+}
+
+impl Session {
+    /// SWD clock reported by the probe driver after connection.
+    pub fn probe_speed_khz(&self) -> Option<u32> {
+        self.probe.as_ref()?.speed_khz
+    }
+
+    pub(crate) fn append_memory(&mut self, signal: MemorySignal, reuse: bool) -> Result<(), Error> {
+        let catalog = self
+            .probe
+            .as_ref()
+            .ok_or(Error::InvalidMetadata("expected a probe session"))?;
+        if let Some(old) = catalog.signals.iter().find(|s| s.id == signal.id) {
+            return if reuse && old == &signal {
+                Ok(())
+            } else {
+                Err(Error::DuplicateCapability(signal.id))
+            };
+        }
+        if catalog.signals.len() >= MAX_PROBE_SIGNALS {
+            return Err(Error::InvalidMetadata("probe signal limit reached"));
+        }
+        let link = catalog
+            .link
+            .upgrade()
+            .ok_or(Error::Source(SourceError::Disconnected))?;
+        let ram = catalog.ram.clone();
+        let read = &signal.read;
+        if !read.address.is_multiple_of(read.base_alignment())
+            || !ram.contains_word(read.address & !3)
+        {
+            return Err(Error::InvalidMetadata(
+                "naturally aligned read in accessible RAM",
+            ));
+        }
+        let read = Arc::new(RamRead {
+            read: signal.read.clone(),
+            ram,
+            link,
+        });
+        signal.clone().publish(
+            self,
+            Plan::MemoryRead(Arc::clone(&read)),
+            Plan::MemoryPoll(read),
+        )?;
+        Arc::make_mut(self.probe.as_mut().expect("probe layout"))
+            .signals
+            .push(signal);
+        Ok(())
+    }
 }
 
 /// A probe interface found during enumeration. This identifies no particular board.
@@ -173,7 +344,7 @@ impl ProbeTarget {
         )
     }
 
-    /// Actual SWD clock selected by the probe, independent of the poll rate.
+    /// Driver-reported SWD clock, independent of the poll rate.
     pub fn speed_khz(&self) -> u32 {
         self.speed_khz
     }
@@ -211,7 +382,7 @@ pub struct ProbeLayout {
     owner: SessionOwner,
     chip: probe_rs::config::Target,
     port: u8,
-    link: Arc<Mutex<Option<Link>>>,
+    link: SharedLink,
 }
 
 impl std::fmt::Debug for ProbeLayout {
@@ -224,6 +395,12 @@ impl std::fmt::Debug for ProbeLayout {
 }
 
 impl ProbeLayout {
+    /// Drive the declared reads against a simulated [`MemoryDevice`].
+    #[cfg(test)]
+    pub(crate) fn into_owner(self) -> SessionOwner {
+        self.owner
+    }
+
     /// Check the chip, every RAM word and every operation before attaching.
     ///
     /// # Errors
@@ -355,26 +532,14 @@ impl ProbeMemory {
         // Catalog snapshots never hold the link. The managed worker also
         // retains it until teardown so clients cannot close the USB handle.
         let link = Arc::new(Mutex::new(None::<Link>));
+        owner.session.probe = Some(Arc::new(ProbeCatalog {
+            ram: self.ram,
+            link: Arc::downgrade(&link),
+            speed_khz: None,
+            signals: Vec::new(),
+        }));
         for signal in signals {
-            let read = &signal.read;
-            if !read.address.is_multiple_of(read.base_alignment())
-                || !self.contains_byte(read.address)
-            {
-                return Err(Error::InvalidMetadata(
-                    "naturally aligned read in accessible RAM",
-                ));
-            }
-            let link = Arc::clone(&link);
-            let ram = self.ram.clone();
-            signal.register(&mut owner, move |read| {
-                let mut guard = link.lock().map_err(|_| SourceError::Disconnected)?;
-                let access = guard.as_mut().ok_or(SourceError::Disconnected)?;
-                let result = ram.sample(read, |address| access.read_word(address));
-                if matches!(result, Err(SourceError::Disconnected)) {
-                    *guard = None;
-                }
-                result
-            })?;
+            owner.session.append_memory(signal, false)?;
         }
         Ok(ProbeLayout {
             owner,
@@ -418,9 +583,9 @@ impl ProbeLayout {
     }
 
     fn connect(
-        self,
+        mut self,
         selector: &ProbeSelector,
-        speed_khz: NonZeroU32,
+        speed_khz: impl Into<SwdSpeed>,
         mode: AttachMode,
         open: impl FnOnce() -> Result<Probe, Error>,
         cancelled: &dyn Fn() -> bool,
@@ -432,12 +597,23 @@ impl ProbeLayout {
                 Ok(())
             }
         };
+        let speed_khz = speed_khz.into();
+        // CMSIS-DAP encodes its maximum clock as a 32-bit frequency in Hz.
+        if let SwdSpeed::Khz(khz) = speed_khz
+            && khz.get().checked_mul(1000).is_none()
+        {
+            return Err(Error::InvalidMetadata(
+                "SWD speed exceeds a 32-bit frequency",
+            ));
+        }
         let lease = link::Lease::reserve(selector)?;
         check()?;
         let mut probe = open()?;
         check()?;
         probe.select_protocol(WireProtocol::Swd).map_err(failed)?;
-        let speed_khz = probe.set_speed(speed_khz.get()).map_err(failed)?;
+        let speed_khz = speed_khz.configure(|khz| probe.set_speed(khz))?;
+        Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).speed_khz =
+            Some(speed_khz);
         check()?;
         let access = Link::attach(lease, probe, self.chip, self.port, mode)?;
         *self
@@ -493,28 +669,51 @@ impl Runtime {
         &self,
         layout: ProbeLayout,
         selector: ProbeSelector,
-        speed_khz: NonZeroU32,
+        speed_khz: impl Into<SwdSpeed>,
         mode: AttachMode,
     ) -> Result<SessionId, RuntimeError> {
         self.attach_with(layout, selector, speed_khz, mode, ProbeSelector::open)
+    }
+
+    /// Exercise the SWD worker with probe-rs's simulated core and no USB access.
+    /// The selector names a lease, so concurrent tests should use distinct names.
+    ///
+    /// # Errors
+    /// Reports lease, setup and worker failures as for [`Self::attach_probe`].
+    #[cfg(feature = "mock")]
+    pub fn attach_mock_probe(
+        &self,
+        layout: ProbeLayout,
+        selector: ProbeSelector,
+        speed: SwdSpeed,
+        mode: AttachMode,
+    ) -> Result<SessionId, RuntimeError> {
+        self.attach_with(layout, selector, speed, mode, |_| {
+            Ok(probe_rs::probe::fake_probe::FakeProbe::with_mocked_core().into_probe())
+        })
     }
 
     fn attach_with(
         &self,
         layout: ProbeLayout,
         selector: ProbeSelector,
-        speed_khz: NonZeroU32,
+        speed_khz: impl Into<SwdSpeed>,
         mode: AttachMode,
         open: impl FnOnce(&ProbeSelector) -> Result<Probe, Error> + Send + 'static,
     ) -> Result<SessionId, RuntimeError> {
+        let speed_khz = speed_khz.into();
         self.start_worker(move |cancelled| {
             let guard = WorkerLink(Arc::clone(&layout.link));
             let target =
                 layout.connect(&selector, speed_khz, mode, || open(&selector), cancelled)?;
-            let session = target.owner.enable_queue()?;
+            let mut link = guard
+                .take()
+                .ok_or(Error::Source(SourceError::Disconnected))?;
+            let session = target.owner.enable_queue(link.scatter)?;
             Ok((session, move || {
-                let _guard = guard;
-                target.owner.run_probe();
+                // Client requests only queue, so the worker needs no lock. The
+                // owner disconnects clients before the link closes.
+                target.owner.run_probe(&mut link);
             }))
         })
     }
@@ -522,17 +721,22 @@ impl Runtime {
 
 // A client can disconnect and drop the live routes concurrently. Always take
 // the physical link on the worker, even on unwinding or cancelled publication.
-struct WorkerLink(Arc<Mutex<Option<Link>>>);
+struct WorkerLink(SharedLink);
+
+impl WorkerLink {
+    fn take(&self) -> Option<Link> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
 
 impl Drop for WorkerLink {
     fn drop(&mut self) {
-        let link = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-        drop(link);
+        drop(self.take());
     }
 }
 
 /// A named memory read in a probe session. Omit the rate for read-only access.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemorySignal {
     pub id: CapabilityId,
     pub read: MemoryRead,
@@ -552,13 +756,24 @@ impl From<F32Signal> for MemorySignal {
 }
 
 impl MemorySignal {
+    /// Replace the physical read with a callback.
+    #[cfg(test)]
     fn register(
         self,
-        owner: &mut SessionOwner,
+        session: &mut Session,
         acquire: impl Fn(&MemoryRead) -> Result<Value, SourceError> + Send + Sync + 'static,
     ) -> Result<(), Error> {
+        let read = self.read.clone();
+        let sample: crate::provider::Sampler = Arc::new(move |_| acquire(&read));
+        let plan = Plan::Read {
+            clock: ClockSource::Host,
+            sample: Arc::clone(&sample),
+        };
+        self.publish(session, plan, Plan::Poll(sample))
+    }
+
+    fn publish(self, session: &mut Session, read_plan: Plan, poll_plan: Plan) -> Result<(), Error> {
         let mut descriptor = Descriptor::scalar(self.read.ty.into());
-        let sample: Sampler = Arc::new(move |_| acquire(&self.read));
         descriptor.unit = self.unit;
         let read = Binding {
             id: "swd".parse()?,
@@ -569,13 +784,7 @@ impl MemorySignal {
         };
         let clock = ClockSource::Host;
         let mut operations = vec![Signature::Read(descriptor.clone())];
-        let mut routes = vec![(
-            read.clone(),
-            Plan::Read {
-                clock,
-                sample: Arc::clone(&sample),
-            },
-        )];
+        let mut routes = vec![(read.clone(), read_plan)];
         if let Some(max_rate_hz) = self.max_rate_hz {
             operations.push(Signature::Subscribe(descriptor));
             let poll = Binding {
@@ -587,9 +796,10 @@ impl MemorySignal {
                 }),
                 ..read
             };
-            routes.push((poll, Plan::Poll(sample)));
+            routes.push((poll, poll_plan));
         }
-        owner.register(
+        SessionOwner::register_into(
+            session,
             Capability::new(self.id, vec![Role::Signal], operations),
             routes,
         )

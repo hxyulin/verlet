@@ -2826,8 +2826,7 @@ dependencies = [
 [[package]]
 name = "probe-rs"
 version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b86561c00e5b857b2807ff4c41059666d8168aea45c180d02dceaa3d6df32f02"
+source = "git+https://github.com/hxyulin/probe-rs?rev=7f433c5e7b06a7d3718a56bb7fc690bafc5405d3#7f433c5e7b06a7d3718a56bb7fc690bafc5405d3"
 dependencies = [
  "anyhow",
  "async-io",
@@ -2856,8 +2855,7 @@ dependencies = [
 [[package]]
 name = "probe-rs-target"
 version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62b48663680a8b074166214b90a6d4f9153f823edaab1fe9f67e0b9ac33efd1"
+source = "git+https://github.com/hxyulin/probe-rs?rev=7f433c5e7b06a7d3718a56bb7fc690bafc5405d3#7f433c5e7b06a7d3718a56bb7fc690bafc5405d3"
 dependencies = [
  "base64 0.22.1",
  "bincode",

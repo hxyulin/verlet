@@ -25,6 +25,7 @@ pub struct History {
     pub events: VecDeque<WatchEvent>,
     pub before_us: Option<u64>,
     pub total: u64,
+    pub missing: u64,
     pub end: Option<Result<(), Error>>,
 }
 
@@ -34,6 +35,9 @@ impl History {
         while self.events.len() >= LIMIT || self.events.front().is_some_and(|e| time(e) < earliest)
         {
             self.before_us = self.events.pop_front().as_ref().map(time);
+        }
+        if let WatchEvent::Gap { count, .. } = &event {
+            self.missing = self.missing.saturating_add(*count);
         }
         self.events.push_back(event);
         self.total += 1;
@@ -171,6 +175,7 @@ mod tests {
         assert_eq!(history.events[0], event(1));
         assert_eq!(history.before_us, Some(0));
         history.push(event(WINDOW_US + LIMIT as u64));
+        assert_eq!(history.missing, 0);
         assert_eq!(history.events.len(), 2);
         assert_eq!(history.events[0], event(LIMIT as u64));
         assert_eq!(history.before_us, Some(LIMIT as u64 - 1));
@@ -221,6 +226,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let h = buffer.lock().unwrap();
         assert_eq!(h.events.len(), 100);
+        assert_eq!(h.missing, 1);
         assert!(
             matches!(&h.events[2],WatchEvent::Gap{count:1,reason:GapReason::Source(s),..} if s=="lost")
         );

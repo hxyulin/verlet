@@ -45,6 +45,8 @@ impl SessionOwner {
             session: Session {
                 target,
                 entries: Arc::default(),
+                #[cfg(feature = "probe-rs")]
+                probe: None,
                 shared: Shared(Arc::new(ConnectionState {
                     state: Mutex::new(state),
                     schedule: Condvar::new(),
@@ -65,9 +67,16 @@ impl SessionOwner {
         capability: Capability,
         routes: Vec<(Binding, Plan)>,
     ) -> Result<(), Error> {
+        Self::register_into(&mut self.session, capability, routes)
+    }
+
+    pub(crate) fn register_into(
+        session: &mut Session,
+        capability: Capability,
+        routes: Vec<(Binding, Plan)>,
+    ) -> Result<(), Error> {
         capability.validate()?;
-        if self
-            .session
+        if session
             .entries
             .iter()
             .any(|e| e.capability.id == capability.id)
@@ -94,14 +103,11 @@ impl SessionOwner {
             return Err(Error::InvalidMetadata("missing operation plan"));
         }
         let (bindings, plans): (Vec<_>, Vec<_>) = routes.into_iter().unzip();
-        let first_route = {
-            let mut state = self.session.shared.lock();
-            let live = state.live.as_mut().ok_or_else(disconnected)?;
-            let base = RouteId(live.plans.len());
-            live.plans.extend(plans);
-            base
-        };
-        Arc::make_mut(&mut self.session.entries).push(Arc::new(Entry {
+        let mut state = session.shared.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        let first_route = RouteId(live.plans.len());
+        live.plans.extend(plans);
+        Arc::make_mut(&mut session.entries).push(Arc::new(Entry {
             capability,
             bindings,
             first_route,
@@ -277,6 +283,25 @@ impl SessionState {
 }
 
 impl Live {
+    /// Start time and first eligible slot of a new polling schedule.
+    ///
+    /// A probe worker serves all its schedules on one grid, counted from the
+    /// connection's clock origin. Watches opened at different moments then fall
+    /// due together and can share a transfer. The current slot is already due,
+    /// so the first sample does not wait for the grid.
+    fn first_poll(&self, now: u64, rate_hz: u32) -> (u64, u64) {
+        #[cfg(feature = "probe-rs")]
+        if self.queue.is_some() {
+            let grid = Schedule {
+                start_us: 0,
+                rate_hz,
+            };
+            return (0, grid.latest_due(now));
+        }
+        let _ = rate_hz;
+        (now, 0)
+    }
+
     fn claim(
         &mut self,
         subscription: SubscriptionId,
@@ -284,7 +309,7 @@ impl Live {
         now: u64,
     ) -> Option<Claim> {
         let sub = &mut active.history;
-        let (delivery, sample) = match &mut active.stream {
+        let (delivery, snapshot) = match &mut active.stream {
             Some(StreamHandle::Scheduled {
                 schedule,
                 next,
@@ -296,20 +321,26 @@ impl Live {
                 // A late manual step generates one actual frame. Never
                 // infer lost incoming frames from elapsed time.
                 *next = schedule.latest_due(now) + 1;
-                (Delivery::Frame(now), &*sample)
+                (
+                    Delivery::Frame(now),
+                    self.driver.reserve(&sub.entry, sample),
+                )
             }
             _ => {
                 let slot = sub.claim(now)?;
-                let Plan::Poll(sample) = &self.plans[sub.route.0] else {
-                    unreachable!("a polling schedule requires a poll plan")
+                let snapshot = match &self.plans[sub.route.0] {
+                    Plan::Poll(sample) => self.driver.reserve(&sub.entry, sample),
+                    #[cfg(feature = "probe-rs")]
+                    Plan::MemoryPoll(read) => self.driver.reserve_memory(&sub.entry, read),
+                    _ => unreachable!("a polling schedule requires a poll plan"),
                 };
-                (Delivery::Poll(slot), sample)
+                (Delivery::Poll(slot), snapshot)
             }
         };
         Some(Claim {
             subscription,
             delivery,
-            snapshot: self.driver.reserve(&sub.entry, sample),
+            snapshot,
         })
     }
 }
@@ -387,17 +418,24 @@ impl Shared {
         let (clock, snapshot) = {
             let mut state = self.lock();
             let live = state.live.as_mut().ok_or_else(disconnected)?;
-            let Plan::Read { clock, sample } = &live.plans[route.0] else {
-                return Err(Error::InvalidMetadata("read plan"));
+            let (clock, snapshot) = match &live.plans[route.0] {
+                Plan::Read { clock, sample } => (*clock, live.driver.reserve(entry, sample)),
+                #[cfg(feature = "probe-rs")]
+                Plan::MemoryRead(read) => {
+                    (ClockSource::Host, live.driver.reserve_memory(entry, read))
+                }
+                _ => return Err(Error::InvalidMetadata("read plan")),
             };
-            let clock = *clock;
-            let snapshot = live.driver.reserve(entry, sample);
             #[cfg(feature = "probe-rs")]
             if let Some(queue) = &mut live.queue {
-                let reply = queue.submit(snapshot)?;
+                let reply = queue.submit(worker::Request::One(snapshot))?;
                 self.0.schedule.notify_one();
                 drop(state);
-                let (time_us, value) = reply.recv().map_err(|_| disconnected())??;
+                let (time_us, value) = reply
+                    .recv()
+                    .map_err(|_| disconnected())??
+                    .pop()
+                    .expect("one read");
                 return Ok((clock, time_us, value));
             }
             (clock, snapshot)
@@ -411,7 +449,11 @@ impl Shared {
         snapshot: &Snapshot,
         operation: Operation,
     ) -> Result<(u64, Arc<Value>), Error> {
-        let result = snapshot.observe(operation);
+        self.check_loss(snapshot.observe(operation))
+    }
+
+    /// Any observation can discover that the whole target has gone away.
+    fn check_loss<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
         if matches!(result, Err(Error::Source(SourceError::Disconnected))) {
             self.disconnect();
         }
@@ -493,8 +535,11 @@ impl Shared {
         let mut state = self.lock();
         let live = state.live()?;
         let now = live.driver.now();
+        let (start_us, first_slot) = live.first_poll(now, rate_hz);
         let start = match &live.plans[route.0] {
             Plan::Poll(_) => None,
+            #[cfg(feature = "probe-rs")]
+            Plan::MemoryPoll(_) => None,
             Plan::Stream(start) => Some(Arc::clone(start)),
             _ => return Err(Error::InvalidMetadata("subscribe plan")),
         };
@@ -531,7 +576,8 @@ impl Shared {
             Arc::clone(entry),
             binding,
             rate_hz,
-            now,
+            start_us,
+            first_slot,
             state.history_capacity,
         );
         let id = SubscriptionId(state.next_subscription);
@@ -542,7 +588,7 @@ impl Shared {
         let attachment = Attachment {
             subscription: id,
             timing: history.timing.clone(),
-            first_slot: 0,
+            first_slot,
         };
         let starting = start.as_ref().map(|_| Arc::new(Starting::new()));
         state.subscriptions.insert(
@@ -669,7 +715,11 @@ impl Shared {
         {
             return;
         }
-        let outcome = match self.observe(&claim.snapshot, Operation::Subscribe) {
+        self.publish(claim, self.observe(&claim.snapshot, Operation::Subscribe));
+    }
+
+    fn publish(&self, claim: &Claim, result: Result<(u64, Arc<Value>), Error>) {
+        let outcome = match result {
             Ok((time_us, value)) => Ok(Record::Observed { time_us, value }),
             Err(Error::Source(SourceError::Gap(reason))) => {
                 Ok(Record::Gap(GapReason::Source(reason)))

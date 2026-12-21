@@ -16,7 +16,7 @@ ELF=crates/verlet-core/tests/fixtures/elf/app.elf
 verlet --elf "$ELF" symbols GIMBAL
 verlet --elf "$ELF" symbols --symbol 'app::control::GIMBAL' --json
 verlet --elf "$ELF" --chip STM32H723VG symbols --symbol 'app::control::GIMBAL' --member 'motors[1].current'
-verlet --elf "$FIRMWARE" --chip "$CHIP" --probe "$PROBE" --speed-khz "$KHZ" --attach mem-ap \
+verlet --elf "$FIRMWARE" --chip "$CHIP" --probe "$PROBE" \
   watch motor.current --symbol 'app::control::GIMBAL' --member 'motors[1].current' --rate 50 --count 5 --jsonl
 ```
 
@@ -50,7 +50,7 @@ template instantiations.
 A search can succeed with no results. Narrow the substring if a search
 exceeds 10,000 results (`elf_limit`). Exact inspection can show an unsupported
 variable and explain why. Live commands reject unresolved requests before USB
-enumeration or attachment. Keep both [attach modes](probe-rs.md) explicit.
+enumeration or attachment. The [default attachment](probe-rs.md) uses MEM-AP.
 
 ## Compact member names
 

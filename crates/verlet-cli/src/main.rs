@@ -79,13 +79,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read one or more values sequentially in one session
+    /// Read one or more values in one session
     Read {
         /// Capability ID, as listed by `verlet capabilities`
         id: CapabilityId,
-        /// Additional IDs in read order. Each value has its own timestamp
+        /// Additional IDs in output order. Reads run sequentially unless --batch is set
         #[arg(value_name = "ID", conflicts_with = "select")]
         additional: Vec<CapabilityId>,
+        /// Allow independent RAM reads to share a transfer and timestamp
+        #[arg(long, requires = "additional")]
+        batch: bool,
         /// Field or array path within the result, e.g. `speed` or `motors[1].current`
         #[arg(long, value_name = "PATH", value_parser = parse_path)]
         select: Option<FieldPath>,
@@ -480,15 +483,19 @@ fn run_live(
         Command::Read {
             id,
             additional,
+            batch,
             json,
             select,
         } => {
             let session = open()?;
-            // Finish all reads before writing any output. These are independent observations.
-            let readings = std::iter::once(id)
-                .chain(additional)
-                .map(|key| session.read_selected(key, path(select)))
-                .collect::<Result<Vec<_>, _>>()?;
+            // Finish all reads before writing any output.
+            let ids = std::iter::once(id).chain(additional);
+            let readings = if *batch {
+                session.read_many(&ids.cloned().collect::<Vec<_>>())?
+            } else {
+                ids.map(|key| session.read_selected(key, path(select)))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             if *json {
                 let mut rows = readings.iter().map(|reading| {
                     let mut row = output::reading_json(&session.target().id, reading);

@@ -6,6 +6,8 @@ use std::time::Instant;
 
 use crate::mock::{MockDriver, MockSnapshot};
 use crate::owner::Producer;
+#[cfg(feature = "probe-rs")]
+use crate::probe::RamRead;
 use crate::session::Entry;
 use crate::subscription::Schedule;
 use crate::{
@@ -56,17 +58,32 @@ impl Driver {
             }
         }
     }
+
+    #[cfg(feature = "probe-rs")]
+    pub fn reserve_memory(&self, entry: &Arc<Entry>, read: &Arc<RamRead>) -> Snapshot {
+        let Self::Uncached(origin) = self else {
+            unreachable!("only a probe owner registers memory reads")
+        };
+        Snapshot::Memory(*origin, Arc::clone(entry), Arc::clone(read))
+    }
 }
 
 #[cfg(any(test, feature = "probe-rs"))]
 fn elapsed_us(origin: Instant) -> u64 {
-    u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX)
+    micros_between(origin, Instant::now())
+}
+
+#[cfg(any(test, feature = "probe-rs"))]
+fn micros_between(origin: Instant, end: Instant) -> u64 {
+    u64::try_from(end.duration_since(origin).as_micros()).unwrap_or(u64::MAX)
 }
 
 pub(crate) enum Snapshot {
     Mock(MockSnapshot),
     #[cfg(any(test, feature = "probe-rs"))]
     Direct(Instant, Arc<Entry>, Sampler),
+    #[cfg(feature = "probe-rs")]
+    Memory(Instant, Arc<Entry>, Arc<RamRead>),
 }
 
 impl Snapshot {
@@ -75,15 +92,52 @@ impl Snapshot {
             Self::Mock(snapshot) => snapshot.observe(operation),
             #[cfg(any(test, feature = "probe-rs"))]
             Self::Direct(origin, entry, sample) => {
-                let descriptor = entry.output(operation)?;
                 let result = sample(elapsed_us(*origin));
-                let completed = elapsed_us(*origin);
-                let observation = Observation::validate(result, descriptor);
-                let value = observation.value(&entry.capability.id, operation)?;
-                Ok((completed, Arc::clone(value)))
+                settle(*origin, entry, operation, result, Instant::now())
+            }
+            #[cfg(feature = "probe-rs")]
+            Self::Memory(origin, entry, read) => {
+                let result = read.sample();
+                settle(*origin, entry, operation, result, Instant::now())
             }
         }
     }
+
+    /// The read to run on a worker's own interface, if this is not a callback.
+    #[cfg(feature = "probe-rs")]
+    pub fn memory(&self) -> Option<&RamRead> {
+        match self {
+            Self::Memory(_, _, read) => Some(read),
+            _ => None,
+        }
+    }
+
+    /// Validate and time a memory read that the worker completed at `end`.
+    #[cfg(feature = "probe-rs")]
+    pub fn settle(
+        &self,
+        operation: Operation,
+        result: Result<Value, SourceError>,
+        end: Instant,
+    ) -> Result<(u64, Arc<Value>), Error> {
+        let Self::Memory(origin, entry, _) = self else {
+            unreachable!("callbacks settle their own results")
+        };
+        settle(*origin, entry, operation, result, end)
+    }
+}
+
+#[cfg(any(test, feature = "probe-rs"))]
+fn settle(
+    origin: Instant,
+    entry: &Entry,
+    operation: Operation,
+    result: Result<Value, SourceError>,
+    end: Instant,
+) -> Result<(u64, Arc<Value>), Error> {
+    let observation = Observation::validate(result, entry.output(operation)?);
+    let value = observation.value(&entry.capability.id, operation)?;
+    Ok((micros_between(origin, end), Arc::clone(value)))
 }
 
 // Both operations share the observation. Only the consumer knows whether
@@ -152,8 +206,15 @@ impl Drop for StreamHandle {
 
 #[derive(Clone)]
 pub(crate) enum Plan {
-    Read { clock: ClockSource, sample: Sampler },
+    Read {
+        clock: ClockSource,
+        sample: Sampler,
+    },
     Poll(Sampler),
+    #[cfg(feature = "probe-rs")]
+    MemoryRead(Arc<RamRead>),
+    #[cfg(feature = "probe-rs")]
+    MemoryPoll(Arc<RamRead>),
     Stream(Start),
     Write(Handler<Value, (), CallError>),
     Invoke(Handler<Value, Value, CallError>),
@@ -161,6 +222,16 @@ pub(crate) enum Plan {
 
 impl Plan {
     pub fn matches(&self, binding: &Binding) -> bool {
+        #[cfg(feature = "probe-rs")]
+        match self {
+            Self::MemoryRead(_) => return binding.operation == Operation::Read,
+            Self::MemoryPoll(_) => {
+                return binding
+                    .subscription
+                    .is_some_and(|spec| spec.acquisition == Acquisition::Poll);
+            }
+            _ => {}
+        }
         matches!(
             (
                 self,

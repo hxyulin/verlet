@@ -83,8 +83,9 @@ supply external frames through `MockTarget::stream` or `Runtime::mock_stream`.
 | Invoke | Resolved route and validated argument | Declared result or `CallError` |
 
 Read and poll can reuse a generator or a decoder. Each still requires its
-own exposed operation. A poll uses the actual observation time for a sample
-and the scheduled deadline for a missed slot. A stream supplies its own time.
+own exposed operation. A poll uses the actual observation time for a sample.
+A missed slot uses its deadline, [bounded below by the last observation](subscriptions.md#bounded-delivery).
+A stream supplies its own time.
 `Reading::clock` identifies the clock for each one-shot timestamp. Probe
 reads and polls use host observation time after the memory transfer.
 

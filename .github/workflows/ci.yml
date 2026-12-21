@@ -54,3 +54,11 @@ jobs:
         run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      - name: Test the core with the published probe-rs release
+        if: runner.os == 'Linux'
+        run: |
+          stock=$(mktemp -d)
+          cp -R Cargo.lock rust-toolchain.toml crates "$stock"
+          grep -v '^probe-rs.* = { git = ' Cargo.toml > "$stock/Cargo.toml"
+          cd "$stock"
+          cargo test -p verlet-core --features probe-rs,elf,mock

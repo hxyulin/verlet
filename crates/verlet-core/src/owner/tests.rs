@@ -357,6 +357,67 @@ fn virtual_deadlines_react_to_joins_removals_and_host_stalls() {
 }
 
 #[test]
+fn polls_finishing_after_the_next_deadline_keep_each_reader_monotonic() {
+    let owner = polling_owner();
+    owner.session.shared.set_history_capacity(2);
+    let session = owner.open().unwrap();
+    let mut fast = session.watch(&id(), 1000).unwrap();
+    let mut slow = session.watch(&id(), 1000).unwrap();
+    let mut unread = session.watch(&id(), 1000).unwrap();
+    let key = fast.subscription;
+    // Reserve at the scheduled time and publish at a later completion time,
+    // just like a blocking probe read. Keep the test independent of wall time.
+    let read = |start, completion| {
+        let mut state = session.shared.lock();
+        let history = &mut state.subscriptions.get_mut(&key).unwrap().history;
+        let slot = history.claim(start).unwrap();
+        history.publish(
+            slot,
+            Ok(Record::Observed {
+                time_us: completion,
+                value: Arc::new(Value::U64(slot)),
+            }),
+        );
+    };
+    read(0, 2550);
+    for watch in [&mut fast, &mut slow] {
+        assert!(matches!(watch.poll(), Ok(Some(WatchEvent::Sample(s))) if s.time_us == 2550));
+        assert_eq!(watch.next_due_us(), Some(1000));
+    }
+    read(2600, 2800);
+    assert_eq!(
+        fast.poll().unwrap(),
+        Some(WatchEvent::Gap {
+            sequence: 1,
+            time_us: 2550,
+            count: 1,
+            reason: GapReason::LatePoll,
+        })
+    );
+    // Evict the gap. The two lagging readers have different time bounds.
+    read(3000, 3200);
+    for (watch, sequence, count, time_us) in [(&mut slow, 1, 1, 2550), (&mut unread, 0, 2, 0)] {
+        assert_eq!(
+            watch.poll().unwrap(),
+            Some(WatchEvent::Gap {
+                sequence,
+                time_us,
+                count,
+                reason: GapReason::BufferOverrun,
+            })
+        );
+    }
+    for watch in [&mut fast, &mut slow, &mut unread] {
+        assert!(
+            matches!(watch.poll(), Ok(Some(WatchEvent::Sample(s))) if s.sequence == 2 && s.time_us == 2800)
+        );
+        assert!(
+            matches!(watch.poll(), Ok(Some(WatchEvent::Sample(s))) if s.sequence == 3 && s.time_us == 3200)
+        );
+    }
+}
+
+#[test]
 fn one_claim_per_step_and_only_the_lagging_reader_overruns() {
     let owner = polling_owner();
     owner.session.shared.set_history_capacity(2);

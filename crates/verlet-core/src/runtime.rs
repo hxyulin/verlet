@@ -299,6 +299,39 @@ impl Runtime {
         Ok(())
     }
 
+    /// Extend the published catalog without reopening the transport or changing
+    /// existing routes. Existing clients retain their discovery snapshot.
+    ///
+    /// # Errors
+    /// Rejects closed or non-probe sessions, invalid RAM reads, conflicting
+    /// declarations and catalogs at capacity.
+    #[cfg(feature = "probe-rs")]
+    pub fn add_probe_signal(
+        &self,
+        id: SessionId,
+        signal: crate::probe::MemorySignal,
+    ) -> Result<Session, RuntimeError> {
+        let mut state = self.registry.lock().expect("runtime registry poisoned");
+        if state.stopped {
+            return Err(RuntimeError::Stopped);
+        }
+        let Some(Managed {
+            publication: Publication::Ready(session),
+            ..
+        }) = state.sessions.get_mut(&id)
+        else {
+            return Err(RuntimeError::UnknownSession(id));
+        };
+        session
+            .shared
+            .check_open()
+            .map_err(|_| RuntimeError::Closing(id))?;
+        session
+            .append_memory(signal, true)
+            .map_err(RuntimeError::Target)?;
+        Ok(session.clone())
+    }
+
     fn stop(&self) -> Registry {
         let mut state = self.registry.lock().expect("runtime registry poisoned");
         let previous = std::mem::replace(

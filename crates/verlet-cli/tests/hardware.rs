@@ -86,17 +86,8 @@ fn offline_discovery_describes_the_declared_swd_layout() {
 }
 
 #[test]
-fn a_live_request_needs_a_complete_explicit_attachment_and_valid_operation() {
+fn a_live_request_needs_a_probe_and_valid_operation() {
     for args in [
-        &[
-            "--probe",
-            "1234:5678-2:serial",
-            "--speed-khz",
-            "1000",
-            "read",
-            "drive.speed",
-            "--json",
-        ][..],
         &[
             "--attach",
             "debug",
@@ -105,16 +96,8 @@ fn a_live_request_needs_a_complete_explicit_attachment_and_valid_operation() {
             "read",
             "drive.speed",
             "--json",
-        ],
-        &[
-            "--attach",
-            "mem-ap",
-            "--probe",
-            "1234:5678",
-            "watch",
-            "drive.speed",
-            "--jsonl",
-        ],
+        ][..],
+        &["watch", "drive.speed", "--jsonl"],
         &["--speed-khz", "0", "read", "drive.speed", "--json"],
         &["--probe", "invalid", "read", "drive.speed", "--json"],
         &["--attach", "auto", "read", "drive.speed", "--json"],

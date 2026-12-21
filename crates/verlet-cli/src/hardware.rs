@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use clap::Args;
 use serde_json::json;
-use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector};
+use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed};
 use verlet_core::{MemoryRead, MemoryType, Runtime};
 
 use super::symbols::{Origin, Origins};
@@ -21,10 +21,10 @@ pub(super) struct Hardware {
     /// Exact chip name from the probe-rs target registry
     #[arg(long, global = true)]
     chip: Option<String>,
-    /// Requested SWD clock in kHz
+    /// SWD clock in kHz. Omit to try 4000, then 2000, 1000 and 400 on unsupported speed
     #[arg(long, global = true)]
     speed_khz: Option<NonZeroU32>,
-    /// Explicit mode. Debug may halt cores and clear breakpoints on attach and exit
+    /// Defaults to mem-ap. Debug may halt cores and clear breakpoints on attach and exit
     #[arg(long, global = true, value_parser = mode, value_name = "mem-ap|debug")]
     attach: Option<AttachMode>,
     /// Declare an aligned RAM word. Repeat for more signals. Omit MAX_HZ for read only
@@ -293,12 +293,8 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let probe = hw.probe.clone().ok_or(CliError::Arguments(
         "select an exact --probe from 'verlet probes'",
     ))?;
-    let speed = hw
-        .speed_khz
-        .ok_or(CliError::Arguments("provide a nonzero --speed-khz"))?;
-    let mode = hw.attach.ok_or(CliError::Arguments(
-        "choose --attach mem-ap or --attach debug explicitly",
-    ))?;
+    let speed = hw.speed_khz.map(SwdSpeed::Khz).unwrap_or_default();
+    let mode = hw.attach.unwrap_or_default();
     if super::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
     }

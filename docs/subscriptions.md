@@ -161,8 +161,14 @@ stdout and rendering off the acquisition path.
 
 ## Joining a running schedule
 
-The first polled watch starts a schedule at the current target time. Number its
-source slots from zero. The deadline for slot `n` is
+For a mock or a manually driven probe, the first polled watch starts a
+schedule at the current time. A [managed probe](runtime.md#probe-io) counts
+from the connection's clock origin instead. Its first reader starts at the
+current slot so the worker can sample immediately. The next deadline can
+be less than one period away. Later deadlines line up across signals of
+the same rate. No reader receives gaps for time before its first slot.
+
+Number source slots from zero. The deadline for slot `n` is
 `start_us + floor(n × 1_000_000 / rate_hz)`. Use wide intermediates and
 checked time arithmetic. Derive each deadline from the original start to
 avoid accumulating rounding error. If the next deadline cannot fit in
@@ -174,7 +180,8 @@ eligible slot is the later of the first unclaimed slot and the first slot
 whose deadline is at or after the join time. For elapsed time `t` in
 microseconds, the latter is `ceil(t × rate_hz / 1_000_000)`. Reserve all due
 slots for the pass before calling any generator.
-Two watches opened before the first pass both get slot zero. A watch opened
+Two watches opened at the schedule origin before the first pass both get
+slot zero. A watch opened
 after slot zero was claimed waits for slot one, even at the same timestamp.
 This avoids replaying old data or shifting an existing schedule.
 
@@ -212,8 +219,8 @@ On each poll, return at most one event in this order.
    `GapReason::BufferOverrun` (`buffer_overrun`) up to that slot. Advance
    the cursor to it. The original causes of evicted gaps are no longer known.
 2. If a retained gap covers the cursor, deliver only its unread suffix.
-   Advance to the end of that range. Use the deadline of the first missing
-   slot for a polling gap. Incoming gaps carry the producer's timestamp.
+   Advance to the end of that range. Incoming gaps carry the producer's
+   timestamp. Polling gaps follow the timing rule below.
 3. For a retained sample, select the requested field and advance one slot.
    An absent bounded-array element yields `element_absent` for that watch
    at the parent observation's actual timestamp.
@@ -222,8 +229,15 @@ On each poll, return at most one event in this order.
 
 A stream reader keeps one shared timestamp marker for its next unread
 record. The producer fills it on arrival. If that record is evicted, the
-marker preserves its timestamp without keeping its value alive. A polling
-reader can derive the first missing deadline from the schedule.
+marker preserves its timestamp without keeping its value alive.
+
+A polling gap starts at the first missing deadline or the last observation
+this reader saw, whichever is later. The same rule applies after eviction.
+For example, a 1 kHz poll for slot 0 may finish at 2,550 µs. If slot 1 is
+skipped, the reader sees the sample and the gap at 2,550 µs, in sequence
+order. The slot 1 deadline remains 1,000 µs. Call `Watch::next_due_us()`
+before consuming the gap to inspect that deadline. The next sample still
+reports its actual completion time.
 
 The overrun code distinguishes local history loss from a late acquisition
 pass (`late_poll`) and a missed observation at the source (`sample_gap`).

@@ -2,6 +2,7 @@ mod style;
 use style::ink;
 pub(crate) use style::themes;
 mod charts;
+mod hardware;
 pub(crate) use charts::{Editor, Inspection};
 mod playback;
 mod workspace;
@@ -311,6 +312,15 @@ impl View for Desk {
         top = top
             .child(tabs)
             .child(
+                quiet("Connect")
+                    .key("open-probe")
+                    .disabled(self.opening.is_some())
+                    .on_click(cx.listener(|app, _, cx| {
+                        app.setup = Some(Default::default());
+                        app.scan_probes(cx);
+                    })),
+            )
+            .child(
                 quiet("Workspace")
                     .leading_icon(Icon::SETTINGS)
                     .key("workspace")
@@ -355,6 +365,9 @@ impl View for Desk {
             );
         }
         let mut root = panel().background(C::Background);
+        if let Some(setup) = &self.setup {
+            root = root.child(setup.dialog(cx));
+        }
         if let Some(warning) = &self.watch_warning {
             root = root.child(warning.dialog(cx));
         }
@@ -462,29 +475,28 @@ impl View for Desk {
                 .child(small(state))
                 .child(rule())
                 .child(small(format!("{active} active")));
+            if let Some(board) = &tab.work.board {
+                let speed = tab.work.session.probe_speed_khz().unwrap_or_default();
+                let mode = if board.mode == verlet_core::probe::AttachMode::Debug {
+                    "Debug"
+                } else {
+                    "MEM-AP"
+                };
+                bottom = bottom
+                    .child(rule())
+                    .child(small(format!("{mode}  ·  {speed} kHz")))
+                    .child(small("Firmware unverified").color(C::Warning));
+            }
             let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
-            let gaps = tab
+            let missing = tab
                 .work
                 .rows
                 .iter()
-                .filter(|r| {
-                    r.running() && matches!(r.live.events.last(), Some(WatchEvent::Gap { .. }))
-                })
-                .count();
-            if gaps > 0 {
+                .fold(0u64, |n, row| n.saturating_add(row.missing));
+            if missing > 0 {
                 bottom = bottom
                     .child(icon(Icon::TRIANGLE_ALERT).size(13., 13.).color(C::Warning))
-                    .child(
-                        small(format!(
-                            "{gaps} {}",
-                            if gaps == 1 {
-                                "watch with gaps"
-                            } else {
-                                "watches with gaps"
-                            }
-                        ))
-                        .color(C::Warning),
-                    );
+                    .child(small(format!("{missing} missed")).color(C::Warning));
             }
             if failed > 0 {
                 bottom = bottom
@@ -520,7 +532,7 @@ impl View for Desk {
                 }
             }
             root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
-                if app.watch_warning.is_none() && app.formula.is_none() && app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
+                if app.setup.is_none() && app.watch_warning.is_none() && app.formula.is_none() && app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
                     let _=app.search_focus.focus(cx);
                     e.prevent_default();
                     e.stop_propagation();
@@ -538,7 +550,7 @@ impl View for Desk {
                 .child(small(
                     self.error
                         .clone()
-                        .unwrap_or_else(|| "Open an MCAP recording to inspect it offline.".into()),
+                        .unwrap_or_else(|| "Connect a probe or open an MCAP recording.".into()),
                 )),
             );
         }
@@ -614,6 +626,13 @@ impl Tab {
                             .fill_width()
                             .child(heading("Signals"))
                             .child(spacer())
+                            .child(if self.work.board.is_some() && self.connected {
+                                quiet("+ Add")
+                                    .key("add-memory")
+                                    .on_click(cx.listener(|app, _, _| app.add_signal()))
+                            } else {
+                                row()
+                            })
                             .child(browser_button(cx)),
                     )
                     .child(
@@ -677,6 +696,25 @@ impl Tab {
             );
         }
         pane = pane.child(summary).child(name);
+        if let Some(json) = self
+            .work
+            .board
+            .as_ref()
+            .and_then(|b| b.origins.get(&signal.id))
+        {
+            if let Some(address) = json["address"].as_str() {
+                pane = pane.child(mono(address.to_owned()).selectable(true));
+            }
+            if let Some(full) = json["full_path"].as_str() {
+                pane = pane.child(rxui::tooltip(
+                    cx,
+                    small(full.to_owned())
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .selectable(true),
+                    full.to_owned(),
+                ));
+            }
+        }
         if let Some(limits) = signal.descriptor.limits {
             pane = pane.child(small(match limits {
                 Limits::F32(min, max) => format!("Range   {min} to {max}"),

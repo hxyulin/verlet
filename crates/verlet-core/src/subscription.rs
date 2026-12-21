@@ -110,6 +110,7 @@ impl Subscription {
         binding: &Binding,
         rate_hz: u32,
         start_us: u64,
+        first_slot: u64,
         capacity: usize,
     ) -> Self {
         let spec = binding.subscription.expect("validated subscribe binding");
@@ -123,7 +124,7 @@ impl Subscription {
             },
             last_frame_us: None,
             readers: 1,
-            next_slot: 0,
+            next_slot: first_slot,
             capacity,
             history: VecDeque::new(),
             terminal: None,

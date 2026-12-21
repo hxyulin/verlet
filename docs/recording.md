@@ -112,7 +112,9 @@ The writer uses Zstandard chunks with indexes and checksums.
    record members and array lengths.
 2. Each sample or gap carries a 64-bit sequence and source timestamp. The
    payload stores floats as binary32. Composite children follow declaration
-   order. Gaps cover explicit ranges of missing observations.
+   order. Gaps cover explicit ranges of missing observations. A gap following
+   a [slow poll](subscriptions.md#bounded-delivery) can share its timestamp.
+   Replay accepts ties in sequence order and rejects decreasing timestamps.
 3. A finish frame closes each channel. A terminal source error ends the
    capture and records the diagnostic on the affected channel. The CLI
    reports failure after finalizing the file.

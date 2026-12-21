@@ -1,5 +1,38 @@
 # Desktop application
 
+## Connect a board
+
+```sh
+cargo run -p verlet-desktop
+cargo run -p verlet-desktop -- firmware.elf
+```
+
+1. Choose **Connect** to list probes. Opening an ELF at startup indexes it
+   offline. Use **Refresh** when ready to enumerate USB probes.
+2. Select the probe and enter the exact probe-rs chip name, for example
+   `STM32H723VG`. The default [MEM-AP attachment](probe-rs.md) avoids
+   initializing core debugging. **Debug** may halt cores and clear
+   breakpoints. Verlet never switches modes on its own.
+3. Choose **Open ELF…** and search for a field or linker name. Check the
+   physical member, type and address. Selecting a union arm chooses an
+   interpretation of its bytes. Guarded enum payloads are unavailable.
+   Alternatively, choose **Address** and enter a typed decimal or hex RAM
+   address. Use the [CLI](guide.md#read-and-watch-a-board) for pointer chains.
+4. Edit the signal ID, optional unit and polling rate. Choose **Connect & plot**.
+   Verlet checks alignment and readable RAM before opening the probe.
+   **Firmware unverified** means the board has supplied no build identity.
+   Use the ELF that produced the running image.
+5. Choose **+ Add** in the browser to plot another field or address.
+   Existing plots and recordings continue through the same connection.
+   **Record** snapshots the current watches, so start a new recording to
+   include later additions. Recordings preserve the address and type, plus
+   the ELF fingerprint and physical path for selected fields.
+
+The status bar shows the driver-reported SWD clock and counts missed
+samples across the tab's watch rows. Replacing a watch starts a fresh
+count. The [clock selector](probe-rs.md#swd-clock-and-polling-rate)
+controls SWD in kHz. Each watch requests a separate polling rate in Hz.
+
 ## Run the mock window
 
 ```sh
@@ -59,7 +92,7 @@ cargo run -p verlet-desktop -- run.mcap
 ```
 
 - Search recorded signals and select a field to show or hide its plot.
-  For CLI recordings with [ELF paths](elf.md#compact-member-names), search
+  For recordings with [ELF paths](elf.md#compact-member-names), search
   by the recorded name, compact path or physical path. Older recordings
   still use their recorded names. Opening a file never needs the ELF.
   The first two scalar fields start visible. Scroll over a plot to change its
@@ -248,23 +281,11 @@ See [persistent workspaces](workspaces.md) for matching rules and examples.
 See the [model view](model.md), the [chart controls](charts.md) and
 [derived signals and transforms](derived-signals.md).
 
-## Planned firmware and probe workflow
+## Design and future work
 
-The first hardware release will be read-only on Windows, macOS and Linux.
-The following workflow and layout include later phases for offline inspection
-and live probes.
-
-1. Open a firmware file, set up a probe, or start a demo in a mock-enabled
-   build. Startup does no USB I/O. A file drop opens an offline tab.
-2. Search for `GIMBAL`. Expand `motors[1]` and select `current`. Show its
-   type, address, field path and source. Choose **Watch** to see the exact
-   value, or **Plot** to add a watch and make its trace visible.
-3. If offline, stage the selection. **Connect** shows the chip, probe, SWD
-   clock, explicit attach mode and pending reads. Check the layout before
-   opening the probe. Keep the firmware match state visible.
-4. Add motor speed while current continues. The two plots share a time axis
-   and have separate vertical scales. Move the cursor to compare samples.
-   Freeze the view to inspect a transient. Return to **Live** to follow new data.
+The following layout includes planned offline tabs, a hierarchical symbol
+browser and a pointer editor. The current connection dialog searches a flat
+list of typed fields. Opening a live session requires a first signal.
 
 ## Window
 
@@ -385,24 +406,11 @@ how often the desktop consumes watches.
 
 ## Adding memory signals while attached
 
-Today's `ProbeMemory::layout` requires at least one signal. A `Session`
-captures an immutable catalog when opened. Stage the first hardware watch
-offline. Reopening a device to add another signal can halt the target in
-debug mode. Never do that implicitly.
-
-For the first interactive hardware version, add an **append-only** operation
-on the runtime owner for an existing probe session. Validate a new
-`MemorySignal` using the attached chip and the same rules as initial setup.
-Publish the new catalog snapshot and routes together only while that session
-is live. Obtain a fresh handle with `Client::open(id)`. Existing handles keep
-their snapshot. Existing watches keep their route IDs, schedules and cursors.
-No second USB open, no reattachment and no exported probe handle.
-
-Reuse an identical declaration. Reject a conflicting ID. A changed address
-or interpretation requires a distinct declaration. Removing a desktop row
-stops its reader. The declaration remains until detach. Keep a bounded
-per-session declaration count and report exhaustion explicitly. Defer route
-removal and replacement until there is a use case for reclaiming them.
+The desktop calls [`Runtime::add_probe_signal`](runtime.md) for additional
+signals and refreshes every tab on that session. Catalog order stays stable.
+The desktop requires a distinct ID for a new path. Select an existing signal
+in the browser to restart a removed watch. Only disconnecting releases the
+whole catalog and the probe.
 
 ## Delivery and checks
 
@@ -411,16 +419,16 @@ removal and replacement until there is a use case for reclaiming them.
    resume, disconnect and exact counters. The [reader tests](../crates/verlet-desktop/src/reader.rs)
    cover gaps and UI stalls. Measure latency, missed samples and memory under
    load before settling on the polling interval and history limits.
-2. **Offline inspection.** Open the checked-in ARM fixture. Find
-   `app::control::GIMBAL` and `motors[1].current` at `0x2400000c`. Inspect
-   `verlet.yaw.error` as `f32` at `0x20010000`. Exercise ambiguous names,
-   explicit unions, raw addresses and pointer chains without USB access.
-   Verify that a stale result from a previous search cannot replace a newer one.
-3. **Probe workspace.** Test preflight and live additions with fake probes
-   in both modes. Race addition against detach. Verify old watches keep
-   sampling and a rejected addition publishes nothing. Check close and
-   reconnect before testing the DM-MC02. Exercise keyboard navigation,
-   resizing and display scaling on all three desktop platforms.
+2. [Probe tests](../crates/verlet-desktop/src/hardware/tests.rs) check
+   the ARM fixture, typed preflight, cancellation, a second watch on a
+   running fake probe, recording and replay. The native controls test
+   requires a GPU and system fonts.
+3. To exercise the desktop session without a window on the
+   [H723 bench](../crates/verlet-firmware/examples/h723/README.md), set
+   `VERLET_H723_ELF` to the flashed image and `VERLET_H723_PROBE` to the
+   exact probe selector. Run
+   `cargo test -p verlet-desktop h723_desktop_session -- --ignored --nocapture`.
+   This test opens a real MEM-AP connection. It never flashes the board.
 
 Free docking, cross-process sharing through `verletd`,
 writes, flashing and core control remain separate work.

@@ -68,7 +68,10 @@ impl Desk {
     pub fn preview_active(&mut self) {
         let Some(board) = self.board() else { return };
         let dest = match board {
-            Active::Live(w) => Workspace::empty(w.session.clone()).map(Destination::Live),
+            Active::Live(w) => Workspace::empty(w.session.clone()).map(|mut other| {
+                other.board = w.board.clone();
+                Destination::Live(other)
+            }),
             Active::Replay(p) => p.another_view().map(Destination::Replay),
         };
         self.preview_source(dest);

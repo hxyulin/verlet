@@ -106,7 +106,8 @@ fn mem_ap_skips_the_core_debug_setup_done_by_a_full_session() {
             mode,
         )
         .unwrap();
-        assert_eq!(link.read_word(0xe000_edf0).unwrap() & 1, enabled);
+        let mut memory = link.open().unwrap();
+        assert_eq!(memory.read_word(0xe000_edf0).unwrap() & 1, enabled);
     }
 }
 
@@ -162,7 +163,7 @@ fn each_read_is_fresh_and_each_shared_deadline_transfers_once() {
     counter.id = "instrumented".parse().unwrap();
     let id = counter.id.clone();
     MemorySignal::from(counter)
-        .register(&mut target.owner, move |_| {
+        .register(&mut target.owner.session, move |_| {
             match count.fetch_add(1, Relaxed) {
                 0 => Ok(0x8000_0000),
                 1 => Ok(0x7fc0_0123),
@@ -349,7 +350,9 @@ fn failed_setup_and_transport_loss_release_the_interface_and_require_reopening()
     let mut loss = signal(RAM + 4);
     loss.id = "loss".parse().unwrap();
     MemorySignal::from(loss)
-        .register(&mut device.owner, |_| Err(SourceError::Disconnected))
+        .register(&mut device.owner.session, |_| {
+            Err(SourceError::Disconnected)
+        })
         .unwrap();
     let first = managed(&runtime, device, serial, AttachMode::MemAp).unwrap();
     let old = runtime.client().open(first).unwrap();
@@ -400,7 +403,7 @@ fn gated(runtime: &Runtime, serial: &str) -> (Session, Gate) {
         let tx = tx.clone();
         let rx = Arc::clone(&rx);
         MemorySignal::from(item)
-            .register(&mut device.owner, move |_| {
+            .register(&mut device.owner.session, move |_| {
                 tx.send((name, thread::current().id())).unwrap();
                 rx.lock().unwrap().recv_timeout(WAIT).unwrap();
                 Ok(Value::F32(42.0))
@@ -755,6 +758,139 @@ fn one_owned_session_mixes_elf_manual_atomic_and_dynamic_reads() {
             );
         }
         runtime.detach(id).unwrap();
+    }
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn automatic_speed_only_retries_unsupported_clocks() {
+    assert_eq!(AttachMode::default(), AttachMode::MemAp);
+    for max in [10_000, 4_000, 2_000, 1_000, 400] {
+        let mut tried = Vec::new();
+        let actual = SwdSpeed::Auto
+            .configure(|k| {
+                tried.push(k);
+                if k <= max {
+                    Ok(k)
+                } else {
+                    Err(DebugProbeError::UnsupportedSpeed(k))
+                }
+            })
+            .unwrap();
+        assert_eq!(actual, max.min(4000));
+        assert_eq!(
+            tried,
+            [4000, 2000, 1000, 400]
+                .into_iter()
+                .filter(|k| *k >= actual)
+                .collect::<Vec<_>>()
+        );
+        let requested = SwdSpeed::Khz(NonZeroU32::new(max).unwrap());
+        let mut calls = 0;
+        assert!(
+            requested
+                .configure(|k| {
+                    calls += 1;
+                    assert_eq!(k, max);
+                    Err(DebugProbeError::UnsupportedSpeed(k))
+                })
+                .is_err()
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(requested.configure(|k| Ok(k - 1)).unwrap(), max - 1);
+    }
+    let mut attempts = 0;
+    assert!(
+        SwdSpeed::Auto
+            .configure(|_| {
+                attempts += 1;
+                Err(DebugProbeError::NotAttached)
+            })
+            .is_err()
+    );
+    assert_eq!(attempts, 1);
+    assert!(matches!(
+        layout().connect(
+            &selector("overflow"),
+            NonZeroU32::MAX,
+            AttachMode::MemAp,
+            || panic!("invalid speed must not open the probe"),
+            &|| false
+        ),
+        Err(Error::InvalidMetadata(_))
+    ));
+}
+
+#[test]
+fn appending_to_a_managed_probe_keeps_old_readers_and_snapshots() {
+    for mode in [AttachMode::MemAp, AttachMode::Debug] {
+        let runtime = Runtime::new();
+        let id = runtime
+            .attach_with(layout(), selector("publish"), SwdSpeed::Auto, mode, |_| {
+                Ok(FakeProbe::with_mocked_core().into_probe())
+            })
+            .unwrap();
+        let old = runtime.client().open(id).unwrap();
+        assert_eq!(old.probe_speed_khz(), Some(4000));
+        let mut watch = old.watch(&signal(RAM).id, 50).unwrap();
+        let next = |watch: &mut crate::Watch| match watch.recv_timeout(WAIT).unwrap() {
+            Receive::Event(WatchEvent::Sample(sample)) => sample.sequence,
+            event => panic!("{event:?}"),
+        };
+        let seq = next(&mut watch);
+        let mut extra = MemorySignal::from(signal(RAM + 4));
+        extra.id = "new".parse().unwrap();
+        let new = runtime.add_probe_signal(id, extra.clone()).unwrap();
+        assert_eq!(new.id(), old.id());
+        assert_eq!(new.read(&extra.id).unwrap().value, Value::F32(0.0));
+        assert!(matches!(
+            old.read(&extra.id),
+            Err(Error::UnknownCapability(_))
+        ));
+        assert_eq!(
+            runtime
+                .add_probe_signal(id, extra.clone())
+                .unwrap()
+                .capabilities()
+                .count(),
+            2
+        );
+        extra.read.address += 4;
+        assert!(matches!(
+            runtime.add_probe_signal(id, extra.clone()),
+            Err(RuntimeError::Target(Error::DuplicateCapability(_)))
+        ));
+        extra.id = "invalid".parse().unwrap();
+        extra.read.address += 1;
+        assert!(runtime.add_probe_signal(id, extra.clone()).is_err());
+        assert_eq!(runtime.client().open(id).unwrap().capabilities().count(), 2);
+        assert!(next(&mut watch) > seq);
+        runtime.detach(id).unwrap();
+        assert!(runtime.add_probe_signal(id, extra).is_err());
+        runtime.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn concurrent_probe_additions_publish_both_routes() {
+    let runtime = Runtime::new();
+    let id = managed(&runtime, layout(), "concurrent", AttachMode::MemAp).unwrap();
+    let add = |name: &str| {
+        let mut extra = MemorySignal::from(signal(RAM + 4));
+        extra.id = name.parse().unwrap();
+        runtime.add_probe_signal(id, extra).unwrap();
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| add("left"));
+        scope.spawn(|| add("right"));
+    });
+    let session = runtime.client().open(id).unwrap();
+    assert_eq!(session.capabilities().count(), 3);
+    for name in ["left", "right"] {
+        assert_eq!(
+            session.read(&name.parse().unwrap()).unwrap().value,
+            Value::F32(0.0)
+        );
     }
     runtime.shutdown().unwrap();
 }

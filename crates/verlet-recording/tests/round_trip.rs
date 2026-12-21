@@ -168,6 +168,50 @@ fn arrays_nonfinite_floats_and_terminal_failure_survive() {
 }
 
 #[test]
+fn a_gap_can_start_at_the_preceding_sample_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tied.mcap");
+    let mut target = MockTarget::new("bench".parse().unwrap());
+    let signal = request("ticks");
+    let binding = verlet_core::Binding::stream("frames".parse().unwrap(), 100, ClockSource::Host);
+    target
+        .add_capability(
+            Capability::new(
+                signal.id.clone(),
+                vec![],
+                vec![Signature::Subscribe(Descriptor::scalar(ScalarType::U64))],
+            ),
+            &[Operation::Subscribe],
+            MockHandlers::default().subscriptions([binding]),
+        )
+        .unwrap();
+    let session = target.open().unwrap();
+    let watch = session.watch(&signal.id, 100).unwrap();
+    let producer = target.stream(&watch).unwrap();
+    let capture = Capture::subscribe(&session, [signal]).unwrap();
+    producer.push(2550, Value::U64(1)).unwrap();
+    producer.gap(2550, 2, "lost").unwrap();
+    producer.push(3300, Value::U64(4)).unwrap();
+    let stats = capture.write(&path, NonZeroU64::new(3), || false).unwrap();
+    assert_eq!((stats.samples, stats.missing), (2, 2));
+    let file = Recording::open(&path).unwrap();
+    let events = file.seek(0);
+    assert!(matches!(&events[0].observation, WatchEvent::Sample(s) if s.time_us == 2550));
+    assert!(matches!(
+        events[1].observation,
+        WatchEvent::Gap {
+            sequence: 1,
+            time_us: 2550,
+            count: 2,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&events[2].observation, WatchEvent::Sample(s) if s.sequence == 3 && s.time_us == 3300)
+    );
+}
+
+#[test]
 fn refuses_overwrite_and_preserves_reader_overrun() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slow.mcap");

@@ -406,6 +406,18 @@ fn multi_read_is_ordered_and_never_emits_partial_results() {
     assert_eq!(rows[1]["capability"], "sim.speed");
     assert_eq!(rows[1]["types"], json!(["f32"]));
     assert!(rows[1]["time_us"].is_string());
+    let batch = parse(&success(&[
+        "read",
+        "sim.counter",
+        "sim.speed",
+        "--batch",
+        "--json",
+    ]));
+    assert_eq!(batch, rows);
+    assert!(!run(&["read", "sim.counter", "--batch"]).status.success());
+    let missing = run(&["read", "sim.speed", "missing", "--batch", "--json"]);
+    assert!(missing.stdout.is_empty());
+    assert!(!missing.status.success());
     let error = run(&["read", "sim.speed", "missing", "--json"]);
     assert!(error.stdout.is_empty());
     assert_eq!(

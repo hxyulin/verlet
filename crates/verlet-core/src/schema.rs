@@ -216,6 +216,32 @@ impl Descriptor {
         Ok(current)
     }
 
+    /// Whether a value can be round-tripped without conversion. Limits apply
+    /// to writes only. Record field order and display names do not affect values.
+    pub fn compatible_with(&self, other: &Self) -> bool {
+        self.unit == other.unit
+            && match (&self.ty, &other.ty) {
+                (Type::Record { fields: a, .. }, Type::Record { fields: b, .. }) => {
+                    a.len() == b.len()
+                        && a.iter().all(|f| {
+                            b.iter()
+                                .any(|g| f.name == g.name && f.value.compatible_with(&g.value))
+                        })
+                }
+                (
+                    Type::Array {
+                        element: a,
+                        length: al,
+                    },
+                    Type::Array {
+                        element: b,
+                        length: bl,
+                    },
+                ) => al == bl && a.compatible_with(b),
+                (a, b) => a == b,
+            }
+    }
+
     /// Checks the shape and scalar widths of an observation. Out-of-range readings
     /// remain observable. Input validation also enforces declared limits.
     pub fn accepts(&self, value: &Value) -> bool {

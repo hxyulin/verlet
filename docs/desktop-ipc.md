@@ -15,8 +15,9 @@ There are no per-request prompts.
 
 **Any local application running as your user can read and control the desktop.**
 This includes formulas, visible chart history, diagnostics and latest
-watch values, even when charts are frozen. Clients can add watches that
-increase probe traffic. An assistant may forward data
+watch values, even when charts are frozen. Clients can explicitly apply
+[live parameter changes](parameter-tuning.md#shared-desktop-cli-and-mcp)
+and add watches that increase probe traffic. An assistant may forward data
 to its provider. For a one-time export you can review first, use
 [Copy snapshot](desktop.md#share-a-desktop-snapshot).
 
@@ -135,6 +136,10 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_get_history` | `share_id`, `capture_id`, `chart_id`, `key`. Optional `start_us`, `end_us`, `limit` | Typed observations from the captured window |
 | `desktop_analyze` | Same capture and bounds as history, without `limit` | Measurements, frequency estimate and spectral peaks |
 | `desktop_list_signals` | `share_id`, optional `search` and `offset` | Catalog paths, keys, types, units and binding IDs |
+| `desktop_list_parameters` | `share_id` | Live parameter fields, limits, units and access |
+| `desktop_read_parameter` | `share_id`, `id` | Active value and an edit ID when writable |
+| `desktop_apply_parameter` | `share_id`, `id`, `edit_id`, `changes` | Explicitly apply a complete live value and check readback |
+| `desktop_parameter_status` | `share_id`, `edit_id` | Check an attempt without writing |
 | `desktop_select` | `share_id` | Select a tab |
 | `desktop_focus` | `share_id`, optional `chart_id` | Maximize a chart or show all charts |
 | `desktop_freeze`, `desktop_resume` | `share_id` | Pause or resume the selected view |
@@ -144,8 +149,9 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_formula` | `share_id`, `key`, `expression`, optional `chart_id`, `driver`, `previous` | Define and plot a formula |
 
 MCP times and ages are decimal strings. For example, pass
-`"previous": {"command":"5000"}`. The five inspection tools advertise
-read-only access. The eight commands change the desktop.
+`"previous": {"command":"5000"}`. Eight tools advertise read-only access.
+Eight commands change the desktop. Only `desktop_apply_parameter` can change
+the target. It advertises a potentially destructive operation.
 
 Try “Inspect the shared speed chart. Compare the displayed value and its
 timestamp with the latest watch. Explain any gap.” If several tabs match,

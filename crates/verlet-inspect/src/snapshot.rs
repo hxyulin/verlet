@@ -248,6 +248,24 @@ pub enum Scalar {
     F64(#[serde(with = "decimal")] f64),
 }
 
+impl std::fmt::Display for Scalar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bool(v) => v.fmt(f),
+            Self::U8(v) => v.fmt(f),
+            Self::U16(v) => v.fmt(f),
+            Self::U32(v) => v.fmt(f),
+            Self::U64(v) => v.fmt(f),
+            Self::I8(v) => v.fmt(f),
+            Self::I16(v) => v.fmt(f),
+            Self::I32(v) => v.fmt(f),
+            Self::I128(v) => v.fmt(f),
+            Self::F32(v) => v.fmt(f),
+            Self::F64(v) => v.fmt(f),
+        }
+    }
+}
+
 pub(crate) mod decimal {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::{fmt::Display, str::FromStr};

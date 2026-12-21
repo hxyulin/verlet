@@ -334,6 +334,7 @@ connection across processes will require a longer-lived host.
 - [MCAP recording and playback](recording.md)
 - [Desktop application](desktop.md), [state history](states.md) and [3D model](model.md)
 - [Persistent workspaces](workspaces.md) and [chart interactions](charts.md)
+- [Parameter tuning](parameter-tuning.md)
 - [Derived signals and transforms](derived-signals.md) and [multi-input formulas](multi-input-formulas.md)
 - [Host session runtime](runtime.md)
 - [Session ownership and the internal provider boundary](sessions.md)

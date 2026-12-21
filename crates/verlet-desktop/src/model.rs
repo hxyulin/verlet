@@ -231,7 +231,16 @@ impl Workspace {
 
     pub fn new(session: Session, pump: &Pump) -> Result<Self, String> {
         let mut workspace = Self::empty(session)?;
-        for field in ["speed", "current"] {
+        let second = if workspace
+            .nodes
+            .iter()
+            .any(|n| n.path == "motor.state.command")
+        {
+            "command"
+        } else {
+            "current"
+        };
+        for field in ["speed", second] {
             let index = workspace
                 .nodes
                 .iter()

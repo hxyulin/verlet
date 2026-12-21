@@ -1,4 +1,5 @@
 mod commands;
+pub(crate) mod parameter;
 use super::CliError;
 use std::io::Write;
 use verlet_inspect::{
@@ -8,6 +9,9 @@ use verlet_inspect::{
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Action {
+    /// Inspect or explicitly apply live parameters in a shared tab
+    #[command(subcommand)]
+    Parameter(parameter::Action),
     #[command(flatten)]
     Control(commands::Controls),
     /// List available live signals and bindings or recorded tracks
@@ -74,6 +78,7 @@ pub enum Action {
 impl Action {
     pub async fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
         match *self {
+            Self::Parameter(ref action) => return action.run(out).await,
             Self::Control(ref action) => return action.run(out).await,
             Self::Signals {
                 share,

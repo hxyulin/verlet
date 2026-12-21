@@ -1,0 +1,238 @@
+use super::*;
+use rxui::{Context, Task};
+
+pub struct Panel {
+    pub show: bool,
+    pub search: String,
+    pub expanded: Option<usize>,
+    pub rows: Vec<Row>,
+    pub(super) lifetime: Arc<()>,
+}
+
+impl Panel {
+    pub fn new(session: &Session) -> Self {
+        Self {
+            show: false,
+            search: String::new(),
+            expanded: None,
+            lifetime: Arc::new(()),
+            rows: discover(session)
+                .into_iter()
+                .map(|spec| Row {
+                    spec,
+                    state: State::default(),
+                    baseline: None,
+                    draft: vec![],
+                    task: None,
+                    error: None,
+                })
+                .collect(),
+        }
+    }
+}
+
+pub struct Row {
+    pub spec: Spec,
+    state: State,
+    baseline: Option<Value>,
+    pub draft: Vec<String>,
+    task: Option<Task>,
+    pub error: Option<String>,
+}
+
+impl Row {
+    fn member<'a>(&self, value: &'a Value, i: usize) -> &'a Value {
+        match value {
+            Value::Record(values) => &values[self.spec.info.fields[i].field.as_ref().unwrap()],
+            v => v,
+        }
+    }
+    fn texts(&self, value: &Value) -> Vec<String> {
+        (0..self.spec.info.fields.len())
+            .map(|i| self.member(value, i).to_string())
+            .collect()
+    }
+    pub fn active(&self, i: usize) -> String {
+        self.state
+            .active
+            .as_ref()
+            .map_or_else(|| "—".into(), |v| self.member(v, i).to_string())
+    }
+    pub fn busy(&self) -> bool {
+        self.task.is_some() || self.state.busy
+    }
+    pub fn stale(&self) -> bool {
+        self.state.needs_read
+    }
+    pub fn last(&self) -> Option<&Attempt> {
+        self.state.last.as_ref()
+    }
+    pub fn can_restore(&self) -> bool {
+        self.state.previous.is_some()
+    }
+    pub fn discard(&mut self) {
+        self.baseline = self.state.active.clone();
+        self.draft = self
+            .baseline
+            .as_ref()
+            .map(|v| self.texts(v))
+            .unwrap_or_default();
+        self.error = None;
+    }
+    pub fn restore(&mut self) {
+        if let Some(old) = &self.state.previous {
+            self.draft = self.texts(old);
+            self.baseline = self.state.active.clone();
+            self.error = None;
+        }
+    }
+    pub fn dirty(&self, i: usize) -> bool {
+        self.baseline
+            .as_ref()
+            .is_some_and(|b| self.member(b, i).to_string() != self.draft[i])
+    }
+    pub fn changed(&self, i: usize) -> bool {
+        matches!((&self.baseline, &self.state.active), (Some(b), Some(a))
+            if !self.member(b, i).identical(self.member(a, i)))
+    }
+    pub fn conflict(&self) -> bool {
+        (0..self.draft.len()).any(|i| self.changed(i))
+    }
+    pub fn overlapping(&self, i: usize) -> bool {
+        self.changed(i) && self.dirty(i) && self.draft[i] != self.active(i)
+    }
+    pub fn resolve(&mut self, i: usize, keep: bool) {
+        let active = self.state.active.as_ref().unwrap();
+        if !keep {
+            self.draft[i] = self.active(i);
+        }
+        if let (Some(Value::Record(base)), Value::Record(now)) = (&mut self.baseline, active) {
+            let key = self.spec.info.fields[i].field.as_ref().unwrap();
+            base.insert(key.clone(), now[key].clone());
+        } else {
+            self.baseline = Some(active.clone())
+        }
+    }
+    pub fn rebase(&mut self) {
+        for i in 0..self.draft.len() {
+            if !self.dirty(i) {
+                self.draft[i] = self.active(i);
+            }
+        }
+        self.baseline = self.state.active.clone();
+        self.error = None;
+    }
+    pub fn valid(&self, i: usize) -> bool {
+        let d = self
+            .spec
+            .member(self.spec.info.fields[i].field.as_deref())
+            .unwrap();
+        parse(d, &self.draft[i]).is_some()
+    }
+    fn changes(&self) -> Vec<Change> {
+        (0..self.draft.len())
+            .filter(|&i| self.dirty(i))
+            .map(|i| Change {
+                field: self.spec.info.fields[i].field.clone(),
+                value: self.draft[i].clone(),
+            })
+            .collect()
+    }
+    pub fn can_apply(&self) -> bool {
+        !self.busy()
+            && !self.stale()
+            && !self.conflict()
+            && self.baseline.as_ref().is_some_and(|b| {
+                self.spec
+                    .replace(b, &self.changes())
+                    .is_ok_and(|v| !v.identical(b))
+            })
+    }
+    fn observe(&mut self, s: &State) {
+        let changed = match (&self.state.active, &s.active) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !a.identical(b),
+            _ => true,
+        };
+        self.state = s.clone();
+        if changed && !(0..self.draft.len()).any(|i| self.dirty(i)) {
+            self.discard();
+        }
+    }
+}
+
+impl Desk {
+    pub fn sync_parameters(&mut self) {
+        let mut book = self.tuning.0.lock().unwrap();
+        // The acquisition pump can wake the UI on every frame.
+        if !std::mem::take(&mut book.changed) {
+            return;
+        }
+        for tab in &mut self.tabs {
+            for row in &mut tab.parameters.rows {
+                if let Some(s) = book.states.get(&(tab.work.id, row.spec.id.clone())) {
+                    row.observe(s)
+                }
+            }
+        }
+    }
+
+    pub fn read_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        self.active().parameters.expanded = Some(index);
+        self.run_parameter(index, false, cx);
+    }
+
+    pub fn apply_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        self.run_parameter(index, true, cx)
+    }
+
+    fn run_parameter(&mut self, index: usize, apply: bool, cx: &mut Context<'_, Self>) {
+        let tuning = self.tuning.clone();
+        let wake = self.inspect_wake.clone();
+        let tab = self.active();
+        let row = &mut tab.parameters.rows[index];
+        if !tab.connected || row.busy() || (apply && !row.can_apply()) {
+            return;
+        }
+        let lifetime = Arc::downgrade(&tab.parameters.lifetime);
+        let endpoint = Endpoint {
+            session: tab.work.session.clone(),
+            remote: None,
+            tuning,
+            lifetime: lifetime.clone(),
+            wake,
+        };
+        let spec = row.spec.clone();
+        let changes = row.changes();
+        let baseline = row.baseline.clone();
+        row.error = None;
+        row.task = Some(cx.spawn_blocking(
+            move || {
+                if apply {
+                    endpoint
+                        .apply(&spec, EditId::default(), changes, baseline)
+                        .map(|a| matches!(a.outcome, Outcome::Verified | Outcome::Unchanged))
+                } else {
+                    endpoint.read(&spec).map(|_| false)
+                }
+            },
+            move |app, result, _| {
+                app.sync_parameters();
+                if let Some(tab) = app
+                    .tabs
+                    .iter_mut()
+                    .find(|t| Weak::ptr_eq(&Arc::downgrade(&t.parameters.lifetime), &lifetime))
+                {
+                    let row = &mut tab.parameters.rows[index];
+                    row.task = None;
+                    match result {
+                        Ok(Ok(true)) => row.discard(),
+                        Ok(Ok(false)) => (),
+                        Ok(Err(e)) => row.error = Some(e.to_string()),
+                        Err(e) => row.error = Some(e.to_string()),
+                    }
+                }
+            },
+        ));
+    }
+}

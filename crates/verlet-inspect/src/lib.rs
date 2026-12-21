@@ -1,6 +1,8 @@
 //! Local inspection, analysis and control of a shared desktop.
 mod operations;
+mod parameters;
 pub use operations::*;
+pub use parameters::*;
 mod client;
 mod history;
 pub use history::{
@@ -95,11 +97,16 @@ pub enum Output {
     Analysis(Box<Report>),
     Signals(Signals),
     Applied(Applied),
+    Parameter(Box<ParameterReply>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Parameter {
+        share_id: ShareId,
+        request: ParameterAction,
+    },
     List {},
     History(HistoryQuery),
     Analyze(AnalysisQuery),
@@ -145,6 +152,7 @@ pub enum Code {
     ChartUnavailable,
     TraceUnavailable,
     CaptureExpired,
+    EditExpired,
     TooLarge,
     Busy,
     Timeout,
@@ -159,6 +167,7 @@ impl Code {
             Self::ChartUnavailable => "chart_unavailable",
             Self::TraceUnavailable => "trace_unavailable",
             Self::CaptureExpired => "capture_expired",
+            Self::EditExpired => "edit_expired",
             Self::TooLarge => "too_large",
             Self::Busy => "busy",
             Self::Timeout => "timeout",

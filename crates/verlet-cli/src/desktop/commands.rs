@@ -4,9 +4,9 @@ use verlet_inspect::Command;
 
 #[derive(Debug, clap::Args)]
 pub struct Tab {
-    share: ShareId,
+    pub(super) share: ShareId,
     #[arg(long)]
-    json: bool,
+    pub(super) json: bool,
 }
 
 #[derive(Debug, clap::Subcommand)]

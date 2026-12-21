@@ -176,19 +176,22 @@ impl Desk {
         })
     }
 
+    pub(crate) fn control_dialog_open(&self) -> bool {
+        self.dashboard.open
+            || self.opening.is_some()
+            || self.setup.is_some()
+            || self.watch_warning.is_some()
+            || self.formula.is_some()
+            || self.analysis.is_some()
+    }
+
     pub(crate) fn control(
         &mut self,
         id: ViewId,
         share_id: ShareId,
         command: Command,
     ) -> Result<Applied, Error> {
-        if self.dashboard.open
-            || self.opening.is_some()
-            || self.setup.is_some()
-            || self.watch_warning.is_some()
-            || self.formula.is_some()
-            || self.analysis.is_some()
-        {
+        if self.control_dialog_open() {
             return Err(Error::new(
                 Code::Busy,
                 "Finish the open desktop dialog first",

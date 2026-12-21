@@ -6,6 +6,7 @@ mod hardware;
 mod symbols;
 pub(crate) use charts::{Editor, Inspection};
 mod bench;
+mod parameters;
 mod playback;
 mod workspace;
 use crate::{
@@ -256,6 +257,7 @@ fn browser_button(cx: Ui<'_, '_>) -> Element {
 
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
+        self.sync_parameter_access();
         let mut top = line()
             .fill_width()
             .height(48.)
@@ -388,13 +390,21 @@ impl View for Desk {
             );
         #[cfg(any(feature = "mock", test))]
         {
-            top = top.child(
-                quiet("Demo")
-                    .leading_icon(Icon::PLUS)
-                    .key("new")
-                    .disabled(self.opening.is_some())
-                    .on_click(cx.listener(|app, _, cx| app.open(cx))),
-            );
+            top = top
+                .child(
+                    quiet("Demo")
+                        .leading_icon(Icon::PLUS)
+                        .key("new")
+                        .disabled(self.opening.is_some())
+                        .on_click(cx.listener(|app, _, cx| app.open(false, cx))),
+                )
+                .child(
+                    quiet("Tune")
+                        .key("new-tuning")
+                        .accessibility_label("New PI tuning demo")
+                        .disabled(self.opening.is_some())
+                        .on_click(cx.listener(|app, _, cx| app.open(true, cx))),
+                );
         }
         if let Some(job) = &self.media.job {
             top = top.child(
@@ -646,6 +656,9 @@ impl View for Desk {
 
 impl Tab {
     fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
+        if self.parameters.show {
+            return self.parameter_browser(cx, focus);
+        }
         let height = 24.;
         let change = cx.listener(move |app, proposal: &TreeProposal, cx| {
             let tab = app.active();
@@ -716,6 +729,20 @@ impl Tab {
                                 "Signals"
                             }))
                             .child(spacer())
+                            .child(if !self.parameters.rows.is_empty() {
+                                quiet("Parameters")
+                                    .key("parameters")
+                                    .padding_x(3.)
+                                    .on_click(cx.listener(|app, _, cx| {
+                                        let p = &mut app.active().parameters;
+                                        p.show = true;
+                                        if p.expanded.is_none() && p.rows.len() == 1 {
+                                            app.read_parameter(0, cx);
+                                        }
+                                    }))
+                            } else {
+                                row()
+                            })
                             .child(if self.work.board.is_some() && self.connected {
                                 quiet("Symbols").key("add-memory").padding_x(3.).on_click(
                                     cx.listener(|app, _, _| {

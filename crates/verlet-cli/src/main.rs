@@ -195,6 +195,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    Parameter(Box<verlet_inspect::ParameterReply>),
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
     Elf(verlet_core::elf::Error),
@@ -207,6 +208,7 @@ enum CliError {
 impl CliError {
     fn code(&self) -> &'static str {
         match self {
+            Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
             Self::Recording(_) => "recording_error",
@@ -222,6 +224,7 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
             Self::Elf(error) => error.fmt(f),
@@ -367,7 +370,9 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
         Err(CliError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             if structured {
-                if let CliError::Inspection(e) = &error {
+                if let CliError::Parameter(reply) = &error {
+                    let _ = writeln!(stderr, "{}", json!(reply));
+                } else if let CliError::Inspection(e) = &error {
                     let _ = writeln!(stderr, "{}", json!(e));
                 } else if let CliError::Elf(verlet_core::elf::Error::Ambiguous(candidates)) = &error
                 {

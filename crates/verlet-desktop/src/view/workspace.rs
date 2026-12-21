@@ -240,7 +240,7 @@ impl Desk {
             } else {
                 "Share all tabs locally · Off"
             };
-            let access = "Apps running as you can inspect all tabs, edit charts and add watches.";
+            let access = "Apps running as you can inspect all tabs, edit charts, add watches and apply live parameters.";
             actions = actions.child(spacer()).child(
                 super::toggle(label, shared)
                     .key("share-desktop")

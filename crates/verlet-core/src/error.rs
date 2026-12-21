@@ -121,6 +121,10 @@ pub enum Error {
     ClockMismatch(CapabilityId),
     /// A managed device cannot accept another pending read.
     QueueFull,
+    /// Another handle is already writing this capability.
+    WriteBusy(CapabilityId),
+    /// The caller revoked this write before dispatch.
+    WriteCancelled(CapabilityId),
     /// Another owner holds this probe interface in this process.
     ProbeBusy,
     /// The stream has stopped or its last watch detached.
@@ -158,6 +162,8 @@ impl Error {
             Self::UnknownBinding(_) => "unknown_binding",
             Self::ClockMismatch(_) => "clock_mismatch",
             Self::QueueFull => "queue_full",
+            Self::WriteBusy(_) => "write_busy",
+            Self::WriteCancelled(_) => "write_cancelled",
             Self::ProbeBusy => "probe_busy",
             Self::StreamClosed => "stream_closed",
             Self::InvalidRate(_) => "invalid_rate",
@@ -204,6 +210,8 @@ impl fmt::Display for Error {
                 write!(f, "no binding for {id} provides the requested clock")
             }
             Self::QueueFull => f.write_str("device read queue is full"),
+            Self::WriteBusy(id) => write!(f, "a write to {id} is in progress"),
+            Self::WriteCancelled(id) => write!(f, "write to {id} cancelled before dispatch"),
             Self::ProbeBusy => f.write_str("probe interface is already in use"),
             Self::StreamClosed => f.write_str("stream closed"),
             Self::InvalidRate(rate) => {

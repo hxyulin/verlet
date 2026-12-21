@@ -6,6 +6,7 @@ mod history;
 mod measure;
 mod media;
 mod model;
+mod parameters;
 mod plot;
 mod reader;
 mod rig;
@@ -122,6 +123,7 @@ fn tree(nodes: &[Node], query: &str) -> TreeState {
 }
 
 struct Tab {
+    parameters: parameters::Panel,
     symbols: Option<hardware::Setup>,
     show_symbols: bool,
     work: Workspace,
@@ -144,6 +146,7 @@ impl Tab {
     }
     fn from_workspace(work: Workspace) -> Self {
         let mut tab = Self {
+            parameters: parameters::Panel::new(&work.session),
             symbols: None,
             show_symbols: false,
             tree: tree(&work.nodes, ""),
@@ -212,6 +215,7 @@ impl Tab {
 }
 
 struct Desk {
+    tuning: parameters::Tuning,
     inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     // RXUI uses None for an explicit theme, here High contrast.
@@ -243,6 +247,7 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
+            tuning: Default::default(),
             appearance: Some(rxui::ThemeMode::System),
             inspection: None,
             inspect_wake: None,
@@ -358,15 +363,22 @@ impl Desk {
     }
 
     #[cfg(any(feature = "mock", test))]
-    fn open(&mut self, cx: &mut Context<'_, Self>) {
+    fn open(&mut self, tuning: bool, cx: &mut Context<'_, Self>) {
         if self.opening.is_some() {
             return;
         }
         let runtime = self.runtime.clone();
         self.error = None;
         self.opening = Some(cx.spawn_blocking(
-            move || open_demo(&runtime),
-            |app, outcome, _| {
+            move || {
+                if !tuning {
+                    return open_demo(&runtime);
+                }
+                let target = verlet_core::demo::tuning_target().map_err(|e| e.to_string())?;
+                let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
+                runtime.client().open(id).map_err(|e| e.to_string())
+            },
+            move |app, outcome, cx| {
                 app.opening = None;
                 let result =
                     outcome
@@ -389,6 +401,11 @@ impl Desk {
                         app.media.selected = None;
                         app.current = app.tabs.len();
                         app.tabs.push(tab);
+                        if tuning {
+                            app.collapsed = false;
+                            app.active().parameters.show = true;
+                            app.read_parameter(0, cx);
+                        }
                     }
                     Err(error) => app.error = Some(error),
                 }
@@ -414,6 +431,7 @@ impl Desk {
         let sid = self.active().work.id;
         if self.tabs.iter().filter(|t| t.work.id == sid).count() == 1 {
             self.disconnect(sid);
+            self.forget_parameters(sid);
         }
         self.tabs.remove(self.current);
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
@@ -443,6 +461,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         desk.refresh();
                     }
                     desk.inspect_requests();
+                    desk.sync_parameters();
                 });
             }
         })

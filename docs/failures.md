@@ -131,7 +131,8 @@ of the bounded array watch emits
 Two existing cases change for scripts. A malformed observation moves from
 `type_mismatch` to `invalid_result`. A temporarily absent element moves from
 `invalid_selection` to `element_absent` on read and a gap on watch.
-Only the Rust API currently exposes writes and invocations.
+The desktop, CLI and MCP support [checked parameter writes](parameter-tuning.md).
+Procedure invocation remains available through the Rust API.
 
 ## Mock state and callbacks
 

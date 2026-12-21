@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(test)]
+mod checked_tests;
+
 use crate::owner::{Attachment, Shared, SubscriptionId};
 use crate::provider::RouteId;
 use crate::subscription::{HistoryEntry, Record, Timing};
@@ -11,6 +14,17 @@ use crate::{
 
 /// Upper bound on requested subscription rates, independent of transport throughput.
 pub const MAX_RATE_HZ: u32 = 1_000;
+
+/// Evidence from a checked replacement. Only `Applied` dispatched a write.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CheckedWrite {
+    /// A fresh read disagreed with the baseline.
+    Conflict(Value),
+    /// Both the baseline and replacement already match.
+    Unchanged,
+    /// The handler confirmed application. Verification can independently fail.
+    Applied { readback: Result<Value, Error> },
+}
 
 #[derive(Debug)]
 pub(crate) struct Entry {
@@ -168,9 +182,26 @@ impl Session {
         id: &CapabilityId,
         path: &[Selector],
     ) -> Result<Reading<'_>, Error> {
+        self.read_path(id, path, false)
+    }
+
+    /// Read the entire value, bypassing previously cached observations.
+    ///
+    /// # Errors
+    /// Returns the same access and observation errors as [Self::read].
+    pub fn read_fresh(&self, id: &CapabilityId) -> Result<Reading<'_>, Error> {
+        self.read_path(id, &[], true)
+    }
+
+    fn read_path(
+        &self,
+        id: &CapabilityId,
+        path: &[Selector],
+        fresh: bool,
+    ) -> Result<Reading<'_>, Error> {
         let (entry, binding) = self.resolve(id, Operation::Read)?;
         let descriptor = entry.output(Operation::Read)?.select(path)?;
-        let (clock, time_us, value) = self.shared.read(entry, entry.route(binding))?;
+        let (clock, time_us, value) = self.shared.read(entry, entry.route(binding), fresh)?;
         Ok(Reading {
             capability: &entry.capability,
             source: binding.source,
@@ -249,15 +280,75 @@ impl Session {
     /// Access and input errors occur before dispatch. [`Error::Call`] preserves
     /// the handler's rejection or uncertainty about the write's outcome.
     pub fn write(&self, id: &CapabilityId, value: Value) -> Result<(), Error> {
+        let route = self.write_route(id, &value)?;
+        let guard = self.shared.reserve_write(id)?;
+        self.shared.write(&guard, route, value)
+    }
+
+    fn write_route(&self, id: &CapabilityId, value: &Value) -> Result<RouteId, Error> {
         let (entry, binding) = self.resolve(id, Operation::Write)?;
         self.shared.check_open()?;
         let Some(Signature::Write(input)) = entry.capability.signature(Operation::Write) else {
             return Err(Error::UnsupportedOperation(id.clone(), Operation::Write));
         };
-        if !input.accepts_input(&value) {
+        if !input.accepts_input(value) {
             return Err(Error::TypeMismatch(id.clone()));
         }
-        self.shared.write(id, entry.route(binding), value)
+        Ok(entry.route(binding))
+    }
+
+    /// Replace an entire value only if the fresh observation still matches.
+    /// Serializes cooperating session writers. The target itself can still
+    /// change between the read and dispatch.
+    ///
+    /// # Errors
+    /// Returns preflight failures or [Error::Call] after a failed dispatch.
+    pub fn write_checked(
+        &self,
+        id: &CapabilityId,
+        expected: &Value,
+        value: Value,
+    ) -> Result<CheckedWrite, Error> {
+        self.write_checked_if(id, expected, value, || true)
+    }
+
+    /// Like [Self::write_checked], with one last cancellation check before dispatch.
+    ///
+    /// # Errors
+    /// Also returns [Error::WriteCancelled] if the caller revoked authorization.
+    pub fn write_checked_if(
+        &self,
+        id: &CapabilityId,
+        expected: &Value,
+        value: Value,
+        authorized: impl FnOnce() -> bool,
+    ) -> Result<CheckedWrite, Error> {
+        let route = self.write_route(id, &value)?;
+        let (entry, _) = self.resolve(id, Operation::Read)?;
+        let read = entry.output(Operation::Read)?;
+        let input = entry
+            .capability
+            .signature(Operation::Write)
+            .and_then(Signature::input)
+            .ok_or(Error::InvalidMetadata("write descriptor"))?;
+        if !read.compatible_with(input) || !read.accepts(expected) {
+            return Err(Error::TypeMismatch(id.clone()));
+        }
+        let guard = self.shared.reserve_write(id)?;
+        let current = self.read_fresh(id)?.value;
+        if !current.identical(expected) {
+            return Ok(CheckedWrite::Conflict(current));
+        }
+        if current.identical(&value) {
+            return Ok(CheckedWrite::Unchanged);
+        }
+        if !authorized() {
+            return Err(Error::WriteCancelled(id.clone()));
+        }
+        self.shared.write(&guard, route, value)?;
+        Ok(CheckedWrite::Applied {
+            readback: self.read_fresh(id).map(|r| r.value),
+        })
     }
 
     /// Calls a declared and exposed procedure exactly once.

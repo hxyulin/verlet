@@ -49,6 +49,14 @@ impl Driver {
         }
     }
 
+    pub fn forget(&mut self, id: &CapabilityId) {
+        match self {
+            Self::Mock(driver) => driver.forget(id),
+            #[cfg(any(test, feature = "probe-rs"))]
+            Self::Uncached(_) => {}
+        }
+    }
+
     pub fn reserve(&mut self, entry: &Arc<Entry>, sample: &Sampler) -> Snapshot {
         match self {
             Self::Mock(driver) => Snapshot::Mock(driver.reserve(entry, sample)),
@@ -216,7 +224,7 @@ pub(crate) enum Plan {
     #[cfg(feature = "probe-rs")]
     MemoryPoll(Arc<RamRead>),
     Stream(Start),
-    Write(Handler<Value, (), CallError>),
+    Write(Handler<(u64, Value), (), CallError>),
     Invoke(Handler<Value, Value, CallError>),
 }
 

@@ -44,6 +44,57 @@ fn finish(ui: &mut TestUi<Desk>) {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_parameter_edits_are_local_until_apply() {
+    use rxui::TextInputEvent::{Insert, SelectAll, Undo};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    assert!(ui.click("new-tuning").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    let gains = |d: &Desk| {
+        d.tabs[d.current]
+            .work
+            .session
+            .read_fresh(&"motor.config".parse().unwrap())
+            .unwrap()
+            .value
+    };
+    let before = ui.read(gains);
+    assert!(ui.click("param-0-0").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("1.8".into())).unwrap();
+    ui.text_input(Undo).unwrap();
+    assert_eq!(ui.read(gains), before);
+    assert_eq!(
+        ui.read(|d| d.tabs[d.current].parameters.rows[0].draft[0].clone()),
+        "0.5"
+    );
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("1.8".into())).unwrap();
+    assert_eq!(ui.read(gains), before);
+    assert!(ui.click("param-apply").unwrap());
+    finish(&mut ui);
+    let after = ui.read(gains);
+    assert_ne!(after, before);
+    assert!(ui.click("param-restore").unwrap());
+    assert_eq!(ui.read(gains), after);
+    assert!(ui.click("param-apply").unwrap());
+    finish(&mut ui);
+    assert_eq!(ui.read(gains), before);
+    assert!(ui.click("param-signals").unwrap());
+    assert!(ui.click("parameters").unwrap());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_and_charts() {
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();

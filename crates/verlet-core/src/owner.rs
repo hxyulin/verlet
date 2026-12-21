@@ -37,6 +37,7 @@ impl SessionOwner {
     pub fn new(target: Target, driver: Driver) -> Self {
         let state = SessionState {
             live: Some(Live {
+                writes: Default::default(),
                 driver,
                 plans: Vec::new(),
                 #[cfg(feature = "probe-rs")]
@@ -192,6 +193,7 @@ impl Drop for SessionOwner {
 }
 
 struct Live {
+    writes: std::collections::HashSet<CapabilityId>,
     driver: Driver,
     plans: Vec<Plan>,
     #[cfg(feature = "probe-rs")]
@@ -428,10 +430,14 @@ impl Shared {
         &self,
         entry: &Arc<Entry>,
         route: RouteId,
+        fresh: bool,
     ) -> Result<(ClockSource, u64, Arc<Value>), Error> {
         let (clock, snapshot) = {
             let mut state = self.lock();
             let live = state.live.as_mut().ok_or_else(disconnected)?;
+            if fresh {
+                live.driver.forget(&entry.capability.id);
+            }
             let (clock, snapshot) = match &live.plans[route.0] {
                 Plan::Read { clock, sample } => (*clock, live.driver.reserve(entry, sample)),
                 #[cfg(feature = "probe-rs")]
@@ -474,11 +480,25 @@ impl Shared {
         result
     }
 
-    pub fn write(&self, id: &CapabilityId, route: RouteId, value: Value) -> Result<(), Error> {
-        let Plan::Write(write) = self.plan(route)? else {
+    pub fn reserve_write<'a>(&'a self, id: &'a CapabilityId) -> Result<WriteGuard<'a>, Error> {
+        let mut state = self.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        if !live.writes.insert(id.clone()) {
+            return Err(Error::WriteBusy(id.clone()));
+        }
+        Ok(WriteGuard { shared: self, id })
+    }
+
+    pub fn write(&self, guard: &WriteGuard<'_>, route: RouteId, value: Value) -> Result<(), Error> {
+        let (plan, now) = {
+            let state = self.lock();
+            let live = state.live()?;
+            (live.plans[route.0].clone(), live.driver.now())
+        };
+        let Plan::Write(write) = plan else {
             return Err(Error::InvalidMetadata("write plan"));
         };
-        self.finish_call(id, Operation::Write, write(value))
+        self.finish_call(guard.id, Operation::Write, write((now, value)))
     }
 
     pub fn invoke(&self, id: &CapabilityId, route: RouteId, value: Value) -> Result<Value, Error> {
@@ -772,6 +792,19 @@ impl Shared {
     #[cfg(test)]
     pub fn registry_len(&self) -> usize {
         self.lock().subscriptions.len()
+    }
+}
+
+pub(crate) struct WriteGuard<'a> {
+    shared: &'a Shared,
+    id: &'a CapabilityId,
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = &mut self.shared.lock().live {
+            live.writes.remove(self.id);
+        }
     }
 }
 

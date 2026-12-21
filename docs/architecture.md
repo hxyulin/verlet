@@ -128,7 +128,8 @@ the CLI and MCP tools, captured chart analysis and desktop commands.
 - One switch enables local IPC for all current and future tabs in a desktop
   instance. Sharing starts off. The CLI inspector and stdio MCP adapter use
   the same typed client. A new watch uses an existing session and can increase
-  probe traffic. Neither client opens a probe or writes memory.
+  probe traffic. Clients can explicitly [apply parameters](parameter-tuning.md)
+  through a declared write handler. They cannot open a probe or write raw memory.
 - Reserve `verlet://` links for navigation. For example,
   `verlet://show/<view>/chart/<chart>` could focus an existing chart.
   A missing destination should produce an explanation. A link cannot

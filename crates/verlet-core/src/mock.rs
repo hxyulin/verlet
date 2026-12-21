@@ -22,7 +22,7 @@ pub struct MockHandlers {
     subscriptions: Option<Vec<Binding>>,
     scheduled: Vec<BindingId>,
     sample: Option<Sampler>,
-    write: Option<Handler<Value, (), CallError>>,
+    write: Option<Handler<(u64, Value), (), CallError>>,
     invoke: Option<Handler<Value, Value, CallError>>,
 }
 
@@ -106,7 +106,17 @@ impl MockHandlers {
         mut self,
         f: impl Fn(Value) -> Result<(), CallError> + Send + Sync + 'static,
     ) -> Self {
-        self.write = Some(Arc::new(f));
+        self.write = Some(Arc::new(move |(_, value)| f(value)));
+        self
+    }
+
+    /// Receives mock target time in microseconds at dispatch and a complete input.
+    #[must_use]
+    pub fn write_at(
+        mut self,
+        f: impl Fn(u64, Value) -> Result<(), CallError> + Send + Sync + 'static,
+    ) -> Self {
+        self.write = Some(Arc::new(move |(now, value)| f(now, value)));
         self
     }
 
@@ -143,6 +153,10 @@ impl MockDriver {
 
     pub fn invalidate(&mut self) {
         self.observations.clear();
+    }
+
+    pub fn forget(&mut self, id: &CapabilityId) {
+        self.observations.remove(id);
     }
 
     pub fn reserve(&mut self, entry: &Arc<Entry>, sample: &Sampler) -> MockSnapshot {

@@ -72,6 +72,8 @@ pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
 pub use presentation::short_labels;
 pub use runtime::{Client, Runtime, RuntimeError, SessionId, SessionInfo, SessionState};
 pub use schema::{Descriptor, Field, Length, Limits, Schema, Selector, Type, TypeId};
-pub use session::{MAX_RATE_HZ, Reading, Receive, Sample, Session, Watch, WatchEvent};
+pub use session::{
+    CheckedWrite, MAX_RATE_HZ, Reading, Receive, Sample, Session, Watch, WatchEvent,
+};
 pub use target::{Connection, Device, Interface, Target, Transport};
 pub use value::{ScalarType, Value};

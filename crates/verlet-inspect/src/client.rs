@@ -12,6 +12,39 @@ use uuid::Uuid;
 pub struct Client;
 
 impl Client {
+    /// Send one parameter request. After a lost Apply reply, query its status.
+    pub async fn parameter(
+        &self,
+        share_id: ShareId,
+        request: crate::ParameterAction,
+    ) -> Result<crate::ParameterReply, Error> {
+        use crate::{ParameterAction as A, ParameterResult as R};
+        let Output::Parameter(reply) = self
+            .request(
+                share_id,
+                Query::Parameter {
+                    share_id,
+                    request: request.clone(),
+                },
+            )
+            .await?
+        else {
+            return Err(invalid());
+        };
+        let matches = match (request, &reply.parameter) {
+            (A::List {}, R::List { .. }) => true,
+            (A::Read { id }, R::Read { descriptor, .. }) => id == descriptor.id,
+            (A::Apply { id, edit_id, .. }, R::Status(s)) => id == s.id && edit_id == s.edit_id,
+            (A::Status { edit_id }, R::Status(s)) => edit_id == s.edit_id,
+            _ => false,
+        };
+        if matches && reply.share_id == share_id {
+            Ok(*reply)
+        } else {
+            Err(invalid())
+        }
+    }
+
     pub async fn list(&self) -> Result<Listing, Error> {
         within(TIMEOUT, discover(None))
             .await

@@ -56,6 +56,22 @@ pub enum Value {
 }
 
 impl Value {
+    /// Compare observations at their original widths, including float sign and NaN bits.
+    pub fn identical(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
+            (Self::Record(a), Self::Record(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(k, v)| b.get(k).is_some_and(|w| v.identical(w)))
+            }
+            (Self::Array(a), Self::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(v, w)| v.identical(w))
+            }
+            _ => self == other,
+        }
+    }
+
     /// Follows a field or index path on an observed value.
     ///
     /// # Errors

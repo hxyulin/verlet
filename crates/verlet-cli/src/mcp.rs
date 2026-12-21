@@ -16,6 +16,10 @@ const SIGNALS: &str = "desktop_list_signals";
 const LIST: &str = "desktop_list_views";
 const HISTORY: &str = "desktop_get_history";
 const SNAPSHOT: &str = "desktop_get_snapshot";
+const PARAMETERS: &str = "desktop_list_parameters";
+const READ: &str = "desktop_read_parameter";
+const APPLY: &str = "desktop_apply_parameter";
+const STATUS: &str = "desktop_parameter_status";
 struct Adapter;
 
 pub async fn run() -> io::Result<()> {
@@ -40,10 +44,10 @@ fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
         ToolAnnotations::new()
             .read_only(matches!(
                 name,
-                LIST | SNAPSHOT | HISTORY | SIGNALS | ANALYZE
+                LIST | SNAPSHOT | HISTORY | SIGNALS | ANALYZE | PARAMETERS | READ | STATUS
             ))
-            .destructive(false)
-            .open_world(name == "desktop_watch"),
+            .destructive(name == APPLY)
+            .open_world(matches!(name, "desktop_watch" | APPLY | READ)),
     )
 }
 
@@ -109,6 +113,30 @@ impl ServerHandler for Adapter {
                 "List live catalog paths and bindings or replay tracks. Use key for plot and formula. Page with next_offset.",
                 json!({"search":{"type":"string"},"offset":chart}),
                 &[],
+            ),
+            scoped(
+                PARAMETERS,
+                "List live parameters, field types, units, limits and read-only reasons.",
+                json!({}),
+                &[],
+            ),
+            scoped(
+                READ,
+                "Read the complete active parameter. Editable values include a short-lived edit_id for this tab.",
+                json!({"id":text}),
+                &["id"],
+            ),
+            scoped(
+                APPLY,
+                "Explicitly change a live parameter in the selected tab. Supply decimal or boolean strings. Omit field for a scalar. Check outcome and readback. After a lost reply query status with the same edit_id.",
+                json!({"id":text,"edit_id":uuid,"changes":{"type":"array","minItems":1,"items":{"type":"object","properties":{"field":text,"value":text},"required":["value"],"additionalProperties":false}}}),
+                &["id", "edit_id", "changes"],
+            ),
+            scoped(
+                STATUS,
+                "Check a submitted parameter edit without sending another write.",
+                json!({"edit_id":uuid}),
+                &["edit_id"],
             ),
             scoped(
                 "desktop_select",
@@ -177,6 +205,22 @@ impl ServerHandler for Adapter {
             HISTORY => "history",
             ANALYZE => "analyze",
             SIGNALS => "signals",
+            name @ (PARAMETERS | READ | APPLY | STATUS) => {
+                let share = args.remove("share_id").ok_or_else(invalid)?;
+                let action = match name {
+                    PARAMETERS => "list",
+                    READ => "read",
+                    APPLY => "apply",
+                    _ => "status",
+                };
+                if args.insert("action".into(), json!(action)).is_some() {
+                    return Err(invalid());
+                }
+                let request = Value::Object(std::mem::take(&mut args));
+                args.insert("request".into(), request);
+                args.insert("share_id".into(), share);
+                "parameter"
+            }
             name @ ("desktop_select" | "desktop_focus" | "desktop_freeze" | "desktop_resume"
             | "desktop_cursors" | "desktop_watch" | "desktop_plot" | "desktop_formula") => {
                 let share = args.remove("share_id").ok_or_else(invalid)?;
@@ -200,6 +244,7 @@ impl ServerHandler for Adapter {
             result = inspect(query) => result,
         };
         Ok(match result {
+            Ok(Output::Parameter(reply)) if matches!(&reply.parameter, verlet_inspect::ParameterResult::Status(a) if a.outcome.failed()) => CallToolResult::structured_error(json!(reply)),
             Ok(output) => CallToolResult::structured(json!(output)),
             Err(error) => CallToolResult::structured_error(json!(error)),
         }
@@ -209,6 +254,9 @@ impl ServerHandler for Adapter {
 
 async fn inspect(query: Query) -> Result<Output, Error> {
     let output = match query {
+        Query::Parameter { share_id, request } => {
+            Output::Parameter(Box::new(Client.parameter(share_id, request).await?))
+        }
         Query::Analyze(q) => Output::Analysis(Box::new(Client.analyze(q).await?)),
         Query::Signals {
             share_id,

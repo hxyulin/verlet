@@ -7,6 +7,9 @@ use crate::{
 
 const TARGET_ID: &str = "sim-1";
 
+mod tuning;
+pub use tuning::tuning_target;
+
 /// The first positive integer an f64 cannot represent exactly.
 const COUNTER_START: u64 = 9_007_199_254_740_993;
 
@@ -52,13 +55,7 @@ pub fn target() -> Result<MockTarget, Error> {
             .scheduled_stream(telemetry),
     )?;
 
-    let config = Descriptor::record(
-        "MotorConfig",
-        vec![
-            Field::new("kp", float.clone().with_limits(Limits::F32(0.0, 100.0))),
-            Field::new("ki", float.clone().with_limits(Limits::F32(0.0, 10.0))),
-        ],
-    );
+    let config = motor_config();
     target.add_capability(
         Capability::new(
             "motor.config".parse()?,
@@ -93,6 +90,17 @@ pub fn target() -> Result<MockTarget, Error> {
         MockHandlers::default(),
     )?;
     Ok(target)
+}
+
+fn motor_config() -> Descriptor {
+    let float = Descriptor::scalar(ScalarType::F32);
+    Descriptor::record(
+        "MotorConfig",
+        vec![
+            Field::new("kp", float.clone().with_limits(Limits::F32(0.0, 100.0))),
+            Field::new("ki", float.with_limits(Limits::F32(0.0, 10.0))),
+        ],
+    )
 }
 
 fn motor_state(time_us: u64) -> Value {

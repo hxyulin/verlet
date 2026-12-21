@@ -51,6 +51,10 @@ as the CLI and adds `drive.status` for the [States view](states.md) and joint
 angles for the [Model view](model.md). It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
+Choose **Tune** for a separate [PI tuning demo](parameter-tuning.md).
+Edit the gains in **Parameters** and choose **Apply** to change the next
+control update. The standard demo exposes read-only gains.
+
 **Workspace → Appearance** switches all tabs between **System**, **Light**,
 **Dark** and **High contrast**. Verlet starts in **System** each time and
 follows the OS appearance and high contrast settings. Choose **High contrast**
@@ -130,8 +134,9 @@ counts, wide integer values and floats use strings. A sample value such as
 Use [MCAP](#record-and-replay) for full histories.
 
 For repeated inspection, enable **Workspace → Share all tabs locally**.
-Programs running as your user can select tabs, pause views, add watches
-and edit charts. They can read every current and future tab, including [captured chart history](desktop-ipc.md#query-captured-history),
+Programs running as your user can select tabs, pause views, add watches,
+edit charts and apply live parameter changes. They can read every current
+and future tab, including [captured chart history](desktop-ipc.md#query-captured-history),
 diagnostics and latest watch values. Turn the switch off to stop access.
 Sharing starts off each time you launch Verlet. See the [CLI and MCP setup](desktop-ipc.md).
 

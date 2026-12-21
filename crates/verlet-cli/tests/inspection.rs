@@ -98,6 +98,44 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                                 spectrum_unavailable: Some("Too few samples".into()),
                             }))
                         }
+                        Query::Parameter { share_id, request } => {
+                            use verlet_inspect::{
+                                Attempt, Outcome, ParameterAction as A, ParameterReply,
+                                ParameterResult as R, ParameterValue as V,
+                            };
+                            let parameter = match request {
+                                A::List {} => R::List { parameters: vec![] },
+                                A::Apply {
+                                    id,
+                                    edit_id,
+                                    changes,
+                                } => {
+                                    assert_eq!(changes[0].field.as_deref(), Some("kp"));
+                                    assert_eq!(changes[0].value, "1.8");
+                                    let proposed = V::Record(
+                                        [
+                                            ("kp".into(), Scalar::F32(1.8)),
+                                            ("count".into(), Scalar::U64(u64::MAX)),
+                                        ]
+                                        .into(),
+                                    );
+                                    R::Status(Attempt {
+                                        edit_id,
+                                        id,
+                                        proposed: proposed.clone(),
+                                        observed: Some(proposed),
+                                        outcome: Outcome::Verified,
+                                        code: None,
+                                        message: None,
+                                    })
+                                }
+                                _ => panic!("unexpected parameter request"),
+                            };
+                            Output::Parameter(Box::new(ParameterReply {
+                                share_id,
+                                parameter,
+                            }))
+                        }
                         Query::Control { share_id, command } => {
                             Output::Applied(verlet_inspect::Applied {
                                 share_id,
@@ -271,6 +309,32 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         let page: Value = serde_json::from_slice(&page.stdout).unwrap();
         assert_eq!(page["signals"], json!([]));
     }
+    let edit = verlet_inspect::EditId::default();
+    let cli = Command::new(BIN)
+        .args([
+            "desktop",
+            "parameter",
+            "apply",
+            &share_id.to_string(),
+            "motor.config",
+            "--edit",
+            &edit.to_string(),
+            "--set",
+            "kp=1.8",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let written: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(
+        written["parameter"]["observed"]["record"]["count"]["value"],
+        u64::MAX.to_string()
+    );
     for modern in [true, false] {
         let mut child = Command::new(BIN)
             .arg("mcp")
@@ -325,7 +389,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         }
         let tools = rpc("tools/list", json!({}));
         let tools = tools["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 17);
         for t in tools {
             let read = matches!(
                 t["name"].as_str().unwrap(),
@@ -334,9 +398,21 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                     | "desktop_get_snapshot"
                     | "desktop_analyze"
                     | "desktop_list_signals"
+                    | "desktop_list_parameters"
+                    | "desktop_read_parameter"
+                    | "desktop_parameter_status"
             );
             assert_eq!(t["annotations"]["readOnlyHint"], read);
+            assert_eq!(
+                t["annotations"]["destructiveHint"],
+                t["name"] == "desktop_apply_parameter"
+            );
         }
+        let applied_param = rpc(
+            "tools/call",
+            json!({"name":"desktop_apply_parameter","arguments":{"share_id":share_id,"id":"motor.config","edit_id":edit,"changes":[{"field":"kp","value":"1.8"}]}}),
+        );
+        assert_eq!(applied_param["structuredContent"], written);
         let measured = rpc(
             "tools/call",
             json!({"name":"desktop_analyze","arguments":{"share_id":share_id,"capture_id":capture_id,"key":"speed","chart_id":7}}),

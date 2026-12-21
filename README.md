@@ -77,6 +77,7 @@ Debug attachment can halt the processor and clear breakpoints.
 | Task | Start here |
 | --- | --- |
 | Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
+| Tune a simulated PI controller from the desktop, CLI or MCP | [Parameter tuning](docs/parameter-tuning.md) |
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
 | Analyze captures and control the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |

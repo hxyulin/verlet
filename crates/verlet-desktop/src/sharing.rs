@@ -18,6 +18,8 @@ impl Desk {
             let server = verlet_inspect::Server::start(move || wake())
                 .map_err(|e| format!("Cannot share the desktop. {e}"))?;
             self.inspection = Some(server);
+        } else {
+            self.stop_parameter_sharing();
         }
         Ok(())
     }
@@ -94,6 +96,15 @@ impl Desk {
             };
             let store = store.clone();
             match request.query.clone() {
+                Query::Parameter {
+                    share_id,
+                    request: action,
+                } => {
+                    let job = self
+                        .shared_id(share_id)
+                        .and_then(|id| self.parameter_request(id, share_id, action));
+                    request.respond(move || job?().map(|reply| Output::Parameter(Box::new(reply))));
+                }
                 Query::Analyze(query) => {
                     request.respond(move || {
                         let interval = store.interval(&query)?;
@@ -114,6 +125,7 @@ impl Desk {
                     let result = self
                         .shared_id(share_id)
                         .and_then(|id| self.control(id, share_id, command));
+                    self.sync_parameter_access();
                     request.respond(move || result.map(Output::Applied));
                 }
                 Query::History(query) => {
@@ -415,6 +427,7 @@ mod tests {
         let server = desk.inspection.as_ref().unwrap();
         assert_eq!(server.share_id(id), None);
         assert_eq!(server.share_id(second), Some(other));
+        check_tuning(&mut desk, &rx);
         desk.toggle_sharing().unwrap();
         assert!(desk.inspection.is_none());
         desk.toggle_sharing().unwrap();
@@ -423,5 +436,83 @@ mod tests {
             desk.inspection.as_ref().unwrap().share_id(second).unwrap(),
             other
         );
+    }
+
+    fn check_tuning(desk: &mut Desk, rx: &mpsc::Receiver<()>) {
+        use verlet_inspect::{Change, Outcome, ParameterAction as A, ParameterResult as R};
+        let id = desk
+            .runtime
+            .attach_mock(verlet_core::demo::tuning_target().unwrap())
+            .unwrap();
+        for _ in 0..2 {
+            let session = desk.runtime.client().open(id).unwrap();
+            desk.tabs
+                .push(crate::Tab::new(session, &desk.pump).unwrap());
+        }
+        desk.current = desk.tabs.len() - 1;
+        desk.sync_shared_views();
+        let server = desk.inspection.as_ref().unwrap();
+        let selected = desk.selected_view_id().unwrap();
+        let a = server.share_id(selected).unwrap();
+        let b = server
+            .share_id(desk.tabs[desk.current - 1].work.charts.document.view_id)
+            .unwrap();
+        let task = thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+                let list=Client.parameter(a,A::List{}).await.unwrap();
+                assert!(matches!(list.parameter,R::List{parameters} if parameters.len()==1 && parameters[0].read_only.is_none()));
+                let read=|share|async move {
+                    let reply=Client.parameter(share,A::Read{id:"motor.config".into()}).await.unwrap();
+                    let R::Read{edit_id:Some(edit),..}=reply.parameter else {panic!()};
+                    edit
+                };
+                let first=read(a).await;
+                let other=read(b).await;
+                let apply=|edit_id,name:&str,v:&str| A::Apply {
+                    id:"motor.config".into(),edit_id,
+                    changes:vec![Change{field:Some(name.into()),value:v.into()}]
+                };
+                assert!(Client.parameter(b,apply(other,"ki","7")).await.is_err());
+                assert_eq!(Client.parameter(a,apply(other,"ki","7")).await.unwrap_err().code,Code::EditExpired);
+                assert!(Client.parameter(a,apply(first,"ki","11")).await.is_err());
+                let change=apply(first,"kp","1.8");
+                let applied=Client.parameter(a,change.clone()).await.unwrap();
+                assert!(matches!(&applied.parameter,R::Status(s) if s.outcome==Outcome::Verified));
+                assert_eq!(Client.parameter(a,change).await.unwrap(),applied);
+                assert_eq!(Client.parameter(a,A::Status{edit_id:first}).await.unwrap(),applied);
+                assert!(Client.parameter(a,apply(first,"kp","1.9")).await.is_err());
+                Client.control(b,Command::Select{}).await.unwrap();
+                let conflict=Client.parameter(b,apply(other,"ki","7")).await.unwrap();
+                assert!(matches!(conflict.parameter,R::Status(s) if s.outcome==Outcome::Conflict));
+                read(b).await
+            })
+        });
+        while !task.is_finished() {
+            if rx.recv_timeout(Duration::from_millis(10)).is_ok() {
+                desk.inspect_requests();
+                desk.sync_parameters()
+            }
+        }
+        let edit = task.join().unwrap();
+        desk.sync_parameters();
+        for t in &desk.tabs[desk.tabs.len() - 2..] {
+            assert_eq!(t.parameters.rows[0].active(0), "1.8");
+            assert_eq!(t.parameters.rows[0].active(1), "10");
+        }
+        let request = A::Apply {
+            id: "motor.config".into(),
+            edit_id: edit,
+            changes: vec![Change {
+                field: Some("ki".into()),
+                value: "7".into(),
+            }],
+        };
+        let pending = desk
+            .parameter_request(desk.selected_view_id().unwrap(), b, request)
+            .unwrap();
+        desk.toggle_sharing().unwrap();
+        assert_eq!(pending().unwrap_err().code, Code::EditExpired);
+        desk.toggle_sharing().unwrap();
+        desk.sync_shared_views();
     }
 }

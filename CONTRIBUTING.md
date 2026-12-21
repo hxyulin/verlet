@@ -64,6 +64,7 @@ cargo test -p verlet-desktop --features mock --locked native_controls -- --ignor
 
 - Use a [Conventional Commit](https://www.conventionalcommits.org/) subject,
   such as `fix(cli): preserve the last sample` or `feat(desktop): add a cursor`.
+  Keep the entire message on one line. Omit bodies and trailers.
 - Add a regression test for a bug. Use a deterministic mock for timing and
   failure paths. State which checks used hardware, a mock or replay.
 - Update the [guide](docs/guide.md) for user-facing changes. Call out changes

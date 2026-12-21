@@ -436,7 +436,7 @@ fn recordings_without_writes_keep_the_v1_layout() {
     assert_eq!(recording.seek(0).len(), 2);
 }
 
-/// Written by the recorder at 39359e3, before the events channel existed.
+/// Written by the recorder at 2c4a157, before the events channel existed.
 #[test]
 fn a_recording_from_before_the_events_channel_reads_the_same() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1-39359e3.mcap");

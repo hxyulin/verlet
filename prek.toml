@@ -50,11 +50,11 @@ priority = 4
 [[repos.hooks]]
 id = "require-pattern"
 alias = "conventional-commit"
-name = "Conventional Commit (e.g. feat(core): share subscriptions)"
+name = "Single-line Conventional Commit (e.g. feat(core): share subscriptions)"
 stages = ["commit-msg"]
 args = [
     "--multiline",
-    '\A(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^\s()]+\))?!?: \S[^\r\n]*(?:\r?\n|\z)',
+    '\A(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^\s()]+\))?!?: \S[^\r\n]*\r?\n?\z',
 ]
 
 [[repos]]

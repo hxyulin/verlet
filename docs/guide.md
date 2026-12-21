@@ -332,6 +332,7 @@ connection across processes will require a longer-lived host.
 - [Shared subscriptions and the mock sampling loop](subscriptions.md)
 - [Devices, bindings and capability discovery](capabilities.md)
 - [Operation failures and sample gaps](failures.md)
+- [Rust firmware declarations and scalar mirrors](firmware-sdk.md)
 - [Proposed firmware declarations in Rust and C](firmware.md)
 - [Firmware resource limits and Fleet H7 targets](firmware.md#firmware-resource-limits)
 - [Types, values and recordings](types.md)

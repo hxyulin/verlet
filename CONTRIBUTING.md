@@ -24,6 +24,7 @@ stage any fixes that a hook makes.
 | --- | --- |
 | [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery and probe access |
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
+| [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |
 | [verlet-recording](crates/verlet-recording) | MCAP capture, the recording schema and offline replay |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
 

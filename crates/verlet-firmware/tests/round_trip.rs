@@ -1,0 +1,135 @@
+//! Reads the compiled motor example back through the host's ELF discovery.
+
+use object::{Object, ObjectSection, ObjectSegment, SectionFlags, elf::SHF_ALLOC};
+use serde_json::{Value, json};
+use verlet_core::{
+    CapabilityId, MemoryType, Role, Unit,
+    elf::{ElfIndex, Error, SymbolQuery},
+};
+
+const BASELINE: &[u8] = include_bytes!("fixtures/baseline.elf");
+const DECLARATIONS: &[u8] = include_bytes!("fixtures/declarations.elf");
+const MOTOR: &[u8] = include_bytes!("fixtures/motor.elf");
+
+fn parse(image: &[u8]) -> object::File<'_> {
+    object::File::parse(image).unwrap()
+}
+
+fn declarations(image: &[u8]) -> Vec<Value> {
+    let file = parse(image);
+    let section = file.section_by_name(".verlet").unwrap();
+    let mut rows: Vec<Value> = std::str::from_utf8(section.data().unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows.sort_by_key(|row| row["id"].to_string());
+    rows
+}
+
+/// Load address and file contents of each segment, and the RAM they reserve.
+fn footprint(image: &[u8]) -> (Vec<(u64, Vec<u8>)>, u64) {
+    let file = parse(image);
+    let loads = file
+        .segments()
+        .map(|s| (s.address(), s.data().unwrap().to_vec()))
+        .filter(|(_, data)| !data.is_empty())
+        .collect();
+    let ram = file
+        .segments()
+        .filter(|s| s.address() >= 0x2000_0000)
+        .map(|s| s.size())
+        .sum();
+    (loads, ram)
+}
+
+#[test]
+fn compiled_declarations_keep_their_ids_types_units_and_operations() {
+    assert_eq!(
+        declarations(MOTOR),
+        [
+            json!({"v": 1, "id": "motor.current", "type": "f32", "unit": "A",
+                "roles": ["signal"], "operations": ["read", "subscribe"]}),
+            json!({"v": 1, "id": "motor.kp", "type": "f32",
+                "roles": ["parameter", "signal"], "operations": ["read", "write"],
+                "mirror": {"symbol": "verlet.motor.kp", "operations": ["read"]}}),
+            json!({"v": 1, "id": "motor.saturated", "type": "bool",
+                "roles": ["signal"], "operations": ["read", "subscribe"],
+                "mirror": {"symbol": "verlet.motor.saturated", "operations": ["read", "subscribe"]}}),
+            json!({"v": 1, "id": "motor.speed", "type": "f32", "unit": "rad/s",
+                "roles": ["signal"], "operations": ["read", "subscribe"],
+                "mirror": {"symbol": "verlet.motor.speed", "operations": ["read", "subscribe"]}}),
+            json!({"v": 1, "id": "motor.temperature", "type": "i16", "unit": "°C",
+                "roles": ["signal"], "operations": ["read"]}),
+        ]
+    );
+    for row in declarations(MOTOR) {
+        row["id"].as_str().unwrap().parse::<CapabilityId>().unwrap();
+        for role in row["roles"].as_array().unwrap() {
+            role.as_str().unwrap().parse::<Role>().unwrap();
+        }
+        if let Some(unit) = row.get("unit") {
+            unit.as_str().unwrap().parse::<Unit>().unwrap();
+        }
+    }
+}
+
+#[test]
+fn discovery_plans_a_read_of_each_mirror_with_its_declared_type() {
+    let index = ElfIndex::from_bytes(MOTOR).unwrap();
+    let build_id = index.artifact().build_id.as_deref();
+    let mut mirrored = Vec::new();
+    for row in declarations(MOTOR) {
+        let id = row["id"].as_str().unwrap();
+        let Some(mirror) = row.get("mirror") else {
+            let missing = index.resolve(SymbolQuery::Linkage(format!("verlet.{id}").as_bytes()));
+            assert!(matches!(missing, Err(Error::Unknown)), "{id}");
+            continue;
+        };
+        let symbol = mirror["symbol"].as_str().unwrap();
+        let root = index
+            .resolve(SymbolQuery::Linkage(symbol.as_bytes()))
+            .unwrap();
+        let members = index.search_members(Some(root.id), "").unwrap();
+        let [member] = members.as_slice() else {
+            panic!("{id} has {} scalar members", members.len());
+        };
+        // No explicit type: the debug information supplies it.
+        let read = index
+            .resolve_read(root.id, &member.path, build_id, None)
+            .unwrap();
+        assert_eq!(read.ty.to_string(), row["type"].as_str().unwrap(), "{id}");
+        assert_eq!(read.address % read.ty.width(), 0, "{id}");
+        assert!(read.deref_offsets.is_empty(), "{id}");
+        mirrored.push((member.info.display_path.clone(), read.ty));
+    }
+    assert_eq!(
+        mirrored,
+        [
+            ("KP".to_owned(), MemoryType::F32),
+            ("SATURATED".to_owned(), MemoryType::Bool),
+            ("SPEED".to_owned(), MemoryType::F32),
+        ]
+    );
+}
+
+#[test]
+fn declarations_load_nothing_and_mirrors_cost_their_slots_and_stores() {
+    for image in [DECLARATIONS, MOTOR] {
+        let file = parse(image);
+        let section = file.section_by_name(".verlet").unwrap();
+        let SectionFlags::Elf { sh_flags, .. } = section.flags() else {
+            panic!("expected ELF section flags");
+        };
+        assert!(!sh_flags.contains(SHF_ALLOC));
+    }
+
+    let baseline = footprint(BASELINE);
+    assert_eq!(footprint(DECLARATIONS), baseline);
+
+    let flash = |loads: &[(u64, Vec<u8>)]| loads.iter().map(|(_, d)| d.len()).sum::<usize>();
+    let motor = footprint(MOTOR);
+    // docs/firmware-sdk.md quotes these numbers.
+    assert_eq!((flash(&baseline.0), baseline.1), (50, 0));
+    assert_eq!((flash(&motor.0), motor.1), (106, 12));
+}

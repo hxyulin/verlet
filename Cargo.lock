@@ -4048,6 +4048,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-firmware"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "serde_json",
+ "verlet-core",
+]
+
+[[package]]
 name = "verlet-recording"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,11 @@
+[package]
+name = "verlet-firmware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Static capability declarations and scalar mirrors for no_std firmware"
+
+[dev-dependencies]
+object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
+serde_json.workspace = true
+verlet-core = { workspace = true, features = ["elf"] }

@@ -49,6 +49,11 @@ jobs:
           cargo check -p verlet-core --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
+      - name: Link the web replay viewer
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown -p verlet-web
       - name: Build API documentation
         if: runner.os == 'Linux'
         run: cargo doc --workspace --all-features --no-deps --locked

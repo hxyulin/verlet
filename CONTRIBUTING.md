@@ -27,6 +27,7 @@ stage any fixes that a hook makes.
 | [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |
 | [verlet-recording](crates/verlet-recording) | MCAP capture, the recording schema and offline replay |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
+| [verlet-web](crates/verlet-web) | Local MCAP replay in the browser and the WebGPU plot |
 
 Keep board and robot conventions out of the core. Preserve exact values,
 units, clock domains and gaps across clients. For changes to the probe-rs

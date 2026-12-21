@@ -16,7 +16,7 @@ mock = ["verlet-core/mock"]
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
-rxui = { version = "0.1.0", features = ["native-dialogs"] }
+rxui = { workspace = true, features = ["native-dialogs"] }
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

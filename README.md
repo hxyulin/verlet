@@ -51,6 +51,9 @@ cargo run --locked --features mock -- --mock record motor.state --rate 100 --cou
 cargo run --locked -p verlet-desktop -- run.mcap
 ```
 
+You can also [replay a local MCAP in the browser](docs/web.md). The viewer
+plots one field at a time and keeps the file on your machine.
+
 ## Hardware
 
 The desktop, CLI and Rust API can search Rust and C++ symbols, select fields with

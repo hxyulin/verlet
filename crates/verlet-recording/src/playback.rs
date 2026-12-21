@@ -75,13 +75,20 @@ impl Recording {
     /// Rejects corrupt or incomplete files, unsupported channels and captures
     /// exceeding the in-memory playback budget.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::from_reader(BufReader::new(File::open(path)?))
+    }
+
+    /// Decode a completed Verlet MCAP from a stream or in-memory byte slice.
+    ///
+    /// # Errors
+    /// Applies the same validation and playback limits as [`Self::open`].
+    pub fn from_reader(source: impl std::io::Read) -> Result<Self, Error> {
         let opts = mcap::sans_io::LinearReaderOptions::default()
             .with_record_length_limit(8 * 1024 * 1024)
             .with_validate_chunk_crcs(true)
             .with_validate_data_section_crc(true)
             .with_validate_summary_section_crc(true);
-        let reader =
-            mcap::io::MessageReader::new_with_options(BufReader::new(File::open(path)?), opts);
+        let reader = mcap::io::MessageReader::new_with_options(source, opts);
         let mut channels = HashMap::new();
         let mut streams = Vec::new();
         let mut events = Vec::new();

@@ -3354,8 +3354,7 @@ dependencies = [
 [[package]]
 name = "rxui"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdb87c7abc4ea71327cb7e9116f5043d0c2ded1e5a5b47f30e2e59b38585fa72"
+source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3365,6 +3364,7 @@ dependencies = [
  "async-io",
  "futures-lite",
  "futures-util",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "profiling",
  "rfd",
@@ -3372,6 +3372,9 @@ dependencies = [
  "rxui-host",
  "taffy",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
  "windows-registry",
  "zbus 6.8.0",
@@ -3380,8 +3383,7 @@ dependencies = [
 [[package]]
 name = "rxui-draw"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b475358068feb46a9d105aac4e48b70556791f982d7d862f25717feda4599489"
+source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
 dependencies = [
  "bymsdfgen-core",
  "bytemuck",
@@ -3397,8 +3399,7 @@ dependencies = [
 [[package]]
 name = "rxui-host"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff710fd6f07cb47ad8f2be58ccadd2b00ac45aacd60dc27340d649b58ace12f1"
+source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
 dependencies = [
  "log",
  "pollster 1.0.3",
@@ -4291,6 +4292,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "verlet-core",
+]
+
+[[package]]
+name = "verlet-web"
+version = "0.1.0"
+dependencies = [
+ "rxui",
+ "verlet-core",
+ "verlet-recording",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

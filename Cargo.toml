@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-firmware", "crates/verlet-recording"]
+members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-firmware", "crates/verlet-recording", "crates/verlet-web"]
 default-members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-firmware", "crates/verlet-recording"]
 resolver = "3"
 
@@ -9,6 +9,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+rxui = { git = "https://github.com/hxyulin/rxui", rev = "33ca279c0becb4fdb3da5a731c96947ab8613118" }
 verlet-inspect = { path = "crates/verlet-inspect" }
 tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
 verlet-core = { path = "crates/verlet-core" }

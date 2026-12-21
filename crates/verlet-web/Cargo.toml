@@ -1,0 +1,19 @@
+[package]
+name = "verlet-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local, read-only Verlet MCAP playback in the browser"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+verlet-core.workspace = true
+verlet-recording.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rxui = { workspace = true, features = ["web"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

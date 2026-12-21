@@ -227,9 +227,38 @@ impl Desk {
 pub struct Track {
     pub stream: usize,
     pub name: String,
+    pub label: String,
+    origin: Option<ElfNames>,
     pub descriptor: Descriptor,
     pub selection: Vec<Selector>,
     cache: std::cell::RefCell<Option<(Window, Snapshot)>>,
+}
+
+// Origin metadata is optional and opaque to the MCAP reader. Only use it for display.
+#[derive(serde::Deserialize)]
+struct ElfNames {
+    source: String,
+    display_path: String,
+    full_path: String,
+}
+
+impl Track {
+    pub fn detail(&self) -> String {
+        match &self.origin {
+            Some(o) => format!("{}\n{}\n{}", self.name, o.display_path, o.full_path),
+            None => self.name.clone(),
+        }
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.name.to_lowercase().contains(query)
+            || self.label.to_lowercase().contains(query)
+            || self.origin.as_ref().is_some_and(|o| {
+                o.display_path.to_lowercase().contains(query)
+                    || o.full_path.to_lowercase().contains(query)
+            })
+    }
 }
 
 pub enum Step {
@@ -300,6 +329,42 @@ impl Playback {
                 &mut vec![],
                 &mut budget,
             )?;
+            if matches!(s.descriptor.ty, Type::Scalar(_))
+                && let Some(raw) = s.origin_json.as_deref()
+                && let Ok(origin) = serde_json::from_str::<ElfNames>(raw)
+                && origin.source == "elf"
+                && [&origin.display_path, &origin.full_path]
+                    .iter()
+                    .all(|p| !p.is_empty() && !p.contains(char::is_control))
+            {
+                tracks.last_mut().expect("scalar track").origin = Some(origin);
+            }
+        }
+        let paths: Vec<_> = tracks
+            .iter()
+            .map(|t| {
+                t.origin
+                    .as_ref()
+                    .map_or(t.name.as_str(), |o| o.display_path.as_str())
+            })
+            .collect();
+        let mut counts = std::collections::HashMap::new();
+        for &path in &paths {
+            *counts.entry(path).or_insert(0usize) += 1;
+        }
+        let labels: Vec<_> = verlet_core::short_labels(&paths)
+            .into_iter()
+            .zip(&tracks)
+            .map(|(label, t)| {
+                if counts.get(label).is_some_and(|&n| n > 1) {
+                    format!("{label} · stream {}", t.stream + 1)
+                } else {
+                    label.to_owned()
+                }
+            })
+            .collect();
+        for (track, label) in tracks.iter_mut().zip(labels) {
+            track.label = label;
         }
         let end = recording.duration_us();
         let span = end.clamp(100_000, 5_000_000);
@@ -610,6 +675,8 @@ fn flatten(
         _ => out.push(Track {
             stream,
             name,
+            label: String::new(),
+            origin: None,
             selection: path.clone(),
             descriptor: d.clone(),
             cache: Default::default(),

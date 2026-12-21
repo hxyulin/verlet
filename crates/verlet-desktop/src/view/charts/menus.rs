@@ -94,7 +94,10 @@ impl Board<'_> {
             .charts()
             .derived_ids()
             .chain(ids)
-            .filter(|&id| self.name(id).to_lowercase().contains(&query))
+            .filter(|&id| match (self, id.raw()) {
+                (Self::Replay(p, _), Some(raw)) => p.tracks[raw].matches(&query),
+                _ => self.name(id).to_lowercase().contains(&query),
+            })
             .take(65)
         {
             if count == 64 {
@@ -148,23 +151,29 @@ impl Board<'_> {
                 None => Ok("New chart"),
             };
             let edit = Edit::Place(source, to.map(|c| c.id));
-            let name = label(self.name(id).to_owned())
+            let name = label(self.label(id).to_owned())
                 .font_size(13.)
                 .text_overflow(TextOverflow::Ellipsis);
+            // Key the outer row too. Filtering must preserve the button's place in Tab order.
             choices = choices.child(choice(
-                button(
-                    line()
-                        .fill_width()
-                        .child(grow(column().gap(2.).child(name).child(small(info))))
-                        .child(small(target.unwrap_or_else(|s| s))),
+                rxui::tooltip(
+                    cx,
+                    button(
+                        line()
+                            .fill_width()
+                            .child(grow(column().gap(2.).child(name).child(small(info))))
+                            .child(small(target.unwrap_or_else(|s| s))),
+                    )
+                    .key(format!("place-{}", id))
+                    .variant(ButtonVariant::Quiet)
+                    .fill_width()
+                    .height(48.)
+                    .flex_shrink(0.)
+                    .disabled(target.is_err())
+                    .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone()))),
+                    self.detail(id),
                 )
-                .key(format!("place-{}", id))
-                .variant(ButtonVariant::Quiet)
-                .fill_width()
-                .height(48.)
-                .flex_shrink(0.)
-                .disabled(target.is_err())
-                .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone()))),
+                .key(format!("picker-row-{id}")),
             ));
         }
         if count == 0 {

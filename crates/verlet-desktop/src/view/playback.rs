@@ -80,7 +80,7 @@ impl Playback {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.name.to_lowercase().contains(&query))
+            .filter(|(_, t)| t.matches(&query))
         {
             let s = &self.recording.streams()[t.stream];
             let visible = self.charts.visible(SignalId::Raw(i));
@@ -95,7 +95,7 @@ impl Playback {
                         column()
                             .gap(1.)
                             .child(
-                                label(t.name.clone())
+                                label(t.label.clone())
                                     .font_size(13.)
                                     .text_overflow(TextOverflow::Ellipsis),
                             )
@@ -117,7 +117,7 @@ impl Playback {
             if visible {
                 row = row.background(C::RowSelectedInactive);
             }
-            list = list.child(row);
+            list = list.child(rxui::tooltip(cx, row, t.detail()).key(format!("track-row-{i}")));
         }
         panel()
             .background(C::Surface)

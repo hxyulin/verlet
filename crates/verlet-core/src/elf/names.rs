@@ -78,6 +78,19 @@ pub struct Names {
 }
 
 impl Names {
+    // Use the actual declaration name. Splitting a demangled string on "::"
+    // also splits namespaces inside templates and Rust trait implementations.
+    pub(super) fn display_root(&self) -> String {
+        let full = self.display();
+        if let Some(source) = &self.source {
+            let name = escaped(source);
+            if !name.is_empty() && full.strip_suffix(&name).is_some_and(|p| p.ends_with("::")) {
+                return name;
+            }
+        }
+        full
+    }
+
     pub(super) fn object_name(&self) -> Option<&[u8]> {
         self.linkage
             .as_deref()

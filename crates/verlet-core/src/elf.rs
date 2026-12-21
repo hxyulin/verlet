@@ -19,6 +19,7 @@
 //! # }
 //! ```
 
+mod browse;
 mod dwarf;
 mod layout;
 mod names;
@@ -30,6 +31,7 @@ use object::{Object, ObjectSegment};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fmt, fs::File, io::Read, ops::Range, path::Path, str::FromStr};
 
+pub use browse::Member;
 use dwarf::{DebugInfo, Key};
 pub use layout::{Encoding, FieldInfo, Inspection, ResolvedLeaf, TypeInfo};
 pub use names::{Language, Names, escaped};

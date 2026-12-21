@@ -32,6 +32,10 @@ colors across themes.
   Remove the row with the cross. **Disconnect** retains the final history.
   Closing a tab releases its readers. Other tabs on the session keep running.
 
+Watch rows and chart legends use the shortest distinct suffix across the
+tab's signals. Filtering the browser keeps labels stable. Hover for the
+full path. A custom trace label takes precedence in that chart.
+
 Run the model and reader tests with `cargo test -p verlet-desktop --features mock`.
 The rendering and interaction test requires a GPU adapter and system fonts.
 
@@ -54,6 +58,9 @@ cargo run -p verlet-desktop -- run.mcap
 ```
 
 - Search recorded signals and select a field to show or hide its plot.
+  For CLI recordings with [ELF paths](elf.md#compact-member-names), search
+  by the recorded name, compact path or physical path. Older recordings
+  still use their recorded names. Opening a file never needs the ELF.
   The first two scalar fields start visible. Scroll over a plot to change its
   time range. Hover to inspect the nearest sample or gap.
 - **Play** follows host receipt time at 0.25× to 4× speed. Plots use each

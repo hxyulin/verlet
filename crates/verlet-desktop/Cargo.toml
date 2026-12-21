@@ -18,6 +18,7 @@ verlet-core.workspace = true
 rxui = { version = "0.1.0", features = ["native-dialogs"] }
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
 toml = { version = "1", features = ["preserve_order"] }
 toml_parser = "1"
 indexmap = { version = "2", features = ["serde"] }

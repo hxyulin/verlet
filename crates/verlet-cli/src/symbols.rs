@@ -10,7 +10,9 @@ use std::{
 };
 use verlet_core::{
     MemoryRead, MemoryType, Selector, Unit,
-    elf::{Artifact, ElfIndex, Problem, Symbol, SymbolId, SymbolQuery, TypeInfo, escaped, hex},
+    elf::{
+        Artifact, ElfIndex, Member, Problem, Symbol, SymbolId, SymbolQuery, TypeInfo, escaped, hex,
+    },
     probe::{MemorySignal, ProbeMemory},
 };
 
@@ -64,17 +66,6 @@ fn type_json(ty: &TypeInfo) -> Json {
     })
 }
 
-fn selected_name(name: &str, path: &[Selector]) -> String {
-    let mut label = name.to_owned();
-    for step in path {
-        if matches!(step, Selector::Field(_)) {
-            label.push('.');
-        }
-        label.push_str(&escaped(step.to_string().as_bytes()));
-    }
-    label
-}
-
 pub(super) type Origins = std::collections::HashMap<verlet_core::CapabilityId, Origin>;
 
 pub(super) struct Origin {
@@ -89,6 +80,8 @@ struct ElfOrigin {
     artifact: Json,
     id: SymbolId,
     name: String,
+    full_path: String,
+    display_path: String,
     path: Vec<Selector>,
     union_steps: Vec<usize>,
 }
@@ -125,6 +118,8 @@ impl Origin {
             origin["match"] = json!("unverified");
             origin["symbol_id"] = json!(elf.id.to_string());
             origin["name"] = json!(elf.name);
+            origin["full_path"] = json!(elf.full_path);
+            origin["display_path"] = json!(elf.display_path);
             origin["member"] = output::selection_json(&elf.path);
             if !elf.union_steps.is_empty() {
                 origin["union_steps"] = json!(elf.union_steps);
@@ -135,7 +130,7 @@ impl Origin {
 
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
         if let Some(elf) = &self.elf {
-            write!(out, "ELF {}", selected_name(&elf.name, &elf.path))?;
+            write!(out, "ELF {}", elf.full_path)?;
         } else {
             write!(out, "Manual")?;
         }
@@ -255,6 +250,8 @@ impl ElfArgs {
                 artifact: artifact(index.artifact()),
                 id: root.id,
                 name: root.names.display(),
+                full_path: root.full_path(member),
+                display_path: info.display_path,
                 path: member.to_vec(),
                 union_steps: info.union_steps,
             }),
@@ -266,12 +263,18 @@ impl ElfArgs {
         substring: Option<&str>,
         chip: Option<&str>,
         view: &View,
+        members: bool,
         json: bool,
         out: &mut impl Write,
     ) -> Result<(), CliError> {
         let query = self.query()?;
+        if members && (self.member.is_some() || !view.is_empty()) {
+            return Err(CliError::Arguments(
+                "--members cannot be combined with --member or memory reinterpretation",
+            ));
+        }
         if self.unit.is_some()
-            || (query.is_some() && substring.is_some())
+            || (!members && query.is_some() && substring.is_some())
             || ((self.member.is_some() || !view.is_empty()) && query.is_none())
         {
             return Err(CliError::Arguments(
@@ -280,14 +283,33 @@ impl ElfArgs {
         }
         let index = self.open()?;
         let memory = chip.map(ProbeMemory::new).transpose()?;
-        let symbols: Vec<&Symbol> = match query {
-            Some(q) => vec![index.resolve(q)?],
-            None => index.search(substring.unwrap_or("")).take(10001).collect(),
+        let root = query.map(|q| index.resolve(q)).transpose()?;
+        let term = substring.unwrap_or_default();
+        let results = if members {
+            index.search_members(root.map(|r| r.id), term)?
+        } else if let Some(root) = root {
+            let path = path(&self.member);
+            vec![Member {
+                root,
+                path: path.to_vec(),
+                info: index.inspect(root.id, path)?,
+            }]
+        } else {
+            let mut results = Vec::new();
+            for root in index.search(term) {
+                if results.len() == 10_000 {
+                    return Err(verlet_core::elf::Error::Limit.into());
+                }
+                results.push(Member {
+                    root,
+                    path: vec![],
+                    info: index.summary(root.id)?,
+                });
+            }
+            results
         };
-        if symbols.len() > 10000 {
-            return Err(verlet_core::elf::Error::Limit.into());
-        }
-        let member = path(&self.member);
+        let labels = Member::labels(&results);
+        let compact = members && results.len() > 1;
         let mut rows = Vec::new();
         let mut diagnostics = Vec::new();
         if !json {
@@ -297,12 +319,14 @@ impl ElfArgs {
                 index.artifact().fingerprint()
             )?;
         }
-        for root in symbols {
-            let info = if query.is_some() {
-                index.inspect(root.id, member)?
-            } else {
-                index.summary(root.id)?
-            };
+        for (result, label) in results.into_iter().zip(labels) {
+            let Member {
+                root,
+                path: steps,
+                info,
+            } = result;
+            let member = steps.as_slice();
+            let full_path = root.full_path(member);
             let origin = (!view.is_empty())
                 .then(|| Self::resolve(&index, root, member, view))
                 .transpose()?;
@@ -324,6 +348,9 @@ impl ElfArgs {
                 let mut row = json!({
                     "id": root.id.to_string(),
                     "name": names.display(),
+                    "full_path": full_path,
+                    "display_path": info.display_path,
+                    "label": label,
                     "source": names.source.as_deref().map(escaped),
                     "source_hex": names.source.as_deref().map(hex),
                     "linkage": names.linkage.as_deref().map(escaped),
@@ -345,7 +372,10 @@ impl ElfArgs {
                 if let Some(origin) = &origin {
                     row["origin"] = origin.json();
                 }
-                if query.is_some() {
+                if members || query.is_some() {
+                    row["member"] = output::selection_json(member);
+                }
+                if !members && query.is_some() {
                     row["fields"] = info
                         .fields
                         .iter()
@@ -357,21 +387,44 @@ impl ElfArgs {
                             })
                         })
                         .collect();
-                    row["member"] = output::selection_json(member);
                 }
                 if !info.union_steps.is_empty() {
                     row["union_steps"] = json!(info.union_steps);
                 }
                 if problem.is_some() && problem != Some(Problem::MemberRequired) {
-                    diagnostics.push(json!({"id":root.id.to_string(),"code":status}));
+                    let mut diagnostic = json!({"id":root.id.to_string(),"code":status});
+                    if members {
+                        diagnostic["member"] = output::selection_json(member);
+                    }
+                    diagnostics.push(diagnostic);
                 }
                 rows.push(row);
             } else {
                 let ty = info.ty.as_ref().map_or("?", |ty| ty.name.as_str());
+                if compact {
+                    // Keep enough context to browse mixed roots. Include the
+                    // location or scope if the display path alone is ambiguous.
+                    let path = if info.display_path.ends_with(&label) {
+                        &info.display_path
+                    } else {
+                        &label
+                    };
+                    let union = if info.union_steps.is_empty() {
+                        ""
+                    } else {
+                        "  (union arm, active member unknown)"
+                    };
+                    writeln!(
+                        out,
+                        "{path}  {ty}  {}  {status}  (RAM {ram}){union}",
+                        address.as_deref().unwrap_or("?")
+                    )?;
+                    continue;
+                }
                 writeln!(
                     out,
                     "{}  {}  {}  {}  (RAM {ram})",
-                    selected_name(&names.display(), member),
+                    info.display_path,
                     ty,
                     address.as_deref().unwrap_or("?"),
                     if problem == Some(Problem::MemberRequired) {
@@ -380,10 +433,16 @@ impl ElfArgs {
                         status
                     }
                 )?;
+                if info.display_path != full_path && origin.is_none() {
+                    writeln!(out, "  {full_path}")?;
+                }
+                if label != info.display_path {
+                    writeln!(out, "  label {label}")?;
+                }
                 if let Some(origin) = &origin {
                     origin.write(out)?;
                 } else if !info.union_steps.is_empty() {
-                    writeln!(out, "  Explicit union member, active member unknown")?;
+                    writeln!(out, "  Union arm, active member unknown")?;
                 }
                 write!(out, "  {}", root.id)?;
                 if let Some(file) = &root.file {
@@ -393,7 +452,7 @@ impl ElfArgs {
                     }
                 }
                 writeln!(out)?;
-                if query.is_some() {
+                if !members && query.is_some() {
                     if let Some(raw) = &names.linkage {
                         writeln!(out, "  linkage {}", escaped(raw))?;
                     }

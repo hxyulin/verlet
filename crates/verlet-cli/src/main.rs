@@ -49,8 +49,11 @@ struct Cli {
 enum Command {
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {
-        /// Substring of a source, demangled or linker name
+        /// Substring of a source, demangled, linker or member name
         query: Option<String>,
+        /// Browse scalar fields by compact or physical path, optionally within one root
+        #[arg(long)]
+        members: bool,
         /// Print artifact, symbol and diagnostic metadata
         #[arg(long)]
         json: bool,

@@ -23,7 +23,7 @@ pub(super) struct Node {
     pub count: Option<u64>,
     pub unsupported: bool,
     parent: Option<Key>,
-    language: Option<Language>,
+    pub(super) language: Option<Language>,
     linkage: Option<Vec<u8>>,
     file: Option<String>,
     line: Option<u64>,

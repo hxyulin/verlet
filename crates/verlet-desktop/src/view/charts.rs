@@ -144,6 +144,31 @@ impl<'a> Board<'a> {
         }
     }
 
+    fn label(self, id: SignalId) -> &'a str {
+        let Some(raw) = id.raw() else {
+            return self.name(id);
+        };
+        match self {
+            Self::Live(w) => &w.nodes[raw].signal.as_ref().expect("charted scalar").label,
+            Self::Replay(p, _) => &p.tracks[raw].label,
+        }
+    }
+
+    fn trace_label(self, t: &'a Trace) -> &'a str {
+        if t.label.is_empty() {
+            self.label(t.signal)
+        } else {
+            &t.label
+        }
+    }
+
+    fn detail(self, id: SignalId) -> String {
+        match (self, id.raw()) {
+            (Self::Replay(p, _), Some(raw)) => p.tracks[raw].detail(),
+            _ => self.name(id).to_owned(),
+        }
+    }
+
     fn prepare(self) -> bool {
         self.charts().prepare(|raw| self.frame(raw))
     }
@@ -312,11 +337,7 @@ impl<'a> Board<'a> {
                 continue;
             }
             let shown = c.visible(t);
-            let name = if t.label.is_empty() {
-                self.name(signal)
-            } else {
-                &t.label
-            };
+            let name = self.trace_label(t);
             let color = ink(t.color, cx);
             let name_button = quiet(name)
                 .key(format!("trace-{}-{}", id.0, signal))
@@ -374,7 +395,7 @@ impl<'a> Board<'a> {
                 .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
                 .on_click(cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal)))),
             );
-            let mut detail = format!("{} · {clock} clock", self.name(signal));
+            let mut detail = format!("{} · {clock} clock", self.detail(signal));
             let mut note = None;
             if let Self::Live(w) = self
                 && let Some(r) = w.row(self.driver(signal))

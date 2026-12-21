@@ -1083,3 +1083,46 @@ fn native_controls_for_alignment() {
             .is_none()
     }));
 }
+
+#[test]
+fn watch_labels_use_the_whole_catalog_and_keep_original_names() {
+    let mut desk = demo_desk();
+    let tab = desk.active();
+    tab.filter("motor.state.speed".into());
+    for (name, short) in [
+        ("motor.state.speed", "state.speed"),
+        ("firmware.sim.speed", "sim.speed"),
+        ("motor.state.current", "current"),
+    ] {
+        let node = tab.work.nodes.iter().find(|n| n.path == name).unwrap();
+        assert_eq!(node.signal.as_ref().unwrap().label, short);
+    }
+}
+
+#[test]
+fn replay_search_matches_both_elf_paths_and_preserves_the_recorded_name() {
+    use verlet_recording::{Capture, Request};
+    let mut desk = demo_desk();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("angles.mcap");
+    let capture = Capture::subscribe(&desk.active().work.session,
+        [Request {
+            id:"sim.speed".parse().unwrap(), selection:vec![], options:WatchOptions::new(10),
+            origin_json: Some(r#"{"source":"elf","display_path":"MOUNT.yaw.angle","full_path":"app::MOUNT.val.value.yaw.angle.__0"}"#.into()),
+        }]).unwrap();
+    capture
+        .write(&path, std::num::NonZeroU64::new(1), || false)
+        .unwrap();
+    let p = media::Playback::open(&path).unwrap();
+    let track = &p.tracks[0];
+    assert_eq!(track.name, "firmware.sim.speed");
+    assert_eq!(track.label, "angle");
+    for q in ["sim.speed", "mount.yaw", "val.value", "__0"] {
+        assert!(track.matches(q), "{q}");
+    }
+    assert!(
+        track
+            .detail()
+            .contains("app::MOUNT.val.value.yaw.angle.__0")
+    );
+}

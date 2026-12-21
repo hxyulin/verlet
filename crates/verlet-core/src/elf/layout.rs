@@ -1,5 +1,5 @@
 use super::{
-    ElfIndex, Error, MAX_DEPTH, Problem, SymbolId, SymbolQuery,
+    ElfIndex, Error, Language, MAX_DEPTH, Problem, Symbol, SymbolId, SymbolQuery,
     dwarf::{DebugInfo, Key, Node},
     escaped,
 };
@@ -67,6 +67,8 @@ pub struct FieldInfo {
 
 #[derive(Debug)]
 pub struct Inspection {
+    /// Browser path with recognized storage layers elided. Never a lookup key.
+    pub display_path: String,
     pub address: Option<u64>,
     pub ty: Option<TypeInfo>,
     pub fields: Vec<FieldInfo>,
@@ -125,10 +127,32 @@ impl ResolvedLeaf<'_> {
 }
 
 struct Selection {
+    display_member: String,
     offset: u64,
     key: Key,
     ty: TypeInfo,
     union_steps: Vec<usize>,
+}
+
+fn append_step(text: &mut String, step: &Selector) {
+    match step {
+        Selector::Field(name) => {
+            text.push('.');
+            text.push_str(&escaped(name.as_bytes()));
+        }
+        Selector::Index(_) => text.push_str(&step.to_string()),
+    }
+}
+
+impl Symbol {
+    /// Qualified display spelling with every physical field and index retained.
+    pub fn full_path(&self, path: &[Selector]) -> String {
+        let mut name = self.names.display();
+        for step in path {
+            append_step(&mut name, step);
+        }
+        name
+    }
 }
 
 impl DebugInfo {
@@ -216,6 +240,92 @@ impl DebugInfo {
         })
     }
 
+    // Only affects presentation, after checking the actual member extent.
+    // Never skip a step during resolution, including a MaybeUninit union arm.
+    fn storage_layer(
+        &self,
+        node: &Node,
+        ty: &TypeInfo,
+        field: &str,
+        offset: u64,
+        child: &TypeInfo,
+    ) -> bool {
+        if node.language != Some(Language::Rust) || child.size == Some(0) {
+            return false;
+        }
+        let kind = ty.name.split('<').next().unwrap_or_default();
+        let sibling = |name: &[u8]| {
+            node.children
+                .iter()
+                .map(|k| &self.nodes[k])
+                .find(|f| f.name.as_deref() == Some(name) && !f.unsupported)
+                .and_then(|f| f.ty)
+                .and_then(|k| self.underlying(k).ok())
+        };
+        if field == "val"
+            && ty.encoding == Encoding::Record
+            && node.children.len() == 2
+            && child.name.starts_with("UnsafeCell<")
+        {
+            let flag = match kind {
+                "ConstStaticCell" => sibling(b"taken"),
+                "StaticCell" => sibling(b"used"),
+                _ => None,
+            };
+            return flag.is_some_and(|f| {
+                f.size == Some(1)
+                    && matches!(f.name.as_deref(), Some(b"AtomicBool" | b"Atomic<bool>"))
+            });
+        }
+        if offset != 0 || ty.size != child.size {
+            return false;
+        }
+        if ty.encoding == Encoding::Union {
+            return kind == "MaybeUninit"
+                && field == "value"
+                && node.children.len() == 2
+                && child.name.starts_with("ManuallyDrop<")
+                && sibling(b"uninit").is_some_and(|t| t.size == Some(0));
+        }
+        if ty.encoding != Encoding::Record {
+            return false;
+        }
+        match field {
+            // Rust newtypes may also carry a zero-sized unit marker.
+            "__0" if !ty.name.starts_with('(') => {
+                node.children.len() == 1
+                    || (node.children.len() == 2
+                        && sibling(b"__1").is_some_and(|t| {
+                            t.size == Some(0)
+                                && t.name
+                                    .as_deref()
+                                    .is_some_and(|n| n.starts_with(b"PhantomData<"))
+                        }))
+            }
+            "value" => {
+                node.children.len() == 1 && matches!(kind, "UnsafeCell" | "ManuallyDrop" | "Cell")
+            }
+            "v" => {
+                node.children.len() == 1
+                    && child.name.starts_with("UnsafeCell<")
+                    && matches!(
+                        kind,
+                        "Atomic"
+                            | "AtomicBool"
+                            | "AtomicU8"
+                            | "AtomicU16"
+                            | "AtomicU32"
+                            | "AtomicUsize"
+                            | "AtomicI8"
+                            | "AtomicI16"
+                            | "AtomicI32"
+                            | "AtomicIsize"
+                    )
+            }
+            _ => false,
+        }
+    }
+
     fn walk(&self, mut key: Key, path: &[Selector]) -> Result<Selection, Problem> {
         if path.len() > MAX_DEPTH {
             return Err(Problem::InvalidMember);
@@ -223,6 +333,7 @@ impl DebugInfo {
         let mut offset = 0u64;
         let mut ty = self.layout(key)?;
         let mut union_steps = Vec::new();
+        let mut display_member = String::new();
         for (position, step) in path.iter().enumerate() {
             let node = self.underlying(key)?;
             let (next, relative) = match step {
@@ -270,9 +381,14 @@ impl DebugInfo {
                 return Err(Problem::Conflict);
             }
             offset = offset.checked_add(relative).ok_or(Problem::Overflow)?;
+            if !matches!(step, Selector::Field(name) if self.storage_layer(node, &ty, name, relative, &child))
+            {
+                append_step(&mut display_member, step);
+            }
             ty = child;
         }
         Ok(Selection {
+            display_member,
             offset,
             key,
             ty,
@@ -299,6 +415,7 @@ impl ElfIndex {
             .ok_or(Problem::Untyped)
             .and_then(|k| self.debug.walk(k, path));
         let Selection {
+            display_member,
             offset,
             key,
             ty,
@@ -307,6 +424,7 @@ impl ElfIndex {
             Ok(walk) => walk,
             Err(p) if path.is_empty() => {
                 return Ok(Inspection {
+                    display_path: root.names.display_root(),
                     address: root.address,
                     ty: None,
                     fields: vec![],
@@ -360,6 +478,7 @@ impl ElfIndex {
             }
         });
         Ok(Inspection {
+            display_path: root.names.display_root() + &display_member,
             address,
             ty: Some(ty),
             fields,

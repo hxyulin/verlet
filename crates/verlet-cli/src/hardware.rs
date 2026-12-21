@@ -151,7 +151,12 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let hw = &cli.hardware;
     let mut signals = hw.signals.clone();
     signals.extend_from_slice(&hw.memory);
-    if let Command::Symbols { query, json } = &cli.command {
+    if let Command::Symbols {
+        query,
+        members,
+        json,
+    } = &cli.command
+    {
         if hw.probe.is_some()
             || hw.speed_khz.is_some()
             || hw.attach.is_some()
@@ -162,9 +167,14 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 "symbols accepts only ELF options and an optional --chip",
             ));
         }
-        return hw
-            .elf
-            .list(query.as_deref(), hw.chip.as_deref(), &hw.view, *json, out);
+        return hw.elf.list(
+            query.as_deref(),
+            hw.chip.as_deref(),
+            &hw.view,
+            *members,
+            *json,
+            out,
+        );
     }
     if (!hw.elf.is_empty() || !hw.view.is_empty())
         && !matches!(

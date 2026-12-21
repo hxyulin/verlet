@@ -501,3 +501,67 @@ fn record_validates_the_whole_layout_before_opening_any_probe_or_file() {
     error(layout(&["replay", file, "--jsonl"]), 2, "invalid_arguments");
     assert!(!path.exists());
 }
+
+#[test]
+fn member_browse_labels_preserve_the_exact_query_and_layout() {
+    let doc = success(run(&[
+        "--elf",
+        ELF,
+        "symbols",
+        "--members",
+        "MOUNT.yaw.angle",
+        "--json",
+    ]));
+    let rows = doc["symbols"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["display_path"], "MOUNT.yaw.angle");
+    assert_eq!(
+        row["full_path"],
+        "app::wrappers::MOUNT.val.value.yaw.angle.__0"
+    );
+    assert_eq!(row["name"], "app::wrappers::MOUNT");
+    assert_eq!(row["label"], "angle");
+    let got = success(run(&[
+        "--elf",
+        ELF,
+        "symbols",
+        "--symbol-id",
+        row["id"].as_str().unwrap(),
+        "--member",
+        "val.value.yaw.angle.__0",
+        "--json",
+    ]));
+    let exact = &got["symbols"][0];
+    for key in [
+        "full_path",
+        "member",
+        "display_path",
+        "type",
+        "address",
+        "status",
+    ] {
+        assert_eq!(exact[key], row[key], "{key}");
+    }
+    let steer = success(run(&[
+        "--elf",
+        ELF,
+        "symbols",
+        "--members",
+        "--symbol",
+        "app::wrappers::STEERING",
+        "angle",
+        "--json",
+    ]));
+    assert_eq!(steer["symbols"][0]["union_steps"], json!([2]));
+    let err = run(&[
+        "--elf",
+        ELF,
+        "symbols",
+        "--members",
+        "--as",
+        "f32",
+        "--json",
+    ]);
+    error(err, 2, "invalid_arguments");
+}

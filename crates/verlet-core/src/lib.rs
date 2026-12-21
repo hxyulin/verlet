@@ -49,6 +49,7 @@ mod id;
 mod memory;
 mod mock;
 mod owner;
+mod presentation;
 #[cfg(feature = "probe-rs")]
 pub mod probe;
 mod provider;
@@ -68,6 +69,7 @@ pub use error::{CallError, Error, GapReason, SourceError};
 pub use id::{BindingId, CapabilityId, TargetId};
 pub use memory::{MemoryRead, MemoryType};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
+pub use presentation::short_labels;
 pub use runtime::{Client, Runtime, RuntimeError, SessionId, SessionInfo, SessionState};
 pub use schema::{Descriptor, Field, Length, Limits, Schema, Selector, Type, TypeId};
 pub use session::{MAX_RATE_HZ, Reading, Receive, Sample, Session, Watch, WatchEvent};

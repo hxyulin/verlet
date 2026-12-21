@@ -808,7 +808,8 @@ impl Tab {
             let idx = r.node;
             let visible = self.work.charts.visible(SignalId::Raw(idx));
             let node = &self.work.nodes[idx];
-            let desc = &node.signal.as_ref().expect("watched scalar").descriptor;
+            let signal = node.signal.as_ref().expect("watched scalar");
+            let desc = &signal.descriptor;
             let value = match r.live.events.last() {
                 Some(WatchEvent::Sample(s)) => match &desc.unit {
                     Some(unit) => format!("{} {unit}", s.value),
@@ -834,9 +835,10 @@ impl Tab {
                             .size(14., 14.)
                             .color(C::TextMuted),
                     )
-                    .child(
+                    .child(rxui::tooltip(
+                        cx,
                         grow(
-                            quiet(node.path.clone())
+                            quiet(signal.label.clone())
                                 .padding_x(2.)
                                 .height(24.)
                                 .color(C::Text),
@@ -854,7 +856,8 @@ impl Tab {
                                 .set_expanded((0..tab.work.nodes.len()).map(Key::from));
                             tab.select(idx);
                         })),
-                    ),
+                        node.path.clone(),
+                    )),
             ))
             .child(
                 crate::plot::trend(

@@ -52,6 +52,50 @@ exceeds 10,000 results (`elf_limit`). Exact inspection can show an unsupported
 variable and explain why. Live commands reject unresolved requests before USB
 enumeration or attachment. Keep both [attach modes](probe-rs.md) explicit.
 
+## Compact member names
+
+Use the bundled image to search for an angle, restrict the results to one
+static and inspect the selected bytes by their physical path.
+
+```sh
+ELF=crates/verlet-core/tests/fixtures/elf/app.elf
+verlet --elf "$ELF" symbols --members angle
+verlet --elf "$ELF" symbols --members --symbol app::wrappers::MOUNT angle --json
+verlet --elf "$ELF" symbols --members MOUNT.yaw.angle
+verlet --elf "$ELF" symbols --symbol app::wrappers::MOUNT --member val.value.yaw.angle.__0
+```
+
+The first two searches include both axes. In that result set the yaw field has
+three spellings.
+
+| JSON field | Example | Use |
+| --- | --- | --- |
+| `full_path` | `app::wrappers::MOUNT.val.value.yaw.angle.__0` | Inspect the original layout |
+| `display_path` | `MOUNT.yaw.angle` | Browse a static and its fields |
+| `label` | `yaw.angle` | Distinguish rows in the current results |
+
+Search matches both paths and the root's names. A single hit shows the
+full spelling and definition ID. Use `--json` for those details on every hit.
+Labels expand from the right, keeping indices with their fields. Identical
+paths use enclosing scopes, then file and line, then definition identity.
+Always bind by exact root and physical selectors. A label can change when
+the result set changes.
+
+For Rust, the renderer checks member layout and type information before
+hiding storage inside `ConstStaticCell`, `StaticCell`, `UnsafeCell`, atomics,
+`MaybeUninit` and `ManuallyDrop`. It also hides a sole tuple payload at
+offset zero that occupies the whole record, allowing a zero-sized
+`PhantomData` marker. Ordinary fields named `value`, cell flags and
+multi-field tuples stay visible. These rules affect labels only.
+
+Member search walks statics with known storage and lists scalar candidates.
+It shows union alternatives with `union_steps`. A displayed `StaticCell`
+payload may still be uninitialized. Search never follows pointers. It skips
+arrays larger than 64 elements. Use exact `--member` inspection for these
+arrays, unsupported layouts or explicit memory interpretations. Restrict
+search to a root if it exceeds 65,536 visited nodes, 10,000 results or the
+32 MiB text budget.
+
 ## Name resolution
 
 Keep three identities separate. A **symbol ID** identifies one definition in
@@ -167,6 +211,8 @@ The Rust API separates lookup, inspection and resolution.
 | `ElfIndex::open(path)` | An owned, immutable index with searchable roots and artifact identity |
 | `index.resolve(SymbolQuery)` | One definition with a typed `SymbolId`, names, layout reference and origin |
 | `index.inspect(id, selectors)` | Type, address, direct children and any obstacle to an SWD read |
+| `index.search_members(root_id, query)` | Scalar candidates with exact selectors and compact paths. Pass `None` for all roots |
+| `Member::labels(&rows)` | Short labels in result order |
 | `index.resolve_leaf(id, selectors)` | A fixed address, exact scalar encoding, storage extent and evidence for the selection, or a diagnostic |
 | `index.resolve_read(id, selectors, running_build_id, as_type)` | A `MemoryRead` using the inferred type or an explicit interpretation |
 
@@ -272,7 +318,8 @@ status. Records, unions and arrays awaiting a selection report
 
 For ELF-derived reads and watches, include optional `origin` metadata on the
 read object or existing JSON Lines stream header. Record artifact identity,
-match state, symbol ID, readable name, member steps and address. Preserve
+match state, symbol ID, readable name, member steps and address. The
+`full_path` and `display_path` strings travel with this origin into MCAP. Preserve
 the schema, stream and clock header order. Samples and gaps stay unchanged.
 Memory origins mark the source as `manual` or `elf` and record the chosen
 type, whether it was explicit, any static offset and the declared type

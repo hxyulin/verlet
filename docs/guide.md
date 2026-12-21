@@ -97,10 +97,16 @@ without opening a probe. Its Rust `GIMBAL` static contains two motors.
 ```sh
 ELF=crates/verlet-core/tests/fixtures/elf/app.elf
 cargo run -- --elf "$ELF" symbols GIMBAL
+cargo run -- --elf "$ELF" symbols --members angle
+cargo run -- --elf "$ELF" symbols --members MOUNT.yaw.angle --json
 cargo run -- --elf "$ELF" symbols --symbol 'drive::Loop<float, 4>::state' --json
 cargo run -- --elf "$ELF" --chip STM32H723VG symbols \
   --symbol app::control::GIMBAL --member 'motors[1].current'
 ```
+
+Use `symbols --members` to [search inside statics](elf.md#compact-member-names).
+For example, `MOUNT.yaw.angle` expands to the root `app::wrappers::MOUNT`
+and the physical member `val.value.yaw.angle.__0`.
 
 Use `--symbol` for a qualified name, `--linkage` for a linker name or
 `--symbol-id` for one definition in that file. Use `--member` to follow

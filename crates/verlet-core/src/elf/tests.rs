@@ -566,3 +566,77 @@ fn exact_types_and_explicit_views_have_distinct_resolution_rules() {
         "outside_storage"
     );
 }
+
+#[test]
+fn browser_collapses_rust_storage_without_changing_physical_steps() {
+    let index = index();
+    let mount = id(&index, "app::wrappers::MOUNT");
+    let rows = index.search_members(Some(mount), "angle").unwrap();
+    assert_eq!(Member::labels(&rows), ["yaw.angle", "pitch.angle"]);
+    let yaw = &rows[0];
+    assert_eq!(yaw.info.display_path, "MOUNT.yaw.angle");
+    assert_eq!(
+        yaw.root.full_path(&yaw.path),
+        "app::wrappers::MOUNT.val.value.yaw.angle.__0"
+    );
+    let exact = index.resolve_leaf(mount, &yaw.path).unwrap();
+    assert_eq!(Some(exact.f32_address().unwrap()), yaw.info.address);
+    assert!(
+        index
+            .resolve_leaf(mount, &[field("yaw"), field("angle")])
+            .is_err()
+    );
+    for term in ["MOUNT.yaw.angle", "MOUNT.val.value.yaw.angle.__0"] {
+        let hits = index.search_members(None, term).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, yaw.path);
+    }
+    let rows = index.search_members(Some(mount), "").unwrap();
+    let displays: Vec<_> = rows.iter().map(|r| r.info.display_path.as_str()).collect();
+    for name in [
+        "MOUNT.taken",
+        "MOUNT.yaw.value",
+        "MOUNT.pitch.pair.__0",
+        "MOUNT.pitch.pair.__1",
+    ] {
+        assert!(displays.contains(&name), "{name} missing in {displays:?}");
+    }
+    let steering = id(&index, "app::wrappers::STEERING");
+    let rows = index.search_members(Some(steering), "angle").unwrap();
+    assert_eq!(rows[0].info.display_path, "STEERING.angle");
+    assert_eq!(rows[0].info.union_steps, [2]);
+    assert_eq!(
+        index
+            .resolve_leaf(steering, &rows[0].path)
+            .unwrap()
+            .union_steps(),
+        [2]
+    );
+    assert!(index.resolve_leaf(steering, &[field("angle")]).is_err());
+}
+
+#[test]
+fn browsing_keeps_indices_and_disambiguates_definitions_without_binding_by_label() {
+    let index = index();
+    let motors = index
+        .search_members(Some(id(&index, "app::control::GIMBAL")), "current")
+        .unwrap();
+    assert_eq!(
+        Member::labels(&motors),
+        ["motors[0].current", "motors[1].current"]
+    );
+    assert_eq!(motors[1].info.display_path, "GIMBAL.motors[1].current");
+    let duplicate = index.search_members(None, "duplicate").unwrap();
+    assert_eq!(duplicate.len(), 2);
+    let labels = Member::labels(&duplicate);
+    assert_ne!(labels[0], labels[1]);
+    assert!(matches!(
+        index.resolve(SymbolQuery::Qualified("duplicate")),
+        Err(Error::Ambiguous(_))
+    ));
+    let choice = index
+        .search_members(Some(id(&index, "choice")), "")
+        .unwrap();
+    assert_eq!(choice.len(), 2);
+    assert!(choice.iter().all(|r| r.info.union_steps == [0]));
+}

@@ -23,6 +23,8 @@ pub struct Node {
 }
 
 pub struct Signal {
+    /// Short within the entire discovery snapshot, independent of search and visibility.
+    pub label: String,
     pub id: CapabilityId,
     pub selection: Vec<Selector>,
     pub descriptor: Descriptor,
@@ -73,6 +75,7 @@ pub fn discover(session: &Session) -> Vec<Node> {
                         && output(Operation::Read)
                             .is_some_and(|d| d.select(&selection).ok() == Some(field));
                     nodes[index].signal = Some(Signal {
+                        label: String::new(),
                         id: cap.id.clone(),
                         selection,
                         descriptor: field.clone(),
@@ -83,6 +86,13 @@ pub fn discover(session: &Session) -> Vec<Node> {
                 Type::InvocationId => {}
             }
         }
+    }
+    let (paths, signals): (Vec<_>, Vec<_>) = nodes
+        .iter_mut()
+        .filter_map(|node| Some((node.path.as_str(), node.signal.as_mut()?)))
+        .unzip();
+    for (signal, label) in signals.into_iter().zip(verlet_core::short_labels(&paths)) {
+        signal.label = label.to_owned();
     }
     nodes
 }

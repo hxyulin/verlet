@@ -242,11 +242,7 @@ impl<'a> Board<'a> {
                     let data = self.history(t.signal, view.window);
                     Stats::calculate(&data, [view.window.start, view.window.at(1.)])
                 });
-            let name = if t.label.is_empty() {
-                self.name(t.signal)
-            } else {
-                &t.label
-            };
+            let name = self.trace_label(t);
             bar = bar.child(small(name).color(ink(t.color, cx)).flex_shrink(0.));
             for &metric in &t.pins {
                 let id = c.id;
@@ -302,11 +298,7 @@ impl<'a> Board<'a> {
     }
 
     pub(super) fn title(self, t: &Trace) -> String {
-        let name = if t.label.is_empty() {
-            self.name(t.signal)
-        } else {
-            &t.label
-        };
+        let name = self.trace_label(t);
         format!("{name}   {}", unit(t))
     }
 

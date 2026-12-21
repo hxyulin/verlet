@@ -4039,6 +4039,7 @@ dependencies = [
  "rustfft",
  "rxui",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
  "toml_parser",

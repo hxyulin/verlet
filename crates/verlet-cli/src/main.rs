@@ -1,7 +1,7 @@
 //! The `verlet` command-line client.
 
 #[cfg(any(feature = "mock", test))]
-mod demo;
+use verlet_core::demo;
 mod hardware;
 mod output;
 mod symbols;

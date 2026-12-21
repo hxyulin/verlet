@@ -68,7 +68,7 @@ a sample or calling `sample_due` has no effect on external frames.
 ## Scheduled mock streams
 
 Use `MockHandlers::scheduled_stream` to generate frames from the shared
-sample callback on a specific stream binding. The [demo](../crates/verlet-cli/src/demo.rs)
+sample callback on a specific stream binding. The [demo](../crates/verlet-core/src/demo.rs)
 uses this pattern for `motor.state`.
 
 ```rust

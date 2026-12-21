@@ -1,0 +1,277 @@
+use super::*;
+use rxui::{TestUi, drawing::GraphicsContext};
+use std::time::{Duration, Instant};
+use verlet_core::{ClockSource, Receive, Value, WatchEvent};
+
+fn demo_desk() -> Desk {
+    let runtime = Arc::new(Runtime::new());
+    let session = open_demo(&runtime).unwrap();
+    let pump = Pump::new(|| true).unwrap();
+    Desk::new(runtime, pump, session).unwrap()
+}
+
+fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
+    let start = Instant::now();
+    loop {
+        desk.refresh();
+        if condition(&desk.active().work) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_and_charts() {
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() > 100));
+    let node = desk.active().work.rows[0].node;
+    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    let frame = ui.render().unwrap();
+    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert!(ui.click("freeze").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.frozen));
+    ui.click(format!("visible-{node}")).unwrap();
+    assert!(ui.read(|d| !d.tabs[0].work.rows[0].plotted));
+    ui.click(format!("stop-{node}")).unwrap();
+    assert!(ui.read(|d| !d.tabs[0].work.rows[0].running()));
+    ui.click(format!("remove-{node}")).unwrap();
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 1);
+    ui.resize([960, 660]);
+    let frame = ui.render().unwrap();
+    assert_eq!(frame.len(), 960 * 660 * 4);
+    ui.click("plot").unwrap();
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
+    ui.click("search").unwrap();
+    ui.text_input(rxui::TextInputEvent::Insert("config.kp".into()))
+        .unwrap();
+    assert!(ui.element("watch").unwrap().is_none());
+    ui.click("read").unwrap();
+    let finish = |ui: &mut TestUi<Desk>| {
+        let start = Instant::now();
+        while ui.runtime().pending_tasks() > 0 {
+            ui.runtime().poll_tasks();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    finish(&mut ui);
+    assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
+    ui.click("new").unwrap();
+    finish(&mut ui);
+    assert_eq!(ui.read(|d| d.current), 1);
+    ui.click("close").unwrap();
+    assert_eq!(ui.read(|d| d.tabs[0].search.clone()), "config.kp");
+    ui.click("disconnect").unwrap();
+    assert!(ui.read(|d| !d.tabs[0].connected));
+    ui.click("close").unwrap();
+    assert!(ui.read(|d| d.tabs.is_empty()));
+    ui.render().unwrap();
+}
+
+#[test]
+fn shared_parent_survives_removing_both_desktop_rows() {
+    use std::sync::Mutex;
+    use verlet_core::{
+        Binding, Capability, Descriptor, Field, MockHandlers, MockTarget, Operation, ScalarType,
+        Signature,
+    };
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let observed = times.clone();
+    let mut board = MockTarget::new("motor".parse().unwrap());
+    let desc = Descriptor::scalar(ScalarType::U64);
+    let record = Descriptor::record(
+        "State",
+        vec![
+            Field::new("speed", desc.clone()),
+            Field::new("current", desc),
+        ],
+    );
+    let id: verlet_core::CapabilityId = "motor.state".parse().unwrap();
+    let stream: BindingId = "telemetry".parse().unwrap();
+    board
+        .add_capability(
+            Capability::new(id.clone(), vec![], vec![Signature::Subscribe(record)]),
+            &[Operation::Subscribe],
+            MockHandlers::default()
+                .sample(move |us| {
+                    observed.lock().unwrap().push(us);
+                    Ok(Value::Record(
+                        [
+                            ("speed".into(), Value::U64(us)),
+                            ("current".into(), Value::U64(us + 1)),
+                        ]
+                        .into(),
+                    ))
+                })
+                .subscriptions([Binding::stream(stream.clone(), 100, ClockSource::Target)])
+                .scheduled_stream(stream.clone()),
+        )
+        .unwrap();
+    let runtime = Arc::new(Runtime::new());
+    let sid = runtime.attach_mock(board).unwrap();
+    let session = runtime.client().open(sid).unwrap();
+    let mut desk = Desk::new(runtime.clone(), Pump::new(|| true).unwrap(), session).unwrap();
+    let mut other = runtime
+        .client()
+        .open(sid)
+        .unwrap()
+        .watch_with(&id, &[], WatchOptions::new(100).binding(stream))
+        .unwrap();
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() >= 4));
+    let rows = &mut desk.active().work.rows;
+    let time = rows[1]
+        .live
+        .latest()
+        .unwrap()
+        .min(rows[0].live.latest().unwrap());
+    for (i, row) in rows.iter().enumerate() {
+        assert!(
+            matches!(plot::nearest(&row.live.0,time),Some(WatchEvent::Sample(s)) if s.time_us==time && s.value==Value::U64(time+i as u64))
+        );
+    }
+    rows.clear();
+    let last = *times.lock().unwrap().last().unwrap();
+    loop {
+        let Receive::Event(WatchEvent::Sample(sample)) =
+            other.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("independent reader stopped")
+        };
+        if sample.time_us > last {
+            break;
+        }
+    }
+    assert!(
+        times
+            .lock()
+            .unwrap()
+            .windows(2)
+            .all(|t| t[1] == t[0] + 10_000)
+    );
+}
+
+#[test]
+fn frozen_plot_keeps_its_snapshot_while_latest_advances() {
+    let mut desk = demo_desk();
+    until(&mut desk, |w| w.rows[0].live.latest().is_some());
+    let w = &mut desk.active().work;
+    w.freeze();
+    let snapshot = w.rows[0].visible().clone();
+    until(&mut desk, |w| w.rows[0].live.latest() > snapshot.latest());
+    let w = &mut desk.active().work;
+    assert!(Rc::ptr_eq(&w.rows[0].visible().0, &snapshot.0));
+    w.follow();
+    assert!(w.rows[0].visible().latest() > snapshot.latest());
+    w.rows[0].stop();
+    let stopped = w.rows[0].visible().latest();
+    until(&mut desk, |w| w.rows[1].live.latest() > stopped);
+    assert_eq!(desk.active().work.rows[0].live.latest(), stopped);
+}
+
+#[test]
+fn failed_rate_change_keeps_reader_and_a_valid_change_replaces_it() {
+    let mut desk = demo_desk();
+    until(&mut desk, |w| w.rows[0].live.latest().is_some());
+    let tab = desk.active();
+    let idx = tab.selected.unwrap();
+    let last = tab.work.rows[0].live.latest();
+    tab.route = Some("mock".parse().unwrap());
+    tab.rate = "101".into();
+    desk.watch(idx, false);
+    assert!(desk.active().error.is_some());
+    assert_eq!(desk.active().work.rows[0].binding.as_str(), "telemetry");
+    until(&mut desk, |w| w.rows[0].live.latest() > last);
+    desk.active().rate = "50".into();
+    desk.watch(idx, false);
+    let tab = desk.active();
+    assert!(tab.error.is_none());
+    let row = &tab.work.rows[0];
+    assert_eq!(row.binding.as_str(), "mock");
+    assert_eq!(row.clock, ClockSource::Host);
+    assert!(row.plotted && row.live.0.is_empty());
+    until(&mut desk, |w| w.rows[0].live.latest().is_some());
+}
+
+#[test]
+fn search_preserves_selectors_and_exact_counter_values() {
+    let mut desk = demo_desk();
+    let tab = desk.active();
+    tab.filter("CONFIG.KP".into());
+    let gain = tab.work.nodes[tab.selected.unwrap()]
+        .signal
+        .as_ref()
+        .unwrap();
+    assert!(gain.readable && gain.routes.is_empty());
+    assert_eq!(
+        tab.work
+            .session
+            .read_selected(&gain.id, &gain.selection)
+            .unwrap()
+            .value,
+        Value::F32(2.)
+    );
+    tab.filter("missing".into());
+    assert!(tab.selected.is_none());
+    tab.filter("sim.counter".into());
+    let idx = tab.selected.unwrap();
+    desk.watch(idx, true);
+    until(&mut desk, |w| w.row(idx).unwrap().live.latest().is_some());
+    let row = desk.active().work.row(idx).unwrap();
+    let Some(WatchEvent::Sample(s)) = row.live.0.last() else {
+        panic!("counter sample")
+    };
+    assert_eq!(
+        s.value,
+        Value::U64(9_007_199_254_740_993 + s.time_us / 1000)
+    );
+}
+
+#[test]
+fn disconnect_drains_one_tab_and_leaves_the_other_running() {
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| r.live.latest().is_some())
+    });
+    let first = desk.active().work.id;
+    let next = Tab::new(open_demo(&desk.runtime).unwrap(), &desk.pump).unwrap();
+    assert_ne!(next.work.id, first);
+    desk.tabs.push(next);
+    desk.disconnect(first);
+    until(&mut desk, |w| w.rows.iter().all(|r| !r.running()));
+    assert!(
+        desk.active()
+            .work
+            .rows
+            .iter()
+            .all(|r| r.failure.is_some() && !r.live.0.is_empty())
+    );
+    desk.close();
+    until(&mut desk, |w| w.rows[0].live.latest().is_some());
+    assert!(desk.active().connected);
+}
+
+#[test]
+fn zoom_anchors_the_cursor_and_pan_is_bounded_by_available_history() {
+    let mut desk = demo_desk();
+    let w = &mut desk.active().work;
+    let clock = ClockSource::Target;
+    w.zoom(clock, 3_000_000, 0.25, 1_000_000);
+    let window = plot::Window::new(3_000_000, w.span, w.offset(clock));
+    assert_eq!(window.at(0.25), 1_250_000);
+    w.pan(clock, 3_000_000, u64::MAX);
+    assert_eq!(w.offset(clock), 2_000_000);
+    assert_eq!(w.offset(ClockSource::Host), 0);
+    w.follow();
+    assert_eq!(w.offset(clock), 0);
+}

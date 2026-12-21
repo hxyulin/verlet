@@ -1,0 +1,21 @@
+[package]
+name = "verlet-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native live signal browser and plots for Verlet"
+
+[[bin]]
+name = "verlet-desktop"
+path = "src/main.rs"
+required-features = ["mock"]
+
+[features]
+mock = ["verlet-core/mock", "dep:rxui"]
+
+[dependencies]
+verlet-core.workspace = true
+rxui = { version = "0.1.0", features = ["native"], optional = true }
+
+[dev-dependencies]
+pollster = "0.4"

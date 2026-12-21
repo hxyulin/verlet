@@ -10,10 +10,13 @@ name = "verlet"
 path = "src/main.rs"
 
 [features]
-mock = []
+mock = ["verlet-core/mock"]
 
 [dependencies]
 ctrlc = "3.5"
 clap.workspace = true
 serde_json.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs", "elf"] }
+
+[dev-dependencies]
+verlet-core = { workspace = true, features = ["mock"] }

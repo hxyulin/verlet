@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/verlet-core", "crates/verlet-cli"]
+members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop"]
+default-members = ["crates/verlet-core", "crates/verlet-cli"]
 resolver = "3"
 
 [workspace.package]

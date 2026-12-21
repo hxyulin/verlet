@@ -1,0 +1,305 @@
+use crate::{
+    plot::Window,
+    reader::{Buffer, Pump, WINDOW_US, time},
+};
+use std::rc::Rc;
+use verlet_core::{
+    Acquisition, Availability, BindingId, CapabilityId, ClockSource, Descriptor, Operation,
+    Selector, Session, SessionId, Type, WatchEvent, WatchOptions,
+};
+
+pub const MAX_ROWS: usize = 32;
+
+/// Index into a tab's immutable discovery snapshot. Search never renumbers it.
+pub type Index = usize;
+
+pub struct Node {
+    pub parent: Option<Index>,
+    pub name: String,
+    pub path: String,
+    pub signal: Option<Signal>,
+}
+
+pub struct Signal {
+    pub id: CapabilityId,
+    pub selection: Vec<Selector>,
+    pub descriptor: Descriptor,
+    pub readable: bool,
+    pub routes: Vec<BindingId>,
+}
+
+pub fn discover(session: &Session) -> Vec<Node> {
+    let mut nodes: Vec<Node> = Vec::new();
+    for (cap, bindings) in session.discovery() {
+        let output = |op| cap.signature(op).and_then(|s| s.output());
+        let Some(desc) = output(Operation::Subscribe).or_else(|| output(Operation::Read)) else {
+            continue;
+        };
+        let mut parent = None;
+        for part in cap.path.split('.') {
+            let index = nodes
+                .iter()
+                .position(|n| n.parent == parent && n.name == part)
+                .unwrap_or_else(|| add(&mut nodes, parent, part.to_owned()));
+            parent = Some(index);
+        }
+        let ready = |op| {
+            bindings
+                .iter()
+                .filter(move |b| b.operation == op && b.status == Availability::Available)
+        };
+        let mut pending = vec![(parent.expect("nonempty capability path"), Vec::new(), desc)];
+        while let Some((index, selection, field)) = pending.pop() {
+            let mut child = |name, selector, value| {
+                let mut steps = selection.clone();
+                steps.push(selector);
+                pending.push((add(&mut nodes, Some(index), name), steps, value));
+            };
+            match &field.ty {
+                Type::Record { fields, .. } => {
+                    for f in fields {
+                        child(f.name.clone(), Selector::Field(f.name.clone()), &f.value);
+                    }
+                }
+                Type::Array { element, length } => {
+                    for i in 0..length.maximum() {
+                        child(format!("[{i}]"), Selector::Index(i), element.as_ref());
+                    }
+                }
+                Type::Scalar(_) => {
+                    let readable = ready(Operation::Read).next().is_some()
+                        && output(Operation::Read)
+                            .is_some_and(|d| d.select(&selection).ok() == Some(field));
+                    nodes[index].signal = Some(Signal {
+                        id: cap.id.clone(),
+                        selection,
+                        descriptor: field.clone(),
+                        readable,
+                        routes: ready(Operation::Subscribe).map(|b| b.id.clone()).collect(),
+                    });
+                }
+                Type::InvocationId => {}
+            }
+        }
+    }
+    nodes
+}
+
+fn add(nodes: &mut Vec<Node>, parent: Option<Index>, name: String) -> Index {
+    let path = parent.map_or_else(
+        || name.clone(),
+        |i| {
+            let separator = if name.starts_with('[') { "" } else { "." };
+            format!("{}{separator}{name}", nodes[i].path)
+        },
+    );
+    nodes.push(Node {
+        name,
+        path,
+        parent,
+        signal: None,
+    });
+    nodes.len() - 1
+}
+
+#[derive(Default, Clone)]
+pub struct Snapshot(pub Rc<[WatchEvent]>);
+
+impl Snapshot {
+    pub fn latest(&self) -> Option<u64> {
+        self.0.last().map(time)
+    }
+}
+
+pub struct Row {
+    pub node: Index,
+    pub plotted: bool,
+    pub options: WatchOptions,
+    pub binding: BindingId,
+    pub clock: ClockSource,
+    pub acquisition: Acquisition,
+    pub live: Snapshot,
+    pub frozen: Option<Snapshot>,
+    pub failure: Option<String>,
+    buffer: Option<Buffer>,
+}
+
+impl Row {
+    pub fn running(&self) -> bool {
+        self.buffer.is_some()
+    }
+    pub fn visible(&self) -> &Snapshot {
+        self.frozen.as_ref().unwrap_or(&self.live)
+    }
+
+    pub fn refresh(&mut self) {
+        let Some(buffer) = &self.buffer else { return };
+        let history = buffer.lock().expect("desktop history poisoned");
+        if history.events.back() != self.live.0.last() {
+            self.live = Snapshot(history.events.iter().cloned().collect());
+        }
+        if let Some(end) = &history.end {
+            self.failure = end.as_ref().err().map(ToString::to_string);
+            drop(history);
+            self.buffer = None;
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.refresh();
+        self.buffer = None;
+    }
+}
+
+pub struct Workspace {
+    pub session: Session,
+    pub id: SessionId,
+    pub nodes: Vec<Node>,
+    pub rows: Vec<Row>,
+    pub frozen: bool,
+    pub span: u64,
+    pub host_offset: u64,
+    pub target_offset: u64,
+    // A stopped trace has its own time origin.
+    pub cursor: Option<(ClockSource, f64, Option<Index>)>,
+    pub dragging: Option<u64>,
+}
+
+impl Workspace {
+    pub fn new(session: Session, pump: &Pump) -> Result<Self, String> {
+        let mut workspace = Self {
+            id: session.id().ok_or("Expected a managed session")?,
+            nodes: discover(&session),
+            session,
+            rows: vec![],
+            frozen: false,
+            span: 5_000_000,
+            host_offset: 0,
+            target_offset: 0,
+            cursor: None,
+            dragging: None,
+        };
+        for field in ["speed", "current"] {
+            let index = workspace
+                .nodes
+                .iter()
+                .position(|n| {
+                    n.signal.as_ref().is_some_and(|s| {
+                        s.id.as_str() == "motor.state"
+                            && s.selection == [Selector::Field(field.into())]
+                    })
+                })
+                .ok_or("Demo field unavailable")?;
+            workspace.watch(
+                index,
+                WatchOptions::new(100).binding(
+                    "telemetry"
+                        .parse()
+                        .map_err(|e: verlet_core::Error| e.to_string())?,
+                ),
+                true,
+                pump,
+            )?;
+        }
+        Ok(workspace)
+    }
+
+    pub fn row(&self, index: Index) -> Option<&Row> {
+        self.rows.iter().find(|r| r.node == index)
+    }
+
+    pub fn watch(
+        &mut self,
+        index: Index,
+        options: WatchOptions,
+        plotted: bool,
+        pump: &Pump,
+    ) -> Result<(), String> {
+        let signal = self.nodes[index].signal.as_ref().ok_or("Select a scalar")?;
+        if let Some(row) = self.rows.iter_mut().find(|r| r.node == index)
+            && row.running()
+            && row.options == options
+        {
+            row.plotted |= plotted;
+            return Ok(());
+        }
+        // Resolve and attach before retiring the old reader. A failed edit
+        // must leave the old schedule, history and UI selection intact.
+        let watch = self
+            .session
+            .watch_with(&signal.id, &signal.selection, options.clone())
+            .map_err(|e| e.to_string())?;
+        let replacement = Row {
+            node: index,
+            plotted,
+            options,
+            binding: watch.binding().id.clone(),
+            clock: watch.clock_source(),
+            acquisition: watch.acquisition(),
+            live: Snapshot::default(),
+            frozen: None,
+            failure: None,
+            buffer: Some(pump.subscribe(watch)?),
+        };
+        if let Some(row) = self.rows.iter_mut().find(|r| r.node == index) {
+            *row = replacement;
+        } else {
+            self.rows.push(replacement);
+        }
+        self.follow();
+        Ok(())
+    }
+
+    pub fn offset(&self, clock: ClockSource) -> u64 {
+        match clock {
+            ClockSource::Host => self.host_offset,
+            ClockSource::Target => self.target_offset,
+        }
+    }
+
+    pub fn pan(&mut self, clock: ClockSource, end: u64, offset: u64) {
+        let bounded = offset.min(end.min(WINDOW_US).saturating_sub(self.span));
+        match clock {
+            ClockSource::Host => self.host_offset = bounded,
+            ClockSource::Target => self.target_offset = bounded,
+        }
+    }
+
+    pub fn zoom(&mut self, clock: ClockSource, end: u64, pivot: f64, span: u64) {
+        self.freeze();
+        let at = Window::new(end, self.span, self.offset(clock)).at(pivot);
+        let start = at.saturating_sub((pivot * span as f64).round() as u64);
+        self.span = span;
+        self.host_offset = self.host_offset.min(WINDOW_US - span);
+        self.target_offset = self.target_offset.min(WINDOW_US - span);
+        self.pan(clock, end, end.saturating_sub(span).saturating_sub(start));
+    }
+
+    pub fn freeze(&mut self) {
+        if !self.frozen {
+            for row in &mut self.rows {
+                row.frozen = Some(row.live.clone());
+            }
+            self.frozen = true;
+        }
+    }
+
+    pub fn follow(&mut self) {
+        for row in &mut self.rows {
+            row.frozen = None;
+        }
+        self.frozen = false;
+        self.host_offset = 0;
+        self.target_offset = 0;
+        self.cursor = None;
+        self.dragging = None;
+    }
+
+    pub fn toggle_freeze(&mut self) {
+        if self.frozen {
+            self.follow()
+        } else {
+            self.freeze()
+        }
+    }
+}

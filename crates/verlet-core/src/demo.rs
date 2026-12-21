@@ -1,16 +1,20 @@
-//! The CLI's example target and signal generators.
+//! The CLI and desktop example target and signal generators.
 
-use verlet_core::{
+use crate::{
     Binding, BindingId, Capability, ClockSource, Descriptor, Error, Field, Limits, MockHandlers,
     MockSignal, MockTarget, Operation, Role, ScalarType, Signature, Unit, Value,
 };
 
-pub(crate) const TARGET_ID: &str = "sim-1";
+const TARGET_ID: &str = "sim-1";
 
 /// The first positive integer an f64 cannot represent exactly.
 const COUNTER_START: u64 = 9_007_199_254_740_993;
 
-pub(crate) fn target() -> Result<MockTarget, Error> {
+/// Build the demo with scheduled motor telemetry, polled signals and read-only gains.
+///
+/// # Errors
+/// Reports invalid declarations or conflicting registrations.
+pub fn target() -> Result<MockTarget, Error> {
     let mut target = MockTarget::new(TARGET_ID.parse()?);
     target.add_signal(
         MockSignal::f32("sim.speed".parse()?, Unit::RadiansPerSecond, speed_at)
@@ -112,7 +116,7 @@ fn speed_at(time_us: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use verlet_core::WatchEvent;
+    use crate::WatchEvent;
 
     #[test]
     fn all_signals_agree_at_the_same_time_across_rates() {

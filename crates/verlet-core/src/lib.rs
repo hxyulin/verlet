@@ -40,6 +40,8 @@
 mod binding;
 mod capability;
 mod catalog;
+#[cfg(feature = "mock")]
+pub mod demo;
 #[cfg(feature = "elf")]
 pub mod elf;
 mod error;

@@ -161,7 +161,7 @@ An incoming stream has no polling deadline. Use `runtime.mock_stream(id, &watch)
 to obtain a producer for an existing managed stream. The producer remains
 scoped to that subscription. Incoming frames do not advance virtual time.
 
-The [demo](../crates/verlet-cli/src/demo.rs) opts `motor.state` into
+The [demo](../crates/verlet-core/src/demo.rs) opts `motor.state` into
 [scheduled telemetry](subscriptions.md#scheduled-mock-streams). The stream
 start hook gives one producer to each active subscription. Its deadlines
 participate in the same scheduling pass as polls. The last detach drops

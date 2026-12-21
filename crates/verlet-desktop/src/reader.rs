@@ -1,0 +1,226 @@
+//! One fair consumer for the desktop. Core workers still own all acquisition.
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use verlet_core::{Error, Receive, Watch, WatchEvent};
+
+pub const LIMIT: usize = 10_000;
+pub const WINDOW_US: u64 = 10_000_000;
+
+pub fn time(event: &WatchEvent) -> u64 {
+    match event {
+        WatchEvent::Sample(s) => s.time_us,
+        WatchEvent::Gap { time_us, .. } => *time_us,
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    pub events: VecDeque<WatchEvent>,
+    pub end: Option<Result<(), Error>>,
+}
+
+impl History {
+    fn push(&mut self, event: WatchEvent) {
+        let earliest = time(&event).saturating_sub(WINDOW_US);
+        while self.events.len() >= LIMIT || self.events.front().is_some_and(|e| time(e) < earliest)
+        {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+}
+
+pub type Buffer = Arc<Mutex<History>>;
+
+struct Reader {
+    watch: Watch,
+    // Each replacement gets a fresh buffer. Losing the last UI reference
+    // cancels this reader without ever writing into the replacement.
+    buffer: Weak<Mutex<History>>,
+}
+
+impl Reader {
+    fn drain(&mut self, changed: &mut bool) -> bool {
+        let Some(buffer) = self.buffer.upgrade() else {
+            return false;
+        };
+        // Bound each turn, even if a producer keeps publishing during the drain.
+        for _ in 0..64 {
+            let result = self.watch.recv_timeout(Duration::ZERO);
+            if matches!(result, Ok(Receive::TimedOut)) {
+                break;
+            }
+            *changed = true;
+            let mut history = buffer.lock().expect("desktop history poisoned");
+            match result {
+                Ok(Receive::Event(event)) => history.push(event),
+                Ok(Receive::Closed) | Err(_) => {
+                    history.end = Some(result.map(|_| ()));
+                    return false;
+                }
+                Ok(Receive::TimedOut) => unreachable!(),
+            }
+        }
+        true
+    }
+}
+
+pub struct Pump {
+    sender: Option<mpsc::Sender<Reader>>,
+    pending: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Pump {
+    pub fn new(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Reader>();
+        let pending = Arc::new(AtomicBool::new(false));
+        let flag = pending.clone();
+        let worker = thread::Builder::new()
+            .name("verlet-display".into())
+            .spawn(move || {
+                let mut readers = Vec::new();
+                let mut changed = false;
+                let mut last = Instant::now();
+                loop {
+                    if readers.is_empty() && !changed {
+                        let Ok(first) = rx.recv() else { break };
+                        readers.push(first);
+                    } else {
+                        match rx.recv_timeout(Duration::from_millis(8)) {
+                            Ok(reader) => readers.push(reader),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                    }
+                    readers.extend(rx.try_iter());
+                    readers.retain_mut(|r| r.drain(&mut changed));
+                    if changed && last.elapsed() >= Duration::from_millis(16) {
+                        if !flag.swap(true, Ordering::AcqRel) && !wake() {
+                            break;
+                        }
+                        changed = false;
+                        last = Instant::now();
+                    }
+                }
+            })?;
+        Ok(Self {
+            sender: Some(tx),
+            pending,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn subscribe(&self, watch: Watch) -> Result<Buffer, String> {
+        let buffer = Buffer::default();
+        let reader = Reader {
+            watch,
+            buffer: Arc::downgrade(&buffer),
+        };
+        self.sender
+            .as_ref()
+            .expect("live display sender")
+            .send(reader)
+            .map_err(|_| "Display reader stopped".to_string())?;
+        Ok(buffer)
+    }
+
+    pub fn acknowledge(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verlet_core::{GapReason, MockTarget, Sample, SourceError, Value};
+
+    #[test]
+    fn history_expires_by_age_and_count_without_inventing_gaps() {
+        let mut history = History::default();
+        let event = |us| {
+            WatchEvent::Sample(Sample {
+                sequence: us,
+                time_us: us,
+                value: Value::U64(us),
+            })
+        };
+        for us in 0..=LIMIT as u64 {
+            history.push(event(us));
+        }
+        assert_eq!(history.events.len(), LIMIT);
+        assert_eq!(history.events[0], event(1));
+        history.push(event(WINDOW_US + LIMIT as u64));
+        assert_eq!(history.events.len(), 2);
+        assert_eq!(history.events[0], event(LIMIT as u64));
+    }
+
+    #[test]
+    fn stalled_ui_coalesces_wakes_and_keeps_samples_gaps_and_terminal_error() {
+        use verlet_core::{Capability, Descriptor, MockHandlers, Operation, ScalarType, Signature};
+        let mut board = MockTarget::new("test".parse().unwrap());
+        let id: verlet_core::CapabilityId = "signal".parse().unwrap();
+        board
+            .add_capability(
+                Capability::new(
+                    id.clone(),
+                    vec![],
+                    vec![Signature::Subscribe(Descriptor::scalar(ScalarType::U64))],
+                ),
+                &[Operation::Subscribe],
+                MockHandlers::default().sample(|us| match us {
+                    20_000 => Err(SourceError::Gap("lost".into())),
+                    1_000_000 => Err(SourceError::Failed("finish".into())),
+                    _ => Ok(Value::U64(us)),
+                }),
+            )
+            .unwrap();
+        let session = board.open().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let pump = Pump::new(move || tx.send(()).is_ok()).unwrap();
+        let buffer = pump.subscribe(session.watch(&id, 100).unwrap()).unwrap();
+        for batch in 0..=4 {
+            for _ in 0..25 {
+                board.sample_due();
+                board.advance_us(10_000).unwrap();
+            }
+            let start = Instant::now();
+            loop {
+                let h = buffer.lock().unwrap();
+                if h.end.is_some() || h.events.len() > batch * 25 + 24 {
+                    break;
+                }
+                drop(h);
+                assert!(start.elapsed() < Duration::from_secs(2));
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(pump);
+        assert!(rx.try_recv().is_err());
+        let h = buffer.lock().unwrap();
+        assert_eq!(h.events.len(), 100);
+        assert!(
+            matches!(&h.events[2],WatchEvent::Gap{count:1,reason:GapReason::Source(s),..} if s=="lost")
+        );
+        assert_eq!(time(&h.events[99]), 990_000);
+        assert!(matches!(&h.end,Some(Err(Error::Source(SourceError::Failed(s)))) if s=="finish"));
+    }
+}

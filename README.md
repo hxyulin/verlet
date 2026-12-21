@@ -7,6 +7,20 @@ Verlet reads and watches typed signals from Rust and the CLI. The CLI uses
 with the `probe-rs` feature. Both attachment modes have been tested with fake
 probes. Physical board validation is still pending.
 
+## Plot the demo on desktop
+
+```sh
+cargo run -p verlet-desktop --features mock
+```
+
+The [native desktop app](docs/desktop.md) opens a mock session with live speed
+and current plots. Search for `temperature` and choose **Plot** to add a third
+trace. **Freeze** holds the plots while **Latest** keeps updating. Choose
+**Live** to follow incoming samples again.
+
+The desktop currently supports mock sessions only. Use the CLI or Rust API
+for firmware inspection and probe access.
+
 ## Inspect a hardware layout
 
 Run these commands from the workspace root. Rustup selects the pinned toolchain.
@@ -212,7 +226,7 @@ writes one object with `code` and `message` to stderr.
 
 ## Mock a target in Rust
 
-The CLI builds its demo in [demo.rs](crates/verlet-cli/src/demo.rs).
+The CLI and desktop share the `mock` feature's fixture in [demo.rs](crates/verlet-core/src/demo.rs).
 The [Rust API example](crates/verlet-core/src/lib.rs) shows how to create a
 `MockTarget`, add a typed `MockSignal` and open a session.
 
@@ -276,6 +290,7 @@ cargo test --workspace --all-features --locked
 ## Design
 
 - [Architecture and platform priorities](docs/architecture.md)
+- [Desktop application design](docs/desktop.md)
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)
 - [Live memory watches with probe-rs](docs/probe-rs.md)

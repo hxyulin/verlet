@@ -84,7 +84,7 @@ dispatch rules and the difference between rejection and a lost reply.
 
 Support Windows, macOS and Linux from the first working session.
 
-- **Desktop** uses RXUI and wgpu for native panels, plots and the capability tree.
+- **[Desktop](desktop.md)** uses RXUI and wgpu for native panels, plots and the capability tree.
 - **CLI** prints tables and trees for people, JSON for single results and JSON Lines for
   streams. Scripts get stable error codes, timeouts and bounded captures.
 - **Rust API** exposes the same operations to applications and tests. An MCP adapter gives
@@ -132,13 +132,14 @@ Clients consume the same schema and samples whether they come from hardware or a
 
 Start with built-in support for a simulated device, probes and serial ports.
 The [probe-rs driver](probe-rs.md) owns the probe and reads declared RAM
-addresses. Symbol lookup and core control remain future work. Defer the external
-plugin API and runtime.
+addresses. [ELF and DWARF discovery](elf.md) resolves typed memory reads on
+the host. Defer core control and the external plugin API.
 
 ## First milestone
 
-Connect the CLI and a desktop plot to the same simulated signal. Repeat with a live variable
-read through probe-rs. Verify that closing either client leaves the other watch running.
+Start with a [desktop plot](desktop.md) and an independent Rust reader in one process.
+Check that closing either reader leaves the other running. Repeat with live memory
+through probe-rs. Connect a separate CLI process once the local service is available.
 Then decode a framed serial stream and replay it without any hardware connected.
 
 ## Later targets

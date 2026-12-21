@@ -5,7 +5,7 @@ do not exist yet. Both examples describe the same motor controller. A firmware
 author defines the records in the project's language, then connects operations
 to existing functions.
 
-The [host demo](../crates/verlet-cli/src/demo.rs) implements this catalog
+The [host demo](../crates/verlet-core/src/demo.rs) implements this catalog
 directly in Rust. Run `cargo run --features mock -- --mock capabilities --catalog` to see the full
 declarations and `cargo run --features mock -- --mock capabilities` to see the mock runtime subset.
 

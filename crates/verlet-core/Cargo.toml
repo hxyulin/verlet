@@ -6,6 +6,7 @@ license.workspace = true
 description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]
+mock = []
 elf = ["dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
 probe-rs = ["dep:probe-rs", "dep:probe-rs-target"]
 

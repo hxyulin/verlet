@@ -1,0 +1,207 @@
+# Desktop application
+
+## Run the mock window
+
+```sh
+cargo run -p verlet-desktop --features mock
+```
+
+The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
+as the CLI. It opens no USB devices. The two plots show fields from one
+100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
+
+- Use Cmd/Ctrl+F to search the open browser. Try `config.kp` and **Read once**,
+  or `sim.counter` and **Plot** to see an exact 64-bit counter.
+- Select a watch name to edit its binding and rate. Choose **Apply**.
+  Try `mock` at 50 Hz on speed to compare host polling with target telemetry.
+  A successful edit starts fresh history for that watch and returns to live view.
+- Hover to compare samples. Scroll over a trace to zoom or drag to pan.
+  Both actions freeze the view. **Live** resumes following the source.
+  Space toggles freeze when a plot has focus.
+- Hide a plot with the eye button. Stop its reader with the square button.
+  Remove the row with the cross. **Disconnect** retains the final history.
+  Closing a tab also frees its history.
+
+Run the model and reader tests with `cargo test -p verlet-desktop --features mock`.
+The rendering and interaction test requires a GPU adapter and system fonts.
+
+```sh
+cargo test -p verlet-desktop --features mock native_controls -- --ignored
+```
+
+## Planned firmware and probe workflow
+
+The first hardware release will be read-only on Windows, macOS and Linux.
+The following workflow and layout include later phases for offline inspection
+and live probes.
+
+1. Open a firmware file, set up a probe, or start a demo in a mock-enabled
+   build. Startup does no USB I/O. A file drop opens an offline tab.
+2. Search for `GIMBAL`. Expand `motors[1]` and select `current`. Show its
+   type, address, field path and source. Choose **Watch** to see the exact
+   value, or **Plot** to add a watch and make its trace visible.
+3. If offline, stage the selection. **Connect** shows the chip, probe, SWD
+   clock, explicit attach mode and pending reads. Check the layout before
+   opening the probe. Keep the firmware match state visible.
+4. Add motor speed while current continues. The two plots share a time axis
+   and have separate vertical scales. Move the cursor to compare samples.
+   Freeze the view to inspect a transient. Return to **Live** to follow new data.
+
+## Window
+
+One native window with a tab per offline workspace or live session. Each tab
+retains its own search, selections, watches and time range. Switching tabs
+keeps acquisition running. A tab name is a label. Use the runtime's
+`SessionId` for live operations, even if two tabs have the same target name.
+
+| Area | Interaction |
+| --- | --- |
+| Session bar | Open an ELF, connect or disconnect, see the selected target, transport and match state. |
+| Left browser | Switch between **Capabilities** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
+| Main plot | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
+| Watch table below the plot | Show signal, exact value, unit, type, actual binding, requested rate and state. Toggle a trace, change rate, stop or remove a watch. |
+| Inspector | Open on demand for the selected tree item or watch. Show the declaration, live route, memory interpretation and full diagnostic. |
+
+Start with resizable splits. Collapse the browser and inspector independently.
+On narrow windows the inspector replaces the browser until dismissed. Use
+the system theme, tabular digits and monospaced addresses. Label traces by
+name and unit. Show focus, gaps and connection state without relying on color.
+
+**Keyboard.** Cmd/Ctrl+O opens firmware. Cmd/Ctrl+F focuses the current browser
+search. Arrow keys navigate the tree. Enter inspects. Use the focused
+Watch or Plot action to subscribe. Space freezes or resumes a focused plot.
+Escape closes the inspector or cancels a pending edit. Keep native text
+editing shortcuts in text fields.
+
+## Discovery and inspection
+
+The two browsers answer different questions. Capabilities show what a live
+session offers through `Session::discovery`. Symbols show what the selected
+[ELF](elf.md) contains. An ELF entry never grants a live operation.
+
+- Derive capability actions from operation signatures and binding status.
+  A readable configuration can be inspected without offering a watch.
+  Show record fields and bounded array elements as selectors. Keep the
+  parent capability ID intact.
+- Search the ELF index on a blocking task. List qualified names, type, source
+  location and address. Disambiguate equal names by definition. Expand
+  members on demand and page large arrays. Rebuild the virtual tree from
+  materialized rows with stable keys. Store expansion state outside the index.
+- The memory inspector edits a typed read. Start with an address or selected
+  definition, then allow a member path, signed byte offset, explicit pointer
+  steps and final type. Show both the declared and interpreted type.
+  Preview the initial address and RAM check without acquiring. **Read once**
+  issues a fresh operation. A moving destination stays a pointer expression.
+- Preserve explicit union choices and unverified builds in the inspector.
+  A different ELF opens separately. Never retarget existing traces by name.
+  Copy the exact ID, address or selection for CLI use.
+
+## Watches and plots
+
+One row owns one desktop reader. The table and all traces for that row use
+the same observations. Adding a second field calls `Session::watch_with`
+again. The core can share the parent acquisition when the binding and rate
+match. Inspect the returned `Watch` for the actual route, acquisition and
+clock. Keep automatic binding choice available and let the user pin a route.
+
+Start the demo with `motor.state` selections `speed` and `current` on
+`telemetry` at 100 Hz. Both use target time. Make the slower `mock` poll
+route available for comparison. A binding or rate change starts a new trace
+segment. Validate the replacement before dropping the working reader.
+A failure leaves the old row running. Never silently retry another route.
+
+- **Time.** Link lanes only within one session and clock domain. Keep host
+  and target time in separate groups. Use source microseconds on the x-axis.
+  A cursor reports the nearest actual sample and its time, with no value
+  inside a gap. Zoom about the pointer and pan through retained history.
+- **Precision.** Retain typed values and integer timestamps. Subtract local
+  origins before converting coordinates to floats, including for large
+  `u64` counters. Display exact values in the table and cursor. Use steps
+  for booleans. Show non-finite floats as text and break the line.
+- **History.** Start with a 10-second rolling window, at most 10,000 events
+  per scalar row and 32 rows with history across the app, including stopped
+  rows. Count at most one frozen copy per row. Treat these as initial
+  desktop budgets. Keep first, minimum, maximum and last in time order per
+  pixel column within each continuous run. Never join across a gap.
+- **Freeze** holds a bounded snapshot of the visible plots and cursor.
+  Watches and the table's **Latest** column continue. **Live** discards the
+  snapshot. **Stop** drops the reader and retains its last history.
+  Removing the row also releases that history. Neither detaches the target.
+- **Failure.** Show missing count and reason for each gap. Drain retained
+  events before displaying the terminal error. Keep failed rows visible.
+  A disconnect ends the session's readers. Reconnect explicitly with a new
+  session ID, fresh validation and a visible break in history.
+
+## Native implementation
+
+The [desktop binary](../crates/verlet-desktop/src/main.rs) uses RXUI's
+native application, split panes, virtual trees and lists. Keep window state in RXUI entities. Render a plot as one
+`CustomElement` with retained drawing state. Prepare clipped paths using
+RXUI's wgpu renderer first. Measure before introducing a custom GPU pipeline.
+Use ordinary controls for axes, legends and accessible values.
+
+Own one in-process [runtime](runtime.md) for the application. Keep
+enumeration, indexing, attachment, one-shot reads and worker joins off the
+UI thread. Tag completions with workspace generation and applicable session
+ID. Discard stale results. If a cancelled attachment succeeds, detach it.
+Closing a live tab requests detach. The lease can remain busy during teardown.
+On exit, stop readers and join the runtime workers before quitting.
+
+The core's default subscription history holds 64 entries. At 1 kHz that can
+cover just 64 ms. A slow frame, hidden tab or window drag must not decide
+how often the desktop consumes watches.
+
+1. One desktop reader thread owns the active watches. Drain them fairly
+   with `recv_timeout(Duration::ZERO)`, distinguishing timeouts from closed
+   readers. Sleep between passes, initially up to 8 ms while active. Block
+   on commands when idle. The core worker alone schedules acquisition.
+2. Append typed events to bounded per-row histories. Publish changes in
+   batches through RXUI's `ApplicationWakeHandle` and `Application::woken`.
+   Coalesce pending notifications, not samples. Keep terminal status outside
+   the history. Give each replacement a new buffer. The reader drops its watch when the row releases the old buffer.
+3. Paint at most once per frame. Take short snapshots of changed data and
+   release locks before geometry preparation. Reuse unchanged traces. An
+   expired display window differs from an acquisition gap. Preserve explicit
+   core overrun events. Recording needs an independent reader.
+
+## Adding memory signals while attached
+
+Today's `ProbeMemory::layout` requires at least one signal. A `Session`
+captures an immutable catalog when opened. Stage the first hardware watch
+offline. Reopening a device to add another signal can halt the target in
+debug mode. Never do that implicitly.
+
+For the first interactive hardware version, add an **append-only** operation
+on the runtime owner for an existing probe session. Validate a new
+`MemorySignal` using the attached chip and the same rules as initial setup.
+Publish the new catalog snapshot and routes together only while that session
+is live. Obtain a fresh handle with `Client::open(id)`. Existing handles keep
+their snapshot. Existing watches keep their route IDs, schedules and cursors.
+No second USB open, no reattachment and no exported probe handle.
+
+Reuse an identical declaration. Reject a conflicting ID. A changed address
+or interpretation requires a distinct declaration. Removing a desktop row
+stops its reader. The declaration remains until detach. Keep a bounded
+per-session declaration count and report exhaustion explicitly. Defer route
+removal and replacement until there is a use case for reclaiming them.
+
+## Delivery and checks
+
+1. **Mock window (implemented).** The [desktop tests](../crates/verlet-desktop/src/tests.rs)
+   check shared acquisition, independent readers, failed edits, freeze and
+   resume, disconnect and exact counters. The [reader tests](../crates/verlet-desktop/src/reader.rs)
+   cover gaps and UI stalls. Measure latency, missed samples and memory under
+   load before settling on the polling interval and history limits.
+2. **Offline inspection.** Open the checked-in ARM fixture. Find
+   `app::control::GIMBAL` and `motors[1].current` at `0x2400000c`. Inspect
+   `verlet.yaw.error` as `f32` at `0x20010000`. Exercise ambiguous names,
+   explicit unions, raw addresses and pointer chains without USB access.
+   Verify that a stale result from a previous search cannot replace a newer one.
+3. **Probe workspace.** Test preflight and live additions with fake probes
+   in both modes. Race addition against detach. Verify old watches keep
+   sampling and a rejected addition publishes nothing. Check close and
+   reconnect before testing the DM-MC02. Exercise keyboard navigation,
+   resizing and display scaling on all three desktop platforms.
+
+Saved watch files, free docking, cross-process sharing through `verletd`,
+recording, writes, flashing and core control remain separate work.

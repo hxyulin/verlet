@@ -1,0 +1,318 @@
+//! Native read-only desktop client. No hardware is opened by the demo.
+mod model;
+mod plot;
+mod reader;
+mod view;
+
+use model::{Index, MAX_ROWS, Node, Workspace};
+use reader::Pump;
+use rxui::{
+    Application, ApplicationError, Context, Entity, FocusHandle, Key, ScrollHandle, SelectionMode,
+    SplitPosition, Task, TreeData, TreeNode, TreeState, WindowOptions,
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions, demo};
+
+fn open_demo(runtime: &Runtime) -> Result<Session, String> {
+    let target = demo::target().map_err(|e| e.to_string())?;
+    let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
+    runtime.client().open(id).map_err(|e| e.to_string())
+}
+
+fn tree(nodes: &[Node], query: &str) -> TreeState {
+    let query = query.trim().to_lowercase();
+    let mut visible = vec![false; nodes.len()];
+    for (i, node) in nodes.iter().enumerate().rev() {
+        visible[i] |= node.path.to_lowercase().contains(&query);
+        if visible[i]
+            && let Some(parent) = node.parent
+        {
+            visible[parent] = true;
+        }
+    }
+    let data = nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| visible[*i])
+        .map(|(i, n)| TreeNode {
+            key: i.into(),
+            parent: n.parent.map(Key::from),
+            label: n.name.clone(),
+            branch: n.signal.is_none(),
+        })
+        .collect();
+    let mut state = TreeState::new(
+        TreeData::new(data).expect("parent-first indexed tree"),
+        SelectionMode::Single,
+    );
+    state.set_expanded((0..nodes.len()).map(Key::from));
+    state
+}
+
+struct Tab {
+    work: Workspace,
+    connected: bool,
+    tree: TreeState,
+    scroll: ScrollHandle,
+    table: ScrollHandle,
+    search: String,
+    selected: Option<Index>,
+    rate: String,
+    route: Option<BindingId>,
+    reading: Option<String>,
+    read_task: Option<Task>,
+    error: Option<String>,
+}
+
+impl Tab {
+    fn new(session: Session, pump: &Pump) -> Result<Self, String> {
+        let work = Workspace::new(session, pump)?;
+        let mut tab = Self {
+            tree: tree(&work.nodes, ""),
+            work,
+            connected: true,
+            scroll: ScrollHandle::new(),
+            table: ScrollHandle::new(),
+            search: String::new(),
+            selected: None,
+            rate: String::new(),
+            route: None,
+            reading: None,
+            read_task: None,
+            error: None,
+        };
+        tab.select(tab.work.rows[0].node);
+        Ok(tab)
+    }
+
+    fn select(&mut self, index: Index) {
+        let key = Key::from(index);
+        self.tree
+            .set_selection([key.clone()], Some(key.clone()), Some(key));
+        self.inspect(Some(index));
+    }
+
+    fn inspect(&mut self, index: Option<Index>) {
+        self.selected = index;
+        self.read_task = None;
+        self.reading = None;
+        self.error = None;
+        let row = index.and_then(|i| self.work.row(i));
+        self.rate = row.map_or(100, |r| r.options.rate_hz).to_string();
+        self.route = row.and_then(|r| r.options.binding.clone());
+    }
+
+    fn filter(&mut self, text: String) {
+        self.search = text;
+        self.tree = tree(&self.work.nodes, &self.search);
+        let first = (0..self.tree.rows().len()).find_map(|i| {
+            let Key::Integer(id) = self.tree.node(i).key else {
+                return None;
+            };
+            self.work.nodes[id as usize]
+                .signal
+                .as_ref()
+                .map(|_| id as usize)
+        });
+        if let Some(index) = first {
+            self.select(index)
+        } else {
+            self.inspect(None)
+        }
+    }
+}
+
+struct Desk {
+    tabs: Vec<Tab>,
+    current: usize,
+    runtime: Arc<Runtime>,
+    pump: Pump,
+    opening: Option<Task>,
+    error: Option<String>,
+    search_focus: FocusHandle,
+    sidebar: SplitPosition,
+    console: SplitPosition,
+    collapsed: bool,
+}
+
+impl Desk {
+    fn new(runtime: Arc<Runtime>, pump: Pump, first: Session) -> Result<Self, String> {
+        let tab = Tab::new(first, &pump)?;
+        Ok(Self {
+            runtime,
+            pump,
+            tabs: vec![tab],
+            current: 0,
+            opening: None,
+            error: None,
+            search_focus: FocusHandle::new(),
+            sidebar: SplitPosition::Pixels(268.),
+            console: SplitPosition::Fraction(0.68),
+            collapsed: false,
+        })
+    }
+
+    fn refresh(&mut self) {
+        self.pump.acknowledge();
+        if let Some(tab) = self.tabs.get_mut(self.current) {
+            for row in &mut tab.work.rows {
+                row.refresh();
+            }
+        }
+    }
+
+    fn active(&mut self) -> &mut Tab {
+        &mut self.tabs[self.current]
+    }
+    fn count(&self) -> usize {
+        self.tabs.iter().map(|t| t.work.rows.len()).sum()
+    }
+
+    fn watch(&mut self, index: Index, plot: bool) {
+        let available = self.count() < MAX_ROWS;
+        let tab = &mut self.tabs[self.current];
+        let result = (|| {
+            if !available && tab.work.row(index).is_none() {
+                return Err(format!("Remove a row first (limit {MAX_ROWS})"));
+            }
+            let rate = tab
+                .rate
+                .parse()
+                .map_err(|_| "Enter an integer rate in Hz".to_string())?;
+            let options = WatchOptions {
+                rate_hz: rate,
+                binding: tab.route.clone(),
+                clock: None,
+            };
+            let plotted = plot || tab.work.row(index).is_some_and(|r| r.plotted);
+            tab.work.watch(index, options, plotted, &self.pump)
+        })();
+        tab.error = result.err();
+    }
+
+    fn read(&mut self, index: Index, cx: &mut Context<'_, Self>) {
+        let tab = self.active();
+        let Some(signal) = &tab.work.nodes[index].signal else {
+            return;
+        };
+        let (id, path) = (signal.id.clone(), signal.selection.clone());
+        let session = tab.work.session.clone();
+        let sid = tab.work.id;
+        tab.reading = None;
+        tab.error = None;
+        tab.read_task = Some(cx.spawn_blocking(
+            move || {
+                session
+                    .read_selected(&id, &path)
+                    .map(|r| format!("{}  ·  {} µs", r.value, r.time_us))
+            },
+            move |app, result, _| {
+                if let Some(tab) = app.tabs.iter_mut().find(|t| t.work.id == sid)
+                    && tab.connected
+                    && tab.selected == Some(index)
+                {
+                    tab.read_task = None;
+                    match result {
+                        Ok(Ok(reading)) => tab.reading = Some(reading),
+                        Ok(Err(error)) => tab.error = Some(error.to_string()),
+                        Err(error) => tab.error = Some(error.to_string()),
+                    }
+                }
+            },
+        ));
+    }
+
+    fn open(&mut self, cx: &mut Context<'_, Self>) {
+        if self.opening.is_some() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        self.error = None;
+        self.opening = Some(cx.spawn_blocking(
+            move || open_demo(&runtime),
+            |app, outcome, _| {
+                app.opening = None;
+                let result =
+                    outcome
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| s)
+                        .and_then(|session| {
+                            let sid = session.id().expect("managed demo");
+                            if app.count() + 2 > MAX_ROWS {
+                                let _ = app.runtime.detach(sid);
+                                return Err("Remove watches before opening another demo".into());
+                            }
+                            Tab::new(session, &app.pump).inspect_err(|_| {
+                                let _ = app.runtime.detach(sid);
+                            })
+                        });
+                match result {
+                    Ok(tab) => {
+                        app.current = app.tabs.len();
+                        app.tabs.push(tab);
+                    }
+                    Err(error) => app.error = Some(error),
+                }
+            },
+        ));
+    }
+
+    fn disconnect(&mut self, sid: SessionId) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.work.id == sid && t.connected)
+        {
+            tab.read_task = None;
+            tab.connected = false;
+            if let Err(e) = self.runtime.detach(sid) {
+                tab.error = Some(e.to_string());
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        let sid = self.active().work.id;
+        self.disconnect(sid);
+        self.tabs.remove(self.current);
+        self.current = self.current.min(self.tabs.len().saturating_sub(1));
+        self.refresh();
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = Arc::new(Runtime::new());
+    let session = open_demo(&runtime)?;
+    let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
+    let target = model.clone();
+    let app = Application::new()
+        .woken(move |cx| {
+            if let Some(entity) = target.borrow().as_ref() {
+                entity.update(cx, |desk, _| desk.refresh());
+            }
+        })
+        .run(|cx| {
+            let wake = cx.wake_handle()?;
+            let pump = Pump::new(move || wake.wake().is_ok())
+                .map_err(|e| ApplicationError::Native(Box::new(e)))?;
+            let desk = Desk::new(runtime.clone(), pump, session)
+                .map_err(|e| ApplicationError::Native(e.into()))?;
+            let root = cx.new(|_| desk);
+            *model.borrow_mut() = Some(root.clone());
+            cx.open_window(
+                WindowOptions::new()
+                    .title("Verlet")
+                    .size(1180., 780.)
+                    .min_size(960., 660.),
+                root,
+            )?;
+            Ok(())
+        });
+    drop(model);
+    runtime.shutdown()?;
+    app?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,24 +1,51 @@
 [workspace]
-members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-firmware", "crates/verlet-recording", "crates/verlet-web"]
-default-members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-firmware", "crates/verlet-recording"]
 resolver = "3"
+members = ["crates/verlet-*"]
+# Keep `cargo run` unambiguous. The CLI also builds the daemon library.
+default-members = [
+    "crates/verlet-cli",
+    "crates/verlet-core",
+    "crates/verlet-firmware",
+    "crates/verlet-inspect",
+    "crates/verlet-recording",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/hxyulin/verlet"
+publish = false
 
 [workspace.dependencies]
-rxui = { git = "https://github.com/hxyulin/rxui", rev = "33ca279c0becb4fdb3da5a731c96947ab8613118" }
-verlet-inspect = { path = "crates/verlet-inspect" }
-tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
 verlet-core = { path = "crates/verlet-core" }
+verlet-inspect = { path = "crates/verlet-inspect" }
 verlet-recording = { path = "crates/verlet-recording" }
+
 clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3.5", features = ["termination"] }
+object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
+prost = "0.14"
+prost-build = "0.14"
+protox = "0.9"
+rxui = { git = "https://github.com/hxyulin/rxui", rev = "33ca279c0becb4fdb3da5a731c96947ab8613118" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
+uuid = { version = "1", features = ["v4"] }
 
-# The driver uses the target crate by path. Keep both sources identical.
-[patch.crates-io]
-probe-rs = { git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3" }
+# Keep both revisions identical. Cargo ignores [patch] in downstream dependencies.
+probe-rs = { git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3", default-features = false }
 probe-rs-target = { git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"

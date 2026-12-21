@@ -2,10 +2,16 @@
 name = "verlet-firmware"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.88"
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Capability declarations, scalar mirrors and writable parameters for no_std firmware"
 
 [dev-dependencies]
-object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
+object.workspace = true
 serde_json.workspace = true
 verlet-core = { workspace = true, features = ["elf"] }
+
+[lints]
+workspace = true

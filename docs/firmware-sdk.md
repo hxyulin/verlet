@@ -383,7 +383,8 @@ sh crates/verlet-firmware/tests/fixtures/generate.sh
 cargo test -p verlet-firmware
 ```
 
-The script builds four images: no capabilities, declarations, mirrors, and
-mirrors with a parameter. CI does not rebuild them. The example's linker script
-is for offline inspection and has no vector table or startup code. The images
-have never run on a board.
+The script builds four images covering the baseline, declarations, mirrors
+and a parameter. Linux CI checks the SDK on Cortex-M0, rebuilds the images
+for Cortex-M7 and runs the round-trip tests against those fresh images.
+The tests compare loadable segments and declarations. Debug symbols can
+vary across builds. These offline images have no vector table or startup code.

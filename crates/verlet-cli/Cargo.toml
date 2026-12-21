@@ -2,7 +2,10 @@
 name = "verlet-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Inspect targets and watch embedded signals from the command line"
 
 [[bin]]
@@ -17,7 +20,7 @@ rmcp = { version = "3.16", default-features = false, features = ["server", "tran
 tokio.workspace = true
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
-ctrlc = { version = "3.5", features = ["termination"] }
+ctrlc.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
@@ -25,3 +28,6 @@ verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 [dev-dependencies]
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
+
+[lints]
+workspace = true

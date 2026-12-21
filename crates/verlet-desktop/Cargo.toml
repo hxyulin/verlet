@@ -2,7 +2,10 @@
 name = "verlet-desktop"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Native live signal browser and plots for Verlet"
 
 [[bin]]
@@ -18,7 +21,7 @@ verlet-recording.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 rxui = { workspace = true, features = ["native-dialogs"] }
 rustfft = "6"
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
 toml = { version = "1", features = ["preserve_order"] }
 toml_parser = "1"
@@ -29,3 +32,6 @@ tempfile.workspace = true
 tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 pollster = "0.4"
+
+[lints]
+workspace = true

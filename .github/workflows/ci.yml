@@ -47,8 +47,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo check -p verlet-core --locked
+          cargo run --locked --features mock -- --mock capabilities
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
+      - name: Check firmware without compare-and-swap and rebuild the Arm images
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
+          cargo check --locked -p verlet-firmware --target thumbv6m-none-eabi
+          sh crates/verlet-firmware/tests/fixtures/generate.sh
+          cargo test --locked -p verlet-firmware --test round_trip
       - name: Link the web replay viewer
         if: runner.os == 'Linux'
         run: |
@@ -64,6 +72,7 @@ jobs:
         run: |
           stock=$(mktemp -d)
           cp -R Cargo.lock rust-toolchain.toml crates "$stock"
-          grep -v '^probe-rs.* = { git = ' Cargo.toml > "$stock/Cargo.toml"
+          sed -E '/^probe-rs(-target)? = /s/git = "[^"]+", rev = "[^"]+"/version = "=0.32.0"/' Cargo.toml > "$stock/Cargo.toml"
+          test "$(grep -c '^probe-rs.* = { version = "=0.32.0"' "$stock/Cargo.toml")" -eq 2
           cd "$stock"
           cargo test -p verlet-core --features probe-rs,elf,mock

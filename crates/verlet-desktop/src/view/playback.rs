@@ -1,17 +1,16 @@
 use super::{
-    C, Ui, chart, dot, fraction, grow, heading, ink, line, mono, panel, quiet, small, spacer,
+    C, Ui, charts::Board, dot, grow, heading, ink, line, mono, panel, quiet, small, spacer,
 };
 use crate::{
-    media::{Playback, Track},
-    plot::{Plot, nearest},
+    charts::{Edit, SignalId},
+    media::Playback,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, Element, HoverEvent, IntoElement, Key, PointerInput, ResizeEvent,
-    SliderEvent, SplitPosition, TextChangeEvent, TextOverflow, WheelInput, button, choice, column,
-    custom, label, segmented, slider, split_row, text_input,
+    ButtonVariant, ChoiceEvent, Element, IntoElement, Key, ResizeEvent, SliderEvent, SplitPosition,
+    TextChangeEvent, TextOverflow, button, choice, column, label, segmented, slider, split_row,
+    text_input,
 };
 use std::time::Instant;
-use verlet_core::WatchEvent;
 
 fn seconds(us: u64) -> String {
     format!("{}.{:03}", us / 1_000_000, (us / 1000) % 1000)
@@ -31,13 +30,14 @@ impl Playback {
         if playing {
             cx.request_animation_frame();
         }
-        let mut lanes = grow(column().fill_width().scroll_y().gap(12.).padding(16.));
-        for (i, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.visible) {
-            lanes = lanes.child(self.lane(cx, i, t, pos));
-        }
-        if !self.tracks.iter().any(|t| t.visible) {
-            lanes = lanes.child(small("Select a recorded field to plot it."));
-        }
+        let toolbar = line()
+            .padding_x(16.)
+            .fill_width()
+            .height(42.)
+            .flex_shrink(0.)
+            .child(heading("Replay"))
+            .child(spacer());
+        let lanes = Board::Replay(self, pos).view(cx, toolbar);
         let body = if collapsed {
             lanes
         } else {
@@ -89,9 +89,10 @@ impl Playback {
             .filter(|(_, t)| t.name.to_lowercase().contains(&query))
         {
             let s = &self.recording.streams()[t.stream];
+            let visible = self.charts.visible(SignalId(i));
             let mut row = button(
                 line()
-                    .child(dot(if t.visible {
+                    .child(dot(if visible {
                         ink(i, cx)
                     } else {
                         cx.theme().color(C::TextMuted)
@@ -116,17 +117,10 @@ impl Playback {
             .height(50.)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
-                let p = app.playback();
-                if !p.tracks[i].visible
-                    && p.tracks.iter().filter(|t| t.visible).count() >= crate::model::MAX_ROWS
-                {
-                    app.error = Some("Hide a trace before adding another".into());
-                    return;
-                }
-                p.tracks[i].visible = !p.tracks[i].visible;
-                app.error = None;
+                let source = app.playback().source(i);
+                app.edit_chart(Edit::ToggleSignal(source));
             }));
-            if t.visible {
+            if visible {
                 row = row.background(C::RowSelectedInactive);
             }
             list = list.child(row);
@@ -243,75 +237,5 @@ impl Playback {
                     .child(mono(format!("{} s", seconds(duration)))),
             )
             .child(controls)
-    }
-
-    fn lane(&self, cx: Ui<'_, '_>, i: usize, t: &Track, pos: u64) -> Element {
-        let s = &self.recording.streams()[t.stream];
-        let clock = s.clock;
-        let (window, at) = self.window(clock, pos);
-        let snapshot = self.history(t, window);
-        let hover = self.cursor.filter(|(c, _)| *c == clock).map(|(_, x)| x);
-        let cursor = hover
-            .or_else(|| at.map(|us| us.saturating_sub(window.start) as f64 / window.span as f64));
-        let color = ink(i, cx);
-        let plot = Plot::new(
-            snapshot.clone(),
-            window,
-            color,
-            cx.theme().color(C::Divider),
-            cx.theme().color(C::Warning),
-            cursor,
-        );
-        let axis = plot.axis;
-        let event = match hover {
-            Some(x) => nearest(&snapshot.0, window.at(x)),
-            None => at.and_then(|us| {
-                snapshot.0[..snapshot.0.partition_point(|e| crate::reader::time(e) <= us)].last()
-            }),
-        };
-        let unit = t
-            .descriptor
-            .unit
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let reading = match event {
-            Some(WatchEvent::Sample(v)) => format!("{} {unit}   ·   {} µs", v.value, v.time_us),
-            Some(WatchEvent::Gap { count, reason, .. }) => format!("Gap ×{count} · {reason}"),
-            None => "—".into(),
-        };
-        let mut header = line()
-            .fill_width()
-            .child(dot(color))
-            .child(heading(t.name.clone()))
-            .child(small(format!("{clock} clock")));
-        if axis.base != 0 {
-            header = header.child(mono(format!("Δ from {}", axis.base)));
-        }
-        let graph = grow(custom(plot))
-            .clip()
-            .fill_height()
-            .key(format!("replay-chart-{i}"))
-            .on_wheel(cx.listener(|app, e: &WheelInput, _| {
-                let p = app.playback();
-                p.span = (p.span as f64 * (f64::from(e.delta[1]) * 0.005).exp())
-                    .clamp(10_000., 9_999_000.) as u64;
-                e.prevent_default();
-            }))
-            .on_pointer_move(cx.listener(move |app, e: &PointerInput, _| {
-                app.playback().cursor = Some((clock, fraction(e)))
-            }))
-            .on_hover(cx.listener(|app, e: &HoverEvent, _| {
-                if !e.hovered {
-                    app.playback().cursor = None;
-                }
-            }));
-        chart(
-            i,
-            header.child(spacer()).child(mono(reading).selectable(true)),
-            graph,
-            axis,
-            window,
-        )
     }
 }

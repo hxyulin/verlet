@@ -1,9 +1,9 @@
-use crate::{model::Snapshot, reader::time};
+use crate::{charts::Side, model::Snapshot, reader::time};
 use rxui::{
     CustomElement, CustomPrepare, ElementInfo, UiError,
     drawing::{LineCap, LineDraw, PaintSession},
 };
-use std::rc::Rc;
+use std::sync::Arc;
 use verlet_core::{Value, WatchEvent};
 
 pub type Color = [f32; 4];
@@ -31,8 +31,8 @@ impl Window {
 }
 
 fn number(v: &Value, base: u64) -> Option<f64> {
-    Some(match v {
-        Value::U64(n) => (i128::from(*n) - i128::from(base)) as f64,
+    let n = match v {
+        Value::U64(n) => return Some((i128::from(*n) - i128::from(base)) as f64),
         Value::F32(n) if n.is_finite() => f64::from(*n),
         Value::U8(n) => f64::from(*n),
         Value::U16(n) => f64::from(*n),
@@ -42,7 +42,8 @@ fn number(v: &Value, base: u64) -> Option<f64> {
         Value::I32(n) => f64::from(*n),
         Value::Bool(b) => f64::from(*b),
         _ => return None,
-    })
+    };
+    Some(n - base as f64)
 }
 
 fn value(event: &WatchEvent) -> Option<&Value> {
@@ -73,38 +74,32 @@ pub struct Axis {
     pub base: u64,
     pub low: f64,
     pub high: f64,
-    step: bool,
 }
 
 impl Axis {
-    fn from(events: &[WatchEvent]) -> Self {
-        let mut values = events.iter().filter_map(value);
-        let first = values.next();
+    fn from<'a>(events: impl Iterator<Item = &'a WatchEvent>) -> Self {
+        let mut values = events.filter_map(value);
+        let first = values.find(|v| number(v, 0).is_some());
         let base = match first {
             Some(Value::U64(n)) => *n,
             _ => 0,
         };
-        if matches!(first, Some(Value::Bool(_))) {
+        let mut digital = first.is_some();
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for v in first.into_iter().chain(values) {
+            if let Some(y) = number(v, base) {
+                digital &= matches!(v, Value::Bool(_));
+                low = low.min(y);
+                high = high.max(y);
+            }
+        }
+        if digital || !low.is_finite() {
             return Self {
                 base,
                 low: 0.,
                 high: 1.,
-                step: true,
             };
-        }
-        let mut low = f64::INFINITY;
-        let mut high = f64::NEG_INFINITY;
-        for y in first
-            .into_iter()
-            .chain(values)
-            .filter_map(|v| number(v, base))
-        {
-            low = low.min(y);
-            high = high.max(y);
-        }
-        if !low.is_finite() {
-            low = 0.;
-            high = 1.;
         }
         let pad = if low == high {
             (low.abs() * 0.05).max(0.5)
@@ -115,7 +110,6 @@ impl Axis {
             base,
             low: low - pad,
             high: high + pad,
-            step: false,
         }
     }
 }
@@ -153,53 +147,70 @@ fn reduce(run: &[Point], width: f32, mut emit: impl FnMut(Point)) {
     }
 }
 
-pub struct Plot {
-    data: Snapshot,
-    window: Window,
-    pub axis: Axis,
+#[derive(Clone)]
+pub struct Series {
+    pub data: Snapshot,
     pub ink: Color,
-    pub grid: Color,
-    pub warning: Color,
-    pub cursor: Option<f64>,
+    pub side: Side,
+    pub step: bool,
 }
 
-impl PartialEq for Plot {
+impl PartialEq for Series {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.data.0, &other.data.0)
-            && self.window == other.window
+        Arc::ptr_eq(&self.data.0, &other.data.0)
             && self.ink == other.ink
-            && self.grid == other.grid
-            && self.warning == other.warning
-            && self.cursor == other.cursor
+            && self.side == other.side
+            && self.step == other.step
     }
 }
 
-fn visible(data: &Snapshot, window: Window) -> &[WatchEvent] {
+#[derive(Clone, PartialEq)]
+struct Paths {
+    series: Vec<Series>,
+    window: Window,
+    grid: Color,
+    warning: Color,
+}
+
+#[derive(PartialEq)]
+pub struct Plot {
+    paths: Paths,
+    pub left: Axis,
+    pub right: Axis,
+    cursor: Option<f64>,
+}
+
+pub fn visible(data: &Snapshot, window: Window) -> &[WatchEvent] {
     let first = data.0.partition_point(|e| time(e) < window.start);
     let end = data.0.partition_point(|e| time(e) <= window.at(1.));
     &data.0[first..end]
 }
 
 impl Plot {
-    pub fn last(&self) -> Option<&WatchEvent> {
-        visible(&self.data, self.window).last()
-    }
     pub fn new(
-        data: Snapshot,
+        series: Vec<Series>,
         window: Window,
-        ink: Color,
         grid: Color,
         warning: Color,
         cursor: Option<f64>,
     ) -> Self {
-        let axis = Axis::from(visible(&data, window));
+        let axis = |side| {
+            Axis::from(
+                series
+                    .iter()
+                    .filter(|s| s.side == side)
+                    .flat_map(|s| visible(&s.data, window)),
+            )
+        };
         Self {
-            data,
-            window,
-            axis,
-            ink,
-            grid,
-            warning,
+            left: axis(Side::Left),
+            right: axis(Side::Right),
+            paths: Paths {
+                series,
+                window,
+                grid,
+                warning,
+            },
             cursor,
         }
     }
@@ -207,6 +218,7 @@ impl Plot {
 
 #[derive(Default)]
 pub struct Geometry {
+    prepared: Option<(Paths, [f32; 5])>,
     lines: Vec<LineDraw>,
     run: Vec<Point>,
 }
@@ -225,51 +237,67 @@ impl CustomElement for Plot {
         cx: &mut CustomPrepare<'_>,
     ) -> Result<(), UiError> {
         let b = element.content_bounds;
+        let bounds = [b.x, b.y, b.width, b.height, cx.raster_scale];
+        if let Some((paths, previous)) = &state.prepared
+            && *previous == bounds
+            && paths == &self.paths
+        {
+            return Ok(());
+        }
+        state.prepared = Some((self.paths.clone(), bounds));
         let lines = &mut state.lines;
         lines.clear();
         for i in 0..=4 {
             let x = b.x + i as f32 * b.width / 4.;
             let y = b.y + i as f32 * b.height / 4.;
-            lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.grid));
-            lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], self.grid));
+            lines.push(LineDraw::new(
+                [x, b.y],
+                [x, b.y + b.height],
+                self.paths.grid,
+            ));
+            lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], self.paths.grid));
         }
-        let axis = self.axis;
-        let draw_run = |run: &mut Vec<Point>, lines: &mut Vec<LineDraw>| {
-            let mut prev = None;
-            reduce(run, b.width * cx.raster_scale, |p| {
-                let end = [b.x + p.x * b.width, b.y + p.y * b.height];
-                let mut start = prev.unwrap_or(end);
-                if axis.step {
-                    let corner = [end[0], start[1]];
-                    lines.push(LineDraw::new(start, corner, self.ink).width(1.7));
-                    start = corner;
-                }
-                lines.push(
-                    LineDraw::new(start, end, self.ink)
-                        .width(1.8)
-                        .cap(LineCap::Round),
-                );
-                prev = Some(end);
-            });
-            run.clear();
-        };
-        for event in visible(&self.data, self.window) {
-            let x = self.window.x(time(event));
-            if let Some(v) = value(event).and_then(|v| number(v, axis.base)) {
-                state.run.push(Point {
-                    x,
-                    y: ((axis.high - v) / (axis.high - axis.low)) as f32,
+        let window = self.paths.window;
+        for series in &self.paths.series {
+            let axis = match series.side {
+                Side::Left => self.left,
+                Side::Right => self.right,
+            };
+            let draw_run = |run: &mut Vec<Point>, lines: &mut Vec<LineDraw>| {
+                let mut prev = None;
+                reduce(run, b.width * cx.raster_scale, |p| {
+                    let end = [b.x + p.x * b.width, b.y + p.y * b.height];
+                    let mut start = prev.unwrap_or(end);
+                    if series.step {
+                        let corner = [end[0], start[1]];
+                        lines.push(LineDraw::new(start, corner, series.ink).width(1.7));
+                        start = corner;
+                    }
+                    lines.push(
+                        LineDraw::new(start, end, series.ink)
+                            .width(1.8)
+                            .cap(LineCap::Round),
+                    );
+                    prev = Some(end);
                 });
-            } else {
-                draw_run(&mut state.run, lines);
-                let x = b.x + x * b.width;
-                lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.warning).width(2.));
+                run.clear();
+            };
+            for event in visible(&series.data, window) {
+                let x = window.x(time(event));
+                if let Some(v) = value(event).and_then(|v| number(v, axis.base)) {
+                    state.run.push(Point {
+                        x,
+                        y: ((axis.high - v) / (axis.high - axis.low)) as f32,
+                    });
+                } else {
+                    draw_run(&mut state.run, lines);
+                    let x = b.x + x * b.width;
+                    lines.push(
+                        LineDraw::new([x, b.y], [x, b.y + b.height], self.paths.warning).width(2.),
+                    );
+                }
             }
-        }
-        draw_run(&mut state.run, lines);
-        if let Some(fraction) = self.cursor {
-            let x = b.x + fraction as f32 * b.width;
-            lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], element.color));
+            draw_run(&mut state.run, lines);
         }
         Ok(())
     }
@@ -277,10 +305,15 @@ impl CustomElement for Plot {
     fn paint(
         &self,
         state: &Geometry,
-        _: &ElementInfo<'_>,
+        element: &ElementInfo<'_>,
         paint: &mut PaintSession<'_, '_>,
     ) -> Result<(), UiError> {
         paint.draw_lines(&state.lines)?;
+        if let Some(fraction) = self.cursor {
+            let b = element.content_bounds;
+            let x = b.x + fraction as f32 * b.width;
+            paint.draw_lines(&[LineDraw::new([x, b.y], [x, b.y + b.height], element.color)])?;
+        }
         Ok(())
     }
 }
@@ -310,7 +343,7 @@ mod tests {
             },
             sample(4),
         ];
-        let axis = Axis::from(&events);
+        let axis = Axis::from(events.iter());
         assert_eq!(number(value(&events[1]).unwrap(), axis.base), Some(1.));
         assert_eq!(nearest(&events, 6), Some(&events[1]));
         assert_eq!(nearest(&events, 39), Some(&events[2]));
@@ -318,6 +351,53 @@ mod tests {
         assert_eq!(nearest(&events, 41), None);
         assert_eq!(number(&Value::F32(f32::NAN), 0), None);
         assert_eq!(number(&Value::F32(f32::INFINITY), 0), None);
+    }
+
+    #[test]
+    fn overlays_share_a_counter_origin_and_keep_other_scales_independent() {
+        let series = |side, values: Vec<Value>| Series {
+            data: Snapshot(
+                values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, value)| {
+                        WatchEvent::Sample(Sample {
+                            sequence: i as u64,
+                            time_us: i as u64,
+                            value,
+                        })
+                    })
+                    .collect(),
+            ),
+            ink: [1.; 4],
+            side,
+            step: false,
+        };
+        let origin = u64::MAX - 50;
+        let plot = Plot::new(
+            vec![
+                series(
+                    Side::Left,
+                    vec![Value::U64(origin), Value::U64(origin + 1), Value::U64(0)],
+                ),
+                series(
+                    Side::Left,
+                    vec![Value::U64(origin - 2), Value::U64(origin + 8)],
+                ),
+                series(
+                    Side::Right,
+                    vec![Value::F32(f32::INFINITY), Value::F32(-100.)],
+                ),
+                series(Side::Right, vec![Value::F32(100.), Value::F32(f32::NAN)]),
+            ],
+            Window::new(1, 1, 0),
+            [0.; 4],
+            [0.; 4],
+            None,
+        );
+        assert_eq!(plot.left.base, origin);
+        assert_eq!((plot.left.low, plot.left.high), (-3., 9.));
+        assert_eq!((plot.right.low, plot.right.high), (-120., 120.));
     }
 
     #[test]

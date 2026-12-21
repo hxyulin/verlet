@@ -15,10 +15,12 @@ as the CLI. It opens no USB devices. The two plots show fields from one
 - Select a watch name to edit its binding and rate. Choose **Apply**.
   Try `mock` at 50 Hz on speed to compare host polling with target telemetry.
   A successful edit starts fresh history for that watch and returns to live view.
+  Split the signal out of any overlays before switching clocks. A clock
+  change clears chart undo history for that tab.
 - Hover to compare samples. Scroll over a trace to zoom or drag to pan.
   Both actions freeze the view. **Live** resumes following the source.
   Space toggles freeze when a plot has focus.
-- Hide a plot with the eye button. Stop its reader with the square button.
+- Toggle all placements of a signal with the eye button. Stop its reader with the square button.
   Remove the row with the cross. **Disconnect** retains the final history.
   Closing a tab also frees its history.
 
@@ -53,8 +55,40 @@ cargo run -p verlet-desktop -- run.mcap
   Choose **Loop** and **Play** to repeat the interval.
 
 The [recording guide](recording.md) describes file compatibility and limits.
-The desktop expands up to 4,096 fields and shows up to 32 plots in one
-recording. Each plot displays at most 10,000 observations at once.
+The desktop expands up to 4,096 recorded fields. Each visible field
+displays at most 10,000 observations at once.
+
+## Arrange charts
+
+Live sessions and recordings use the same controls. Try **+ Trace** on
+the speed chart, then select current. Both charts now show current.
+Click its name in the second chart and choose **Remove trace** to keep
+just the overlay. Use the curved arrow to undo a chart edit.
+
+- **+ Chart** creates another chart from a watch or recorded field.
+  **+ Trace** adds one to the selected chart. Type to filter, then use
+  Tab and Enter to select a result. Escape closes the picker. In a live
+  tab, choose **Watch** in the browser first for a new signal.
+- The picker shows the proposed axis. Matching units share the range
+  of their visible samples. A different or unknown unit needs its own
+  axis. For a third scale or a different clock, use a new chart.
+- Click a colored line to hide just that trace. Click the name to rename,
+  recolor, solo, move, copy or remove it. Solo again restores the previous
+  visibility. **Move** to **New chart** splits a trace out of an overlay.
+- Open the chart menu to rename, duplicate, reorder, resize, maximize
+  or remove the chart. Clear a name and choose **Set** to restore its default.
+- A stopped trace stays at its original timestamps. In a moving overlay it
+  eventually scrolls out of view. Split it out to see its final window.
+
+Chart edits never start or stop a reader. **Plot** in the live browser
+also creates a watch if needed. Removing the last placement keeps that
+watch. Removing a watch removes its traces from all charts and undo history.
+Each tab holds up to 32 charts, 64 placements, 32 visible signals and
+64 undo steps. Closing the tab discards its layout.
+
+The [workspace design](workspaces.md) covers saving and rebinding layouts.
+The [chart design](charts.md) covers planned drag gestures, scale controls,
+measurements and derived signals.
 
 ## Planned firmware and probe workflow
 
@@ -230,5 +264,5 @@ removal and replacement until there is a use case for reclaiming them.
    reconnect before testing the DM-MC02. Exercise keyboard navigation,
    resizing and display scaling on all three desktop platforms.
 
-Saved watch files, free docking, cross-process sharing through `verletd`,
+Free docking, cross-process sharing through `verletd`,
 writes, flashing and core control remain separate work.

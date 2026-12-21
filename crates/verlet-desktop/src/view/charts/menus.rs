@@ -1,0 +1,315 @@
+use super::{Board, Chart, Edit, Menu, Side, SignalId, Ui, grow, ink, line, quiet, small, spacer};
+use crate::charts::Source;
+use rxui::{
+    AnchorHandle, ButtonVariant, Element, IntoElement, Overlay, PopoverPlacement, TextAlign,
+    TextChangeEvent, TextOverflow, button, column, label, popover, row, text_input,
+};
+
+impl Board<'_> {
+    pub(super) fn trigger(
+        self,
+        cx: Ui<'_, '_>,
+        anchor: &AnchorHandle,
+        menu: Menu,
+        mut button: Element,
+    ) -> Element {
+        if self.charts().menu == Some(menu) {
+            button = button.anchor_handle(anchor.clone());
+        }
+        button.on_click(cx.listener(move |app, _, _| {
+            let charts = app.charts();
+            let selected = |id| charts.list().iter().find(|c| c.id == id);
+            charts.input = match menu {
+                Menu::Add(_) => String::new(),
+                Menu::Chart(id) => selected(id).map(|c| c.title.clone()).unwrap_or_default(),
+                Menu::Trace(id, signal) => selected(id)
+                    .and_then(|c| c.traces.iter().find(|t| t.signal == signal))
+                    .map(|t| t.label.clone())
+                    .unwrap_or_default(),
+            };
+            charts.menu = Some(menu);
+        }))
+    }
+
+    pub(super) fn popup(self, cx: Ui<'_, '_>, anchor: AnchorHandle, menu: Menu) -> Overlay {
+        let charts = self.charts().list();
+        let chart = |id| {
+            charts
+                .iter()
+                .find(|c| c.id == id)
+                .expect("active chart menu")
+        };
+        let (content, width) = match menu {
+            Menu::Add(to) => (self.picker(cx, to.map(chart)), 376.),
+            Menu::Chart(id) => (self.chart_menu(cx, chart(id)), 200.),
+            Menu::Trace(id, signal) => (self.trace_menu(cx, chart(id), signal), 336.),
+        };
+        popover(anchor, content)
+            .key("chart-popup")
+            .width(width)
+            .placement(if matches!(menu, Menu::Trace(..)) {
+                PopoverPlacement::BottomStart
+            } else {
+                PopoverPlacement::BottomEnd
+            })
+            .on_dismiss(cx.listener(|app, _, _| app.charts().menu = None))
+    }
+
+    fn source(self, id: SignalId) -> Source {
+        match self {
+            Self::Live(w) => w.source(w.row(id.0).expect("watched signal")),
+            Self::Replay(p, _) => p.source(id.0),
+        }
+    }
+
+    fn picker(self, cx: Ui<'_, '_>, to: Option<&Chart>) -> Element {
+        let search = &self.charts().input;
+        let query = search.trim().to_lowercase();
+        let mut content = column().fill_width().gap(4.).child(
+            text_input(search.clone())
+                .key("chart-search")
+                .fill_width()
+                .placeholder(match self {
+                    Self::Live(_) => "Search watches",
+                    Self::Replay(..) => "Search recording",
+                })
+                .on_change(
+                    cx.listener(|app, e: &TextChangeEvent, _| app.charts().input = e.value.clone()),
+                ),
+        );
+        let ids: Vec<_> = match self {
+            Self::Live(w) => w.rows.iter().map(|r| SignalId(r.node)).collect(),
+            Self::Replay(p, _) => (0..p.tracks.len()).map(SignalId).collect(),
+        };
+        let mut choices = column().fill_width().max_height(280.).scroll_y();
+        let mut count = 0;
+        for id in ids
+            .into_iter()
+            .filter(|&id| self.name(id).to_lowercase().contains(&query))
+            .take(65)
+        {
+            if count == 64 {
+                choices = choices.child(small("Refine the search to see more signals."));
+                break;
+            }
+            count += 1;
+            let source = self.source(id);
+            let unit = source
+                .unit
+                .as_ref()
+                .map_or_else(|| "unit unknown".into(), ToString::to_string);
+            let (rate, binding) = match self {
+                Self::Live(w) => {
+                    let r = w.row(id.0).unwrap();
+                    (r.options.rate_hz, &r.binding)
+                }
+                Self::Replay(p, _) => {
+                    let s = &p.recording.streams()[p.tracks[id.0].stream];
+                    (s.rate_hz, &s.binding)
+                }
+            };
+            let info = format!(
+                "{unit}   ·   {}   ·   {rate} Hz   ·   {binding}",
+                source.clock
+            );
+            let target = match to {
+                Some(c) => c.placement(&source).map(side),
+                None => Ok("New chart"),
+            };
+            let edit = Edit::Place(source, to.map(|c| c.id));
+            let name = label(self.name(id).to_owned())
+                .font_size(13.)
+                .text_overflow(TextOverflow::Ellipsis);
+            choices = choices.child(
+                button(
+                    line()
+                        .fill_width()
+                        .child(grow(column().gap(2.).child(name).child(small(info))))
+                        .child(small(target.unwrap_or_else(|s| s))),
+                )
+                .key(format!("place-{}", id.0))
+                .variant(ButtonVariant::Quiet)
+                .fill_width()
+                .height(48.)
+                .flex_shrink(0.)
+                .disabled(target.is_err())
+                .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone()))),
+            );
+        }
+        if count == 0 {
+            choices = choices.child(small("No matching signals").padding(8.));
+        }
+        content = content.child(choices);
+        if to.is_some() {
+            content = content.child(quiet("Add to a new chart instead").fill_width().on_click(
+                cx.listener(move |app, _, _| {
+                    app.charts().menu = Some(Menu::Add(None));
+                }),
+            ));
+        }
+        if matches!(self, Self::Live(_)) {
+            content =
+                content.child(small("Use Watch in the browser to add another signal.").padding(4.));
+        }
+        content
+    }
+
+    fn rename(self, cx: Ui<'_, '_>, c: &Chart, signal: Option<SignalId>) -> Element {
+        let id = c.id;
+        let draft = self.charts().input.clone();
+        let hint = signal.map_or_else(|| format!("Chart {}", id.0), |id| self.name(id).to_owned());
+        line()
+            .fill_width()
+            .child(grow(
+                text_input(draft.clone())
+                    .placeholder(hint)
+                    .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                        app.charts().input = e.value.clone()
+                    }))
+                    .into_element(),
+            ))
+            .child(action(cx, "rename", "Set", Edit::Rename(id, signal, draft)).width(48.))
+    }
+
+    fn chart_menu(self, cx: Ui<'_, '_>, c: &Chart) -> Element {
+        let id = c.id;
+        let charts = self.charts();
+        column()
+            .fill_width()
+            .gap(1.)
+            .child(self.rename(cx, c, None))
+            .child(action(
+                cx,
+                "maximize",
+                if charts.maximized().is_some() {
+                    "Restore"
+                } else {
+                    "Maximize"
+                },
+                Edit::Maximize(id),
+            ))
+            .child(action(cx, "duplicate", "Duplicate", Edit::Duplicate(id)))
+            .child(
+                action(cx, "up", "Move up", Edit::Reorder(id, -1))
+                    .disabled(charts.list().first() == Some(c)),
+            )
+            .child(
+                action(cx, "down", "Move down", Edit::Reorder(id, 1))
+                    .disabled(charts.list().last() == Some(c)),
+            )
+            .child(
+                action(cx, "taller", "Taller", Edit::Resize(id, c.height + 1))
+                    .disabled(c.height == 4),
+            )
+            .child(
+                action(cx, "shorter", "Shorter", Edit::Resize(id, c.height - 1))
+                    .disabled(c.height == 1),
+            )
+            .child(action(cx, "remove-chart", "Remove chart", Edit::Close(id)))
+    }
+
+    fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
+        let id = c.id;
+        let source = self.source(signal);
+        let mut colors = line()
+            .gap(2.)
+            .fill_width()
+            .child(small("Color"))
+            .child(spacer());
+        for color in 0..5 {
+            colors =
+                colors.child(
+                    button(row().size(16., 6.).radius(2.).background(ink(color, cx)))
+                        .variant(ButtonVariant::Quiet)
+                        .accessibility_label(format!("Trace color {}", color + 1))
+                        .on_click(cx.listener(move |app, _, _| {
+                            app.edit_chart(Edit::Color(id, signal, color))
+                        })),
+                );
+        }
+        let mut content = column()
+            .fill_width()
+            .gap(3.)
+            .child(self.rename(cx, c, Some(signal)))
+            .child(colors)
+            .child(action(
+                cx,
+                "solo",
+                if c.solo == Some(signal) {
+                    "Restore traces"
+                } else {
+                    "Solo"
+                },
+                Edit::Solo(id, signal),
+            ));
+        let mut destinations = column().fill_width().max_height(224.).scroll_y();
+        for dest in std::iter::once(None).chain(
+            self.charts()
+                .list()
+                .iter()
+                .filter(|other| other.id != id)
+                .map(Some),
+        ) {
+            let to = dest.map(|c| c.id);
+            let number = to.map_or(0, |c| c.0);
+            let (name, enabled) = match dest {
+                None => ("New chart".into(), true),
+                Some(c) => {
+                    let placement = c.placement(&source).map(side);
+                    (
+                        format!("{} · {}", c.name(), placement.unwrap_or_else(|s| s)),
+                        placement.is_ok(),
+                    )
+                }
+            };
+            destinations = destinations.child(
+                line()
+                    .fill_width()
+                    .flex_shrink(0.)
+                    .child(grow(small(name).text_overflow(TextOverflow::Ellipsis)))
+                    .child(
+                        action(
+                            cx,
+                            format!("move-{number}"),
+                            "Move",
+                            Edit::Move(id, signal, to),
+                        )
+                        .width(68.)
+                        .disabled(!enabled || (to.is_none() && c.traces.len() == 1)),
+                    )
+                    .child(
+                        action(
+                            cx,
+                            format!("copy-{number}"),
+                            "Copy",
+                            Edit::Copy(id, signal, to),
+                        )
+                        .width(68.)
+                        .disabled(!enabled),
+                    ),
+            );
+        }
+        content = content.child(destinations);
+        content.child(action(
+            cx,
+            "remove-trace",
+            "Remove trace",
+            Edit::Remove(id, signal),
+        ))
+    }
+}
+
+fn side(side: Side) -> &'static str {
+    match side {
+        Side::Left => "Left axis",
+        Side::Right => "Right axis",
+    }
+}
+
+fn action(cx: Ui<'_, '_>, key: impl Into<String>, text: &str, edit: Edit) -> Element {
+    quiet(text)
+        .key(key.into())
+        .fill_width()
+        .text_align(TextAlign::Left)
+        .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone())))
+}

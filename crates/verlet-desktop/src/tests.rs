@@ -3,6 +3,17 @@ use rxui::{TestUi, drawing::GraphicsContext};
 use std::time::{Duration, Instant};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 
+fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
+    ui.key(rxui::KeyEvent {
+        key,
+        physical_key: Default::default(),
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    })
+    .unwrap();
+}
+
 fn demo_desk() -> Desk {
     let runtime = Arc::new(Runtime::new());
     let session = open_demo(&runtime).unwrap();
@@ -29,6 +40,7 @@ fn native_controls_and_charts() {
     let mut desk = demo_desk();
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() > 100));
     let node = desk.active().work.rows[0].node;
+    let current = desk.active().work.rows[1].node;
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
     ui.runtime()
         .configure_tasks(
@@ -41,8 +53,26 @@ fn native_controls_and_charts() {
     assert_eq!(frame.len(), 1180 * 780 * 4);
     assert!(ui.click("freeze").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
+    ui.resize([960, 660]);
+    assert!(ui.click("add-trace-1").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("current".into()))
+        .unwrap();
+    // The native host handles Tab and Enter after routing key listeners.
+    ui.prepare().unwrap();
+    let (runtime, window, _) = ui.parts();
+    assert!(window.focus_next(false));
+    assert!(window.activate_focused(runtime).unwrap());
+    assert_eq!(ui.read(|d| d.tabs[0].work.charts.list()[0].traces.len()), 2);
+    assert!(ui.click(format!("trace-1-{current}")).unwrap());
+    assert!(ui.click("move-0").unwrap());
+    assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
+    ui.click("undo-chart").unwrap();
+    assert!(ui.click("menu-1").unwrap());
+    key(&mut ui, rxui::KeyboardKey::Escape);
+    assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
+    ui.click("undo-chart").unwrap();
     ui.click(format!("visible-{node}")).unwrap();
-    assert!(ui.read(|d| !d.tabs[0].work.rows[0].plotted));
+    assert!(ui.read(|d| !d.tabs[0].work.charts.visible(charts::SignalId(node))));
     ui.click(format!("stop-{node}")).unwrap();
     assert!(ui.read(|d| !d.tabs[0].work.rows[0].running()));
     ui.click(format!("remove-{node}")).unwrap();
@@ -107,7 +137,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
     let times = Arc::new(Mutex::new(Vec::new()));
     let observed = times.clone();
     let mut board = MockTarget::new("motor".parse().unwrap());
-    let desc = Descriptor::scalar(ScalarType::U64);
+    let desc = Descriptor::scalar(ScalarType::U64).with_unit(verlet_core::Unit::Count);
     let record = Descriptor::record(
         "State",
         vec![
@@ -147,6 +177,22 @@ fn shared_parent_survives_removing_both_desktop_rows() {
         .watch_with(&id, &[], WatchOptions::new(100).binding(stream))
         .unwrap();
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() >= 4));
+    let w = &mut desk.active().work;
+    let first = w.charts.list()[0].id;
+    let second = w.charts.list()[1].id;
+    let signal = charts::SignalId(w.rows[1].node);
+    let before = w.rows[1].live.clone();
+    w.charts
+        .edit(charts::Edit::Move(second, signal, Some(first)))
+        .unwrap();
+    assert_eq!(w.charts.list()[0].traces[1].side, charts::Side::Left);
+    w.charts
+        .edit(charts::Edit::Copy(first, signal, None))
+        .unwrap();
+    w.charts.undo();
+    assert_eq!(w.rows.len(), 2);
+    assert!(Arc::ptr_eq(&before.0, &w.rows[1].live.0));
+    until(&mut desk, |w| w.rows[1].live.latest() > before.latest());
     let rows = &mut desk.active().work.rows;
     let time = rows[1]
         .live
@@ -188,7 +234,7 @@ fn frozen_plot_keeps_its_snapshot_while_latest_advances() {
     let snapshot = w.rows[0].visible().clone();
     until(&mut desk, |w| w.rows[0].live.latest() > snapshot.latest());
     let w = &mut desk.active().work;
-    assert!(Rc::ptr_eq(&w.rows[0].visible().0, &snapshot.0));
+    assert!(Arc::ptr_eq(&w.rows[0].visible().0, &snapshot.0));
     w.follow();
     assert!(w.rows[0].visible().latest() > snapshot.latest());
     w.rows[0].stop();
@@ -217,7 +263,7 @@ fn failed_rate_change_keeps_reader_and_a_valid_change_replaces_it() {
     let row = &tab.work.rows[0];
     assert_eq!(row.binding.as_str(), "mock");
     assert_eq!(row.clock, ClockSource::Host);
-    assert!(row.plotted && row.live.0.is_empty());
+    assert!(tab.work.charts.visible(charts::SignalId(idx)) && row.live.0.is_empty());
     until(&mut desk, |w| w.rows[0].live.latest().is_some());
 }
 
@@ -322,6 +368,16 @@ fn playback_projects_record_fields_and_seeks_on_a_separate_clock() {
     let (window, _) = p.window(ClockSource::Target, 0);
     let data = p.history(&p.tracks[1], window);
     assert!(matches!(&data.0[0],WatchEvent::Sample(s) if s.value==Value::F32(1.5)));
+    let first = p.charts.list()[0].id;
+    p.charts
+        .edit(charts::Edit::Place(p.source(1), Some(first)))
+        .unwrap();
+    assert!(Arc::ptr_eq(&data.0, &p.history(&p.tracks[1], window).0));
+    let shifted = plot::Window {
+        start: window.start + 1,
+        ..window
+    };
+    assert!(!Arc::ptr_eq(&data.0, &p.history(&p.tracks[1], shifted).0));
     let now = Instant::now();
     p.seek(0);
     p.step(crate::media::Step::Next, now);
@@ -383,11 +439,55 @@ fn native_controls_for_offline_replay() {
     assert!(ui.read(|d| d.media.files[0].looping));
     ui.click("timeline").unwrap();
     ui.click("track-2").unwrap();
-    assert!(ui.read(|d| d.media.files[0].tracks[2].visible));
+    assert!(ui.read(|d| d.media.files[0].charts.visible(charts::SignalId(2))));
     ui.resize([960, 660]);
+    assert!(ui.click("add-trace-1").unwrap());
+    assert!(ui.click("place-1").unwrap());
+    assert!(ui.click("trace-1-1").unwrap());
+    assert!(ui.click("copy-0").unwrap());
+    assert_eq!(ui.read(|d| d.media.files[0].charts.list().len()), 4);
+    ui.click("undo-chart").unwrap();
+    assert_eq!(ui.read(|d| d.media.files[0].charts.list().len()), 3);
+    assert!(ui.click("menu-1").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("Motor".into()))
+        .unwrap();
+    assert!(ui.click("rename").unwrap());
+    assert_eq!(
+        ui.read(|d| d.media.files[0].charts.list()[0].name()),
+        "Motor"
+    );
     ui.click("play").unwrap();
     ui.render().unwrap();
     ui.click("close-file").unwrap();
     assert!(ui.read(|d| d.media.files.is_empty() && d.tabs.is_empty()));
     ui.render().unwrap();
+}
+
+#[test]
+fn changing_clocks_requires_splitting_the_overlay_first() {
+    let mut desk = demo_desk();
+    let tab = desk.active();
+    let w = &mut tab.work;
+    let first = w.charts.list()[0].id;
+    let current = w.source(&w.rows[1]);
+    w.charts
+        .edit(charts::Edit::Place(current.clone(), Some(first)))
+        .unwrap();
+    let speed = tab.selected.unwrap();
+    tab.route = Some("mock".parse().unwrap());
+    tab.rate = "50".into();
+    desk.watch(speed, false);
+    let tab = desk.active();
+    assert!(tab.error.as_ref().unwrap().contains("Split"));
+    assert_eq!(tab.work.row(speed).unwrap().clock, ClockSource::Target);
+    assert!(tab.work.row(speed).unwrap().running());
+    tab.work
+        .charts
+        .edit(charts::Edit::Move(first, current.id, None))
+        .unwrap();
+    desk.watch(speed, false);
+    let w = &desk.active().work;
+    assert_eq!(w.charts.list()[0].clock, ClockSource::Host);
+    assert!(!w.charts.can_undo());
+    assert!(w.charts.list()[0].placement(&current).is_err());
 }

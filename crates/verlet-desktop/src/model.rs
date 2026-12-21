@@ -1,8 +1,9 @@
 use crate::{
+    charts::{Charts, Edit, SignalId, Source},
     plot::Window,
     reader::{Buffer, Pump, WINDOW_US, time},
 };
-use std::rc::Rc;
+use std::sync::Arc;
 use verlet_core::{
     Acquisition, Availability, BindingId, CapabilityId, ClockSource, Descriptor, Operation,
     Selector, Session, SessionId, Type, WatchEvent, WatchOptions,
@@ -103,7 +104,7 @@ fn add(nodes: &mut Vec<Node>, parent: Option<Index>, name: String) -> Index {
 }
 
 #[derive(Default, Clone)]
-pub struct Snapshot(pub Rc<[WatchEvent]>);
+pub struct Snapshot(pub Arc<[WatchEvent]>);
 
 impl Snapshot {
     pub fn latest(&self) -> Option<u64> {
@@ -113,7 +114,6 @@ impl Snapshot {
 
 pub struct Row {
     pub node: Index,
-    pub plotted: bool,
     pub options: WatchOptions,
     pub binding: BindingId,
     pub clock: ClockSource,
@@ -160,8 +160,7 @@ pub struct Workspace {
     pub span: u64,
     pub host_offset: u64,
     pub target_offset: u64,
-    // A stopped trace has its own time origin.
-    pub cursor: Option<(ClockSource, f64, Option<Index>)>,
+    pub charts: Charts,
     pub dragging: Option<u64>,
 }
 
@@ -176,7 +175,7 @@ impl Workspace {
             span: 5_000_000,
             host_offset: 0,
             target_offset: 0,
-            cursor: None,
+            charts: Charts::default(),
             dragging: None,
         };
         for field in ["speed", "current"] {
@@ -197,10 +196,11 @@ impl Workspace {
                         .parse()
                         .map_err(|e: verlet_core::Error| e.to_string())?,
                 ),
-                true,
+                false,
                 pump,
             )?;
         }
+        workspace.charts = Charts::new(workspace.rows.iter().map(|r| workspace.source(r)));
         Ok(workspace)
     }
 
@@ -208,19 +208,40 @@ impl Workspace {
         self.rows.iter().find(|r| r.node == index)
     }
 
+    pub fn source(&self, row: &Row) -> Source {
+        Source {
+            id: SignalId(row.node),
+            clock: row.clock,
+            unit: self.nodes[row.node]
+                .signal
+                .as_ref()
+                .expect("watched scalar")
+                .descriptor
+                .unit
+                .clone(),
+        }
+    }
+
+    pub fn remove(&mut self, node: Index) {
+        self.charts.forget(SignalId(node));
+        self.rows.retain(|r| r.node != node);
+    }
+
     pub fn watch(
         &mut self,
         index: Index,
         options: WatchOptions,
-        plotted: bool,
+        plot: bool,
         pump: &Pump,
     ) -> Result<(), String> {
         let signal = self.nodes[index].signal.as_ref().ok_or("Select a scalar")?;
-        if let Some(row) = self.rows.iter_mut().find(|r| r.node == index)
+        if let Some(row) = self.row(index)
             && row.running()
             && row.options == options
         {
-            row.plotted |= plotted;
+            if plot {
+                self.charts.edit(Edit::Plot(self.source(row)))?;
+            }
             return Ok(());
         }
         // Resolve and attach before retiring the old reader. A failed edit
@@ -229,19 +250,26 @@ impl Workspace {
             .session
             .watch_with(&signal.id, &signal.selection, options.clone())
             .map_err(|e| e.to_string())?;
+        let clock = watch.clock_source();
+        self.charts.validate_clock(SignalId(index), clock)?;
         let replacement = Row {
             node: index,
-            plotted,
             options,
             binding: watch.binding().id.clone(),
-            clock: watch.clock_source(),
+            clock,
             acquisition: watch.acquisition(),
             live: Snapshot::default(),
             frozen: None,
             failure: None,
             buffer: Some(pump.subscribe(watch)?),
         };
+        if plot {
+            self.charts.edit(Edit::Plot(self.source(&replacement)))?;
+        }
         if let Some(row) = self.rows.iter_mut().find(|r| r.node == index) {
+            if row.clock != clock {
+                self.charts.rebind(SignalId(index), clock);
+            }
             *row = replacement;
         } else {
             self.rows.push(replacement);
@@ -291,7 +319,7 @@ impl Workspace {
         self.frozen = false;
         self.host_offset = 0;
         self.target_offset = 0;
-        self.cursor = None;
+        self.charts.cursor = None;
         self.dragging = None;
     }
 

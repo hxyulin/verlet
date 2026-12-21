@@ -1,6 +1,7 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::{
     Desk, Tab,
+    charts::{Charts, SignalId, Source},
     model::Snapshot,
     plot::Window,
     reader::{LIMIT, time},
@@ -222,7 +223,7 @@ pub struct Track {
     pub name: String,
     pub descriptor: Descriptor,
     pub selection: Vec<Selector>,
-    pub visible: bool,
+    cache: std::cell::RefCell<Option<(Window, Snapshot)>>,
 }
 
 pub enum Step {
@@ -236,7 +237,7 @@ pub struct Playback {
     pub tracks: Vec<Track>,
     by_stream: Vec<Vec<usize>>,
     pub search: String,
-    pub cursor: Option<(verlet_core::ClockSource, f64)>,
+    pub charts: Charts,
     pub speed: f64,
     pub span: u64,
     pub looping: bool,
@@ -275,7 +276,7 @@ impl Playback {
         let end = recording.duration_us();
         let span = end.clamp(100_000, 5_000_000);
         let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
-        Ok(Self {
+        let mut playback = Self {
             name: path
                 .file_name()
                 .unwrap_or_default()
@@ -284,7 +285,7 @@ impl Playback {
             recording,
             tracks,
             by_stream,
-            cursor: None,
+            charts: Charts::default(),
             search: String::new(),
             speed: 1.,
             span,
@@ -293,7 +294,27 @@ impl Playback {
             end,
             anchor,
             started: None,
-        })
+        };
+        playback.charts =
+            Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
+        Ok(playback)
+    }
+
+    pub fn source(&self, i: usize) -> Source {
+        let t = &self.tracks[i];
+        Source {
+            id: SignalId(i),
+            clock: self.recording.streams()[t.stream].clock,
+            unit: t.descriptor.unit.clone(),
+        }
+    }
+
+    pub fn release_hidden(&self) {
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.cache.borrow().is_some() && !self.charts.visible(SignalId(i)) {
+                t.cache.take();
+            }
+        }
     }
 
     pub fn position(&self, now: Instant) -> u64 {
@@ -386,12 +407,17 @@ impl Playback {
     }
 
     pub fn history(&self, track: &Track, window: Window) -> Snapshot {
+        if let Some((cached, data)) = &*track.cache.borrow()
+            && *cached == window
+        {
+            return data.clone();
+        }
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
         let start = indices.partition_point(|&i| time(&all[i].observation) < window.start);
         let end = indices.partition_point(|&i| time(&all[i].observation) <= window.at(1.));
         let indices = &indices[start..end.min(start + LIMIT)];
-        Snapshot(
+        let data = Snapshot(
             indices
                 .iter()
                 .map(|&i| {
@@ -420,7 +446,9 @@ impl Playback {
                     }
                 })
                 .collect(),
-        )
+        );
+        track.cache.replace(Some((window, data.clone())));
+        data
     }
 }
 
@@ -463,7 +491,7 @@ fn flatten(
             name,
             selection: path.clone(),
             descriptor: d.clone(),
-            visible: out.len() < 2,
+            cache: Default::default(),
         }),
     }
     Ok(())

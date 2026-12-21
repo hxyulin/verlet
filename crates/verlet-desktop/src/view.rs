@@ -1,20 +1,20 @@
+mod charts;
 mod playback;
 use crate::{
     Desk, Tab,
+    charts::{Edit, SignalId},
     model::{Index, Row},
-    plot::{Color, Plot, Window, nearest},
-    reader::WINDOW_US,
+    plot::Color,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, Element, FontFamily, FontWeight, HoverEvent, Icon, IntoElement,
-    Key, KeyInput, KeyboardKey, PointerButton, PointerInput, ResizeEvent, TextAlign,
-    TextChangeEvent, TextOverflow, ThemeColor as C, TreeProposal, View, ViewContext, WheelInput,
-    button, choice, column, custom, icon, icon_button, label, rgb8, row, segmented, select_keyed,
-    split_column, split_row,
+    ButtonVariant, ChoiceEvent, Element, FontFamily, FontWeight, Icon, IntoElement, Key, KeyInput,
+    KeyboardKey, ResizeEvent, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
+    TreeProposal, View, ViewContext, button, choice, column, icon, icon_button, label, rgb8, row,
+    segmented, select_keyed, split_column, split_row,
     taffy::prelude::{AlignItems, JustifyContent},
     text_input, virtual_list, virtual_tree,
 };
-use verlet_core::{ClockSource, Limits, WatchEvent};
+use verlet_core::{Limits, WatchEvent};
 
 type Ui<'a, 'b> = &'a ViewContext<'b, Desk>;
 
@@ -516,6 +516,7 @@ impl Tab {
         let table = virtual_list(self.work.rows.len(), 38., &self.table, cx, |i| {
             let r = &self.work.rows[i];
             let idx = r.node;
+            let visible = self.work.charts.visible(SignalId(idx));
             let node = &self.work.nodes[idx];
             let desc = &node.signal.as_ref().expect("watched scalar").descriptor;
             let value = match r.live.0.last() {
@@ -580,14 +581,14 @@ impl Tab {
                     .width(92.)
                     .gap(1.)
                     .child(
-                        icon_button(if r.plotted { Icon::EYE } else { Icon::EYE_OFF })
+                        icon_button(if visible { Icon::EYE } else { Icon::EYE_OFF })
                             .key(format!("visible-{idx}"))
-                            .accessibility_label(if r.plotted { "Hide plot" } else { "Show plot" })
+                            .accessibility_label(if visible { "Hide plot" } else { "Show plot" })
                             .on_click(cx.listener(move |app, _, _| {
-                                if let Some(row) =
-                                    app.active().work.rows.iter_mut().find(|r| r.node == idx)
-                                {
-                                    row.plotted = !row.plotted;
+                                let w = &app.active().work;
+                                if let Some(r) = w.row(idx) {
+                                    let source = w.source(r);
+                                    app.edit_chart(Edit::ToggleSignal(source));
                                 }
                             })),
                     )
@@ -620,9 +621,7 @@ impl Tab {
                         icon_button(Icon::X)
                             .key(format!("remove-{idx}"))
                             .accessibility_label("Remove watch")
-                            .on_click(cx.listener(move |app, _, _| {
-                                app.active().work.rows.retain(|r| r.node != idx)
-                            })),
+                            .on_click(cx.listener(move |app, _, _| app.active().work.remove(idx))),
                     ),
             )
         });
@@ -672,198 +671,6 @@ impl Tab {
                 })
                 .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze())),
             );
-        let mut lanes = grow(
-            column()
-                .fill_width()
-                .scroll_y()
-                .gap(10.)
-                .padding_x(16.)
-                .padding_y(8.),
-        );
-        if !work.rows.iter().any(|r| r.plotted) {
-            lanes = lanes
-                .justify_content(JustifyContent::CENTER)
-                .align_items(AlignItems::CENTER)
-                .child(heading("No visible plots"))
-                .child(small(
-                    "Choose Plot in the browser or show a trace in Watches.",
-                ));
-        }
-        for clock in [ClockSource::Target, ClockSource::Host] {
-            let rows = || work.rows.iter().filter(|r| r.plotted && r.clock == clock);
-            let latest = rows()
-                .filter(|r| r.running())
-                .filter_map(|r| r.visible().latest())
-                .max()
-                .unwrap_or_default();
-            for row in rows() {
-                let end = if row.running() {
-                    latest
-                } else {
-                    row.visible().latest().unwrap_or_default()
-                };
-                let window = Window::new(end, work.span, work.offset(clock));
-                lanes = lanes.child(self.lane(cx, row, window, end));
-            }
-        }
-        panel().child(toolbar).child(lanes)
-    }
-
-    fn lane(&self, cx: Ui<'_, '_>, r: &Row, window: Window, end: u64) -> Element {
-        let color = ink(r.node, cx);
-        let clock = r.clock;
-        let node = &self.work.nodes[r.node];
-        let desc = &node.signal.as_ref().expect("plotted scalar").descriptor;
-        let unit = desc
-            .unit
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let snapshot = r.visible();
-        let isolated = (!r.running()).then_some(r.node);
-        let cursor = self
-            .work
-            .cursor
-            .filter(|(c, _, source)| *c == clock && *source == isolated)
-            .map(|(_, f, _)| f);
-        let plot = Plot::new(
-            snapshot.clone(),
-            window,
-            color,
-            cx.theme().color(C::Divider),
-            cx.theme().color(C::Warning),
-            cursor,
-        );
-        let axis = plot.axis;
-        let event = match cursor {
-            Some(f) => nearest(&snapshot.0, window.at(f)),
-            None => plot.last(),
-        };
-        let reading = match event {
-            Some(WatchEvent::Sample(s)) => {
-                format!("{} {unit}   ·   {:.3} s", s.value, s.time_us as f64 / 1e6)
-            }
-            Some(WatchEvent::Gap { count, reason, .. }) => format!("Gap ×{count} · {reason}"),
-            None => "—".into(),
-        };
-        let mut header = line()
-            .fill_width()
-            .child(row().size(16., 3.).radius(1.5).background(color))
-            .child(heading(node.path.clone()))
-            .child(small(format!("{clock} clock")));
-        if !r.running() {
-            header = header.child(small(status(r)));
-        }
-        if axis.base != 0 {
-            header = header.child(mono(format!("Δ from {}", axis.base)));
-        }
-        header = header.child(spacer()).child(mono(reading));
-        let graph = grow(custom(plot))
-            .fill_height()
-            .clip()
-            .focusable(true)
-            .key(format!("chart-{}", r.node))
-            .accessibility_label(format!("{} {unit} over time", node.path))
-            .on_key_down(cx.listener(|app, e: &KeyInput, _| {
-                if e.event.key == KeyboardKey::Space && !e.event.repeat {
-                    app.active().work.toggle_freeze();
-                    e.prevent_default();
-                }
-            }))
-            .on_pointer_down(cx.listener(move |app, e: &PointerInput, _| {
-                if e.button == Some(PointerButton::Primary) {
-                    let w = &mut app.active().work;
-                    w.dragging = Some(w.offset(clock));
-                    w.cursor = Some((clock, fraction(e), isolated));
-                    e.capture_pointer();
-                    e.focus();
-                }
-            }))
-            .on_pointer_move(cx.listener(move |app, e: &PointerInput, _| {
-                let w = &mut app.active().work;
-                w.cursor = Some((clock, fraction(e), isolated));
-                if let Some(origin) = w.dragging
-                    && let Some(delta) = e.drag_delta()
-                    && delta[0].abs() > 2.
-                {
-                    w.freeze();
-                    let shift = (delta[0] / e.bounds.width.max(1.) * w.span as f32) as i64;
-                    w.pan(clock, end, origin.saturating_add_signed(shift));
-                }
-            }))
-            .on_pointer_up(cx.listener(|app, _, _| app.active().work.dragging = None))
-            .on_pointer_cancel(cx.listener(|app, _, _| app.active().work.dragging = None))
-            .on_hover(cx.listener(|app, e: &HoverEvent, _| {
-                let w = &mut app.active().work;
-                if !e.hovered && !w.frozen {
-                    w.cursor = None;
-                }
-            }))
-            .on_wheel(cx.listener(move |app, e: &WheelInput, _| {
-                if e.delta[1] == 0. {
-                    return;
-                }
-                let w = &mut app.active().work;
-                let pivot = cursor.unwrap_or(0.5);
-                let span = ((w.span as f64) * (f64::from(e.delta[1]) * 0.005).exp())
-                    .clamp(100_000., WINDOW_US as f64) as u64;
-                w.zoom(clock, end, pivot, span);
-                e.prevent_default();
-            }));
-        chart(r.node, header, graph, axis, window)
-    }
-}
-
-fn chart(
-    key: usize,
-    header: Element,
-    graph: Element,
-    axis: crate::plot::Axis,
-    window: Window,
-) -> Element {
-    let labels = column()
-        .width(64.)
-        .fill_height()
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children([axis.high, (axis.high + axis.low) / 2., axis.low].map(|v| {
-            mono(tick(v))
-                .font_size(11.)
-                .color(C::TextMuted)
-                .text_align(TextAlign::Right)
-        }));
-    let ticks = line()
-        .fill_width()
-        .padding_left(72.)
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=4).map(|i| {
-            let us = window.at(i as f64 / 4.);
-            mono(format!("{:.3} s", us as f64 / 1e6))
-                .font_size(11.)
-                .color(C::TextMuted)
-        }));
-    column()
-        .fill_width()
-        .flex_grow(1.)
-        .flex_basis(0.)
-        .min_height(148.)
-        .gap(6.)
-        .key(key)
-        .child(header)
-        .child(grow(line().fill_width()).child(labels).child(graph))
-        .child(ticks)
-}
-
-fn fraction(e: &PointerInput) -> f64 {
-    f64::from((e.local_position[0] / e.bounds.width.max(1.)).clamp(0., 1.))
-}
-
-fn tick(n: f64) -> String {
-    if n.abs() >= 1e5 || (n != 0. && n.abs() < 0.001) {
-        format!("{n:.1e}")
-    } else {
-        format!("{n:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into()
+        charts::Board::Live(work).view(cx, toolbar)
     }
 }

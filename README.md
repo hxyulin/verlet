@@ -14,9 +14,9 @@ cargo run -p verlet-desktop --features mock
 ```
 
 The [native desktop app](docs/desktop.md) opens a mock session with live speed
-and current plots. Search for `temperature` and choose **Plot** to add a third
-trace. **Freeze** holds the plots while **Latest** keeps updating. Choose
-**Live** to follow incoming samples again.
+and current charts. Choose **+ Trace** on the speed chart and select current
+to overlay it on the right axis. **Freeze** holds the charts while **Latest**
+keeps updating. Choose **Live** to follow incoming samples again.
 
 The desktop can record mock sessions and open completed Verlet recordings.
 Use the CLI or Rust API for firmware inspection and live probes.
@@ -306,6 +306,7 @@ cargo test --workspace --all-features --locked
 - [Architecture and platform priorities](docs/architecture.md)
 - [MCAP recording and playback](docs/recording.md)
 - [Desktop application design](docs/desktop.md)
+- [Proposed workspaces](docs/workspaces.md) and [chart interactions](docs/charts.md)
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)
 - [Live memory watches with probe-rs](docs/probe-rs.md)

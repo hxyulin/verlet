@@ -1,4 +1,5 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
+mod charts;
 mod media;
 mod model;
 mod plot;
@@ -192,8 +193,7 @@ impl Desk {
                 binding: tab.route.clone(),
                 clock: None,
             };
-            let plotted = plot || tab.work.row(index).is_some_and(|r| r.plotted);
-            tab.work.watch(index, options, plotted, &self.pump)
+            tab.work.watch(index, options, plot, &self.pump)
         })();
         tab.error = result.err();
     }

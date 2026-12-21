@@ -1,5 +1,3 @@
-use std::fmt;
-
 use crate::TargetId;
 
 /// A discovered target and the connection through which it was found.
@@ -49,29 +47,8 @@ pub enum Transport {
     Swd,
 }
 
-impl fmt::Display for Device {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Probe => "probe",
-            Self::Mock => "mock",
-        })
-    }
-}
+wire_names!(Device, Probe => "probe", Mock => "mock");
 
-impl fmt::Display for Interface {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Debug => "debug",
-            Self::Virtual => "virtual",
-        })
-    }
-}
+wire_names!(Interface, Debug => "debug", Virtual => "virtual");
 
-impl fmt::Display for Transport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Swd => "swd",
-            Self::InProcess => "in-process",
-        })
-    }
-}
+wire_names!(Transport, Swd => "swd", InProcess => "in-process");

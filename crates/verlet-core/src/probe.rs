@@ -427,6 +427,15 @@ pub struct ProbeMemory {
     port: u8,
 }
 
+impl std::fmt::Debug for ProbeMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeMemory")
+            .field("chip", &self.chip.name)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ProbeMemory {
     pub fn new(target_name: &str) -> Result<Self, Error> {
         let chip = Registry::from_builtin_families()

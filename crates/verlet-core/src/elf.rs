@@ -212,7 +212,7 @@ pub fn hex(bytes: &[u8]) -> String {
     use fmt::Write;
     let mut text = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        write!(text, "{b:02x}").unwrap();
+        write!(text, "{b:02x}").expect("writing hex digits to a String cannot fail");
     }
     text
 }
@@ -301,6 +301,15 @@ pub struct ElfIndex {
     definitions: HashMap<Definition, usize>,
     qualified: HashMap<String, Vec<usize>>,
     linkage: HashMap<Vec<u8>, Vec<usize>>,
+}
+
+impl std::fmt::Debug for ElfIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElfIndex")
+            .field("artifact", &self.artifact)
+            .field("symbols", &self.roots.len())
+            .finish_non_exhaustive()
+    }
 }
 
 fn extent(start: u64, len: u64) -> Result<Range<u64>, Error> {

@@ -1,4 +1,8 @@
-use super::*;
+use super::motor_config;
+use crate::{
+    Binding, BindingId, CallError, Capability, ClockSource, Descriptor, Error, Field, MockHandlers,
+    MockTarget, Operation, Role, ScalarType, Signature, SourceError, Unit, Value,
+};
 use std::sync::{Arc, Mutex};
 
 const TICKS: u64 = 1500;
@@ -34,7 +38,10 @@ impl Controller {
         }
         let index = (tick % TICKS) as usize;
         while self.speed.len() <= index {
-            let speed = *self.speed.last().unwrap();
+            let speed = *self
+                .speed
+                .last()
+                .expect("each trial retains its initial speed");
             let error = COMMAND - speed;
             let u = self.kp * error + self.integral;
             if (u < 20.0 || error < 0.0) && (u > -20.0 || error > 0.0) {
@@ -135,7 +142,12 @@ pub fn tuning_target() -> Result<MockTarget, Error> {
         ),
         &[Operation::Read, Operation::Subscribe],
         MockHandlers::default()
-            .sample(move |us| sample.lock().unwrap().state(us))
+            .sample(move |us| {
+                sample
+                    .lock()
+                    .map_err(|_| SourceError::Failed("controller lock poisoned".into()))?
+                    .state(us)
+            })
             .subscriptions([Binding::stream(
                 telemetry.clone(),
                 1000,
@@ -153,20 +165,26 @@ pub fn tuning_target() -> Result<MockTarget, Error> {
         ),
         &[Operation::Read, Operation::Write],
         MockHandlers::default()
-            .sample(move |_| Ok(read.lock().unwrap().config()))
+            .sample(move |_| {
+                Ok(read
+                    .lock()
+                    .map_err(|_| SourceError::Failed("controller lock poisoned".into()))?
+                    .config())
+            })
             .write_at(move |us, value| {
                 let Value::Record(fields) = value else {
-                    unreachable!()
+                    return Err(CallError::Rejected("expected a gain record".into()));
                 };
-                let (Value::F32(kp), Value::F32(ki)) = (fields["kp"].clone(), fields["ki"].clone())
+                let (Some(Value::F32(kp)), Some(Value::F32(ki))) =
+                    (fields.get("kp"), fields.get("ki"))
                 else {
-                    unreachable!()
+                    return Err(CallError::Rejected("expected f32 gains kp and ki".into()));
                 };
                 controller
                     .lock()
-                    .unwrap()
-                    .set(us, kp, ki)
-                    .map_err(|e| crate::CallError::Rejected(e.to_string()))
+                    .map_err(|_| CallError::Failed("controller lock poisoned".into()))?
+                    .set(us, *kp, *ki)
+                    .map_err(|e| CallError::Rejected(e.to_string()))
             }),
     )?;
     Ok(target)

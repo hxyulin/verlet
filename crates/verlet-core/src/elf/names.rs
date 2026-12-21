@@ -42,7 +42,7 @@ pub fn escaped(bytes: &[u8]) -> String {
             }
         }
         for byte in chunk.invalid() {
-            write!(output, "\\x{byte:02x}").unwrap();
+            write!(output, "\\x{byte:02x}").expect("writing hex digits to a String cannot fail");
         }
     }
     output

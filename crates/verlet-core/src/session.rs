@@ -483,6 +483,54 @@ pub enum WatchEvent {
     },
 }
 
+impl WatchEvent {
+    /// Source time of the sample or the first missing observation, in microseconds.
+    pub fn time_us(&self) -> u64 {
+        match self {
+            Self::Sample(sample) => sample.time_us,
+            Self::Gap { time_us, .. } => *time_us,
+        }
+    }
+
+    /// Project a recorded observation using the same rules as a live watch.
+    ///
+    /// A missing array element becomes a one-sample gap at the parent timestamp.
+    /// Existing gaps pass through unchanged, without checking the path.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidSelection`] for a missing field or incompatible step.
+    pub fn select(&self, path: &[Selector]) -> Result<Self, Error> {
+        match self {
+            Self::Sample(sample) => {
+                Self::project(sample.sequence, sample.time_us, &sample.value, path)
+            }
+            Self::Gap { .. } => Ok(self.clone()),
+        }
+    }
+
+    fn project(
+        sequence: u64,
+        time_us: u64,
+        parent: &Value,
+        path: &[Selector],
+    ) -> Result<Self, Error> {
+        match parent.select(path) {
+            Ok(value) => Ok(Self::Sample(Sample {
+                sequence,
+                time_us,
+                value: value.clone(),
+            })),
+            Err(Error::ElementAbsent { index, len }) => Ok(Self::Gap {
+                sequence,
+                time_us,
+                count: 1,
+                reason: GapReason::ElementAbsent { index, len },
+            }),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// Result of waiting on one watch cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Receive {
@@ -625,30 +673,15 @@ impl Watch {
         };
         self.cursor = slots.end;
         let sequence = slots.start - self.first_slot;
-        let (time_us, reason) = match record {
-            Record::Gap(reason) => (None, reason),
+        let reason = match record {
+            Record::Gap(reason) => reason,
             Record::Observed { time_us, value } => {
-                // An absent selection also reports the parent observation time.
                 self.last_observation_us = time_us;
-                match value.select(&self.selection).cloned() {
-                    Ok(value) => {
-                        return Ok(Receive::Event(WatchEvent::Sample(Sample {
-                            sequence,
-                            time_us,
-                            value,
-                        })));
-                    }
-                    // The parent was observed, so keep its actual time.
-                    Err(Error::ElementAbsent { index, len }) => {
-                        (Some(time_us), GapReason::ElementAbsent { index, len })
-                    }
-                    Err(error) => return Err(error),
-                }
+                return WatchEvent::project(sequence, time_us, &value, &self.selection)
+                    .map(Receive::Event);
             }
         };
-        let time_us = time_us
-            .or_else(|| timing.time_us(slots.start))
-            .ok_or(Error::TimeOverflow)?;
+        let time_us = timing.time_us(slots.start).ok_or(Error::TimeOverflow)?;
         // A blocking read may span later deadlines. Keep those slots and
         // counts, but never send this reader back before its last sample.
         let time_us = match timing {
@@ -691,6 +724,47 @@ mod tests {
             panic!("missing sample")
         };
         sample
+    }
+
+    #[test]
+    fn replay_selection_keeps_exact_values_and_loss_boundaries() {
+        let event = WatchEvent::Sample(Sample {
+            sequence: 17,
+            time_us: 91,
+            value: Value::Array(vec![Value::U64(u64::MAX)]),
+        });
+        assert_eq!(event.select(&[]).unwrap(), event);
+        assert_eq!(
+            event.select(&[Selector::Index(0)]).unwrap(),
+            WatchEvent::Sample(Sample {
+                sequence: 17,
+                time_us: 91,
+                value: Value::U64(u64::MAX),
+            })
+        );
+        let absent = event.select(&[Selector::Index(1)]).unwrap();
+        assert_eq!(
+            absent,
+            WatchEvent::Gap {
+                sequence: 17,
+                time_us: 91,
+                count: 1,
+                reason: GapReason::ElementAbsent { index: 1, len: 1 },
+            }
+        );
+        assert_eq!(absent.time_us(), event.time_us());
+        let field = Selector::Field("speed".into());
+        assert_eq!(
+            event.select(std::slice::from_ref(&field)),
+            Err(Error::InvalidSelection(field.clone()))
+        );
+        let gap = WatchEvent::Gap {
+            sequence: 18,
+            time_us: 105,
+            count: 9,
+            reason: GapReason::BufferOverrun,
+        };
+        assert_eq!(gap.select(&[field]).unwrap(), gap);
     }
 
     #[test]

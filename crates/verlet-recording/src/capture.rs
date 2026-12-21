@@ -45,6 +45,15 @@ pub struct Capture {
     journal: WriteJournal,
 }
 
+impl std::fmt::Debug for Capture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Capture")
+            .field("target", &self.target)
+            .field("channels", &self.channels.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// What may still be written before the file outgrows the player.
 struct Budget {
     bytes: usize,

@@ -143,7 +143,7 @@ fn replay_reads_the_index_at_the_source_time_in_both_directions() {
         .signal
         .unwrap()];
     let at = desk.chart_board().pose().at.unwrap();
-    let time = |at| file.event_at(yaw, at).as_ref().map(crate::reader::time);
+    let time = |at| file.event_at(yaw, at).as_ref().map(WatchEvent::time_us);
     assert_eq!(time(at), Some(at));
     assert!(time(at - 1).unwrap() < at);
     assert_eq!(time(0).filter(|&t| t > 0), None);

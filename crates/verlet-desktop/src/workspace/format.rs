@@ -150,11 +150,9 @@ impl Request {
         }
     }
     pub fn domain(&self) -> Result<ClockSource, String> {
-        match self.clock.as_str() {
-            "host" => Ok(ClockSource::Host),
-            "target" => Ok(ClockSource::Target),
-            _ => Err("expected host or target clock".into()),
-        }
+        self.clock
+            .parse()
+            .map_err(|_| "expected host or target clock".into())
     }
     pub fn options(&self) -> Result<WatchOptions, String> {
         Ok(WatchOptions {

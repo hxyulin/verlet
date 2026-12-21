@@ -379,7 +379,7 @@ impl<'a> Events<'a> {
     }
     pub fn partition(self, predicate: impl Fn(u64) -> bool) -> usize {
         match self {
-            Self::Raw(v) => v.partition_point(|e| predicate(crate::reader::time(e))),
+            Self::Raw(v) => v.partition_point(|e| predicate(e.time_us())),
             Self::Captured(v) => v.partition_point(|o| predicate(o.time_us)),
             Self::Derived(v, _) => v.partition_point(|o| predicate(o.time_us)),
         }

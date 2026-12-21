@@ -1,7 +1,6 @@
 //! Operation routes and subscription selection.
 
 use crate::{Availability, BindingId, CapabilityId, Error, MAX_RATE_HZ, Operation, Source};
-use std::fmt;
 
 /// How a subscription receives observations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,14 +11,7 @@ pub enum Acquisition {
     Stream,
 }
 
-impl fmt::Display for Acquisition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Poll => "poll",
-            Self::Stream => "stream",
-        })
-    }
-}
+wire_names!(Acquisition, Poll => "poll", Stream => "stream");
 
 /// Clock domain within the current connection. Both use microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,14 +22,7 @@ pub enum ClockSource {
     Target,
 }
 
-impl fmt::Display for ClockSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Host => "host",
-            Self::Target => "target",
-        })
-    }
-}
+wire_names!(ClockSource, Host => "host", Target => "target");
 
 /// Acquisition contract for one subscribe binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

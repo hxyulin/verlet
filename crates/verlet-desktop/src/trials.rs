@@ -71,20 +71,13 @@ pub struct Trial {
     pub state: State,
 }
 
-fn time(event: &WatchEvent) -> u64 {
-    match event {
-        WatchEvent::Sample(s) => s.time_us,
-        WatchEvent::Gap { time_us, .. } => *time_us,
-    }
-}
-
 /// The companion sample of the same parent observation.
 fn at(events: &[WatchEvent], us: u64, previous: Option<u64>) -> Option<&Value> {
-    let index = events.partition_point(|e| time(e) < us);
+    let index = events.partition_point(|e| e.time_us() < us);
     let WatchEvent::Sample(sample) = events.get(index)? else {
         return None;
     };
-    if sample.time_us != us || events.get(index + 1).is_some_and(|e| time(e) == us) {
+    if sample.time_us != us || events.get(index + 1).is_some_and(|e| e.time_us() == us) {
         return None;
     }
     // Readers can join a subscription at different positions. Check each
@@ -175,14 +168,14 @@ pub fn extract(columns: &Columns<'_>) -> Vec<Trial> {
         let (Some(a), Some(b)) = (column.first(), column.last()) else {
             return Vec::new();
         };
-        first = first.max(time(a));
-        last = last.min(time(b));
+        first = first.max(a.time_us());
+        last = last.min(b.time_us());
     }
     let mut open: Vec<Open> = Vec::new();
     let mut previous: Option<Frame> = None;
     let mut gains = Vec::with_capacity(columns.gains.len());
     for event in columns.response {
-        let us = time(event);
+        let us = event.time_us();
         if us < first {
             continue;
         }

@@ -2,7 +2,6 @@
 use super::{Board, C, Ui, grow, heading, ink, line, mono, panel, small, spacer};
 use crate::{
     Desk,
-    reader::time,
     rig::{
         self, AngleUnit, Channel, Evidence, Input, JOINTS, Reading, Role, Trust,
         scene::{ARM, Camera, Palette, Scene},
@@ -41,7 +40,7 @@ impl<'a> Board<'a> {
             Self::Live(w) => {
                 let r = w.row(raw)?;
                 let data = r.visible();
-                let end = at.map_or(0, |at| data.events.partition_point(|e| time(e) <= at));
+                let end = at.map_or(0, |at| data.events.partition_point(|e| e.time_us() <= at));
                 Some(Input {
                     clock: r.clock,
                     rate_hz: r.options.rate_hz,

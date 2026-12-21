@@ -199,7 +199,7 @@ pub fn trend(
     let Some(last) = snapshot.events.last() else {
         return rxui::row();
     };
-    let window = Window::new(crate::reader::time(last), span.max(1), 0);
+    let window = Window::new(last.time_us(), span.max(1), 0);
     let series = Series {
         data: History::Raw(snapshot.clone()),
         ink,

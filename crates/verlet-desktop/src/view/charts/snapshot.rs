@@ -559,7 +559,7 @@ mod tests {
         let mut file = Playback::open(&path).unwrap();
         let event = &file.recording.seek(0)[3];
         let elapsed = event.elapsed_us;
-        let time = crate::reader::time(&event.observation);
+        let time = event.observation.time_us();
         file.seek(elapsed);
         desk.media.files.push(file);
         desk.media.selected = Some(0);

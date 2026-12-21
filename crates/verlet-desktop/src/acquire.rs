@@ -4,7 +4,7 @@
 use crate::{
     history::Event,
     model::{Index, Snapshot},
-    reader::{History, LIMIT, WINDOW_US, time},
+    reader::{History, LIMIT, WINDOW_US},
     trigger::{Detector, Edge, Hit},
 };
 use std::{
@@ -132,22 +132,22 @@ impl Collector {
             }
             Some(seen) => (seen - first) as usize,
             None => {
-                let from = history.events.partition_point(|e| time(e) < start);
+                let from = history.events.partition_point(|e| e.time_us() < start);
                 self.before_us = from
                     .checked_sub(1)
-                    .map(|i| time(&history.events[i]))
+                    .map(|i| history.events[i].time_us())
                     .or(history.before_us);
                 // The history must reach back to the start, and nothing
                 // inside the window may have been evicted.
                 self.covered = match self.before_us {
                     Some(us) => us < start,
-                    None => history.events.front().is_some_and(|e| time(e) == start),
+                    None => history.events.front().is_some_and(|e| e.time_us() == start),
                 };
                 from
             }
         };
         for event in history.events.range(from..) {
-            let at = time(event);
+            let at = event.time_us();
             if at > end {
                 self.tail = Some(Tail::Complete);
                 break;
@@ -514,7 +514,12 @@ mod tests {
     }
 
     fn times(trace: &Trace) -> Vec<u64> {
-        trace.snapshot.events.iter().map(time).collect()
+        trace
+            .snapshot
+            .events
+            .iter()
+            .map(WatchEvent::time_us)
+            .collect()
     }
 
     fn rising(level: i128, hysteresis: i128) -> Edge {

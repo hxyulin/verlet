@@ -31,6 +31,8 @@ pub enum SessionState {
     Closing,
 }
 
+wire_names!(SessionState, Running => "running", Closing => "closing");
+
 /// A discovery snapshot. Retaining it cannot keep the attachment alive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {

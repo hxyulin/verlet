@@ -148,16 +148,24 @@ impl WriteJournal {
         Self { shared, id }
     }
 
+    fn with_pending<T>(&self, read: impl FnOnce(&mut Pending) -> T) -> T {
+        self.shared.journal(|journal| {
+            let pending = journal
+                .readers
+                .get_mut(&self.id)
+                .expect("only dropping this handle removes its journal reader");
+            read(pending)
+        })
+    }
+
     /// Takes the next write or loss report without waiting.
     pub fn poll(&mut self) -> Option<WriteEvent> {
-        self.shared
-            .journal(|j| j.readers.get_mut(&self.id).unwrap().poll())
+        self.with_pending(Pending::poll)
     }
 
     /// Takes only events already waiting, so new writes cannot extend a batch.
     pub fn drain(&mut self) -> Vec<WriteEvent> {
-        self.shared.journal(|j| {
-            let pending = j.readers.get_mut(&self.id).unwrap();
+        self.with_pending(|pending| {
             let mut events =
                 Vec::with_capacity(pending.entries.len() + usize::from(pending.missed > 0));
             while let Some(event) = pending.poll() {

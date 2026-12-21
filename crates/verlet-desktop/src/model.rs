@@ -1,7 +1,7 @@
 use crate::{
     charts::{Charts, Edit, SignalId, Source},
     plot::Window,
-    reader::{Buffer, Pump, WINDOW_US, time},
+    reader::{Buffer, Pump, WINDOW_US},
 };
 use std::sync::Arc;
 use verlet_core::{
@@ -145,7 +145,7 @@ impl Snapshot {
     }
 
     pub fn latest(&self) -> Option<u64> {
-        self.events.last().map(time)
+        self.events.last().map(WatchEvent::time_us)
     }
 }
 

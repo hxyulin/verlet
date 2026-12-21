@@ -270,7 +270,6 @@ mod tests {
     use crate::{
         Desk, Tab,
         acquire::{Anchor, Tail},
-        reader::time,
         tests::{demo_desk, until},
     };
     use std::time::{Duration, Instant};
@@ -360,7 +359,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .map(time)
+                    .map(WatchEvent::time_us)
                     .all(|us| us >= capture.start_us && us <= capture.end_us)
             );
             assert!(Arc::ptr_eq(&row.visible().events, events));

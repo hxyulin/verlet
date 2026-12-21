@@ -15,16 +15,7 @@ pub enum Operation {
     Invoke,
 }
 
-impl fmt::Display for Operation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Read => "read",
-            Self::Subscribe => "subscribe",
-            Self::Write => "write",
-            Self::Invoke => "invoke",
-        })
-    }
-}
+wire_names!(Operation, Read => "read", Subscribe => "subscribe", Write => "write", Invoke => "invoke");
 
 /// Provider supplying an operation binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +26,7 @@ pub enum Source {
     Memory,
 }
 
-impl fmt::Display for Source {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Memory => "memory",
-            Self::Mock => "mock",
-        })
-    }
-}
+wire_names!(Source, Memory => "memory", Mock => "mock");
 
 /// Readiness of one operation through one source.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -235,13 +235,13 @@ pub(super) fn summary(
     driver: &[verlet_core::WatchEvent],
     window: super::Window,
 ) -> Vec<String> {
-    use crate::{history::History, reader::time};
+    use crate::history::History;
     use verlet_desktop::derived::Match;
     let History::Derived(data) = result else {
         return vec![];
     };
-    let first = driver.partition_point(|e| time(e) < window.start);
-    let end = driver.partition_point(|e| time(e) <= window.at(1.));
+    let first = driver.partition_point(|e| e.time_us() < window.start);
+    let end = driver.partition_point(|e| e.time_us() <= window.at(1.));
     data.series.matches.iter().map(|m| {
         let (mut exact, mut held, mut missed, mut pending, mut oldest) = (0,0,0,0,0);
         for decision in &m.positions[first..end] {

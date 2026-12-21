@@ -37,6 +37,31 @@
 //! # }
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
+// Define each protocol spelling once. The exhaustive Display match makes
+// adding a variant without a spelling a compile error.
+macro_rules! wire_names {
+    ($ty:ident, $($variant:ident => $name:literal),+ $(,)?) => {
+        impl std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.pad(match self { $(Self::$variant => $name,)+ })
+            }
+        }
+
+        impl std::str::FromStr for $ty {
+            type Err = crate::Error;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    $($name => Ok(Self::$variant),)+
+                    _ => Err(crate::Error::InvalidMetadata(stringify!($ty))),
+                }
+            }
+        }
+    };
+}
+
 mod binding;
 mod capability;
 mod catalog;
@@ -79,3 +104,35 @@ pub use session::{
 };
 pub use target::{Connection, Device, Interface, Target, Transport};
 pub use value::{ScalarType, Value};
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn protocol_names_round_trip_without_aliases() {
+        fn check<T: std::fmt::Debug + std::fmt::Display + std::str::FromStr<Err = Error> + Eq>(
+            values: &[T],
+        ) {
+            for value in values {
+                let name = value.to_string();
+                assert_eq!(&name.parse::<T>().unwrap(), value);
+                assert!(name.to_uppercase().parse::<T>().is_err());
+            }
+            assert!("".parse::<T>().is_err());
+        }
+        check(&[Device::Mock, Device::Probe]);
+        check(&[Interface::Debug, Interface::Virtual]);
+        check(&[Transport::Swd, Transport::InProcess]);
+        check(&[
+            Operation::Read,
+            Operation::Subscribe,
+            Operation::Write,
+            Operation::Invoke,
+        ]);
+        check(&[Source::Memory, Source::Mock]);
+        check(&[Acquisition::Poll, Acquisition::Stream]);
+        check(&[ClockSource::Host, ClockSource::Target]);
+        check(&[SessionState::Running, SessionState::Closing]);
+    }
+}

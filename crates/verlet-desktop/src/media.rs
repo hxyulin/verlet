@@ -4,7 +4,7 @@ use crate::{
     charts::{Charts, SignalId, Source},
     model::Snapshot,
     plot::Window,
-    reader::{LIMIT, time},
+    reader::LIMIT,
     states::Timeline,
 };
 use rxui::{Context, FileDialog, Task};
@@ -17,9 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use verlet_core::{
-    ClockSource, Descriptor, GapReason, Sample, Selector, SessionId, Type, WatchEvent, WatchOptions,
-};
+use verlet_core::{ClockSource, Descriptor, Selector, SessionId, Type, WatchEvent, WatchOptions};
 use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
 
@@ -504,11 +502,11 @@ impl Playback {
             if s.clock != clock || indices.is_empty() {
                 continue;
             }
-            first = first.min(time(&all[indices[0]].observation));
-            last = last.max(time(&all[indices[indices.len() - 1]].observation));
+            first = first.min(all[indices[0]].observation.time_us());
+            last = last.max(all[indices[indices.len() - 1]].observation.time_us());
             let end = indices.partition_point(|&j| all[j].elapsed_us <= pos);
             if end > 0 {
-                current = current.max(Some(time(&all[indices[end - 1]].observation)));
+                current = current.max(Some(all[indices[end - 1]].observation.time_us()));
             }
         }
         let start = current
@@ -540,10 +538,9 @@ impl Playback {
     pub fn event_at(&self, track: &Track, at: u64) -> Option<WatchEvent> {
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
-        let end = indices.partition_point(|&i| time(&all[i].observation) <= at);
-        let last = &indices[end.checked_sub(1)?..end];
-        let data = project(&self.recording, last, &track.selection);
-        data.events.first().cloned()
+        let end = indices.partition_point(|&i| all[i].observation.time_us() <= at);
+        let event = &all[indices[end.checked_sub(1)?]].observation;
+        Some(project_event(event, &track.selection))
     }
 
     // One bracketing observation on each side lets a slower trace resolve
@@ -555,8 +552,8 @@ impl Playback {
     pub fn track_range(&self, track: &Track, window: Window) -> std::ops::Range<usize> {
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
-        let start = indices.partition_point(|&i| time(&all[i].observation) < window.start);
-        let end = indices.partition_point(|&i| time(&all[i].observation) <= window.at(1.));
+        let start = indices.partition_point(|&i| all[i].observation.time_us() < window.start);
+        let end = indices.partition_point(|&i| all[i].observation.time_us() <= window.at(1.));
         start..end
     }
 
@@ -574,14 +571,14 @@ impl Playback {
         let track = &self.tracks[i];
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
-        let at = |i: usize| time(&all[indices[i]].observation);
+        let at = |i: usize| all[indices[i]].observation.time_us();
         // Overlap one observation. A change needs its preceding sample.
         let (start, end) = if forward {
-            let next = indices.partition_point(|&i| time(&all[i].observation) <= from);
+            let next = indices.partition_point(|&i| all[i].observation.time_us() <= from);
             let end = (next + SEARCH).min(indices.len());
             (next.saturating_sub(1), end)
         } else {
-            let end = indices.partition_point(|&i| time(&all[i].observation) < from);
+            let end = indices.partition_point(|&i| all[i].observation.time_us() < from);
             (end.saturating_sub(SEARCH), end)
         };
         let data = project(&self.recording, &indices[start..end], &track.selection);
@@ -600,7 +597,7 @@ impl Playback {
     pub fn seek_source(&mut self, i: usize, us: u64) {
         let all = self.recording.seek(0);
         let indices = &self.by_stream[self.tracks[i].stream];
-        let next = indices.partition_point(|&j| time(&all[j].observation) < us);
+        let next = indices.partition_point(|&j| all[j].observation.time_us() < us);
         if let Some(&j) = indices.get(next).or(indices.last()) {
             self.seek(all[j].elapsed_us);
         }
@@ -611,9 +608,9 @@ impl Playback {
         let (window, _) = self.window(self.recording.streams()[track.stream].clock, pos);
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
-        let start = indices.partition_point(|&j| time(&all[j].observation) < window.start);
+        let start = indices.partition_point(|&j| all[j].observation.time_us() < window.start);
         let end = indices
-            .partition_point(|&j| time(&all[j].observation) <= window.at(1.))
+            .partition_point(|&j| all[j].observation.time_us() <= window.at(1.))
             .min(start + LIMIT);
         // Keep a neighbour for cursor snapping when it fits. Earlier points
         // warm up nested windows and deltas on the worker after a seek.
@@ -659,7 +656,7 @@ impl Projection {
     pub fn read(&self) -> (Snapshot, std::ops::Range<usize>) {
         let indices = &self.by_stream[self.stream];
         let all = self.recording.seek(0);
-        let timestamp = |i: usize| time(&all[indices[i]].observation);
+        let timestamp = |i: usize| all[indices[i]].observation.time_us();
         let mut data = project(
             &self.recording,
             &indices[self.range.clone()],
@@ -677,36 +674,18 @@ impl Projection {
     }
 }
 
+fn project_event(event: &WatchEvent, selection: &[Selector]) -> WatchEvent {
+    event
+        .select(selection)
+        .expect("track selection validated against the recording")
+}
+
 fn project(recording: &Recording, indices: &[usize], selection: &[Selector]) -> Snapshot {
     let all = recording.seek(0);
     Snapshot::new(
         indices
             .iter()
-            .map(|&i| {
-                let event = &all[i].observation;
-                let WatchEvent::Sample(sample) = event else {
-                    return event.clone();
-                };
-                let Sample {
-                    sequence,
-                    time_us,
-                    value,
-                } = sample;
-                match value.select(selection) {
-                    Ok(value) => WatchEvent::Sample(Sample {
-                        sequence: *sequence,
-                        time_us: *time_us,
-                        value: value.clone(),
-                    }),
-                    Err(verlet_core::Error::ElementAbsent { index, len }) => WatchEvent::Gap {
-                        sequence: *sequence,
-                        time_us: *time_us,
-                        count: 1,
-                        reason: GapReason::ElementAbsent { index, len },
-                    },
-                    Err(_) => unreachable!("selection built from validated recording"),
-                }
-            })
+            .map(|&i| project_event(&all[i].observation, selection))
             .collect(),
     )
 }

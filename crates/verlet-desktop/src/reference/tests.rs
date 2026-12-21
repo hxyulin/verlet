@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Desk, history::History, plot::Window, reader::time};
+use crate::{Desk, history::History, plot::Window};
 use std::time::{Duration, Instant};
 use verlet_core::{MockTarget, Runtime, Selector, Session, Watch, demo::tuning_target};
 
@@ -64,7 +64,7 @@ impl Rig {
             .map(|events| {
                 let kept: Vec<_> = events
                     .iter()
-                    .filter(|e| time(e) >= from_us)
+                    .filter(|e| e.time_us() >= from_us)
                     .cloned()
                     .collect();
                 Snapshot::new(kept.into())
@@ -74,7 +74,7 @@ impl Rig {
 }
 
 fn times(history: &Snapshot) -> Vec<u64> {
-    history.events.iter().map(time).collect()
+    history.events.iter().map(WatchEvent::time_us).collect()
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_pinned_trial_outlives_its_history_and_skips_mixed_gains() {
     // Ten seconds later the rows no longer hold the pinned trial.
     rig.run_to(14_600_000);
     let aged = rig.inputs(4_600_000);
-    assert!(time(&aged[0].events[0]) > pinned.start_us + pinned.duration_us());
+    assert!(aged[0].events[0].time_us() > pinned.start_us + pinned.duration_us());
     let found = Found::build(&aged, Some(&pinned));
     assert_eq!(pinned.points.len(), 150);
     assert_eq!(trials(&aged)[0].state, State::Partial);

@@ -14,13 +14,6 @@ use verlet_core::{Error, Receive, Watch, WatchEvent};
 
 pub use verlet_desktop::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 
-pub fn time(event: &WatchEvent) -> u64 {
-    match event {
-        WatchEvent::Sample(s) => s.time_us,
-        WatchEvent::Gap { time_us, .. } => *time_us,
-    }
-}
-
 #[derive(Default)]
 pub struct History {
     pub events: VecDeque<WatchEvent>,
@@ -32,10 +25,11 @@ pub struct History {
 
 impl History {
     pub fn push(&mut self, event: WatchEvent) {
-        let earliest = time(&event).saturating_sub(WINDOW_US);
-        while self.events.len() >= LIMIT || self.events.front().is_some_and(|e| time(e) < earliest)
+        let earliest = event.time_us().saturating_sub(WINDOW_US);
+        while self.events.len() >= LIMIT
+            || self.events.front().is_some_and(|e| e.time_us() < earliest)
         {
-            self.before_us = self.events.pop_front().as_ref().map(time);
+            self.before_us = self.events.pop_front().as_ref().map(WatchEvent::time_us);
         }
         if let WatchEvent::Gap { count, .. } = &event {
             self.missing = self.missing.saturating_add(*count);
@@ -273,7 +267,7 @@ mod tests {
         assert!(
             matches!(&h.events[2],WatchEvent::Gap{count:1,reason:GapReason::Source(s),..} if s=="lost")
         );
-        assert_eq!(time(&h.events[99]), 990_000);
+        assert_eq!(h.events[99].time_us(), 990_000);
         assert!(matches!(&h.end,Some(Err(Error::Source(SourceError::Failed(s)))) if s=="finish"));
     }
 }

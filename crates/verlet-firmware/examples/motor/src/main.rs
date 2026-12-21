@@ -57,6 +57,78 @@ pub extern "C" fn control_step(target: f32, speed: f32, kp: f32) -> f32 {
     output
 }
 
+/// A gain that a request can replace on a control tick.
+///
+/// Each function stands for one context. Nothing calls them in this image, so
+/// they take their handles as arguments and the compiler cannot fold the
+/// state away. `build.rs` keeps them linked.
+#[cfg(feature = "parameters")]
+pub mod tuning {
+    use verlet_firmware::{Client, Control, Exchange, Parameter, Reader, Reply, Request, State};
+
+    /// Up to four requests wait for the control tick or for the transport.
+    pub type Requests = Exchange<4>;
+
+    // RAM on this target. docs/firmware-sdk.md quotes these numbers.
+    const _: () = {
+        assert!(size_of::<Requests>() == 92);
+        assert!(size_of::<Parameter<f32>>() == 36);
+        assert!(size_of::<Tuning>() == 20);
+    };
+
+    /// What each context keeps after startup.
+    pub struct Tuning {
+        pub client: Client<'static, 4>,
+        pub control: Control<'static, 1, 4>,
+        pub kp: Reader<'static, f32>,
+    }
+
+    /// Startup: hands out the halves of storage that lives for the whole run.
+    #[unsafe(no_mangle)]
+    pub fn tuning_start(
+        kp: &'static mut Parameter<f32>,
+        requests: &'static mut Requests,
+    ) -> Tuning {
+        let (writer, kp) = kp.split();
+        let (client, control) = requests.split([writer]);
+        Tuning {
+            client,
+            control,
+            kp,
+        }
+    }
+
+    /// Transport context: the gain and the revision a request must name.
+    #[unsafe(no_mangle)]
+    pub fn tuning_state(kp: Reader<'static, f32>) -> Option<State<f32>> {
+        kp.state()
+    }
+
+    /// Transport context: false if the request was refused before the tick.
+    #[unsafe(no_mangle)]
+    pub fn tuning_submit(client: &mut Client<'static, 4>, request: Request) -> bool {
+        client.submit(request).is_ok()
+    }
+
+    /// Transport context.
+    #[unsafe(no_mangle)]
+    pub fn tuning_take(client: &mut Client<'static, 4>) -> Option<Reply> {
+        client.take()
+    }
+
+    /// Control context: decides one request, then returns the gain that is
+    /// active for this tick. Pass it to `control_step`.
+    #[unsafe(no_mangle)]
+    pub fn tuning_tick(
+        control: &mut Control<'static, 1, 4>,
+        kp: Reader<'static, f32>,
+        tick: u32,
+    ) -> f32 {
+        control.service(tick);
+        kp.get()
+    }
+}
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     loop {}

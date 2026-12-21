@@ -10,6 +10,7 @@ use verlet_core::{
 const BASELINE: &[u8] = include_bytes!("fixtures/baseline.elf");
 const DECLARATIONS: &[u8] = include_bytes!("fixtures/declarations.elf");
 const MOTOR: &[u8] = include_bytes!("fixtures/motor.elf");
+const PARAMETERS: &[u8] = include_bytes!("fixtures/parameters.elf");
 
 fn parse(image: &[u8]) -> object::File<'_> {
     object::File::parse(image).unwrap()
@@ -132,4 +133,20 @@ fn declarations_load_nothing_and_mirrors_cost_their_slots_and_stores() {
     // docs/firmware-sdk.md quotes these numbers.
     assert_eq!((flash(&baseline.0), baseline.1), (50, 0));
     assert_eq!((flash(&motor.0), motor.1), (106, 12));
+}
+
+#[test]
+fn a_parameter_and_its_exchange_add_code_and_no_static_ram() {
+    assert_eq!(declarations(PARAMETERS), declarations(MOTOR));
+    let flash = |image| {
+        footprint(image)
+            .0
+            .iter()
+            .map(|(_, d)| d.len())
+            .sum::<usize>()
+    };
+    // docs/firmware-sdk.md quotes these numbers. The storage is the caller's,
+    // and the example asserts its size when it builds.
+    assert_eq!(flash(PARAMETERS) - flash(MOTOR), 856);
+    assert_eq!(footprint(PARAMETERS).1, footprint(MOTOR).1);
 }

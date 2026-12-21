@@ -2,8 +2,10 @@
 
 `verlet-firmware` is a `no_std` crate with no dependencies. It describes scalar
 capabilities in the ELF and publishes chosen values through RAM, where a debug
-probe can read them. There is no registration call, runtime catalog, transport
-or write path. The crate assumes no chip, board or runtime.
+probe can read them. It also holds [writable parameters](#accept-a-write-on-the-control-tick)
+and the slots that carry a write request to the control tick and its reply
+back. There is no registration call, runtime catalog or transport, and no way
+for a probe to write. The crate assumes no chip, board or runtime.
 
 This is a first prototype. The [full proposal](firmware.md) also covers records,
 procedures and runtime connections.
@@ -116,7 +118,8 @@ for `thumbv7em-none-eabihf` with Rust 1.100.1, `opt-level = "s"` and fat LTO.
 The first two images load identical bytes. The three mirrors add 56 bytes of
 code, which includes the comparison that computes `motor.saturated`. Two `f32`
 slots and one `bool` use 9 bytes of RAM plus 3 of padding. No execution time
-has been measured on hardware.
+has been measured on hardware. [Parameters](#what-a-parameter-costs) have
+their own numbers.
 
 ## What a mirror guarantees
 
@@ -145,19 +148,178 @@ verlet_firmware::capabilities! {
 Publish the gain that the control loop used, after applying it. Changing the
 slot from a debugger changes the display and leaves the controller alone.
 
-A write needs a firmware handler that can validate and refuse it. That
-requires a runtime connection with these steps.
+### Accept a write on the control tick
 
-1. The host submits a complete value to a bounded request queue.
-2. The control task takes the request at a tick boundary, checks it and
-   applies or rejects it.
-3. The firmware replies with the outcome through space reserved for replies.
+A `Parameter` holds a scalar that the control loop reads and a request can
+replace. An `Exchange` carries each request from a transport context to the
+control tick and its reply back.
+
+```rust
+use verlet_firmware::{Exchange, Parameter, Request};
+
+// Startup.
+let mut kp = Parameter::new(0.5_f32).limits(0.0, 100.0);
+let mut exchange = Exchange::<4>::new();
+let (writer, kp) = kp.split();
+let (mut client, mut control) = exchange.split([writer]);
+
+// Transport context: a complete value and the revision it replaces.
+let revision = kp.state().unwrap().revision;
+client.submit(Request::new(7, 0, 1.8_f32, revision)).unwrap();
+
+// Control context, at the start of tick 42 and before the control step.
+let decided = control.service(42);
+KP.publish(kp.get());
+
+// Transport context again.
+let reply = client.take();
+```
+
+1. `submit` puts a complete value in one of the exchange's `N` slots, or
+   refuses it at once. A request names its parameter by `handle`, the index
+   in the array given to `Exchange::split`.
+2. `service` decides the oldest waiting request and writes the reply into
+   the same slot. It handles one request per call.
+3. `take` returns replies in request order and frees their slots.
 4. The next `publish` shows the active value.
+
+Nothing here reaches the host yet. The crate has no transport, so firmware
+code or a test calls `submit`. The `capabilities!` macro does not create a
+`Parameter`, and `.verlet` does not describe one. The host's MEM-AP, ELF and
+mirror routes stay read only.
+
+### Who owns what
+
+Both `split` calls take `&mut`, and the borrow lasts as long as the handles.
+The compiler therefore rejects a second writer for a parameter and a second
+client or control handle for an exchange. A `Writer` cannot be copied and
+moves into one `Control`, so two control handles never change one parameter.
+A `Reader` can be copied to any context.
+
+| Handle | Context | Can do |
+| --- | --- | --- |
+| `Client` | One transport context | `submit`, `take` |
+| `Control` | The control tick | `service`, which alone changes its parameters |
+| `Reader` | Any | `get`, `state` |
+
+The storage needs one `&mut` borrow that lasts for the whole run. Use a
+local in a `main` that never returns, a resource of your runtime or a static
+cell. The crate cannot claim a plain `static` once, because that needs a
+compare-and-swap that some targets lack.
+
+### What a request can come back as
+
+A request carries an ID, a handle, the value and the revision it expects to
+replace. The expected revision is required. There is no unconditional write.
+
+| Result | What happened | Host result |
+| --- | --- | --- |
+| `SubmitError::Duplicate` | A request with this ID is waiting or its reply is untaken. That request stands. | No second dispatch |
+| `SubmitError::Full` | All `N` slots hold a waiting request or an untaken reply. The control tick never saw this one. | Not dispatched |
+| Reply `Ok(())` | The value is active from the reply's tick. The revision rose by one. | Acknowledged |
+| `Reject::UnknownHandle` | The control handle has no parameter at that index. | `rejected` |
+| `Reject::Invalid` | The word is no value of the parameter's type, or the float is infinite or NaN. | `rejected` |
+| `Reject::OutOfRange` | The value is outside the parameter's limits. Both ends are allowed. | `rejected` |
+| `Reject::Stale` | The parameter is at another revision than the request expected. | `rejected` |
+| `Reject::Refused` | The application's `check` function returned false. | `rejected` |
+
+The control tick checks in the table's order and the first failure decides. A
+rejection changes neither the value, the revision nor the tick. Every reply
+also carries the active value and revision after the decision. The host has
+no binding for the exchange yet.
+[A test](../crates/verlet-firmware/tests/host_semantics.rs) runs these outcomes
+through a mock target's write handler and checks the host's
+[result codes](failures.md#rust-api).
+
+### What a parameter guarantees
+
+- Accepting a request reserves the slot for its reply. At most `N` requests
+  are waiting or untaken, and no reply is dropped or overwritten. With `N`
+  of zero, every `submit` is `Full`.
+- `service` decides one request per call, however many wait. A request is
+  decided within `N` calls after `submit` accepted it.
+- A value changes only inside `service`. Call it in the context that runs
+  the control step and before the step. The step then sees one value from
+  start to end, and the reply's tick is the first tick that used it.
+- `get` is one load and returns a whole value. `state` returns the value,
+  its revision and the tick that applied it, all from the same write. It
+  returns `None` if it interrupted a write, or if writes kept landing during
+  four attempts.
+- The revision counts accepted writes from 0 and wraps after `u32::MAX`. A
+  request that waits through exactly 2^32 writes matches again.
+- The tick is the number the application passes to `service`. The crate
+  records it, never compares it and gives it no unit.
+- A float that is infinite or NaN is invalid with or without limits. Nothing
+  checks the default. Limits with `min` above `max`, or a NaN end, reject
+  every request.
+- An ID counts as a duplicate only while its request or reply is in a slot.
+  After `take`, the same ID is a new request. If the first one was applied,
+  the resend expects an old revision and comes back `Stale`.
+
+### What it does not do
+
+- One request replaces one scalar. Two parameters change on two requests,
+  so a control step can run with a new `kp` and an old `ki`. A pair that must
+  change together needs a record, which this crate does not have.
+- A handle carries no type. A value of the wrong type is rejected only if
+  its word is invalid for the parameter's type.
+- All state is RAM. After a reset the parameter is back at its default and
+  revision 0, and waiting requests are gone without a reply. A request that
+  expects revision 0 then applies to the default. There is no boot ID to
+  tell the two runs apart.
+- One `Client` means one producer. Several producers need their own lock
+  around it.
+- A probe cannot read a reply or a parameter's revision as one unit. See
+  [coherent snapshots](#coherent-snapshots).
+
+### What a parameter costs
+
+These are measured for `thumbv7em-none-eabihf` with Rust 1.100.1,
+`opt-level = "s"` and fat LTO. The [motor example](../crates/verlet-firmware/examples/motor/src/main.rs)
+with its `parameters` feature has one `f32` parameter and a four-slot
+exchange. The feature adds 856 bytes of flash to the image with three
+mirrors, and no static RAM because the example takes its storage as
+arguments.
+
+| Code | Flash |
+| --- | --- |
+| `service`, then `get` | 164 B |
+| The `f32` decision that `service` calls | 164 B |
+| `submit` | 142 B |
+| `take` | 126 B |
+| `state` | 96 B |
+| The store sequence of an accepted write | 82 B |
+| Both `split` calls | 66 B |
+| Dispatch table for `f32` | 16 B |
+
+| Storage | RAM |
+| --- | --- |
+| `Exchange<4>` | 92 B, 12 plus 20 per slot |
+| `Parameter<f32>` | 36 B |
+| `Client`, `Control` with one parameter, `Reader` | 20 B together |
+
+The example asserts the RAM sizes when it builds, and a test asserts the
+flash difference between the checked-in images.
+
+Not measured:
+
+- Execution time and stack use. Nothing has run on a board.
+- A second scalar type. It needs its own decision code and dispatch table.
+  The `f32` pair is 180 bytes.
+- A `Parameter` in a static with a nonzero default. Its 36 bytes then also
+  sit in flash as initial data.
+- Other optimization levels, cores and compiler versions.
+
+The decision is called through a table, so a parameter of a type already in
+use adds no code. A second `f32` parameter adds 36 bytes of RAM and 8 bytes
+to its `Control`.
 
 ## Coherent snapshots
 
-This part is a design. Several mirrors never form a snapshot, so a record
-needs one slot with a sequence number.
+A `Parameter` uses this protocol inside the crate for its value, revision and
+tick, where firmware both writes and reads. The rest of this part is a design
+for a slot that a probe reads. Several mirrors never form a snapshot, so a
+record needs one slot with a sequence number.
 
 ```rust
 #[repr(C)]
@@ -182,7 +344,7 @@ order in which the probe's transfers see the stores.
 
 Three pieces are missing. The host's `MemoryRead` describes a single scalar.
 The declaration format has no record type. The sampler has no retry rule.
-The crate leaves `Snapshot` out until a host can read it correctly.
+The crate keeps its `Snapshot` private until a host can read it correctly.
 
 ## The `.verlet` section
 
@@ -215,6 +377,7 @@ sh crates/verlet-firmware/tests/fixtures/generate.sh
 cargo test -p verlet-firmware
 ```
 
-CI does not rebuild the images. The example's linker script is for offline
-inspection and has no vector table or startup code. The images have never run
-on a board.
+The script builds four images: no capabilities, declarations, mirrors, and
+mirrors with a parameter. CI does not rebuild them. The example's linker script
+is for offline inspection and has no vector table or startup code. The images
+have never run on a board.

@@ -30,13 +30,27 @@
 //! The descriptions and symbol names are emitted for bare-metal targets
 //! (`target_os = "none"`). Other targets run the same compile-time checks and
 //! get working mirrors, which lets firmware logic be tested on the host.
+//!
+//! A [`Parameter`] is a scalar the control loop reads and a request can
+//! replace. An [`Exchange`] carries each [`Request`] from a transport context
+//! to the control tick and its [`Reply`] back, in a fixed number of slots.
+//! Both live in ordinary memory. This crate has no transport, and nothing
+//! here lets a debug probe write.
 
 #![no_std]
 
-mod declaration;
-mod mirror;
+#[cfg(test)]
+extern crate std;
 
+mod declaration;
+mod exchange;
+mod mirror;
+mod parameter;
+mod snapshot;
+
+pub use exchange::{Client, Control, Exchange, Reply, Request, SubmitError};
 pub use mirror::{Mirror, Scalar};
+pub use parameter::{Parameter, Reader, Reject, State, Writer};
 
 #[doc(hidden)]
 pub mod __private {

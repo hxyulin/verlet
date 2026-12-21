@@ -12,6 +12,8 @@ default = ["declarations", "mirrors"]
 # Turn these off to compare image sizes.
 declarations = []
 mirrors = []
+# Not a default: the checked-in `motor` image stays as it was.
+parameters = []
 
 [dependencies]
 verlet-firmware = { path = "../.." }

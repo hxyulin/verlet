@@ -5,17 +5,25 @@ use core::{
 };
 
 mod sealed {
-    pub trait Access: Copy {
+    pub trait Access: Copy + PartialOrd + Send + Sync + 'static {
         /// # Safety
         /// `slot` must be valid, aligned and only accessed through this trait.
         unsafe fn store(slot: *mut Self, value: Self);
         /// # Safety
         /// As for `store`, and `slot` must hold a valid value.
         unsafe fn load(slot: *mut Self) -> Self;
+        /// The value in the low bits of one word, with the rest zero.
+        fn encode(self) -> u32;
+        /// The inverse of `encode`. `None` for a word no value encodes to,
+        /// such as a `bool` of 2 or a `u8` with high bits set.
+        fn decode(bits: u32) -> Option<Self>;
+        /// False for an infinite or NaN float.
+        fn finite(self) -> bool;
     }
 }
 
-/// A value the host can read from RAM in one aligned transfer.
+/// A value the host can read from RAM in one aligned transfer, and that one
+/// request word can carry.
 ///
 /// Implemented for `bool`, `f32` and the 8-, 16- and 32-bit integers. This
 /// trait is sealed.
@@ -27,7 +35,7 @@ pub trait Scalar: sealed::Access + Default {
 }
 
 macro_rules! scalar {
-    ($($ty:ident, $atomic:ident, $zero:literal, $encode:expr, $decode:expr;)*) => {$(
+    ($($ty:ident, $bits:ident, $atomic:ident, $zero:literal, $encode:expr, $decode:expr, $finite:expr;)*) => {$(
         const _: () = assert!(
             size_of::<$ty>() == size_of::<$atomic>() && align_of::<$ty>() == align_of::<$atomic>()
         );
@@ -43,6 +51,19 @@ macro_rules! scalar {
                 // SAFETY: As for `store`.
                 $decode(unsafe { $atomic::from_ptr(slot.cast()) }.load(Relaxed))
             }
+
+            fn encode(self) -> u32 {
+                u32::from($encode(self))
+            }
+
+            fn decode(bits: u32) -> Option<Self> {
+                let value: Self = $decode($bits::try_from(bits).ok()?);
+                (value.encode() == bits).then_some(value)
+            }
+
+            fn finite(self) -> bool {
+                $finite(self)
+            }
         }
 
         impl Scalar for $ty {
@@ -53,14 +74,14 @@ macro_rules! scalar {
 }
 
 scalar! {
-    bool, AtomicU8, false, u8::from, |bits| bits != 0;
-    u8, AtomicU8, 0, |value| value, |bits| bits;
-    i8, AtomicU8, 0, i8::cast_unsigned, u8::cast_signed;
-    u16, AtomicU16, 0, |value| value, |bits| bits;
-    i16, AtomicU16, 0, i16::cast_unsigned, u16::cast_signed;
-    u32, AtomicU32, 0, |value| value, |bits| bits;
-    i32, AtomicU32, 0, i32::cast_unsigned, u32::cast_signed;
-    f32, AtomicU32, 0.0, f32::to_bits, f32::from_bits;
+    bool, u8, AtomicU8, false, u8::from, |bits| bits != 0, |_| true;
+    u8, u8, AtomicU8, 0, |value| value, |bits| bits, |_| true;
+    i8, u8, AtomicU8, 0, i8::cast_unsigned, u8::cast_signed, |_| true;
+    u16, u16, AtomicU16, 0, |value| value, |bits| bits, |_| true;
+    i16, u16, AtomicU16, 0, i16::cast_unsigned, u16::cast_signed, |_| true;
+    u32, u32, AtomicU32, 0, |value| value, |bits| bits, |_| true;
+    i32, u32, AtomicU32, 0, i32::cast_unsigned, u32::cast_signed, |_| true;
+    f32, u32, AtomicU32, 0.0, f32::to_bits, f32::from_bits, f32::is_finite;
 }
 
 /// A scalar in RAM that firmware publishes for a debug probe to read.
@@ -140,6 +161,27 @@ mod tests {
             i32: i32::MIN, -1;
             f32: f32::MIN, f32::INFINITY;
         }
+    }
+
+    #[test]
+    fn a_word_decodes_only_if_a_value_encodes_to_it() {
+        use sealed::Access;
+
+        assert_eq!(bool::decode(1), Some(true));
+        assert_eq!(bool::decode(2), None);
+        assert_eq!(u8::decode(0x100), None);
+        assert_eq!(i8::decode(0xff), Some(-1));
+        assert_eq!(i8::decode(0xffff_ffff), None);
+        assert_eq!(i16::decode(0x8000), Some(i16::MIN));
+        assert_eq!(u16::decode(0x1_0000), None);
+        assert_eq!(i32::decode(u32::MAX), Some(-1));
+        assert_eq!((-1_i8).encode(), 0xff);
+        assert_eq!(true.encode(), 1);
+        // A float keeps every bit pattern. Finiteness is a separate question.
+        let nan = f32::decode(0x7fc0_1234).unwrap();
+        assert_eq!(nan.encode(), 0x7fc0_1234);
+        assert!(!nan.finite() && !f32::INFINITY.finite() && 1.5_f32.finite());
+        assert!(u32::MAX.finite());
     }
 
     #[test]

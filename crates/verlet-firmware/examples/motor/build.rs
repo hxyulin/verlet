@@ -3,4 +3,11 @@ fn main() {
     println!("cargo::rustc-link-arg-bins=-T{dir}/link.x");
     println!("cargo::rustc-link-arg-bins=-Tverlet.x");
     println!("cargo::rerun-if-changed=link.x");
+    // Nothing in this image calls the tuning functions. Keep them linked so
+    // the image shows what they cost.
+    if std::env::var_os("CARGO_FEATURE_PARAMETERS").is_some() {
+        for symbol in ["start", "state", "submit", "take", "tick"] {
+            println!("cargo::rustc-link-arg-bins=--undefined=tuning_{symbol}");
+        }
+    }
 }

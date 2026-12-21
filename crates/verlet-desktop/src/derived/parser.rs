@@ -13,6 +13,38 @@ pub(super) enum Token {
     Mean(u64),
 }
 
+/// Read direct signal references in order, including quoted workspace keys.
+///
+/// # Errors
+/// Returns the same syntax diagnostics as formula compilation.
+pub fn references(text: &str) -> Result<Vec<String>, String> {
+    Ok(parse(text)?
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Reference(key) => Some(key),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Parse one formula duration, such as `15ms`, without floating-point rounding.
+///
+/// # Errors
+/// Rejects trailing input, fractional microseconds and durations outside the history budget.
+pub fn duration_us(text: &str) -> Result<u64, String> {
+    let mut parser = Parser {
+        text,
+        pos: 0,
+        tokens: Vec::new(),
+    };
+    let value = parser.duration()?;
+    parser.space();
+    if !parser.rest().is_empty() {
+        return Err(parser.error("unexpected trailing input"));
+    }
+    Ok(value)
+}
+
 pub(super) fn parse(text: &str) -> Result<Vec<Token>, String> {
     let mut parser = Parser {
         text,

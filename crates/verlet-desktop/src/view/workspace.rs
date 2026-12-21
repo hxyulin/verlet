@@ -283,8 +283,12 @@ impl Desk {
             .enumerate()
         {
             let (text, color) = match &m.choice {
-                Ok(c) => (&c.label, C::TextMuted),
-                Err(e) => (e, C::Warning),
+                Ok(c) => (c.label.clone(), C::TextMuted),
+                Err(e) if !m.affected.is_empty() => (
+                    format!("{e} · Used by {}", m.affected.join(", ")),
+                    C::Warning,
+                ),
+                Err(e) => (e.clone(), C::Warning),
             };
             list = list.child(
                 line()
@@ -302,11 +306,7 @@ impl Desk {
                                 ))
                                 .color(C::Text),
                             )
-                            .child(
-                                small(text.clone())
-                                    .color(color)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            ),
+                            .child(small(text).color(color)),
                     ))
                     .child(
                         quiet("Rebind")

@@ -46,7 +46,7 @@ fn settle(
     let History::Derived(series) = charts.calculated(id).unwrap() else {
         panic!()
     };
-    series
+    Arc::new(series.series.clone())
 }
 
 fn refresh(w: &mut Workspace, ready: impl Fn(&Workspace) -> bool) {

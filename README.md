@@ -26,6 +26,14 @@ Choose **+ Chart → Formula**, name the result `ripple` and enter
 `speed - smooth` to plot the residual. [Save both formulas](docs/workspaces.md#version-2)
 with the layout or try the [analysis workspace](docs/examples/analysis.verlet.toml).
 
+The [tracking workspace](docs/examples/tracking.verlet.toml) compares two
+watches at different rates. Edit `error` to compare **Exact** with
+**Previous** and inspect the age of the reference at a cursor.
+
+```sh
+cargo run -p verlet-desktop --features mock -- docs/examples/tracking.verlet.toml
+```
+
 To [find oscillations](docs/desktop.md#analyze-a-trace), choose **10 s**,
 let the plot fill, then click the speed trace name and choose **Analyze**.
 The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.
@@ -326,7 +334,7 @@ cargo test --workspace --all-features --locked
 - [MCAP recording and playback](docs/recording.md)
 - [Desktop application design](docs/desktop.md)
 - [Persistent workspaces](docs/workspaces.md) and [chart interactions](docs/charts.md)
-- [Derived signals and transforms](docs/derived-signals.md) and [multi-input formula design](docs/multi-input-formulas.md)
+- [Derived signals and transforms](docs/derived-signals.md) and [multi-input formulas](docs/multi-input-formulas.md)
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)
 - [Live memory watches with probe-rs](docs/probe-rs.md)

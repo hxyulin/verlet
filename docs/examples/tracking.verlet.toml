@@ -1,0 +1,52 @@
+# Both demo inputs sample the same speed ramp. Holding the slower
+# reference makes the difference between sampling rates visible.
+version = 3
+name = "Speed tracking"
+
+[sources.motor]
+target = "sim-1"
+
+[signals.measured]
+source = "motor"
+capability = "motor.state"
+select = [{ field = "speed" }]
+type = "f32"
+unit = "rad/s"
+clock = "target"
+rate_hz = 1000
+binding = "telemetry"
+
+[signals.command]
+source = "motor"
+capability = "sim.speed"
+type = "f32"
+unit = "rad/s"
+clock = "target"
+rate_hz = 100
+binding = "mock"
+
+[derived.error]
+expression = "command - measured"
+driver = "measured"
+
+[derived.error.align.command]
+mode = "previous"
+max_age_us = 15000
+
+[derived.filtered_error]
+expression = "moving_mean(error, 100ms)"
+
+[time_groups.motor_time]
+span_us = 500000
+
+[[charts]]
+id = "tracking"
+title = "Speed error"
+time_group = "motor_time"
+height = 2
+left = { unit = "rad/s", range = "auto" }
+traces = [
+  { signal = "error", label = "Error", axis = "left", color = "blue" },
+  { signal = "filtered_error", label = "Mean · 100 ms", axis = "left", color = "amber" },
+]
+measurements = [{ signal = "error", metrics = ["mean", "rms"] }]

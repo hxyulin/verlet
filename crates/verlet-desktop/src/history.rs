@@ -4,10 +4,18 @@ use std::{fmt, sync::Arc};
 use verlet_core::{GapReason, Value, WatchEvent};
 use verlet_desktop::derived::{AlignedSeries, Break, End, Match, Miss, Number, Observation};
 
+// Match indices address the immutable secondary buffers from the same
+// evaluation, even after a new frame or a seek replaces the chart cache.
+#[derive(Default)]
+pub struct Calculated {
+    pub series: AlignedSeries,
+    pub inputs: indexmap::IndexMap<Arc<str>, Arc<[WatchEvent]>>,
+}
+
 #[derive(Clone)]
 pub enum History {
     Raw(Snapshot),
-    Derived(Arc<AlignedSeries>),
+    Derived(Arc<Calculated>),
 }
 
 impl PartialEq for History {
@@ -20,11 +28,29 @@ impl PartialEq for History {
     }
 }
 
+fn miss_reason(reason: &Miss) -> &'static str {
+    match reason {
+        Miss::NoMatch => "No matching sample",
+        Miss::Stale { .. } => "Stale input",
+        Miss::Ambiguous => "Ambiguous timestamp",
+        Miss::Incomplete => "Incomplete history",
+        Miss::Ended(End::Stopped) => "Input stopped",
+        Miss::Ended(End::Failed(_)) => "Input failed",
+        Miss::Ended(_) => "Input ended",
+        Miss::Invalid {
+            cause: Break::Gap { .. },
+            ..
+        } => "Input gap",
+        Miss::Invalid { .. } => "Invalid input",
+    }
+}
+
 impl History {
     pub fn waiting(&self) -> Option<String> {
-        let Self::Derived(series) = self else {
+        let Self::Derived(data) = self else {
             return None;
         };
+        let series = &data.series;
         if series.pending == 0 {
             return None;
         }
@@ -40,10 +66,48 @@ impl History {
         Some(label)
     }
 
+    pub fn matched_inputs(&self, time_us: u64) -> Vec<String> {
+        let Self::Derived(data) = self else {
+            return Vec::new();
+        };
+        let series = &data.series;
+        if series.matches.is_empty() {
+            return Vec::new();
+        }
+        let i = series.observations.partition_point(|o| o.time_us < time_us);
+        if series
+            .observations
+            .get(i)
+            .is_none_or(|o| o.time_us != time_us)
+        {
+            return Vec::new();
+        }
+        series
+            .matches
+            .iter()
+            .map(|m| {
+                let key = &m.input;
+                match &m.positions[i] {
+                    Match::Sample { index, age_us } => {
+                        let sample = Event::from(&data.inputs[key][*index])
+                            .sample()
+                            .expect("matched sample");
+                        format!(
+                            "{key}  {} @ {} µs  ·  age {age_us} µs",
+                            sample.value, sample.time_us
+                        )
+                    }
+                    Match::Missing(reason) => format!("{key}  ·  {}", miss_reason(reason)),
+                    Match::Pending => format!("Waiting for {key}"),
+                }
+            })
+            .collect()
+    }
+
     pub fn events(&self) -> Events<'_> {
         match self {
             Self::Raw(s) => Events::Raw(&s.events),
-            Self::Derived(s) => Events::Derived(&s.observations, &s.break_before),
+            Self::Derived(s) => Events::Derived(&s.series.observations, &s.series.break_before),
         }
     }
 }
@@ -203,20 +267,7 @@ impl<'a> From<&'a Observation> for Event<'a> {
             },
             Err(Break::Alignment { reason, .. }) => Self::Invalid {
                 time_us,
-                reason: match &**reason {
-                    Miss::NoMatch => "No matching sample",
-                    Miss::Stale { .. } => "Stale input",
-                    Miss::Ambiguous => "Ambiguous timestamp",
-                    Miss::Incomplete => "Incomplete history",
-                    Miss::Ended(End::Stopped) => "Input stopped",
-                    Miss::Ended(End::Failed(_)) => "Input failed",
-                    Miss::Ended(_) => "Input ended",
-                    Miss::Invalid {
-                        cause: Break::Gap { .. },
-                        ..
-                    } => "Input gap",
-                    Miss::Invalid { .. } => "Invalid input",
-                },
+                reason: miss_reason(reason),
             },
             Err(Break::WarmingUp) => Self::WarmingUp { time_us },
             Err(Break::NonFinite) => Self::Invalid {
@@ -291,9 +342,12 @@ mod tests {
                 value,
             })
             .collect();
-        History::Derived(Arc::new(AlignedSeries {
-            break_before: vec![false; observations.len()].into(),
-            observations,
+        History::Derived(Arc::new(Calculated {
+            series: AlignedSeries {
+                break_before: vec![false; observations.len()].into(),
+                observations,
+                ..Default::default()
+            },
             ..Default::default()
         }))
     }

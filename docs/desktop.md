@@ -130,8 +130,18 @@ The formula name is a stable key. Rename a trace to change its legend.
 To delete an unused definition, choose **+ Chart → Edit** beside its
 name. Remove its placements and dependent references first.
 
-**Workspace → Save as** saves definitions, raw inputs and pins together
-in [version 2](workspaces.md#version-2). MCAP stores the raw observations.
+When an expression combines timelines, choose the driver under **Sample at**.
+Each other input starts on **Exact**. For a value that holds between updates,
+select **Previous** and enter a maximum age such as `15ms`. Check the
+match counts and oldest held value in the preview. At a cursor, inspect
+the raw input value, source timestamp and age. **More** lists the matched
+inputs for A and B on the focused trace. Try the
+[tracking example](multi-input-formulas.md#start-with-tracking-error).
+
+**Workspace → Save as** saves definitions, raw inputs and pins together.
+It uses [version 2](workspaces.md#version-2) for single timelines and
+[version 3](workspaces.md#version-3) for mixed timelines.
+MCAP stores the raw observations.
 Open the workspace on the recording to recompute the curves. See the
 [expression reference](derived-signals.md#supported-expressions).
 

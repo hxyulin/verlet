@@ -16,6 +16,7 @@ pub struct Candidate {
 }
 
 pub struct Match {
+    pub affected: Vec<String>,
     pub choice: Result<Candidate, String>,
 }
 
@@ -26,6 +27,13 @@ pub struct Preview {
 }
 
 impl Destination {
+    fn run(&self) -> Run {
+        match self {
+            Self::Live(w) => Run::Live(w.id),
+            Self::Replay(p) => p.run,
+        }
+    }
+
     pub fn name(&self) -> String {
         match self {
             Self::Live(w) => format!("{} / {}", w.session.target().id, w.id),
@@ -172,13 +180,14 @@ impl Destination {
 }
 
 impl Preview {
-    pub fn new(loaded: Loaded, target: Destination) -> Self {
+    pub fn new(loaded: Loaded, target: Destination) -> Result<Self, String> {
+        let plan = loaded.file.plan(target.run(), |i, _| SignalId::Raw(i))?;
         let mut used = HashSet::new();
         let matches = loaded
             .file
             .signals
-            .values()
-            .map(|s| {
+            .iter()
+            .map(|(name, s)| {
                 let choice = target.resolve(s).and_then(|c| {
                     if used.insert(c.id) {
                         Ok(c)
@@ -186,14 +195,25 @@ impl Preview {
                         Err("Field already bound".into())
                     }
                 });
-                Match { choice }
+                let affected = loaded
+                    .file
+                    .derived
+                    .keys()
+                    .filter(|key| {
+                        plan.program
+                            .output(key)
+                            .is_some_and(|out| out.inputs.contains(name))
+                    })
+                    .cloned()
+                    .collect();
+                Match { choice, affected }
             })
             .collect();
-        Self {
+        Ok(Self {
             loaded,
             target,
             matches,
-        }
+        })
     }
 
     pub fn alternatives(&self, i: usize) -> Vec<Candidate> {
@@ -242,7 +262,9 @@ impl Preview {
             doc.names.insert(id, name.clone());
             signals.insert(name.clone(), id);
         }
-        let plan = loaded.file.plan(|_, name| signals[name])?;
+        let plan = loaded
+            .file
+            .plan(self.target.run(), |_, name| signals[name])?;
         let mut list = vec![];
         for (i, panel) in loaded.file.charts.iter().enumerate() {
             let id = ChartId(i + 1);

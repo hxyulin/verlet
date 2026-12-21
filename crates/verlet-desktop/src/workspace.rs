@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 use verlet_core::ClockSource;
+use verlet_desktop::derived::Run;
 
 #[derive(Clone)]
 pub struct Loaded {
@@ -71,10 +72,10 @@ impl<'a> Active<'a> {
         let charts = self.charts();
         let doc = &charts.document;
         let mut inputs = Inputs::new();
-        let run = Some(match self {
-            Self::Live(w) => verlet_desktop::derived::Run::Live(w.id),
+        let run = match self {
+            Self::Live(w) => Run::Live(w.id),
             Self::Replay(p) => p.run,
-        });
+        };
         let mut names = doc.names.clone();
         names.retain(|_, name| !charts.definitions().any(|d| &d.key == name));
         names.extend(charts.dependencies().map(|(id, key)| (id, key.to_owned())));
@@ -150,9 +151,6 @@ impl<'a> Active<'a> {
     fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
         let charts = self.charts();
         let doc = &charts.document;
-        if charts.definitions().any(|d| d.sampling.is_some()) {
-            return Err("Workspace version 2 cannot store multi-input formulas".into());
-        }
         let original = doc.loaded.as_ref().map(|l| &l.file);
         let source = original
             .map_or("main", |f| f.sources.get_index(0).unwrap().0)
@@ -230,12 +228,7 @@ impl<'a> Active<'a> {
         let mut derived = IndexMap::new();
         for d in charts.definitions() {
             names.insert(d.id, d.key.clone());
-            derived.insert(
-                d.key.clone(),
-                format::Formula {
-                    expression: d.expression.clone(),
-                },
-            );
+            derived.insert(d.key.clone(), format::Formula::from(d));
         }
         let mut panels = doc.panels.clone();
         let mut signals = IndexMap::new();
@@ -294,7 +287,13 @@ impl<'a> Active<'a> {
             .default_span
             .unwrap_or_else(|| original.map_or(initial, |f| f.time_groups[0].span_us));
         let file = File {
-            version: if derived.is_empty() { 1 } else { 2 },
+            version: if derived.is_empty() {
+                1
+            } else if derived.values().any(|d| d.driver.is_some()) {
+                3
+            } else {
+                2
+            },
             derived,
             name,
             sources: IndexMap::from([(source, origin)]),

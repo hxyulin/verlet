@@ -1,8 +1,10 @@
 //! The versioned, portable subset. No session, tree or stream indices cross this boundary.
 use super::*;
+use crate::charts::Sampling;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, ScalarType, Selector, Unit};
+use verlet_desktop::derived::Alignment;
 
 pub const COLORS: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
 
@@ -27,6 +29,57 @@ pub struct File {
 #[serde(deny_unknown_fields)]
 pub struct Formula {
     pub expression: String,
+    pub driver: Option<String>,
+    align: Option<IndexMap<String, Policy>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+enum Policy {
+    Exact {},
+    Previous { max_age_us: u64 },
+}
+
+impl From<&Definition> for Formula {
+    fn from(d: &Definition) -> Self {
+        let sampling = d.sampling.as_ref();
+        let align = sampling.filter(|s| !s.align.is_empty()).map(|s| {
+            s.align
+                .iter()
+                .map(|(key, policy)| {
+                    let policy = match *policy {
+                        Alignment::Exact => Policy::Exact {},
+                        Alignment::Previous { max_age_us } => Policy::Previous { max_age_us },
+                    };
+                    (key.clone(), policy)
+                })
+                .collect()
+        });
+        Self {
+            expression: d.expression.clone(),
+            driver: sampling.map(|s| s.driver.clone()),
+            align,
+        }
+    }
+}
+
+impl Formula {
+    fn sampling(&self) -> Option<Sampling> {
+        let driver = self.driver.clone()?;
+        let align = self
+            .align
+            .iter()
+            .flatten()
+            .map(|(key, policy)| {
+                let policy = match *policy {
+                    Policy::Exact {} => Alignment::Exact,
+                    Policy::Previous { max_age_us } => Alignment::Previous { max_age_us },
+                };
+                (key.clone(), policy)
+            })
+            .collect();
+        Some(Sampling { driver, align })
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -200,13 +253,17 @@ impl File {
         file.validate()?;
         Ok(file)
     }
-    pub fn plan(&self, mut binding: impl FnMut(usize, &str) -> SignalId) -> Result<Plan, String> {
+    pub fn plan(
+        &self,
+        run: Run,
+        mut binding: impl FnMut(usize, &str) -> SignalId,
+    ) -> Result<Plan, String> {
         let mut inputs = Inputs::new();
         for (i, (key, s)) in self.signals.iter().enumerate() {
             inputs.insert(
                 key.clone(),
                 Input {
-                    run: None,
+                    run,
                     id: binding(i, key),
                     descriptor: s.descriptor()?,
                     clock: s.domain()?,
@@ -218,7 +275,7 @@ impl File {
             .iter()
             .enumerate()
             .map(|(i, (key, d))| Definition {
-                sampling: None,
+                sampling: d.sampling(),
                 id: SignalId::Derived(i),
                 key: key.clone(),
                 expression: d.expression.clone(),
@@ -227,11 +284,21 @@ impl File {
         Plan::compile(&inputs, definitions)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.version, 1 | 2) {
+        if !matches!(self.version, 1..=3) {
             return Err(format!("Unsupported workspace version {}", self.version));
         }
         if self.version == 1 && !self.derived.is_empty() {
             return Err("Derived signals require workspace version 2".into());
+        }
+        for (key, formula) in &self.derived {
+            if self.version < 3 && (formula.driver.is_some() || formula.align.is_some()) {
+                return Err(format!(
+                    "derived.{key} needs workspace version 3 for alignment"
+                ));
+            }
+            if formula.align.is_some() && formula.driver.is_none() {
+                return Err(format!("derived.{key} needs a driver for alignment"));
+            }
         }
         if self.sources.len() != 1 || self.time_groups.len() != 1 {
             return Err("A workspace needs one source and one time group".into());
@@ -264,7 +331,9 @@ impl File {
             }
             s.validate().map_err(|e| format!("signals.{name}: {e}"))?;
         }
-        let plan = self.plan(|i, _| SignalId::Raw(i))?;
+        // All requests belong to one source. Capture zero is reserved for
+        // validation only. Restore compiles against the selected run.
+        let plan = self.plan(Run::Recording(0), |i, _| SignalId::Raw(i))?;
         let mut ids = HashSet::new();
         let mut visible = HashSet::new();
         for (i, c) in self.charts.iter().enumerate() {

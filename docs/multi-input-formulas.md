@@ -1,10 +1,9 @@
 # Multi-input formulas
 
-The [Rust evaluator](../crates/verlet-desktop/src/derived.rs) and desktop
-chart model support multi-input formulas in live, frozen and replay views.
-The editor and workspace versions 1 and 2 still limit formula authoring to
-[single timelines](derived-signals.md). The workflow and version 3 file
-format below describe the next integration.
+Use the [desktop editor](desktop.md#write-and-edit-a-formula) or the
+[Rust evaluator](../crates/verlet-desktop/src/derived.rs) to combine
+watches from one clock in a live, frozen or replay view. The desktop
+stores the driver and matching policies in [workspace version 3](#workspace-version-3).
 Alignment runs on the host and needs no extra probe reads or MCAP fields.
 
 ## Evaluate a batch in Rust
@@ -45,25 +44,29 @@ cargo test -p verlet-desktop --bin verlet-desktop tests::aligned
 
 ## Start with tracking error
 
-A controller reports measured speed at 1 kHz and sends a command at
-100 Hz. Plot `command - measured` in rad/s at **measurement times**.
-Changing the expression to `measured - command` should change the sign
-and keep the same timestamps.
+Open the [tracking workspace](examples/tracking.verlet.toml) and choose
+**New demo session**. The example uses two readings of the same speed
+ramp as a 1 kHz measurement and a 100 Hz reference. The difference shows
+how holding a slower reference affects the result.
 
-1. Choose **+ Chart → Formula** and enter the expression. When a second
-   timeline appears, show **Sample at**. Select `measured`. Starting from
-   a trace can preselect its timeline. A blank editor requires a choice.
-2. Start with **Exact**. Preview how many measurement positions have a
-   unique command at the same source time. If the clocks have a phase
-   offset, there may be no matches at all.
-3. If the controller keeps its last command, choose **Previous** for
-   `command` and enter a maximum age, for example 15 ms. Show how many
-   positions use a held value, the oldest age, misses and pending positions.
-   Never enable hold automatically.
-4. Apply the formula as `error`. At a cursor show the measurement time,
-   the command value and source time, and the actual age. For example,
-   a measurement of 94 at 37 ms and a command of 100 at 30 ms give
-   an error of 6 rad/s with a 7 ms old command.
+```sh
+cargo run -p verlet-desktop --features mock -- docs/examples/tracking.verlet.toml
+```
+
+1. Choose **+ Chart → Formula**, name a new result `comparison` and
+   enter `command - measured`. Under **Sample at**, select `measured`.
+   The driver stays the same if you reverse the subtraction.
+2. Check **Exact** in the preview. A phase offset can leave no matching
+   timestamps even when both signals update regularly.
+3. Choose **Previous** for `command`. Enter a maximum age of `15ms`.
+   Bare numbers mean milliseconds. The field also accepts `us` and `s`
+   with whole microsecond precision. Check the exact, held, missed and
+   pending counts and the oldest held value. **Reset alignment** clears
+   the driver and policies if you change the inputs.
+4. Choose **Add chart**. Hover over a point or place A and B and choose
+   **More** to inspect the matched input values, source times and ages.
+   A measurement of 94 at 37 ms and a command of 100 at 30 ms give an
+   error of 6 rad/s with a 7 ms old command.
 
 Choosing command times instead asks a different question. It gives one
 error per command and can hide the transient between commands. Use the
@@ -218,7 +221,7 @@ typed values. A cursor can look up their source timestamps and ages in
 the same snapshot. Share these position maps across placements. Keep
 diagnostic text out of the per-sample buffers.
 
-## Proposed workspace version 3
+## Workspace version 3
 
 Keep version 1 for raw layouts and version 2 for single-timeline formulas.
 Use version 3 when any definition combines timelines, including unused
@@ -256,7 +259,7 @@ dependencies. If one is missing, keep its placements, list the affected
 results and rebind the raw key once. Do not substitute a different driver
 or silently drop an override during edits.
 
-## Implementation order and checks
+## Implementation and checks
 
 1. **Typed evaluator.** The [compiler](../crates/verlet-desktop/src/derived/compile.rs)
    inserts alignment at the first operation combining timelines.
@@ -267,11 +270,10 @@ or silently drop an override during edits.
    and [worker](../crates/verlet-desktop/src/charts/calculations.rs) track
    all dependencies. Tests compare delayed live delivery, freeze, stop,
    restart, failure and backward MCAP seeks.
-3. **Editor and persistence.** Use the same alignment plan for preview,
-   plots, cursor details, pins and analysis. Round-trip the example,
-   including hidden inputs. Verify that
-   a failed edit leaves the working graph intact and that existing v1 and
-   v2 layouts retain their behavior.
+3. **Editor and persistence.** The [editor](../crates/verlet-desktop/src/view/charts/formula.rs)
+   uses the chart plan for previews. [Workspace tests](../crates/verlet-desktop/src/workspace/tests.rs)
+   cover validation, hidden inputs, unresolved requests, rebind and
+   inherited matches on replay.
 
 Keep the [current bounds](derived-signals.md#shared-chart-model).
 Charge trailing windows and maximum hold ages along each dependency path

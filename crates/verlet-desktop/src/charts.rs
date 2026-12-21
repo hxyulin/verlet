@@ -4,9 +4,7 @@ mod calculations;
 mod formulas;
 use crate::measure::{Metric, Selection};
 pub use calculations::Frame;
-#[cfg(test)]
-pub use formulas::Sampling;
-pub use formulas::{Definition, Input, Inputs, Plan};
+pub use formulas::{Definition, Input, Inputs, Plan, Sampling};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
 

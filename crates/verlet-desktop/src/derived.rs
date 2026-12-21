@@ -56,6 +56,7 @@ mod compile;
 mod evaluate;
 mod number;
 mod parser;
+pub use parser::{duration_us, references};
 
 use alignment::Join;
 pub use alignment::{

@@ -1,5 +1,6 @@
 //! A draft owns no readers. Compile against the current tab and sample a bounded
 //! snapshot in the background. Only Apply changes the shared chart layout.
+mod sampling;
 use super::{
     Board, C, ChartId, Desk, Event, History, Plot, Series, Side, SignalId, Ui, Window, grow,
     heading, ink, line, mono, quiet, small, spacer, visible,
@@ -29,6 +30,16 @@ pub(super) fn reference(key: &str) -> String {
 }
 
 impl Board<'_> {
+    fn unique_key(self, inputs: &Inputs, base: &str) -> String {
+        let mut key = base.to_owned();
+        let mut suffix = 1;
+        while inputs.contains_key(&key) || self.charts().definitions().any(|d| d.key == key) {
+            suffix += 1;
+            key = format!("{base}_{suffix}");
+        }
+        key
+    }
+
     pub(super) fn formula_key(self, id: SignalId) -> String {
         if let Some(key) = self.charts().derived_name(id) {
             return key.into();
@@ -51,6 +62,7 @@ struct Preview {
     result: History,
     window: Window,
     status: String,
+    alignment: Vec<String>,
 }
 
 enum Action {
@@ -67,6 +79,7 @@ pub(crate) struct Editor {
     focus: rxui::FocusHandle,
     insertion: usize,
     draft: Definition,
+    sampling: sampling::Controls,
     editing: bool,
     uses: Vec<String>,
     to: Option<ChartId>,
@@ -75,6 +88,7 @@ pub(crate) struct Editor {
     preview: Option<Preview>,
     task: Option<Task>,
     generation: Arc<()>,
+    relayout: std::cell::Cell<bool>,
 }
 
 impl Desk {
@@ -87,12 +101,7 @@ impl Desk {
         let board = self.chart_board();
         let inputs = self.board().unwrap().inputs();
         let (base, expression) = preset.unwrap_or_default();
-        let mut key = base.to_owned();
-        let mut suffix = 1;
-        while inputs.contains_key(&key) || board.charts().definitions().any(|d| d.key == key) {
-            suffix += 1;
-            key = format!("{base}_{suffix}");
-        }
+        let key = board.unique_key(&inputs, base);
         self.open_formula(
             inputs,
             Definition {
@@ -112,6 +121,32 @@ impl Desk {
         if let Some(draft) = draft {
             self.open_formula(active.inputs(), draft, None, cx);
         }
+    }
+
+    fn duplicate_formula(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(editor) = &self.formula else { return };
+        let board = self.chart_board();
+        let id = board.charts().next_formula();
+        let key = board.unique_key(&editor.inputs, &format!("{}_copy", editor.draft.key));
+        let Some(original) = board
+            .charts()
+            .definitions()
+            .find(|d| d.id == editor.draft.id)
+        else {
+            return;
+        };
+        let choice = (original.key.clone(), original.expression.clone());
+        // Keep the draft's policy fields, including unfinished age edits.
+        self.change_formula(
+            |e| {
+                e.draft.id = id;
+                e.draft.key = key;
+                e.choices.push(choice);
+                e.editing = false;
+                e.uses.clear();
+            },
+            cx,
+        );
     }
 
     fn open_formula(
@@ -152,6 +187,7 @@ impl Desk {
             insertion: 0,
             editing: draft.id != charts.next_formula(),
             uses: charts.uses(draft.id),
+            sampling: sampling::Controls::new(draft.sampling.as_ref()),
             draft,
             to,
             plan: None,
@@ -159,21 +195,23 @@ impl Desk {
             preview: None,
             task: None,
             generation: Arc::new(()),
+            relayout: std::cell::Cell::new(false),
         };
         self.charts().menu = None;
         self.formula = Some(editor);
         self.change_formula(|_| {}, cx);
     }
 
-    fn change_formula(&mut self, change: impl FnOnce(&mut Definition), cx: &mut Context<'_, Self>) {
+    fn change_formula(&mut self, change: impl FnOnce(&mut Editor), cx: &mut Context<'_, Self>) {
         let Some(mut editor) = self.formula.take() else {
             return;
         };
-        change(&mut editor.draft);
+        change(&mut editor);
         editor.preview = None;
         editor.task = None;
         editor.plan = None;
         editor.generation = Arc::new(());
+        editor.relayout.set(true);
         editor.error = editor.check(self.chart_board(), cx).err();
         self.formula = Some(editor);
     }
@@ -214,12 +252,17 @@ impl Desk {
 
 impl Editor {
     fn check(&mut self, board: Board<'_>, cx: &mut Context<'_, Desk>) -> Result<(), String> {
+        self.sampling.timelines.clear();
         if self.draft.expression.trim().is_empty() {
             return Ok(());
         }
+        self.sampling.timelines = board
+            .charts()
+            .timelines(&self.inputs, &self.draft.expression)?;
         if self.draft.key.trim().is_empty() {
             return Err("Enter a formula name".into());
         }
+        self.draft.sampling = self.sampling.sampling()?;
         let plan = board.charts().propose(&self.inputs, self.draft.clone())?;
         let key = self.draft.key.clone();
         let meta = plan.program.output(&key).unwrap();
@@ -245,20 +288,21 @@ impl Editor {
         let generation = self.generation.clone();
         self.task = Some(cx.spawn_blocking(
             move || {
-                let (data, result) = batch.preview(&program, &driver)?;
+                let (data, range, result) = batch.preview(&program, &driver)?;
+                let alignment = sampling::summary(&result, &data.events[range], window);
                 let events = visible(&result, window);
                 let valid = events
                     .iter()
                     .filter(|v| matches!(v, Event::Sample(_)))
                     .count();
                 let status = match (valid, events.iter().next_back()) {
-                    (_, None) => "No samples".into(),
+                    (_, None) => result.waiting().unwrap_or_else(|| "No samples".into()),
                     (0, Some(Event::WarmingUp { .. })) => "Warming up".into(),
                     (0, Some(Event::Invalid { reason, .. })) => reason.into(),
                     _ => format!("{valid} valid samples"),
                 };
                 let window = match (events.iter().next(), events.iter().next_back()) {
-                    (Some(a), Some(b)) if b.time() > a.time() => Window {
+                    (Some(a), Some(b)) if alignment.is_empty() && b.time() > a.time() => Window {
                         start: a.time(),
                         span: b.time() - a.time(),
                     },
@@ -269,6 +313,7 @@ impl Editor {
                     result,
                     window,
                     status,
+                    alignment,
                 })
             },
             move |app, result, _| {
@@ -287,6 +332,11 @@ impl Editor {
     }
 
     pub(crate) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+        // Text edits can change the contents of the detached modal without
+        // invalidating root geometry. Request one frame for the new controls.
+        if self.relayout.replace(false) {
+            cx.request_animation_frame();
+        }
         let title = if self.editing {
             "Edit formula"
         } else {
@@ -294,13 +344,11 @@ impl Editor {
         };
         let mut header = line().fill_width().child(heading(title)).child(spacer());
         if self.editing {
-            let name = format!("{}_copy", self.draft.key);
-            let expr = self.draft.expression.clone();
-            header = header.child(quiet("Duplicate").key("duplicate-formula").on_click(
-                cx.listener(move |app, _, cx| {
-                    app.new_formula(None, Some((&name, expr.clone())), cx)
-                }),
-            ));
+            header = header.child(
+                quiet("Duplicate")
+                    .key("duplicate-formula")
+                    .on_click(cx.listener(|app, _, cx| app.duplicate_formula(cx))),
+            );
         }
         let mut body = column().fill_width().padding(14.).gap(10.).child(header);
         let name = if self.editing {
@@ -311,7 +359,7 @@ impl Editor {
                 .placeholder("Name")
                 .fill_width()
                 .on_change(cx.listener(|app, e: &TextChangeEvent, cx| {
-                    app.change_formula(|d| d.key = e.value.clone(), cx)
+                    app.change_formula(|d| d.draft.key = e.value.clone(), cx)
                 }))
         };
         body = body.child(
@@ -326,7 +374,7 @@ impl Editor {
                         .text_editing_identity(rxui::TextEditingIdentity::new(self.insertion, 0))
                         .placeholder("moving_mean(speed, 100ms)")
                         .on_change(cx.listener(|app, e: &TextChangeEvent, cx| {
-                            app.change_formula(|d| d.expression = e.value.clone(), cx)
+                            app.change_formula(|d| d.draft.expression = e.value.clone(), cx)
                         })),
                 )),
         );
@@ -349,7 +397,7 @@ impl Editor {
                 .height(26.)
                 .flex_shrink(0.)
                 .on_click(cx.listener(move |app, _, cx| {
-                    app.change_formula(|d| d.expression.push_str(&token), cx);
+                    app.change_formula(|d| d.draft.expression.push_str(&token), cx);
                     // Reset the controlled input's caret to the end of the appended key.
                     if let Some(editor) = &mut app.formula {
                         editor.insertion += 1;
@@ -371,7 +419,16 @@ impl Editor {
                     })),
             )
             .child(list);
-        let mut area = column().fill_width().height(160.).gap(6.);
+        let mixed = self.sampling.view(cx);
+        let height = if mixed.is_some() { 134. } else { 160. };
+        if let Some(controls) = mixed {
+            body = body.child(controls);
+        }
+        let mut area = column()
+            .key("preview-area")
+            .fill_width()
+            .height(height)
+            .gap(6.);
         if let Some(plan) = &self.plan {
             let meta = plan.program.output(&self.draft.key).unwrap();
             let input = &self.inputs[&meta.driver];
@@ -426,7 +483,19 @@ impl Editor {
                     cx.theme().color(C::Warning),
                     None,
                 );
-                area = area.child(info).child(
+                area = area.child(info);
+                if !p.alignment.is_empty() {
+                    let mut summary = column()
+                        .key("alignment-summary")
+                        .fill_width()
+                        .max_height(38.)
+                        .scroll_y();
+                    for line in &p.alignment {
+                        summary = summary.child(small(line).flex_shrink(0.));
+                    }
+                    area = area.child(summary);
+                }
+                area = area.child(
                     grow(custom(plot).key("formula-preview"))
                         .fill_width()
                         .clip(),
@@ -458,7 +527,7 @@ impl Editor {
                     .child(small(format!("Used by {}", self.uses.join(", ")))),
             );
         }
-        let mut actions = line().fill_width();
+        let mut actions = line().key("formula-actions").fill_width();
         if self.editing {
             actions = actions.child(
                 quiet("Delete")

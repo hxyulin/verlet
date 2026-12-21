@@ -386,6 +386,18 @@ impl<'a> Board<'a> {
                             .and_then(|i| events.get(i))
                     }),
                 };
+                if hover.is_some()
+                    && let Some(point) = event
+                {
+                    let details = data.matched_inputs(point.time());
+                    if !details.is_empty() {
+                        entry = entry.child(
+                            small(details.join("   ·   "))
+                                .max_width(310.)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        );
+                    }
+                }
                 let reading = match event {
                     Some(Event::Sample(v)) => {
                         format!("{} {}   ·   {} µs", v.value, unit(t), v.time_us)

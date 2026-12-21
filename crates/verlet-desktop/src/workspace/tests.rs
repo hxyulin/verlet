@@ -18,7 +18,7 @@ fn example() -> Loaded {
 #[test]
 fn schema_rejects_unimplemented_features_and_invalid_references() {
     for (from, to) in [
-        ("version = 1", "version = 3"),
+        ("version = 1", "version = 4"),
         ("id = \"response\"", "id = \"speed\""),
         ("span_us = 2000000", "span_us = 0"),
         ("height = 2", "height = 0"),
@@ -187,13 +187,13 @@ fn replay_requires_unique_stream_and_exact_metadata() {
         .write(&path, std::num::NonZeroU64::new(4), || false)
         .unwrap();
     let p = Playback::open(&path).unwrap();
-    let review = Preview::new(example(), Destination::Replay(p.another_view().unwrap()));
+    let review = Preview::new(example(), Destination::Replay(p.another_view().unwrap())).unwrap();
     let current = review.matches[1].choice.as_ref().unwrap();
     assert_eq!(p.tracks[current.id.raw().unwrap()].stream, 3);
     let mut loaded = example();
     loaded.file.signals["current"].unit = Some("mA".into());
     loaded.file.charts[0].right.as_mut().unwrap().unit = Some("mA".into());
-    let preview = Preview::new(loaded, Destination::Replay(p));
+    let preview = Preview::new(loaded, Destination::Replay(p)).unwrap();
     assert!(
         preview.matches[0]
             .choice
@@ -338,7 +338,8 @@ fn pinned_bindings_and_changed_rates_need_explicit_choices() {
     sample_file(&path);
     let mut loaded = example();
     loaded.file.signals["current"].rate_hz = 20;
-    let preview = Preview::new(loaded, Destination::Replay(Playback::open(&path).unwrap()));
+    let preview =
+        Preview::new(loaded, Destination::Replay(Playback::open(&path).unwrap())).unwrap();
     let index = preview.loaded.file.signals.get_index_of("current").unwrap();
     assert!(preview.matches[index].choice.is_err());
     assert_eq!(preview.alternatives(index).len(), 1);
@@ -607,4 +608,206 @@ fn quoted_keys_and_independent_inputs_survive_changes_to_the_watch_list() {
     assert_eq!(saved.file.derived.len(), 1);
     assert_eq!(saved.file.derived["load"].expression, "abs(current)");
     assert_eq!(saved.file.signals.len(), 1);
+}
+
+const TRACKING: &str = include_str!("../../../../docs/examples/tracking.verlet.toml");
+
+fn tracking() -> Loaded {
+    Loaded {
+        path: "tracking.verlet.toml".into(),
+        text: TRACKING.into(),
+        file: File::parse(TRACKING).unwrap(),
+    }
+}
+
+#[test]
+fn version_three_checks_driver_and_policy_before_binding() {
+    for (from, to) in [
+        ("version = 3", "version = 2"),
+        ("driver = \"measured\"", ""),
+        ("driver = \"measured\"", "driver = \"error\""),
+        ("align.command", "align.measured"),
+        ("align.command", "align.absent"),
+        ("mode = \"previous\"", "mode = \"exact\""),
+        ("mode = \"previous\"", "mode = \"next\""),
+        ("max_age_us = 15000", ""),
+        ("max_age_us = 15000", "max_age_us = 0"),
+        ("max_age_us = 15000", "max_age_us = 10000001"),
+        ("max_age_us = 15000", "max_age_us = 10000000"),
+        ("max_age_us = 15000", "max_age_us = 1\nunknown = true"),
+        ("clock = \"target\"", "clock = \"host\""),
+        (
+            "[derived.filtered_error]",
+            "[derived.filtered_error]\ndriver = \"measured\"",
+        ),
+    ] {
+        let text = TRACKING.replacen(from, to, 1);
+        assert_ne!(text, TRACKING);
+        assert!(File::parse(&text).is_err(), "{from} -> {to}");
+    }
+    let exact = TRACKING.replace(
+        "mode = \"previous\"\nmax_age_us = 15000",
+        "mode = \"exact\"",
+    );
+    assert!(File::parse(&exact).is_ok());
+    let implicit = exact.replace("[derived.error.align.command]\nmode = \"exact\"", "");
+    assert!(File::parse(&implicit).is_ok());
+    assert!(File::parse(&implicit.replace("driver = \"measured\"", "")).is_err());
+    assert!(
+        File::parse(&ANALYSIS.replace("[derived.smooth]", "[derived.smooth]\nalign = {}")).is_err()
+    );
+}
+
+#[test]
+fn missing_secondary_lists_and_repairs_every_dependent_formula() {
+    let mut desk = demo_desk();
+    let mut doc = tracking();
+    doc.file.signals["command"].capability = "not.available".into();
+    desk.dashboard.loaded = Some(doc);
+    desk.preview_active();
+    assert_eq!(
+        desk.dashboard.preview.as_ref().unwrap().matches[1].affected,
+        ["error", "filtered_error"]
+    );
+    desk.apply_workspace();
+    let w = &desk.active().work;
+    assert_eq!(w.rows.len(), 1);
+    for id in w.charts.derived_ids() {
+        assert!(w.charts.driver(id).is_some());
+        assert_eq!(w.charts.missing(id).unwrap().0, "command");
+    }
+    assert!(!w.charts.prepare(|_| panic!("unbound secondary")));
+    desk.rebind_workspace();
+    let preview = desk.dashboard.preview.as_mut().unwrap();
+    let i = preview.loaded.file.signals.get_index_of("command").unwrap();
+    preview.matches[i].choice = Ok(preview.alternatives(i).remove(0));
+    desk.apply_workspace();
+    let w = &desk.active().work;
+    assert_eq!(w.rows.len(), 2);
+    assert!(
+        w.charts
+            .derived_ids()
+            .all(|id| w.charts.missing(id).is_none())
+    );
+    let saved = Active::Live(w).snapshot(Path::new("rebound.toml")).unwrap();
+    assert_eq!(saved.file.derived, tracking().file.derived);
+    assert_eq!(saved.file.signals["command"].capability, "sim.speed");
+}
+
+#[test]
+fn version_three_round_trips_hidden_inputs_and_inherited_matches_on_replay() {
+    use verlet_recording::{Capture, Request};
+    let mut desk = demo_desk();
+    desk.dashboard.loaded = Some(tracking());
+    desk.preview_active();
+    desk.apply_workspace();
+    let w = &desk.active().work;
+    assert_eq!(w.rows.len(), 2);
+    assert!(w.charts.document.missing.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracking.verlet.toml");
+    let saved = Active::Live(w).snapshot(&path).unwrap();
+    assert_eq!(saved.file.version, 3);
+    saved.save(path.clone(), None).unwrap();
+    let loaded = Loaded::open(path.clone()).unwrap();
+    assert_eq!(loaded.file.derived, tracking().file.derived);
+
+    // Step the demo clock once per recorder turn. The two streams have
+    // different rates but share deterministic source timestamps.
+    let target = std::cell::RefCell::new(verlet_core::demo::target().unwrap());
+    let session = target.borrow().open().unwrap();
+    let requests = w.rows.iter().map(|r| {
+        let signal = w.nodes[r.node].signal.as_ref().unwrap();
+        Request {
+            id: signal.id.clone(),
+            selection: signal.selection.clone(),
+            options: r.options.clone(),
+            origin_json: None,
+        }
+    });
+    let capture = Capture::subscribe(&session, requests).unwrap();
+    let mcap = dir.path().join("tracking.mcap");
+    let stats = capture
+        .write(&mcap, None, || {
+            let mut target = target.borrow_mut();
+            if target.time_us().unwrap() > 150_000 {
+                return true;
+            }
+            target.sample_due();
+            target.advance_us(1000).unwrap();
+            false
+        })
+        .unwrap();
+    assert_eq!(stats.samples, 151 + 16);
+    desk.dashboard.loaded = Some(loaded);
+    desk.preview_source(Playback::open(&mcap).map(Destination::Replay));
+    desk.apply_workspace();
+    let p = desk.playback();
+    assert!(p.charts.document.missing.is_empty());
+    let chart = &p.charts.list()[0];
+    assert_eq!(chart.traces[0].pins.len(), 2);
+    let start = std::time::Instant::now();
+    while p.charts.prepare(|i| p.calculation(i, p.end)) {
+        assert!(start.elapsed().as_secs() < 3);
+        std::thread::yield_now();
+    }
+    assert_eq!(p.charts.calculation_error(), None);
+    for trace in &chart.traces {
+        let history = p.charts.calculated(trace.signal).unwrap();
+        assert_eq!(history.events().len(), 151);
+        assert!(history.events().get(137).unwrap().finite().is_some());
+        let evidence = history.matched_inputs(137_000);
+        assert!(
+            evidence[0].contains("command")
+                && evidence[0].contains("@ 130000 µs")
+                && evidence[0].contains("age 7000 µs")
+        );
+    }
+    let saved = Active::Replay(p).snapshot(&path).unwrap();
+    assert_eq!(saved.file.signals.len(), 2);
+    assert_eq!(saved.file.derived, tracking().file.derived);
+    p.charts.edit(Edit::Close(p.charts.list()[0].id)).unwrap();
+    let unused = Active::Replay(p).snapshot(&path).unwrap();
+    assert_eq!(unused.file.version, 3);
+    assert_eq!(unused.file.signals.len(), 2);
+    assert_eq!(unused.file.derived, tracking().file.derived);
+}
+
+#[test]
+fn edits_keep_the_driver_and_undo_restores_the_required_version() {
+    let mut desk = demo_desk();
+    desk.dashboard.loaded = Some(tracking());
+    desk.preview_active();
+    desk.apply_workspace();
+    let inputs = desk.board().unwrap().inputs();
+    let w = &mut desk.active().work;
+    let path = Path::new("edited.toml");
+    assert_eq!(
+        w.charts
+            .timelines(&inputs, r#"ref("filtered_error") - measured"#)
+            .unwrap(),
+        ["measured"]
+    );
+    assert_eq!(
+        w.charts.timelines(&inputs, "error - command").unwrap(),
+        ["measured", "command"]
+    );
+    let mut draft = w.charts.definitions().next().unwrap().clone();
+    draft.expression = "measured - command".into();
+    let plan = w.charts.propose(&inputs, draft.clone()).unwrap();
+    w.charts.apply_formula(plan, "error", None).unwrap();
+    let reversed = Active::Live(w).snapshot(path).unwrap();
+    assert_eq!(
+        reversed.file.derived["error"].driver.as_deref(),
+        Some("measured")
+    );
+    draft.expression = "abs(measured)".into();
+    assert!(w.charts.propose(&inputs, draft.clone()).is_err());
+    assert_eq!(Active::Live(w).snapshot(path).unwrap().file, reversed.file);
+    draft.sampling = None;
+    let plan = w.charts.propose(&inputs, draft).unwrap();
+    w.charts.apply_formula(plan, "error", None).unwrap();
+    assert_eq!(Active::Live(w).snapshot(path).unwrap().file.version, 2);
+    w.charts.undo();
+    assert_eq!(Active::Live(w).snapshot(path).unwrap().file, reversed.file);
 }

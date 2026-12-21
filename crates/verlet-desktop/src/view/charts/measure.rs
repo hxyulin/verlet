@@ -465,6 +465,15 @@ impl<'a> Board<'a> {
                 )),
         );
         let mut table = column().gap(5.).fill_width().max_height(315.).scroll_y();
+        for (label, at) in [("A", a), ("B", b)] {
+            for input in s.focused().matched_inputs(at) {
+                table = table.child(
+                    mono(format!("{label}  {at} µs   ·   {input}"))
+                        .flex_shrink(0.)
+                        .selectable(true),
+                );
+            }
+        }
         let group = self.viewport(s.focus.clock);
         for c in self.shown().filter(|c| {
             c.clock == s.focus.clock && self.chart_view(c, group).isolated == s.focus.isolated

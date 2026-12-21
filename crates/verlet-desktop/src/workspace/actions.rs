@@ -56,10 +56,10 @@ impl Desk {
         let Some(loaded) = self.dashboard.loaded.clone() else {
             return;
         };
-        match result {
-            Ok(target) => {
+        match result.and_then(|target| Preview::new(loaded, target)) {
+            Ok(preview) => {
                 self.dashboard.message = None;
-                self.dashboard.preview = Some(Box::new(Preview::new(loaded, target)));
+                self.dashboard.preview = Some(Box::new(preview));
             }
             Err(e) => self.dashboard.message = Some(e),
         }

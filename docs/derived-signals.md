@@ -2,7 +2,7 @@
 
 The desktop uses the [typed evaluator](../crates/verlet-desktop/src/derived.rs)
 for [trace transforms](desktop.md#transform-a-trace) in live and replay charts.
-Save formulas with [workspace version 2](workspaces.md#version-2).
+Save formulas in [workspaces](workspaces.md#version-2).
 The [analysis example](examples/analysis.verlet.toml) works with the
 demo and recordings of its inputs.
 
@@ -75,12 +75,12 @@ no chart or formula refers to the definition.
 
 ## Supported expressions
 
-In the chart editor each formula uses one raw timeline, including through other
-formulas. This covers smoothing, scaling, unit conversion, counter differences
-and residuals. Both operands of `speed - smooth` descend from `speed`.
-They refer to the same observations even when timestamps repeat. The
-[Rust batch evaluator](multi-input-formulas.md#evaluate-a-batch-in-rust)
-also combines independent watches with explicit alignment.
+Both operands of `speed - smooth` descend from `speed`. They refer to the
+same observations even when timestamps repeat. For independent watches,
+[choose a driver](multi-input-formulas.md#start-with-tracking-error)
+and match the other inputs at its timestamps. The editor and the
+[Rust API](multi-input-formulas.md#evaluate-a-batch-in-rust) share the
+same evaluator.
 
 | Expression | Meaning |
 | --- | --- |
@@ -196,10 +196,11 @@ along any input path cannot exceed ten seconds.
 
 ## Workspace and recording integration
 
-Use workspace version 2 for definitions. Version 2 fixes the expression
-semantics above. Continue reading and saving raw-only version 1 layouts.
-Infer the result type, unit and driver from the inputs. Store definitions
-once, then refer to their keys in traces and measurement pins.
+Raw layouts use workspace version 1. Version 2 stores formulas with
+an inferred timeline. [Version 3](workspaces.md#version-3) adds a driver
+and optional matching policies for mixed timelines. The desktop infers
+the result type and unit. Traces and measurement pins share each definition
+by key.
 
 ```toml
 [derived.smooth]
@@ -222,12 +223,7 @@ workspace alongside it to reproduce the calculations.
 
 ## Next passes
 
-The [multi-input evaluator](multi-input-formulas.md) supports exact matches
-and bounded previous values in live, frozen and replay snapshots. Choosing
-a driver and alignment policy in the editor and storing them in workspace
-version 3 are next. The current reader accepts versions 1 and 2.
-
-Other planned transforms include `rms(current, 250ms)` and
+Planned transforms include `rms(current, 250ms)` and
 `derivative(speed)`. The derivative uses successive differences divided
 by elapsed source seconds. A zero or negative interval gives a diagnostic
 break. Derive the output unit explicitly, for example rad/s².

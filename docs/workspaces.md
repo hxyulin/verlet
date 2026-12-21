@@ -134,15 +134,35 @@ one placement.
 
 Definitions can refer to later entries. The reader checks all expressions,
 references, units and axes before starting watches. A formula can use
-several results that share one raw timeline. Cycles and combinations of
-independent watches fail validation. Missing fields keep their places.
-Use **Rebind** on the raw request to repair all dependent results.
+several results that share one raw timeline. Cycles fail validation.
+Missing fields keep their places. Use **Rebind** on the raw request to
+repair all dependent results.
+
+## Version 3
+
+The [tracking workspace](examples/tracking.verlet.toml) samples two signals
+at different rates. The result uses measurement timestamps and can hold
+each command for up to 15 ms. Only the results need traces.
+
+```toml
+[derived.error]
+expression = "command - measured"
+driver = "measured"
+
+[derived.error.align.command]
+mode = "previous"
+max_age_us = 15000
+```
+
+A formula that combines timelines needs a driver. Omit the alignment
+entry for exact matching. A downstream formula such as `abs(error)`
+inherits the timeline and match decisions. The desktop writes version 3
+while any definition needs alignment, even if it has no placement.
+Removing the last such definition restores the oldest compatible format.
+See [matching rules](multi-input-formulas.md#decide-a-match) and
+[validation](multi-input-formulas.md#workspace-version-3).
 
 ## Later phases
-
-The [multi-input proposal](multi-input-formulas.md#proposed-workspace-version-3)
-reserves version 3 for formulas that need explicit alignment across
-timelines. The current desktop rejects those files.
 
 Keep geometry, recent paths, pane sizes and crash recovery local. Save
 annotations and loop ranges only against an identified run and clock.

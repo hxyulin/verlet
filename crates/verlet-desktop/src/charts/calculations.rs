@@ -1,6 +1,9 @@
 //! Chart evaluation jobs share the immutable plans in the tab's undo history.
 use super::{Charts, Plan, SignalId};
-use crate::{history::History, model::Snapshot};
+use crate::{
+    history::{Calculated, History},
+    model::Snapshot,
+};
 use indexmap::IndexMap;
 use std::{
     collections::HashMap,
@@ -214,14 +217,33 @@ impl Batch {
             .map_err(|e| e.to_string())?;
         Ok(values
             .into_iter()
-            .map(|(key, series)| (self.outputs[&key], History::Derived(Arc::new(series))))
+            .map(|(key, series)| {
+                let inputs = series
+                    .matches
+                    .iter()
+                    .map(|m| (m.input.clone(), data[m.input.as_ref()].1.events.clone()))
+                    .collect();
+                (
+                    self.outputs[&key],
+                    History::Derived(Arc::new(Calculated { series, inputs })),
+                )
+            })
             .collect())
     }
 
-    pub fn preview(&self, program: &Program, driver: &str) -> Result<(Snapshot, History), String> {
+    pub fn preview(
+        &self,
+        program: &Program,
+        driver: &str,
+    ) -> Result<(Snapshot, std::ops::Range<usize>, History), String> {
         let data = self.read();
         let result = self.calculate(program, &data)?;
-        Ok((data[driver].1.clone(), result.into_values().next().unwrap()))
+        let (_, raw, range) = &data[driver];
+        Ok((
+            raw.clone(),
+            range.clone(),
+            result.into_values().next().expect("one preview output"),
+        ))
     }
 }
 
@@ -258,9 +280,10 @@ impl Cache {
         // A gap can span many sequence numbers. Count evicted *positions*
         // using the reader's observation offset, never the source sequence.
         for (&id, history) in &self.ready {
-            let History::Derived(series) = history else {
+            let History::Derived(calculated) = history else {
                 continue;
             };
+            let series = &calculated.series;
             if series.pending == 0 {
                 continue;
             }
@@ -352,7 +375,7 @@ mod tests {
         let inputs = Inputs::from([(
             "x".into(),
             Input {
-                run: Some(Run::Recording(1)),
+                run: Run::Recording(1),
                 id: SignalId::Raw(0),
                 descriptor: desc.clone(),
                 clock: ClockSource::Target,

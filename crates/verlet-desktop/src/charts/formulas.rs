@@ -6,7 +6,7 @@ use verlet_core::{ClockSource, Descriptor};
 use verlet_desktop::derived::{Alignment, Domain, Formula, Program, Run};
 
 pub struct Input {
-    pub run: Option<Run>,
+    pub run: Run,
     pub id: SignalId,
     pub descriptor: Descriptor,
     pub clock: ClockSource,
@@ -37,55 +37,41 @@ pub struct Plan {
 
 impl Plan {
     pub fn compile(inputs: &Inputs, definitions: Vec<Definition>) -> Result<Self, String> {
-        let program = if definitions.iter().any(|d| d.sampling.is_some()) {
-            let raw = inputs
-                .iter()
-                .map(|(key, input)| {
-                    let run = input.run.ok_or("Alignment requires a bound source")?;
-                    Ok((
-                        key.as_str(),
-                        &input.descriptor,
-                        Domain {
-                            run,
-                            clock: input.clock,
-                        },
-                    ))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let policies: Vec<Vec<_>> = definitions
-                .iter()
-                .map(|d| {
-                    d.sampling
-                        .iter()
-                        .flat_map(|s| &s.align)
-                        .map(|(key, policy)| (key.as_str(), *policy))
-                        .collect()
-                })
-                .collect();
-            let formulas: Vec<_> = definitions
-                .iter()
-                .zip(&policies)
-                .map(|(d, policies)| {
-                    let f = Formula::new(&d.key, &d.expression);
-                    match &d.sampling {
-                        Some(s) => f.on(&s.driver, policies),
-                        None => f,
-                    }
-                })
-                .collect();
-            Program::compile_aligned(&raw, &formulas)
-        } else {
-            // A v2 document can be validated before a session or file is open.
-            let raw: Vec<_> = inputs
-                .iter()
-                .map(|(k, v)| (k.as_str(), &v.descriptor))
-                .collect();
-            let formulas: Vec<_> = definitions
-                .iter()
-                .map(|d| (d.key.as_str(), d.expression.as_str()))
-                .collect();
-            Program::compile(&raw, &formulas)
-        };
+        let raw: Vec<_> = inputs
+            .iter()
+            .map(|(key, input)| {
+                (
+                    key.as_str(),
+                    &input.descriptor,
+                    Domain {
+                        run: input.run,
+                        clock: input.clock,
+                    },
+                )
+            })
+            .collect();
+        let policies: Vec<Vec<_>> = definitions
+            .iter()
+            .map(|d| {
+                d.sampling
+                    .iter()
+                    .flat_map(|s| &s.align)
+                    .map(|(key, policy)| (key.as_str(), *policy))
+                    .collect()
+            })
+            .collect();
+        let formulas: Vec<_> = definitions
+            .iter()
+            .zip(&policies)
+            .map(|(d, policies)| {
+                let f = Formula::new(&d.key, &d.expression);
+                match &d.sampling {
+                    Some(s) => f.on(&s.driver, policies),
+                    None => f,
+                }
+            })
+            .collect();
+        let program = Program::compile_aligned(&raw, &formulas);
         let program = Arc::new(program.map_err(|e| e.to_string())?);
         let mut sources: IndexMap<_, _> = inputs
             .iter()
@@ -210,6 +196,30 @@ impl Charts {
         self.definitions()
             .find(|d| d.id == id)
             .map(|d| d.key.as_str())
+    }
+
+    // An operand that names another formula runs on that result's timeline.
+    // Its transitive secondaries keep their own matching policies.
+    pub fn timelines(&self, inputs: &Inputs, expression: &str) -> Result<Vec<String>, String> {
+        let mut timelines = Vec::new();
+        for key in verlet_desktop::derived::references(expression)? {
+            let raw = if inputs.contains_key(&key) {
+                key
+            } else if let Some(output) = self
+                .layout
+                .plan
+                .as_ref()
+                .and_then(|p| p.program.output(&key))
+            {
+                output.driver.clone()
+            } else {
+                continue; // Compilation reports unknown keys and cycles.
+            };
+            if !timelines.contains(&raw) {
+                timelines.push(raw);
+            }
+        }
+        Ok(timelines)
     }
 
     pub fn dependencies(&self) -> impl Iterator<Item = (SignalId, &str)> {

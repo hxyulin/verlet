@@ -971,3 +971,96 @@ fn native_controls_for_formula_edits() {
 }
 
 mod aligned;
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_for_alignment() {
+    use rxui::TextInputEvent::{Insert, SelectAll};
+    use verlet_desktop::derived::Alignment;
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    let w = &mut desk.tabs[0].work;
+    let raw = w
+        .nodes
+        .iter()
+        .position(|n| n.path == "firmware.sim.speed")
+        .unwrap();
+    w.watch(raw, WatchOptions::new(50), false, &desk.pump)
+        .unwrap();
+    until(&mut desk, |w| w.row(raw).unwrap().live.total >= 8);
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.runtime().set_reduce_motion(true);
+    assert!(ui.click("add-chart").unwrap());
+    assert!(ui.click("new-formula").unwrap());
+    assert!(ui.click("formula-name").unwrap());
+    ui.text_input(Insert("error".into())).unwrap();
+    assert!(ui.click("formula-expression").unwrap());
+    ui.text_input(Insert("speed_2 - speed".into())).unwrap();
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("formula-error").unwrap().is_some());
+    assert!(ui.click("driver-speed").unwrap());
+    finish(&mut ui);
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("alignment-summary").unwrap().is_some());
+    assert!(ui.click("previous-speed_2").unwrap());
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("formula-error").unwrap().is_some());
+    assert!(ui.click("age-speed_2").unwrap());
+    ui.text_input(Insert("0".into())).unwrap();
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("formula-error").unwrap().is_some());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("15.001ms".into())).unwrap();
+    finish(&mut ui);
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("formula-preview").unwrap().is_some());
+    assert!(ui.click("apply-formula").unwrap());
+    let check = |ui: &mut TestUi<Desk>, count| {
+        ui.read(|d| {
+            let charts = d.board().unwrap().charts();
+            assert_eq!(charts.definitions().count(), count);
+            for def in charts.definitions() {
+                let sampling = def.sampling.as_ref().unwrap();
+                assert_eq!(sampling.driver, "speed");
+                assert_eq!(
+                    sampling.align,
+                    [("speed_2".into(), Alignment::Previous { max_age_us: 15_001 })]
+                );
+            }
+        });
+    };
+    check(&mut ui, 1);
+    assert!(ui.click("add-chart").unwrap());
+    assert!(ui.click("edit-d0").unwrap());
+    assert!(ui.click("duplicate-formula").unwrap());
+    assert!(ui.click("apply-formula").unwrap());
+    check(&mut ui, 2);
+    assert!(ui.click("add-chart").unwrap());
+    assert!(ui.click("edit-d0").unwrap());
+    assert!(ui.click("formula-expression").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("abs(speed)".into())).unwrap();
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    assert!(ui.element("formula-error").unwrap().is_some());
+    check(&mut ui, 2);
+    assert!(ui.click("reset-alignment").unwrap());
+    finish(&mut ui);
+    assert!(ui.click("apply-formula").unwrap());
+    assert!(ui.read(|d| {
+        d.board()
+            .unwrap()
+            .charts()
+            .definitions()
+            .next()
+            .unwrap()
+            .sampling
+            .is_none()
+    }));
+}

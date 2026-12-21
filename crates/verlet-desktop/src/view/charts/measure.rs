@@ -2,6 +2,7 @@ use super::{
     Board, C, Chart, ChartId, Desk, Edit, Side, SignalId, Trace, Ui, Viewport, grow, heading, ink,
     line, mono, quiet, small, spacer, unit,
 };
+use crate::history::{History, Sample};
 use crate::{
     measure::{Annotation, Focus, Marker, Metric, Selection, Stats, decimal},
     plot::{Guides, Plot, Window},
@@ -11,7 +12,6 @@ use rxui::{
     TextOverflow, column, modal, text_input,
 };
 use std::collections::HashMap;
-use verlet_core::Sample;
 
 impl Desk {
     pub(super) fn start_measure(
@@ -74,7 +74,7 @@ impl<'a> Board<'a> {
                 c.traces
                     .iter()
                     .filter(|t| c.visible(t))
-                    .filter_map(|t| w.row(t.signal.0))
+                    .filter_map(|t| self.charts().driver(t.signal).and_then(|i| w.row(i)))
             };
             if !rows().any(|r| r.running()) {
                 view.isolated = Some(c.id);
@@ -118,8 +118,12 @@ impl<'a> Board<'a> {
                     clock: c.clock,
                     isolated: view.isolated,
                 };
-                if !crate::plot::visible(&self.history(t.signal,view.window),view.window).iter()
-                    .any(|e|matches!(e,verlet_core::WatchEvent::Sample(v) if crate::plot::number(&v.value,0).is_some())){continue}
+                if !crate::plot::visible(&self.history(t.signal, view.window), view.window)
+                    .iter()
+                    .any(|e| e.finite().is_some())
+                {
+                    continue;
+                }
                 let mut inputs = HashMap::new();
                 for other in self.shown().filter(|o| {
                     o.clock == c.clock && self.chart_view(o, group).isolated == view.isolated
@@ -127,9 +131,12 @@ impl<'a> Board<'a> {
                     for trace in self.traces(other) {
                         inputs.entry(trace.signal).or_insert_with(|| match self {
                             Self::Live(_) => self.history(trace.signal, view.window),
-                            Self::Replay(p, _) => {
-                                p.measure_history(&p.tracks[trace.signal.0], view.window)
-                            }
+                            Self::Replay(p, _) => match trace.signal {
+                                SignalId::Raw(i) => {
+                                    History::Raw(p.measure_history(&p.tracks[i], view.window))
+                                }
+                                _ => self.history(trace.signal, view.window),
+                            },
                         });
                     }
                 }
@@ -179,7 +186,7 @@ impl<'a> Board<'a> {
                     } else {
                         plot.right
                     };
-                    if let Some(y) = crate::plot::number(value, axis.base) {
+                    if let Some(y) = value.number(axis.base) {
                         guides.levels.push((
                             ((axis.high - y) / (axis.high - axis.low)) as f32,
                             ink(t.color, cx),
@@ -473,7 +480,7 @@ impl<'a> Board<'a> {
                     let pinned = t.pins.contains(&metric);
                     metrics = metrics.child(
                         quiet(format!("{} {}", metric.label(), summary.read(metric)))
-                            .key(format!("pin-{}-{}-{:?}", id.0, signal.0, metric))
+                            .key(format!("pin-{}-{}-{:?}", id.0, signal, metric))
                             .variant(if pinned {
                                 ButtonVariant::Primary
                             } else {
@@ -511,7 +518,7 @@ impl<'a> Board<'a> {
                 );
             }
         }
-        let point = stats.ends[s.active].clone();
+        let point = stats.ends[s.active];
         let level = s.reference();
         let annotations = line()
             .fill_width()
@@ -532,7 +539,7 @@ impl<'a> Board<'a> {
                     .disabled(point.is_none() || s.notes.len() >= 8)
                     .on_click(cx.listener(move |app, _, _| {
                         if let (Some(s), Some(p)) = (&mut app.charts().selection, &point) {
-                            s.annotate(Annotation::Point(p.clone()));
+                            s.annotate(Annotation::Point(*p));
                         }
                     })),
             )
@@ -553,7 +560,7 @@ impl<'a> Board<'a> {
                     .disabled(level.is_none() || s.notes.len() >= 8)
                     .on_click(cx.listener(move |app, _, _| {
                         if let (Some(s), Some(v)) = (&mut app.charts().selection, &level) {
-                            s.annotate(Annotation::Reference(v.clone()));
+                            s.annotate(Annotation::Reference(*v));
                         }
                     })),
             );

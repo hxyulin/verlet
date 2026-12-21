@@ -89,7 +89,7 @@ impl Playback {
             .filter(|(_, t)| t.name.to_lowercase().contains(&query))
         {
             let s = &self.recording.streams()[t.stream];
-            let visible = self.charts.visible(SignalId(i));
+            let visible = self.charts.visible(SignalId::Raw(i));
             let mut row = button(
                 line()
                     .child(dot(if visible {

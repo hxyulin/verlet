@@ -214,7 +214,7 @@ impl Workspace {
 
     pub fn source(&self, row: &Row) -> Source {
         Source {
-            id: SignalId(row.node),
+            id: SignalId::Raw(row.node),
             clock: row.clock,
             unit: self.nodes[row.node]
                 .signal
@@ -227,7 +227,7 @@ impl Workspace {
     }
 
     pub fn remove(&mut self, node: Index) {
-        self.charts.forget(SignalId(node));
+        self.charts.forget(SignalId::Raw(node));
         self.rows.retain(|r| r.node != node);
     }
 
@@ -255,7 +255,7 @@ impl Workspace {
             .watch_with(&signal.id, &signal.selection, options.clone())
             .map_err(|e| e.to_string())?;
         let clock = watch.clock_source();
-        self.charts.validate_clock(SignalId(index), clock)?;
+        self.charts.validate_clock(SignalId::Raw(index), clock)?;
         let replacement = Row {
             node: index,
             options,
@@ -272,7 +272,7 @@ impl Workspace {
         }
         if let Some(row) = self.rows.iter_mut().find(|r| r.node == index) {
             if row.clock != clock {
-                self.charts.rebind(SignalId(index), clock);
+                self.charts.rebind(SignalId::Raw(index), clock);
             }
             *row = replacement;
         } else {
@@ -310,13 +310,19 @@ impl Workspace {
     pub fn freeze(&mut self) {
         if !self.frozen {
             for row in &mut self.rows {
-                row.frozen = Some(row.live.clone());
+                row.frozen = Some(
+                    self.charts
+                        .display_input(row.node)
+                        .unwrap_or_else(|| row.live.clone()),
+                );
             }
+            self.charts.invalidate();
             self.frozen = true;
         }
     }
 
     pub fn follow(&mut self) {
+        self.charts.invalidate();
         for row in &mut self.rows {
             row.frozen = None;
         }

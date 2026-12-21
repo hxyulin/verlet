@@ -1,9 +1,10 @@
 use super::{Board, Chart, Edit, Menu, Side, SignalId, Ui, grow, ink, line, quiet, small, spacer};
-use crate::charts::Source;
+use crate::charts::{Input, Source, Transform};
 use rxui::{
     AnchorHandle, ButtonVariant, Element, IntoElement, Overlay, PopoverPlacement, TextAlign,
     TextChangeEvent, TextOverflow, button, column, label, popover, row, text_input,
 };
+use verlet_core::{ScalarType, Type};
 
 impl Board<'_> {
     pub(super) fn trigger(
@@ -13,14 +14,17 @@ impl Board<'_> {
         menu: Menu,
         mut button: Element,
     ) -> Element {
-        if self.charts().menu == Some(menu) {
+        if self.charts().menu == Some(menu)
+            || matches!((self.charts().menu,menu),
+            (Some(Menu::Transform(a,b)),Menu::Trace(c,d)) if (a,b)==(c,d))
+        {
             button = button.anchor_handle(anchor.clone());
         }
         button.on_click(cx.listener(move |app, _, _| {
             let charts = app.charts();
             let selected = |id| charts.list().iter().find(|c| c.id == id);
             charts.input = match menu {
-                Menu::Add(_) => String::new(),
+                Menu::Add(_) | Menu::Transform(..) => String::new(),
                 Menu::Chart(id) => selected(id).map(|c| c.title.clone()).unwrap_or_default(),
                 Menu::Trace(id, signal) => selected(id)
                     .and_then(|c| c.traces.iter().find(|t| t.signal == signal))
@@ -42,12 +46,13 @@ impl Board<'_> {
         let (content, width) = match menu {
             Menu::Add(to) => (self.picker(cx, to.map(chart)), 376.),
             Menu::Chart(id) => (self.chart_menu(cx, chart(id)), 200.),
+            Menu::Transform(id, signal) => (self.transforms(cx, chart(id), signal), 300.),
             Menu::Trace(id, signal) => (self.trace_menu(cx, chart(id), signal), 336.),
         };
         popover(anchor, content)
             .key("chart-popup")
             .width(width)
-            .placement(if matches!(menu, Menu::Trace(..)) {
+            .placement(if matches!(menu, Menu::Trace(..) | Menu::Transform(..)) {
                 PopoverPlacement::BottomStart
             } else {
                 PopoverPlacement::BottomEnd
@@ -56,10 +61,12 @@ impl Board<'_> {
     }
 
     fn source(self, id: SignalId) -> Source {
-        match self {
-            Self::Live(w) => w.source(w.row(id.0).expect("watched signal")),
-            Self::Replay(p, _) => p.source(id.0),
-        }
+        let raw = self.driver(id);
+        let source = match self {
+            Self::Live(w) => w.source(w.row(raw).expect("watched signal")),
+            Self::Replay(p, _) => p.source(raw),
+        };
+        self.charts().source_for(id, source)
     }
 
     fn picker(self, cx: Ui<'_, '_>, to: Option<&Chart>) -> Element {
@@ -78,13 +85,15 @@ impl Board<'_> {
                 ),
         );
         let ids: Vec<_> = match self {
-            Self::Live(w) => w.rows.iter().map(|r| SignalId(r.node)).collect(),
-            Self::Replay(p, _) => (0..p.tracks.len()).map(SignalId).collect(),
+            Self::Live(w) => w.rows.iter().map(|r| SignalId::Raw(r.node)).collect(),
+            Self::Replay(p, _) => (0..p.tracks.len()).map(SignalId::Raw).collect(),
         };
         let mut choices = column().fill_width().max_height(280.).scroll_y();
         let mut count = 0;
-        for id in ids
-            .into_iter()
+        for id in self
+            .charts()
+            .derived_ids()
+            .chain(ids)
             .filter(|&id| self.name(id).to_lowercase().contains(&query))
             .take(65)
         {
@@ -100,11 +109,11 @@ impl Board<'_> {
                 .map_or_else(|| "unit unknown".into(), ToString::to_string);
             let (rate, binding) = match self {
                 Self::Live(w) => {
-                    let r = w.row(id.0).unwrap();
+                    let r = w.row(self.driver(id)).unwrap();
                     (r.options.rate_hz, &r.binding)
                 }
                 Self::Replay(p, _) => {
-                    let s = &p.recording.streams()[p.tracks[id.0].stream];
+                    let s = &p.recording.streams()[p.tracks[self.driver(id)].stream];
                     (s.rate_hz, &s.binding)
                 }
             };
@@ -127,7 +136,7 @@ impl Board<'_> {
                         .child(grow(column().gap(2.).child(name).child(small(info))))
                         .child(small(target.unwrap_or_else(|s| s))),
                 )
-                .key(format!("place-{}", id.0))
+                .key(format!("place-{}", id))
                 .variant(ButtonVariant::Quiet)
                 .fill_width()
                 .height(48.)
@@ -208,6 +217,94 @@ impl Board<'_> {
             .child(action(cx, "remove-chart", "Remove chart", Edit::Close(id)))
     }
 
+    fn transforms(self, cx: Ui<'_, '_>, c: &Chart, id: SignalId) -> Element {
+        let raw = self.driver(id);
+        let descriptor = self.descriptor(id);
+        let clock = c.clock;
+        let key = self.charts().formula_key(id);
+        let source = self.source(id);
+        let unit = source.unit.as_ref().map(ToString::to_string);
+        let mut actions = vec![
+            (
+                "mean",
+                "Mean · 100 ms",
+                format!("moving_mean({key}, 100ms)"),
+                unit.clone(),
+            ),
+            (
+                "residual",
+                "Residual · 100 ms",
+                format!("{key} - moving_mean({key}, 100ms)"),
+                unit.clone(),
+            ),
+            ("delta", "Delta", format!("delta({key})"), unit.clone()),
+            ("abs", "Absolute value", format!("abs({key})"), unit.clone()),
+            ("invert", "Invert", format!("-{key}"), unit.clone()),
+        ];
+        if matches!(descriptor.ty, Type::Scalar(ScalarType::U64)) {
+            actions.push((
+                "float",
+                "Convert to float",
+                format!("float({key})"),
+                unit.clone(),
+            ));
+        }
+        let conversion = match unit.as_deref() {
+            Some("rad/s") => Some(("Convert to rpm", "rpm")),
+            Some("rpm") => Some(("Convert to rad/s", "rad/s")),
+            Some("A") => Some(("Convert to mA", "mA")),
+            Some("mA") => Some(("Convert to A", "A")),
+            _ => None,
+        };
+        if let Some((label, to)) = conversion {
+            actions.push((
+                "convert",
+                label,
+                format!(r#"convert({key}, "{to}")"#),
+                Some(to.into()),
+            ));
+        }
+        let mut content = column()
+            .fill_width()
+            .gap(3.)
+            .child(small(self.name(id)).text_overflow(TextOverflow::Ellipsis));
+        for (action, label, expression, unit) in actions {
+            let output = self.charts().transform_id(raw, &expression);
+            let proposed = Source {
+                id: output,
+                clock,
+                unit: unit.and_then(|s| s.parse().ok()),
+            };
+            let to = (action != "residual" && c.placement(&proposed).is_ok()).then_some(c.id);
+            let descriptor = descriptor.clone();
+            let name = format!("{label} · {}", self.name(id));
+            content = content.child(
+                quiet(label)
+                    .key(format!("transform-{action}"))
+                    .text_align(TextAlign::Left)
+                    .on_click(cx.listener(move |app, _, _| {
+                        let book = app.charts();
+                        book.menu = None;
+                        book.error = book
+                            .derive(
+                                Input {
+                                    raw,
+                                    descriptor: &descriptor,
+                                    clock,
+                                },
+                                Transform {
+                                    name: name.clone(),
+                                    expression: expression.clone(),
+                                },
+                                to,
+                            )
+                            .err();
+                    })),
+            );
+        }
+        content
+    }
+
     fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
         let id = c.id;
         let source = self.source(signal);
@@ -244,6 +341,17 @@ impl Board<'_> {
                     .key("analyze-trace")
                     .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
                     .on_click(cx.listener(move |app, _, cx| app.analyze(Some((id, signal)), cx))),
+            )
+            .child(
+                quiet("Transform…")
+                    .key("transform")
+                    .disabled(matches!(
+                        self.descriptor(signal).ty,
+                        Type::Scalar(ScalarType::Bool)
+                    ))
+                    .on_click(cx.listener(move |app, _, _| {
+                        app.charts().menu = Some(Menu::Transform(id, signal))
+                    })),
             )
             .child(colors)
             .child(action(

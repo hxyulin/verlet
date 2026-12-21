@@ -162,7 +162,8 @@ can also meet this test. A lone peak leaves the fundamental unconfirmed.
 
 ## Equations, transforms and scripts
 
-The [derived signal design](derived-signals.md) proposes a shared editor.
+[Trace transforms](desktop.md#transform-a-trace) work on live and recorded
+signals. The [derived signal design](derived-signals.md) proposes a shared editor.
 **Transform** starts from a trace and fills in a preset. **+ Trace → Formula**
 starts with an expression. Preview the result, inferred unit and timing
 before applying. Keep raw signals available alongside the results.
@@ -183,8 +184,8 @@ Opening a workspace must never execute arbitrary code.
 [Live watches](../crates/verlet-desktop/src/model.rs) and
 [recorded fields](../crates/verlet-desktop/src/media.rs) feed the same
 [chart layout](../crates/verlet-desktop/src/charts.rs). A placement
-references a signal in its tab's immutable catalog. Chart edits and undo
-hold layout data only. The live browser creates explicit watches. Automatic
+references a raw field, derived signal or unresolved request in its tab. Chart edits and undo
+hold layout data and immutable definitions. The live browser creates explicit watches. Automatic
 reader release for plot-only signals remains future work.
 
 The [shared view](../crates/verlet-desktop/src/view/charts.rs) resolves one

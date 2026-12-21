@@ -1,8 +1,10 @@
 //! Analysis of one bounded interval on its source clock.
-use crate::{measure::decimal, plot::number};
+use crate::{
+    history::{Event, Events, Scalar},
+    measure::decimal,
+};
 use rustfft::{FftPlanner, num_complex::Complex};
 use std::{f64::consts::TAU, sync::Arc};
-use verlet_core::{Value, WatchEvent};
 
 pub struct Analysis {
     pub timing: Result<Timing, &'static str>,
@@ -53,30 +55,31 @@ struct Point {
     y: f64,
 }
 
-pub fn analyze(events: &[WatchEvent], start: u64, fields: &[String; 3]) -> Analysis {
+pub fn analyze(events: Events<'_>, start: u64, fields: &[String; 3]) -> Analysis {
     let mut runs = vec![Vec::new()];
     let mut previous = None;
     let mut problem = None;
     let mut base = None;
     let mut digital = false;
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-    for event in events {
-        let WatchEvent::Sample(sample) = event else {
-            problem = Some("The interval contains missing samples.");
+    for event in events.iter() {
+        let Event::Sample(sample) = event else {
+            problem = Some(match event {
+                Event::WarmingUp { .. } => "The interval includes warm-up samples.",
+                Event::Invalid { reason, .. } => reason,
+                _ => "The interval contains missing samples.",
+            });
             previous = None;
             continue;
         };
-        let origin = match sample.value {
-            Value::U64(v) => v,
-            _ => 0,
-        };
-        let Some(y) = number(&sample.value, base.unwrap_or(origin)) else {
+        let origin = sample.value.origin();
+        let Some(y) = sample.value.number(base.unwrap_or(origin)) else {
             problem = Some("The interval contains invalid values.");
             previous = None;
             continue;
         };
         base.get_or_insert(origin);
-        digital = matches!(sample.value, Value::Bool(_));
+        digital = matches!(sample.value, Scalar::Bool(_));
         low = low.min(y);
         high = high.max(y);
         let us = sample.time_us - start;
@@ -127,7 +130,7 @@ fn setting(input: &str, default: f64) -> Result<f64, &'static str> {
 fn timing(
     runs: &[Vec<Point>],
     fields: &[String; 3],
-    base: u64,
+    base: i128,
     low: f64,
     high: f64,
     digital: bool,
@@ -137,13 +140,13 @@ fn timing(
     // Preserve unit differences for large counters, including manual levels.
     let level = if level.trim().is_empty() {
         (low + high) * 0.5
-    } else if let Ok(n) = level.trim().parse::<u64>() {
-        (i128::from(n) - i128::from(base)) as f64
+    } else if let Ok(n) = level.trim().parse::<i128>() {
+        Scalar::Integer(n).number(base).expect("integer")
     } else {
         setting(level, 0.)? - base as f64
     };
-    let level_label = if base > 0 {
-        let whole = i128::from(base).saturating_add(level.floor() as i128);
+    let level_label = if base != 0 {
+        let whole = base.saturating_add(level.floor() as i128);
         if level.fract() == 0. {
             whole.to_string()
         } else {
@@ -330,7 +333,7 @@ fn peaks(power: &[f64]) -> Vec<Peak> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use verlet_core::{GapReason, Sample};
+    use verlet_core::{GapReason, Sample, Value, WatchEvent};
 
     const START: u64 = u64::MAX - 20_000_000;
 
@@ -347,7 +350,7 @@ mod tests {
     }
 
     fn automatic(events: &[WatchEvent]) -> Analysis {
-        analyze(events, START, &Default::default())
+        analyze(Events::Raw(events), START, &Default::default())
     }
 
     fn tone(i: usize) -> Value {
@@ -407,7 +410,7 @@ mod tests {
     fn nyquist_is_not_doubled_and_large_integer_steps_survive() {
         let events = signal(100, |i| Value::U64(u64::MAX - 2 + 2 * (i % 2) as u64));
         let a = analyze(
-            &events,
+            Events::Raw(&events),
             START,
             &[(u64::MAX - 1).to_string(), String::new(), String::new()],
         );
@@ -509,7 +512,12 @@ mod tests {
     fn hysteresis_rejects_chatter_and_separation_filters_short_intervals() {
         let events = signal(60, |i| Value::I32([-10, 1, -1, 1, 10, 10][i % 6]));
         let detect = |band: &str, min: &str| {
-            analyze(&events, START, &["0".into(), band.into(), min.into()]).timing
+            analyze(
+                Events::Raw(&events),
+                START,
+                &["0".into(), band.into(), min.into()],
+            )
+            .timing
         };
         assert_eq!(detect("0", "0").unwrap().crossings.len(), 20);
         assert_eq!(detect("2", "0").unwrap().crossings.len(), 10);

@@ -117,7 +117,10 @@ fn replay_projects_parent_fields_and_handles_moved_files() {
     let p = desk.playback();
     assert_eq!(p.span, 2_000_000);
     let trace = &p.charts.list()[0].traces[0];
-    assert_eq!(p.tracks[trace.signal.0].name, "motor.state.speed");
+    assert_eq!(
+        p.tracks[trace.signal.raw().unwrap()].name,
+        "motor.state.speed"
+    );
     let output = dir.path().join("updated.toml");
     let snapshot = Active::Replay(p).snapshot(&output).unwrap();
     assert_eq!(snapshot.file.charts[0].id, "response");
@@ -193,7 +196,7 @@ fn replay_requires_unique_stream_and_exact_metadata() {
     let p = Playback::open(&path).unwrap();
     let review = Preview::new(example(), Destination::Replay(p.another_view().unwrap()));
     let current = review.matches[1].choice.as_ref().unwrap();
-    assert_eq!(p.tracks[current.id.0].stream, 3);
+    assert_eq!(p.tracks[current.id.raw().unwrap()].stream, 3);
     let mut loaded = example();
     loaded.file.signals["current"].unit = Some("mA".into());
     loaded.file.charts[0].right.as_mut().unwrap().unit = Some("mA".into());
@@ -367,4 +370,34 @@ fn recording_hints_cannot_escape_the_document_directory() {
         loaded.file.sources[0].recording = Some("linked.mcap".into());
         assert!(loaded.suggested_recording().is_none());
     }
+}
+
+#[test]
+fn version_one_save_never_silently_drops_a_derived_trace() {
+    let mut desk = demo_desk();
+    let tab = desk.active();
+    let raw = tab.work.rows[0].node;
+    let descriptor = &tab.work.nodes[raw].signal.as_ref().unwrap().descriptor;
+    let clock = tab.work.rows[0].clock;
+    let input = crate::charts::Input {
+        raw,
+        descriptor,
+        clock,
+    };
+    let transform = crate::charts::Transform {
+        name: "absolute".into(),
+        expression: "abs(x)".into(),
+    };
+    tab.work.charts.derive(input, transform, None).unwrap();
+    let path = Path::new("test.verlet.toml");
+    assert!(
+        desk.board()
+            .unwrap()
+            .snapshot(path)
+            .err()
+            .unwrap()
+            .contains("derived")
+    );
+    desk.active().work.charts.undo();
+    assert!(desk.board().unwrap().snapshot(path).is_ok());
 }

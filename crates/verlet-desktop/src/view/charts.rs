@@ -8,11 +8,12 @@ use super::{C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, 
 use crate::{
     Desk,
     charts::{Chart, ChartId, Charts, Edit, Menu, Side, SignalId, Trace},
+    history::{Event, History},
     measure::Focus,
     media::Playback,
-    model::{Snapshot, Workspace},
+    model::Workspace,
     plot::{Axis, Plot, Series, Window, nearest, visible},
-    reader::{WINDOW_US, time},
+    reader::WINDOW_US,
 };
 use rxui::{
     AnchorHandle, ButtonVariant, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey,
@@ -20,7 +21,7 @@ use rxui::{
     icon_button, row, taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
-use verlet_core::{ClockSource, ScalarType, Type, WatchEvent};
+use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
 
 impl Desk {
     fn chart_board(&self) -> Board<'_> {
@@ -100,22 +101,59 @@ impl<'a> Board<'a> {
         }
     }
 
-    fn history(self, id: SignalId, window: Window) -> Snapshot {
+    fn driver(self, id: SignalId) -> usize {
+        self.charts().driver(id).expect("bound chart signal")
+    }
+
+    fn descriptor(self, id: SignalId) -> &'a Descriptor {
+        let raw = self.driver(id);
         match self {
-            Self::Live(w) => w.row(id.0).expect("charted watch").visible().clone(),
-            Self::Replay(p, _) => p.history(&p.tracks[id.0], window),
+            Self::Live(w) => &w.nodes[raw].signal.as_ref().expect("scalar").descriptor,
+            Self::Replay(p, _) => &p.tracks[raw].descriptor,
         }
     }
 
+    fn history(self, id: SignalId, window: Window) -> History {
+        let Some(raw) = id.raw() else {
+            return self
+                .charts()
+                .calculated(id)
+                .unwrap_or_else(|| History::Derived(Default::default()));
+        };
+        History::Raw(match self {
+            Self::Live(w) => w
+                .charts
+                .display_input(raw)
+                .unwrap_or_else(|| w.row(raw).expect("charted watch").visible().clone()),
+            Self::Replay(p, _) => p.history(&p.tracks[raw], window),
+        })
+    }
+
     fn name(self, id: SignalId) -> &'a str {
-        match self {
-            Self::Live(w) => &w.nodes[id.0].path,
-            Self::Replay(p, _) => &p.tracks[id.0].name,
+        if let Some(name) = self.charts().derived_name(id) {
+            return name;
         }
+        let raw = self.driver(id);
+        match self {
+            Self::Live(w) => &w.nodes[raw].path,
+            Self::Replay(p, _) => &p.tracks[raw].name,
+        }
+    }
+
+    fn prepare(self) -> bool {
+        self.charts().prepare(|raw| match self {
+            Self::Live(w) => {
+                crate::charts::Frame::Live(w.row(raw).expect("watched driver").visible().clone())
+            }
+            Self::Replay(p, pos) => p.calculation(raw, pos),
+        })
     }
 
     pub(super) fn view(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
         let book = self.charts();
+        if self.prepare() {
+            cx.request_animation_frame();
+        }
         let anchor = AnchorHandle::new();
         let measuring = book.selection.is_some();
         let toolbar = toolbar
@@ -176,7 +214,7 @@ impl<'a> Board<'a> {
             stack = stack.child(self.chart(cx, c, view, right, &anchor));
         }
         let mut root = panel().child(toolbar);
-        if let Some(error) = &book.error {
+        if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
             root = root.child(small(error.clone()).padding_x(16.).color(C::Danger));
         }
         if let Some(selection) = &book.selection {
@@ -255,7 +293,7 @@ impl<'a> Board<'a> {
             };
             let color = ink(t.color, cx);
             let name_button = quiet(name)
-                .key(format!("trace-{}-{}", id.0, signal.0))
+                .key(format!("trace-{}-{}", id.0, signal))
                 .padding_x(2.)
                 .height(24.)
                 .text_align(TextAlign::Left)
@@ -300,7 +338,7 @@ impl<'a> Board<'a> {
                     } else {
                         cx.theme().color(C::TextMuted)
                     }))
-                    .key(format!("swatch-{}-{}", id.0, signal.0))
+                    .key(format!("swatch-{}-{}", id.0, signal))
                     .variant(ButtonVariant::Quiet)
                     .width(30.)
                     .height(24.)
@@ -311,7 +349,7 @@ impl<'a> Board<'a> {
                 )
                 .child(grow(name_button));
             if let Self::Live(w) = self
-                && let Some(r) = w.row(signal.0)
+                && let Some(r) = w.row(self.driver(signal))
                 && !r.running()
             {
                 entry = entry.child(small(status(r)));
@@ -326,32 +364,32 @@ impl<'a> Board<'a> {
                 let data = self.history(signal, window);
                 let events = visible(&data, window);
                 let event = match (hover, self) {
-                    (Some(x), _) => nearest(&data.0, window.at(x)),
-                    (_, Self::Live(_)) => events.last(),
-                    (_, Self::Replay(..)) => view
-                        .playhead
-                        .and_then(|us| events[..events.partition_point(|e| time(e) <= us)].last()),
+                    (Some(x), _) => nearest(data.events(), window.at(x)),
+                    (_, Self::Live(_)) => events.iter().next_back(),
+                    (_, Self::Replay(..)) => view.playhead.and_then(|us| {
+                        events
+                            .partition(|t| t <= us)
+                            .checked_sub(1)
+                            .and_then(|i| events.get(i))
+                    }),
                 };
                 let reading = match event {
-                    Some(WatchEvent::Sample(v)) => {
+                    Some(Event::Sample(v)) => {
                         format!("{} {}   ·   {} µs", v.value, unit(t), v.time_us)
                     }
-                    Some(WatchEvent::Gap { count, reason, .. }) => {
+                    Some(Event::Gap { count, reason, .. }) => {
                         format!("Gap ×{count} · {reason}")
+                    }
+                    Some(Event::WarmingUp { .. }) => "Warming up".into(),
+                    Some(Event::Invalid { reason, .. }) => reason.into(),
+                    None if matches!(signal, SignalId::Derived(_))
+                        && self.charts().calculated(signal).is_none() =>
+                    {
+                        "Calculating…".into()
                     }
                     None => "—".into(),
                 };
-                let ty = match self {
-                    Self::Live(w) => {
-                        &w.nodes[signal.0]
-                            .signal
-                            .as_ref()
-                            .expect("scalar")
-                            .descriptor
-                            .ty
-                    }
-                    Self::Replay(p, _) => &p.tracks[signal.0].descriptor.ty,
-                };
+                let ty = &self.descriptor(signal).ty;
                 series.push(Series {
                     data,
                     ink: color,
@@ -555,6 +593,7 @@ impl<'a> Board<'a> {
                 let factor = (f64::from(e.delta[1]) * 0.005).exp();
                 if app.media.selected.is_some() {
                     let p = app.playback();
+                    p.charts.invalidate();
                     p.span = (p.span as f64 * factor).clamp(10_000., 9_999_000.) as u64;
                 } else {
                     let w = &mut app.active().work;

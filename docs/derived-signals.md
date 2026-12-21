@@ -1,8 +1,8 @@
 # Derived signals and transforms
 
-The desktop package implements the [typed evaluator](../crates/verlet-desktop/src/derived.rs)
-as a Rust library. The chart editor and workspace integration below are
-planned. The app still opens [version 1 workspaces](workspaces.md). The
+The desktop uses the [typed evaluator](../crates/verlet-desktop/src/derived.rs)
+for [trace transforms](desktop.md#transform-a-trace) in live and replay charts.
+The formula editor and workspace integration below are planned. The app still opens [version 1 workspaces](workspaces.md). The
 [version 2 example](examples/analysis.verlet.toml) supplies formulas for
 the live and replay test.
 
@@ -163,36 +163,36 @@ Zooming and moving A–B only change which outputs are inspected. With the
 same history, timestamps, gap reasons and integer results must agree across
 live, freeze and replay. Compare floating results within numerical tolerance.
 
-## Desktop integration plan
+## Shared chart model
 
 The evaluator runs independently of RXUI. It reads bounded snapshots
 and has no session handle. This adds no firmware
 work, probe reads, protocol fields or MCAP channel types.
 
-- **Identity.** Separate raw catalog IDs and derived IDs in the chart
-  signal reference. Keep unresolved bindings explicit. Only raw references
-  can index a discovery node or recording track. Keep those indices out of
-  the file.
-- **Validation.** Parse and type-check the dependency graph before applying
-  an edit. Reject cycles with a path such as `smooth → ripple → smooth`.
-  Recheck dependent types, units, axes and clocks. Commit definitions and
-  placements as one undoable edit. Invalid drafts leave the last valid
-  results running. Undo holds no samples or readers.
-- **Evaluation.** Resolve visible outputs and their transitive inputs.
-  Evaluate each needed definition once in dependency order on a worker.
-  Share results across placements. Use a rolling queue for the mean.
-  Coalesce live updates to the latest pending snapshot and publish a
-  consistent set of results together. Discard obsolete jobs after edits,
-  seeks, freezes or rebinds. Never block acquisition on rendering.
-- **Presentation.** Provide a common scalar history view for raw and
-  calculated samples, including break reasons. Adapt plotting, cursors,
-  statistics and [frequency analysis](charts.md#find-oscillations) to it.
-  Avoid narrowing results to the wire's `f32` or inventing device gaps.
-- **Limits.** Start with 32 definitions, 256 syntax nodes per expression
-  and depth 32 including dependencies. Bound each input and result to
-  10,000 observations per evaluation, including warm-up. Reject a lookback
-  beyond ten seconds. Keep the existing visible signal and watch limits.
-  Report insufficient history when a count limit prevents warm-up.
+The [chart layout](../crates/verlet-desktop/src/charts.rs) distinguishes
+raw, derived and unresolved signals. Only a raw ID indexes a watch or
+recording track. Each input has an immutable set of named calculations.
+The layout and definitions change in one undo step. Rejected edits leave
+the previous graph and traces intact. Undo holds no readers or samples.
+
+The [worker](../crates/verlet-desktop/src/charts/calculations.rs) evaluates
+each requested definition once per snapshot. Multiple placements share
+the output buffer. A tab permits one batch in flight and takes the latest
+available inputs for the next batch. Pausing, seeking or replacing a source
+invalidates pending results. Live plots show the corresponding raw snapshot
+alongside the calculated result. The watch table continues to update.
+
+The [scalar history view](../crates/verlet-desktop/src/history.rs) reads
+both buffer formats for plotting, cursors, statistics and
+[frequency analysis](charts.md#find-oscillations). It keeps integer
+differences exact and preserves floating results at double precision.
+A warming window leaves a break in the curve and does not contribute to
+the dropped observation count.
+
+Each tab allows 32 definitions. Each expression allows 256 syntax nodes
+and depth 32 including dependencies. Each evaluation uses at most 10,000
+observations per input, including warm-up. The combined window duration
+along any input path cannot exceed ten seconds.
 
 ## Planned workspace and recording integration
 

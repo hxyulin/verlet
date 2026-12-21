@@ -160,7 +160,7 @@ fn native_controls_and_charts() {
     assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
     ui.click("undo-chart").unwrap();
     ui.click(format!("visible-{node}")).unwrap();
-    assert!(ui.read(|d| !d.tabs[0].work.charts.visible(charts::SignalId(node))));
+    assert!(ui.read(|d| !d.tabs[0].work.charts.visible(charts::SignalId::Raw(node))));
     ui.click(format!("stop-{node}")).unwrap();
     assert!(ui.read(|d| !d.tabs[0].work.rows[0].running()));
     ui.click(format!("remove-{node}")).unwrap();
@@ -264,7 +264,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
     let w = &mut desk.active().work;
     let first = w.charts.list()[0].id;
     let second = w.charts.list()[1].id;
-    let signal = charts::SignalId(w.rows[1].node);
+    let signal = charts::SignalId::Raw(w.rows[1].node);
     let before = w.rows[1].live.clone();
     w.charts
         .edit(charts::Edit::Move(second, signal, Some(first)))
@@ -285,7 +285,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
         .min(rows[0].live.latest().unwrap());
     for (i, row) in rows.iter().enumerate() {
         assert!(
-            matches!(plot::nearest(&row.live.0,time),Some(WatchEvent::Sample(s)) if s.time_us==time && s.value==Value::U64(time+i as u64))
+            matches!(plot::nearest(history::Events::Raw(&row.live.0),time),Some(history::Event::Sample(s)) if s.time_us==time && s.value.integer()==Some(i128::from(time+i as u64)))
         );
     }
     rows.clear();
@@ -347,7 +347,7 @@ fn failed_rate_change_keeps_reader_and_a_valid_change_replaces_it() {
     let row = &tab.work.rows[0];
     assert_eq!(row.binding.as_str(), "mock");
     assert_eq!(row.clock, ClockSource::Host);
-    assert!(tab.work.charts.visible(charts::SignalId(idx)) && row.live.0.is_empty());
+    assert!(tab.work.charts.visible(charts::SignalId::Raw(idx)) && row.live.0.is_empty());
     until(&mut desk, |w| w.rows[0].live.latest().is_some());
 }
 
@@ -529,7 +529,7 @@ fn native_controls_for_offline_replay() {
     assert!(ui.read(|d| d.media.files[0].looping));
     ui.click("timeline").unwrap();
     ui.click("track-2").unwrap();
-    assert!(ui.read(|d| d.media.files[0].charts.visible(charts::SignalId(2))));
+    assert!(ui.read(|d| d.media.files[0].charts.visible(charts::SignalId::Raw(2))));
     ui.resize([960, 660]);
     assert!(ui.click("add-trace-1").unwrap());
     assert!(ui.click("place-1").unwrap());
@@ -708,6 +708,40 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
         .unwrap();
     assert_eq!((stats.streams, stats.samples), (1, 32));
     let mut file = media::Playback::open(&path).unwrap();
+    // A visible replay span shorter than the filter must still get its
+    // preceding source history, including on a backwards seek.
+    file.span = 40_000;
+    let smooth = file
+        .charts
+        .derive(
+            charts::Input {
+                raw: 0,
+                descriptor: &file.tracks[0].descriptor,
+                clock: ClockSource::Target,
+            },
+            charts::Transform {
+                name: "smooth".into(),
+                expression: "moving_mean(x,100ms)".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let expression = format!("x - {}", file.charts.formula_key(smooth));
+    let ripple = file
+        .charts
+        .derive(
+            charts::Input {
+                raw: 0,
+                descriptor: &file.tracks[0].descriptor,
+                clock: ClockSource::Target,
+            },
+            charts::Transform {
+                name: "ripple".into(),
+                expression,
+            },
+            None,
+        )
+        .unwrap();
     for at in [25, 12] {
         let receipt = file.recording.seek(0)[at].elapsed_us;
         file.seek(receipt);
@@ -724,5 +758,120 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
             .evaluate("speed", &data.0, at..at + 1, &["ripple"])
             .unwrap();
         assert_eq!(replay["ripple"][0], reference["ripple"][at]);
+        let start = Instant::now();
+        while file.charts.prepare(|raw| file.calculation(raw, receipt)) {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        let (window, _) = file.window(ClockSource::Target, receipt);
+        let calculated = file.charts.calculated(ripple).unwrap();
+        let events = plot::visible(&calculated, window);
+        assert!(events.len() > 1);
+        for event in events.iter() {
+            assert_eq!(
+                event,
+                history::Event::from(&reference["ripple"][event.time() as usize / 10_000])
+            );
+        }
     }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_for_shared_transforms() {
+    use charts::SignalId;
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    until(&mut desk, |w| w.rows[0].live.0.len() >= 36);
+    let raw = desk.active().work.rows[0].node;
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.runtime().set_reduce_motion(true);
+    let origin = Instant::now();
+    let wait_for = |ui: &mut TestUi<Desk>, id| {
+        let start = Instant::now();
+        loop {
+            ui.runtime().begin_frame(origin.elapsed());
+            ui.render().unwrap();
+            if ui.read(|d| d.board().unwrap().charts().calculated(id).is_some()) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "missing result for {id}"
+            );
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    };
+    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert!(ui.click("transform").unwrap());
+    assert!(ui.click("transform-mean").unwrap());
+    let mean = SignalId::Derived(0);
+    wait_for(&mut ui, mean);
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
+    assert!(ui.click(format!("swatch-1-{raw}")).unwrap());
+    assert!(ui.click("trace-1-d0").unwrap());
+    assert!(ui.click("measure-trace").unwrap());
+    wait_for(&mut ui, mean);
+    assert!(ui.read(|d| {
+        let s = d.tabs[0].work.charts.selection.as_ref().unwrap();
+        s.focus.signal == mean && s.stats(mean).unwrap().valid > 0
+    }));
+    assert!(ui.click("measure-more").unwrap());
+    assert!(ui.click("pin-1-d0-Mean").unwrap());
+    assert!(ui.click("close-measures").unwrap());
+    assert!(ui.click("measure").unwrap());
+    assert!(ui.click("add-chart").unwrap());
+    assert!(ui.click("place-d0").unwrap());
+    assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
+    assert!(ui.click("trace-1-d0").unwrap());
+    assert!(ui.click("transform").unwrap());
+    assert!(ui.click("transform-invert").unwrap());
+    wait_for(&mut ui, SignalId::Derived(1));
+    assert!(ui.click("trace-1-d1").unwrap());
+    assert!(ui.click("analyze-trace").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("crossings").unwrap().is_some());
+    assert!(ui.click("close-analysis").unwrap());
+    assert!(ui.click("undo-chart").unwrap());
+    assert_eq!(ui.read(|d| d.tabs[0].work.charts.derived_ids().count()), 1);
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("test.mcap");
+    sample_file(&path);
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, cx| d.load_recording(path, cx)));
+    finish(&mut ui);
+    assert!(ui.click("trace-1-0").unwrap());
+    assert!(ui.click("transform").unwrap());
+    assert!(ui.click("transform-convert").unwrap());
+    wait_for(&mut ui, mean);
+    assert!(ui.read(|d| {
+        let charts = &d.media.files[0].charts;
+        let t = charts.list()[0].traces.last().unwrap();
+        t.side == charts::Side::Right
+            && t.unit.as_ref().unwrap().to_string() == "rpm"
+            && t.signal == mean
+    }));
+    assert!(ui.click("next").unwrap());
+    wait_for(&mut ui, mean);
+    assert!(ui.click("trace-1-d0").unwrap());
+    assert!(ui.click("measure-trace").unwrap());
+    assert!(ui.read(|d| {
+        d.media.files[0]
+            .charts
+            .selection
+            .as_ref()
+            .unwrap()
+            .focus
+            .signal
+            == mean
+    }));
 }

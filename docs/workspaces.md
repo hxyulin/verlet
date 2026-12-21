@@ -104,6 +104,10 @@ Absolute paths, parent traversal and symlinks that leave the directory
 require **Locate recording**. A different recording start time triggers a
 new-run warning. The timestamp alone cannot establish file identity.
 
+[Trace transforms](desktop.md#transform-a-trace) live in the open tab.
+Saving or rebinding a layout with derived placements reports the version 1
+limitation before writing a file. Remove the placements to save a raw layout.
+
 ## Proposed version 2
 
 [Derived signals](derived-signals.md) add a `derived` table keyed by

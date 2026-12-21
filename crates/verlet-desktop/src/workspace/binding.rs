@@ -82,7 +82,7 @@ impl Destination {
                             request.rate_hz = rate;
                             request.source = s.source.clone();
                             choices.push(Candidate {
-                                id: SignalId(i),
+                                id: SignalId::Raw(i),
                                 label: format!("{} · {rate} Hz · {}", node.path, binding.id),
                                 request: request.clone(),
                                 exact: true,
@@ -148,7 +148,7 @@ impl Destination {
                 actual = s.clone();
             }
             choices.push(Candidate {
-                id: SignalId(i),
+                id: SignalId::Raw(i),
                 label,
                 request: actual,
                 exact,
@@ -230,11 +230,11 @@ impl Preview {
             let id = match &m.choice {
                 Ok(c) => {
                     *spec = c.request.clone();
-                    watches.push((c.id.0, spec.options()?));
+                    watches.push((c.id.raw().expect("matched raw input"), spec.options()?));
                     c.id
                 }
                 Err(reason) => {
-                    let id = SignalId(self.target.size() + i);
+                    let id = SignalId::Missing(i);
                     doc.missing.insert(id, (name.clone(), reason.clone()));
                     id
                 }

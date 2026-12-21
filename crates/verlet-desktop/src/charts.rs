@@ -1,11 +1,42 @@
-//! Tab-local layout. Signal IDs address the immutable discovery tree or file
-//! catalog, never the mutable watch list. Undo holds no readers or samples.
+//! Raw signals address the immutable discovery tree or file catalog.
+//! Derived IDs belong to this tab. Undo holds no readers or samples.
+mod calculations;
 use crate::measure::{Metric, Selection};
+pub use calculations::{Frame, Input, Transform};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SignalId(pub usize);
+pub enum SignalId {
+    Raw(usize),
+    Derived(usize),
+    Missing(usize),
+}
+
+impl SignalId {
+    pub fn raw(self) -> Option<usize> {
+        if let Self::Raw(i) = self {
+            Some(i)
+        } else {
+            None
+        }
+    }
+    fn color(self) -> usize {
+        match self {
+            Self::Raw(i) | Self::Derived(i) | Self::Missing(i) => i % 5,
+        }
+    }
+}
+
+impl std::fmt::Display for SignalId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raw(i) => i.fmt(f),
+            Self::Derived(i) => write!(f, "d{i}"),
+            Self::Missing(i) => write!(f, "m{i}"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartId(pub usize);
@@ -39,7 +70,7 @@ impl Trace {
     fn new(source: Source, original: Option<Trace>, side: Side) -> Self {
         let (color, label, pins) = original
             .map(|t| (t.color, t.label, t.pins))
-            .unwrap_or_else(|| (source.id.0 % 5, String::new(), vec![]));
+            .unwrap_or_else(|| (source.id.color(), String::new(), vec![]));
         Self {
             signal: source.id,
             unit: source.unit,
@@ -123,12 +154,14 @@ pub enum Menu {
     Add(Option<ChartId>),
     Chart(ChartId),
     Trace(ChartId, SignalId),
+    Transform(ChartId, SignalId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Layout {
     charts: Vec<Chart>,
     maximized: Option<ChartId>,
+    groups: Vec<std::sync::Arc<calculations::Group>>,
 }
 
 #[derive(Default)]
@@ -136,6 +169,8 @@ pub struct Charts {
     layout: Layout,
     history: VecDeque<Layout>,
     next_id: usize,
+    next_derived: usize,
+    cache: std::cell::RefCell<calculations::Cache>,
     pub document: crate::workspace::Document,
     pub selection: Option<Selection>,
     pub cursor: Option<(ClockSource, f64, Option<ChartId>)>,
@@ -173,6 +208,7 @@ impl Charts {
         let layout = Layout {
             charts,
             maximized: None,
+            groups: Vec::new(),
         };
         layout.check_limits()?;
         Ok(Self {
@@ -228,6 +264,10 @@ impl Charts {
             if self.layout == layout {
                 continue;
             }
+            if self.layout.groups != layout.groups {
+                self.selection = None;
+                self.invalidate();
+            }
             self.layout = layout;
             self.check_focus();
             self.menu = None;
@@ -241,8 +281,19 @@ impl Charts {
     // even in layouts that are currently only reachable through undo.
     pub fn forget(&mut self, id: SignalId) {
         self.selection = None;
+        self.invalidate();
         for layout in self.history.iter_mut().chain([&mut self.layout]) {
+            let removed = layout
+                .groups
+                .iter()
+                .filter(|g| Some(g.raw) == id.raw())
+                .flat_map(|g| g.ids())
+                .collect::<Vec<_>>();
+            layout.groups.retain(|g| Some(g.raw) != id.raw());
             for c in &mut layout.charts {
+                for &derived in &removed {
+                    c.remove(derived);
+                }
                 c.remove(id);
             }
             layout.prune();
@@ -254,7 +305,9 @@ impl Charts {
 
     pub fn validate_clock(&self, id: SignalId, clock: ClockSource) -> Result<(), String> {
         if self.list().iter().any(|c| {
-            c.clock != clock && c.traces.len() > 1 && c.traces.iter().any(|t| t.signal == id)
+            c.clock != clock
+                && c.traces.iter().any(|t| self.driver(t.signal) == id.raw())
+                && c.traces.iter().any(|t| self.driver(t.signal) != id.raw())
         }) {
             return Err("Split the trace into its own chart before changing clocks".into());
         }
@@ -263,8 +316,16 @@ impl Charts {
 
     pub fn rebind(&mut self, id: SignalId, clock: ClockSource) {
         self.history.clear();
+        self.invalidate();
+        let affected: Vec<_> = self
+            .derived_ids()
+            .filter(|&i| self.driver(i) == id.raw())
+            .collect();
         for c in &mut self.layout.charts {
-            if c.traces.iter().any(|t| t.signal == id) {
+            if c.traces
+                .iter()
+                .any(|t| t.signal == id || affected.contains(&t.signal))
+            {
                 c.clock = clock;
             }
         }
@@ -284,10 +345,19 @@ impl Charts {
 
     pub fn edit(&mut self, edit: Edit) -> Result<(), String> {
         let before = self.layout.clone();
-        let result = self.apply(edit).and_then(|_| self.layout.check_limits());
+        let result = self.apply(edit);
+        self.finish_edit(before, result)
+    }
+
+    fn finish_edit(&mut self, before: Layout, result: Result<(), &str>) -> Result<(), String> {
+        let result = result.and_then(|_| self.layout.check_limits());
         if let Err(error) = result {
             self.layout = before;
             return Err(error.into());
+        }
+        if before.groups != self.layout.groups {
+            self.invalidate();
+            self.selection = None;
         }
         if before != self.layout {
             if self.history.len() == 64 {
@@ -477,7 +547,7 @@ mod tests {
 
     fn source(i: usize, unit: &str) -> Source {
         Source {
-            id: SignalId(i),
+            id: SignalId::Raw(i),
             clock: ClockSource::Target,
             unit: unit.parse().ok(),
         }
@@ -487,16 +557,16 @@ mod tests {
     fn a_rejected_move_keeps_both_charts_and_undo_intact() {
         let mut book = Charts::new([source(0, "A"), source(1, "rad/s"), source(2, "V")]);
         let [a, b, c] = std::array::from_fn(|i| book.list()[i].id);
-        book.edit(Move(b, SignalId(1), Some(a))).unwrap();
+        book.edit(Move(b, SignalId::Raw(1), Some(a))).unwrap();
         book.edit(Place(source(3, "rad/s"), Some(a))).unwrap();
         assert_eq!(book.list()[0].traces[2].side, Side::Right);
         let snapshot = book.layout.clone();
-        assert!(book.edit(Move(c, SignalId(2), Some(a))).is_err());
+        assert!(book.edit(Move(c, SignalId::Raw(2), Some(a))).is_err());
         assert!(book.edit(Place(source(0, "A"), Some(a))).is_err());
         assert_eq!(book.layout, snapshot);
         book.undo();
         assert_eq!(book.list()[0].traces.len(), 2);
-        book.edit(Remove(a, SignalId(0))).unwrap();
+        book.edit(Remove(a, SignalId::Raw(0))).unwrap();
         assert_eq!(book.list()[0].traces[0].side, Side::Left);
         assert_eq!(book.list()[1].id, c);
     }
@@ -514,7 +584,7 @@ mod tests {
     fn local_edits_and_undo_never_resurrect_removed_signals() {
         let mut book = Charts::new([source(0, "A")]);
         let a = book.list()[0].id;
-        let id = SignalId(0);
+        let id = SignalId::Raw(0);
         book.edit(Place(source(1, "A"), Some(a))).unwrap();
         book.edit(Rename(a, Some(id), "Phase A".into())).unwrap();
         book.edit(Copy(a, id, None)).unwrap();
@@ -523,7 +593,7 @@ mod tests {
         book.edit(Toggle(a, id)).unwrap();
         assert!(book.visible(id));
         book.edit(Solo(a, id)).unwrap();
-        assert!(!book.visible(SignalId(1)));
+        assert!(!book.visible(SignalId::Raw(1)));
         book.edit(Solo(a, id)).unwrap();
         assert!(!book.list()[0].visible(&book.list()[0].traces[0]));
         book.edit(Reorder(b, -1)).unwrap();

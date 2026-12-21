@@ -551,7 +551,7 @@ impl Tab {
         let table = virtual_list(self.work.rows.len(), 38., &self.table, cx, |i| {
             let r = &self.work.rows[i];
             let idx = r.node;
-            let visible = self.work.charts.visible(SignalId(idx));
+            let visible = self.work.charts.visible(SignalId::Raw(idx));
             let node = &self.work.nodes[idx];
             let desc = &node.signal.as_ref().expect("watched scalar").descriptor;
             let value = match r.live.0.last() {

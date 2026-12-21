@@ -67,6 +67,14 @@ impl<'a> Active<'a> {
 
     fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
         let charts = self.charts();
+        if charts
+            .list()
+            .iter()
+            .flat_map(|c| &c.traces)
+            .any(|t| matches!(t.signal, SignalId::Derived(_)))
+        {
+            return Err("Version 1 cannot save derived traces. Remove them before saving.".into());
+        }
         let doc = &charts.document;
         let original = doc.loaded.as_ref().map(|l| &l.file);
         let source = original
@@ -83,7 +91,7 @@ impl<'a> Active<'a> {
                 for row in &w.rows {
                     let signal = w.nodes[row.node].signal.as_ref().unwrap();
                     requests.insert(
-                        SignalId(row.node),
+                        SignalId::Raw(row.node),
                         Request::new(
                             &signal.id,
                             &signal.descriptor,
@@ -99,7 +107,7 @@ impl<'a> Active<'a> {
                 origin.start_ns = Some(p.recording.start_ns());
                 origin.recording = storage::relative_hint(path, &p.path);
                 for (i, track) in p.tracks.iter().enumerate() {
-                    let id = SignalId(i);
+                    let id = SignalId::Raw(i);
                     let plotted = charts
                         .list()
                         .iter()

@@ -322,7 +322,7 @@ impl Playback {
     pub fn source(&self, i: usize) -> Source {
         let t = &self.tracks[i];
         Source {
-            id: SignalId(i),
+            id: SignalId::Raw(i),
             clock: self.recording.streams()[t.stream].clock,
             unit: t.descriptor.unit.clone(),
         }
@@ -330,7 +330,7 @@ impl Playback {
 
     pub fn release_hidden(&self) {
         for (i, t) in self.tracks.iter().enumerate() {
-            if t.cache.borrow().is_some() && !self.charts.visible(SignalId(i)) {
+            if t.cache.borrow().is_some() && !self.charts.visible(SignalId::Raw(i)) {
                 t.cache.take();
             }
         }
@@ -353,6 +353,7 @@ impl Playback {
         self.started.is_some() && self.position(now) < self.recording.duration_us()
     }
     pub fn seek(&mut self, us: u64) {
+        self.charts.invalidate();
         self.charts.selection = None;
         self.charts.cursor = None;
         self.anchor = us.min(self.recording.duration_us());
@@ -453,37 +454,88 @@ impl Playback {
         let pad = usize::from(bracket);
         let indices = &indices
             [start.saturating_sub(pad)..(end + pad).min(indices.len()).min(start + LIMIT + pad)];
-        Snapshot(
-            indices
-                .iter()
-                .map(|&i| {
-                    let event = &all[i].observation;
-                    let WatchEvent::Sample(sample) = event else {
-                        return event.clone();
-                    };
-                    let Sample {
-                        sequence,
-                        time_us,
-                        value,
-                    } = sample;
-                    match value.select(&track.selection) {
-                        Ok(value) => WatchEvent::Sample(Sample {
-                            sequence: *sequence,
-                            time_us: *time_us,
-                            value: value.clone(),
-                        }),
-                        Err(verlet_core::Error::ElementAbsent { index, len }) => WatchEvent::Gap {
-                            sequence: *sequence,
-                            time_us: *time_us,
-                            count: 1,
-                            reason: GapReason::ElementAbsent { index, len },
-                        },
-                        Err(_) => unreachable!("selection built from validated recording"),
-                    }
-                })
-                .collect(),
+        project(&self.recording, indices, &track.selection)
+    }
+
+    pub fn calculation(&self, i: usize, pos: u64) -> crate::charts::Frame {
+        let track = &self.tracks[i];
+        let (window, _) = self.window(self.recording.streams()[track.stream].clock, pos);
+        let all = self.recording.seek(0);
+        let indices = &self.by_stream[track.stream];
+        let start = indices.partition_point(|&j| time(&all[j].observation) < window.start);
+        let end = indices
+            .partition_point(|&j| time(&all[j].observation) <= window.at(1.))
+            .min(start + LIMIT);
+        // Keep a neighbour for cursor snapping when it fits. Earlier points
+        // warm up nested windows and deltas on the worker after a seek.
+        let stop = (end + 1).min(indices.len()).min(start + LIMIT);
+        let first = stop.saturating_sub(LIMIT);
+        crate::charts::Frame::Replay {
+            window,
+            projection: Projection {
+                recording: self.recording.clone(),
+                by_stream: self.by_stream.clone(),
+                stream: track.stream,
+                selection: track.selection.clone(),
+                range: first..stop,
+                visible: start.saturating_sub(first + 1)..stop - first,
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Projection {
+    recording: Arc<Recording>,
+    by_stream: Arc<[Vec<usize>]>,
+    stream: usize,
+    selection: Vec<Selector>,
+    range: std::ops::Range<usize>,
+    visible: std::ops::Range<usize>,
+}
+
+impl Projection {
+    pub fn read(&self) -> (Snapshot, std::ops::Range<usize>) {
+        let indices = &self.by_stream[self.stream][self.range.clone()];
+        (
+            project(&self.recording, indices, &self.selection),
+            self.visible.clone(),
         )
     }
+}
+
+fn project(recording: &Recording, indices: &[usize], selection: &[Selector]) -> Snapshot {
+    let all = recording.seek(0);
+    Snapshot(
+        indices
+            .iter()
+            .map(|&i| {
+                let event = &all[i].observation;
+                let WatchEvent::Sample(sample) = event else {
+                    return event.clone();
+                };
+                let Sample {
+                    sequence,
+                    time_us,
+                    value,
+                } = sample;
+                match value.select(selection) {
+                    Ok(value) => WatchEvent::Sample(Sample {
+                        sequence: *sequence,
+                        time_us: *time_us,
+                        value: value.clone(),
+                    }),
+                    Err(verlet_core::Error::ElementAbsent { index, len }) => WatchEvent::Gap {
+                        sequence: *sequence,
+                        time_us: *time_us,
+                        count: 1,
+                        reason: GapReason::ElementAbsent { index, len },
+                    },
+                    Err(_) => unreachable!("selection built from validated recording"),
+                }
+            })
+            .collect(),
+    )
 }
 
 fn flatten(

@@ -84,7 +84,36 @@ Chart edits never start or stop a reader. **Plot** in the live browser
 also creates a watch if needed. Removing the last placement keeps that
 watch. Removing a watch removes its traces from all charts and undo history.
 Each tab holds up to 32 charts, 64 placements, 32 visible signals and
-64 undo steps. Save edits before closing the tab.
+64 undo steps. Save raw layouts before closing the tab.
+
+## Transform a trace
+
+Click a numeric trace name in a live chart or recording and choose
+**Transform**. If the cursors are active, choose **Done** first.
+
+- **Mean · 100 ms** overlays a trailing sample mean. **Residual · 100 ms**
+  plots the input minus that mean in a new chart. Both need 100 ms of
+  uninterrupted history. A gap restarts the window.
+- **Delta** subtracts the previous observation. **Absolute value** takes
+  the magnitude and **Invert** negates the input.
+- Convert between rad/s and rpm or between A and mA. For a wide integer
+  counter, take **Delta** before **Convert to float** to keep small changes.
+  Converting to float permits rounding before later arithmetic.
+
+A result shares the input clock. Matching units share the scale. A new
+unit uses the right axis if available. If the result will not fit, Verlet
+creates another chart. You can transform a result again, measure it or
+open **Analyze**. For spectra, select an interval after warm-up.
+
+Use **+ Trace** or **+ Chart** to reuse a result. Removing a trace keeps
+its definition in the picker. Hiding the input keeps the calculation
+running. Removing a live watch removes its dependent results, including
+their undo history. Creating a transform does not start a watch.
+
+**Transforms are temporary.** Version 1 workspaces cannot store them.
+Remove all derived placements or undo the transform before saving a raw
+layout. MCAP continues recording the raw inputs. See the
+[calculation rules](derived-signals.md#time-and-gaps).
 
 ## Measure a time interval
 
@@ -155,7 +184,7 @@ choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields.
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
-See the planned [chart controls](charts.md) and
+See the [chart controls](charts.md) and
 [derived signals and transforms](derived-signals.md).
 
 ## Planned firmware and probe workflow

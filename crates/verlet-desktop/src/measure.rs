@@ -2,13 +2,12 @@
 //! observations, independent of viewport size, plotted coordinates and reduction.
 use crate::{
     charts::{ChartId, SignalId},
-    model::Snapshot,
-    plot::{Window, nearest, number, visible},
-    reader::time,
+    history::{Event, Events, History, Sample, Scalar},
+    plot::{Window, nearest, visible},
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap};
-use verlet_core::{ClockSource, Sample, Value, WatchEvent};
+use verlet_core::ClockSource;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,20 +47,6 @@ impl Metric {
     }
 }
 
-fn integer(v: &Value) -> Option<i128> {
-    Some(match v {
-        Value::U64(n) => i128::from(*n),
-        Value::U32(n) => i128::from(*n),
-        Value::U16(n) => i128::from(*n),
-        Value::U8(n) => i128::from(*n),
-        Value::I32(n) => i128::from(*n),
-        Value::I16(n) => i128::from(*n),
-        Value::I8(n) => i128::from(*n),
-        Value::Bool(n) => i128::from(*n),
-        _ => return None,
-    })
-}
-
 pub fn decimal(n: f64) -> String {
     if n.abs() >= 1e10 || (n != 0. && n.abs() < 1e-5) {
         return format!("{n:.6e}");
@@ -72,27 +57,36 @@ pub fn decimal(n: f64) -> String {
         .into()
 }
 
-// Bounded to 10,000 64-bit values. Round once, half away from zero.
-fn ratio(n: i128, d: i128) -> String {
-    let scaled = (n.abs() * 1_000_000 + d / 2) / d;
-    let sign = if n < 0 && scaled != 0 { "-" } else { "" };
-    format!("{sign}{}.{:06}", scaled / 1_000_000, scaled % 1_000_000)
+// Split each term before summing. Even a full window of i128::MAX values
+// has an average that fits, but its sum and scaled numerator may not.
+fn average(values: impl Iterator<Item = i128>, count: i128) -> String {
+    let (mut whole, mut rem) = (0i128, 0i128);
+    for n in values {
+        whole += n / count;
+        rem += n % count;
+    }
+    whole += rem / count;
+    rem %= count;
+    if whole > 0 && rem < 0 {
+        whole -= 1;
+        rem += count;
+    }
+    if whole < 0 && rem > 0 {
+        whole += 1;
+        rem -= count;
+    }
+    let sign = if whole < 0 || rem < 0 { "-" } else { "" };
+    let fraction = (rem.abs() * 1_000_000 + count / 2) / count;
+    format!("{sign}{}.{fraction:06}", whole.unsigned_abs())
         .trim_end_matches('0')
         .trim_end_matches('.')
         .into()
 }
 
 fn difference(b: &Sample, a: &Sample) -> String {
-    match (integer(&b.value), integer(&a.value)) {
-        (Some(y), Some(x)) => (y - x).to_string(),
-        _ => decimal(number(&b.value, 0).unwrap() - number(&a.value, 0).unwrap()),
-    }
-}
-
-fn finite(event: &WatchEvent) -> Option<&Sample> {
-    match event {
-        WatchEvent::Sample(s) if number(&s.value, 0).is_some() => Some(s),
-        _ => None,
+    match (b.value.integer(), a.value.integer()) {
+        (Some(y), Some(x)) => format!("{}{}", if y < x { "-" } else { "" }, y.abs_diff(x)),
+        _ => decimal(b.value.number(0).unwrap() - a.value.number(0).unwrap()),
     }
 }
 
@@ -105,65 +99,65 @@ pub struct Stats {
     pub valid: usize,
     pub missing: u64,
     pub invalid: usize,
+    pub warming: usize,
     pub partial: bool,
-    sum: i128,
+    integer_mean: Option<String>,
     mean: f64,
     rms: f64,
     deviation: f64,
 }
 
 impl Stats {
-    pub fn calculate(data: &Snapshot, at: [u64; 2]) -> Self {
+    pub fn calculate(data: &History, at: [u64; 2]) -> Self {
         let [a, b] = at;
         let start = a.min(b);
         let end = a.max(b);
-        let events = &data.0;
-        let sample = |t| nearest(events, t).and_then(finite).cloned();
+        let events = data.events();
+        let sample = |t| nearest(events, t).and_then(Event::finite);
         let mut stats = Self {
             ends: at.map(sample),
             middle: sample(start + (end - start) / 2),
             ..Self::default()
         };
-        let mut low = None;
-        let mut high = None;
+        let mut low: Option<Sample> = None;
+        let mut high: Option<Sample> = None;
         let mut origin = None;
         let mut squares = 0.;
         let mut m2 = 0.;
         let mut center = 0.;
-        for event in visible(
+        let selected = visible(
             data,
             Window {
                 start,
                 span: end - start,
             },
-        ) {
-            let Some(s) = finite(event) else {
+        );
+        for event in selected.iter() {
+            let Some(s) = event.finite() else {
                 match event {
-                    WatchEvent::Gap { count, .. } => {
-                        stats.missing = stats.missing.saturating_add(*count)
-                    }
-                    WatchEvent::Sample(_) => stats.invalid += 1,
+                    Event::Gap { count, .. } => stats.missing = stats.missing.saturating_add(count),
+                    Event::WarmingUp { .. } => stats.warming += 1,
+                    _ => stats.invalid += 1,
                 }
                 continue;
             };
-            let raw = number(&s.value, 0).unwrap();
-            let n = integer(&s.value);
-            let less = |other: &Sample| match (n, integer(&other.value)) {
+            let raw = s.value.number(0).unwrap();
+            let n = s.value.integer();
+            let less = |other: &Sample| match (n, other.value.integer()) {
                 (Some(x), Some(y)) => x.cmp(&y),
-                _ => raw.partial_cmp(&number(&other.value, 0).unwrap()).unwrap(),
+                _ => raw.partial_cmp(&other.value.number(0).unwrap()).unwrap(),
             };
-            if low.is_none_or(|prev| less(prev).is_lt()) {
+            if low.is_none_or(|prev| less(&prev).is_lt()) {
                 low = Some(s)
             }
-            if high.is_none_or(|prev| less(prev).is_gt()) {
+            if high.is_none_or(|prev| less(&prev).is_gt()) {
                 high = Some(s)
             }
             stats.valid += 1;
             squares += raw * raw;
             // Shift before conversion so counters above 2^53 retain their spread.
             let x = if let Some(i) = n {
-                stats.sum += i;
-                (i - *origin.get_or_insert(i)) as f64
+                s.value.number(*origin.get_or_insert(i)).unwrap()
             } else {
                 raw
             };
@@ -171,11 +165,22 @@ impl Stats {
             center += delta / stats.valid as f64;
             m2 += delta * (x - center);
         }
-        stats.min = low.cloned();
-        stats.max = high.cloned();
-        stats.partial =
-            stats.missing != 0 || stats.invalid != 0 || stats.ends.iter().any(Option::is_none);
+        stats.min = low;
+        stats.max = high;
+        stats.partial = stats.missing != 0
+            || stats.warming != 0
+            || stats.invalid != 0
+            || stats.ends.iter().any(Option::is_none);
         if stats.valid > 0 {
+            if low.is_some_and(|s| s.value.integer().is_some()) {
+                stats.integer_mean = Some(average(
+                    selected
+                        .iter()
+                        .filter_map(Event::finite)
+                        .filter_map(|s| s.value.integer()),
+                    stats.valid as i128,
+                ));
+            }
             stats.mean = center;
             stats.rms = (squares / stats.valid as f64).sqrt();
             stats.deviation = (m2.max(0.) / stats.valid as f64).sqrt();
@@ -202,16 +207,19 @@ impl Stats {
         if self.missing > 0 {
             text.push_str(&format!(" · {} missing", self.missing));
         }
+        if self.warming > 0 {
+            text.push_str(&format!(" · {} warming up", self.warming));
+        }
         if self.invalid > 0 {
             text.push_str(&format!(" · {} invalid", self.invalid));
         }
         text
     }
 
-    pub fn midrange(&self, base: u64) -> Option<f64> {
-        let lo = number(&self.min.as_ref()?.value, base)?;
-        let hi = number(&self.max.as_ref()?.value, base)?;
-        Some((lo + hi) / 2.)
+    pub fn midrange(&self, base: i128) -> Option<f64> {
+        let lo = self.min.as_ref()?.value.number(base)?;
+        let hi = self.max.as_ref()?.value.number(base)?;
+        Some(lo * 0.5 + hi * 0.5)
     }
 
     pub fn read(&self, metric: Metric) -> String {
@@ -225,12 +233,14 @@ impl Stats {
             Metric::Min => lo.value.to_string(),
             Metric::Max => hi.value.to_string(),
             Metric::PeakToPeak => difference(hi, lo),
-            Metric::Mean if integer(&lo.value).is_some() => ratio(self.sum, self.valid as i128),
-            Metric::Mean => decimal(self.mean),
+            Metric::Mean => self
+                .integer_mean
+                .clone()
+                .unwrap_or_else(|| decimal(self.mean)),
             Metric::Rms => decimal(self.rms),
             Metric::StdDev => decimal(self.deviation),
-            Metric::Midrange => match (integer(&lo.value), integer(&hi.value)) {
-                (Some(x), Some(y)) => ratio(x + y, 2),
+            Metric::Midrange => match (lo.value.integer(), hi.value.integer()) {
+                (Some(x), Some(y)) => average([x, y].into_iter(), 2),
                 _ => decimal(self.midrange(0).unwrap()),
             },
             Metric::Count => unreachable!(),
@@ -262,7 +272,7 @@ enum Drag {
 
 pub enum Annotation {
     Point(Sample),
-    Reference(Value),
+    Reference(Scalar),
 }
 
 pub struct Note {
@@ -281,14 +291,17 @@ pub struct Selection {
     pub more: bool,
     pub marker: Option<Marker>,
     drag: Option<Drag>,
-    inputs: HashMap<SignalId, Snapshot>,
+    inputs: HashMap<SignalId, History>,
     cache: RefCell<HashMap<SignalId, Stats>>,
 }
 
-fn snap(events: &[WatchEvent], us: u64) -> Option<u64> {
-    let idx = events.partition_point(|e| time(e) < us);
-    let left = events[..idx].iter().rev().find_map(finite);
-    let right = events[idx..].iter().find_map(finite);
+fn snap(events: Events<'_>, us: u64) -> Option<u64> {
+    let idx = events.partition(|t| t < us);
+    let left = events.slice(0..idx).iter().rev().find_map(Event::finite);
+    let right = events
+        .slice(idx..events.len())
+        .iter()
+        .find_map(Event::finite);
     [left, right]
         .into_iter()
         .flatten()
@@ -299,13 +312,13 @@ fn snap(events: &[WatchEvent], us: u64) -> Option<u64> {
 impl Selection {
     pub fn start(
         focus: Focus,
-        inputs: HashMap<SignalId, Snapshot>,
+        inputs: HashMap<SignalId, History>,
         window: Window,
         press: Option<u64>,
     ) -> Option<Self> {
         let events = visible(inputs.get(&focus.signal)?, window);
-        let first = events.iter().find_map(finite)?.time_us;
-        let last = events.iter().rev().find_map(finite)?.time_us;
+        let first = events.iter().find_map(Event::finite)?.time_us;
+        let last = events.iter().rev().find_map(Event::finite)?.time_us;
         let quarter = (last - first) / 4;
         let at = if let Some(t) = press {
             [snap(events, t)?; 2]
@@ -330,19 +343,19 @@ impl Selection {
         })
     }
 
-    pub fn focused(&self) -> &Snapshot {
+    pub fn focused(&self) -> &History {
         &self.inputs[&self.focus.signal]
     }
 
-    pub fn reference(&self) -> Option<Value> {
+    pub fn reference(&self) -> Option<Scalar> {
         let raw = self.level.trim();
         if let Ok(n) = raw.parse() {
-            return Some(Value::U64(n));
+            return Some(Scalar::Integer(n));
         }
-        raw.parse::<f32>()
+        raw.parse::<f64>()
             .ok()
             .filter(|n| n.is_finite())
-            .map(Value::F32)
+            .map(Scalar::Float)
     }
 
     pub fn annotate(&mut self, kind: Annotation) {
@@ -413,7 +426,7 @@ impl Selection {
         self.drag = None;
     }
     pub fn drag_to(&mut self, us: u64) {
-        let events = &self.inputs[&self.focus.signal].0;
+        let events = self.inputs[&self.focus.signal].events();
         let mut at = self.at;
         match self.drag {
             None => return,
@@ -424,8 +437,8 @@ impl Selection {
             }
             Some(Drag::Range { start, initial }) => {
                 let (Some(first), Some(last)) = (
-                    events.iter().find_map(finite),
-                    events.iter().rev().find_map(finite),
+                    events.iter().find_map(Event::finite),
+                    events.iter().rev().find_map(Event::finite),
                 ) else {
                     return;
                 };
@@ -442,18 +455,20 @@ impl Selection {
         self.update(at);
     }
     pub fn step(&mut self, forward: bool) {
-        let events = &self.inputs[&self.focus.signal].0;
+        let events = self.inputs[&self.focus.signal].events();
         let mut at = self.at;
         let us = at[self.active];
         let next = if forward {
-            events[events.partition_point(|e| time(e) <= us)..]
+            events
+                .slice(events.partition(|t| t <= us)..events.len())
                 .iter()
-                .find_map(finite)
+                .find_map(Event::finite)
         } else {
-            events[..events.partition_point(|e| time(e) < us)]
+            events
+                .slice(0..events.partition(|t| t < us))
                 .iter()
                 .rev()
-                .find_map(finite)
+                .find_map(Event::finite)
         };
         if let Some(sample) = next {
             at[self.active] = sample.time_us;
@@ -465,7 +480,10 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use verlet_core::GapReason;
+    use verlet_core::{GapReason, Sample, Value, WatchEvent};
+    fn raw(data: std::sync::Arc<[WatchEvent]>) -> History {
+        History::Raw(crate::model::Snapshot(data))
+    }
 
     fn sample(us: u64, value: Value) -> WatchEvent {
         WatchEvent::Sample(Sample {
@@ -474,18 +492,16 @@ mod tests {
             value,
         })
     }
-    fn counts(pairs: &[(u64, u64)]) -> Snapshot {
-        Snapshot(
-            pairs
-                .iter()
-                .map(|&(t, y)| sample(t, Value::U64(y)))
-                .collect(),
-        )
+    fn counts(pairs: &[(u64, u64)]) -> History {
+        raw(pairs
+            .iter()
+            .map(|&(t, y)| sample(t, Value::U64(y)))
+            .collect())
     }
     fn focus(i: usize) -> Focus {
         Focus {
             chart: ChartId(1),
-            signal: SignalId(i),
+            signal: SignalId::Raw(i),
             clock: ClockSource::Target,
             isolated: None,
         }
@@ -507,43 +523,41 @@ mod tests {
             let window = Window { start: t, span };
             let mut s = Selection::start(
                 focus(1),
-                HashMap::from([(SignalId(1), data.clone())]),
+                HashMap::from([(SignalId::Raw(1), data.clone())]),
                 window,
                 Some(t + 4),
             )
             .unwrap();
             s.drag_to(t);
-            let stats = s.stats(SignalId(1)).unwrap();
+            let stats = s.stats(SignalId::Raw(1)).unwrap();
             assert_eq!(stats.max.unwrap().time_us, t + 1);
             assert_eq!(stats.min.unwrap().time_us, t);
-            let stats = s.stats(SignalId(1)).unwrap();
+            let stats = s.stats(SignalId::Raw(1)).unwrap();
             assert_eq!(stats.delta(), "-1");
             assert_eq!(stats.read(Metric::PeakToPeak), "5");
             assert_eq!(stats.read(Metric::Mean), format!("{}.2", base + 2));
             assert_eq!(stats.read(Metric::Midrange), format!("{}.5", base + 2));
             assert!((stats.deviation - 2.31516738).abs() < 1e-6);
-            assert_eq!(stats.midrange(base), Some(2.5));
+            assert_eq!(stats.midrange(i128::from(base)), Some(2.5));
             assert_eq!(stats.valid, 5);
         }
     }
 
     #[test]
     fn gaps_and_nonfinite_values_never_supply_cursor_readings() {
-        let data = Snapshot(
-            [
-                sample(0, Value::F32(-3.)),
-                WatchEvent::Gap {
-                    sequence: 1,
-                    time_us: 10,
-                    count: 3,
-                    reason: GapReason::BufferOverrun,
-                },
-                sample(40, Value::F32(f32::NAN)),
-                sample(50, Value::F32(f32::INFINITY)),
-                sample(60, Value::F32(4.)),
-            ]
-            .into(),
-        );
+        let data = raw([
+            sample(0, Value::F32(-3.)),
+            WatchEvent::Gap {
+                sequence: 1,
+                time_us: 10,
+                count: 3,
+                reason: GapReason::BufferOverrun,
+            },
+            sample(40, Value::F32(f32::NAN)),
+            sample(50, Value::F32(f32::INFINITY)),
+            sample(60, Value::F32(4.)),
+        ]
+        .into());
         let stats = Stats::calculate(&data, [0, 60]);
         assert_eq!((stats.valid, stats.invalid, stats.missing), (2, 2, 3));
         assert!(stats.partial && stats.middle.is_none());
@@ -571,7 +585,7 @@ mod tests {
         let slow = counts(&[(0, 2), (20, 5), (60, 18)]);
         let mut selection = Selection::start(
             focus(0),
-            HashMap::from([(SignalId(0), fast), (SignalId(1), slow)]),
+            HashMap::from([(SignalId::Raw(0), fast), (SignalId::Raw(1), slow)]),
             Window { start: 0, span: 60 },
             Some(10),
         )
@@ -580,7 +594,7 @@ mod tests {
         selection.release();
         selection.select(focus(1));
         assert_eq!(selection.at, [10, 50]);
-        let slow = selection.stats(SignalId(1)).unwrap();
+        let slow = selection.stats(SignalId::Raw(1)).unwrap();
         assert_eq!(slow.valid, 1);
         assert_eq!(slow.delta(), "16");
         assert_eq!(slow.ends.map(|v| v.unwrap().time_us), [0, 60]);
@@ -595,19 +609,19 @@ mod tests {
         selection.press(0, 1);
         selection.drag_to(48);
         assert_eq!(selection.at, [50, 40]);
-        assert_eq!(selection.stats(SignalId(0)).unwrap().delta(), "-1");
+        assert_eq!(selection.stats(SignalId::Raw(0)).unwrap().delta(), "-1");
         selection.step(true);
         assert_eq!(selection.at, [60, 40]);
     }
 
     #[test]
     fn signed_means_and_digital_measurements() {
-        let data = Snapshot([sample(0, Value::I32(-2)), sample(1, Value::I32(1))].into());
+        let data = raw([sample(0, Value::I32(-2)), sample(1, Value::I32(1))].into());
         let stats = Stats::calculate(&data, [0, 1]);
         assert_eq!(stats.read(Metric::Mean), "-0.5");
         assert_eq!(stats.read(Metric::Midrange), "-0.5");
-        assert_eq!(ratio(-2, 3), "-0.666667");
-        let data = Snapshot([sample(0, Value::Bool(true)), sample(1, Value::Bool(false))].into());
+        assert_eq!(average([-1, -1, 0].into_iter(), 3), "-0.666667");
+        let data = raw([sample(0, Value::Bool(true)), sample(1, Value::Bool(false))].into());
         let stats = Stats::calculate(&data, [0, 1]);
         assert_eq!(stats.delta(), "-1");
         assert_eq!(stats.read(Metric::Mean), "0.5");

@@ -1,5 +1,5 @@
 use super::{
-    Board, C, ChartId, Desk, Plot, Series, Side, SignalId, Snapshot, Ui, Window, fraction, grow,
+    Board, C, ChartId, Desk, History, Plot, Series, Side, SignalId, Ui, Window, fraction, grow,
     heading, ink, labels, line, mono, quiet, small, spacer, tick, unit, visible,
 };
 use crate::{
@@ -19,7 +19,7 @@ pub(crate) struct Inspection {
     title: String,
     unit: String,
     color: usize,
-    data: Snapshot,
+    data: History,
     window: Window,
     selected: bool,
     fields: [String; 3],

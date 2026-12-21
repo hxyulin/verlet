@@ -1,10 +1,12 @@
-use crate::{charts::Side, model::Snapshot, reader::time};
+use crate::{
+    charts::Side,
+    history::{Event, Events, History, Scalar},
+};
 use rxui::{
     CustomElement, CustomPrepare, ElementInfo, UiError,
     drawing::{LineCap, LineDraw, PaintSession, Rect, ShapeDraw},
 };
 use std::sync::Arc;
-use verlet_core::{Value, WatchEvent};
 
 pub type Color = [f32; 4];
 
@@ -30,41 +32,18 @@ impl Window {
     }
 }
 
-pub fn number(v: &Value, base: u64) -> Option<f64> {
-    let n = match v {
-        Value::U64(n) => return Some((i128::from(*n) - i128::from(base)) as f64),
-        Value::F32(n) if n.is_finite() => f64::from(*n),
-        Value::U8(n) => f64::from(*n),
-        Value::U16(n) => f64::from(*n),
-        Value::U32(n) => f64::from(*n),
-        Value::I8(n) => f64::from(*n),
-        Value::I16(n) => f64::from(*n),
-        Value::I32(n) => f64::from(*n),
-        Value::Bool(b) => f64::from(*b),
-        _ => return None,
-    };
-    Some(n - base as f64)
-}
-
-fn value(event: &WatchEvent) -> Option<&Value> {
-    match event {
-        WatchEvent::Sample(s) => Some(&s.value),
-        _ => None,
-    }
-}
-
-pub fn nearest(events: &[WatchEvent], us: u64) -> Option<&WatchEvent> {
-    if us > time(events.last()?) {
+pub fn nearest(events: Events<'_>, us: u64) -> Option<Event<'_>> {
+    let idx = events.partition(|t| t <= us);
+    let left = events.get(idx.checked_sub(1)?)?;
+    if idx == events.len() && left.time() != us {
         return None;
     }
-    let idx = events.partition_point(|e| time(e) <= us);
-    let left = events.get(idx.checked_sub(1)?)?;
-    if time(left) == us || value(left).is_none() {
+    if left.time() == us || left.sample().is_none() {
         return Some(left);
     }
     let right = events.get(idx)?;
     Some(
-        if value(right).is_some() && time(right) - us < us - time(left) {
+        if right.sample().is_some() && right.time() - us < us - left.time() {
             right
         } else {
             left
@@ -74,25 +53,22 @@ pub fn nearest(events: &[WatchEvent], us: u64) -> Option<&WatchEvent> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Axis {
-    pub base: u64,
+    pub base: i128,
     pub low: f64,
     pub high: f64,
 }
 
 impl Axis {
-    fn from<'a>(events: impl Iterator<Item = &'a WatchEvent>) -> Self {
-        let mut values = events.filter_map(value);
-        let first = values.find(|v| number(v, 0).is_some());
-        let base = match first {
-            Some(Value::U64(n)) => *n,
-            _ => 0,
-        };
+    fn from<'a>(events: impl Iterator<Item = Event<'a>>) -> Self {
+        let mut values = events.filter_map(Event::finite).map(|s| s.value);
+        let first = values.next();
+        let base = first.map_or(0, Scalar::origin);
         let mut digital = first.is_some();
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
         for v in first.into_iter().chain(values) {
-            if let Some(y) = number(v, base) {
-                digital &= matches!(v, Value::Bool(_));
+            if let Some(y) = v.number(base) {
+                digital &= matches!(v, Scalar::Bool(_));
                 low = low.min(y);
                 high = high.max(y);
             }
@@ -152,7 +128,7 @@ fn reduce(run: &[Point], width: f32, mut emit: impl FnMut(Point)) {
 
 #[derive(Clone)]
 pub struct Series {
-    pub data: Snapshot,
+    pub data: History,
     pub ink: Color,
     pub side: Side,
     pub step: bool,
@@ -160,7 +136,7 @@ pub struct Series {
 
 impl PartialEq for Series {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.data.0, &other.data.0)
+        self.data == other.data
             && self.ink == other.ink
             && self.side == other.side
             && self.step == other.step
@@ -201,10 +177,11 @@ pub struct Plot {
     pub guides: Option<Guides>,
 }
 
-pub fn visible(data: &Snapshot, window: Window) -> &[WatchEvent] {
-    let first = data.0.partition_point(|e| time(e) < window.start);
-    let end = data.0.partition_point(|e| time(e) <= window.at(1.));
-    &data.0[first..end]
+pub fn visible(data: &History, window: Window) -> Events<'_> {
+    let events = data.events();
+    let first = events.partition(|t| t < window.start);
+    let end = events.partition(|t| t <= window.at(1.));
+    events.slice(first..end)
 }
 
 impl Plot {
@@ -220,7 +197,7 @@ impl Plot {
                 series
                     .iter()
                     .filter(|s| s.side == side)
-                    .flat_map(|s| visible(&s.data, window)),
+                    .flat_map(|s| visible(&s.data, window).iter()),
             )
         };
         Self {
@@ -305,15 +282,18 @@ impl CustomElement for Plot {
                 });
                 run.clear();
             };
-            for event in visible(&series.data, window) {
-                let x = window.x(time(event));
-                if let Some(v) = value(event).and_then(|v| number(v, axis.base)) {
+            for event in visible(&series.data, window).iter() {
+                let x = window.x(event.time());
+                if let Some(v) = event.sample().and_then(|s| s.value.number(axis.base)) {
                     state.run.push(Point {
                         x,
                         y: ((axis.high - v) / (axis.high - axis.low)) as f32,
                     });
                 } else {
                     draw_run(&mut state.run, lines);
+                    if matches!(event, Event::WarmingUp { .. }) {
+                        continue;
+                    }
                     let x = b.x + x * b.width;
                     lines.push(
                         LineDraw::new([x, b.y], [x, b.y + b.height], self.paths.warning).width(2.),
@@ -370,13 +350,13 @@ impl CustomElement for Plot {
             } else {
                 self.right
             };
-            if let Some(e) = nearest(&s.data.0, us)
-                && contains(time(e))
-                && let Some(v) = value(e).and_then(|v| number(v, axis.base))
+            if let Some(e) = nearest(s.data.events(), us)
+                && contains(e.time())
+                && let Some(v) = e.sample().and_then(|s| s.value.number(axis.base))
             {
                 let y = b.y + ((axis.high - v) / (axis.high - axis.low)) as f32 * b.height;
                 paint.draw_shape(ShapeDraw::ellipse(
-                    Rect::new(x_at(time(e)) - r, y - r, 2. * r, 2. * r),
+                    Rect::new(x_at(e.time()) - r, y - r, 2. * r, 2. * r),
                     s.ink,
                 ))?;
             }
@@ -503,7 +483,8 @@ impl CustomElement for SpectrumPlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use verlet_core::{GapReason, Sample};
+    use crate::model::Snapshot;
+    use verlet_core::{GapReason, Sample, Value, WatchEvent};
 
     #[test]
     fn cursor_respects_gaps_and_large_counters_use_a_local_origin() {
@@ -525,20 +506,30 @@ mod tests {
             },
             sample(4),
         ];
+        let events = Events::Raw(&events);
         let axis = Axis::from(events.iter());
-        assert_eq!(number(value(&events[1]).unwrap(), axis.base), Some(1.));
-        assert_eq!(nearest(&events, 6), Some(&events[1]));
-        assert_eq!(nearest(&events, 39), Some(&events[2]));
-        assert_eq!(nearest(&events, 40), Some(&events[3]));
-        assert_eq!(nearest(&events, 41), None);
-        assert_eq!(number(&Value::F32(f32::NAN), 0), None);
-        assert_eq!(number(&Value::F32(f32::INFINITY), 0), None);
+        assert_eq!(
+            events
+                .get(1)
+                .unwrap()
+                .sample()
+                .unwrap()
+                .value
+                .number(axis.base),
+            Some(1.)
+        );
+        assert_eq!(nearest(events, 6), events.get(1));
+        assert_eq!(nearest(events, 39), events.get(2));
+        assert_eq!(nearest(events, 40), events.get(3));
+        assert_eq!(nearest(events, 41), None);
+        assert_eq!(Scalar::Single(f32::NAN).number(0), None);
+        assert_eq!(Scalar::Single(f32::INFINITY).number(0), None);
     }
 
     #[test]
     fn overlays_share_a_counter_origin_and_keep_other_scales_independent() {
         let series = |side, values: Vec<Value>| Series {
-            data: Snapshot(
+            data: History::Raw(Snapshot(
                 values
                     .into_iter()
                     .enumerate()
@@ -550,7 +541,7 @@ mod tests {
                         })
                     })
                     .collect(),
-            ),
+            )),
             ink: [1.; 4],
             side,
             step: false,
@@ -577,7 +568,7 @@ mod tests {
             [0.; 4],
             None,
         );
-        assert_eq!(plot.left.base, origin);
+        assert_eq!(plot.left.base, i128::from(origin));
         assert_eq!((plot.left.low, plot.left.high), (-3., 9.));
         assert_eq!((plot.right.low, plot.right.high), (-120., 120.));
     }

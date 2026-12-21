@@ -1,6 +1,7 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
 mod analysis;
 mod charts;
+mod history;
 mod measure;
 mod media;
 mod model;

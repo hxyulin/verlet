@@ -18,7 +18,7 @@ fn example() -> Loaded {
 #[test]
 fn schema_rejects_unimplemented_features_and_invalid_references() {
     for (from, to) in [
-        ("version = 1", "version = 2"),
+        ("version = 1", "version = 3"),
         ("id = \"response\"", "id = \"speed\""),
         ("span_us = 2000000", "span_us = 0"),
         ("height = 2", "height = 0"),
@@ -44,13 +44,6 @@ fn schema_rejects_unimplemented_features_and_invalid_references() {
     ] {
         assert!(File::parse(&EXAMPLE.replace(from, to)).is_err(), "{to}");
     }
-    assert!(
-        File::parse(include_str!(
-            "../../../../docs/examples/analysis.verlet.toml"
-        ))
-        .unwrap_err()
-        .contains("derived")
-    );
     let mixed = EXAMPLE.replacen("clock = \"target\"", "clock = \"host\"", 1);
     assert!(File::parse(&mixed).unwrap_err().contains("mixed clock"));
 }
@@ -372,32 +365,242 @@ fn recording_hints_cannot_escape_the_document_directory() {
     }
 }
 
+const ANALYSIS: &str = include_str!("../../../../docs/examples/analysis.verlet.toml");
+
+fn analysis() -> Loaded {
+    Loaded {
+        path: "analysis.verlet.toml".into(),
+        text: ANALYSIS.into(),
+        file: File::parse(ANALYSIS).unwrap(),
+    }
+}
+
 #[test]
-fn version_one_save_never_silently_drops_a_derived_trace() {
+fn version_two_validates_graph_and_axes_before_binding() {
+    assert!(File::parse(&EXAMPLE.replace("version = 1", "version = 2")).is_ok());
+    for (from, to) in [
+        ("version = 2", "version = 1"),
+        ("moving_mean(speed, 100ms)", "moving_mean(ripple, 100ms)"),
+        ("moving_mean(speed, 100ms)", "execute(speed)"),
+        ("speed - smooth", "current - speed"),
+        ("speed - smooth", r#"convert(speed, \"rpm\")"#),
+        ("speed - smooth", "delta(absent)"),
+        ("[derived.ripple]", "[derived.speed]"),
+        ("[derived.ripple]", "[derived.ripple]\nunit = \"A\""),
+        (
+            "[derived.ripple]",
+            "[derived.unused]\nexpression = \"bad(speed)\"\n[derived.ripple]",
+        ),
+    ] {
+        assert!(File::parse(&ANALYSIS.replace(from, to)).is_err(), "{to}");
+    }
+    let forward = ANALYSIS
+        .replace("moving_mean(speed, 100ms)", "delta(ripple)")
+        .replace("speed - smooth", "-speed");
+    assert!(File::parse(&forward).is_ok());
+}
+
+#[test]
+fn saved_formulas_keep_unplotted_drivers_unused_definitions_and_pins_on_replay() {
     let mut desk = demo_desk();
-    let tab = desk.active();
-    let raw = tab.work.rows[0].node;
-    let descriptor = &tab.work.nodes[raw].signal.as_ref().unwrap().descriptor;
-    let clock = tab.work.rows[0].clock;
-    let input = crate::charts::Input {
-        raw,
-        descriptor,
-        clock,
+    desk.dashboard.loaded = Some(analysis());
+    desk.preview_active();
+    desk.apply_workspace();
+    let w = &mut desk.active().work;
+    assert_eq!(w.rows.len(), 2);
+    let c = w.charts.list()[0].id;
+    w.charts.edit(Edit::Close(c)).unwrap();
+    let inputs = desk.board().unwrap().inputs();
+    let charts = &mut desk.active().work.charts;
+    let plan = charts
+        .propose(
+            &inputs,
+            Definition {
+                id: charts.next_formula(),
+                key: "wheel delta".into(),
+                expression: "delta(speed)".into(),
+            },
+        )
+        .unwrap();
+    charts.apply_formula(plan, "wheel delta", None).unwrap();
+    charts.edit(Edit::Close(charts.list()[1].id)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.verlet.toml");
+    let snap = desk.board().unwrap().snapshot(&path).unwrap();
+    snap.save(path.clone(), None).unwrap();
+    let loaded = Loaded::open(path.clone()).unwrap();
+    assert_eq!(loaded.file.version, 2);
+    assert_eq!(loaded.file.derived.len(), 3);
+    assert_eq!(loaded.file.charts.len(), 1);
+    assert_eq!(loaded.file.charts[0].measurements[0].signal, "ripple");
+    assert_eq!(loaded.file.signals.len(), 2);
+    let mcap = dir.path().join("test.mcap");
+    sample_file(&mcap);
+    desk.dashboard.loaded = Some(loaded);
+    desk.preview_source(Playback::open(&mcap).map(Destination::Replay));
+    desk.apply_workspace();
+    let p = desk.playback();
+    let trace = &p.charts.list()[0].traces[0];
+    assert_eq!(trace.pins.len(), 4);
+    assert_eq!(p.charts.derived_name(trace.signal), Some("ripple"));
+    assert_eq!(
+        p.tracks[p.charts.driver(trace.signal).unwrap()].name,
+        "motor.state.speed"
+    );
+    assert_eq!(p.charts.definitions().count(), 3);
+    let saved = desk.board().unwrap().snapshot(&path).unwrap();
+    assert_eq!(saved.file.derived["ripple"].expression, "speed - smooth");
+    assert!(saved.file.signals.contains_key("speed"));
+}
+
+#[test]
+fn missing_driver_keeps_all_results_and_one_rebind_repairs_the_chain() {
+    let mut desk = demo_desk();
+    let mut loaded = analysis();
+    loaded.file.signals["speed"].select = vec![format::Step::Field("gone".into())];
+    desk.dashboard.loaded = Some(loaded);
+    desk.preview_active();
+    desk.apply_workspace();
+    let w = &desk.active().work;
+    assert_eq!(w.rows.len(), 1);
+    let ripple = w.charts.list()[1].traces[0].signal;
+    assert_eq!(w.charts.missing(ripple).unwrap().0, "speed");
+    assert!(w.charts.driver(ripple).is_none());
+    assert!(!w.charts.prepare(|_| panic!("must not read missing driver")));
+    desk.rebind_workspace();
+    let preview = desk.dashboard.preview.as_mut().unwrap();
+    assert_eq!(preview.loaded.file.derived.len(), 2);
+    let i = preview.loaded.file.signals.get_index_of("speed").unwrap();
+    preview.matches[i].choice = Ok(preview.alternatives(i).remove(0));
+    desk.apply_workspace();
+    let w = &desk.active().work;
+    assert_eq!(w.rows.len(), 2);
+    assert!(w.charts.missing(ripple).is_none());
+    let driver = w.charts.driver(ripple).unwrap();
+    assert!(w.nodes[driver].path.ends_with("speed"));
+    assert_eq!(
+        w.charts.driver(w.charts.list()[0].traces[1].signal),
+        Some(driver)
+    );
+}
+
+#[test]
+fn shared_edits_are_atomic_and_undoable_and_referenced_definitions_cannot_be_deleted() {
+    let mut desk = demo_desk();
+    desk.dashboard.loaded = Some(analysis());
+    desk.preview_active();
+    desk.apply_workspace();
+    let inputs = desk.board().unwrap().inputs();
+    let charts = &mut desk.active().work.charts;
+    let smooth = charts.list()[0].traces[1].signal;
+    let uses = charts.uses(smooth);
+    assert!(uses.contains(&"ripple".to_string()));
+    assert!(uses.contains(&"Motor response".to_string()));
+    assert!(uses.contains(&"Speed residual".to_string()));
+    assert!(charts.delete_formula(&inputs, smooth).is_err());
+    let draft = |expression: &str| Definition {
+        id: smooth,
+        key: "smooth".into(),
+        expression: expression.into(),
     };
-    let transform = crate::charts::Transform {
-        name: "absolute".into(),
-        expression: "abs(x)".into(),
-    };
-    tab.work.charts.derive(input, transform, None).unwrap();
-    let path = Path::new("test.verlet.toml");
+    assert!(charts.propose(&inputs, draft("delta(ripple)")).is_err());
+    assert!(!charts.can_undo());
+    let plan = charts
+        .propose(&inputs, draft("moving_mean(speed, 50ms)"))
+        .unwrap();
+    charts.apply_formula(plan, "smooth", None).unwrap();
+    assert!(charts.definitions().any(|d| d.expression.contains("50ms")));
+    charts.undo();
+    assert!(charts.definitions().any(|d| d.expression.contains("100ms")));
+    let ripple = charts.list()[1].traces[0].signal;
+    charts.edit(Edit::Close(charts.list()[1].id)).unwrap();
+    charts.delete_formula(&inputs, ripple).unwrap();
+    let before = charts.list().to_vec();
+    let plan = charts
+        .propose(&inputs, draft(r#"convert(speed, "rpm")"#))
+        .unwrap();
     assert!(
-        desk.board()
-            .unwrap()
-            .snapshot(path)
-            .err()
-            .unwrap()
-            .contains("derived")
+        charts
+            .apply_formula(plan, "smooth", None)
+            .unwrap_err()
+            .contains("Incompatible units")
+    );
+    assert_eq!(charts.list(), before);
+    assert!(charts.definitions().any(|d| d.expression.contains("100ms")));
+    charts.undo();
+    assert_eq!(charts.definitions().count(), 2);
+}
+
+#[test]
+fn first_save_and_undo_choose_the_oldest_compatible_format() {
+    let mut desk = demo_desk();
+    let inputs = desk.board().unwrap().inputs();
+    let charts = &mut desk.active().work.charts;
+    let plan = charts
+        .propose(
+            &inputs,
+            Definition {
+                id: charts.next_formula(),
+                key: "smooth".into(),
+                expression: "moving_mean(speed, 75ms)".into(),
+            },
+        )
+        .unwrap();
+    charts.apply_formula(plan, "smooth", None).unwrap();
+    let path = Path::new("test.verlet.toml");
+    let saved = desk.board().unwrap().snapshot(path).unwrap();
+    assert_eq!(saved.file.version, 2);
+    assert_eq!(saved.file.signals["speed"].capability, "motor.state");
+    assert_eq!(
+        saved.file.derived["smooth"].expression,
+        "moving_mean(speed, 75ms)"
     );
     desk.active().work.charts.undo();
-    assert!(desk.board().unwrap().snapshot(path).is_ok());
+    let raw = desk.board().unwrap().snapshot(path).unwrap();
+    assert_eq!(raw.file.version, 1);
+    assert!(!toml::to_string(&raw.file).unwrap().contains("derived"));
+}
+
+#[test]
+fn quoted_keys_and_independent_inputs_survive_changes_to_the_watch_list() {
+    let mut desk = demo_desk();
+    let inputs = desk.board().unwrap().inputs();
+    let speed = inputs["speed"].id;
+    let current = inputs["current"].id;
+    let w = &mut desk.active().work;
+    for (key, expression) in [
+        ("left wheel", "delta(speed)"),
+        ("load", "abs(current)"),
+        ("negative", r#"-ref("left wheel")"#),
+    ] {
+        let id = w.charts.next_formula();
+        let plan = w
+            .charts
+            .propose(
+                &inputs,
+                Definition {
+                    id,
+                    key: key.into(),
+                    expression: expression.into(),
+                },
+            )
+            .unwrap();
+        w.charts.apply_formula(plan, key, None).unwrap();
+    }
+    assert_eq!(w.charts.driver(SignalId::Derived(2)), speed.raw());
+    let path = Path::new("multi.verlet.toml");
+    let saved = desk.board().unwrap().snapshot(path).unwrap();
+    assert_eq!(
+        File::parse(&toml::to_string(&saved.file).unwrap()).unwrap(),
+        saved.file
+    );
+    let w = &mut desk.active().work;
+    w.remove(speed.raw().unwrap());
+    let load = SignalId::Derived(1);
+    assert_eq!(w.charts.driver(load), current.raw());
+    assert_eq!(w.charts.derived_ids().collect::<Vec<_>>(), [load]);
+    let saved = desk.board().unwrap().snapshot(path).unwrap();
+    assert_eq!(saved.file.derived.len(), 1);
+    assert_eq!(saved.file.derived["load"].expression, "abs(current)");
+    assert_eq!(saved.file.signals.len(), 1);
 }

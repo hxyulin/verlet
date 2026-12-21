@@ -82,7 +82,16 @@ impl Program {
         let driver = node
             .driver
             .ok_or_else(|| error("a formula needs a raw input".into()))?;
+        let mut references = Vec::new();
+        for token in tokens {
+            if let Token::Reference(key) = token
+                && !references.contains(key)
+            {
+                references.push(key.clone());
+            }
+        }
         let output = Output {
+            references,
             driver: self
                 .inputs
                 .get_index(driver)

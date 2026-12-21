@@ -1,6 +1,6 @@
 # Persistent workspaces
 
-A workspace saves raw signal requests and [chart layouts](desktop.md#arrange-charts)
+A workspace saves raw requests, formulas and [chart layouts](desktop.md#arrange-charts)
 as UTF-8 TOML. A live tab and a recording can use the same dashboard.
 Samples stay in [MCAP](recording.md).
 
@@ -22,7 +22,7 @@ Choose **New demo session** to try it without hardware.
 cargo run -p verlet-desktop --features mock -- docs/examples/motor.verlet.toml
 ```
 
-## Version 1
+## Shared layout fields
 
 Use one source and one initial time span per tab. The file accepts at most
 2 MiB, 64 raw signal requests, 32 charts, 64 placements and 32 visible
@@ -54,8 +54,7 @@ measurements = [{ signal = "speed", metrics = ["min", "max", "mean"] }]
 ```
 
 The parser rejects unsupported versions, duplicate IDs, dangling references,
-incompatible units, mixed clocks on a chart and unknown fields. The [version 2 example](examples/analysis.verlet.toml)
-includes proposed formulas and will fail to load in the current desktop.
+incompatible units, mixed clocks on a chart and unknown fields.
 
 ## Binding a workspace
 
@@ -104,16 +103,40 @@ Absolute paths, parent traversal and symlinks that leave the directory
 require **Locate recording**. A different recording start time triggers a
 new-run warning. The timestamp alone cannot establish file identity.
 
-[Trace transforms](desktop.md#transform-a-trace) live in the open tab.
-Saving or rebinding a layout with derived placements reports the version 1
-limitation before writing a file. Remove the placements to save a raw layout.
+## Version 1
 
-## Proposed version 2
+Raw-only layouts use version 1. The desktop reads existing files and
+keeps writing version 1 until the tab contains a formula.
 
-[Derived signals](derived-signals.md) add a `derived` table keyed by
-workspace signal name. Traces and pins can refer to a raw request or a
-calculated result. Preserve the raw inputs even when the layout only
-plots the result. Keep version 1 for existing raw-only workspaces.
+## Version 2
+
+The [analysis workspace](examples/analysis.verlet.toml) overlays a moving
+mean and pins four measurements on a separate residual chart. Try it with
+
+```sh
+cargo run -p verlet-desktop --features mock -- docs/examples/analysis.verlet.toml
+```
+
+```toml
+[derived.smooth]
+expression = "moving_mean(speed, 100ms)"
+
+[derived.ripple]
+expression = "speed - smooth"
+```
+
+The `signals` and `derived` tables share one namespace. Use a key from
+either table in a trace or measurement. The desktop saves up to 32 named
+[formulas](derived-signals.md#supported-expressions), including unused
+definitions and raw inputs that have no trace. It infers result types,
+units and clocks from the saved requests. A legend label only affects
+one placement.
+
+Definitions can refer to later entries. The reader checks all expressions,
+references, units and axes before starting watches. A formula can use
+several results that share one raw timeline. Cycles and combinations of
+independent watches fail validation. Missing fields keep their places.
+Use **Rebind** on the raw request to repair all dependent results.
 
 ## Later phases
 

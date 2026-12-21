@@ -54,7 +54,7 @@ impl Desk {
         else {
             return;
         };
-        if board.charts().document.missing.contains_key(&t.signal) {
+        if board.charts().missing(t.signal).is_some() {
             return;
         }
         let (window, data) = if let Some(s) = selection {

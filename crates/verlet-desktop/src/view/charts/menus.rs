@@ -1,5 +1,5 @@
 use super::{Board, Chart, Edit, Menu, Side, SignalId, Ui, grow, ink, line, quiet, small, spacer};
-use crate::charts::{Input, Source, Transform};
+use crate::charts::Source;
 use rxui::{
     AnchorHandle, ButtonVariant, Element, IntoElement, Overlay, PopoverPlacement, TextAlign,
     TextChangeEvent, TextOverflow, button, column, label, popover, row, text_input,
@@ -102,6 +102,28 @@ impl Board<'_> {
                 break;
             }
             count += 1;
+            // Tab from search reaches the first matching placement before edit actions.
+            let choice = |item| {
+                if matches!(id, SignalId::Derived(_)) {
+                    let row = line()
+                        .key(format!("choice-{id}"))
+                        .height(48.)
+                        .fill_width()
+                        .flex_shrink(0.)
+                        .child(grow(item));
+                    row.child(
+                        quiet("Edit")
+                            .key(format!("edit-{id}"))
+                            .on_click(cx.listener(move |app, _, cx| app.edit_formula(id, cx))),
+                    )
+                } else {
+                    item
+                }
+            };
+            if self.charts().missing(id).is_some() {
+                choices = choices.child(choice(small(format!("{} · unavailable", self.name(id)))));
+                continue;
+            }
             let source = self.source(id);
             let unit = source
                 .unit
@@ -129,7 +151,7 @@ impl Board<'_> {
             let name = label(self.name(id).to_owned())
                 .font_size(13.)
                 .text_overflow(TextOverflow::Ellipsis);
-            choices = choices.child(
+            choices = choices.child(choice(
                 button(
                     line()
                         .fill_width()
@@ -143,12 +165,19 @@ impl Board<'_> {
                 .flex_shrink(0.)
                 .disabled(target.is_err())
                 .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone()))),
-            );
+            ));
         }
         if count == 0 {
             choices = choices.child(small("No matching signals").padding(8.));
         }
         content = content.child(choices);
+        let destination = to.map(|c| c.id);
+        content = content.child(
+            quiet("Formula…")
+                .key("new-formula")
+                .fill_width()
+                .on_click(cx.listener(move |app, _, cx| app.new_formula(destination, None, cx))),
+        );
         if to.is_some() {
             content = content.child(quiet("Add to a new chart instead").fill_width().on_click(
                 cx.listener(move |app, _, _| {
@@ -218,10 +247,9 @@ impl Board<'_> {
     }
 
     fn transforms(self, cx: Ui<'_, '_>, c: &Chart, id: SignalId) -> Element {
-        let raw = self.driver(id);
         let descriptor = self.descriptor(id);
         let clock = c.clock;
-        let key = self.charts().formula_key(id);
+        let key = super::formula::reference(&self.formula_key(id));
         let source = self.source(id);
         let unit = source.unit.as_ref().map(ToString::to_string);
         let mut actions = vec![
@@ -269,40 +297,36 @@ impl Board<'_> {
             .gap(3.)
             .child(small(self.name(id)).text_overflow(TextOverflow::Ellipsis));
         for (action, label, expression, unit) in actions {
-            let output = self.charts().transform_id(raw, &expression);
+            let output = self.charts().next_formula();
             let proposed = Source {
                 id: output,
                 clock,
                 unit: unit.and_then(|s| s.parse().ok()),
             };
             let to = (action != "residual" && c.placement(&proposed).is_ok()).then_some(c.id);
-            let descriptor = descriptor.clone();
-            let name = format!("{label} · {}", self.name(id));
+            let name = match action {
+                "mean" => "smooth",
+                "residual" => "ripple",
+                "convert" => "converted",
+                other => other,
+            };
             content = content.child(
                 quiet(label)
                     .key(format!("transform-{action}"))
                     .text_align(TextAlign::Left)
-                    .on_click(cx.listener(move |app, _, _| {
-                        let book = app.charts();
-                        book.menu = None;
-                        book.error = book
-                            .derive(
-                                Input {
-                                    raw,
-                                    descriptor: &descriptor,
-                                    clock,
-                                },
-                                Transform {
-                                    name: name.clone(),
-                                    expression: expression.clone(),
-                                },
-                                to,
-                            )
-                            .err();
+                    .on_click(cx.listener(move |app, _, cx| {
+                        app.new_formula(to, Some((name, expression.clone())), cx);
                     })),
             );
         }
-        content
+        let to = c.id;
+        content.child(
+            quiet("Custom formula…")
+                .key("custom-formula")
+                .on_click(cx.listener(move |app, _, cx| {
+                    app.new_formula(Some(to), Some(("result", key.clone())), cx)
+                })),
+        )
     }
 
     fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
@@ -364,6 +388,13 @@ impl Board<'_> {
                 },
                 Edit::Solo(id, signal),
             ));
+        if matches!(signal, SignalId::Derived(_)) {
+            content = content.child(
+                quiet("Edit formula…")
+                    .key("edit-formula")
+                    .on_click(cx.listener(move |app, _, cx| app.edit_formula(signal, cx))),
+            );
+        }
         let mut destinations = column().fill_width().max_height(224.).scroll_y();
         for dest in std::iter::once(None).chain(
             self.charts()

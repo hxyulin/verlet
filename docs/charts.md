@@ -163,7 +163,7 @@ can also meet this test. A lone peak leaves the fundamental unconfirmed.
 ## Equations, transforms and scripts
 
 [Trace transforms](desktop.md#transform-a-trace) work on live and recorded
-signals. The [derived signal design](derived-signals.md) proposes a shared editor.
+signals. They share a [formula editor](desktop.md#write-and-edit-a-formula).
 **Transform** starts from a trace and fills in a preset. **+ Trace → Formula**
 starts with an expression. Preview the result, inferred unit and timing
 before applying. Keep raw signals available alongside the results.
@@ -171,7 +171,7 @@ before applying. Keep raw signals available alongside the results.
 Start with a single input timeline. Overlay `moving_mean(speed, 100ms)` as
 `smooth`, then plot `speed - smooth` in a second chart. A named result can
 feed multiple charts and formulas. The [example](examples/analysis.verlet.toml)
-shows the proposed workspace representation.
+shows how [workspace version 2](workspaces.md#version-2) stores the definitions.
 
 Defer general scripting until expressions hit a concrete limitation.
 A later script can consume typed sample windows and produce a declared

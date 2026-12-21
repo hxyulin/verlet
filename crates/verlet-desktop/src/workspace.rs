@@ -7,7 +7,7 @@ mod storage;
 mod tests;
 use crate::{
     Desk, MAX_ROWS, Tab, WatchOptions, Workspace,
-    charts::{Chart, ChartId, Charts, Side, SignalId, Trace},
+    charts::{Chart, ChartId, Charts, Definition, Input, Inputs, Plan, Side, SignalId, Trace},
     media::Playback,
 };
 pub use actions::Manager;
@@ -65,16 +65,84 @@ impl<'a> Active<'a> {
         }
     }
 
+    // Allocate readable keys before the first save. A committed expression
+    // retains its driver's key even if the watch list later changes order.
+    pub fn inputs(self) -> Inputs {
+        let charts = self.charts();
+        let doc = &charts.document;
+        let mut inputs = Inputs::new();
+        let mut names = doc.names.clone();
+        names.retain(|_, name| !charts.definitions().any(|d| &d.key == name));
+        names.extend(charts.drivers().map(|(id, key)| (id, key.to_owned())));
+        let mut reserved: std::collections::HashSet<_> = names
+            .values()
+            .cloned()
+            .chain(charts.definitions().map(|d| d.key.clone()))
+            .collect();
+        let mut add = |raw: usize, path: &str, descriptor: &verlet_core::Descriptor, clock| {
+            let id = SignalId::Raw(raw);
+            let key = names.get(&id).cloned().unwrap_or_else(|| {
+                let leaf = path.rsplit('.').next().unwrap_or(path);
+                let mut base: String = leaf
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                if !base.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    base.insert_str(0, "signal_");
+                }
+                let mut key = base.clone();
+                let mut n = 1;
+                while !reserved.insert(key.clone()) {
+                    n += 1;
+                    key = format!("{base}_{n}");
+                }
+                key
+            });
+            inputs.insert(
+                key,
+                Input {
+                    id,
+                    descriptor: descriptor.clone(),
+                    clock,
+                },
+            );
+        };
+        match self {
+            Self::Live(w) => {
+                for row in &w.rows {
+                    let node = &w.nodes[row.node];
+                    add(
+                        row.node,
+                        &node.path,
+                        &node.signal.as_ref().unwrap().descriptor,
+                        row.clock,
+                    );
+                }
+            }
+            Self::Replay(p) => {
+                for (i, track) in p.tracks.iter().enumerate() {
+                    add(i, &track.name, &track.descriptor, p.source(i).clock);
+                }
+            }
+        }
+        if let Some(loaded) = &doc.loaded {
+            for (&id, (key, _)) in &doc.missing {
+                let s = &loaded.file.signals[key];
+                inputs.insert(
+                    key.clone(),
+                    Input {
+                        id,
+                        descriptor: s.descriptor().expect("validated request"),
+                        clock: s.domain().expect("validated clock"),
+                    },
+                );
+            }
+        }
+        inputs
+    }
+
     fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
         let charts = self.charts();
-        if charts
-            .list()
-            .iter()
-            .flat_map(|c| &c.traces)
-            .any(|t| matches!(t.signal, SignalId::Derived(_)))
-        {
-            return Err("Version 1 cannot save derived traces. Remove them before saving.".into());
-        }
         let doc = &charts.document;
         let original = doc.loaded.as_ref().map(|l| &l.file);
         let source = original
@@ -125,7 +193,7 @@ impl<'a> Active<'a> {
                                     .any(|t| &t.signal == name)
                         })
                     });
-                    if plotted || watch_only {
+                    if plotted || watch_only || charts.drivers().any(|(raw, _)| raw == id) {
                         let mut request = p.request(track);
                         if let Some(prior) = prior
                             && prior.binding.is_none()
@@ -144,13 +212,28 @@ impl<'a> Active<'a> {
                 }
             }
         }
-        let mut names = doc.names.clone();
+        let mut names: HashMap<_, _> = self
+            .inputs()
+            .into_iter()
+            .filter(|(_, input)| requests.contains_key(&input.id))
+            .map(|(key, input)| (input.id, key))
+            .collect();
+        let mut derived = IndexMap::new();
+        for d in charts.definitions() {
+            names.insert(d.id, d.key.clone());
+            derived.insert(
+                d.key.clone(),
+                format::Formula {
+                    expression: d.expression.clone(),
+                },
+            );
+        }
         let mut panels = doc.panels.clone();
         let mut signals = IndexMap::new();
         for (id, mut request) in requests {
             request.source = source.clone();
-            let key = stable_key(&mut names, id, "signal");
-            signals.insert(key, request);
+            let key = names.get(&id).ok_or("Missing input key")?;
+            signals.insert(key.clone(), request);
         }
         let mut list = vec![];
         for c in charts.list() {
@@ -202,7 +285,8 @@ impl<'a> Active<'a> {
             .default_span
             .unwrap_or_else(|| original.map_or(initial, |f| f.time_groups[0].span_us));
         let file = File {
-            version: 1,
+            version: if derived.is_empty() { 1 } else { 2 },
+            derived,
             name,
             sources: IndexMap::from([(source, origin)]),
             signals,
@@ -211,6 +295,7 @@ impl<'a> Active<'a> {
             extensions: original.map(|f| f.extensions.clone()).unwrap_or_default(),
         };
         file.validate()?;
+        names.retain(|id, _| !matches!(id, SignalId::Derived(_)));
         Ok(Snapshot {
             file,
             names,

@@ -711,37 +711,26 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
     // A visible replay span shorter than the filter must still get its
     // preceding source history, including on a backwards seek.
     file.span = 40_000;
-    let smooth = file
-        .charts
-        .derive(
-            charts::Input {
-                raw: 0,
-                descriptor: &file.tracks[0].descriptor,
-                clock: ClockSource::Target,
-            },
-            charts::Transform {
-                name: "smooth".into(),
-                expression: "moving_mean(x,100ms)".into(),
-            },
-            None,
-        )
-        .unwrap();
-    let expression = format!("x - {}", file.charts.formula_key(smooth));
-    let ripple = file
-        .charts
-        .derive(
-            charts::Input {
-                raw: 0,
-                descriptor: &file.tracks[0].descriptor,
-                clock: ClockSource::Target,
-            },
-            charts::Transform {
-                name: "ripple".into(),
-                expression,
-            },
-            None,
-        )
-        .unwrap();
+    let inputs = workspace::Active::Replay(&file).inputs();
+    let mut ripple = file.charts.next_formula();
+    for (key, expression) in [
+        ("smooth", "moving_mean(speed,100ms)"),
+        ("ripple", "speed - smooth"),
+    ] {
+        ripple = file.charts.next_formula();
+        let plan = file
+            .charts
+            .propose(
+                &inputs,
+                charts::Definition {
+                    id: ripple,
+                    key: key.into(),
+                    expression: expression.into(),
+                },
+            )
+            .unwrap();
+        file.charts.apply_formula(plan, key, None).unwrap();
+    }
     for at in [25, 12] {
         let receipt = file.recording.seek(0)[at].elapsed_us;
         file.seek(receipt);
@@ -812,6 +801,9 @@ fn native_controls_for_shared_transforms() {
     assert!(ui.click(format!("trace-1-{raw}")).unwrap());
     assert!(ui.click("transform").unwrap());
     assert!(ui.click("transform-mean").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("formula-preview").unwrap().is_some());
+    assert!(ui.click("apply-formula").unwrap());
     let mean = SignalId::Derived(0);
     wait_for(&mut ui, mean);
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
@@ -828,11 +820,17 @@ fn native_controls_for_shared_transforms() {
     assert!(ui.click("close-measures").unwrap());
     assert!(ui.click("measure").unwrap());
     assert!(ui.click("add-chart").unwrap());
-    assert!(ui.click("place-d0").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("smooth".into()))
+        .unwrap();
+    assert!(ui.element("place-d0").unwrap().is_some());
+    let (runtime, window, _) = ui.parts();
+    assert!(window.focus_next(false));
+    assert!(window.activate_focused(runtime).unwrap());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
     assert!(ui.click("trace-1-d0").unwrap());
     assert!(ui.click("transform").unwrap());
     assert!(ui.click("transform-invert").unwrap());
+    assert!(ui.click("apply-formula").unwrap());
     wait_for(&mut ui, SignalId::Derived(1));
     assert!(ui.click("trace-1-d1").unwrap());
     assert!(ui.click("analyze-trace").unwrap());
@@ -852,6 +850,7 @@ fn native_controls_for_shared_transforms() {
     assert!(ui.click("trace-1-0").unwrap());
     assert!(ui.click("transform").unwrap());
     assert!(ui.click("transform-convert").unwrap());
+    assert!(ui.click("apply-formula").unwrap());
     wait_for(&mut ui, mean);
     assert!(ui.read(|d| {
         let charts = &d.media.files[0].charts;
@@ -874,4 +873,88 @@ fn native_controls_for_shared_transforms() {
             .signal
             == mean
     }));
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_for_formula_edits() {
+    use rxui::TextInputEvent::{Insert, SelectAll};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    until(&mut desk, |w| w.rows[0].live.0.len() >= 36);
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.runtime().set_reduce_motion(true);
+    assert!(ui.click("add-trace-1").unwrap());
+    assert!(ui.click("new-formula").unwrap());
+    assert!(ui.click("formula-name").unwrap());
+    ui.text_input(Insert("smooth".into())).unwrap();
+    assert!(ui.click("formula-expression").unwrap());
+    ui.text_input(Insert("moving_mean(".into())).unwrap();
+    assert!(ui.click("insert-speed").unwrap());
+    assert!(ui.element("formula-error").unwrap().is_some());
+    ui.text_input(Insert(", 50ms)".into())).unwrap();
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert!(ui.element("formula-preview").unwrap().is_some());
+    assert!(ui.click("apply-formula").unwrap());
+    assert!(ui.click("trace-1-d0").unwrap());
+    assert!(ui.click("edit-formula").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert!(ui.click("formula-expression").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("smooth + speed".into())).unwrap();
+    ui.runtime().begin_frame(Duration::from_millis(150));
+    ui.render().unwrap();
+    assert!(ui.element("formula-error").unwrap().is_some());
+    assert!(ui.read(|d| {
+        d.board()
+            .unwrap()
+            .charts()
+            .definitions()
+            .next()
+            .unwrap()
+            .expression
+            .contains("50ms")
+    }));
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("moving_mean(speed, 75ms)".into()))
+        .unwrap();
+    finish(&mut ui);
+    assert!(ui.click("apply-formula").unwrap());
+    assert!(ui.read(|d| {
+        d.board()
+            .unwrap()
+            .charts()
+            .definitions()
+            .next()
+            .unwrap()
+            .expression
+            .contains("75ms")
+    }));
+    assert!(ui.click("add-chart").unwrap());
+    assert!(ui.click("edit-d0").unwrap());
+    assert!(ui.click("duplicate-formula").unwrap());
+    assert!(ui.click("apply-formula").unwrap());
+    assert!(ui.read(|d| d.board().unwrap().charts().definitions().count() == 2));
+    assert!(ui.click("undo-chart").unwrap());
+    assert!(ui.read(|d| d.board().unwrap().charts().definitions().count() == 1));
+    let raw = ui.read(|d| d.tabs[0].work.rows[0].node);
+    assert!(ui.click(format!("remove-{raw}")).unwrap());
+    assert!(ui.click("cancel-watch-action").unwrap());
+    assert!(ui.click(format!("stop-{raw}")).unwrap());
+    assert!(ui.click("confirm-watch-action").unwrap());
+    assert!(!ui.read(|d| d.tabs[0].work.rows[0].running()));
+    assert!(ui.click("record").unwrap());
+    assert!(ui.click("cancel-watch-action").unwrap());
+    assert!(ui.click(format!("remove-{raw}")).unwrap());
+    assert!(ui.click("confirm-watch-action").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.charts.definitions().count() == 0));
 }

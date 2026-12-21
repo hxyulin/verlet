@@ -1,170 +1,12 @@
-//! Each group compiles against one raw timeline. Layout history shares the
-//! immutable plans. The current tab alone owns the worker and result buffers.
-use super::{ChartId, Charts, SignalId, Source};
+//! Chart evaluation jobs share the immutable plans in the tab's undo history.
+use super::{Charts, SignalId, formulas::Group};
 use crate::{history::History, model::Snapshot, plot::Window};
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
     thread,
 };
-use verlet_core::{ClockSource, Descriptor, Unit};
-use verlet_desktop::derived::Program;
-
-pub struct Input<'a> {
-    pub raw: usize,
-    pub descriptor: &'a Descriptor,
-    pub clock: ClockSource,
-}
-
-#[derive(Clone, Debug)]
-pub struct Transform {
-    pub name: String,
-    pub expression: String,
-}
-
-#[derive(Debug, Clone)]
-struct Definition {
-    id: SignalId,
-    key: String,
-    transform: Transform,
-    unit: Option<Unit>,
-}
-
-#[derive(Debug)]
-pub(super) struct Group {
-    pub(super) raw: usize,
-    outputs: Vec<Definition>,
-    program: Program,
-}
-
-impl Group {
-    pub(super) fn ids(&self) -> impl Iterator<Item = SignalId> + '_ {
-        self.outputs.iter().map(|d| d.id)
-    }
-}
-impl PartialEq for Group {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
-    }
-}
-impl Eq for Group {}
-
 impl Charts {
-    fn definition(&self, id: SignalId) -> Option<(&Group, &Definition)> {
-        self.layout.groups.iter().find_map(|g| {
-            g.outputs
-                .iter()
-                .find(|d| d.id == id)
-                .map(|d| (g.as_ref(), d))
-        })
-    }
-
-    pub fn driver(&self, id: SignalId) -> Option<usize> {
-        match id {
-            SignalId::Raw(i) => Some(i),
-            SignalId::Missing(_) => None,
-            SignalId::Derived(_) => self.definition(id).map(|(g, _)| g.raw),
-        }
-    }
-
-    pub fn derived_ids(&self) -> impl Iterator<Item = SignalId> + '_ {
-        self.layout
-            .groups
-            .iter()
-            .flat_map(|g| g.outputs.iter().map(|d| d.id))
-    }
-
-    pub fn derived_name(&self, id: SignalId) -> Option<&str> {
-        self.definition(id).map(|(_, d)| d.transform.name.as_str())
-    }
-
-    pub fn transform_id(&self, raw: usize, expression: &str) -> SignalId {
-        self.layout
-            .groups
-            .iter()
-            .find(|g| g.raw == raw)
-            .and_then(|g| {
-                g.outputs
-                    .iter()
-                    .find(|d| d.transform.expression == expression)
-            })
-            .map_or(SignalId::Derived(self.next_derived), |d| d.id)
-    }
-
-    pub fn formula_key(&self, id: SignalId) -> &str {
-        self.definition(id).map_or("x", |(_, d)| d.key.as_str())
-    }
-
-    pub fn source_for(&self, id: SignalId, mut raw: Source) -> Source {
-        if let Some((_, d)) = self.definition(id) {
-            raw.id = d.id;
-            raw.unit = d.unit.clone();
-        }
-        raw
-    }
-
-    // Compile the candidate before changing either the definition or the
-    // receiving chart. A repeated preset places the same signal again.
-    pub fn derive(
-        &mut self,
-        input: Input<'_>,
-        transform: Transform,
-        to: Option<ChartId>,
-    ) -> Result<SignalId, String> {
-        let previous = self.layout.groups.iter().find(|g| g.raw == input.raw);
-        let mut outputs = previous.map_or_else(Vec::new, |g| g.outputs.clone());
-        if let Some(d) = outputs
-            .iter()
-            .find(|d| d.transform.expression == transform.expression)
-        {
-            let source = Source {
-                id: d.id,
-                clock: input.clock,
-                unit: d.unit.clone(),
-            };
-            self.edit(super::Edit::Place(source, to))?;
-            return Ok(d.id);
-        }
-        if self.derived_ids().count() >= 32 {
-            return Err("At most 32 derived signals per tab".into());
-        }
-        let id = SignalId::Derived(self.next_derived);
-        let key = id.to_string();
-        let formulas: Vec<_> = outputs
-            .iter()
-            .map(|d| (d.key.as_str(), d.transform.expression.as_str()))
-            .chain([(key.as_str(), transform.expression.as_str())])
-            .collect();
-        let program =
-            Program::compile(&[("x", input.descriptor)], &formulas).map_err(|e| e.to_string())?;
-        let unit = program.output(&key).expect("compiled output").unit.clone();
-        outputs.push(Definition {
-            id,
-            key,
-            transform,
-            unit: unit.clone(),
-        });
-        let before = self.layout.clone();
-        self.layout.groups.retain(|g| g.raw != input.raw);
-        self.layout.groups.push(Arc::new(Group {
-            raw: input.raw,
-            outputs,
-            program,
-        }));
-        let result = self.place(
-            Source {
-                id,
-                clock: input.clock,
-                unit,
-            },
-            None,
-            to,
-        );
-        self.finish_edit(before, result)?;
-        self.next_derived += 1;
-        Ok(id)
-    }
-
     pub fn invalidate(&mut self) {
         let cache = self.cache.get_mut();
         cache.ready.clear();
@@ -205,7 +47,7 @@ impl Charts {
                             .sent
                             .iter()
                             .filter_map(|job| match &job.frame {
-                                Frame::Live(s) => Some((job.group.raw, s.clone())),
+                                Frame::Live(s) => Some((job.group.raw.raw()?, s.clone())),
                                 Frame::Replay { .. } => None,
                             })
                             .collect();
@@ -246,7 +88,7 @@ impl Charts {
                 }
                 Some(Job {
                     group: group.clone(),
-                    frame: source(group.raw),
+                    frame: source(group.raw.raw()?),
                     outputs,
                 })
             })
@@ -296,6 +138,18 @@ pub enum Frame {
     },
 }
 
+impl Frame {
+    pub fn read(self) -> (Snapshot, std::ops::Range<usize>) {
+        match self {
+            Self::Live(data) => {
+                let len = data.0.len();
+                (data, 0..len)
+            }
+            Self::Replay { projection, .. } => projection.read(),
+        }
+    }
+}
+
 impl PartialEq for Frame {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -318,13 +172,7 @@ type Results = Result<HashMap<SignalId, History>, String>;
 fn calculate(jobs: Vec<Job>) -> Results {
     let mut results = HashMap::new();
     for job in jobs {
-        let (data, visible) = match job.frame {
-            Frame::Live(data) => {
-                let len = data.0.len();
-                (data, 0..len)
-            }
-            Frame::Replay { projection, .. } => projection.read(),
-        };
+        let (data, visible) = job.frame.read();
         let selected: Vec<_> = job
             .group
             .outputs
@@ -335,7 +183,7 @@ fn calculate(jobs: Vec<Job>) -> Results {
         let values = job
             .group
             .program
-            .evaluate("x", &data.0, visible, &keys)
+            .evaluate(&job.group.input, &data.0, visible, &keys)
             .map_err(|e| e.to_string())?;
         for d in selected {
             results.insert(d.id, History::Derived(values[&d.key].clone()));
@@ -381,11 +229,11 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::{
-        charts::{Edit, Side},
+        charts::{ChartId, Definition, Edit, Input, Inputs, Side, Source},
         measure::{Metric, Stats},
     };
     use std::time::{Duration, Instant};
-    use verlet_core::{Sample, ScalarType, Value, WatchEvent};
+    use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
 
     fn history(start: u64) -> Snapshot {
         Snapshot(
@@ -401,12 +249,31 @@ mod tests {
         )
     }
 
-    fn input(desc: &Descriptor) -> Input<'_> {
-        Input {
-            raw: 0,
-            descriptor: desc,
-            clock: ClockSource::Target,
-        }
+    fn derive(
+        charts: &mut Charts,
+        desc: &Descriptor,
+        expr: &str,
+        to: Option<ChartId>,
+    ) -> Result<SignalId, String> {
+        let inputs = Inputs::from([(
+            "x".into(),
+            Input {
+                id: SignalId::Raw(0),
+                descriptor: desc.clone(),
+                clock: ClockSource::Target,
+            },
+        )]);
+        let id = charts.next_formula();
+        let plan = charts.propose(
+            &inputs,
+            Definition {
+                id,
+                key: id.to_string(),
+                expression: expr.into(),
+            },
+        )?;
+        charts.apply_formula(plan, &id.to_string(), to)?;
+        Ok(id)
     }
 
     fn book() -> (Charts, Descriptor) {
@@ -417,13 +284,6 @@ mod tests {
             unit: desc.unit.clone(),
         }]);
         (charts, desc)
-    }
-
-    fn formula(expr: &str) -> Transform {
-        Transform {
-            name: expr.into(),
-            expression: expr.into(),
-        }
     }
 
     fn settle(charts: &Charts, data: &Snapshot) {
@@ -439,16 +299,12 @@ mod tests {
     fn placement_reuses_hidden_driver_and_undo_cannot_restore_a_removed_watch() {
         let (mut charts, desc) = book();
         let chart = charts.list()[0].id;
-        let delta = charts
-            .derive(input(&desc), formula("delta(x)"), Some(chart))
-            .unwrap();
+        let delta = derive(&mut charts, &desc, "delta(x)", Some(chart)).unwrap();
         assert_ne!(delta, SignalId::Raw(0));
         assert_eq!(charts.list()[0].traces[1].side, Side::Left);
         charts.edit(Edit::Toggle(chart, SignalId::Raw(0))).unwrap();
         assert!(!charts.visible(SignalId::Raw(0)));
-        let mean = charts
-            .derive(input(&desc), formula("moving_mean(float(d0), 50ms)"), None)
-            .unwrap();
+        let mean = derive(&mut charts, &desc, "moving_mean(float(d0), 50ms)", None).unwrap();
         let data = history(u64::MAX - 20);
         settle(&charts, &data);
         let result = charts.calculated(mean).unwrap();
@@ -458,12 +314,16 @@ mod tests {
             (14, 6, 0, 0)
         );
         assert_eq!(stats.read(Metric::Mean), "1");
-        assert_eq!(
-            charts
-                .derive(input(&desc), formula("delta(x)"), None)
-                .unwrap(),
-            delta
-        );
+        charts
+            .edit(Edit::Place(
+                Source {
+                    id: delta,
+                    clock: ClockSource::Target,
+                    unit: desc.unit.clone(),
+                },
+                None,
+            ))
+            .unwrap();
         assert_eq!(charts.derived_ids().count(), 2);
         settle(&charts, &data);
         assert!(result == charts.calculated(mean).unwrap());
@@ -483,18 +343,10 @@ mod tests {
     #[test]
     fn invalid_definition_or_placement_leaves_the_previous_graph_undoable() {
         let (mut charts, desc) = book();
-        let id = charts.derive(input(&desc), formula("-x"), None).unwrap();
+        let id = derive(&mut charts, &desc, "-x", None).unwrap();
         let layout = charts.list().to_vec();
-        assert!(
-            charts
-                .derive(input(&desc), formula("x + absent"), None)
-                .is_err()
-        );
-        assert!(
-            charts
-                .derive(input(&desc), formula("abs(x)"), Some(ChartId(999)))
-                .is_err()
-        );
+        assert!(derive(&mut charts, &desc, "x + absent", None).is_err());
+        assert!(derive(&mut charts, &desc, "abs(x)", Some(ChartId(999))).is_err());
         assert_eq!(charts.list(), layout);
         assert_eq!(charts.derived_ids().collect::<Vec<_>>(), [id]);
         charts.undo();
@@ -505,7 +357,7 @@ mod tests {
     #[test]
     fn replaced_snapshots_do_not_publish_an_obsolete_frame() {
         let (mut charts, desc) = book();
-        let id = charts.derive(input(&desc), formula("-x"), None).unwrap();
+        let id = derive(&mut charts, &desc, "-x", None).unwrap();
         let old = history(1);
         assert!(charts.prepare(|_| Frame::Live(old.clone())));
         charts.invalidate();

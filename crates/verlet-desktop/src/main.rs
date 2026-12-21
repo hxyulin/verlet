@@ -134,6 +134,8 @@ impl Tab {
 }
 
 struct Desk {
+    watch_warning: Option<view::WatchWarning>,
+    formula: Option<view::Editor>,
     analysis: Option<view::Inspection>,
     media: media::Media,
     dashboard: workspace::Manager,
@@ -161,6 +163,8 @@ impl Desk {
             pump,
             tabs,
             analysis: None,
+            watch_warning: None,
+            formula: None,
             media: media::Media::default(),
             dashboard: workspace::Manager::default(),
             current: 0,

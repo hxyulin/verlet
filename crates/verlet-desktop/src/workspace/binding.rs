@@ -242,21 +242,17 @@ impl Preview {
             doc.names.insert(id, name.clone());
             signals.insert(name.clone(), id);
         }
+        let plan = loaded.file.plan(|_, name| signals[name])?;
         let mut list = vec![];
         for (i, panel) in loaded.file.charts.iter().enumerate() {
             let id = ChartId(i + 1);
             doc.panels.insert(id, panel.id.clone());
             let mut traces = vec![];
             for t in &panel.traces {
-                let s = &loaded.file.signals[&t.signal];
+                let s = &plan.sources[&t.signal];
                 traces.push(Trace {
-                    signal: signals[&t.signal],
-                    unit: s
-                        .unit
-                        .as_deref()
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|e: verlet_core::Error| e.to_string())?,
+                    signal: s.id,
+                    unit: s.unit.clone(),
                     side: t.axis,
                     color: COLORS
                         .iter()
@@ -272,7 +268,7 @@ impl Preview {
                         .unwrap_or_default(),
                 });
             }
-            let clock = loaded.file.signals[&panel.traces[0].signal].domain()?;
+            let clock = plan.sources[&panel.traces[0].signal].clock;
             list.push(Chart {
                 id,
                 title: panel.title.clone(),
@@ -284,7 +280,8 @@ impl Preview {
         }
         let span = loaded.file.time_groups[0].span_us;
         doc.loaded = Some(loaded);
-        let charts = Charts::restore(list, doc)?;
+        let mut charts = Charts::restore(list, doc)?;
+        charts.restore_plan(plan);
         match &mut self.target {
             Destination::Live(w) => {
                 for (node, options) in watches {

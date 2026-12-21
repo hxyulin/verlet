@@ -53,6 +53,8 @@ pub enum Kind {
 pub struct Output {
     /// Raw workspace key that supplies the timestamps, sequence and clock.
     pub driver: String,
+    /// Direct signal references in expression order, without duplicates.
+    pub references: Vec<String>,
     /// Representation of successful samples.
     pub kind: Kind,
     /// Engineering unit, if known.

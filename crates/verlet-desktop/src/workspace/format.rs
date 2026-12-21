@@ -2,7 +2,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, Selector, Unit};
+use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, ScalarType, Selector, Unit};
 
 pub const COLORS: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
 
@@ -14,11 +14,19 @@ pub struct File {
     pub sources: IndexMap<String, Origin>,
     #[serde(default)]
     pub signals: IndexMap<String, Request>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub derived: IndexMap<String, Formula>,
     pub time_groups: IndexMap<String, TimeGroup>,
     #[serde(default)]
     pub charts: Vec<Panel>,
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub extensions: toml::Table,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Formula {
+    pub expression: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -104,22 +112,33 @@ impl Request {
             clock: Some(self.domain()?),
         })
     }
+    pub fn descriptor(&self) -> Result<Descriptor, String> {
+        let mut desc = Descriptor::scalar(match self.ty.as_str() {
+            "bool" => ScalarType::Bool,
+            "u8" => ScalarType::U8,
+            "u16" => ScalarType::U16,
+            "u32" => ScalarType::U32,
+            "u64" => ScalarType::U64,
+            "i8" => ScalarType::I8,
+            "i16" => ScalarType::I16,
+            "i32" => ScalarType::I32,
+            "f32" => ScalarType::F32,
+            _ => return Err("unknown scalar type".into()),
+        });
+        desc.unit = self
+            .unit
+            .as_deref()
+            .map(str::parse::<Unit>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(desc)
+    }
     fn validate(&self) -> Result<(), String> {
         self.capability
             .parse::<CapabilityId>()
             .map_err(|e| e.to_string())?;
         self.options()?;
-        self.unit
-            .as_deref()
-            .map(str::parse::<Unit>)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        if !matches!(
-            self.ty.as_str(),
-            "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "f32"
-        ) {
-            return Err("unknown scalar type".into());
-        }
+        self.descriptor()?;
         if !(1..=MAX_RATE_HZ).contains(&self.rate_hz) {
             return Err("invalid rate_hz".into());
         }
@@ -181,12 +200,39 @@ impl File {
         file.validate()?;
         Ok(file)
     }
+    pub fn plan(&self, mut binding: impl FnMut(usize, &str) -> SignalId) -> Result<Plan, String> {
+        let mut inputs = Inputs::new();
+        for (i, (key, s)) in self.signals.iter().enumerate() {
+            inputs.insert(
+                key.clone(),
+                Input {
+                    id: binding(i, key),
+                    descriptor: s.descriptor()?,
+                    clock: s.domain()?,
+                },
+            );
+        }
+        let definitions = self
+            .derived
+            .iter()
+            .enumerate()
+            .map(|(i, (key, d))| Definition {
+                id: SignalId::Derived(i),
+                key: key.clone(),
+                expression: d.expression.clone(),
+            })
+            .collect();
+        Plan::compile(&inputs, definitions)
+    }
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != 1 {
+        if !matches!(self.version, 1 | 2) {
             return Err(format!("Unsupported workspace version {}", self.version));
         }
+        if self.version == 1 && !self.derived.is_empty() {
+            return Err("Derived signals require workspace version 2".into());
+        }
         if self.sources.len() != 1 || self.time_groups.len() != 1 {
-            return Err("Version 1 needs one source and one time group".into());
+            return Err("A workspace needs one source and one time group".into());
         }
         if self.name.trim().is_empty()
             || self
@@ -216,6 +262,7 @@ impl File {
             }
             s.validate().map_err(|e| format!("signals.{name}: {e}"))?;
         }
+        let plan = self.plan(|i, _| SignalId::Raw(i))?;
         let mut ids = HashSet::new();
         let mut visible = HashSet::new();
         for (i, c) in self.charts.iter().enumerate() {
@@ -230,21 +277,23 @@ impl File {
             let mut clock = None;
             for (j, t) in c.traces.iter().enumerate() {
                 let at = format!("{at}.traces[{j}]");
-                let s = self
-                    .signals
+                let s = plan
+                    .sources
                     .get(&t.signal)
                     .ok_or_else(|| format!("{at}: unknown signal {}", t.signal))?;
                 if !seen.insert(&t.signal) || !COLORS.contains(&t.color.as_str()) {
                     return Err(format!("{at}: duplicate signal or unknown color"));
                 }
-                if clock.replace(&s.clock).is_some_and(|prev| prev != &s.clock) {
+                if clock.replace(s.clock).is_some_and(|prev| prev != s.clock) {
                     return Err(format!("{at}: mixed clock domains"));
                 }
                 let axis = match t.axis {
                     Side::Left => Some(&c.left),
                     Side::Right => c.right.as_ref(),
                 };
-                if axis.is_none_or(|a| a.unit != s.unit || a.range != "auto") {
+                if axis.is_none_or(|a| {
+                    a.unit != s.unit.as_ref().map(ToString::to_string) || a.range != "auto"
+                }) {
                     return Err(format!(
                         "{at}: missing axis, unit mismatch or unsupported range"
                     ));

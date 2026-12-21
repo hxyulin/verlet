@@ -1,5 +1,5 @@
 mod charts;
-pub(crate) use charts::Inspection;
+pub(crate) use charts::{Editor, Inspection};
 mod playback;
 mod workspace;
 use crate::{
@@ -94,6 +94,106 @@ fn status(row: &Row) -> String {
         None => "Waiting".into(),
         Some(WatchEvent::Gap { reason, count, .. }) => format!("Gap ×{count} · {reason}"),
         Some(_) => "Live".into(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WatchAction {
+    Stop(Index),
+    Remove(Index),
+    Record,
+}
+
+pub(crate) struct WatchWarning {
+    action: WatchAction,
+    affected: Vec<String>,
+}
+
+impl Desk {
+    fn request_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
+        let work = &self.active().work;
+        let affected: Vec<_> = match action {
+            WatchAction::Record => work
+                .charts
+                .drivers()
+                .filter(|(id, _)| !id.raw().and_then(|i| work.row(i)).is_some_and(Row::running))
+                .map(|(_, key)| key.to_owned())
+                .collect(),
+            WatchAction::Stop(i) | WatchAction::Remove(i) => work
+                .charts
+                .definitions()
+                .filter(|d| work.charts.driver(d.id) == Some(i))
+                .map(|d| d.key.clone())
+                .collect(),
+        };
+        if affected.is_empty() {
+            self.run_watch_action(action, cx);
+        } else {
+            self.watch_warning = Some(WatchWarning { action, affected });
+        }
+    }
+
+    fn run_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
+        match action {
+            WatchAction::Record => self.save_dialog(cx),
+            WatchAction::Remove(i) => self.active().work.remove(i),
+            WatchAction::Stop(i) => {
+                if let Some(row) = self.active().work.rows.iter_mut().find(|r| r.node == i) {
+                    row.stop();
+                }
+            }
+        }
+    }
+}
+
+impl WatchWarning {
+    fn dialog(&self, cx: Ui<'_, '_>) -> rxui::Overlay {
+        let (title, apply) = match self.action {
+            WatchAction::Stop(_) => ("These formulas will stop updating", "Stop watch"),
+            WatchAction::Remove(_) => (
+                "Removing this watch also deletes these formulas",
+                "Remove watch",
+            ),
+            WatchAction::Record => (
+                "This recording will omit these formula inputs",
+                "Record anyway",
+            ),
+        };
+        let body = column()
+            .fill_width()
+            .padding(16.)
+            .gap(12.)
+            .child(heading(title))
+            .child(
+                column()
+                    .fill_width()
+                    .max_height(180.)
+                    .scroll_y()
+                    .child(small(self.affected.join(", "))),
+            )
+            .child(
+                line()
+                    .fill_width()
+                    .child(spacer())
+                    .child(
+                        quiet("Cancel")
+                            .key("cancel-watch-action")
+                            .on_click(cx.listener(|app, _, _| app.watch_warning = None)),
+                    )
+                    .child(
+                        button(apply)
+                            .key("confirm-watch-action")
+                            .on_click(cx.listener(|app, _, cx| {
+                                if let Some(warning) = app.watch_warning.take() {
+                                    app.run_watch_action(warning.action, cx);
+                                }
+                            })),
+                    ),
+            );
+        rxui::modal(body)
+            .width(460.)
+            .key("watch-warning")
+            .on_dismiss(cx.listener(|app, _, _| app.watch_warning = None))
     }
 }
 
@@ -203,6 +303,12 @@ impl View for Desk {
             );
         }
         let mut root = panel().background(C::Background);
+        if let Some(warning) = &self.watch_warning {
+            root = root.child(warning.dialog(cx));
+        }
+        if let Some(editor) = &self.formula {
+            root = root.child(editor.dialog(cx));
+        }
         if let Some(analysis) = &self.analysis {
             root = root.child(analysis.dialog(cx));
         }
@@ -238,7 +344,9 @@ impl View for Desk {
                     button(line().child(dot(C::Danger)).child(label("Record")))
                         .key("record")
                         .disabled(!tab.connected || !tab.work.rows.iter().any(Row::running))
-                        .on_click(cx.listener(|app, _, cx| app.save_dialog(cx))),
+                        .on_click(cx.listener(|app, _, cx| {
+                            app.request_watch_action(WatchAction::Record, cx)
+                        })),
                 );
             }
             top = top
@@ -313,7 +421,7 @@ impl View for Desk {
                 }));
             }
             root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
-                if app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
+                if app.watch_warning.is_none() && app.formula.is_none() && app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
                     let _=app.search_focus.focus(cx);
                     e.prevent_default();
                     e.stop_propagation();
@@ -640,15 +748,12 @@ impl Tab {
                             "Restart watch"
                         })
                         .disabled(!self.connected)
-                        .on_click(cx.listener(move |app, _, _| {
-                            let tab = app.active();
-                            if let Some(row) = tab.work.rows.iter_mut().find(|r| r.node == idx) {
-                                if row.running() {
-                                    row.stop();
-                                } else {
-                                    tab.select(idx);
-                                    app.watch(idx, false);
-                                }
+                        .on_click(cx.listener(move |app, _, cx| {
+                            if app.active().work.row(idx).is_some_and(Row::running) {
+                                app.request_watch_action(WatchAction::Stop(idx), cx);
+                            } else {
+                                app.active().select(idx);
+                                app.watch(idx, false);
                             }
                         })),
                     )
@@ -656,7 +761,9 @@ impl Tab {
                         icon_button(Icon::X)
                             .key(format!("remove-{idx}"))
                             .accessibility_label("Remove watch")
-                            .on_click(cx.listener(move |app, _, _| app.active().work.remove(idx))),
+                            .on_click(cx.listener(move |app, _, cx| {
+                                app.request_watch_action(WatchAction::Remove(idx), cx)
+                            })),
                     ),
             )
         });

@@ -21,8 +21,11 @@ keeps updating. Choose **Live** to follow incoming samples again.
 Shift-drag across a plot to [measure an interval](docs/desktop.md#measure-a-time-interval).
 Choose **More** to compare traces and pin statistics below the charts.
 Choose **Done**, then click the speed trace and choose **Transform → Mean ·
-100 ms** to [overlay a moving mean](docs/desktop.md#transform-a-trace).
-Transforms currently last for the open tab.
+100 ms → Add trace** to [overlay a moving mean](docs/desktop.md#transform-a-trace).
+Choose **+ Chart → Formula**, name the result `ripple` and enter
+`speed - smooth` to plot the residual. [Save both formulas](docs/workspaces.md#version-2)
+with the layout or try the [analysis workspace](docs/examples/analysis.verlet.toml).
+
 To [find oscillations](docs/desktop.md#analyze-a-trace), choose **10 s**,
 let the plot fill, then click the speed trace name and choose **Analyze**.
 The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.

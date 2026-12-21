@@ -2,6 +2,7 @@
 //! from a live watch or an indexed recording.
 mod analysis;
 pub(crate) use analysis::Inspection;
+mod formula;
 mod measure;
 mod menus;
 use super::{C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, status};
@@ -15,6 +16,7 @@ use crate::{
     plot::{Axis, Plot, Series, Window, nearest, visible},
     reader::WINDOW_US,
 };
+pub(crate) use formula::Editor;
 use rxui::{
     AnchorHandle, ButtonVariant, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey,
     PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, custom,
@@ -141,12 +143,16 @@ impl<'a> Board<'a> {
     }
 
     fn prepare(self) -> bool {
-        self.charts().prepare(|raw| match self {
+        self.charts().prepare(|raw| self.frame(raw))
+    }
+
+    fn frame(self, raw: usize) -> crate::charts::Frame {
+        match self {
             Self::Live(w) => {
                 crate::charts::Frame::Live(w.row(raw).expect("watched driver").visible().clone())
             }
             Self::Replay(p, pos) => p.calculation(raw, pos),
-        })
+        }
     }
 
     pub(super) fn view(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
@@ -262,19 +268,21 @@ impl<'a> Board<'a> {
         let mut series = Vec::new();
         for t in &c.traces {
             let signal = t.signal;
-            if let Some((name, reason)) = self.charts().document.missing.get(&signal) {
+            if let Some((driver, reason)) = self.charts().missing(signal) {
+                let name = self.charts().derived_name(signal).unwrap_or(driver);
+                let reason = format!("{driver} unavailable · {reason}");
                 legend = legend.child(
                     line()
                         .height(26.)
                         .flex_shrink(0.)
                         .fill_width()
                         .child(small(if t.label.is_empty() {
-                            name.clone()
+                            name.to_owned()
                         } else {
                             t.label.clone()
                         }))
                         .child(grow(
-                            small(reason.clone())
+                            small(reason)
                                 .color(C::Warning)
                                 .text_overflow(TextOverflow::Ellipsis),
                         ))
@@ -478,7 +486,7 @@ impl<'a> Board<'a> {
         let primary = c
             .traces
             .iter()
-            .find(|t| c.visible(t) && !self.charts().document.missing.contains_key(&t.signal))
+            .find(|t| c.visible(t) && self.charts().missing(t.signal).is_none())
             .map(|t| (c.id, t.signal));
         let mut body = grow(line().fill_width())
             .child(labels(active(Side::Left), left_axis, TextAlign::Right))

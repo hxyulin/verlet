@@ -203,6 +203,18 @@ impl Desk {
             .gap(8.)
             .child(heading(review.loaded.file.name.clone()))
             .child(small(review.target.name()));
+        if !review.loaded.file.derived.is_empty() {
+            let keys = review
+                .loaded
+                .file
+                .derived
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            body = body
+                .child(small(format!("Formulas · {keys}")).text_overflow(TextOverflow::Ellipsis));
+        }
         let mut list = column().fill_width().max_height(300.).scroll_y().gap(4.);
         if let Some(i) = self.dashboard.rebind {
             let query = self.dashboard.query.to_lowercase();

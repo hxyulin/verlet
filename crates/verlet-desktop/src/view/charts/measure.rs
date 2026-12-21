@@ -96,9 +96,9 @@ impl<'a> Board<'a> {
     }
 
     fn traces(self, c: &'a Chart) -> impl Iterator<Item = &'a Trace> {
-        c.traces.iter().filter(move |t| {
-            c.visible(t) && !self.charts().document.missing.contains_key(&t.signal)
-        })
+        c.traces
+            .iter()
+            .filter(move |t| c.visible(t) && self.charts().missing(t.signal).is_none())
     }
 
     fn start(self, target: Option<(ChartId, SignalId)>, press: Option<u64>) -> Option<Selection> {

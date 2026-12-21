@@ -89,7 +89,9 @@ Each tab holds up to 32 charts, 64 placements, 32 visible signals and
 ## Transform a trace
 
 Click a numeric trace name in a live chart or recording and choose
-**Transform**. If the cursors are active, choose **Done** first.
+**Transform**. If the cursors are active, choose **Done** first. A preset
+opens the formula editor. Adjust the expression and name, then choose
+**Add trace** or **Add chart**. Choose **New chart** to split an overlay.
 
 - **Mean · 100 ms** overlays a trailing sample mean. **Residual · 100 ms**
   plots the input minus that mean in a new chart. Both need 100 ms of
@@ -110,10 +112,28 @@ its definition in the picker. Hiding the input keeps the calculation
 running. Removing a live watch removes its dependent results, including
 their undo history. Creating a transform does not start a watch.
 
-**Transforms are temporary.** Version 1 workspaces cannot store them.
-Remove all derived placements or undo the transform before saving a raw
-layout. MCAP continues recording the raw inputs. See the
-[calculation rules](derived-signals.md#time-and-gaps).
+### Write and edit a formula
+
+1. In the demo, use **Transform → Mean · 100 ms** on the speed trace.
+   Leave the name as `smooth` and choose **Add trace**.
+2. Choose **+ Chart → Formula**. Enter `ripple` as the name. Select
+   `speed` from the list, type ` - ` and select `smooth`. The picker
+   appends each reference and returns focus to the expression.
+3. Check the inferred type, unit and clock. The preview overlays the
+   input and the draft over a snapshot of the current window. Choose
+   **Add chart** to plot the residual.
+4. Click the mean trace and choose **Edit formula**. Change `100ms`
+   to `250ms`. Review the affected formulas and charts. **Apply** updates
+   them together. **Duplicate** creates a separately named variant.
+
+The formula name is a stable key. Rename a trace to change its legend.
+To delete an unused definition, choose **+ Chart → Edit** beside its
+name. Remove its placements and dependent references first.
+
+**Workspace → Save as** saves definitions, raw inputs and pins together
+in [version 2](workspaces.md#version-2). MCAP stores the raw observations.
+Open the workspace on the recording to recompute the curves. See the
+[expression reference](derived-signals.md#supported-expressions).
 
 ## Measure a time interval
 

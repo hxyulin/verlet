@@ -2,9 +2,9 @@
 
 The desktop uses the [typed evaluator](../crates/verlet-desktop/src/derived.rs)
 for [trace transforms](desktop.md#transform-a-trace) in live and replay charts.
-The formula editor and workspace integration below are planned. The app still opens [version 1 workspaces](workspaces.md). The
-[version 2 example](examples/analysis.verlet.toml) supplies formulas for
-the live and replay test.
+Save formulas with [workspace version 2](workspaces.md#version-2).
+The [analysis example](examples/analysis.verlet.toml) works with the
+demo and recordings of its inputs.
 
 A derived signal is a named series computed from other signals in one tab.
 A transform is a shortcut for creating one. A trace places a signal on a
@@ -39,7 +39,7 @@ as fits within 10,000 observations. Use `0..history.len()` for a complete
 bounded snapshot. The evaluator neither fetches missing history nor holds
 state between calls.
 
-`program.output(key)` gives the driver, result kind, unit and maximum
+`program.output(key)` gives the driver, direct references, result kind, unit and maximum
 combined window duration. A delta also needs a previous observation.
 Only requested definitions and their dependencies run. Aliases share a
 result buffer. Each observation preserves sequence and time and contains
@@ -53,26 +53,25 @@ cargo test -p verlet-desktop --test derived
 cargo test -p verlet-desktop --bin verlet-desktop derived_motor
 ```
 
-## Planned tuning workflow
+## Tuning workflow
 
-1. Click the speed trace, choose **Transform → Moving mean** and enter
-   **100 ms**. Preview the original and filtered curves together. Choose
+1. Click the speed trace and choose **Transform → Mean · 100 ms**.
+   Preview the original and filtered curves together. Choose
    **Add trace** to overlay the result as `smooth`. Keep speed visible.
 2. Choose **+ Chart → Formula**. Select `speed`, type `-`, select `smooth`
-   and name the result `ripple`. Show the inferred unit, clock and a preview
-   of valid samples. Put the residual on its own scale.
+   and name the result `ripple`. Check the inferred unit, clock and preview.
+   Choose **Add chart** to plot the residual on its own scale.
 3. Measure peak-to-peak ripple, pin RMS and open **Analyze** on the residual.
    Use the same A–B interval to compare the original and filtered signals.
 4. Save the workspace. Record the raw inputs and reopen the layout on the
    recording. The same formula runs on the recorded samples.
 
 **Transform**, **+ Trace → Formula** and **+ Chart → Formula** open the
-same editor. Presets fill in an editable expression. Offer named results
-in the signal picker, including unused definitions. Keep the formula and
-input list behind **Edit formula**. Show affected charts and dependent
-formulas before applying a shared edit. Offer **Duplicate** for a variant.
-Removing a trace keeps the definition. Block deleting a definition while
-anything references it and list those references.
+same [editor](desktop.md#write-and-edit-a-formula). The picker lists
+unused formulas too. **Edit formula** shows affected charts and dependent
+formulas. Choose **Duplicate** to try a variant without changing them.
+Removing a trace keeps the definition. **Delete** becomes available once
+no chart or formula refers to the definition.
 
 ## Supported expressions
 
@@ -194,7 +193,7 @@ and depth 32 including dependencies. Each evaluation uses at most 10,000
 observations per input, including warm-up. The combined window duration
 along any input path cannot exceed ten seconds.
 
-## Planned workspace and recording integration
+## Workspace and recording integration
 
 Use workspace version 2 for definitions. Version 2 fixes the expression
 semantics above. Continue reading and saving raw-only version 1 layouts.
@@ -209,18 +208,16 @@ expression = "moving_mean(speed, 100ms)"
 expression = "speed - smooth"
 ```
 
-Save every referenced raw request, including inputs with no placements.
-Resolve raw bindings first. A missing binding leaves its dependents in
-place with a diagnostic such as `ripple → smooth → speed unavailable`.
-Let the user rebind the raw input once. Reject malformed files and unknown
-functions before opening any readers.
+The workspace includes raw requests even if no chart plots them.
+Missing bindings leave dependent traces in place. **Rebind** repairs
+them together. The reader rejects invalid formulas before starting
+any watches. The editor uses existing history for previews.
 
-Use existing watched rows or recording fields. Previewing a formula never
-starts a watch. Show the required raw watches before applying a workspace.
-Warn before stopping an input that feeds a formula. Keep recording
-independent. Check required inputs against the running watches before
-capture and list any omissions. The [MCAP file](recording.md) holds the
-raw observations. Keep the workspace alongside it to reproduce the math.
+Review the raw watches before applying a workspace. Stopping or removing
+a watch first lists the formulas it feeds. Recording warns about missing
+or stopped inputs and lets you continue with the running watches.
+The [MCAP file](recording.md) contains raw observations. Keep the
+workspace alongside it to reproduce the calculations.
 
 ## Next passes
 

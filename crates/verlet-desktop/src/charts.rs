@@ -1,8 +1,10 @@
 //! Raw signals address the immutable discovery tree or file catalog.
 //! Derived IDs belong to this tab. Undo holds no readers or samples.
 mod calculations;
+mod formulas;
 use crate::measure::{Metric, Selection};
-pub use calculations::{Frame, Input, Transform};
+pub use calculations::Frame;
+pub use formulas::{Definition, Input, Inputs, Plan};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
 
@@ -161,7 +163,7 @@ pub enum Menu {
 struct Layout {
     charts: Vec<Chart>,
     maximized: Option<ChartId>,
-    groups: Vec<std::sync::Arc<calculations::Group>>,
+    groups: Vec<std::sync::Arc<formulas::Group>>,
 }
 
 #[derive(Default)]
@@ -286,10 +288,10 @@ impl Charts {
             let removed = layout
                 .groups
                 .iter()
-                .filter(|g| Some(g.raw) == id.raw())
+                .filter(|g| g.raw == id)
                 .flat_map(|g| g.ids())
                 .collect::<Vec<_>>();
-            layout.groups.retain(|g| Some(g.raw) != id.raw());
+            layout.groups.retain(|g| g.raw != id);
             for c in &mut layout.charts {
                 for &derived in &removed {
                     c.remove(derived);

@@ -24,7 +24,11 @@ impl Desk {
             self.charts().error = Some("No finite samples in this window".into());
             return;
         };
-        if let Board::Replay(_, pos) = board {
+        self.install_selection(selection, board.replay_position());
+    }
+
+    pub(super) fn install_selection(&mut self, selection: Selection, position: Option<u64>) {
+        if let Some(pos) = position {
             self.playback().seek(pos);
         } else {
             self.active().work.freeze();
@@ -105,7 +109,18 @@ impl<'a> Board<'a> {
             .filter(move |t| c.visible(t) && self.charts().missing(t.signal).is_none())
     }
 
-    fn start(self, target: Option<(ChartId, SignalId)>, press: Option<u64>) -> Option<Selection> {
+    pub(super) fn replay_position(self) -> Option<u64> {
+        match self {
+            Self::Live(_) => None,
+            Self::Replay(_, pos) => Some(pos),
+        }
+    }
+
+    pub(super) fn start(
+        self,
+        target: Option<(ChartId, SignalId)>,
+        press: Option<u64>,
+    ) -> Option<Selection> {
         for c in self.shown() {
             if target.is_some_and(|(id, _)| id != c.id) {
                 continue;

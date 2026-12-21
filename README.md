@@ -78,7 +78,7 @@ Debug attachment can halt the processor and clear breakpoints.
 | --- | --- |
 | Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
-| Inspect the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
+| Analyze captures and control the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |
 | Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
 | Publish signals from Rust firmware | [Firmware SDK](docs/firmware-sdk.md) |

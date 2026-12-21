@@ -1,4 +1,4 @@
-//! MCP is an adapter over the same two read-only calls as `verlet desktop`.
+//! MCP uses the same typed operations as `verlet desktop`.
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::io;
 use verlet_inspect::{Client, Error, Output, Query};
 
+const ANALYZE: &str = "desktop_analyze";
+const SIGNALS: &str = "desktop_list_signals";
 const LIST: &str = "desktop_list_views";
 const HISTORY: &str = "desktop_get_history";
 const SNAPSHOT: &str = "desktop_get_snapshot";
@@ -36,9 +38,12 @@ fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
     )
     .with_annotations(
         ToolAnnotations::new()
-            .read_only(true)
+            .read_only(matches!(
+                name,
+                LIST | SNAPSHOT | HISTORY | SIGNALS | ANALYZE
+            ))
             .destructive(false)
-            .open_world(false),
+            .open_world(name == "desktop_watch"),
     )
 }
 
@@ -54,6 +59,25 @@ impl ServerHandler for Adapter {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let chart = json!({"type":"integer","minimum":0});
+        let text = json!({"type":"string","minLength":1});
+        let time = json!({"type":"string","pattern":"^[0-9]+$"});
+        let uuid = json!({"type":"string","format":"uuid"});
+        let scoped = |name, desc, mut properties: Value, required: &[&str]| {
+            properties["share_id"] = uuid.clone();
+            let required: Vec<_> = std::iter::once("share_id")
+                .chain(required.iter().copied())
+                .collect();
+            tool(
+                name,
+                desc,
+                json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+            )
+        };
+        let interval = json!({"capture_id":uuid, "chart_id":chart, "key":text, "start_us":time, "end_us":time});
+        let mut history = interval.clone();
+        history["limit"] = json!({"type":"integer","minimum":1,"maximum":verlet_inspect::MAX_LIMIT,"default":verlet_inspect::DEFAULT_LIMIT});
+        let trace = &["capture_id", "chart_id", "key"];
         Ok(ListToolsResult::with_all_items(vec![
             tool(
                 LIST,
@@ -68,22 +92,71 @@ impl ServerHandler for Adapter {
                     "required":["share_id"],"additionalProperties":false
                 }),
             ),
-            tool(
+            scoped(
                 HISTORY,
-                "Read the newest events from a focused desktop snapshot in chronological order. Use its capture_id and exact trace key. Bounds are inclusive source-clock microseconds. On capture_expired request a new focused snapshot.",
-                json!({
-                    "type":"object",
-                    "properties":{
-                        "share_id":{"type":"string","format":"uuid"},
-                        "capture_id":{"type":"string","format":"uuid"},
-                        "chart_id":{"type":"integer","minimum":0},
-                        "key":{"type":"string","minLength":1},
-                        "start_us":{"type":"string","pattern":"^[0-9]+$"},
-                        "end_us":{"type":"string","pattern":"^[0-9]+$"},
-                        "limit":{"type":"integer","minimum":1,"maximum":verlet_inspect::MAX_LIMIT,"default":verlet_inspect::DEFAULT_LIMIT}
-                    },
-                    "required":["share_id","capture_id","chart_id","key"],"additionalProperties":false
-                }),
+                "Read newest events in time order. Use a focused snapshot's capture_id and trace key. Bounds are inclusive source-clock microseconds.",
+                history,
+                trace,
+            ),
+            scoped(
+                ANALYZE,
+                "Measure statistics, stable crossing frequency and spectral peaks over all captured samples in an inclusive interval. On capture_expired take a new focused snapshot.",
+                interval,
+                trace,
+            ),
+            scoped(
+                SIGNALS,
+                "List live catalog paths and bindings or replay tracks. Use key for plot and formula. Page with next_offset.",
+                json!({"search":{"type":"string"},"offset":chart}),
+                &[],
+            ),
+            scoped(
+                "desktop_select",
+                "Select an open tab. All other desktop changes require that tab to be selected.",
+                json!({}),
+                &[],
+            ),
+            scoped(
+                "desktop_focus",
+                "Maximize a chart in the selected tab. Omit chart_id to show all charts.",
+                json!({"chart_id":chart}),
+                &[],
+            ),
+            scoped(
+                "desktop_freeze",
+                "Freeze the selected live view or pause replay. Acquisition continues.",
+                json!({}),
+                &[],
+            ),
+            scoped(
+                "desktop_resume",
+                "Follow live data or resume replay in the selected tab.",
+                json!({}),
+                &[],
+            ),
+            scoped(
+                "desktop_cursors",
+                "Pause the selected view and snap A and B to finite samples on a visible trace. Times are source microseconds.",
+                json!({"chart_id":chart,"key":text,"a_us":time,"b_us":time}),
+                &["chart_id", "key", "a_us", "b_us"],
+            ),
+            scoped(
+                "desktop_watch",
+                "Start polling or streaming a new catalog path in the selected live tab and plot it. This resumes live display and may increase probe traffic.",
+                json!({"path":text,"rate_hz":{"type":"integer","minimum":1,"maximum":4294967295_u64},"binding":text}),
+                &["path", "rate_hz"],
+            ),
+            scoped(
+                "desktop_plot",
+                "Plot a signal key in the selected tab. Omit chart_id to create a chart or specify an existing chart for an overlay.",
+                json!({"key":text,"chart_id":chart}),
+                &["key"],
+            ),
+            scoped(
+                "desktop_formula",
+                "Define and plot a new typed formula in the selected tab. Use a new key and workspace keys in the expression. For multiple timelines choose a raw driver key. Secondary alignment is exact unless previous maps its key to a maximum age in microseconds.",
+                json!({"key":text,"expression":text,"chart_id":chart,"driver":text,"previous":{"type":"object","additionalProperties":time}}),
+                &["key", "expression"],
             ),
         ]))
     }
@@ -94,16 +167,32 @@ impl ServerHandler for Adapter {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut args = request.arguments.unwrap_or_default();
-        let op = match request.name.as_ref() {
-            LIST => "list",
-            SNAPSHOT => "snapshot",
-            HISTORY => "history",
-            _ => return Err(ErrorData::invalid_params("Unknown desktop tool", None)),
-        };
         let invalid = || ErrorData::invalid_params("Invalid desktop tool arguments", None);
         if args.contains_key("op") || args.values().any(Value::is_null) {
             return Err(invalid());
         }
+        let op = match request.name.as_ref() {
+            LIST => "list",
+            SNAPSHOT => "snapshot",
+            HISTORY => "history",
+            ANALYZE => "analyze",
+            SIGNALS => "signals",
+            name @ ("desktop_select" | "desktop_focus" | "desktop_freeze" | "desktop_resume"
+            | "desktop_cursors" | "desktop_watch" | "desktop_plot" | "desktop_formula") => {
+                let share = args.remove("share_id").ok_or_else(invalid)?;
+                if args
+                    .insert("action".into(), json!(&name["desktop_".len()..]))
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+                let command = Value::Object(std::mem::take(&mut args));
+                args.insert("command".into(), command);
+                args.insert("share_id".into(), share);
+                "control"
+            }
+            _ => return Err(ErrorData::invalid_params("Unknown desktop tool", None)),
+        };
         args.insert("op".into(), json!(op));
         let query: Query = serde_json::from_value(Value::Object(args)).map_err(|_| invalid())?;
         let result = tokio::select! {
@@ -120,6 +209,15 @@ impl ServerHandler for Adapter {
 
 async fn inspect(query: Query) -> Result<Output, Error> {
     let output = match query {
+        Query::Analyze(q) => Output::Analysis(Box::new(Client.analyze(q).await?)),
+        Query::Signals {
+            share_id,
+            search,
+            offset,
+        } => Output::Signals(Client.signals(share_id, search, offset).await?),
+        Query::Control { share_id, command } => {
+            Output::Applied(Client.control(share_id, command).await?)
+        }
         Query::History(q) => Output::History(Client.history(q).await?),
         Query::List {} => Output::List(Client.list().await?),
         Query::Snapshot { share_id, chart_id } => {

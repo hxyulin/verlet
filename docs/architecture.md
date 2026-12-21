@@ -96,7 +96,7 @@ Support Windows, macOS and Linux from the first working session.
 - **CLI** prints tables and trees for people, JSON for single results and JSON Lines for
   streams. Scripts get stable error codes, timeouts and bounded captures.
 - **Rust API** exposes the same operations to applications and tests. The MCP adapter gives
-  agents read-only access to shared desktop views.
+  agents access to measurements, navigation and chart edits on a shared desktop.
 
 ## One owner per connection
 
@@ -116,22 +116,23 @@ and rejects a closed view. Background views can retain older readings.
 The clipboard action requires the view to still be selected.
 
 The [local inspection guide](desktop-ipc.md) covers sharing, discovery,
-the CLI and MCP tools, and captured chart history.
+the CLI and MCP tools, captured chart analysis and desktop commands.
 
-- Keep chart edits and navigation in the desktop.
+- Apply commands on the desktop UI thread. Resolve the addressed tab again
+  before each command and require selection for edits. Workers analyze immutable
+  captures without holding the history store lock.
 - The [runtime](runtime.md) owns acquisition. A desktop snapshot reads
   existing history without attaching, changing the polling rate or creating
   a watch. Bound history queries by time and sample count. Report gaps,
   truncation and exact typed values through the same API as the CLI.
 - One switch enables local IPC for all current and future tabs in a desktop
   instance. Sharing starts off. The CLI inspector and stdio MCP adapter use
-  the same read-only client. Neither opens a probe. Desktop inspection runs
-  without the session service.
+  the same typed client. A new watch uses an existing session and can increase
+  probe traffic. Neither client opens a probe or writes memory.
 - Reserve `verlet://` links for navigation. For example,
   `verlet://show/<view>/chart/<chart>` could focus an existing chart.
   A missing destination should produce an explanation. A link cannot
   grant access, open arbitrary files, attach hardware or apply edits.
-  Later, an agent could propose a chart change for review in the desktop.
 
 The session combines compatible watches, samples once and distributes the results to clients.
 A slow plot may skip frames. Recordings must report any missing samples. Flashing and core

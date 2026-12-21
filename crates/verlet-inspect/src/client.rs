@@ -1,6 +1,7 @@
 use crate::{
-    Capture, Error, History, HistoryQuery, Listing, MAX_REPLY, Message, Output, Query, Reply,
-    ShareId, TIMEOUT, VERSION, internal, invalid, local, read_line, timeout, unavailable, version,
+    AnalysisQuery, Applied, Capture, Command, Error, History, HistoryQuery, Listing, MAX_REPLY,
+    Message, Output, Query, Reply, Report, ShareId, Signals, TIMEOUT, VERSION, internal, invalid,
+    local, read_line, timeout, unavailable, version,
 };
 use std::{collections::HashSet, io};
 use tokio::{io::AsyncWriteExt, task::JoinSet, time::timeout as within};
@@ -51,6 +52,62 @@ impl Client {
             {
                 Ok(h)
             }
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Analyze the full captured interval, independent of history paging.
+    pub async fn analyze(&self, q: AnalysisQuery) -> Result<Report, Error> {
+        match self.request(q.share_id, Query::Analyze(q.clone())).await? {
+            Output::Analysis(r)
+                if r.share_id == q.share_id
+                    && r.capture_id == q.capture_id
+                    && r.chart_id == q.chart_id
+                    && r.key == q.key
+                    && q.start_us.is_none_or(|t| t == r.start_us)
+                    && q.end_us.is_none_or(|t| t == r.end_us) =>
+            {
+                Ok(*r)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    pub async fn signals(
+        &self,
+        share_id: ShareId,
+        search: Option<String>,
+        offset: usize,
+    ) -> Result<Signals, Error> {
+        match self
+            .request(
+                share_id,
+                Query::Signals {
+                    share_id,
+                    search,
+                    offset,
+                },
+            )
+            .await?
+        {
+            Output::Signals(s) if s.share_id == share_id => Ok(s),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Send a single command. Never retry an edit automatically after a lost reply.
+    pub async fn control(&self, share_id: ShareId, command: Command) -> Result<Applied, Error> {
+        match self
+            .request(
+                share_id,
+                Query::Control {
+                    share_id,
+                    command: command.clone(),
+                },
+            )
+            .await?
+        {
+            Output::Applied(a) if a.share_id == share_id && a.command == command => Ok(a),
             _ => Err(invalid()),
         }
     }

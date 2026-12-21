@@ -1,8 +1,11 @@
-//! Read-only, local inspection of all tabs on a shared desktop.
+//! Local inspection, analysis and control of a shared desktop.
+mod operations;
+pub use operations::*;
 mod client;
 mod history;
 pub use history::{
-    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, MAX_LIMIT,
+    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, Interval,
+    MAX_LIMIT,
 };
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -89,6 +92,9 @@ pub enum Output {
     List(Listing),
     Snapshot(Box<Capture>),
     History(History),
+    Analysis(Box<Report>),
+    Signals(Signals),
+    Applied(Applied),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +102,17 @@ pub enum Output {
 pub enum Query {
     List {},
     History(HistoryQuery),
+    Analyze(AnalysisQuery),
+    Signals {
+        share_id: ShareId,
+        search: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    },
+    Control {
+        share_id: ShareId,
+        command: Command,
+    },
     Snapshot {
         share_id: ShareId,
         chart_id: Option<usize>,
@@ -168,6 +185,9 @@ impl Error {
     pub fn too_large(output: &Output) -> Self {
         if matches!(output, Output::History(_)) {
             return Self::new(Code::TooLarge, "Request fewer events with a smaller limit");
+        }
+        if matches!(output, Output::Signals(_)) {
+            return Self::new(Code::TooLarge, "Narrow the signal search");
         }
         let mut e = Self::new(Code::TooLarge, "Result too large. Request a single chart.");
         if let Output::Snapshot(c) = output {

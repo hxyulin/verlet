@@ -1,12 +1,40 @@
+mod commands;
 use super::CliError;
 use std::io::Write;
 use verlet_inspect::{
-    CaptureId, Client, DEFAULT_LIMIT, HistoryQuery, ShareId,
+    AnalysisQuery, CaptureId, Client, DEFAULT_LIMIT, HistoryQuery, ShareId,
     snapshot::{Event, Observation, Source, Time},
 };
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Action {
+    #[command(flatten)]
+    Control(commands::Controls),
+    /// List available live signals and bindings or recorded tracks
+    Signals {
+        share: ShareId,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        page_offset: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure a full capture or interval, including frequency and spectrum peaks
+    Analyze {
+        share: ShareId,
+        capture: CaptureId,
+        #[arg(long)]
+        chart: usize,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        start_us: Option<u64>,
+        #[arg(long)]
+        end_us: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List locally shared tabs across running desktops
     List {
         #[arg(long)]
@@ -46,6 +74,122 @@ pub enum Action {
 impl Action {
     pub async fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
         match *self {
+            Self::Control(ref action) => return action.run(out).await,
+            Self::Signals {
+                share,
+                ref search,
+                page_offset,
+                json,
+            } => {
+                let page = Client
+                    .signals(share, search.clone(), page_offset)
+                    .await
+                    .map_err(CliError::Inspection)?;
+                if json {
+                    writeln!(out, "{}", serde_json::json!(page))?;
+                    return Ok(());
+                }
+                for s in page.signals {
+                    writeln!(
+                        out,
+                        "{}  {}  {}  {}  {}",
+                        s.path,
+                        s.ty,
+                        s.unit.as_deref().unwrap_or(""),
+                        s.key.as_deref().unwrap_or("—"),
+                        s.bindings.join(", ")
+                    )?;
+                }
+                if let Some(next) = page.next_offset {
+                    writeln!(out, "More signals with --page-offset {next}")?;
+                }
+            }
+            Self::Analyze {
+                share,
+                capture,
+                chart,
+                ref key,
+                start_us,
+                end_us,
+                json,
+            } => {
+                let report = Client
+                    .analyze(AnalysisQuery {
+                        share_id: share,
+                        capture_id: capture,
+                        chart_id: chart,
+                        key: key.clone(),
+                        start_us: start_us.map(Time),
+                        end_us: end_us.map(Time),
+                    })
+                    .await
+                    .map_err(CliError::Inspection)?;
+                if json {
+                    writeln!(out, "{}", serde_json::json!(report))?;
+                    return Ok(());
+                }
+                let s = report.stats;
+                writeln!(
+                    out,
+                    "{}  {:?}  {}–{} µs  {} valid  {} missing  {} invalid  {} warming up{}",
+                    key,
+                    report.clock,
+                    report.start_us.0,
+                    report.end_us.0,
+                    s.valid,
+                    s.missing,
+                    s.invalid,
+                    s.warming_up,
+                    if s.partial { "  partial" } else { "" }
+                )?;
+                if report.truncated {
+                    writeln!(out, "History truncated")?;
+                }
+                if report.pending {
+                    writeln!(out, "Calculation pending")?;
+                }
+                writeln!(
+                    out,
+                    "Min {}  Max {}",
+                    event(s.min.as_ref()),
+                    event(s.max.as_ref())
+                )?;
+                writeln!(
+                    out,
+                    "Mean {}  RMS {}  Std dev {}  Peak-to-peak {}",
+                    s.mean.as_deref().unwrap_or("—"),
+                    s.rms.as_deref().unwrap_or("—"),
+                    s.std_dev.as_deref().unwrap_or("—"),
+                    s.peak_to_peak.as_deref().unwrap_or("—")
+                )?;
+                if let Some(t) = report.frequency {
+                    writeln!(
+                        out,
+                        "Frequency {} Hz  Period {} µs  {} crossings{}",
+                        t.hz,
+                        t.period_us,
+                        t.crossings,
+                        if t.partial { "  partial" } else { "" }
+                    )?;
+                } else if let Some(reason) = report.frequency_unavailable {
+                    writeln!(out, "Frequency unavailable. {reason}")?;
+                }
+                if let Some(spectrum) = report.spectrum {
+                    writeln!(
+                        out,
+                        "Spectrum  {} Hz sampling  {} Hz resolution",
+                        spectrum.sample_rate_hz, spectrum.resolution_hz
+                    )?;
+                    if let Some(hz) = spectrum.fundamental_hz {
+                        writeln!(out, "Possible fundamental {hz} Hz")?;
+                    }
+                    for p in spectrum.peaks {
+                        writeln!(out, "  {} Hz  {:.2} dB prominence", p.hz, p.prominence_db)?;
+                    }
+                } else if let Some(reason) = report.spectrum_unavailable {
+                    writeln!(out, "Spectrum unavailable. {reason}")?;
+                }
+            }
             Self::List { json } => {
                 let list = Client.list().await.map_err(CliError::Inspection)?;
                 if json {

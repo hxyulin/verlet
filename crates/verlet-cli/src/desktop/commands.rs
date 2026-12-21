@@ -1,0 +1,190 @@
+use super::{CliError, Client, ShareId, Time};
+use std::{collections::BTreeMap, io::Write};
+use verlet_inspect::Command;
+
+#[derive(Debug, clap::Args)]
+pub struct Tab {
+    share: ShareId,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum Controls {
+    /// Select an open tab in the desktop
+    Select(Tab),
+    /// Maximize one chart, or omit --chart to show the whole stack
+    Focus {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        chart: Option<usize>,
+    },
+    /// Freeze live charts or pause replay
+    Freeze(Tab),
+    /// Follow live data or play the recording
+    Resume(Tab),
+    /// Set A and B on a visible trace, freezing the display
+    Cursors {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        chart: usize,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        a_us: u64,
+        #[arg(long)]
+        b_us: u64,
+    },
+    /// Subscribe to a catalog signal in the selected live tab and plot it
+    Watch {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        hz: u32,
+        #[arg(long)]
+        binding: Option<String>,
+    },
+    /// Plot a workspace key on a new chart or overlay it on --chart
+    Plot {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        chart: Option<usize>,
+    },
+    /// Define and plot a typed expression. Multiple inputs require a driver.
+    Formula {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        key: String,
+        #[arg(long, allow_hyphen_values = true)]
+        expression: String,
+        #[arg(long)]
+        chart: Option<usize>,
+        #[arg(long)]
+        driver: Option<String>,
+        /// Allow a secondary to use an older sample. Repeat for more inputs.
+        #[arg(long, value_name="KEY=MAX_AGE_US", requires="driver", value_parser=age)]
+        previous: Vec<(String, Time)>,
+    },
+}
+
+fn age(input: &str) -> Result<(String, Time), String> {
+    let (key, us) = input
+        .rsplit_once('=')
+        .filter(|(key, _)| !key.is_empty())
+        .ok_or("Expected KEY=MAX_AGE_US")?;
+    Ok((
+        key.into(),
+        Time(
+            us.parse()
+                .map_err(|_| "Expected an integer age in microseconds")?,
+        ),
+    ))
+}
+
+impl Controls {
+    pub async fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
+        let (tab, cmd) = match self {
+            Self::Select(t) => (t, Command::Select {}),
+            Self::Focus { tab, chart } => (tab, Command::Focus { chart_id: *chart }),
+            Self::Freeze(t) => (t, Command::Freeze {}),
+            Self::Resume(t) => (t, Command::Resume {}),
+            Self::Cursors {
+                tab,
+                chart,
+                key,
+                a_us,
+                b_us,
+            } => (
+                tab,
+                Command::Cursors {
+                    chart_id: *chart,
+                    key: key.clone(),
+                    a_us: Time(*a_us),
+                    b_us: Time(*b_us),
+                },
+            ),
+            Self::Watch {
+                tab,
+                path,
+                hz,
+                binding,
+            } => (
+                tab,
+                Command::Watch {
+                    path: path.clone(),
+                    rate_hz: *hz,
+                    binding: binding.clone(),
+                },
+            ),
+            Self::Plot { tab, key, chart } => (
+                tab,
+                Command::Plot {
+                    key: key.clone(),
+                    chart_id: *chart,
+                },
+            ),
+            Self::Formula {
+                tab,
+                key,
+                expression,
+                chart,
+                driver,
+                previous,
+            } => {
+                let ages = previous.iter().cloned().collect::<BTreeMap<_, _>>();
+                if ages.len() != previous.len() {
+                    return Err(CliError::Arguments("Specify each secondary input once"));
+                }
+                (
+                    tab,
+                    Command::Formula {
+                        key: key.clone(),
+                        expression: expression.clone(),
+                        chart_id: *chart,
+                        driver: driver.clone(),
+                        previous: ages,
+                    },
+                )
+            }
+        };
+        let result = Client
+            .control(tab.share, cmd)
+            .await
+            .map_err(CliError::Inspection)?;
+        if tab.json {
+            writeln!(out, "{}", serde_json::json!(result))?;
+        } else {
+            let label = match self {
+                Self::Select(_) => "Selected tab",
+                Self::Focus { chart: None, .. } => "Showing all charts",
+                Self::Focus { .. } => "Focused",
+                Self::Freeze(_) => "Display paused",
+                Self::Resume(_) => "Display resumed",
+                Self::Cursors { .. } => "Cursors set",
+                Self::Watch { .. } => "Watching",
+                Self::Plot { .. } => "Plotted",
+                Self::Formula { .. } => "Defined",
+            };
+            write!(out, "{label}")?;
+            if let Some(key) = result.key {
+                write!(out, " {key}")?;
+            }
+            if let Some(id) = result.chart_id {
+                write!(out, "  chart {id}")?;
+            }
+            if let Some([a, b]) = result.cursors_us {
+                write!(out, "  A {} µs  B {} µs", a.0, b.0)?;
+            }
+            writeln!(out)?;
+        }
+        Ok(())
+    }
+}

@@ -85,6 +85,12 @@ impl Server {
         self.views.get(&view).copied()
     }
 
+    pub fn view_id(&self, share: ShareId) -> Option<ViewId> {
+        self.views
+            .iter()
+            .find_map(|(id, &address)| (address == share).then_some(*id))
+    }
+
     pub fn history(&self) -> crate::HistoryStore {
         self.history.clone()
     }

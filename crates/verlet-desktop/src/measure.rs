@@ -117,10 +117,24 @@ pub struct Stats {
 
 impl Stats {
     pub fn calculate(data: &History, at: [u64; 2]) -> Self {
-        let [a, b] = at;
-        let start = a.min(b);
-        let end = a.max(b);
-        let events = data.events();
+        let start = at[0].min(at[1]);
+        let selected = visible(
+            data,
+            Window {
+                start,
+                span: at[0].abs_diff(at[1]),
+            },
+        );
+        Self::from_events(data.events(), selected, at)
+    }
+
+    pub fn captured(events: Events<'_>, at: [u64; 2]) -> Self {
+        Self::from_events(events, events, at)
+    }
+
+    fn from_events(events: Events<'_>, selected: Events<'_>, at: [u64; 2]) -> Self {
+        let start = at[0].min(at[1]);
+        let end = at[0].max(at[1]);
         let sample = |t| nearest(events, t).and_then(Event::finite);
         let mut stats = Self {
             ends: at.map(sample),
@@ -133,13 +147,6 @@ impl Stats {
         let mut squares = 0.;
         let mut m2 = 0.;
         let mut center = 0.;
-        let selected = visible(
-            data,
-            Window {
-                start,
-                span: end - start,
-            },
-        );
         for event in selected.iter() {
             let Some(s) = event.finite() else {
                 match event {

@@ -56,7 +56,11 @@ impl Draft {
                 history.push(
                     key,
                     summary,
-                    events.iter().map(|e| observation(e, window.ty.as_ref())),
+                    events.iter().enumerate().map(|(i, e)| {
+                        let mut value = observation(e, window.ty.as_ref());
+                        value.break_before = events.break_before(i);
+                        value
+                    }),
                 );
             }
         }
@@ -384,6 +388,7 @@ fn observation(e: Event<'_>, ty: Option<&Type>) -> api::Observation {
         Event::WarmingUp { .. } => api::Event::WarmingUp,
     };
     api::Observation {
+        break_before: false,
         time_us: e.time(),
         event,
     }

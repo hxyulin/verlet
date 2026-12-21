@@ -50,6 +50,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         "speed",
         &window,
         [0, 1, 2].into_iter().map(|i| Observation {
+            break_before: false,
             time_us: i * 1000,
             event: Event::Sample {
                 sequence: i,
@@ -66,6 +67,53 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                 request.respond(move || {
                     Ok(match query {
                         Query::History(query) => Output::History(history.query(query)?),
+                        Query::Analyze(q) => {
+                            let range = history.interval(&q)?;
+                            Output::Analysis(Box::new(verlet_inspect::Report {
+                                share_id,
+                                capture_id,
+                                chart_id: 7,
+                                key: q.key,
+                                clock: range.clock,
+                                start_us: range.start,
+                                end_us: range.end,
+                                truncated: false,
+                                pending: false,
+                                stats: verlet_inspect::Statistics {
+                                    valid: range.events().len(),
+                                    missing: 0,
+                                    invalid: 0,
+                                    warming_up: 0,
+                                    partial: false,
+                                    min: range.events().last().cloned(),
+                                    max: range.events().first().cloned(),
+                                    mean: Some((u64::MAX - 1).to_string()),
+                                    rms: None,
+                                    std_dev: None,
+                                    peak_to_peak: Some("2".into()),
+                                },
+                                frequency: None,
+                                frequency_unavailable: Some("Too few cycles".into()),
+                                spectrum: None,
+                                spectrum_unavailable: Some("Too few samples".into()),
+                            }))
+                        }
+                        Query::Control { share_id, command } => {
+                            Output::Applied(verlet_inspect::Applied {
+                                share_id,
+                                command,
+                                chart_id: Some(7),
+                                key: Some("error".into()),
+                                cursors_us: None,
+                            })
+                        }
+                        Query::Signals { share_id, .. } => {
+                            Output::Signals(verlet_inspect::Signals {
+                                share_id,
+                                signals: vec![],
+                                next_offset: None,
+                            })
+                        }
                         Query::List {} => Output::List(Listing {
                             views: vec![View {
                                 share_id,
@@ -153,6 +201,76 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         slice["events"][0]["value"]["value"],
         (u64::MAX - 1).to_string()
     );
+    let cli = Command::new(BIN)
+        .args([
+            "desktop",
+            "formula",
+            &share_id.to_string(),
+            "--key",
+            "error",
+            "--expression",
+            "a - b",
+            "--driver",
+            "a",
+            "--previous",
+            "b=500",
+            "--chart",
+            "7",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let applied: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(applied["command"]["previous"]["b"], "500");
+    assert_eq!(applied["command"]["action"], "formula");
+    let analyze = [
+        "desktop",
+        "analyze",
+        &share_id.to_string(),
+        &capture_id.to_string(),
+        "--key",
+        "speed",
+        "--chart",
+        "7",
+    ];
+    let cli = Command::new(BIN)
+        .args(analyze)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let report: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(report["stats"]["valid"], 3);
+    assert_eq!(
+        report["stats"]["max"]["value"]["value"],
+        u64::MAX.to_string()
+    );
+    let human = Command::new(BIN).args(analyze).output().unwrap();
+    assert!(String::from_utf8_lossy(&human.stdout).contains("3 valid"));
+    // Reserve the global --offset flag for signed byte displacements.
+    for args in [vec![], vec!["--page-offset", "32"]] {
+        let page = Command::new(BIN)
+            .args(["desktop", "signals", &share_id.to_string(), "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            page.status.success(),
+            "{}",
+            String::from_utf8_lossy(&page.stderr)
+        );
+        let page: Value = serde_json::from_slice(&page.stdout).unwrap();
+        assert_eq!(page["signals"], json!([]));
+    }
     for modern in [true, false] {
         let mut child = Command::new(BIN)
             .arg("mcp")
@@ -206,7 +324,39 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             assert_eq!(init["serverInfo"]["name"], "verlet");
         }
         let tools = rpc("tools/list", json!({}));
-        assert_eq!(tools["tools"].as_array().unwrap().len(), 3);
+        let tools = tools["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 13);
+        for t in tools {
+            let read = matches!(
+                t["name"].as_str().unwrap(),
+                "desktop_list_views"
+                    | "desktop_get_history"
+                    | "desktop_get_snapshot"
+                    | "desktop_analyze"
+                    | "desktop_list_signals"
+            );
+            assert_eq!(t["annotations"]["readOnlyHint"], read);
+        }
+        let measured = rpc(
+            "tools/call",
+            json!({"name":"desktop_analyze","arguments":{"share_id":share_id,"capture_id":capture_id,"key":"speed","chart_id":7}}),
+        );
+        assert_eq!(measured["structuredContent"], report);
+        let frozen = rpc(
+            "tools/call",
+            json!({"name":"desktop_freeze","arguments":{"share_id":share_id}}),
+        );
+        assert_eq!(frozen["structuredContent"]["command"]["action"], "freeze");
+        let formula = rpc(
+            "tools/call",
+            json!({"name":"desktop_formula","arguments":{"share_id":share_id,"key":"error","expression":"a - b","driver":"a","previous":{"b":"500"},"chart_id":7}}),
+        );
+        assert_eq!(formula["structuredContent"], applied);
+        let page = rpc(
+            "tools/call",
+            json!({"name":"desktop_list_signals","arguments":{"share_id":share_id}}),
+        );
+        assert_eq!(page["structuredContent"]["signals"], json!([]));
         let list = rpc("tools/call", json!({"name":"desktop_list_views"}));
         assert!(
             list["structuredContent"]["views"]

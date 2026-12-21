@@ -1,4 +1,5 @@
 //! Local inspection covers every open view while the desktop switch is on.
+mod report;
 use crate::{Desk, charts::Page, workspace::Active};
 use std::collections::HashSet;
 use verlet_desktop::{
@@ -30,7 +31,7 @@ impl Desk {
         }
     }
 
-    fn shared_views(&self) -> impl Iterator<Item = (ViewId, View)> + '_ {
+    fn shared_views(&self) -> impl Iterator<Item = View> + '_ {
         let selected = self.selected_view_id();
         let live = self
             .tabs
@@ -45,33 +46,34 @@ impl Desk {
             .filter_map(move |(source, active)| {
                 let charts = active.charts();
                 let doc = &charts.document;
-                Some((
-                    doc.view_id,
-                    View {
-                        share_id: self.inspection.as_ref()?.share_id(doc.view_id)?,
-                        workspace: doc.name().map(str::to_owned),
-                        source,
-                        page: match charts.page {
-                            Page::Charts => snapshot::Page::Charts,
-                            Page::Model => snapshot::Page::Model,
-                            Page::States => snapshot::Page::States,
-                        },
-                        selected: selected == Some(doc.view_id),
+                Some(View {
+                    share_id: self.inspection.as_ref()?.share_id(doc.view_id)?,
+                    workspace: doc.name().map(str::to_owned),
+                    source,
+                    page: match charts.page {
+                        Page::Charts => snapshot::Page::Charts,
+                        Page::Model => snapshot::Page::Model,
+                        Page::States => snapshot::Page::States,
                     },
-                ))
+                    selected: selected == Some(doc.view_id),
+                })
             })
             .chain(self.dashboard.benches.iter().filter_map(move |b| {
-                Some((
-                    b.view_id,
-                    View {
-                        share_id: self.inspection.as_ref()?.share_id(b.view_id)?,
-                        workspace: Some(b.loaded.file.name.clone()),
-                        source: Kind::Offline,
-                        page: snapshot::Page::Offline,
-                        selected: selected == Some(b.view_id),
-                    },
-                ))
+                Some(View {
+                    share_id: self.inspection.as_ref()?.share_id(b.view_id)?,
+                    workspace: Some(b.loaded.file.name.clone()),
+                    source: Kind::Offline,
+                    page: snapshot::Page::Offline,
+                    selected: selected == Some(b.view_id),
+                })
             }))
+    }
+
+    fn shared_id(&self, share: verlet_inspect::ShareId) -> Result<ViewId, Error> {
+        self.inspection
+            .as_ref()
+            .and_then(|s| s.view_id(share))
+            .ok_or_else(|| Error::new(Code::ShareUnavailable, "This tab is no longer shared"))
     }
 
     pub fn inspect_requests(&mut self) {
@@ -81,17 +83,44 @@ impl Desk {
         self.sync_shared_views();
         let server = self.inspection.as_ref().unwrap();
         // Each enqueued request schedules a wake. Limit the work in one UI turn.
-        for request in std::iter::once(first)
-            .chain(std::iter::from_fn(|| server.next_request()))
-            .take(8)
-        {
-            let store = server.history();
+        let mut next = Some(first);
+        let store = server.history();
+        for _ in 0..8 {
+            let Some(request) = next
+                .take()
+                .or_else(|| self.inspection.as_ref()?.next_request())
+            else {
+                break;
+            };
+            let store = store.clone();
             match request.query.clone() {
+                Query::Analyze(query) => {
+                    request.respond(move || {
+                        let interval = store.interval(&query)?;
+                        Ok(Output::Analysis(Box::new(report::report(query, interval))))
+                    });
+                }
+                Query::Signals {
+                    share_id,
+                    search,
+                    offset,
+                } => {
+                    let result = self
+                        .shared_id(share_id)
+                        .and_then(|id| self.signal_page(id, share_id, search, offset));
+                    request.respond(move || result.map(Output::Signals));
+                }
+                Query::Control { share_id, command } => {
+                    let result = self
+                        .shared_id(share_id)
+                        .and_then(|id| self.control(id, share_id, command));
+                    request.respond(move || result.map(Output::Applied));
+                }
                 Query::History(query) => {
                     request.respond(move || store.query(query).map(Output::History))
                 }
                 Query::List {} => {
-                    let views = self.shared_views().map(|(_, v)| v).collect();
+                    let views = self.shared_views().collect();
                     request.respond(move || {
                         Ok(Output::List(Listing {
                             views,
@@ -100,17 +129,11 @@ impl Desk {
                     });
                 }
                 Query::Snapshot { share_id, chart_id } => {
-                    let draft = self
-                        .shared_views()
-                        .find(|(_, v)| v.share_id == share_id)
-                        .ok_or_else(|| {
-                            Error::new(Code::ShareUnavailable, "This tab is no longer shared")
+                    let draft = self.shared_id(share_id).and_then(|id| {
+                        self.draft_snapshot(id, chart_id).map_err(|_| {
+                            Error::new(Code::Internal, "Could not capture the desktop view")
                         })
-                        .and_then(|(id, _)| {
-                            self.draft_snapshot(id, chart_id).map_err(|_| {
-                                Error::new(Code::Internal, "Could not capture the desktop view")
-                            })
-                        });
+                    });
                     request.respond(move || {
                         let mut history = chart_id.map(|_| verlet_inspect::ChartHistory::default());
                         let (snapshot, scope) =
@@ -173,7 +196,7 @@ mod tests {
     use super::*;
     use crate::tests::{demo_desk, until};
     use std::{sync::mpsc, thread, time::Duration};
-    use verlet_inspect::Client;
+    use verlet_inspect::{AnalysisQuery, Client, Command, snapshot::Time};
 
     #[test]
     fn sharing_covers_existing_and_new_tabs_until_switched_off() {
@@ -184,6 +207,18 @@ mod tests {
         let session = desk.active().work.session.clone();
         let id = desk.selected_view_id().unwrap();
         let w = &mut desk.active().work;
+        w.rows[0].live = crate::model::Snapshot::new(
+            (0..1000)
+                .map(|i| {
+                    let angle = std::f32::consts::TAU * (i % 20) as f32 / 20.;
+                    verlet_core::WatchEvent::Sample(verlet_core::Sample {
+                        sequence: i,
+                        time_us: 4_001_000 + i * 1000,
+                        value: verlet_core::Value::F32(angle.sin()),
+                    })
+                })
+                .collect(),
+        );
         w.freeze();
         w.rows[0].failure = Some("probe disconnected".into());
         let chart = w.charts.list()[0].id.0;
@@ -254,7 +289,113 @@ mod tests {
                         events.events.last(),
                         trace.window.as_ref().unwrap().displayed.as_ref()
                     );
-                    assert_eq!(Client.history(query).await.unwrap(), events);
+                    assert_eq!(Client.history(query.clone()).await.unwrap(), events);
+                    assert!(events.limited);
+                    let analysis = AnalysisQuery {
+                        share_id: share,
+                        capture_id: query.capture_id,
+                        chart_id: chart,
+                        key: query.key,
+                        start_us: Some(Time(4_001_000)),
+                        end_us: Some(Time(5_000_000)),
+                    };
+                    let measured = Client.analyze(analysis.clone()).await.unwrap();
+                    assert_eq!(measured.stats.valid, 1000);
+                    assert_eq!(measured.spectrum.as_ref().unwrap().peaks[0].hz, 50.);
+                    assert!((measured.frequency.as_ref().unwrap().hz - 50.).abs() < 0.001);
+                    assert_eq!(
+                        Client
+                            .control(share, Command::Resume {})
+                            .await
+                            .unwrap_err()
+                            .code,
+                        Code::InvalidRequest
+                    );
+                    Client.control(share, Command::Select {}).await.unwrap();
+                    Client
+                        .control(
+                            share,
+                            Command::Focus {
+                                chart_id: Some(chart),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let selected = Client
+                        .control(
+                            share,
+                            Command::Cursors {
+                                chart_id: chart,
+                                key: "speed".into(),
+                                a_us: Time(4_100_010),
+                                b_us: Time(4_400_001),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        selected.cursors_us,
+                        Some([Time(4_100_000), Time(4_400_000)])
+                    );
+                    let snap = Client.snapshot(share, None).await.unwrap().snapshot;
+                    assert!(snap.selected);
+                    assert_eq!(
+                        snap.selection.unwrap().cursors_us,
+                        selected.cursors_us.unwrap()
+                    );
+                    assert_eq!(snap.charts.iter().filter(|c| c.visible).count(), 1);
+                    Client
+                        .control(share, Command::Focus { chart_id: None })
+                        .await
+                        .unwrap();
+                    Client.control(share, Command::Resume {}).await.unwrap();
+                    assert_eq!(Client.analyze(analysis).await.unwrap(), measured);
+                    Client.control(other, Command::Select {}).await.unwrap();
+                    let page = Client
+                        .signals(other, Some("drive.status.mode".into()), 0)
+                        .await
+                        .unwrap();
+                    let mode = &page.signals[0];
+                    assert_eq!(mode.key, None);
+                    let result = Client
+                        .control(
+                            other,
+                            Command::Watch {
+                                path: mode.path.clone(),
+                                rate_hz: 100,
+                                binding: Some("telemetry".into()),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(result.key.as_deref(), Some("mode"));
+                    let plot = Client
+                        .control(
+                            other,
+                            Command::Plot {
+                                key: "speed".into(),
+                                chart_id: None,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let formula = Command::Formula {
+                        key: "magnitude".into(),
+                        expression: "abs(speed)".into(),
+                        driver: None,
+                        previous: Default::default(),
+                        chart_id: plot.chart_id,
+                    };
+                    Client.control(other, formula.clone()).await.unwrap();
+                    assert!(Client.control(other, formula).await.is_err());
+                    let edited = Client
+                        .snapshot(other, plot.chart_id)
+                        .await
+                        .unwrap()
+                        .snapshot;
+                    assert_eq!(edited.charts[0].traces.len(), 2);
+                    assert_eq!(edited.formulas.len(), 1);
+                    assert_eq!(edited.formulas[0].key, "magnitude");
                     assert_eq!(
                         Client.snapshot(share, Some(99999)).await.unwrap_err().code,
                         Code::ChartUnavailable

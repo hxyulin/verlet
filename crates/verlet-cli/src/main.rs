@@ -49,10 +49,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Inspect all tabs on a shared desktop without opening a probe
+    /// Inspect and control tabs on a shared desktop
     #[command(subcommand)]
     Desktop(desktop::Action),
-    /// Serve read-only desktop inspection tools over MCP stdio
+    /// Serve desktop inspection and control tools over MCP stdio
     Mcp,
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {

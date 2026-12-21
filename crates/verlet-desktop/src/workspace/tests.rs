@@ -894,3 +894,52 @@ fn edits_keep_the_driver_and_undo_restores_the_required_version() {
     w.charts.undo();
     assert_eq!(Active::Live(w).snapshot(path).unwrap().file, reversed.file);
 }
+
+#[test]
+fn shared_multi_input_formula_preserves_sampling_and_native_undo() {
+    use verlet_inspect::{Command, snapshot::Time};
+    let mut desk = demo_desk();
+    desk.dashboard.loaded = Some(tracking());
+    desk.preview_active();
+    desk.apply_workspace();
+    let id = desk.selected_view_id().unwrap();
+    let share = "b05bee60-5631-452e-86bc-e5f6ef987068".parse().unwrap();
+    let path = Path::new("controlled.toml");
+    let saved = desk.board().unwrap().snapshot(path).unwrap().file;
+    let formula = |driver: Option<String>| Command::Formula {
+        key: "residual".into(),
+        expression: "measured - command".into(),
+        chart_id: None,
+        driver,
+        previous: [("command".into(), Time(5000))].into(),
+    };
+    assert!(desk.control(id, share, formula(None)).is_err());
+    assert!(
+        desk.control(id, share, formula(Some("command".into())))
+            .is_err()
+    );
+    desk.control(id, share, formula(Some("measured".into())))
+        .unwrap();
+    let snapshot = desk.desktop_snapshot(id).unwrap();
+    let f = snapshot
+        .formulas
+        .iter()
+        .find(|f| f.key == "residual")
+        .unwrap();
+    assert_eq!(f.driver.as_deref(), Some("measured"));
+    assert!(matches!(
+        f.alignment["command"],
+        verlet_inspect::snapshot::Alignment::Previous { max_age_us: 5000 }
+    ));
+    assert!(
+        desk.board()
+            .unwrap()
+            .snapshot(path)
+            .unwrap()
+            .file
+            .derived
+            .contains_key("residual")
+    );
+    desk.active().work.charts.undo();
+    assert_eq!(desk.board().unwrap().snapshot(path).unwrap().file, saved);
+}

@@ -3,7 +3,7 @@ name = "verlet-inspect"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Read-only local access to all tabs on a shared Verlet desktop"
+description = "Local inspection, analysis and control of a shared Verlet desktop"
 
 [dependencies]
 verlet-core.workspace = true

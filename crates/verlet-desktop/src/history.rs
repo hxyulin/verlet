@@ -3,6 +3,7 @@ use crate::model::Snapshot;
 use std::{fmt, sync::Arc};
 use verlet_core::{GapReason, Value, WatchEvent};
 use verlet_desktop::derived::{AlignedSeries, Break, End, Match, Miss, Number, Observation};
+use verlet_inspect::snapshot as api;
 
 // Match indices address the immutable secondary buffers from the same
 // evaluation, even after a new frame or a seek replaces the chart cache.
@@ -170,12 +171,36 @@ pub struct Sample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gap<'a> {
+    Live(&'a GapReason),
+    Captured { code: &'a str, reason: &'a str },
+}
+
+impl Gap<'_> {
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Live(reason) => reason.code(),
+            Self::Captured { code, .. } => code,
+        }
+    }
+}
+
+impl fmt::Display for Gap<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Live(reason) => reason.fmt(f),
+            Self::Captured { reason, .. } => f.write_str(reason),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event<'a> {
     Sample(Sample),
     Gap {
         time_us: u64,
         count: u64,
-        reason: &'a GapReason,
+        reason: Gap<'a>,
     },
     WarmingUp {
         time_us: u64,
@@ -218,7 +243,7 @@ impl<'a> From<&'a WatchEvent> for Event<'a> {
             } => Self::Gap {
                 time_us: *time_us,
                 count: *count,
-                reason,
+                reason: Gap::Live(reason),
             },
             WatchEvent::Sample(s) => {
                 let value = match s.value {
@@ -263,7 +288,7 @@ impl<'a> From<&'a Observation> for Event<'a> {
             Err(Break::Gap { count, reason }) => Self::Gap {
                 time_us,
                 count: *count,
-                reason,
+                reason: Gap::Live(reason),
             },
             Err(Break::Alignment { reason, .. }) => Self::Invalid {
                 time_us,
@@ -282,8 +307,49 @@ impl<'a> From<&'a Observation> for Event<'a> {
     }
 }
 
+impl<'a> From<&'a api::Observation> for Event<'a> {
+    fn from(o: &'a api::Observation) -> Self {
+        use api::Scalar as S;
+        let time_us = o.time_us;
+        match &o.event {
+            api::Event::Sample { sequence, value } => Self::Sample(Sample {
+                time_us,
+                sequence: *sequence,
+                value: match *value {
+                    S::Bool(n) => Scalar::Bool(n),
+                    S::U8(n) => Scalar::Integer(n.into()),
+                    S::U16(n) => Scalar::Integer(n.into()),
+                    S::U32(n) => Scalar::Integer(n.into()),
+                    S::U64(n) => Scalar::Integer(n.into()),
+                    S::I8(n) => Scalar::Integer(n.into()),
+                    S::I16(n) => Scalar::Integer(n.into()),
+                    S::I32(n) => Scalar::Integer(n.into()),
+                    S::I128(n) => Scalar::Integer(n),
+                    S::F32(n) => Scalar::Single(n),
+                    S::F64(n) => Scalar::Float(n),
+                },
+            }),
+            api::Event::Gap {
+                count,
+                code,
+                reason,
+            } => Self::Gap {
+                time_us,
+                count: *count,
+                reason: Gap::Captured { code, reason },
+            },
+            api::Event::Invalid { .. } => Self::Invalid {
+                time_us,
+                reason: "Invalid captured value",
+            },
+            api::Event::WarmingUp => Self::WarmingUp { time_us },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Events<'a> {
+    Captured(&'a [api::Observation]),
     Raw(&'a [WatchEvent]),
     Derived(&'a [Observation], &'a [bool]),
 }
@@ -291,17 +357,20 @@ pub enum Events<'a> {
 impl<'a> Events<'a> {
     pub fn break_before(self, i: usize) -> bool {
         matches!(self, Self::Derived(_, cuts) if cuts[i])
+            || matches!(self, Self::Captured(v) if v[i].break_before)
     }
 
     pub fn len(self) -> usize {
         match self {
             Self::Raw(v) => v.len(),
+            Self::Captured(v) => v.len(),
             Self::Derived(v, _) => v.len(),
         }
     }
     pub fn get(self, i: usize) -> Option<Event<'a>> {
         match self {
             Self::Raw(v) => v.get(i).map(Event::from),
+            Self::Captured(v) => v.get(i).map(Event::from),
             Self::Derived(v, _) => v.get(i).map(Event::from),
         }
     }
@@ -311,12 +380,14 @@ impl<'a> Events<'a> {
     pub fn partition(self, predicate: impl Fn(u64) -> bool) -> usize {
         match self {
             Self::Raw(v) => v.partition_point(|e| predicate(crate::reader::time(e))),
+            Self::Captured(v) => v.partition_point(|o| predicate(o.time_us)),
             Self::Derived(v, _) => v.partition_point(|o| predicate(o.time_us)),
         }
     }
     pub fn slice(self, range: std::ops::Range<usize>) -> Self {
         match self {
             Self::Raw(v) => Self::Raw(&v[range]),
+            Self::Captured(v) => Self::Captured(&v[range]),
             Self::Derived(v, cuts) => Self::Derived(&v[range.clone()], &cuts[range]),
         }
     }

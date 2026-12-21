@@ -130,8 +130,8 @@ counts, wide integer values and floats use strings. A sample value such as
 Use [MCAP](#record-and-replay) for full histories.
 
 For repeated inspection, enable **Workspace → Share all tabs locally**.
-Programs running as your user can read every current and future tab in
-this desktop, including [captured chart history](desktop-ipc.md#query-captured-history),
+Programs running as your user can select tabs, pause views, add watches
+and edit charts. They can read every current and future tab, including [captured chart history](desktop-ipc.md#query-captured-history),
 diagnostics and latest watch values. Turn the switch off to stop access.
 Sharing starts off each time you launch Verlet. See the [CLI and MCP setup](desktop-ipc.md).
 

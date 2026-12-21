@@ -202,6 +202,9 @@ pub enum Alignment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
+    /// A calculated input was interrupted immediately before this event.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub break_before: bool,
     #[serde(with = "decimal")]
     pub time_us: u64,
     #[serde(flatten)]
@@ -245,15 +248,15 @@ pub enum Scalar {
     F64(#[serde(with = "decimal")] f64),
 }
 
-mod decimal {
+pub(crate) mod decimal {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::{fmt::Display, str::FromStr};
 
-    pub(super) fn serialize<S: Serializer>(n: &impl Display, s: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(n: &impl Display, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(n)
     }
 
-    pub(super) fn deserialize<'de, T: FromStr, D: Deserializer<'de>>(d: D) -> Result<T, D::Error>
+    pub(crate) fn deserialize<'de, T: FromStr, D: Deserializer<'de>>(d: D) -> Result<T, D::Error>
     where
         T::Err: Display,
     {

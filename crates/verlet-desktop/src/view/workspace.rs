@@ -235,10 +235,16 @@ impl Desk {
                     .on_click(cx.listener(|app, _, cx| app.choose_dashboard(false, cx))),
             );
             let shared = self.inspection.is_some();
+            let label = if shared {
+                "Share all tabs locally · On"
+            } else {
+                "Share all tabs locally · Off"
+            };
+            let access = "Apps running as you can inspect all tabs, edit charts and add watches.";
             actions = actions.child(spacer()).child(
-                super::toggle(if shared { "Share all tabs locally · On" } else { "Share all tabs locally · Off" }, shared)
+                super::toggle(label, shared)
                     .key("share-desktop")
-                    .accessibility_description("Allow local apps running as you to read all current and future tabs, including history and diagnostics")
+                    .accessibility_description(access)
                     .on_click(cx.listener(|app, _, _| {
                         app.dashboard.message = app.toggle_sharing().err();
                     })),
@@ -259,7 +265,7 @@ impl Desk {
                         })),
                 );
             }
-            content = content.child(actions);
+            content = content.child(actions).child(small(access));
         }
         if let Some(message) = &state.message {
             content = content.child(small(message.clone()).color(C::Text).selectable(true));

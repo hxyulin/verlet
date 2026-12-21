@@ -1,6 +1,7 @@
 //! Shared chart stack. Only the adapters below know how to acquire a window
 //! from a live watch or an indexed recording.
 mod analysis;
+mod control;
 pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;

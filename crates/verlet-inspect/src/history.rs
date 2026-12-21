@@ -1,7 +1,7 @@
 //! Short-lived, immutable projections of a focused chart. The store owns
 //! only visible events. In particular it never pins calculation inputs.
 use crate::{
-    Code, Error, ShareId,
+    AnalysisQuery, Code, Error, ShareId,
     snapshot::{Chart, Clock, Event, Observation, Time, Window},
 };
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ struct Trace {
     key: Box<str>,
     truncated: bool,
     pending: bool,
-    events: Box<[Observation]>,
+    events: Arc<[Observation]>,
 }
 
 /// A bounded projection assembled on the snapshot worker before publication.
@@ -120,7 +120,7 @@ impl ChartHistory {
             key: key.into(),
             truncated: window.truncated,
             pending: window.pending,
-            events: values.into_boxed_slice(),
+            events: values.into(),
         });
     }
 }
@@ -136,8 +136,25 @@ struct Entry {
     bytes: usize,
     traces: Box<[Trace]>,
 }
+/// A read-only slice for local processing after releasing the store lock.
+pub struct Interval {
+    pub start: Time,
+    pub end: Time,
+    pub clock: Clock,
+    pub truncated: bool,
+    pub pending: bool,
+    events: Arc<[Observation]>,
+    range: std::ops::Range<usize>,
+}
+
+impl Interval {
+    pub fn events(&self) -> &[Observation] {
+        &self.events[self.range.clone()]
+    }
+}
+
 impl Entry {
-    fn query(&self, q: HistoryQuery) -> Result<History, Error> {
+    fn interval(&self, q: &AnalysisQuery) -> Result<Interval, Error> {
         if self.chart != q.chart_id {
             return Err(Error::new(
                 Code::ChartUnavailable,
@@ -162,30 +179,16 @@ impl Entry {
                 "Choose ordered bounds inside the captured chart window",
             ));
         }
-        if !(1..=MAX_LIMIT).contains(&q.limit) {
-            return Err(Error::new(
-                Code::InvalidRequest,
-                "History limit must be between 1 and 512",
-            ));
-        }
         let first = trace.events.partition_point(|v| v.time_us < start.0);
         let past = trace.events.partition_point(|v| v.time_us <= end.0);
-        let matching = past - first;
-        let returned = matching.min(q.limit);
-        Ok(History {
-            share_id: self.owner,
-            capture_id: self.id,
-            chart_id: self.chart,
-            key: q.key,
+        Ok(Interval {
+            start,
+            end,
             clock: self.clock,
-            start_us: start,
-            end_us: end,
-            matching,
-            returned,
-            limited: matching > returned,
             truncated: trace.truncated,
             pending: trace.pending,
-            events: trace.events[past - returned..past].to_vec(),
+            events: trace.events.clone(),
+            range: first..past,
         })
     }
 }
@@ -279,7 +282,7 @@ impl HistoryStore {
         Ok(id)
     }
     /// Read only the capture belonging to this tab and sharing interval.
-    pub fn query(&self, q: HistoryQuery) -> Result<History, Error> {
+    pub fn interval(&self, q: &AnalysisQuery) -> Result<Interval, Error> {
         let mut store = self.0.lock().expect("history lock poisoned");
         if !store.active.contains(&q.share_id) {
             return Err(crate::unavailable());
@@ -295,7 +298,42 @@ impl HistoryStore {
                     "Capture unavailable. Request a new focused snapshot.",
                 )
             })?;
-        entry.query(q)
+        entry.interval(q)
+    }
+
+    pub fn query(&self, q: HistoryQuery) -> Result<History, Error> {
+        if !(1..=MAX_LIMIT).contains(&q.limit) {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "History limit must be between 1 and 512",
+            ));
+        }
+        let query = AnalysisQuery {
+            share_id: q.share_id,
+            capture_id: q.capture_id,
+            chart_id: q.chart_id,
+            key: q.key,
+            start_us: q.start_us,
+            end_us: q.end_us,
+        };
+        let interval = self.interval(&query)?;
+        let matching = interval.events().len();
+        let returned = matching.min(q.limit);
+        Ok(History {
+            share_id: q.share_id,
+            capture_id: q.capture_id,
+            chart_id: q.chart_id,
+            key: query.key,
+            clock: interval.clock,
+            start_us: interval.start,
+            end_us: interval.end,
+            matching,
+            returned,
+            limited: matching > returned,
+            truncated: interval.truncated,
+            pending: interval.pending,
+            events: interval.events()[matching - returned..].to_vec(),
+        })
     }
 }
 
@@ -336,6 +374,7 @@ mod tests {
 
     fn sample(time_us: u64) -> Observation {
         Observation {
+            break_before: false,
             time_us,
             event: Event::Sample {
                 sequence: time_us,
@@ -369,6 +408,7 @@ mod tests {
             sample(5),
             sample(10),
             Observation {
+                break_before: false,
                 time_us: 10,
                 event: Event::Gap {
                     code: "sample_gap".into(),
@@ -377,12 +417,14 @@ mod tests {
                 },
             },
             Observation {
+                break_before: false,
                 time_us: 10,
                 event: Event::Invalid {
                     reason: "invalid sample".into(),
                 },
             },
             Observation {
+                break_before: false,
                 time_us: 10,
                 event: Event::WarmingUp,
             },

@@ -354,6 +354,19 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         _ => None,
     };
     let layout = memory.layout_entries(target.clone(), entries)?;
+    if let Some((id, _, _, value)) = &replacement {
+        let input = layout
+            .discovery()
+            .find(|(c, _)| &c.id == *id)
+            .and_then(|(c, _)| c.signature(verlet_core::Operation::Write))
+            .and_then(verlet_core::Signature::input)
+            .ok_or(CliError::Arguments("no write descriptor for selection"))?;
+        if !input.accepts_input(value) {
+            return Err(CliError::Arguments(
+                "replacement violates the declared parameter limits",
+            ));
+        }
+    }
     match &cli.command {
         Command::Targets { json } => {
             let target = layout.target();

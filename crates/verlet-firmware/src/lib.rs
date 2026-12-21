@@ -55,5 +55,5 @@ pub use parameter::{Parameter, Reader, Reject, State, Writer};
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::declaration::{Declaration, bytes};
+    pub use crate::declaration::{Declaration, bytes, swd_bytes, swd_len};
 }

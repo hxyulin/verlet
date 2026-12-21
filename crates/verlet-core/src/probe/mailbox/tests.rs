@@ -42,7 +42,13 @@ impl<'a> Board<'a> {
             stores: vec![],
             installed: vec![],
             fault: None,
-            control: Control::new(mailbox, [(slot, Parameter::new(1.).limits(0., 2.))]),
+            control: Control::new(
+                mailbox,
+                [(
+                    slot,
+                    Parameter::new(1.).limits(0., 2.).check(|v| v != 1.625),
+                )],
+            ),
         }
     }
 
@@ -135,9 +141,11 @@ fn worker_routes_checked_edits_to_the_firmware_and_journals_its_reply() {
         assert!(session.write(&id, Value::F32(1.5)).is_err());
         assert!(matches!(apply(0., 1.5), Ok(CheckedWrite::Conflict(_))));
         assert!(matches!(apply(1., 1.), Ok(CheckedWrite::Unchanged)));
+        assert!(matches!(apply(1., 3.), Err(Error::TypeMismatch(_))));
         assert!(journal.poll().is_none());
+        // A private firmware check can still reject an in-range request.
         assert!(matches!(
-            apply(1., 3.),
+            apply(1., 1.625),
             Err(Error::Call {
                 cause: CallError::Rejected(_),
                 ..

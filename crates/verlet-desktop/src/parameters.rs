@@ -70,10 +70,15 @@ fn field(name: Option<String>, d: &Descriptor) -> Option<ParameterField> {
         field: name,
         ty: ty.to_string(),
         unit: d.unit.as_ref().map(ToString::to_string),
-        limits: d.limits.map(|l| match l {
-            Limits::F32(a, b) => [Scalar::F32(a), Scalar::F32(b)],
-            Limits::U64(a, b) => [Scalar::U64(a), Scalar::U64(b)],
-        }),
+        limits: match d.limits {
+            Some(Limits::F32(a, b)) => Some([Scalar::F32(a), Scalar::F32(b)]),
+            Some(Limits::U64(a, b)) => Some([Scalar::U64(a), Scalar::U64(b)]),
+            _ => None,
+        },
+        choices: match d.limits {
+            Some(Limits::F32Either(a, b)) => Some([Scalar::F32(a), Scalar::F32(b)]),
+            _ => None,
+        },
     })
 }
 

@@ -106,7 +106,8 @@ pub(crate) fn describe(reply: &Reply) -> String {
                         let range = f
                             .limits
                             .as_ref()
-                            .map(|[lo, hi]| format!(" [{lo}..{hi}]"))
+                            .map(|[lo, hi]| format!(" [{lo}..={hi}]"))
+                            .or_else(|| f.choices.as_ref().map(|[a, b]| format!(" [{a} or {b}]")))
                             .unwrap_or_default();
                         let unit = f.unit.as_ref().map(|s| format!(" {s}")).unwrap_or_default();
                         format!(

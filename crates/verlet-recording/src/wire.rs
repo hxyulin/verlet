@@ -28,6 +28,7 @@ pub fn describe(d: &Descriptor) -> pb::Descriptor {
         unit: d.unit.as_ref().map(ToString::to_string),
         limits: d.limits.map(|l| match l {
             Limits::F32(low, high) => Range::Floats(pb::FloatRange { low, high }),
+            Limits::F32Either(first, second) => Range::Either(pb::FloatPair { first, second }),
             Limits::U64(low, high) => Range::Integers(pb::UnsignedRange { low, high }),
         }),
         ..Default::default()
@@ -102,6 +103,7 @@ pub fn descriptor(d: pb::Descriptor) -> Result<Descriptor, Error> {
         unit: d.unit.map(|u| u.parse()).transpose().map_err(|_| BAD)?,
         limits: d.limits.map(|r| match r {
             Range::Floats(f) => Limits::F32(f.low, f.high),
+            Range::Either(pair) => Limits::F32Either(pair.first, pair.second),
             Range::Integers(i) => Limits::U64(i.low, i.high),
         }),
     })
@@ -456,6 +458,12 @@ pub fn change(body: Note) -> Result<(u64, u64, ChangeKind), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_constraints_survive_the_recording_schema() {
+        let sign = Descriptor::scalar(ScalarType::F32).with_limits(Limits::F32Either(-1., 1.));
+        assert_eq!(descriptor(describe(&sign)).unwrap(), sign);
+    }
 
     #[test]
     fn rejects_out_of_range_samples_and_conflicting_types() {

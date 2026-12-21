@@ -341,20 +341,30 @@ and slots in non-cacheable, probe-visible RAM. Startup must initialize both
 `.data` and `.bss`. Link the declarations and retain DWARF as for mirrors.
 
 ```rust
-use verlet_firmware::{Parameter, swd::Control, swd_parameters};
+use verlet_firmware::{swd::Bounds, swd_parameters};
 
 swd_parameters! {
     static PORT;
-    KP: "motor.kp";
+    fn start(initial: f32);
+    KP: "motor.kp" => initial, Bounds::Range(0.0, 2.0);
 }
 
 let mut kp = 1.0;
-let mut control = Control::new(&PORT, [(&KP, Parameter::new(kp).limits(0.0, 2.0))]);
+let mut control = start(kp);
 // At the start of each tick, before using kp:
 control.service(tick, |_, value| kp = value);
 ```
 
-Construct `Control` once. Each entry pairs a slot with its default and checks.
+Call the generated initializer once. Initial values can come from the running
+controller. Bounds are constant expressions. The macro uses the same expression
+to generate the firmware check and the write descriptor in the ELF.
+`Bounds::Range` includes both endpoints. Use `Bounds::Either(-1.0, 1.0)` for
+a sign that must never pass through zero. Both values must be finite.
+
+For a runtime-only check, omit the initializer and declare the slot as
+`KP: "motor.kp";`. Pass the slot and a `Parameter` to `swd::Control::new`.
+This form leaves host limits unspecified. The target still runs its checks.
+
 The callback receives the entry index and accepted value. Install that value
 in the corresponding controller field before returning. Keep that field under
 the control task's sole ownership. A raw debugger store to the underlying
@@ -440,6 +450,14 @@ checks the mailbox size and alignment and the slot's three DWARF fields
 (`active`, `revision`, `key`). It rejects overlapping storage and duplicate
 selectors. The selector is the 32-bit FNV-1a of the ID, with zero mapped to
 one. It identifies a slot within the image. It cannot authenticate the board.
+
+The optional `limits` object on a version 2 row contains one pair of unsigned
+32-bit integers under `range_bits` or `either_bits`. Each word holds the exact
+IEEE 754 bits of an `f32`. For example, `{"limits":{"range_bits":[0,1073741824]}}`
+allows values from zero through two. The host rejects reversed ranges, duplicate
+alternatives and non-finite bounds. Limits apply only to the write input.
+Older rows without limits still load. Hosts that predate the field reject
+unrecognized metadata, so update the host before loading a new ELF.
 
 ## Check a change
 

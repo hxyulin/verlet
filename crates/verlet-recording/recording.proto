@@ -47,9 +47,11 @@ message Descriptor {
   oneof limits {
     FloatRange floats = 8;
     UnsignedRange integers = 9;
+    FloatPair either = 10;
   }
 }
 message Field { string name = 1; Descriptor output = 2; }
+message FloatPair { float first = 1; float second = 2; }
 message FloatRange { float low = 1; float high = 2; }
 message UnsignedRange { uint64 low = 1; uint64 high = 2; }
 

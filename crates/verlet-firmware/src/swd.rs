@@ -173,30 +173,87 @@ impl<'a, const N: usize> Control<'a, N> {
     }
 }
 
+/// A static input constraint published in the ELF and enforced on the tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Bounds {
+    /// Both endpoints are inclusive.
+    Range(f32, f32),
+    /// Only the two named values are valid.
+    Either(f32, f32),
+}
+
+impl Bounds {
+    #[doc(hidden)]
+    pub const fn check(self) {
+        match self {
+            Self::Range(a, b) => assert!(
+                a.is_finite() && b.is_finite() && a <= b,
+                "invalid SWD range"
+            ),
+            Self::Either(a, b) => assert!(
+                a.is_finite() && b.is_finite() && a != b,
+                "invalid SWD choices"
+            ),
+        }
+    }
+}
+
 /// Declare one SWD mailbox and its read, subscribe and checked-write f32 slots.
-/// Bind the slots to `swd::Control` at startup on a target with 32-bit CAS.
+/// On a target with 32-bit CAS, use a generated initializer to share constant
+/// bounds between the ELF and firmware. Initial values may come from its arguments.
+/// For runtime-only rules, omit the initializer and bind the slots manually.
 /// Initialize .data and .bss before enabling the probe client.
 ///
 /// ```
-/// use verlet_firmware::{Parameter, swd::Control, swd_parameters};
+/// use verlet_firmware::{swd::Bounds, swd_parameters};
 /// swd_parameters! {
 ///     static PORT;
-///     KP: "motor.kp";
+///     fn start(gain: f32);
+///     KP: "motor.kp" => gain, Bounds::Range(0.0, 2.0);
 /// }
 /// let mut gain = 1.0;
-/// let mut control = Control::new(&PORT, [(&KP, Parameter::new(gain).limits(0.0, 2.0))]);
+/// let mut control = start(gain);
 /// control.service(1, |_, value| gain = value);
 /// assert_eq!(gain, KP.get());
 /// ```
 #[macro_export]
 macro_rules! swd_parameters {
+    ($vis:vis static $mailbox:ident;
+        $init_vis:vis fn $init:ident($($arg:ident: $ty:ty),* $(,)?);
+        $($slot:ident: $id:literal $(, $unit:literal)? => $value:expr, $bounds:expr;)+
+    ) => {
+        $crate::swd_parameters!(@declare $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
+        $init_vis fn $init($($arg: $ty),*) -> $crate::swd::Control<
+            'static, { [$(stringify!($slot)),+].len() }
+        > {
+            $crate::swd::Control::new(&$mailbox, [$({
+                const RULE: $crate::swd::Bounds = $bounds;
+                let parameter = $crate::Parameter::new($value);
+                let checked = match RULE {
+                    $crate::swd::Bounds::Range(a,b) => parameter.limits(a,b),
+                    $crate::swd::Bounds::Either(..) => parameter.check(|v| {
+                        matches!(RULE, $crate::swd::Bounds::Either(a,b) if v == a || v == b)
+                    }),
+                };
+                (&$slot, checked)
+            }),+])
+        }
+    };
     ($vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)?;)+) => {
+        $crate::swd_parameters!(@declare $vis static $mailbox; $($slot: $id $(, $unit)?;)+);
+    };
+    (@declare $vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)? $(=> $bounds:expr)?;)+) => {
         #[cfg_attr(target_os = "none", unsafe(export_name = "verlet.swd-v1"))]
         $vis static $mailbox: $crate::swd::Mailbox = $crate::swd::Mailbox::empty();
         $(
             #[cfg_attr(target_os = "none", unsafe(export_name = concat!("verlet.", $id)))]
             $vis static $slot: $crate::swd::Slot = $crate::swd::Slot::new($id);
             const _: () = {
+                const BOUNDS: ::core::option::Option<$crate::swd::Bounds> =
+                    [$(::core::option::Option::Some($bounds),)? ::core::option::Option::None][0];
+                if let ::core::option::Option::Some(rule) = BOUNDS {
+                    rule.check();
+                }
                 $crate::__private::Declaration {
                     id: $id, ty: ["f32","f32"],
                     unit: [$(::core::option::Option::Some($unit),)? ::core::option::Option::None][0],
@@ -210,13 +267,14 @@ macro_rules! swd_parameters {
                     $(",\"unit\":\"", $unit, "\"",)?
                     ",\"roles\":[\"parameter\",\"signal\"],\"operations\":[\"read\",\"subscribe\",\"write\"]",
                     ",\"mirror\":{\"symbol\":\"verlet.", $id, "\",\"operations\":[\"read\",\"subscribe\"]}",
-                    ",\"swd\":\"verlet.swd-v1\"}\n"
+                    ",\"swd\":\"verlet.swd-v1\""
                 );
                 #[cfg(target_os = "none")]
                 #[used]
                 #[unsafe(link_section = ".verlet")]
                 #[unsafe(export_name = concat!("verlet-declaration.", $id))]
-                static DECLARATION: [u8; TEXT.len()] = $crate::__private::bytes(TEXT);
+                static DECLARATION: [u8; $crate::__private::swd_len(TEXT, BOUNDS)] =
+                    $crate::__private::swd_bytes(TEXT, BOUNDS);
             };
         )+
     };

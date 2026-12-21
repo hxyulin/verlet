@@ -55,6 +55,9 @@ pub struct ParameterField {
     pub ty: String,
     pub unit: Option<String>,
     pub limits: Option<[Scalar; 2]>,
+    /// Exact alternatives, mutually exclusive with an inclusive range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<[Scalar; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

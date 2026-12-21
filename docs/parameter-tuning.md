@@ -16,6 +16,13 @@ The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also
 serve edits through the shared CLI and MCP tools.
 
+For parameters with declared bounds, the editor shows the inclusive range
+beside the type and unit. An invalid draft disables **Apply**. For a pair
+of allowed values such as drive direction, select a button to change the
+draft. Neither selection writes to the board until you choose **Apply**.
+An out-of-range reading stays visible. A missing range means the ELF
+provides no limit for the editor. Firmware can still reject a request.
+
 With the desktop disconnected, use a standalone probe session. For example,
 on the tunnel infantry chassis with the initial drive gain of 1.2, run
 

@@ -4,11 +4,13 @@ use std::fmt;
 
 use crate::{Error, ScalarType, Unit, Value};
 
-/// Inclusive scalar limits, represented at their original precision.
+/// Scalar input constraints, represented at their original precision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Limits {
     /// Finite floating point bounds.
     F32(f32, f32),
+    /// Exactly one of two distinct finite values, such as a direction sign.
+    F32Either(f32, f32),
     /// Unsigned bounds.
     U64(u64, u64),
 }
@@ -98,7 +100,7 @@ pub struct Descriptor {
     pub ty: Type,
     /// Optional measurement unit.
     pub unit: Option<Unit>,
-    /// Optional inclusive limits.
+    /// Optional scalar input constraints.
     pub limits: Option<Limits>,
 }
 
@@ -170,6 +172,8 @@ impl Descriptor {
             (_, None) => {}
             (Type::Scalar(ScalarType::F32), Some(Limits::F32(a, b)))
                 if a.is_finite() && b.is_finite() && a <= b => {}
+            (Type::Scalar(ScalarType::F32), Some(Limits::F32Either(a, b)))
+                if a.is_finite() && b.is_finite() && a != b => {}
             (Type::Scalar(ScalarType::U64), Some(Limits::U64(a, b))) if a <= b => {}
             _ => return Err(Error::InvalidMetadata("scalar limits")),
         }
@@ -257,6 +261,7 @@ impl Descriptor {
         if input && let Some(limits) = self.limits {
             return match (limits, value) {
                 (Limits::F32(a, b), Value::F32(v)) => (a..=b).contains(v),
+                (Limits::F32Either(a, b), Value::F32(v)) => *v == a || *v == b,
                 (Limits::U64(a, b), Value::U64(v)) => (a..=b).contains(v),
                 _ => false,
             };

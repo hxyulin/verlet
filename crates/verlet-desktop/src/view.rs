@@ -900,6 +900,7 @@ impl Tab {
         }
         if let Some(limits) = signal.descriptor.limits {
             pane = pane.child(small(match limits {
+                Limits::F32Either(a, b) => format!("Choices   {a} or {b}"),
                 Limits::F32(min, max) => format!("Range   {min} to {max}"),
                 Limits::U64(min, max) => format!("Range   {min} to {max}"),
             }));

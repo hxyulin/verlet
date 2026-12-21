@@ -156,7 +156,33 @@ fn swd_parameters_publish_an_active_value_and_a_distinct_mailbox() {
     let swd = include_bytes!("fixtures/swd.elf");
     let index = ElfIndex::from_bytes(swd).unwrap();
     let entries = index.firmware().unwrap();
-    assert_eq!(entries.len(), 1);
+    use verlet_core::{Limits, Operation, Value};
+    assert_eq!(entries.len(), 2);
+    for (entry, expected) in entries
+        .iter()
+        .zip([Limits::F32(0., 2.), Limits::F32Either(-1., 1.)])
+    {
+        let signature = |op| entry.declaration().signature(op).unwrap();
+        let input = signature(Operation::Write).input().unwrap();
+        assert_eq!(input.limits, Some(expected));
+        assert!(input.accepts_input(&Value::F32(1.)));
+        assert!(!input.accepts_input(&Value::F32(3.)));
+        assert!(!input.accepts_input(&Value::F32(f32::NAN)));
+        for op in [Operation::Read, Operation::Subscribe] {
+            let out = signature(op).output().unwrap();
+            assert!(out.compatible_with(input));
+            assert_eq!(out.limits, None);
+            assert!(out.accepts(&Value::F32(3.)));
+        }
+    }
+    let sign = entries[1]
+        .declaration()
+        .signature(Operation::Write)
+        .unwrap()
+        .input()
+        .unwrap();
+    assert!(!sign.accepts_input(&Value::F32(0.)));
+    assert!(sign.accepts_input(&Value::F32(-1.)));
     let gain = &entries[0];
     assert_eq!(gain.declaration().id.as_str(), "motor.gain");
     let mirror = gain.mirror().unwrap();

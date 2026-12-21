@@ -108,7 +108,9 @@ nor a live device. On a schema change, start a new stream before decoding more s
 The [CLI](guide.md#use-the-cli-from-a-script) uses the same descriptor for
 operation inputs and outputs, record fields, reads and streams. Its `type` is
 a zero-based index into a local `types` table. The descriptor carries any
-`unit`, `min` and `max`. Resolve the index in the table that describes the value.
+`unit` and optional input constraints. `min` and `max` are inclusive.
+A two-value `choices` array allows only those exact alternatives. Resolve
+the index in the table that describes the value.
 
 - Each capability has one table for all its [operations](capabilities.md#mock-capability-metadata).
 - Each read includes the types needed for its value. A scalar needs one entry.

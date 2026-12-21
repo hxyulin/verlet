@@ -107,7 +107,32 @@ impl Tab {
                     if let Some([a, b]) = &f.limits {
                         detail.push_str(&format!(" · {a} to {b}"))
                     }
-                    if editable {
+                    if let Some([a, b]) = &f.choices {
+                        detail.push_str(&format!(" · {a} or {b}"));
+                    }
+                    if let Some(choices) = f.choices.as_ref().filter(|_| editable) {
+                        let mut options = line().width(78.).gap(2.);
+                        for (n, choice) in choices.iter().enumerate() {
+                            let value = choice.to_string();
+                            options = options.child(grow(
+                                toggle(&value, r.draft[i] == value)
+                                    .key(format!("param-{index}-{i}-{n}"))
+                                    .padding_x(2.)
+                                    .disabled(blocked)
+                                    .accessibility_label(format!(
+                                        "{} {name} draft {value}",
+                                        info.id
+                                    ))
+                                    .accessibility_description(detail.clone())
+                                    .on_click(cx.listener(move |app, _, _| {
+                                        let row = &mut app.active().parameters.rows[index];
+                                        row.draft[i].clone_from(&value);
+                                        row.error = None;
+                                    })),
+                            ));
+                        }
+                        values = values.child(options);
+                    } else if editable {
                         values = values.child(
                             text_input(r.draft[i].clone())
                                 .key(format!("param-{index}-{i}"))

@@ -132,22 +132,24 @@ pub mod tuning {
 /// Alternative to a transport task and queue when one probe owns the link.
 #[cfg(feature = "swd")]
 pub mod swd {
-    use verlet_firmware::{Parameter, swd::Control};
+    use verlet_firmware::swd::{Bounds, Control};
 
     verlet_firmware::swd_parameters! {
         static PORT;
-        GAIN: "motor.gain";
+        fn start(gain: f32);
+        GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
+        SIGN: "motor.sign" => 1.0, Bounds::Either(-1.0, 1.0);
     }
 
     #[unsafe(no_mangle)]
-    pub fn swd_start() -> Control<'static, 1> {
-        Control::new(&PORT, [(&GAIN, Parameter::new(1.0).limits(0.0, 2.0))])
+    pub fn swd_start() -> Control<'static, 2> {
+        start(1.0)
     }
 
     #[unsafe(no_mangle)]
-    pub fn swd_tick(control: &mut Control<'static, 1>, tick: u32) -> f32 {
+    pub fn swd_tick(control: &mut Control<'static, 2>, tick: u32) -> f32 {
         control.service(tick, |_, _| {});
-        GAIN.get()
+        SIGN.get() * GAIN.get()
     }
 }
 

@@ -1,6 +1,8 @@
 //! Versioned SDK metadata is evidence of intent, never permission to write RAM.
 use super::{ElfIndex, Error, Problem, SymbolId, SymbolQuery};
-use crate::{Capability, Descriptor, MemoryRead, MemoryType, Operation, Role, Selector, Signature};
+use crate::{
+    Capability, Descriptor, Limits, MemoryRead, MemoryType, Operation, Role, Selector, Signature,
+};
 use object::{Object, ObjectSection};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -66,6 +68,23 @@ struct Row {
     operations: Vec<String>,
     mirror: Option<Exposure>,
     swd: Option<String>,
+    limits: Option<WriteLimits>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WriteLimits {
+    RangeBits([u32; 2]),
+    EitherBits([u32; 2]),
+}
+
+impl WriteLimits {
+    fn decode(self) -> Limits {
+        match self {
+            Self::RangeBits([a, b]) => Limits::F32(f32::from_bits(a), f32::from_bits(b)),
+            Self::EitherBits([a, b]) => Limits::F32Either(f32::from_bits(a), f32::from_bits(b)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,12 +190,19 @@ impl Row {
             }
             roles.push(role);
         }
+        if self.limits.is_some() && self.swd.is_none() {
+            return Err(Error::Malformed("write limits require an SWD parameter"));
+        }
+        let limits = self.limits.map(WriteLimits::decode);
         let mut signatures = Vec::new();
         for op in self.operations {
             signatures.push(match op.parse().map_err(Error::Plan)? {
                 Operation::Read => Signature::Read(descriptor.clone()),
                 Operation::Subscribe => Signature::Subscribe(descriptor.clone()),
-                Operation::Write => Signature::Write(descriptor.clone()),
+                Operation::Write => Signature::Write(Descriptor {
+                    limits,
+                    ..descriptor.clone()
+                }),
                 Operation::Invoke => return Err(Error::Malformed("invalid scalar operation")),
             });
         }
@@ -322,6 +348,35 @@ mod tests {
         ] {
             assert!(parse(&index, &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn unbounded_swd_rows_stay_writable_and_malformed_limits_fail_closed() {
+        use serde_json::json;
+        let image = include_bytes!("../../../verlet-firmware/tests/fixtures/swd.elf");
+        let index = ElfIndex::from_bytes(image).unwrap();
+        let file = object::File::parse(image.as_slice()).unwrap();
+        let data = file.section_by_name(".verlet").unwrap().data().unwrap();
+        let line = std::str::from_utf8(data).unwrap().lines().next().unwrap();
+        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row.as_object_mut().unwrap().remove("limits");
+        let old = parse(&index, &row.to_string()).unwrap();
+        let write = old[0].declaration().signature(Operation::Write).unwrap();
+        assert!(write.input().unwrap().limits.is_none());
+        for invalid in [
+            json!({"range_bits":[1,0]}),
+            json!({"range_bits":[0,f32::INFINITY.to_bits()]}),
+            json!({"either_bits":[0,(-0.0f32).to_bits()]}),
+            json!({"either_bits":[0,f32::NAN.to_bits()]}),
+            json!({"either_bits":[1]}),
+            json!({"range_bits":[0,1], "either_bits":[0,1]}),
+        ] {
+            row["limits"] = invalid;
+            assert!(parse(&index, &row.to_string()).is_err(), "{row}");
+        }
+        let mut legacy: serde_json::Value = serde_json::from_str(SPEED).unwrap();
+        legacy["limits"] = json!({"range_bits":[0,1]});
+        assert!(parse(&ElfIndex::from_bytes(MOTOR).unwrap(), &legacy.to_string()).is_err());
     }
 
     #[test]

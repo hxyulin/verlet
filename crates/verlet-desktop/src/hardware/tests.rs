@@ -769,8 +769,17 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
     s.install(Arc::new(Image::indexed(path).unwrap()));
     let desk = attached(s, Action::Firmware, "swd");
     let tab = &desk.tabs[0];
-    assert_eq!(tab.parameters.rows.len(), 1);
+    use verlet_inspect::snapshot::Scalar;
+    assert_eq!(tab.parameters.rows.len(), 2);
     let info = &tab.parameters.rows[0].spec.info;
+    assert_eq!(
+        info.fields[0].limits,
+        Some([Scalar::F32(0.), Scalar::F32(2.)])
+    );
+    assert_eq!(info.fields[0].choices, None);
+    let sign = &tab.parameters.rows[1].spec.info.fields[0];
+    assert_eq!(sign.limits, None);
+    assert_eq!(sign.choices, Some([Scalar::F32(-1.), Scalar::F32(1.)]));
     assert_eq!(info.write_binding.as_deref(), Some("swd-parameter"));
     assert!(info.read_only.is_none());
     // The generic mock has zeroed RAM and no running consumer.
@@ -784,4 +793,62 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
         })
     ));
     assert_eq!(session.read(&id).unwrap().value, Value::F32(0.0));
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_sdk_limits_constrain_drafts_before_apply() {
+    use crate::tests::finish;
+    use rxui::{
+        TestUi,
+        TextInputEvent::{Insert, SelectAll},
+        drawing::GraphicsContext,
+    };
+    let mut s = setup();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    let desk = attached(s, Action::Firmware, "sdk-limits");
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    assert!(ui.click("parameters").unwrap());
+    assert!(ui.click("param-0").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    let gain = ui.semantics("param-0-0").unwrap().unwrap();
+    assert!(gain.description.unwrap().contains("0 to 2"));
+    assert!(ui.click("param-0-0").unwrap());
+    for (value, disabled) in [("2.0001", true), ("-1", true), ("2", false)] {
+        ui.text_input(SelectAll).unwrap();
+        ui.text_input(Insert(value.into())).unwrap();
+        assert_eq!(
+            ui.semantics("param-apply").unwrap().unwrap().disabled,
+            disabled
+        );
+    }
+    assert!(ui.click("param-1").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    // A zeroed simulated probe has an invalid direction. Do not coerce it.
+    assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
+    for (key, value) in [("param-1-0-0", "-1"), ("param-1-0-1", "1")] {
+        assert!(ui.click(key).unwrap());
+        let button = ui.semantics(key).unwrap().unwrap();
+        assert_eq!(button.checked, Some(rxui::Checked::True));
+        assert!(button.description.unwrap().contains("-1 or 1"));
+        assert!(!ui.semantics("param-apply").unwrap().unwrap().disabled);
+        ui.read(|desk| {
+            let row = &desk.tabs[0].parameters.rows[1];
+            assert_eq!(row.draft[0], value);
+            assert_eq!(row.active(0), "0");
+        });
+    }
 }

@@ -52,6 +52,61 @@ pub const fn bytes<const N: usize>(text: &str) -> [u8; N] {
     }
 }
 
+// Const evaluation cannot format floats. Store the original bits as JSON
+// integers, with enough room for any u32 and no leading zeroes.
+const WORD_DIGITS: usize = 10;
+const END: &[u8] = b"}\n";
+
+const fn prefix(bounds: crate::swd::Bounds) -> &'static [u8] {
+    match bounds {
+        crate::swd::Bounds::Range(..) => b",\"limits\":{\"range_bits\":[",
+        crate::swd::Bounds::Either(..) => b",\"limits\":{\"either_bits\":[",
+    }
+}
+
+pub const fn swd_len(text: &str, bounds: Option<crate::swd::Bounds>) -> usize {
+    let extra = match bounds {
+        Some(rule) => prefix(rule).len() + 2 * WORD_DIGITS + b",]}".len(),
+        None => 0,
+    };
+    text.len() + extra + END.len()
+}
+
+const fn word(out: &mut [u8], mut bits: u32) {
+    let mut end = out.len();
+    loop {
+        end -= 1;
+        out[end] = b'0' + (bits % 10) as u8;
+        bits /= 10;
+        if bits == 0 {
+            break;
+        }
+    }
+}
+
+pub const fn swd_bytes<const N: usize>(text: &str, bounds: Option<crate::swd::Bounds>) -> [u8; N] {
+    let mut row = [b' '; N];
+    let (head, tail) = row.split_at_mut(text.len());
+    head.copy_from_slice(text.as_bytes());
+    let (limits, end) = tail.split_at_mut(tail.len() - END.len());
+    end.copy_from_slice(END);
+    if let Some(rule) = bounds {
+        let (a, b) = match rule {
+            crate::swd::Bounds::Range(a, b) | crate::swd::Bounds::Either(a, b) => (a, b),
+        };
+        let (kind, values) = limits.split_at_mut(prefix(rule).len());
+        kind.copy_from_slice(prefix(rule));
+        let (first, rest) = values.split_at_mut(WORD_DIGITS);
+        word(first, a.to_bits());
+        rest[0] = b',';
+        let (_, rest) = rest.split_at_mut(1);
+        let (second, close) = rest.split_at_mut(WORD_DIGITS);
+        word(second, b.to_bits());
+        close.copy_from_slice(b"]}");
+    }
+    row
+}
+
 const fn equal(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut i = 0;
@@ -245,6 +300,21 @@ mod tests {
         operations: &["read", "write"],
         exposed: &["read"],
     };
+
+    #[test]
+    fn swd_metadata_preserves_float_bits_and_omits_runtime_only_rules() {
+        use crate::swd::Bounds;
+        const TEXT: &str = r#"{"v":2"#;
+        const RULE: Option<Bounds> = Some(Bounds::Range(-f32::MAX, f32::from_bits(1)));
+        const ROW: [u8; swd_len(TEXT, RULE)] = swd_bytes(TEXT, RULE);
+        let json: serde_json::Value = serde_json::from_slice(&ROW).unwrap();
+        assert_eq!(
+            json["limits"]["range_bits"],
+            serde_json::json!([(-f32::MAX).to_bits(), 1])
+        );
+        const OLD: [u8; swd_len(TEXT, None)] = swd_bytes(TEXT, None);
+        assert_eq!(&OLD, b"{\"v\":2}\n");
+    }
 
     #[test]
     fn accepts_a_partly_exposed_parameter() {

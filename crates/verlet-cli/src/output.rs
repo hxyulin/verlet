@@ -112,6 +112,10 @@ fn add_constraints(result: &mut Json, descriptor: &Descriptor) {
     }
     if let Some(bounds) = descriptor.limits {
         let (min, max) = match bounds {
+            Limits::F32Either(a, b) => {
+                result["choices"] = json!([a, b]);
+                return;
+            }
             Limits::F32(a, b) => (json!(a), json!(b)),
             Limits::U64(a, b) => (json!(a.to_string()), json!(b.to_string())),
         };
@@ -255,7 +259,15 @@ impl Node<'_> {
                 if let [Signature::Invoke { input, output }] = capability.operations.as_slice() {
                     write!(out, " · {} → {}", input.ty, output.ty)?;
                 } else {
-                    write!(out, " · {}", describe(primary(capability)))?;
+                    let value = primary(capability);
+                    write!(out, " · {}", describe(value))?;
+                    if let Some(Signature::Write(input)) =
+                        capability.signature(verlet_core::Operation::Write)
+                        && input.limits.is_some()
+                        && input != value
+                    {
+                        write!(out, " · write {}", describe(input))?;
+                    }
                 }
                 for role in &capability.roles {
                     write!(out, " · {role}")?;
@@ -305,6 +317,7 @@ fn describe(descriptor: &Descriptor) -> String {
         label.push_str(&format!(" · {unit}"));
     }
     match descriptor.limits {
+        Some(Limits::F32Either(a, b)) => label.push_str(&format!(" · {a} or {b}")),
         Some(Limits::F32(a, b)) => label.push_str(&format!(" · {a}..={b}")),
         Some(Limits::U64(a, b)) => label.push_str(&format!(" · {a}..={b}")),
         None => {}

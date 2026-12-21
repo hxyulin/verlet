@@ -772,6 +772,13 @@ fn sdk_edits_require_an_explicit_firmware_route_before_usb() {
     ]));
     assert_eq!(caps[0]["bindings"][2]["id"], "swd-parameter");
     assert_eq!(caps[0]["bindings"][2]["operation"], "write");
+    let gain = &caps[0]["operations"][2]["input"];
+    assert_eq!(gain["min"], 0.);
+    assert_eq!(gain["max"], 2.);
+    assert!(caps[0]["operations"][0]["output"].get("min").is_none());
+    let sign = &caps[1]["operations"][2]["input"];
+    assert_eq!(sign["choices"], json!([-1., 1.]));
+    assert!(sign.get("min").is_none());
     let write = |elf, id, value| {
         run(&[
             "--elf",
@@ -798,6 +805,8 @@ fn sdk_edits_require_an_explicit_firmware_route_before_usb() {
         2,
         "invalid_arguments",
     );
+    error(write(SWD, "motor.gain", "2.0001"), 2, "invalid_arguments");
+    error(write(SWD, "motor.sign", "0"), 2, "invalid_arguments");
     let out = write(SWD, "motor.gain", "1.5");
     assert!(
         String::from_utf8(out.stderr)

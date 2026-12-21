@@ -106,6 +106,33 @@ service, `verletd`, will host the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
 sockets on macOS and Linux and named pipes on Windows.
 
+### Proposed agent access
+
+Start with a read-only snapshot of the selected desktop tab. A user asking
+“why is this chart flat?” needs the displayed time range, freeze or replay
+state, trace visibility, units, sample times and gaps. A fresh target read
+cannot describe a frozen chart. Include the capture time and distinguish
+the displayed samples from the latest live values.
+
+- The desktop owns view state. Give each open tab an opaque, instance-scoped
+  handle. Resolve requests against that handle even if the user switches
+  tabs. Reject stale handles. Keep chart edits and navigation in the desktop.
+- The [runtime](runtime.md) owns acquisition. A desktop snapshot reads
+  existing history without attaching, changing the polling rate or creating
+  a watch. Bound history queries by time and sample count. Report gaps,
+  truncation and exact typed values through the same API as the CLI.
+- Expose that API over local IPC only when sharing is enabled. Limit it to
+  the current user and the tabs they share. Start with a CLI inspector and
+  a [stdio MCP adapter](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
+  for listing shared views, inspecting one view and querying its history.
+  Keep probe administration, arbitrary memory reads and writes out of this
+  interface. The adapter never opens the probe itself.
+- Reserve `verlet://` links for navigation. For example,
+  `verlet://show/<view>/chart/<chart>` could focus an existing chart.
+  A missing destination should produce an explanation. A link cannot
+  grant access, open arbitrary files, attach hardware or apply edits.
+  Later, an agent could propose a chart change for review in the desktop.
+
 The session combines compatible watches, samples once and distributes the results to clients.
 A slow plot may skip frames. Recordings must report any missing samples. Flashing and core
 control require exclusive access. A busy probe stays with its current owner.

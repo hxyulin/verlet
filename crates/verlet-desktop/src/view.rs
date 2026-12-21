@@ -69,7 +69,10 @@ fn dialog_header() -> Element {
 }
 
 fn toggle(text: impl Into<String>, selected: bool) -> Element {
-    let button = quiet(text).height(25.).padding_x(9.);
+    let button = quiet(text)
+        .height(25.)
+        .padding_x(9.)
+        .accessibility_checked(selected);
     if selected {
         button
             .background(C::RowSelected)
@@ -237,6 +240,7 @@ impl WatchWarning {
                     ),
             );
         rxui::modal(body)
+            .accessibility_label(title)
             .width(460.)
             .key("watch-warning")
             .on_dismiss(cx.listener(|app, _, _| app.watch_warning = None))
@@ -950,6 +954,8 @@ impl Tab {
                 .gap(6.)
                 .fill_width()
                 .padding_x(10.)
+                .accessibility_role(rxui::SemanticRole::Group)
+                .accessibility_label(format!("Watch {}", node.path))
                 .key(idx)
                 .border_top(1.)
                 .border_color(C::Divider);
@@ -973,6 +979,7 @@ impl Tab {
                                 .color(C::Text),
                         )
                         .key(format!("inspect-{idx}"))
+                        .accessibility_label(format!("Inspect {}", node.path))
                         .text_align(TextAlign::Left)
                         .text_overflow(TextOverflow::Ellipsis)
                         .on_click(cx.listener(move |app, _, _| {
@@ -1000,6 +1007,7 @@ impl Tab {
             )
             .child(
                 mono(value)
+                    .accessibility_label(format!("Latest value for {}", node.path))
                     .width(153.)
                     .padding_right(8.)
                     .text_align(TextAlign::Right)
@@ -1021,7 +1029,11 @@ impl Tab {
                         icon_button(if visible { Icon::EYE } else { Icon::EYE_OFF })
                             .size(24., 24.)
                             .key(format!("visible-{idx}"))
-                            .accessibility_label(if visible { "Hide plot" } else { "Show plot" })
+                            .accessibility_label(format!(
+                                "{} plot for {}",
+                                if visible { "Hide" } else { "Show" },
+                                node.path
+                            ))
                             .on_click(cx.listener(move |app, _, _| {
                                 let w = &app.active().work;
                                 if let Some(r) = w.row(idx) {
@@ -1038,11 +1050,11 @@ impl Tab {
                         })
                         .size(24., 24.)
                         .key(format!("stop-{idx}"))
-                        .accessibility_label(if r.running() {
-                            "Stop watch"
-                        } else {
-                            "Restart watch"
-                        })
+                        .accessibility_label(format!(
+                            "{} watch for {}",
+                            if r.running() { "Stop" } else { "Restart" },
+                            node.path
+                        ))
                         .disabled(!self.connected)
                         .on_click(cx.listener(move |app, _, cx| {
                             if app.active().work.row(idx).is_some_and(Row::running) {
@@ -1057,7 +1069,7 @@ impl Tab {
                         icon_button(Icon::X)
                             .size(24., 24.)
                             .key(format!("remove-{idx}"))
-                            .accessibility_label("Remove watch")
+                            .accessibility_label(format!("Remove watch for {}", node.path))
                             .on_click(cx.listener(move |app, _, cx| {
                                 app.request_watch_action(WatchAction::Remove(idx), cx)
                             })),

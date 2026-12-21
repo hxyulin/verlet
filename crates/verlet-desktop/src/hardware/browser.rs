@@ -26,12 +26,11 @@ impl Field {
     }
 }
 
-pub struct Existing {
-    pub id: SymbolId,
-    pub path: Vec<crate::workspace::Step>,
-    pub name: String,
-    pub unit: String,
-    pub rate: String,
+struct Existing {
+    field: Option<(SymbolId, Vec<crate::workspace::Step>)>,
+    name: String,
+    unit: String,
+    rate: String,
 }
 
 pub struct Pick {
@@ -248,7 +247,7 @@ pub struct Browser {
     pub focus: Option<usize>,
     anchor: Option<usize>,
     pub picks: Vec<Pick>,
-    pub existing: Vec<Existing>,
+    existing: Vec<Existing>,
     pub shift: bool,
     pub jump: String,
     pub target: Option<ChartId>,
@@ -258,6 +257,43 @@ pub struct Browser {
 }
 
 impl Browser {
+    pub(super) fn refresh_existing(&mut self, work: &crate::Workspace) {
+        let board = work.board.as_ref().expect("probe workspace");
+        self.existing = work
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let signal = node.signal.as_ref()?;
+                let field = match &board.origins.get(&signal.id)?.memory {
+                    super::Memory::Elf(sym) => Some((sym.symbol_id, sym.member.clone())),
+                    super::Memory::Address { .. } => None,
+                };
+                Some(Existing {
+                    field,
+                    name: signal.id.to_string(),
+                    rate: work
+                        .row(index)
+                        .map(|row| row.options.rate_hz.to_string())
+                        .unwrap_or_default(),
+                    unit: signal
+                        .descriptor
+                        .unit
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+    }
+
+    pub(super) fn applied(&mut self, work: &crate::Workspace) {
+        self.picks.clear();
+        self.anchor = None;
+        self.target = None;
+        self.refresh_existing(work);
+    }
+
     pub fn reset_page(&mut self, page: Page) {
         self.page = page;
         self.focus = None;
@@ -329,11 +365,14 @@ impl Browser {
             self.picks.clear()
         }
         for f in add {
-            let steps: Vec<_> = f.path.iter().map(crate::workspace::Step::from).collect();
+            let key = (
+                f.id,
+                f.path.iter().map(crate::workspace::Step::from).collect(),
+            );
             if let Some(old) = self
                 .existing
                 .iter()
-                .find(|old| old.id == f.id && old.path == steps)
+                .find(|old| old.field.as_ref() == Some(&key))
             {
                 self.picks.push(Pick {
                     field: f,
@@ -346,9 +385,16 @@ impl Browser {
             let base = f.display.split_whitespace().collect::<Vec<_>>().join("_");
             let mut name = base.clone();
             let mut n = 1;
-            while self.picks.iter().any(|p| p.name == name) {
+            while self
+                .picks
+                .iter()
+                .map(|p| &p.name)
+                .chain(self.existing.iter().map(|e| &e.name))
+                .any(|old| super::paths_conflict(old.trim(), &name))
+            {
                 n += 1;
-                name = format!("{base}_{n}");
+                // Change the first segment so an existing parent cannot block every suffix.
+                name = format!("{n}_{base}");
             }
             self.picks.push(Pick {
                 field: f,
@@ -357,7 +403,7 @@ impl Browser {
                 rate: String::new(),
             });
         }
-        if !range {
+        if !range || self.anchor.is_none() {
             self.anchor = Some(i)
         }
         Ok(())
@@ -368,6 +414,7 @@ impl Setup {
     pub fn install(&mut self, image: Arc<Image>) {
         self.browser = Browser {
             charts: std::mem::take(&mut self.browser.charts),
+            existing: std::mem::take(&mut self.browser.existing),
             ..Browser::default()
         };
         self.query.clear();

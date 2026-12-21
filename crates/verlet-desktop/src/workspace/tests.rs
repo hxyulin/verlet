@@ -279,6 +279,22 @@ fn native_controls_for_workspaces() {
     };
     assert!(ui.click("workspace").unwrap());
     assert!(ui.element("save-workspace").unwrap().is_some());
+    assert_eq!(
+        ui.semantics("appearance-System").unwrap().unwrap().checked,
+        Some(rxui::Checked::True)
+    );
+    assert_eq!(
+        ui.semantics("appearance-High contrast")
+            .unwrap()
+            .unwrap()
+            .checked,
+        Some(rxui::Checked::False)
+    );
+    ui.parts()
+        .1
+        .set_theme(crate::view::themes().high_contrast)
+        .unwrap();
+    ui.render().unwrap();
     ui.runtime()
         .update(|cx| root.update(cx, |app, cx| app.load_dashboard(path.clone(), false, cx)));
     finish(&mut ui);

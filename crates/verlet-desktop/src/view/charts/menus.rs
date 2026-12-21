@@ -74,6 +74,7 @@ impl Board<'_> {
         let query = search.trim().to_lowercase();
         let mut content = column().fill_width().gap(4.).child(
             text_input(search.clone())
+                .accessibility_label("Search signals to plot")
                 .key("chart-search")
                 .fill_width()
                 .placeholder(match self {
@@ -209,6 +210,7 @@ impl Board<'_> {
             .fill_width()
             .child(grow(
                 text_input(draft.clone())
+                    .accessibility_label(format!("Rename {hint}"))
                     .placeholder(hint)
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
                         app.charts().input = e.value.clone()

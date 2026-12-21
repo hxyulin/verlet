@@ -375,6 +375,7 @@ impl Editor {
                 .text_overflow(TextOverflow::Ellipsis)
         } else {
             text_input(self.draft.key.clone())
+                .accessibility_label("Formula name")
                 .key("formula-name")
                 .placeholder("Name")
                 .fill_width()
@@ -389,6 +390,7 @@ impl Editor {
                 .child(mono("="))
                 .child(grow(
                     text_input(self.draft.expression.clone())
+                        .accessibility_label("Formula expression")
                         .font_family(rxui::FontFamily::Monospace)
                         .font_size(14.)
                         .key("formula-expression")
@@ -476,6 +478,7 @@ impl Editor {
                 .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Apply))),
         );
         modal(body.child(actions))
+            .accessibility_label(title)
             .width(if self.picking { 912. } else { 750. })
             .key("formula-editor")
             .on_dismiss(cx.listener(|app, _, _| app.formula = None))
@@ -526,6 +529,7 @@ impl Editor {
             .gap(4.)
             .child(
                 text_input(self.query.clone())
+                    .accessibility_label("Search formula inputs")
                     .key("formula-search")
                     .fill_width()
                     .placeholder("Search inputs")

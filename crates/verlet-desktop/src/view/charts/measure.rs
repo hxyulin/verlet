@@ -576,6 +576,7 @@ impl<'a> Board<'a> {
             .fill_width()
             .child(grow(
                 text_input(s.name.clone())
+                    .accessibility_label("Marker name")
                     .key("marker-name")
                     .placeholder("Marker name")
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
@@ -597,6 +598,7 @@ impl<'a> Board<'a> {
             )
             .child(grow(
                 text_input(s.level.clone())
+                    .accessibility_label("Reference value")
                     .key("reference-value")
                     .placeholder("Reference value")
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
@@ -623,6 +625,7 @@ impl<'a> Board<'a> {
                 .child(annotations),
         )
         .width(840.)
+        .accessibility_label("Measurements")
         .key("measurements")
         .on_dismiss(cx.listener(|app, _, _| {
             if let Some(s) = &mut app.charts().selection {

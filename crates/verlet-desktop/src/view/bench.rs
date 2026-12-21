@@ -19,7 +19,7 @@ impl Desk {
     pub(super) fn offline_view(&self, b: &Bench, cx: Ui<'_, '_>) -> Element {
         let file = &b.loaded.file;
         let hw = b.hardware();
-        let busy = self.opening.is_some() || b.editing.is_some();
+        let busy = self.opening.is_some() || b.editing.is_some() || !b.indexed();
         let mut head = line()
             .fill_width()
             .child(heading(hw.chip.clone()))
@@ -160,7 +160,7 @@ impl Desk {
                 );
             }
             if let Some(Memory::Elf(sym)) = &s.memory
-                && let Ok(image) = &b.images[&sym.image]
+                && let Some(Ok(image)) = b.images.get(&sym.image)
             {
                 let image = image.clone();
                 let ty = s.ty.parse().expect("validated SWD scalar");

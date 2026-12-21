@@ -168,6 +168,7 @@ impl Controls {
                 let selected = previous.is_some() == hold;
                 modes = modes.child(
                     toggle(label, selected)
+                        .accessibility_label(format!("{label} for {name}"))
                         .key(format!("{}-{name}", label.to_lowercase()))
                         .on_click(cx.listener(move |app, _, cx| {
                             if selected {
@@ -193,6 +194,7 @@ impl Controls {
                 let key = name.clone();
                 row = row.child(
                     text_input(age.clone())
+                        .accessibility_label(format!("Maximum age for {name}"))
                         .width(84.)
                         .key(format!("age-{name}"))
                         .placeholder("15ms")

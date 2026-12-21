@@ -302,7 +302,7 @@ fn checked_ranges_skip_unreadable_nodes_and_rebinding_chooses_one() {
     let mut s = setup();
     s.install(image.clone());
     s.browser.reset_page(image.members(None, "GIMBAL").unwrap());
-    s.click_symbol(0, false);
+    s.click_symbol(0, true);
     s.click_symbol(3, true);
     assert_eq!(s.browser.picks.len(), 4);
     s.browser.reset_page(image.roots("GIMBAL", 0).unwrap());
@@ -390,6 +390,12 @@ fn bulk_plot_groups_units_and_reuses_rows_without_interrupting_recording() {
     let mut s = desk.setup.take().unwrap();
     select(&mut s, "motors[1].current");
     assert_eq!(s.browser.picks[0].name, "right.current");
+    s.browser.picks[0].unit = "V".into();
+    let error = desk
+        .extend_probe(sid, s.request(Action::Watch).unwrap())
+        .unwrap_err();
+    assert!(error.contains("right.current already uses A"), "{error}");
+    s.browser.picks[0].unit = "A".into();
     select(&mut s, "motors[0].flags");
     select(&mut s, "motors[1].flags");
     let req = s.request(Action::Plot(None)).unwrap();
@@ -405,6 +411,22 @@ fn bulk_plot_groups_units_and_reuses_rows_without_interrupting_recording() {
     job.stop();
     job.join().unwrap();
     assert_eq!(Playback::open(&path).unwrap().tracks.len(), 2);
+    desk.runtime.shutdown().unwrap();
+}
+
+#[test]
+fn proposed_ids_avoid_paths_owned_by_other_fields() {
+    let mut s = currents();
+    s.browser.picks[0].name = "GIMBAL".into();
+    let mut desk = attached(s, Action::Watch, "reserved-path");
+    desk.add_signal();
+    let mut setup = desk.setup.take().unwrap();
+    select(&mut setup, "motors[0].flags");
+    let pick = &setup.browser.picks[0];
+    assert!(pick.field.display.starts_with("GIMBAL."));
+    assert!(!paths_conflict("GIMBAL", &pick.name));
+    desk.extend_probe(desk.tabs[0].work.id, setup.request(Action::Watch).unwrap())
+        .unwrap();
     desk.runtime.shutdown().unwrap();
 }
 
@@ -439,7 +461,9 @@ fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_symbol_sidebar_and_bulk_review() {
-    use rxui::{KeyboardKey, TestUi, drawing::GraphicsContext};
+    use rxui::{
+        Checked, KeyboardKey, SemanticAction, SemanticRole, TestUi, drawing::GraphicsContext,
+    };
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let desk = attached(currents(), Action::Plot(None), "sidebar");
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
@@ -451,7 +475,42 @@ fn native_symbol_sidebar_and_bulk_review() {
         )
         .unwrap();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    assert!(ui.click("add-memory").unwrap());
+    let chart = ui.semantics("chart-1").unwrap().unwrap();
+    assert_eq!(chart.role, SemanticRole::Image);
+    assert!(chart.description.unwrap().contains("right.current"));
+    let browser = ui.semantics("add-memory").unwrap().unwrap().id;
+    assert!(
+        ui.semantic_action(SemanticAction::Activate(browser))
+            .unwrap()
+    );
+    ui.prepare().unwrap();
+    let snapshot = rxui::AccessKitTree::new()
+        .update(ui.ui(), "Verlet", 1.)
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rxui::accesskit::Role::TreeItem
+                && n.label() == Some("GIMBAL")
+                && n.supports_action(rxui::accesskit::Action::Expand))
+    );
+    let gimbal = ui
+        .ui()
+        .semantics()
+        .find(|n| n.role == SemanticRole::TreeItem && n.label == Some("GIMBAL"))
+        .unwrap();
+    assert_eq!(gimbal.expanded, Some(false));
+    let root = gimbal.id;
+    assert!(ui.semantic_action(SemanticAction::Expand(root)).unwrap());
+    ui.prepare().unwrap();
+    assert_eq!(ui.ui().semantic_node(root).unwrap().expanded, Some(true));
+    assert!(!ui.semantic_action(SemanticAction::Expand(root)).unwrap());
+    assert!(ui.ui().semantics().any(|n| n.role == SemanticRole::TreeItem
+        && n.label == Some("motors")
+        && n.level == Some(2)));
+    assert!(ui.semantic_action(SemanticAction::Collapse(root)).unwrap());
     assert!(ui.click("find-field").unwrap());
     ui.text_input(rxui::TextInputEvent::Insert("motors".into()))
         .unwrap();
@@ -466,7 +525,20 @@ fn native_symbol_sidebar_and_bulk_review() {
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.page.rows.len()),
         4
     );
-    assert!(ui.click("field-0").unwrap());
+    let flags = ui.semantics("field-0").unwrap().unwrap();
+    assert_eq!(flags.checked, Some(Checked::False));
+    assert!(flags.label.unwrap().ends_with("GIMBAL.motors[0].flags"));
+    let flags = flags.id;
+    assert!(!ui.semantic_action(SemanticAction::Activate(root)).unwrap());
+    assert!(ui.semantic_action(SemanticAction::Activate(flags)).unwrap());
+    let tree = ui.semantics("symbol-tree").unwrap().unwrap();
+    assert_eq!(tree.active_descendant, Some(flags));
+    let tree = tree.id;
+    assert_eq!(
+        ui.ui().semantic_node(flags).unwrap().checked,
+        Some(Checked::True)
+    );
+    assert!(ui.semantic_action(SemanticAction::Focus(tree)).unwrap());
     let press = |ui: &mut TestUi<Desk>, key| {
         ui.key(rxui::KeyEvent {
             key,
@@ -483,8 +555,34 @@ fn native_symbol_sidebar_and_bulk_review() {
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks.len()),
         2
     );
-    assert!(ui.click("review-symbols").unwrap());
+    let review = ui.semantics("review-symbols").unwrap().unwrap().id;
+    assert!(
+        ui.semantic_action(SemanticAction::Activate(review))
+            .unwrap()
+    );
+    let rate = ui.semantics("pick-Hz-0").unwrap().unwrap();
+    assert!(rate.label.unwrap().ends_with("GIMBAL.motors[0].flags"));
+    let target = rate.id;
+    assert!(
+        ui.semantic_action(SemanticAction::SetValue {
+            target,
+            value: "75".into()
+        })
+        .unwrap()
+    );
     assert!(ui.click("watch-fields").unwrap());
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows[2].options.rate_hz), 75);
+    assert!(ui.read(|d| {
+        let s = d.tabs[0].symbols.as_ref().unwrap();
+        s.query == "motors" && s.browser.page.members && s.browser.picks.is_empty()
+    }));
+    assert!(ui.click("field-0").unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks[0]
+            .rate
+            .clone()),
+        "75"
+    );
     assert!(ui.read(|d| d.setup.is_none()
         && d.tabs[0].work.rows.len() == 3
         && d.tabs[0].work.charts.list().len() == 1));

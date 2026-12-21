@@ -128,6 +128,7 @@ impl Playback {
             .child(
                 text_input(self.search.clone())
                     .key("search-file")
+                    .accessibility_label("Search recorded signals")
                     .placeholder("Search signals")
                     .fill_width()
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {

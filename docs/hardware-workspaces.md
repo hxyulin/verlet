@@ -151,6 +151,8 @@ completions. Use the existing scheduler for polling and batched RAM reads.
 Open an ELF at startup or in **Connect**. On a live probe tab, **Symbols**
 switches the left pane from the session's capabilities to the ELF. **Address**
 opens the manual reader. Browsing an ELF never reads device memory.
+Tabs sharing one probe keep their own ELF. Check the file name and the
+first eight digits of its SHA-256 above the search box. Hover for the path.
 
 - **Roots** filters static definitions as you type. Expand a record, union
   or array to see its immediate children. Roots and children appear in
@@ -182,6 +184,9 @@ initially). The desktop accepts up to 32 watches across live tabs.
 chart or creates charts grouped by known unit. Each unknown unit gets its
 own new chart. On an existing chart the normal clock and axis rules apply.
 A repeated selection can place an existing reader on another chart.
+After adding fields on a live tab, the browser clears the checks and
+keeps the search and expanded branches. An existing ID keeps its unit.
+Choose a different ID to give the same field another unit label.
 Undo removes the placements from one batch together. It keeps the watches.
 An ongoing capture retains its original stream list.
 

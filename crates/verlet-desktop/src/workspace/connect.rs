@@ -35,7 +35,7 @@ impl Bench {
         }
         if count > remaining {
             return Err(format!(
-                "Need {count} watches, {remaining} available. Skip rows to fit."
+                "This tab needs {count} watches. {remaining} of {MAX_ROWS} are available across all tabs. Skip rows or close another tab."
             ));
         }
         if !board.chip.eq_ignore_ascii_case(&self.hardware().chip) {
@@ -85,9 +85,7 @@ impl Bench {
                 max_rate_hz: Some(MAX_RATE_HZ),
             });
         }
-        if let Some(image) = self.images.values().find_map(|v| v.as_ref().ok()) {
-            board.image = Some(image.clone());
-        }
+        board.image = self.images.values().find_map(|v| v.as_ref().ok()).cloned();
         Ok(Batch {
             token: self.token.clone(),
             loaded: self.loaded.clone(),
@@ -265,7 +263,7 @@ impl Desk {
                     .runtime
                     .add_probe_signals(sid, batch.signals.clone())
                     .map_err(|e| e.to_string())?;
-                self.publish_board(sid, session.clone(), batch.board.clone());
+                self.publish_board(sid, session.clone(), &batch.board);
                 session
             }
             Connection::New(pending) => {

@@ -124,19 +124,24 @@ impl Desk {
                 .child(spacer());
             use rxui::ThemeMode;
             for (mode, title) in [
-                (ThemeMode::System, "System"),
-                (ThemeMode::Light, "Light"),
-                (ThemeMode::Dark, "Dark"),
+                (Some(ThemeMode::System), "System"),
+                (Some(ThemeMode::Light), "Light"),
+                (Some(ThemeMode::Dark), "Dark"),
+                (None, "High contrast"),
             ] {
                 appearance = appearance.child(
                     super::toggle(title, self.appearance == mode)
                         .key(format!("appearance-{title}"))
-                        .on_click(
-                            cx.listener(move |app, _, cx| match cx.set_theme_mode(mode) {
+                        .on_click(cx.listener(move |app, _, cx| {
+                            let result = match mode {
+                                Some(mode) => cx.set_theme_mode(mode),
+                                None => cx.set_theme(rxui::Theme::high_contrast()),
+                            };
+                            match result {
                                 Ok(()) => app.appearance = mode,
                                 Err(error) => app.dashboard.message = Some(error.to_string()),
-                            }),
-                        ),
+                            }
+                        })),
                 );
             }
             content = content.child(appearance);
@@ -234,6 +239,7 @@ impl Desk {
             content = content.child(small(message.clone()).color(C::Text).selectable(true));
         }
         modal(content)
+            .accessibility_label(title)
             .key("dashboard")
             .width(540.)
             .on_dismiss(cx.listener(|app, _, _| {
@@ -266,6 +272,7 @@ impl Desk {
             let query = self.dashboard.query.to_lowercase();
             body = body.child(
                 text_input(self.dashboard.query.clone())
+                    .accessibility_label("Search compatible fields")
                     .placeholder("Search compatible fields")
                     .fill_width()
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {

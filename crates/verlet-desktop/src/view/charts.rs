@@ -376,6 +376,8 @@ impl<'a> Board<'a> {
         let dual = c.axis(Side::Right).is_some();
         let mut legend = grow(line().height(28.).gap(8.).scroll_x());
         let mut series = Vec::new();
+        let mut visible_names = Vec::new();
+        let chart_name = c.name();
         let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
         let mut readout = hover
             .filter(|_| self.charts().selection.is_none() && compact)
@@ -553,6 +555,7 @@ impl<'a> Board<'a> {
                         entry = entry.child(value);
                     }
                 }
+                visible_names.push(name);
                 series.push(Series {
                     data,
                     ink: color,
@@ -588,7 +591,7 @@ impl<'a> Board<'a> {
             .flex_basis(if dual { 426. } else { 350. })
             .flex_grow(1.)
             .child(
-                heading(c.name())
+                heading(chart_name.clone())
                     .font_size(17.)
                     .max_width(148.)
                     .text_overflow(TextOverflow::Ellipsis),
@@ -628,7 +631,7 @@ impl<'a> Board<'a> {
                 cx,
                 icon_button(style::FORMULA.clone())
                     .key(format!("formula-{}", id.0))
-                    .accessibility_label("Add formula")
+                    .accessibility_label(format!("Add formula to {chart_name}"))
                     .on_click(cx.listener(move |app, _, cx| app.new_formula(Some(id), None, cx))),
                 "Add formula",
             ))
@@ -638,6 +641,7 @@ impl<'a> Board<'a> {
                     anchor,
                     Menu::Add(Some(id)),
                     quiet("+ Trace")
+                        .accessibility_label(format!("Add trace to {chart_name}"))
                         .padding_x(4.)
                         .key(format!("add-trace-{}", id.0)),
                 ),
@@ -649,7 +653,7 @@ impl<'a> Board<'a> {
                     Menu::Chart(id),
                     icon_button(Icon::ELLIPSIS)
                         .key(format!("menu-{}", id.0))
-                        .accessibility_label("Chart actions"),
+                        .accessibility_label(format!("Chart actions for {chart_name}")),
                 ),
             );
         let header = line()
@@ -665,7 +669,22 @@ impl<'a> Board<'a> {
             .clip()
             .focusable(true)
             .key(format!("chart-{}", id.0))
-            .accessibility_label(format!("Chart {} over time", id.0));
+            .accessibility_role(rxui::SemanticRole::Image)
+            .accessibility_label(format!("{chart_name} over time"))
+            .accessibility_description(format!(
+                "{}. {} ms, {clock} clock. Space toggles {}.",
+                if visible_names.is_empty() {
+                    "No visible traces".to_owned()
+                } else {
+                    visible_names.join(", ")
+                },
+                window.span as f64 / 1000.,
+                if matches!(self, Self::Live(_)) {
+                    "freeze"
+                } else {
+                    "playback"
+                },
+            ));
         let active = |side| c.traces.iter().any(|t| t.side == side && c.visible(t));
         let primary = c
             .traces

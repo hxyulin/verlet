@@ -305,7 +305,12 @@ impl Bench {
             .expect("hardware tab")
     }
 
+    pub fn indexed(&self) -> bool {
+        self.ram.is_some()
+    }
+
     pub fn replace(&mut self, key: &str, image: Arc<Image>) {
+        let Some(ram) = &self.ram else { return };
         let path = storage::relative_hint(&self.loaded.path, &image.path);
         self.loaded.file.sources[0]
             .hardware
@@ -318,9 +323,7 @@ impl Bench {
         self.images[key] = Ok(image);
         for (i, s) in self.loaded.file.signals.values().enumerate() {
             if matches!(&s.memory,Some(Memory::Elf(sym)) if sym.image==key) {
-                self.rows[i].review =
-                    resolve(s, &self.images, self.ram.as_ref().expect("indexed bench"))
-                        .unwrap_or_else(Review::Blocked);
+                self.rows[i].review = resolve(s, &self.images, ram).unwrap_or_else(Review::Blocked);
             }
         }
         self.dirty = true;
@@ -389,6 +392,14 @@ impl Bench {
         request.capability = edit.capability.trim().into();
         request.rate_hz = edit.rate.trim().parse().map_err(|_| "Enter a rate in Hz")?;
         request.validate()?;
+        for (j, other) in self.loaded.file.signals.values().enumerate() {
+            if i != j && crate::hardware::paths_conflict(&request.capability, &other.capability) {
+                return Err(format!(
+                    "{} conflicts with {}. Choose another ID.",
+                    request.capability, other.capability
+                ));
+            }
+        }
         if let Some(addr) = &edit.address {
             let address = crate::hardware::parse_address(addr)?;
             request.memory = Some(Memory::Address { address });

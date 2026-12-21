@@ -21,6 +21,11 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn label(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        format!("{name} · {:.8}", self.index.artifact().fingerprint())
+    }
+
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
         let index = Arc::new(ElfIndex::open(&path).map_err(|e| e.to_string())?);
         Ok(Self { path, index })
@@ -194,13 +199,13 @@ struct Item {
 }
 
 pub fn conflict(a: &CapabilityId, b: &CapabilityId) -> bool {
+    paths_conflict(a.as_str(), b.as_str())
+}
+
+pub fn paths_conflict(a: &str, b: &str) -> bool {
     a == b
-        || a.as_str()
-            .strip_prefix(b.as_str())
-            .is_some_and(|s| s.starts_with('.'))
-        || b.as_str()
-            .strip_prefix(a.as_str())
-            .is_some_and(|s| s.starts_with('.'))
+        || a.strip_prefix(b).is_some_and(|s| s.starts_with('.'))
+        || b.strip_prefix(a).is_some_and(|s| s.starts_with('.'))
 }
 
 impl Item {
@@ -358,30 +363,8 @@ impl Desk {
             .collect();
         if let Some(image) = &board.image {
             setup.install(image.clone());
-            setup.browser.existing = tab
-                .work
-                .rows
-                .iter()
-                .filter_map(|row| {
-                    let signal = tab.work.nodes[row.node].signal.as_ref()?;
-                    let Memory::Elf(sym) = &board.origins.get(&signal.id)?.memory else {
-                        return None;
-                    };
-                    Some(browser::Existing {
-                        id: sym.symbol_id,
-                        path: sym.member.clone(),
-                        name: signal.id.to_string(),
-                        rate: row.options.rate_hz.to_string(),
-                        unit: signal
-                            .descriptor
-                            .unit
-                            .as_ref()
-                            .map(ToString::to_string)
-                            .unwrap_or_default(),
-                    })
-                })
-                .collect();
         }
+        setup.browser.refresh_existing(&tab.work);
         self.setup = Some(setup);
     }
 
@@ -472,7 +455,10 @@ impl Desk {
         let request = setup.request(action)?;
         if let Some(id) = setup.session {
             self.extend_probe(id, request)?;
-            self.setup = None;
+            if let Some(setup) = &mut self.setup {
+                setup.browser.applied(&self.tabs[self.current].work);
+            }
+            self.dismiss_picker();
         } else {
             if request.items.len() > remaining {
                 return Err(format!("Only {remaining} watches available"));
@@ -535,6 +521,17 @@ impl Desk {
                     return Err(format!("{id} already identifies a different read"));
                 }
                 index = signal_index(&tab.work, id)?;
+                let signal = tab.work.nodes[index].signal.as_ref().expect("signal index");
+                if signal.descriptor.unit != item.signal.unit {
+                    let unit = signal
+                        .descriptor
+                        .unit
+                        .as_ref()
+                        .map_or_else(|| "no unit".into(), ToString::to_string);
+                    return Err(format!(
+                        "{id} already uses {unit}. Keep that unit or choose another ID."
+                    ));
+                }
                 if let Some(row) = tab.work.row(index) {
                     if row.running() && row.options.rate_hz != item.rate {
                         return Err(format!(
@@ -567,13 +564,15 @@ impl Desk {
         for item in &request.items {
             updated
                 .origins
-                .insert(item.signal.id.clone(), item.origin.clone());
+                .entry(item.signal.id.clone())
+                .or_insert_with(|| item.origin.clone());
         }
-        if request.board.image.is_some() {
-            updated.image = request.board.image.clone();
-        }
-        self.publish_board(sid, session, board);
+        self.publish_board(sid, session, &board);
         let tab = &mut self.tabs[self.current];
+        if let Some(image) = &request.board.image {
+            Arc::make_mut(tab.work.board.as_mut().expect("probe workspace")).image =
+                Some(image.clone());
+        }
         request.apply(&mut tab.work, &self.pump)?;
         let index = signal_index(&tab.work, &request.items[0].signal.id)?;
         tab.search.clear();
@@ -582,12 +581,17 @@ impl Desk {
         Ok(())
     }
 
-    pub fn publish_board(&mut self, sid: SessionId, session: Session, board: Arc<Board>) {
+    pub fn publish_board(&mut self, sid: SessionId, session: Session, board: &Board) {
         // Discovery order is append-only. Existing raw indices stay valid in all views.
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.work.session = session.clone();
-            tab.work.board = Some(board.clone());
+            // The catalog is shared. Keep the ELF that this tab opened.
+            let local = Arc::make_mut(tab.work.board.as_mut().expect("probe workspace"));
+            local.origins.clone_from(&board.origins);
             tab.work.nodes = model::discover(&session);
+            if let Some(setup) = &mut tab.symbols {
+                setup.browser.refresh_existing(&tab.work);
+            }
             tab.tree = tree(&tab.work.nodes, &tab.search);
             if let Some(i) = tab.selected {
                 tab.highlight(i);

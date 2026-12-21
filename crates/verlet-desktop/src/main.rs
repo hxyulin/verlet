@@ -211,7 +211,8 @@ impl Tab {
 }
 
 struct Desk {
-    appearance: rxui::ThemeMode,
+    // RXUI uses None for an explicit theme, here High contrast.
+    appearance: Option<rxui::ThemeMode>,
     watch_warning: Option<view::WatchWarning>,
     formula: Option<view::Editor>,
     analysis: Option<view::Inspection>,
@@ -239,7 +240,7 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
-            appearance: rxui::ThemeMode::System,
+            appearance: Some(rxui::ThemeMode::System),
             runtime,
             pump,
             tabs,

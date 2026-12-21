@@ -8,33 +8,37 @@ use crate::{
     },
 };
 use rxui::{
-    ChoiceEvent, Element, FocusHandle, IntoElement, Key, KeyInput, KeyboardKey, PointerInput,
-    TextChangeEvent, TextOverflow, button, choice, column, select_keyed, text_input, virtual_list,
+    AccessibilityHandle, ChoiceEvent, Element, FocusHandle, IntoElement, Key, KeyInput,
+    KeyboardKey, PointerInput, SemanticRole, TextChangeEvent, TextOverflow, button, choice, column,
+    select_keyed, text_input, virtual_list,
 };
 
 const HEIGHT: f32 = 26.;
 
 impl Setup {
     pub(super) fn symbol_panel(&self, cx: Ui<'_, '_>, focus: FocusHandle) -> Element {
-        let mut pane = panel()
-            .padding(8.)
-            .gap(7.)
-            .background(C::Surface)
-            .child(
-                line()
-                    .fill_width()
-                    .child(
-                        quiet("Capabilities")
-                            .key("show-capabilities")
-                            .on_click(cx.listener(|app, _, _| app.active().show_symbols = false)),
-                    )
-                    .child(spacer())
-                    .child(quiet("Address").on_click(cx.listener(|app, _, _| {
-                        app.add_signal();
-                        app.setup.as_mut().unwrap().manual = true;
-                    }))),
-            )
-            .child(self.symbol_tree(cx, Some(focus)));
+        let mut pane = panel().padding(8.).gap(7.).background(C::Surface).child(
+            line()
+                .fill_width()
+                .child(
+                    quiet("Capabilities")
+                        .key("show-capabilities")
+                        .on_click(cx.listener(|app, _, _| app.active().show_symbols = false)),
+                )
+                .child(spacer())
+                .child(quiet("Address").on_click(cx.listener(|app, _, _| {
+                    app.add_signal();
+                    app.setup.as_mut().unwrap().manual = true;
+                }))),
+        );
+        if let Some(image) = &self.image {
+            pane = pane.child(rxui::tooltip(
+                cx,
+                small(image.label()).text_overflow(TextOverflow::Ellipsis),
+                image.path.display().to_string(),
+            ));
+        }
+        pane = pane.child(self.symbol_tree(cx, Some(focus)));
         if let Some(e) = &self.error {
             pane = pane.child(small(e.clone()).color(C::Danger));
         }
@@ -135,6 +139,7 @@ impl Setup {
             );
         }
         let rows = &page.rows;
+        let active = AccessibilityHandle::new();
         let list = virtual_list(rows.len(), HEIGHT, &self.scroll, cx, |i| {
             let n = &rows[i];
             let checked = n.field.as_ref().is_some_and(|f| b.index(f).is_some());
@@ -167,6 +172,9 @@ impl Setup {
             let mut row = button(entry)
                 .variant(rxui::ButtonVariant::Quiet)
                 .key(format!("field-{i}"))
+                .accessibility_role(SemanticRole::TreeItem)
+                .accessibility_label(n.field.as_ref().map_or(&n.label, |f| &f.full).clone())
+                .accessibility_level(n.depth + 1)
                 .fill_width()
                 .height(HEIGHT - 1.)
                 .padding_x(4.)
@@ -181,16 +189,39 @@ impl Setup {
                         s.click_symbol(i, shift)
                     }
                 }));
-            if b.focus == Some(i) {
-                row = row.background(C::RowSelectedInactive);
+            if n.branch {
+                // RXUI dispatches Expand and Collapse only when the state will change.
+                row = row
+                    .accessibility_expanded(n.expanded)
+                    .on_semantic_action(cx.listener(move |app, _, _| {
+                        if let Some(s) = app.picker_mut() {
+                            s.click_symbol(i, false);
+                        }
+                    }));
+            } else if n.field.is_some() {
+                row = row.accessibility_checked(checked);
             }
-            rxui::tooltip(cx, row, n.detail.clone())
+            if b.focus == Some(i) {
+                row = row
+                    .background(C::RowSelectedInactive)
+                    .accessibility_handle(active.clone());
+            }
+            // A different field can occupy this slot after filtering or expansion.
+            rxui::tooltip(cx, row, n.detail.clone()).key(format!("{}:{:?}", n.id, n.path))
         })
         .fill_width()
         .fill_height()
         .into_element()
         .focusable(true)
         .key("symbol-tree")
+        .accessibility_role(SemanticRole::Tree)
+        .accessibility_label("ELF symbols")
+        .accessibility_active_descendant(active)
+        .accessibility_description(if self.rebind.is_some() {
+            "Use arrow keys to navigate and Space to choose a field."
+        } else {
+            "Use arrow keys to navigate, Space to check a field and Shift-Space to select a range."
+        })
         .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
             let Some(s) = app.picker_mut() else { return };
             let b = &mut s.browser;
@@ -257,12 +288,13 @@ impl Setup {
                 && count > PAGE
             {
                 let mut nav = line().fill_width().gap(4.);
-                for (label, pos) in [
-                    ("‹", start.saturating_sub(PAGE)),
-                    ("›", start.saturating_add(PAGE)),
+                for (label, action, pos) in [
+                    ("‹", "Previous elements", start.saturating_sub(PAGE)),
+                    ("›", "Next elements", start.saturating_add(PAGE)),
                 ] {
                     nav = nav.child(
                         quiet(label)
+                            .accessibility_label(action)
                             .disabled(pos == start || pos >= count)
                             .on_click(
                                 cx.listener(move |app, _, cx| app.jump_symbol(Some(pos), cx)),
@@ -331,7 +363,15 @@ impl Setup {
             let input = |label: &'static str, value: &str, get: fn(&mut Pick) -> &mut String| {
                 text_input(value.to_owned())
                     .placeholder(label)
-                    .accessibility_label(label)
+                    .accessibility_label(format!(
+                        "{} for {}",
+                        if label == "Hz" {
+                            "Rate in hertz"
+                        } else {
+                            label
+                        },
+                        p.field.full
+                    ))
                     .on_change(cx.listener(move |app, e: &TextChangeEvent, _| {
                         let setup = app.setup.as_mut().unwrap();
                         if let Some(p) = setup.browser.picks.get_mut(i) {
@@ -350,6 +390,7 @@ impl Setup {
             );
             list = list.child(
                 column()
+                    .key(format!("{}:{:?}", p.field.id, p.field.path))
                     .fill_width()
                     .flex_shrink(0.)
                     .child(rxui::tooltip(
@@ -366,7 +407,10 @@ impl Setup {
                             .child(input("Hz", &p.rate, |p| &mut p.rate).width(56.))
                             .child(
                                 quiet("×")
-                                    .accessibility_label("Remove field")
+                                    .accessibility_label(format!(
+                                        "Remove {} from selection",
+                                        p.field.full
+                                    ))
                                     .padding_x(4.)
                                     .on_click(cx.listener(move |app, _, _| {
                                         app.setup.as_mut().unwrap().browser.picks.remove(i);

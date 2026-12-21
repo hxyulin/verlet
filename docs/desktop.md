@@ -51,10 +51,21 @@ as the CLI and adds `drive.status` for the [States view](states.md) and joint
 angles for the [Model view](model.md). It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
-**Workspace → Appearance** switches all tabs between **System**, **Light**
-and **Dark**. Verlet starts in **System** each time and follows the OS
-appearance and high contrast settings. Workspace files keep their trace
-colors across themes.
+**Workspace → Appearance** switches all tabs between **System**, **Light**,
+**Dark** and **High contrast**. Verlet starts in **System** each time and
+follows the OS appearance and high contrast settings. Choose **High contrast**
+to force it for this run. Workspace files keep their trace colors across themes.
+
+RXUI exposes the native controls through AccessKit. In the Symbols tree,
+expand a branch or activate a readable field to toggle its check. Use the
+field's full name and checked state when navigating with assistive software.
+Only mounted rows appear in the tree. Search or scroll to bring more into
+view and look up controls again after filtering. In **Review selection**,
+each ID, unit and rate input names the field it edits.
+
+Focus a chart for its visible trace names, clock and time span. Each trace's
+description includes its sample or gap information when available. The
+Watches table shows the latest live values even when the chart is frozen.
 
 - Use Cmd/Ctrl+F to search the open browser. Try `config.kp` and **Read once**,
   or `sim.counter` and **Plot** to see an exact 64-bit counter.

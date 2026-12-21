@@ -187,15 +187,7 @@ impl Setup {
                         })),
                 )
                 .child(grow(
-                    small(
-                        image
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string(),
-                    )
-                    .text_overflow(TextOverflow::Ellipsis),
+                    small(image.label()).text_overflow(TextOverflow::Ellipsis),
                 ));
         } else {
             source = source.child(spacer());
@@ -289,21 +281,19 @@ impl Setup {
             self.selected.is_none() || bulk && n == 0
         };
         let target = self.browser.target;
+        let title = if self.rebind.is_some() {
+            "Rebind signal"
+        } else if adding {
+            "Add signals"
+        } else {
+            "Connect probe"
+        };
         let mut content = column().fill_width().padding(14.).gap(10.).child(
-            dialog_header()
-                .child(heading(if self.rebind.is_some() {
-                    "Rebind signal"
-                } else if adding {
-                    "Add signals"
-                } else {
-                    "Connect probe"
-                }))
-                .child(spacer())
-                .child(
-                    quiet("Cancel")
-                        .key("cancel-probe")
-                        .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
-                ),
+            dialog_header().child(heading(title)).child(spacer()).child(
+                quiet("Cancel")
+                    .key("cancel-probe")
+                    .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
+            ),
         );
         if self.busy.is_some() || self.picker.is_some() {
             content = content.child(small("Opening…"));
@@ -355,6 +345,7 @@ impl Setup {
             );
         }
         modal(content)
+            .accessibility_label(title)
             .width(if bulk { 890. } else { 614. })
             .key("probe-setup")
             .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))

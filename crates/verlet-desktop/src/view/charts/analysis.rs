@@ -181,6 +181,7 @@ impl Inspection {
             }
         }
         modal(content)
+            .accessibility_label(format!("Analyze {}", self.title))
             .width(840.)
             .key("analysis")
             .on_dismiss(cx.listener(|app, _, _| app.analysis = None))
@@ -218,6 +219,7 @@ impl Inspection {
             controls = controls.child(grow(
                 column().gap(4.).child(small(name)).child(
                     text_input(self.fields[i].clone())
+                        .accessibility_label(name)
                         .key(format!("setting-{i}"))
                         .fill_width()
                         .placeholder(if i == 2 { "0" } else { "Auto" })

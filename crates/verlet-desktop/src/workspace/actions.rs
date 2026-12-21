@@ -34,6 +34,9 @@ impl Desk {
     }
 
     pub fn review_workspace(&mut self, cx: &mut Context<'_, Self>) {
+        if self.opening.is_some() {
+            return;
+        }
         let Some(active) = self.board() else { return };
         if !matches!(active, Active::Live(w) if w.board.is_some()) {
             self.rebind_workspace();
@@ -90,7 +93,13 @@ impl Desk {
         let dialog = FileDialog::new().title("Locate firmware ELF");
         match cx.pick_file(dialog, move |app, result, cx| {
             app.dashboard.dialog = None;
-            if !same_tab(Some(&token), app.document_token()) {
+            if app.opening.is_some()
+                || !app
+                    .dashboard
+                    .benches
+                    .iter()
+                    .any(|b| Arc::ptr_eq(&b.token, &token))
+            {
                 return;
             }
             match result {
@@ -99,7 +108,11 @@ impl Desk {
                         move || crate::hardware::Image::indexed(path),
                         move |app, result, _| {
                             app.opening = None;
-                            let Some(b) = app.bench_mut().filter(|b| Arc::ptr_eq(&b.token, &token))
+                            let Some(b) = app
+                                .dashboard
+                                .benches
+                                .iter_mut()
+                                .find(|b| Arc::ptr_eq(&b.token, &token))
                             else {
                                 return;
                             };

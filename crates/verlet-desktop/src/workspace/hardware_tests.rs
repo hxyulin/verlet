@@ -241,6 +241,53 @@ fn restore_watch_save_replay_and_share_one_session() {
 }
 
 #[test]
+fn sharing_a_probe_preserves_each_tabs_elf() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = fixture(dir.path());
+    let mut d = desk();
+    d.show_bench(Bench::open(l.clone()).unwrap());
+    let id = attach(&mut d, "two-images");
+    d.add_signal();
+    let first = d.setup.take().unwrap().image.unwrap();
+    fs::write(dir.path().join("app.elf"), [ELF, &[0]].concat()).unwrap();
+    let mut other = Bench::open(l).unwrap();
+    for i in 0..2 {
+        other.accept(i);
+        other.edit(i);
+        other.editing.as_mut().unwrap().capability = format!("next.motor{i}");
+        other.apply_edit().unwrap();
+    }
+    d.show_bench(other);
+    d.reuse_bench(id).unwrap();
+    d.add_signal();
+    let second = d.setup.take().unwrap().image.unwrap();
+    assert_ne!(first.label(), second.label());
+    d.current = 0;
+    d.add_signal();
+    assert!(Arc::ptr_eq(&first, &d.setup.take().unwrap().image.unwrap()));
+    assert_eq!(d.tabs[0].work.session.capabilities().count(), 4);
+    d.runtime.shutdown().unwrap();
+}
+
+#[test]
+fn offline_edit_rejects_conflicting_paths_before_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Bench::open(fixture(dir.path())).unwrap();
+    let before = b.loaded.file.signals.clone();
+    b.edit(1);
+    for id in [
+        "motor.left.current",
+        "motor.left",
+        "motor.left.current.value",
+    ] {
+        b.editing.as_mut().unwrap().capability = id.into();
+        assert!(b.apply_edit().unwrap_err().contains("conflicts"));
+        assert_eq!(b.loaded.file.signals, before);
+        assert!(!b.dirty);
+    }
+}
+
+#[test]
 fn partial_restore_does_not_bind_a_skipped_id_on_the_shared_session() {
     let dir = tempfile::tempdir().unwrap();
     let l = fixture(dir.path());
@@ -428,6 +475,22 @@ fn native_controls_for_hardware_workspaces() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
+    let mut invalid = Loaded::open(path.clone()).unwrap();
+    invalid.file.sources[0].hardware.as_mut().unwrap().chip = "unknown-chip".into();
+    ui.runtime()
+        .update(|cx| root.update(cx, |app, _| app.show_bench(Bench::loading(invalid))));
+    ui.render().unwrap();
+    assert!(ui.element("rebind-0").unwrap().is_none());
+    assert!(ui.click("close-bench").unwrap());
+    let bad_path = dir.path().join("unknown.verlet.toml");
+    fs::write(&bad_path, EXAMPLE.replace("STM32H723VG", "unknown-chip")).unwrap();
+    ui.runtime()
+        .update(|cx| root.update(cx, |app, cx| app.load_dashboard(bad_path, false, cx)));
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert!(ui.read(|d| d.bench().unwrap().error.is_some()));
+    assert!(ui.semantics("edit-0").unwrap().unwrap().disabled);
+    assert!(ui.click("close-bench").unwrap());
     ui.runtime()
         .update(|cx| root.update(cx, |app, cx| app.load_dashboard(path.clone(), false, cx)));
     finish(&mut ui);

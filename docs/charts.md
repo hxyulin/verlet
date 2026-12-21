@@ -223,9 +223,12 @@ no trigger. Workspace files store neither the settings nor the capture.
 - Each trace completes when that stream delivers an observation past the
   end of the window. Verlet compares source timestamps only, so late or
   batched delivery of one stream does not change what another keeps.
-- **Before** plus **After** can be at most 10 s, and at most 10,000
-  events at the watch rate. A burst beyond that keeps the first 10,000
-  events of a trace.
+- **Before** plus **After** can be at most 10 s. Each captured watch must
+  fit 10,000 events at its requested rate, counting both endpoints. At
+  1 kHz, a 9,999 ms window fits exactly. A burst beyond the limit keeps
+  the first 10,000 events of a trace.
+- If you remove or replace the trigger watch, rearm before capturing again.
+  A replacement watch cannot display samples from its previous reader.
 - Formulas recalculate from the captured inputs. Measure, Analyze and the
   [desktop snapshot](desktop-ipc.md) read the frozen window as usual.
 

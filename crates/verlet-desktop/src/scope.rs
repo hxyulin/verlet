@@ -42,6 +42,8 @@ pub struct Scope {
     /// The settings last armed, for Rearm and Edit.
     pub last: Option<Draft>,
     job: Option<Arc<Mutex<Job>>>,
+    // Node indices survive a rate or binding change. Keep the reader identity too.
+    readers: Vec<(Index, Arc<()>)>,
     pub capture: Option<(Hit, Acquisition)>,
     /// The tab is frozen on the capture.
     pub shown: bool,
@@ -97,7 +99,13 @@ impl Workspace {
             Edge::new(draft.slope, level, hysteresis)?
         };
         let span = Span::new(micros(before)?, micros(after)?)?;
-        span.fit(row.options.rate_hz)?;
+        for trace in self
+            .rows
+            .iter()
+            .filter(|r| r.running() && r.clock == row.clock)
+        {
+            span.fit(trace.options.rate_hz)?;
+        }
         Ok((edge, span))
     }
 
@@ -107,23 +115,30 @@ impl Workspace {
         let (edge, span) = self.plan(&draft)?;
         let source = self.row(draft.node).expect("planned row");
         let clock = source.clock;
-        let tap = |row: &Row| Some((row.node, Arc::downgrade(row.buffer()?)));
+        let mut readers = Vec::new();
+        let mut tap = |row: &Row| {
+            let buffer = row.buffer()?;
+            readers.push((row.node, row.live.generation.clone()));
+            Some((row.node, Arc::downgrade(buffer)))
+        };
+        let source = tap(source).expect("running row");
         let others = self
             .rows
             .iter()
             .filter(|r| r.node != draft.node && r.clock == clock)
             .filter_map(tap)
             .collect();
-        let job = Job::armed(edge, span, clock, tap(source).expect("running row"), others);
+        let job = Job::armed(edge, span, clock, source, others);
         let job = Arc::new(Mutex::new(job));
         pump.capture(&job)?;
         if self.trigger.shown {
-            self.leave_capture();
+            self.follow();
         }
         draft.error = None;
         *self.trigger = Scope {
             last: Some(draft),
             job: Some(job),
+            readers,
             ..Default::default()
         };
         Ok(())
@@ -146,17 +161,13 @@ impl Workspace {
 
     pub fn clear_trigger(&mut self) {
         if self.trigger.shown {
-            self.leave_capture();
+            self.follow();
         }
         *self.trigger = Scope::default();
     }
 
     /// Collect a finished job. Call for background tabs too.
     pub fn settle_trigger(&mut self) {
-        if self.trigger.shown && !self.frozen {
-            // The tab resumed live data by other means.
-            self.restore_span();
-        }
         let Some(job) = &self.trigger.job else {
             return;
         };
@@ -180,9 +191,28 @@ impl Workspace {
 
     /// Freeze the tab on the capture and mark the trigger sample.
     pub fn show_capture(&mut self) {
-        let Some((_, capture)) = &self.trigger.capture else {
+        let Some((_, capture)) = &mut self.trigger.capture else {
             return;
         };
+        for (node, generation) in &self.trigger.readers {
+            if self
+                .rows
+                .iter()
+                .any(|r| r.node == *node && Arc::ptr_eq(&r.live.generation, generation))
+            {
+                continue;
+            }
+            if self.trigger.last.as_ref().is_some_and(|d| d.node == *node) {
+                self.trigger.capture = None;
+                self.trigger.note = Some("The trigger watch changed. Rearm to capture again.");
+                return;
+            }
+            if let Some(trace) = capture.traces.iter_mut().find(|t| t.node == *node) {
+                trace.tail = crate::acquire::Tail::Replaced;
+                trace.snapshot = Snapshot::new(Arc::default());
+                trace.snapshot.end = End::Frozen;
+            }
+        }
         let anchor = capture.anchor;
         let end = capture.end_us;
         let span = (end - capture.start_us).clamp(MIN_SPAN, WINDOW_US);
@@ -224,12 +254,7 @@ impl Workspace {
         self.trigger.shown = true;
     }
 
-    fn leave_capture(&mut self) {
-        self.follow();
-        self.restore_span();
-    }
-
-    fn restore_span(&mut self) {
+    pub(super) fn restore_span(&mut self) {
         self.trigger.shown = false;
         if let Some([previous, applied]) = self.trigger.restore.take()
             && self.span == applied

@@ -160,9 +160,16 @@ impl Compare {
     /// Absent while any evidence row is not watched.
     pub fn found(&self, work: &Workspace) -> Option<Arc<Found>> {
         let fields = self.fields.as_ref()?;
+        let response = work.row(fields.response)?;
         let inputs = std::iter::once(&fields.response)
             .chain(&fields.rest)
-            .map(|&index| work.row(index).map(|r| r.visible().clone()))
+            .map(|&index| {
+                let row = work.row(index)?;
+                (row.binding == response.binding
+                    && row.clock == response.clock
+                    && row.options.rate_hz == response.options.rate_hz)
+                    .then(|| row.visible().clone())
+            })
             .collect::<Option<Vec<_>>>()?;
         let mut cache = self.cache.borrow_mut();
         if let Some((cached, found)) = &*cache

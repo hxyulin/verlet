@@ -19,6 +19,14 @@ and current charts. Choose **+ Trace** on the speed chart and select current
 to overlay it on the right axis. **Freeze** holds the charts while **Latest**
 keeps updating. Choose **Live** to follow incoming samples again.
 
+To [capture a crossing](charts.md#capture-on-a-trigger), click the speed
+trace name, choose **Trigger…**, set the rising level to `10` and choose
+**Arm**. Choose **Live** to resume or **Rearm** to capture another crossing.
+
+Choose **Tune** to [compare PI gains](parameter-tuning.md#compare-with-a-pinned-trial).
+Pin a complete trial, apply a different gain and compare settling time and
+overshoot once the next complete trial appears.
+
 Shift-drag across a plot to [measure an interval](desktop.md#measure-a-time-interval).
 Choose **More** to compare traces and pin statistics below the charts.
 Choose **Done**, then click the speed trace and choose **Transform → Mean ·

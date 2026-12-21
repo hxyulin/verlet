@@ -79,12 +79,25 @@ fn time(event: &WatchEvent) -> u64 {
 }
 
 /// The companion sample of the same parent observation.
-fn at(events: &[WatchEvent], us: u64) -> Option<&Value> {
+fn at(events: &[WatchEvent], us: u64, previous: Option<u64>) -> Option<&Value> {
     let index = events.partition_point(|e| time(e) < us);
-    match events.get(index)? {
-        WatchEvent::Sample(s) if s.time_us == us => Some(&s.value),
-        _ => None,
+    let WatchEvent::Sample(sample) = events.get(index)? else {
+        return None;
+    };
+    if sample.time_us != us || events.get(index + 1).is_some_and(|e| time(e) == us) {
+        return None;
     }
+    // Readers can join a subscription at different positions. Check each
+    // sequence against its own predecessor, not the response sequence.
+    if let Some(previous) = previous {
+        let WatchEvent::Sample(prior) = events.get(index.checked_sub(1)?)? else {
+            return None;
+        };
+        if prior.time_us != previous || prior.sequence.checked_add(1) != Some(sample.sequence) {
+            return None;
+        }
+    }
+    Some(&sample.value)
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -113,9 +126,14 @@ fn count(value: &Value) -> Option<u64> {
     }
 }
 
-/// A counter of any width may wrap to zero.
-fn follows(previous: u64, next: u64) -> bool {
-    next == previous.wrapping_add(1) || (next == 0 && previous != 0)
+fn next_marker(value: &Value) -> Option<u64> {
+    match *value {
+        Value::U8(n) => Some(n.wrapping_add(1).into()),
+        Value::U16(n) => Some(n.wrapping_add(1).into()),
+        Value::U32(n) => Some(n.wrapping_add(1).into()),
+        Value::U64(n) => Some(n.wrapping_add(1)),
+        _ => None,
+    }
 }
 
 struct Frame {
@@ -124,6 +142,7 @@ struct Frame {
     value: f64,
     command: f64,
     marker: u64,
+    next_marker: u64,
     changed: bool,
 }
 
@@ -172,17 +191,20 @@ pub fn extract(columns: &Columns<'_>) -> Vec<Trial> {
         }
         let frame = match event {
             WatchEvent::Sample(sample) => (|| {
+                let prior_us = previous.as_ref().map(|p| p.time_us);
                 gains.clear();
                 for column in columns.gains {
-                    gains.push(number(at(column, us)?)?);
+                    gains.push(number(at(column, us, prior_us)?)?);
                 }
+                let marker = at(columns.marker, us, prior_us)?;
                 Some(Frame {
                     time_us: us,
                     sequence: sample.sequence,
                     value: number(&sample.value)?,
-                    command: number(at(columns.command, us)?)?,
-                    marker: count(at(columns.marker, us)?)?,
-                    changed: match at(columns.changed, us)? {
+                    command: number(at(columns.command, us, prior_us)?)?,
+                    marker: count(marker)?,
+                    next_marker: next_marker(marker)?,
+                    changed: match at(columns.changed, us, prior_us)? {
                         Value::Bool(b) => *b,
                         other => count(other)? != 0,
                     },
@@ -214,7 +236,7 @@ pub fn extract(columns: &Columns<'_>) -> Vec<Trial> {
             current => {
                 let stepped = prior
                     .as_ref()
-                    .filter(|p| follows(p.marker, frame.marker))
+                    .filter(|p| p.next_marker == frame.marker)
                     .map(|p| us - p.time_us);
                 if let Some(current) = current {
                     current.ended = stepped.is_some();

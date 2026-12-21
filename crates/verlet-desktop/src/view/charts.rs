@@ -418,7 +418,9 @@ impl<'a> Board<'a> {
             });
         let dual = c.axis(Side::Right).is_some();
         let mut legend = grow(line().height(28.).gap(8.).scroll_x());
-        let mut series = Vec::new();
+        // Paint the reference first so it never obscures a matching live trace.
+        let mut series = self.reference_series(c, cx);
+        let references = series.len();
         let mut visible_names = Vec::new();
         let chart_name = c.name();
         let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
@@ -609,7 +611,6 @@ impl<'a> Board<'a> {
             }
             legend = legend.child(entry);
         }
-        series.extend(self.reference_series(c, cx));
         let mut plot = Plot::new(
             series,
             window,
@@ -618,6 +619,11 @@ impl<'a> Board<'a> {
             cursor,
         );
         plot.guides = self.guides(c, view, &plot, cx);
+        if let Some(guides) = &mut plot.guides {
+            for (index, _) in &mut guides.points {
+                *index += references;
+            }
+        }
         let (left_axis, right_axis) = (plot.left, plot.right);
         let mut title = line()
             .gap(7.)

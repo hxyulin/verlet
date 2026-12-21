@@ -226,8 +226,37 @@ fn the_tune_tab_pins_from_its_watch_rows() {
     let work = &mut desk.active().work;
     let frozen = work.compare.found(work).unwrap();
     assert_eq!(frozen.latest, found.latest);
+
+    // Capture a complete preceding trial plus the next rising edge. The
+    // trigger pins a time, independently of the trial pinned for comparison.
+    work.follow();
+    let speed = work.compare.response().unwrap();
+    let mut draft = crate::scope::Draft::new(speed);
+    draft.fields = ["9", "0.5", "2000", "50"].map(String::from);
+    desk.tabs[0].work.arm(draft, &desk.pump).unwrap();
+    crate::tests::until(&mut desk, |w| w.trigger.shown);
+    let work = &mut desk.tabs[0].work;
+    let (_, capture) = work.trigger.capture.as_ref().unwrap();
+    assert_eq!(capture.traces.len(), 6);
+    assert_eq!(
+        work.charts.pinned,
+        Some((capture.anchor.clock, capture.anchor.time_us))
+    );
+    let comparison = work.compare.found(work).unwrap();
+    assert!(comparison.latest.is_some() && !comparison.overlay.is_empty());
+    assert!(Arc::ptr_eq(work.compare.pinned().unwrap(), &pinned));
+    work.follow();
+    assert_eq!(work.span, 5_000_000);
+    assert!(!work.trigger.shown);
     work.compare.unpin();
     assert!(work.compare.found(work).unwrap().overlay.is_empty());
+
+    // Showing an old capture cannot put its samples on a replacement reader.
+    let faster = verlet_core::WatchOptions::new(200).binding("telemetry".parse().unwrap());
+    work.watch(speed, faster, false, &desk.pump).unwrap();
+    assert!(work.compare.found(work).is_none());
+    work.show_capture();
+    assert!(!work.frozen && work.trigger.capture.is_none() && work.trigger.note.is_some());
 
     // Without the evidence rows there is nothing to compare.
     let trial = work.nodes.iter().position(|n| n.path == MARKER).unwrap();

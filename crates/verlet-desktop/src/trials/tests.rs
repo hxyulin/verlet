@@ -300,6 +300,35 @@ fn missing_or_reordered_observations_exclude_only_their_trials() {
     gap(&mut fields[3], 2_000_000);
     assert_eq!(states(&trials(&fields))[1], State::Interrupted);
 
+    // A companion can have a discontinuity even with every timestamp present.
+    let mut fields = clean.clone();
+    let WatchEvent::Sample(gain) = &mut fields[3][at(2_000_000)] else {
+        panic!()
+    };
+    gain.sequence += 1;
+    assert_eq!(states(&trials(&fields))[1], State::Interrupted);
+    let mut fields = clean.clone();
+    let repeated = fields[4][at(2_000_000)].clone();
+    fields[4].insert(at(2_000_000), repeated);
+    assert_eq!(states(&trials(&fields))[1], State::Interrupted);
+
+    // A counter reset is not a wrap unless the previous value was the type's maximum.
+    let mut fields = clean.clone();
+    for event in &mut fields[2][at(3_000_000)..] {
+        let WatchEvent::Sample(sample) = event else {
+            panic!()
+        };
+        let Value::U32(n) = &mut sample.value else {
+            panic!()
+        };
+        *n -= 2;
+    }
+    assert_eq!(
+        states(&trials(&fields))[1..4],
+        [State::Interrupted, State::Partial, State::Complete]
+    );
+    assert_eq!(next_marker(&Value::U32(u32::MAX)), Some(0));
+
     // Losing the first sample of trial 2 hides both boundaries.
     let mut fields = clean.clone();
     for events in &mut fields {

@@ -52,8 +52,11 @@ angles for the [Model view](model.md). It opens no USB devices. The two plots sh
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
 Choose **Tune** for a separate [PI tuning demo](parameter-tuning.md).
-Edit the gains in **Parameters** and choose **Apply** to change the next
-control update. The standard demo exposes read-only gains.
+When the first complete trial appears, choose **Pin trial** below the
+speed chart. Edit the gains in **Parameters** and choose **Apply**. The
+[comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows
+the reference and the latest complete trial. The standard demo exposes
+read-only gains.
 
 **Workspace → Appearance** switches all tabs between **System**, **Light**,
 **Dark** and **High contrast**. Verlet starts in **System** each time and
@@ -190,6 +193,10 @@ just the overlay. Use the curved arrow to undo a chart edit.
 - Click a colored line to hide just that trace. Click the name to rename,
   recolor, solo, move, copy or remove it. Solo again restores the previous
   visibility. **Move** to **New chart** splits a trace out of an overlay.
+- On a running raw trace, choose **Trigger…** from the name menu. Set a
+  rising or falling edge and the time to keep on each side, then choose
+  **Arm**. The tab [freezes on the crossing](charts.md#capture-on-a-trigger)
+  while acquisition and recording continue.
 - Open the chart menu to rename, duplicate, reorder, resize, maximize
   or remove the chart. Clear a name and choose **Set** to restore its default.
 - A stopped trace stays at its original timestamps. In a moving overlay it

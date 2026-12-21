@@ -48,10 +48,13 @@ impl Span {
     /// shorter window.
     pub fn fit(self, rate_hz: u32) -> Result<(), String> {
         let total = u128::from(self.pre_us + self.post_us);
-        if total * u128::from(rate_hz) > LIMIT as u128 * 1_000_000 {
+        // Both endpoints count. Exactly LIMIT periods contain LIMIT + 1 samples.
+        let maximum = LIMIT as u128 * 1_000_000 - 1;
+        if total * u128::from(rate_hz) > maximum {
+            let us = maximum / u128::from(rate_hz);
             return Err(format!(
                 "At {rate_hz} Hz, before plus after can be at most {} ms.",
-                LIMIT as u128 * 1000 / u128::from(rate_hz)
+                us as f64 / 1000.
             ));
         }
         Ok(())
@@ -307,7 +310,7 @@ enum State {
         source: Tap,
         others: Vec<Tap>,
         /// Events of the source reader already examined.
-        seen: Option<u64>,
+        seen: u64,
     },
     Collecting(Hit, Capture),
     Finished,
@@ -325,21 +328,20 @@ pub struct Job {
 fn detect(
     detector: &mut Detector,
     buffer: &Weak<Mutex<History>>,
-    seen: &mut Option<u64>,
+    seen: &mut u64,
 ) -> Result<Option<Hit>, &'static str> {
     let Some(buffer) = buffer.upgrade() else {
         return Err("The trigger watch stopped.");
     };
     let history = buffer.lock().expect("desktop history poisoned");
     let first = history.total - history.events.len() as u64;
-    let from = match seen.replace(history.total) {
-        None => history.events.len(),
+    let from = match mem::replace(seen, history.total) {
         // Evicted events are lost to the detector like any other gap.
-        Some(seen) if seen < first => {
+        seen if seen < first => {
             detector.reset();
             0
         }
-        Some(seen) => (seen - first) as usize,
+        seen => (seen - first) as usize,
     };
     for event in history.events.range(from..) {
         if let Some(hit) = detector.feed(Event::from(event)) {
@@ -361,6 +363,10 @@ impl Job {
         source: Tap,
         others: Vec<Tap>,
     ) -> Self {
+        // The pump may drain a complete crossing before its first pass over this job.
+        let seen = source.1.upgrade().map_or(0, |buffer| {
+            buffer.lock().expect("desktop history poisoned").total
+        });
         Self {
             state: State::Armed {
                 detector: Detector::new(edge),
@@ -368,7 +374,7 @@ impl Job {
                 clock,
                 source,
                 others,
-                seen: None,
+                seen,
             },
             outcome: None,
         }
@@ -560,10 +566,11 @@ mod tests {
         assert!(Span::new(WINDOW_US, 1).is_err());
         assert!(Span::new(WINDOW_US, 0).is_ok());
         let second = Span::new(500_000, 500_000).unwrap();
-        assert!(second.fit(10_000).is_ok());
+        assert!(second.fit(9_999).is_ok());
+        assert!(second.fit(10_000).is_err());
         assert_eq!(
             second.fit(20_000).unwrap_err(),
-            "At 20000 Hz, before plus after can be at most 500 ms."
+            "At 20000 Hz, before plus after can be at most 499.999 ms."
         );
         assert!(Span::new(WINDOW_US, 0).unwrap().fit(u32::MAX).is_err());
 
@@ -750,7 +757,7 @@ mod tests {
             tap(0, &source),
             vec![tap(1, &other)],
         );
-        assert!(!job.advance());
+        // Include the first batch after arming, even if it contains the entire edge.
         for events in sawtooth().chunks(chunk) {
             push(&source, events.iter().cloned());
             push(&other, events.iter().cloned());

@@ -466,6 +466,7 @@ impl Workspace {
     }
 
     pub fn follow(&mut self) {
+        self.restore_span();
         self.charts.invalidate();
         for row in &mut self.rows {
             row.frozen = None;

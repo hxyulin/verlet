@@ -64,7 +64,9 @@ cargo run -p verlet-desktop -- run.mcap
 
 Choose a new filename for each run. Omit `--count` and press Ctrl-C to
 finish an interactive capture. Replay works offline without an ELF or a
-mock target. The [recording guide](recording.md) covers the Rust API,
+mock target. If you apply parameters while recording, CLI replay shows the
+[recorded writes](recording.md#recorded-writes) and their outcomes without
+sending any commands to the target. The [recording guide](recording.md) covers the Rust API,
 clock domains, file limits and failure handling.
 
 ## Inspect a hardware layout

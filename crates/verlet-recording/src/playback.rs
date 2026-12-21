@@ -86,9 +86,9 @@ impl Recording {
         let mut streams = Vec::new();
         let mut events = Vec::new();
         let mut changes = Vec::new();
-        let mut unrecognized = 0;
+        let mut unrecognized = 0usize;
         // The one events channel and the journal sequence its next entry must carry.
-        let mut journal: Option<(u16, Option<u64>)> = None;
+        let mut journal: Option<(u16, u64)> = None;
         let mut start = None;
         let mut last = 0;
         let mut bytes = 0;
@@ -104,7 +104,7 @@ impl Recording {
             }
             let schema = m.channel.schema.as_ref();
             if m.channel.topic == EVENT_TOPIC || schema.is_some_and(|s| s.name == EVENT_SCHEMA) {
-                let (channel, next) = journal.get_or_insert((m.channel.id, None));
+                let (channel, next) = journal.get_or_insert((m.channel.id, 0));
                 if m.channel.topic != EVENT_TOPIC
                     || m.channel.message_encoding != "protobuf"
                     || !schema.is_some_and(|s| s.name == EVENT_SCHEMA && s.encoding == "protobuf")
@@ -113,8 +113,11 @@ impl Recording {
                     return Err(Error::Invalid("unsupported MCAP schema"));
                 }
                 bytes += m.data.len();
-                if bytes > MAX_BYTES || events.len() + changes.len() >= MAX_EVENTS {
+                if bytes > MAX_BYTES || events.len() + changes.len() + unrecognized >= MAX_EVENTS {
                     return Err(Error::Invalid("capture exceeds playback budget"));
+                }
+                if m.data.is_empty() {
+                    return Err(Error::Invalid("empty Verlet event"));
                 }
                 let event = wire::Event::decode(m.data.as_ref())
                     .map_err(|_| Error::Invalid("invalid Verlet protobuf"))?;
@@ -124,14 +127,12 @@ impl Recording {
                     continue;
                 };
                 let (sequence, span, kind) = wire::change(body)?;
-                if next.is_some_and(|n| n != sequence) {
+                if *next != sequence {
                     return Err(Error::Invalid("inconsistent write sequence"));
                 }
-                *next = Some(
-                    sequence
-                        .checked_add(span)
-                        .ok_or(Error::Invalid("sequence overflow"))?,
-                );
+                *next = sequence
+                    .checked_add(span)
+                    .ok_or(Error::Invalid("sequence overflow"))?;
                 changes.push(Change {
                     elapsed_us,
                     position: events.len(),
@@ -146,7 +147,7 @@ impl Recording {
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len() + changes.len() >= MAX_EVENTS
+                    || (events.len() + changes.len() + unrecognized >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -210,7 +211,9 @@ impl Recording {
                 observation,
             });
         }
-        let start_ns = start.ok_or(Error::Invalid("no Verlet streams"))?;
+        let start_ns = start
+            .filter(|_| !streams.is_empty())
+            .ok_or(Error::Invalid("no Verlet streams"))?;
         if channels.values().any(|c| !c.closed) {
             return Err(Error::Invalid("unfinished recording"));
         }
@@ -218,7 +221,7 @@ impl Recording {
             streams,
             events,
             changes,
-            unrecognized,
+            unrecognized: unrecognized as u64,
             start_ns,
             duration_us: (last - start_ns) / 1000,
         })
@@ -392,12 +395,15 @@ mod tests {
         assert!(matches!(later.changes()[2].kind, ChangeKind::Write(_)));
 
         type Edit = fn(&mut wire::Event);
-        let invalid: [(usize, Edit); 13] = [
+        let invalid: [(usize, Edit); 14] = [
             (1, |e| write(e).outcome = "applied".into()),
             (1, |e| write(e).reason = "why".into()),
             (1, |e| write(e).sequence += 1),
             (1, |e| write(e).capability = "not an id".into()),
             (1, |e| write(e).input = None),
+            (2, |e| {
+                write(e).input.as_mut().unwrap().unit = Some("rad/s".into())
+            }),
             (1, |e| write(e).value = None),
             (1, |e| write(e).received_us = Some(0)),
             (1, |e| write(e).dispatched_us = u64::MAX),
@@ -449,6 +455,15 @@ mod tests {
             Err(Error::Invalid("inconsistent write sequence"))
         ));
         assert!(rewrite(&path, |_, _| vec![vec![0xff]]).is_err());
+        assert!(rewrite(&path, |_, _| vec![vec![]]).is_err());
+        assert!(
+            rewrite(&path, |i, m| if i == 0 {
+                vec![]
+            } else {
+                vec![m.data.to_vec()]
+            })
+            .is_err()
+        );
 
         // The events schema and topic only go together, on one channel.
         let moved = |topic: &'static str, schema: &'static str, id: u16| {

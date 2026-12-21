@@ -8,7 +8,7 @@ pub struct Change {
     pub elapsed_us: u64,
     /// Number of stream events the recorder wrote before this entry.
     pub position: usize,
-    /// Position in the session's journal. Entries of one file are contiguous.
+    /// Position since capture started, counting missed writes and starting at zero.
     pub sequence: u64,
     /// A write or a loss report.
     pub kind: ChangeKind,

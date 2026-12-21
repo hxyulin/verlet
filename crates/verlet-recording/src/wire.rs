@@ -327,7 +327,10 @@ pub fn journal(event: &WriteEvent) -> Event {
             sequence: *sequence,
             count: *count,
         }),
-        WriteEvent::Write(w) => {
+        WriteEvent::Write {
+            sequence,
+            observation: w,
+        } => {
             let (outcome, reason) = match &w.reply {
                 Ok(()) => ("acknowledged", String::new()),
                 Err(CallError::Rejected(reason)) => ("rejected", reason.clone()),
@@ -335,7 +338,7 @@ pub fn journal(event: &WriteEvent) -> Event {
                 Err(CallError::Disconnected) => ("unknown", "target disconnected".into()),
             };
             Note::Write(Box::new(pb::Write {
-                sequence: w.sequence,
+                sequence: *sequence,
                 capability: w.id.to_string(),
                 binding: w.binding.to_string(),
                 input: Some(describe(&w.descriptor)),
@@ -389,6 +392,9 @@ pub fn change(body: Note) -> Result<(u64, u64, ChangeKind), Error> {
         .checked
         .map(|c| {
             let output = descriptor(c.output.ok_or(BAD)?)?;
+            if !input.compatible_with(&output) {
+                return Err(BAD);
+            }
             let before = observed(c.before.ok_or(BAD)?, &output)?;
             let readback = match (c.readback, c.readback_failure) {
                 (Some(r), None) => Some(Ok(observed(r, &output)?)),

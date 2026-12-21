@@ -43,6 +43,7 @@ enum Fault {
     None,
     Reject,
     LostReply,
+    Disconnect,
     ReadFails,
 }
 
@@ -82,6 +83,7 @@ fn bench() -> Bench {
                     count.fetch_add(1, SeqCst);
                     match *write_fault.lock().unwrap() {
                         Fault::Reject => Err(CallError::Rejected("locked".into())),
+                        Fault::Disconnect => Err(CallError::Disconnected),
                         Fault::LostReply => Err(CallError::Failed("lost reply".into())),
                         _ => {
                             *cell.lock().unwrap() = v;
@@ -309,6 +311,80 @@ fn a_failed_readback_keeps_the_acknowledgement_and_the_failure() {
     assert_eq!(code, "source_failed");
     assert!(message.contains("bus fault"), "{message}");
     assert_eq!(bench.sent.load(SeqCst), 1);
+}
+
+#[test]
+fn a_disconnect_records_the_unknown_write_before_the_terminal_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disconnect.mcap");
+    let bench = bench();
+    let session = bench.target.open().unwrap();
+    let capture = Capture::subscribe(&session, [ticks()]).unwrap();
+    *bench.fault.lock().unwrap() = Fault::Disconnect;
+    assert!(session.write(&gains_id(), gains(1., 8.)).is_err());
+    assert!(matches!(
+        capture.write(&path, None, || false),
+        Err(verlet_recording::Error::Live(_))
+    ));
+    let recording = Recording::open(&path).unwrap();
+    assert!(recording.streams()[0].failure.is_some());
+    let ChangeKind::Write(write) = &recording.changes()[0].kind else {
+        panic!()
+    };
+    assert!(matches!(write.outcome, Outcome::Unknown(_)));
+}
+
+#[test]
+fn older_in_flight_writes_neither_split_a_capture_sequence_nor_count_as_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    for count in [2, 258] {
+        let path = dir.path().join(format!("overlap-{count}.mcap"));
+        let mut bench = bench();
+        let outer: CapabilityId = "outer".parse().unwrap();
+        let handle = Arc::new(Mutex::new(None::<verlet_core::Session>));
+        let opened = Arc::new(Mutex::new(None));
+        let (session_slot, capture_slot) = (handle.clone(), opened.clone());
+        // The outer write finishes between the first two writes in this capture.
+        bench
+            .target
+            .add_capability(
+                Capability::new(
+                    outer.clone(),
+                    vec![],
+                    vec![Signature::Write(Descriptor::scalar(ScalarType::Bool))],
+                ),
+                &[Operation::Write],
+                MockHandlers::default().write(move |_| {
+                    let session = session_slot.lock().unwrap().take().unwrap();
+                    *capture_slot.lock().unwrap() =
+                        Some(Capture::subscribe(&session, [ticks()]).unwrap());
+                    session.write(&gains_id(), gains(1., 0.)).unwrap();
+                    Ok(())
+                }),
+            )
+            .unwrap();
+        let session = bench.target.open().unwrap();
+        *handle.lock().unwrap() = Some(session.clone());
+        let _earlier = session.write_journal();
+        session.write(&outer, Value::Bool(true)).unwrap();
+        let capture = opened.lock().unwrap().take().unwrap();
+        for n in 1..count {
+            session.write(&gains_id(), gains(1., n as f32)).unwrap();
+        }
+        sample(&mut bench, 1);
+        capture.write(&path, NonZeroU64::new(1), || false).unwrap();
+        let recording = Recording::open(&path).unwrap();
+        let changes = recording.changes();
+        if count > 256 {
+            assert_eq!(changes[0].kind, ChangeKind::Missed { count: 2 });
+        }
+        assert_eq!(changes.last().unwrap().sequence, count - 1);
+        for change in changes {
+            if let ChangeKind::Write(w) = &change.kind {
+                assert_eq!(w.value, gains(1., change.sequence as f32));
+            }
+        }
+    }
 }
 
 #[test]

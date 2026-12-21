@@ -502,7 +502,7 @@ impl Shared {
         value: Value,
     ) -> Result<Sent, Error> {
         let (write, dispatched_us, ticket) = {
-            let mut state = self.lock();
+            let state = self.lock();
             let live = state.live()?;
             let Plan::Write(write) = live.plans[route.0].clone() else {
                 return Err(Error::InvalidMetadata("write plan"));
@@ -512,7 +512,11 @@ impl Shared {
         let journal = ticket.map(|ticket| (ticket, value.clone()));
         let reply = write((dispatched_us, value));
         let received_us = self.lock().live.as_ref().map(|live| live.driver.now());
-        self.settle(&reply);
+        // Invalidate successful writes before verification. Settle failures
+        // after publication so a disconnect cannot wake the recorder first.
+        if reply.is_ok() {
+            self.settle(&reply);
+        }
         Ok(Sent {
             journal,
             dispatched_us,
@@ -838,12 +842,13 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
-    pub fn result(self, id: &CapabilityId) -> Result<(), Error> {
-        self.reply.map_err(|cause| Error::Call {
-            id: id.clone(),
-            operation: Operation::Write,
-            cause,
-        })
+    pub fn result(self, guard: &WriteGuard<'_>) -> Result<(), Error> {
+        match self.reply {
+            Ok(()) => Ok(()),
+            Err(cause) => guard
+                .shared
+                .finish_call(guard.id, Operation::Write, Err(cause)),
+        }
     }
 }
 

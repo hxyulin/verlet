@@ -1,12 +1,12 @@
 //! Bounded record of dispatched writes, shared by every handle of one session.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::owner::Shared;
 use crate::{BindingId, CallError, CapabilityId, ClockSource, Descriptor, Error, Value};
 
-/// Writes retained per session for readers that fall behind.
+/// Write references retained per reader that falls behind.
 pub(crate) const JOURNAL_CAPACITY: usize = 256;
 
 /// A fresh read made by a checked write.
@@ -39,8 +39,6 @@ pub struct CheckedEvidence {
 /// when the target applied the value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteObservation {
-    /// Position in this session's journal, starting at zero.
-    pub sequence: u64,
     /// Written capability.
     pub id: CapabilityId,
     /// Write binding that carried the value.
@@ -63,7 +61,12 @@ pub struct WriteObservation {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WriteEvent {
     /// A write dispatched after the reader opened, in order of completion.
-    Write(Arc<WriteObservation>),
+    Write {
+        /// Position since this reader opened, starting at zero.
+        sequence: u64,
+        /// Evidence shared by all readers present at dispatch.
+        observation: Arc<WriteObservation>,
+    },
     /// The session discarded this many writes before the reader took them.
     Missed {
         /// Sequence of the first discarded write.
@@ -75,97 +78,99 @@ pub enum WriteEvent {
 
 #[derive(Default)]
 pub(crate) struct Journal {
-    readers: usize,
-    /// Dispatches started so far, including those still in flight.
-    tickets: u64,
-    /// Sequence of the next completed write.
-    next: u64,
-    /// The newest completed writes with their tickets, ending at `next - 1`.
-    entries: VecDeque<(u64, Arc<WriteObservation>)>,
+    next_reader: u64,
+    readers: BTreeMap<u64, Pending>,
 }
 
 impl Journal {
-    /// Call once per dispatch. Returns a ticket only while a reader is attached.
-    pub fn dispatch(&mut self) -> Option<u64> {
-        let ticket = self.tickets;
-        self.tickets += 1;
-        (self.readers > 0).then_some(ticket)
+    /// Capture the exclusive upper bound of readers present at dispatch.
+    pub fn dispatch(&self) -> Option<u64> {
+        (!self.readers.is_empty()).then_some(self.next_reader)
     }
 
-    pub fn publish(&mut self, ticket: u64, mut write: WriteObservation) {
-        write.sequence = self.next;
+    pub fn publish(&mut self, until: u64, write: WriteObservation) {
+        let write = Arc::new(write);
+        // Filter before eviction and numbering. An older in-flight write can
+        // finish between two newer writes without creating a gap for a new reader.
+        for (_, pending) in self.readers.range_mut(..until) {
+            if pending.entries.len() == JOURNAL_CAPACITY {
+                pending.entries.pop_front();
+                pending.missed += 1;
+            }
+            pending.entries.push_back(Arc::clone(&write));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    next: u64,
+    missed: u64,
+    entries: VecDeque<Arc<WriteObservation>>,
+}
+
+impl Pending {
+    fn poll(&mut self) -> Option<WriteEvent> {
+        let sequence = self.next;
+        if self.missed > 0 {
+            let count = std::mem::take(&mut self.missed);
+            self.next += count;
+            return Some(WriteEvent::Missed { sequence, count });
+        }
+        let observation = self.entries.pop_front()?;
         self.next += 1;
-        if self.readers == 0 {
-            return;
-        }
-        if self.entries.len() == JOURNAL_CAPACITY {
-            self.entries.pop_front();
-        }
-        self.entries.push_back((ticket, Arc::new(write)));
+        Some(WriteEvent::Write {
+            sequence,
+            observation,
+        })
     }
 }
 
 /// An independent reader of the writes dispatched through one session.
 ///
 /// Every handle of the session publishes here, including checked and ordinary
-/// writes. Writes dispatched before this reader opened and writes on other
-/// sessions never appear. The session keeps the newest 256 writes.
+/// writes. Each reader retains its newest 256 writes, excluding dispatches
+/// before it opened. Readers share the underlying observations.
 #[derive(Debug)]
 pub struct WriteJournal {
     shared: Shared,
-    next: u64,
-    /// First dispatch ticket that belongs to this reader.
-    since: u64,
+    id: u64,
 }
 
 impl WriteJournal {
     pub(crate) fn open(shared: Shared) -> Self {
-        let (next, since) = shared.journal(|j| {
-            j.readers += 1;
-            (j.next, j.tickets)
+        let id = shared.journal(|j| {
+            let id = j.next_reader;
+            j.next_reader += 1;
+            j.readers.insert(id, Pending::default());
+            id
         });
-        Self {
-            shared,
-            next,
-            since,
-        }
+        Self { shared, id }
     }
 
     /// Takes the next write or loss report without waiting.
     pub fn poll(&mut self) -> Option<WriteEvent> {
+        self.shared
+            .journal(|j| j.readers.get_mut(&self.id).unwrap().poll())
+    }
+
+    /// Takes only events already waiting, so new writes cannot extend a batch.
+    pub fn drain(&mut self) -> Vec<WriteEvent> {
         self.shared.journal(|j| {
-            loop {
-                if self.next == j.next {
-                    return None;
-                }
-                let base = j.next - j.entries.len() as u64;
-                if self.next < base {
-                    let event = WriteEvent::Missed {
-                        sequence: self.next,
-                        count: base - self.next,
-                    };
-                    self.next = base;
-                    return Some(event);
-                }
-                let (ticket, write) = &j.entries[(self.next - base) as usize];
-                self.next += 1;
-                // A write already in flight when this reader opened predates it.
-                if *ticket >= self.since {
-                    return Some(WriteEvent::Write(Arc::clone(write)));
-                }
+            let pending = j.readers.get_mut(&self.id).unwrap();
+            let mut events =
+                Vec::with_capacity(pending.entries.len() + usize::from(pending.missed > 0));
+            while let Some(event) = pending.poll() {
+                events.push(event);
             }
+            events
         })
     }
 }
 
 impl Drop for WriteJournal {
     fn drop(&mut self) {
-        self.shared.journal(|j| {
-            j.readers -= 1;
-            if j.readers == 0 {
-                j.entries.clear();
-            }
-        });
+        self.shared.journal(|j| j.readers.remove(&self.id));
     }
 }
 
@@ -217,9 +222,12 @@ mod tests {
         )
     }
 
-    fn write(journal: &mut WriteJournal) -> Arc<WriteObservation> {
+    fn write(journal: &mut WriteJournal) -> (u64, Arc<WriteObservation>) {
         match journal.poll() {
-            Some(WriteEvent::Write(w)) => w,
+            Some(WriteEvent::Write {
+                sequence,
+                observation,
+            }) => (sequence, observation),
             other => panic!("expected a write, got {other:?}"),
         }
     }
@@ -258,11 +266,11 @@ mod tests {
             })
         );
 
-        let plain = write(&mut journal);
+        let (sequence, plain) = write(&mut journal);
+        assert_eq!(sequence, 0);
         assert_eq!(
             *plain,
             WriteObservation {
-                sequence: 0,
                 id: id(),
                 binding: a.bindings(&id())[1].id.clone(),
                 descriptor: Descriptor::scalar(ScalarType::U64),
@@ -273,8 +281,8 @@ mod tests {
                 checked: None,
             }
         );
-        let checked = write(&mut journal);
-        assert_eq!((checked.sequence, &checked.value), (1, &Value::U64(3)));
+        let (sequence, checked) = write(&mut journal);
+        assert_eq!((sequence, &checked.value), (1, &Value::U64(3)));
         assert_eq!(checked.dispatched_us, 1_500);
         let read = |value| Observed {
             clock: ClockSource::Target,
@@ -318,7 +326,7 @@ mod tests {
             let session = target.open().unwrap();
             let mut journal = session.write_journal();
             let result = session.write_checked(&id(), &Value::U64(4), Value::U64(5));
-            let w = write(&mut journal);
+            let (_, w) = write(&mut journal);
             let evidence = w.checked.as_ref().unwrap();
             assert_eq!(evidence.before.value, Value::U64(4));
             match which {
@@ -370,22 +378,22 @@ mod tests {
             })
         );
         for n in extra + 1..JOURNAL_CAPACITY as u64 + extra {
-            let w = write(&mut slow);
-            assert_eq!((w.sequence, &w.value), (n, &Value::U64(n)));
+            let (sequence, w) = write(&mut slow);
+            assert_eq!((sequence, &w.value), (n, &Value::U64(n)));
         }
-        assert_eq!(write(&mut slow).value, Value::U64(999));
+        assert_eq!(write(&mut slow).1.value, Value::U64(999));
         assert_eq!(slow.poll(), None);
-        assert_eq!(write(&mut late).sequence, JOURNAL_CAPACITY as u64 + extra);
+        assert_eq!(write(&mut late).0, 0);
         assert_eq!(late.poll(), None);
 
         // Readers drain what they hold after a disconnect. Nothing stays without readers.
         session.write(&id(), Value::U64(7)).unwrap();
         target.disconnect();
-        assert_eq!(write(&mut slow).value, Value::U64(7));
-        let entries = |s: &Session| s.shared.journal(|j| j.entries.len());
-        assert_eq!(entries(&session), JOURNAL_CAPACITY);
+        assert_eq!(write(&mut slow).1.value, Value::U64(7));
+        let readers = |s: &Session| s.shared.journal(|j| j.readers.len());
+        assert_eq!(readers(&session), 2);
         drop((slow, late));
-        assert_eq!(entries(&session), 0);
+        assert_eq!(readers(&session), 0);
     }
 
     #[test]
@@ -405,10 +413,10 @@ mod tests {
         let mut first = session.write_journal();
         session.write(&id(), Value::U64(1)).unwrap();
         let mut second = opened.lock().unwrap().take().unwrap();
-        assert_eq!(write(&mut first).sequence, 0);
+        assert_eq!(write(&mut first).0, 0);
         assert_eq!(second.poll(), None);
         session.write(&id(), Value::U64(2)).unwrap();
-        assert_eq!(write(&mut first).sequence, 1);
-        assert_eq!(write(&mut second).sequence, 1);
+        assert_eq!(write(&mut first).0, 1);
+        assert_eq!(write(&mut second).0, 0);
     }
 }

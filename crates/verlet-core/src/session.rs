@@ -285,7 +285,7 @@ impl Session {
         let guard = self.shared.reserve_write(id)?;
         let mut sent = self.shared.write(&guard, route, value)?;
         self.publish(&mut sent, id, binding, input, || None);
-        sent.result(id)
+        sent.result(&guard)
     }
 
     /// Opens a reader of the writes this session dispatches from now on.
@@ -308,7 +308,6 @@ impl Session {
             return;
         };
         let write = WriteObservation {
-            sequence: 0,
             id: id.clone(),
             binding: binding.id.clone(),
             descriptor: input.clone(),
@@ -401,7 +400,7 @@ impl Session {
                 }),
             })
         });
-        sent.result(id)?;
+        sent.result(&guard)?;
         Ok(CheckedWrite::Applied {
             readback: readback
                 .expect("an acknowledged write is read back")

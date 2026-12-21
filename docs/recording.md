@@ -30,19 +30,18 @@ scalar selections. Choose the whole parent on the CLI to retain every field.
 
 ## Recorded writes
 
-A capture also records each write that its session dispatches while it runs.
-This covers every handle of the session and both ordinary and
-[checked](parameter-tuning.md#what-can-be-edited) writes. It covers no other
-session and no write sent before the capture subscribed. A write that was in
-flight at that moment counts as earlier. An attempt that sends nothing, such
-as a conflict or an unchanged value, leaves no record.
+A capture records ordinary and [checked](parameter-tuning.md#what-can-be-edited)
+writes from every handle of its session. A write must start after the capture
+subscribes and finish by the time the recorder takes its last batch. The
+recorder does not wait for pending writes. A conflict or an unchanged value
+sends nothing and leaves no record.
 
 Each record holds the capability, write binding, descriptor and the complete
 value that was sent. The outcome is `acknowledged`, `rejected` or `unknown`.
 `unknown` means no definitive reply arrived, so the value may be active.
-A checked write adds the two reads it made itself: the fresh value that
-matched the baseline and the readback, or the readback's failure code. The
-recorder makes no read of its own. An ordinary write has no reads.
+A checked write includes the fresh value that matched the baseline. An
+acknowledgement also includes the readback or its failure code. The recorder
+makes no reads of its own.
 
 `dispatched_us` and `received_us` are host times. They mark when the session
 handed the value to the write binding and when the reply returned. Both use
@@ -53,10 +52,10 @@ the file never states when the target applied a value. Do not place a write
 on a control tick from these times. Only a target that reports its own
 application time could support that, and no current binding does.
 
-The session keeps its newest 256 writes for readers. A recorder that falls
-further behind records one `missed_writes` entry with the exact count, then
-the writes that remain. Sequence numbers count the writes of one session
-from zero and stay contiguous within a file, including the missed range.
+Each reader keeps its newest 256 writes. A recorder that falls further
+behind records one `missed_writes` entry with the exact count, then the
+writes that remain. Sequence numbers start at zero for each reader and count
+completed writes, including the missed range.
 
 ## Playback
 

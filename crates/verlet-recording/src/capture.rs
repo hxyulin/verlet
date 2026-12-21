@@ -77,7 +77,7 @@ impl Changes {
         budget: &mut Budget,
         now: impl Fn() -> u64,
     ) -> Result<bool, Error> {
-        while let Some(event) = self.journal.poll() {
+        for event in self.journal.drain() {
             let event = wire::journal(&event);
             if !budget.take(event.encoded_len()) {
                 return Ok(false);
@@ -254,12 +254,11 @@ impl Capture {
                     }
                 }
             }
-            if failure.is_some() {
-                break;
-            }
             if !changes.drain(&mut writer, &mut budget, now)? {
                 // The limit ends the whole capture. Report it on the first stream.
-                failure = Some((readers[0].0, Error::Limit));
+                failure.get_or_insert((readers[0].0, Error::Limit));
+            }
+            if failure.is_some() {
                 break;
             }
             if idle {

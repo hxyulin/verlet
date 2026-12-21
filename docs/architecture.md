@@ -9,6 +9,10 @@ target share live routes, a driver and a subscription registry. A watch
 can outlive the handle that created it. Dropping the target disconnects
 the owner and releases callbacks while readers drain buffered events.
 
+The [recorder](recording.md) consumes independent watches in the same process.
+Playback reads a local file into a read-only timeline. It has no attachment,
+probe handle or write path.
+
 ### Catalog and runtime
 
 `Catalog` stores validated declarations independently of live connections.

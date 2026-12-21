@@ -1,0 +1,470 @@
+//! Separate capture and playback lifetimes from live display readers.
+use crate::{
+    Desk, Tab,
+    model::Snapshot,
+    plot::Window,
+    reader::{LIMIT, time},
+};
+use rxui::{Context, FileDialog, Task};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use verlet_core::{
+    ClockSource, Descriptor, GapReason, Sample, Selector, SessionId, Type, WatchEvent, WatchOptions,
+};
+use verlet_recording::{Capture, Recording, Request, Stats};
+
+pub struct Job {
+    pub session: SessionId,
+    pub path: PathBuf,
+    pub start: Instant,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<Result<Stats, String>>>,
+}
+
+impl Job {
+    pub fn start(tab: &Tab, path: PathBuf) -> Result<Self, String> {
+        let requests: Vec<_> = tab
+            .work
+            .rows
+            .iter()
+            .filter(|r| r.running())
+            .map(|r| {
+                let s = tab.work.nodes[r.node]
+                    .signal
+                    .as_ref()
+                    .expect("watch has a signal");
+                Request {
+                    id: s.id.clone(),
+                    selection: s.selection.clone(),
+                    options: WatchOptions::new(r.options.rate_hz)
+                        .binding(r.binding.clone())
+                        .clock(r.clock),
+                    origin_json: None,
+                }
+            })
+            .collect();
+        if requests.is_empty() {
+            return Err("Start a watch before recording".into());
+        }
+        let session = tab.work.session.clone();
+        let dest = path.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = thread::Builder::new()
+            .name("verlet-capture".into())
+            .spawn(move || {
+                Capture::subscribe(&session, requests)
+                    .and_then(|c| c.write(dest, None, || flag.load(Ordering::Acquire)))
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            session: tab.work.id,
+            path,
+            start: Instant::now(),
+            stop,
+            handle: Some(handle),
+        })
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+    fn finished(&self) -> bool {
+        self.handle.as_ref().is_none_or(|h| h.is_finished())
+    }
+    pub fn join(&mut self) -> Result<Stats, String> {
+        self.handle
+            .take()
+            .expect("one join per capture")
+            .join()
+            .map_err(|_| "Recorder panicked".to_string())?
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+        // Also finish the MCAP footer when the application exits.
+        if self.handle.is_some() {
+            let _ = self.join();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Media {
+    pub job: Option<Job>,
+    pub monitor: Option<Task>,
+    pub files: Vec<Playback>,
+    pub selected: Option<usize>,
+    pub saved: Option<String>,
+}
+
+impl Desk {
+    pub fn save_dialog(&mut self, cx: &mut Context<'_, Self>) {
+        let sid = self.active().work.id;
+        self.error = None;
+        let dialog = FileDialog::new()
+            .title("Record active watches")
+            .filter("MCAP", ["mcap"])
+            .file_name("capture.mcap");
+        match cx.save_file(dialog, move |app, result, cx| match result {
+            Ok(Some(path)) => app.start_capture(sid, path, cx),
+            Err(e) => app.error = Some(e.to_string()),
+            _ => {}
+        }) {
+            Ok(t) => t.detach(),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn start_capture(&mut self, sid: SessionId, mut path: PathBuf, cx: &mut Context<'_, Self>) {
+        if self.media.job.is_some() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.work.id == sid && t.connected) else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("mcap");
+        }
+        match Job::start(tab, path) {
+            Ok(job) => {
+                self.media.job = Some(job);
+                self.media.saved = None;
+                self.monitor(cx);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn monitor(&mut self, cx: &mut Context<'_, Self>) {
+        self.media.monitor = Some(cx.spawn(
+            rxui::sleep(Duration::from_millis(100)),
+            |app, _, cx| {
+                if app.media.job.as_ref().is_some_and(Job::finished) {
+                    let mut job = app.media.job.take().expect("completed job");
+                    match job.join() {
+                        Ok(s) => {
+                            app.media.saved = Some(format!(
+                                "Saved {}   ·   {} samples   ·   {} missing",
+                                job.path.display(),
+                                s.samples,
+                                s.missing
+                            ))
+                        }
+                        Err(e) => app.error = Some(e),
+                    }
+                    app.media.monitor = None;
+                } else if app.media.job.is_some() {
+                    app.monitor(cx);
+                }
+            },
+        ));
+    }
+
+    pub fn pick_recording(&mut self, cx: &mut Context<'_, Self>) {
+        self.error = None;
+        match cx.pick_file(
+            FileDialog::new()
+                .title("Open recording")
+                .filter("MCAP", ["mcap"]),
+            |app, result, cx| match result {
+                Ok(Some(path)) => app.load_recording(path, cx),
+                Err(e) => app.error = Some(e.to_string()),
+                _ => {}
+            },
+        ) {
+            Ok(t) => t.detach(),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn load_recording(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        if self.opening.is_some() {
+            return;
+        }
+        self.error = None;
+        self.opening = Some(cx.spawn_blocking(
+            move || Playback::open(&path),
+            |app, result, _| {
+                app.opening = None;
+                match result.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(file) => {
+                        app.media.selected = Some(app.media.files.len());
+                        app.media.files.push(file);
+                    }
+                    Err(e) => app.error = Some(e),
+                }
+            },
+        ));
+    }
+
+    pub fn playback(&mut self) -> &mut Playback {
+        &mut self.media.files[self
+            .media
+            .selected
+            .expect("replay controls belong to a file")]
+    }
+}
+
+pub struct Track {
+    pub stream: usize,
+    pub name: String,
+    pub descriptor: Descriptor,
+    pub selection: Vec<Selector>,
+    pub visible: bool,
+}
+
+pub enum Step {
+    Previous,
+    Next,
+}
+
+pub struct Playback {
+    pub name: String,
+    pub recording: Recording,
+    pub tracks: Vec<Track>,
+    by_stream: Vec<Vec<usize>>,
+    pub search: String,
+    pub cursor: Option<(verlet_core::ClockSource, f64)>,
+    pub speed: f64,
+    pub span: u64,
+    pub looping: bool,
+    pub begin: u64,
+    pub end: u64,
+    anchor: u64,
+    started: Option<Instant>,
+}
+
+impl Playback {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let recording = Recording::open(path).map_err(|e| e.to_string())?;
+        let mut tracks = vec![];
+        let mut by_stream = vec![vec![]; recording.streams().len()];
+        for (index, event) in recording.seek(0).iter().enumerate() {
+            by_stream[event.stream].push(index);
+        }
+        let mut budget = 4096;
+        for (index, s) in recording.streams().iter().enumerate() {
+            let mut name = s.path.clone();
+            for step in &s.selection {
+                if matches!(step, Selector::Field(_)) {
+                    name.push('.');
+                }
+                name.push_str(&step.to_string());
+            }
+            flatten(
+                &mut tracks,
+                index,
+                name,
+                &s.descriptor,
+                &mut vec![],
+                &mut budget,
+            )?;
+        }
+        let end = recording.duration_us();
+        let span = end.clamp(100_000, 5_000_000);
+        let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
+        Ok(Self {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            recording,
+            tracks,
+            by_stream,
+            cursor: None,
+            search: String::new(),
+            speed: 1.,
+            span,
+            looping: false,
+            begin: 0,
+            end,
+            anchor,
+            started: None,
+        })
+    }
+
+    pub fn position(&self, now: Instant) -> u64 {
+        let Some(start) = self.started else {
+            return self.anchor;
+        };
+        let pos = self.anchor.saturating_add(
+            (now.saturating_duration_since(start).as_secs_f64() * 1e6 * self.speed) as u64,
+        );
+        if self.looping && self.end > self.begin && pos >= self.end {
+            self.begin + (pos - self.begin) % (self.end - self.begin)
+        } else {
+            pos.min(self.recording.duration_us())
+        }
+    }
+    pub fn playing(&self, now: Instant) -> bool {
+        self.started.is_some() && self.position(now) < self.recording.duration_us()
+    }
+    pub fn seek(&mut self, us: u64) {
+        self.anchor = us.min(self.recording.duration_us());
+        self.started = None;
+    }
+    pub fn toggle(&mut self, now: Instant) {
+        let playing = self.playing(now);
+        self.seek(self.position(now));
+        if !playing && self.recording.duration_us() > 0 {
+            if self.looping && (self.anchor >= self.end || self.anchor < self.begin) {
+                self.anchor = self.begin;
+            } else if self.anchor == self.recording.duration_us() {
+                self.anchor = 0;
+            }
+            self.started = Some(now);
+        }
+    }
+    pub fn change_speed(&mut self, speed: f64, now: Instant) {
+        let playing = self.playing(now);
+        self.seek(self.position(now));
+        self.speed = speed;
+        if playing {
+            self.started = Some(now);
+        }
+    }
+    pub fn step(&mut self, direction: Step, now: Instant) {
+        let pos = self.position(now);
+        let all = self.recording.seek(0);
+        let us = if matches!(direction, Step::Next) {
+            self.recording
+                .seek(pos.saturating_add(1))
+                .first()
+                .map_or(self.recording.duration_us(), |e| e.elapsed_us)
+        } else {
+            all[..all.partition_point(|e| e.elapsed_us < pos)]
+                .last()
+                .map_or(0, |e| e.elapsed_us)
+        };
+        self.seek(us);
+    }
+
+    // Align streams in the same source domain. The file timeline uses
+    // receipt time, so no offset between target and host clocks is assumed.
+    pub fn window(&self, clock: ClockSource, pos: u64) -> (Window, Option<u64>) {
+        let all = self.recording.seek(0);
+        let mut current = None;
+        let mut first = u64::MAX;
+        let mut last = 0;
+        for (i, s) in self.recording.streams().iter().enumerate() {
+            let indices = &self.by_stream[i];
+            if s.clock != clock || indices.is_empty() {
+                continue;
+            }
+            first = first.min(time(&all[indices[0]].observation));
+            last = last.max(time(&all[indices[indices.len() - 1]].observation));
+            let end = indices.partition_point(|&j| all[j].elapsed_us <= pos);
+            if end > 0 {
+                current = current.max(Some(time(&all[indices[end - 1]].observation)));
+            }
+        }
+        let start = current
+            .unwrap_or(first)
+            .saturating_sub(self.span / 2)
+            .min(last.saturating_sub(self.span))
+            .max(first.min(last));
+        (
+            Window {
+                start,
+                span: self.span,
+            },
+            current,
+        )
+    }
+
+    pub fn history(&self, track: &Track, window: Window) -> Snapshot {
+        let all = self.recording.seek(0);
+        let indices = &self.by_stream[track.stream];
+        let start = indices.partition_point(|&i| time(&all[i].observation) < window.start);
+        let end = indices.partition_point(|&i| time(&all[i].observation) <= window.at(1.));
+        let indices = &indices[start..end.min(start + LIMIT)];
+        Snapshot(
+            indices
+                .iter()
+                .map(|&i| {
+                    let event = &all[i].observation;
+                    let WatchEvent::Sample(sample) = event else {
+                        return event.clone();
+                    };
+                    let Sample {
+                        sequence,
+                        time_us,
+                        value,
+                    } = sample;
+                    match value.select(&track.selection) {
+                        Ok(value) => WatchEvent::Sample(Sample {
+                            sequence: *sequence,
+                            time_us: *time_us,
+                            value: value.clone(),
+                        }),
+                        Err(verlet_core::Error::ElementAbsent { index, len }) => WatchEvent::Gap {
+                            sequence: *sequence,
+                            time_us: *time_us,
+                            count: 1,
+                            reason: GapReason::ElementAbsent { index, len },
+                        },
+                        Err(_) => unreachable!("selection built from validated recording"),
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+fn flatten(
+    out: &mut Vec<Track>,
+    stream: usize,
+    name: String,
+    d: &Descriptor,
+    path: &mut Vec<Selector>,
+    budget: &mut usize,
+) -> Result<(), String> {
+    if *budget == 0 {
+        return Err("Recording exceeds 4096 display fields".into());
+    }
+    *budget -= 1;
+    match &d.ty {
+        Type::Record { fields, .. } => {
+            for f in fields {
+                path.push(Selector::Field(f.name.clone()));
+                flatten(
+                    out,
+                    stream,
+                    format!("{name}.{}", f.name),
+                    &f.value,
+                    path,
+                    budget,
+                )?;
+                path.pop();
+            }
+        }
+        Type::Array { element, length } => {
+            for i in 0..length.maximum() {
+                path.push(Selector::Index(i));
+                flatten(out, stream, format!("{name}[{i}]"), element, path, budget)?;
+                path.pop();
+            }
+        }
+        _ => out.push(Track {
+            stream,
+            name,
+            selection: path.clone(),
+            descriptor: d.clone(),
+            visible: out.len() < 2,
+        }),
+    }
+    Ok(())
+}

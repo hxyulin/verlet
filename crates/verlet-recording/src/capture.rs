@@ -1,0 +1,281 @@
+use crate::{
+    DESCRIPTOR, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
+    wire::{self, Body, Finish, Frame},
+};
+use prost::Message;
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    num::NonZeroU64,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use verlet_core::{CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions};
+
+/// One subscription to acquire independently of any plots.
+#[derive(Clone, Debug)]
+pub struct Request {
+    /// Parent capability.
+    pub id: CapabilityId,
+    /// Empty for the complete parent.
+    pub selection: Vec<Selector>,
+    /// Rate and optional route constraints.
+    pub options: WatchOptions,
+    /// Optional firmware or memory provenance from the caller.
+    pub origin_json: Option<String>,
+}
+
+/// Final counts across all channels.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Number of subscriptions.
+    pub streams: usize,
+    /// Delivered samples.
+    pub samples: u64,
+    /// Missing observations reported by the sources or reader.
+    pub missing: u64,
+}
+
+/// A set of validated, independent readers for one session.
+pub struct Capture {
+    channels: Vec<(Watch, Body)>,
+}
+
+impl Capture {
+    /// Subscribe before creating the file. A failed request releases all earlier readers.
+    ///
+    /// # Errors
+    /// Rejects empty or invalid watch sets.
+    pub fn subscribe(
+        session: &Session,
+        requests: impl IntoIterator<Item = Request>,
+    ) -> Result<Self, Error> {
+        let mut channels = vec![];
+        for r in requests {
+            if channels.len() == 1024 {
+                return Err(Error::Invalid("too many recording streams"));
+            }
+            let watch = session.watch_with(&r.id, &r.selection, r.options)?;
+            let header = wire::start(&session.target().id, &watch, r.origin_json);
+            channels.push((watch, header));
+        }
+        if channels.is_empty() {
+            return Err(Error::Invalid("capture requires 1 to 1024 watches"));
+        }
+        Ok(Self { channels })
+    }
+
+    /// Record until stopped or each stream reaches its optional event count.
+    /// Call on a worker thread. An existing file is never replaced.
+    ///
+    /// # Errors
+    /// Returns file errors and terminal source failures. On source failure, the
+    /// other watches stop too and the recording retains the diagnostic.
+    pub fn write(
+        self,
+        path: impl AsRef<Path>,
+        limit: Option<NonZeroU64>,
+        stop: impl Fn() -> bool,
+    ) -> Result<Stats, Error> {
+        self.write_bounded(path.as_ref(), limit, stop, MAX_EVENTS)
+    }
+
+    fn write_bounded(
+        self,
+        path: &Path,
+        limit: Option<NonZeroU64>,
+        stop: impl Fn() -> bool,
+        event_budget: usize,
+    ) -> Result<Stats, Error> {
+        let mut remaining = MAX_BYTES;
+        let mut events = 0;
+        for (_, body) in &self.channels {
+            let header = Frame {
+                body: Some(body.clone()),
+                ..Default::default()
+            };
+            if header.encoded_len() > MAX_FRAME
+                || header.encoded_len() > remaining
+                || Frame::decode(header.encode_to_vec().as_slice()).is_err()
+            {
+                return Err(Error::Invalid(
+                    "stream declaration exceeds recording limits",
+                ));
+            }
+            remaining -= header.encoded_len();
+        }
+        let file = File::create_new(path)?;
+        let mut writer = mcap::WriteOptions::new()
+            .profile("verlet.v1")
+            .compression(Some(mcap::Compression::Zstd))
+            .compression_threads(0)
+            .chunk_size(Some(512 * 1024))
+            .create(BufWriter::new(file))?;
+        let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
+        let start = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Invalid("host clock before epoch"))?
+            .as_nanos() as u64;
+        let clock = Instant::now();
+        let mut stats = Stats {
+            streams: self.channels.len(),
+            ..Stats::default()
+        };
+        let mut readers = Vec::new();
+        for (i, (watch, body)) in self.channels.into_iter().enumerate() {
+            let topic = format!("/verlet/{}/{}", watch.capability().id, i + 1);
+            let id = writer.add_channel(
+                schema,
+                &topic,
+                "protobuf",
+                &[
+                    ("binding".into(), watch.binding().id.to_string()),
+                    ("clock".into(), watch.clock_source().to_string()),
+                ]
+                .into(),
+            )?;
+            write(
+                &mut writer,
+                id,
+                start,
+                Frame {
+                    body: Some(body),
+                    ..Default::default()
+                },
+            )?;
+            readers.push((id, Some(watch), 0u64));
+        }
+        let mut failure = None;
+        // One event per watch per turn avoids starving quieter sources. The core
+        // reports any overrun while compression or disk writes stall this reader.
+        'capture: while !stop() && readers.iter().any(|(_, watch, _)| watch.is_some()) {
+            let mut idle = true;
+            for (id, slot, count) in &mut readers {
+                let Some(watch) = slot else { continue };
+                let received = watch.recv_timeout(Duration::ZERO);
+                let log = start.saturating_add(clock.elapsed().as_nanos() as u64);
+                match received {
+                    Ok(Receive::TimedOut) => continue,
+                    Ok(Receive::Closed) => *slot = None,
+                    Ok(Receive::Event(event)) => {
+                        idle = false;
+                        let frame = wire::frame(&event, watch.descriptor());
+                        let len = frame.encoded_len();
+                        if len > MAX_FRAME || len > remaining || events >= event_budget {
+                            failure = Some((*id, Error::Limit));
+                            break 'capture;
+                        }
+                        events += 1;
+                        remaining -= len;
+                        match &event {
+                            WatchEvent::Sample(_) => stats.samples += 1,
+                            WatchEvent::Gap { count, .. } => {
+                                stats.missing = stats.missing.saturating_add(*count)
+                            }
+                        }
+                        write(&mut writer, *id, log, frame)?;
+                        *count += 1;
+                        if limit.is_some_and(|n| *count == n.get()) {
+                            *slot = None;
+                        }
+                    }
+                    Err(err) => {
+                        *slot = None;
+                        failure.get_or_insert((*id, Error::Live(err)));
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+            if idle {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        for (id, _, _) in readers {
+            let mut end = Finish::default();
+            if let Some((failed, err)) = &failure
+                && *failed == id
+            {
+                end.code = match err {
+                    Error::Live(e) => e.code(),
+                    _ => "recording_limit",
+                }
+                .into();
+                end.message = err.to_string();
+            }
+            write(
+                &mut writer,
+                id,
+                start.saturating_add(clock.elapsed().as_nanos() as u64),
+                Frame {
+                    body: Some(Body::Finish(end)),
+                    ..Default::default()
+                },
+            )?;
+        }
+        writer.finish()?;
+        writer.into_inner().flush()?;
+        if let Some((_, err)) = failure {
+            return Err(err);
+        }
+        Ok(stats)
+    }
+}
+
+fn write(
+    writer: &mut mcap::Writer<BufWriter<File>>,
+    channel_id: u16,
+    log_time: u64,
+    frame: Frame,
+) -> Result<(), Error> {
+    if frame.encoded_len() > MAX_FRAME {
+        return Err(Error::Invalid("observation exceeds 4 MiB"));
+    }
+    // Source clocks have no implied mapping to the Unix epoch.
+    writer.write_to_known_channel(
+        &mcap::records::MessageHeader {
+            channel_id,
+            sequence: 0,
+            log_time,
+            publish_time: log_time,
+        },
+        &frame.encode_to_vec(),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn capture_limit_leaves_a_playable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("short.mcap");
+        let mut target = verlet_core::demo::target().unwrap();
+        let capture = Capture::subscribe(
+            &target.open().unwrap(),
+            [Request {
+                id: "sim.speed".parse().unwrap(),
+                selection: vec![],
+                options: WatchOptions::new(100),
+                origin_json: None,
+            }],
+        )
+        .unwrap();
+        for _ in 0..4 {
+            target.sample_due();
+            target.advance_us(10_000).unwrap();
+        }
+        assert!(matches!(
+            capture.write_bounded(&path, None, || false, 2),
+            Err(Error::Limit)
+        ));
+        let recording = crate::Recording::open(&path).unwrap();
+        assert_eq!(recording.seek(0).len(), 2);
+        assert_eq!(
+            recording.streams()[0].failure.as_ref().unwrap().0,
+            "recording_limit"
+        );
+    }
+}

@@ -18,8 +18,22 @@ and current plots. Search for `temperature` and choose **Plot** to add a third
 trace. **Freeze** holds the plots while **Latest** keeps updating. Choose
 **Live** to follow incoming samples again.
 
-The desktop currently supports mock sessions only. Use the CLI or Rust API
-for firmware inspection and probe access.
+The desktop can record mock sessions and open completed Verlet recordings.
+Use the CLI or Rust API for firmware inspection and live probes.
+
+## Record and replay
+
+```sh
+cargo run --features mock -- --mock record motor.state sim.counter --rate 100 --count 500 -o run.mcap
+cargo run -- replay run.mcap --from-ms 500 --speed 2
+cargo run -- replay run.mcap --instant --jsonl
+cargo run -p verlet-desktop -- run.mcap
+```
+
+Choose a new filename for each run. Omit `--count` and press Ctrl-C to
+finish an interactive capture. Replay works offline without an ELF or a
+mock target. The [recording guide](docs/recording.md) covers the Rust API,
+clock domains, file limits and failure handling.
 
 ## Inspect a hardware layout
 
@@ -218,7 +232,7 @@ writes one object with `code` and `message` to stderr.
 
 | Exit status | Error codes |
 | --- | --- |
-| 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error` |
+| 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error`, `recording_error`, `recording_limit` |
 | 1 (ELF) | `invalid_elf`, `elf_limit`, `unknown_symbol`, `ambiguous_symbol`, `stale_symbol`, `artifact_mismatch`, `missing_debug_info`, `dynamic_location`, `conflicting_evidence`, `unsupported_type`, `unsupported_image`, `outside_storage`, `outside_ram`, `unaligned`, `member_required`, `invalid_member`, `address_overflow` |
 | 1 (probe) | `probe_busy`, `queue_full` |
 | 1 (runtime) | `runtime_stopped`, `unknown_session`, `session_closing`, `worker_start_failed`, `worker_panicked`, `session_id_exhausted` |
@@ -290,6 +304,7 @@ cargo test --workspace --all-features --locked
 ## Design
 
 - [Architecture and platform priorities](docs/architecture.md)
+- [MCAP recording and playback](docs/recording.md)
 - [Desktop application design](docs/desktop.md)
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)

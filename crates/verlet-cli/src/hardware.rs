@@ -167,10 +167,13 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             .list(query.as_deref(), hw.chip.as_deref(), &hw.view, *json, out);
     }
     if (!hw.elf.is_empty() || !hw.view.is_empty())
-        && !matches!(cli.command, Command::Read { .. } | Command::Watch { .. })
+        && !matches!(
+            cli.command,
+            Command::Read { .. } | Command::Watch { .. } | Command::Record(_)
+        )
     {
         return Err(CliError::Arguments(
-            "use ELF and memory view options with symbols, read or watch",
+            "use ELF and memory view options with symbols, read, watch or record",
         ));
     }
     if let Command::Probes { json } = cli.command {
@@ -215,7 +218,9 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         let declared = signal.read.ty;
         let mut offset = None;
         if hw.elf.is_empty()
-            && let Command::Read { id, .. } | Command::Watch { id, .. } = &cli.command
+            && let Command::Read { id, .. }
+            | Command::Watch { id, .. }
+            | Command::Record(super::capture::Record { id, .. }) = &cli.command
             && signal.id == *id
         {
             signal.read = hw.view.apply(signal.read.clone())?;
@@ -266,7 +271,12 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             options,
             ..
         } => layout.validate_request(id, path(select), Some(options.options()))?,
-        Command::Probes { .. } | Command::Symbols { .. } => {
+        Command::Record(args) => {
+            for key in std::iter::once(&args.id).chain(&args.additional) {
+                layout.validate_request(key, path(&args.select), Some(args.options.options()))?;
+            }
+        }
+        Command::Replay(_) | Command::Probes { .. } | Command::Symbols { .. } => {
             unreachable!("handled before layout validation")
         }
     }

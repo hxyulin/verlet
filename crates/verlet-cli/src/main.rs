@@ -2,6 +2,7 @@
 
 #[cfg(any(feature = "mock", test))]
 use verlet_core::demo;
+mod capture;
 mod hardware;
 mod output;
 mod symbols;
@@ -89,6 +90,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Record independent watches to a new MCAP file
+    Record(capture::Record),
+    /// Replay a Verlet MCAP file offline
+    Replay(capture::Replay),
     /// Stream values until interrupted
     Watch {
         /// Capability ID, as listed by `verlet capabilities`
@@ -177,6 +182,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    Recording(verlet_recording::Error),
     Elf(verlet_core::elf::Error),
     Runtime(RuntimeError),
     AmbiguousTarget(TargetId),
@@ -187,6 +193,8 @@ enum CliError {
 impl CliError {
     fn code(&self) -> &'static str {
         match self {
+            Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
+            Self::Recording(_) => "recording_error",
             Self::Elf(error) => error.code(),
             Self::Runtime(error) => error.code(),
             Self::AmbiguousTarget(_) => "ambiguous_target",
@@ -199,11 +207,22 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Recording(error) => error.fmt(f),
             Self::Elf(error) => error.fmt(f),
             Self::Runtime(error) => fmt::Display::fmt(error, f),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
             Self::Io(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl From<verlet_recording::Error> for CliError {
+    fn from(error: verlet_recording::Error) -> Self {
+        match error {
+            verlet_recording::Error::Live(e) => e.into(),
+            verlet_recording::Error::Io(e) => e.into(),
+            other => Self::Recording(other),
         }
     }
 }
@@ -260,9 +279,31 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
-    if matches!(cli.command, Command::Watch { .. } | Command::Read { .. }) {
+    if matches!(
+        cli.command,
+        Command::Watch { .. } | Command::Read { .. } | Command::Record(_) | Command::Replay(_)
+    ) {
         ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))
             .map_err(io::Error::other)?;
+    }
+    if let Command::Replay(args) = &cli.command {
+        #[cfg(any(feature = "mock", test))]
+        if cli.mock {
+            return Err(CliError::Arguments("replay cannot open a mock target"));
+        }
+        if !cli.hardware.is_empty() || cli.target.is_some() {
+            return Err(CliError::Arguments(
+                "replay accepts no target or probe options",
+            ));
+        }
+        return args.run(out);
+    }
+    if let Command::Record(args) = &cli.command
+        && args.output.try_exists()?
+    {
+        return Err(
+            io::Error::new(io::ErrorKind::AlreadyExists, "recording already exists").into(),
+        );
     }
     #[cfg(any(feature = "mock", test))]
     if cli.mock {
@@ -411,6 +452,8 @@ fn run_live(
         Ok(client.open(*id)?)
     };
     match &cli.command {
+        Command::Record(args) => args.run(&open()?, origins, out)?,
+        Command::Replay(_) => return Err(CliError::Arguments("replay is offline")),
         Command::Probes { .. } | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }

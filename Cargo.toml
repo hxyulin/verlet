@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop"]
-default-members = ["crates/verlet-core", "crates/verlet-cli"]
+members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-recording"]
+default-members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-recording"]
 resolver = "3"
 
 [workspace.package]
@@ -10,5 +10,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 verlet-core = { path = "crates/verlet-core" }
+verlet-recording = { path = "crates/verlet-recording" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"

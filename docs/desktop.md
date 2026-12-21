@@ -29,6 +29,33 @@ The rendering and interaction test requires a GPU adapter and system fonts.
 cargo test -p verlet-desktop --features mock native_controls -- --ignored
 ```
 
+## Record and replay
+
+Choose **Record** in a live tab and select a new file. Verlet snapshots the
+active watch list, including hidden rows. You can change plots, edit watches
+and switch tabs during capture. Choose **Stop** in the session bar to finish
+the file. The square button on a row stops only its display reader. One capture
+can run at a time. Stop it before disconnecting or closing its source tab.
+
+Use **Open MCAP** or launch directly into a read-only file tab.
+
+```sh
+cargo run -p verlet-desktop -- run.mcap
+```
+
+- Search recorded signals and select a field to show or hide its plot.
+  The first two scalar fields start visible. Scroll over a plot to change its
+  time range. Hover to inspect the nearest sample or gap.
+- **Play** follows host receipt time at 0.25× to 4× speed. Plots use each
+  source's clock. Drag the timeline to pause and seek. **Previous** and
+  **Next** move between distinct recorded timestamps.
+- Seek to a point and set **In**, then set **Out** at a later point.
+  Choose **Loop** and **Play** to repeat the interval.
+
+The [recording guide](recording.md) describes file compatibility and limits.
+The desktop expands up to 4,096 fields and shows up to 32 plots in one
+recording. Each plot displays at most 10,000 observations at once.
+
 ## Planned firmware and probe workflow
 
 The first hardware release will be read-only on Windows, macOS and Linux.
@@ -204,4 +231,4 @@ removal and replacement until there is a use case for reclaiming them.
    resizing and display scaling on all three desktop platforms.
 
 Saved watch files, free docking, cross-process sharing through `verletd`,
-recording, writes, flashing and core control remain separate work.
+writes, flashing and core control remain separate work.

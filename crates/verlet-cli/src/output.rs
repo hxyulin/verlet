@@ -364,6 +364,32 @@ pub(crate) fn stream_header(target: &TargetId, watch: &Watch) -> [Json; 3] {
     ]
 }
 
+pub(crate) fn replay_header(index: usize, s: &verlet_recording::Stream) -> [Json; 3] {
+    let mut schema = Schema::default();
+    schema.include(&s.descriptor.ty);
+    let mut stream = value_ref(&schema, &s.descriptor);
+    let id = index + 1;
+    stream["kind"] = json!("stream");
+    stream["id"] = json!(id);
+    stream["schema"] = json!(id);
+    stream["target"] = json!(s.target.as_str());
+    stream["capability"] = json!(s.id.as_str());
+    stream["binding"] = json!(s.binding.as_str());
+    stream["rate_hz"] = json!(s.rate_hz);
+    stream["acquisition"] = json!(s.acquisition.to_string());
+    if !s.selection.is_empty() {
+        stream["select"] = selection_json(&s.selection);
+    }
+    if let Some(origin) = s.origin_json.as_deref() {
+        stream["origin"] = serde_json::from_str(origin).unwrap_or_else(|_| json!(origin));
+    }
+    [
+        json!({"kind":"schema","id":id,"types":types_json(&schema)}),
+        stream,
+        json!({"kind":"clock","stream":id,"source":s.clock.to_string(),"unit":"us"}),
+    ]
+}
+
 pub(crate) fn write_watch_header(out: &mut impl Write, watch: &Watch) -> io::Result<()> {
     writeln!(
         out,

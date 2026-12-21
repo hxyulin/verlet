@@ -7,7 +7,7 @@ fn demo_desk() -> Desk {
     let runtime = Arc::new(Runtime::new());
     let session = open_demo(&runtime).unwrap();
     let pump = Pump::new(|| true).unwrap();
-    Desk::new(runtime, pump, session).unwrap()
+    Desk::new(runtime, pump, Some(session)).unwrap()
 }
 
 fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
@@ -72,6 +72,24 @@ fn native_controls_and_charts() {
     assert_eq!(ui.read(|d| d.current), 1);
     ui.click("close").unwrap();
     assert_eq!(ui.read(|d| d.tabs[0].search.clone()), "config.kp");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controls.mcap");
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, cx| {
+            desk.start_capture(desk.tabs[0].work.id, path.clone(), cx)
+        })
+    });
+    ui.render().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    ui.click("stop-record").unwrap();
+    finish(&mut ui);
+    assert!(ui.read(|d| d.media.saved.is_some()));
+    ui.runtime()
+        .update(|cx| root.update(cx, |desk, cx| desk.load_recording(path, cx)));
+    finish(&mut ui);
+    assert!(ui.read(|d| d.media.selected == Some(0) && d.tabs[0].connected));
+    ui.click("close-file").unwrap();
     ui.click("disconnect").unwrap();
     assert!(ui.read(|d| !d.tabs[0].connected));
     ui.click("close").unwrap();
@@ -121,7 +139,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
     let runtime = Arc::new(Runtime::new());
     let sid = runtime.attach_mock(board).unwrap();
     let session = runtime.client().open(sid).unwrap();
-    let mut desk = Desk::new(runtime.clone(), Pump::new(|| true).unwrap(), session).unwrap();
+    let mut desk = Desk::new(runtime.clone(), Pump::new(|| true).unwrap(), Some(session)).unwrap();
     let mut other = runtime
         .client()
         .open(sid)
@@ -274,4 +292,102 @@ fn zoom_anchors_the_cursor_and_pan_is_bounded_by_available_history() {
     assert_eq!(w.offset(ClockSource::Host), 0);
     w.follow();
     assert_eq!(w.offset(clock), 0);
+}
+
+fn sample_file(path: &std::path::Path) {
+    use verlet_recording::{Capture, Request};
+    let mut desk = demo_desk();
+    let capture = Capture::subscribe(
+        &desk.active().work.session,
+        [Request {
+            id: "motor.state".parse().unwrap(),
+            selection: vec![],
+            options: WatchOptions::new(100).binding("telemetry".parse().unwrap()),
+            origin_json: None,
+        }],
+    )
+    .unwrap();
+    capture
+        .write(path, std::num::NonZeroU64::new(16), || false)
+        .unwrap();
+}
+
+#[test]
+fn playback_projects_record_fields_and_seeks_on_a_separate_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.mcap");
+    sample_file(&path);
+    let mut p = media::Playback::open(&path).unwrap();
+    assert_eq!(p.tracks[1].name, "motor.state.current");
+    let (window, _) = p.window(ClockSource::Target, 0);
+    let data = p.history(&p.tracks[1], window);
+    assert!(matches!(&data.0[0],WatchEvent::Sample(s) if s.value==Value::F32(1.5)));
+    let now = Instant::now();
+    p.seek(0);
+    p.step(crate::media::Step::Next, now);
+    let next = p.position(now);
+    assert!(next > 0);
+    p.step(crate::media::Step::Previous, now);
+    assert_eq!(p.position(now), 0);
+    p.change_speed(2., now);
+    p.toggle(now);
+    assert_eq!(p.position(now + Duration::from_millis(20)), 40_000);
+    p.begin = 10_000;
+    p.end = 30_000;
+    p.looping = true;
+    assert_eq!(p.position(now + Duration::from_millis(20)), 20_000);
+    p.seek(100);
+    assert!(!p.playing(now));
+}
+
+#[test]
+fn capture_survives_removing_all_display_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.mcap");
+    let mut desk = demo_desk();
+    let mut job = media::Job::start(desk.active(), path.clone()).unwrap();
+    desk.active().work.rows.clear();
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(80));
+    job.stop();
+    let stats = job.join().unwrap();
+    assert!(stats.samples >= 4);
+    let replay = media::Playback::open(&path).unwrap();
+    assert_eq!(replay.tracks.len(), 2);
+    assert_eq!(replay.tracks[0].name, "motor.state.speed");
+    assert_eq!(replay.recording.seek(0).len(), stats.samples as usize);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_for_offline_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.mcap");
+    sample_file(&path);
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    desk.media.files.push(media::Playback::open(&path).unwrap());
+    desk.media.selected = Some(0);
+    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    let frame = ui.render().unwrap();
+    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert!(ui.element("record").unwrap().is_none());
+    ui.click("next").unwrap();
+    ui.click("loop-in").unwrap();
+    ui.click("loop").unwrap();
+    assert!(ui.read(|d| d.media.files[0].looping));
+    ui.click("timeline").unwrap();
+    ui.click("track-2").unwrap();
+    assert!(ui.read(|d| d.media.files[0].tracks[2].visible));
+    ui.resize([960, 660]);
+    ui.click("play").unwrap();
+    ui.render().unwrap();
+    ui.click("close-file").unwrap();
+    assert!(ui.read(|d| d.media.files.is_empty() && d.tabs.is_empty()));
+    ui.render().unwrap();
 }

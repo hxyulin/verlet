@@ -1,3 +1,4 @@
+mod playback;
 use crate::{
     Desk, Tab,
     model::{Index, Row},
@@ -126,33 +127,103 @@ impl View for Desk {
             .variant(ButtonVariant::Quiet)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
+                app.media.selected = None;
                 app.current = i;
                 app.refresh();
             }));
-            if i == self.current {
+            if self.media.selected.is_none() && i == self.current {
+                item = item.background(C::RowSelected);
+            }
+            tabs = tabs.child(item);
+        }
+        for (i, file) in self.media.files.iter().enumerate() {
+            let mut item = quiet(format!("▷  {}", file.name))
+                .key(format!("file-{i}"))
+                .flex_shrink(0.)
+                .on_click(cx.listener(move |app, _, _| app.media.selected = Some(i)));
+            if self.media.selected == Some(i) {
                 item = item.background(C::RowSelected);
             }
             tabs = tabs.child(item);
         }
         top = top.child(tabs).child(
-            button(line().child(icon(Icon::PLUS)).child(label("Demo")))
-                .key("new")
-                .disabled(self.opening.is_some())
-                .on_click(cx.listener(|app, _, cx| app.open(cx))),
+            quiet(if self.opening.is_some() {
+                "Opening…"
+            } else {
+                "Open MCAP"
+            })
+            .key("open-file")
+            .disabled(self.opening.is_some())
+            .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
         );
+        #[cfg(any(feature = "mock", test))]
+        {
+            top = top.child(
+                button(line().child(icon(Icon::PLUS)).child(label("Demo")))
+                    .key("new")
+                    .disabled(self.opening.is_some())
+                    .on_click(cx.listener(|app, _, cx| app.open(cx))),
+            );
+        }
+        if let Some(job) = &self.media.job {
+            top = top.child(
+                button(line().child(dot(C::Danger)).child(label(if job.stopping() {
+                    "Saving…".into()
+                } else {
+                    format!("Stop   {} s", job.start.elapsed().as_secs())
+                })))
+                .key("stop-record")
+                .disabled(job.stopping())
+                .on_click(cx.listener(|app, _, _| {
+                    if let Some(job) = &app.media.job {
+                        job.stop();
+                    }
+                })),
+            );
+        }
         let mut root = panel().background(C::Background);
+        if let Some(i) = self.media.selected {
+            let file = &self.media.files[i];
+            top = top.child(
+                icon_button(Icon::X)
+                    .accessibility_label("Close recording")
+                    .key("close-file")
+                    .on_click(cx.listener(move |app, _, _| {
+                        app.media.files.remove(i);
+                        app.media.selected =
+                            app.media.files.len().checked_sub(1).map(|last| i.min(last));
+                        app.refresh();
+                    })),
+            );
+            return root.child(top).child(grow(file.view(
+                cx,
+                self.collapsed,
+                self.sidebar,
+                self.error.as_deref(),
+            )));
+        }
         if let Some(tab) = self.tabs.get(self.current) {
             let sid = tab.work.id;
+            let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
+            if self.media.job.is_none() {
+                top = top.child(
+                    button(line().child(dot(C::Danger)).child(label("Record")))
+                        .key("record")
+                        .disabled(!tab.connected || !tab.work.rows.iter().any(Row::running))
+                        .on_click(cx.listener(|app, _, cx| app.save_dialog(cx))),
+                );
+            }
             top = top
                 .child(
                     quiet("Disconnect")
                         .key("disconnect")
-                        .disabled(!tab.connected)
+                        .disabled(!tab.connected || capturing)
                         .on_click(cx.listener(move |app, _, _| app.disconnect(sid))),
                 )
                 .child(
                     icon_button(Icon::X)
                         .key("close")
+                        .disabled(capturing)
                         .accessibility_label("Close session")
                         .on_click(cx.listener(|app, _, _| app.close())),
                 );
@@ -190,6 +261,15 @@ impl View for Desk {
                 .child(small(format!("·   {active} active")));
             if let Some(error) = self.error.as_ref().or(tab.error.as_ref()) {
                 bottom = bottom.child(grow(label(error.clone()).font_size(12.).color(C::Danger)));
+            } else if let Some(job) = self.media.job.as_ref().filter(|j| j.session == sid) {
+                bottom = bottom.child(grow(
+                    small(format!("Recording   ·   {}", job.path.display()))
+                        .text_overflow(TextOverflow::Ellipsis),
+                ));
+            } else if let Some(message) = &self.media.saved {
+                bottom = bottom.child(grow(
+                    small(message.clone()).text_overflow(TextOverflow::Ellipsis),
+                ));
             } else {
                 bottom = bottom.child(spacer()).child(small(if tab.work.frozen {
                     "View frozen   ·   Latest values continue updating"
@@ -216,7 +296,7 @@ impl View for Desk {
                 .child(small(
                     self.error
                         .clone()
-                        .unwrap_or_else(|| "Choose + Demo to open a mock target.".into()),
+                        .unwrap_or_else(|| "Open an MCAP recording to inspect it offline.".into()),
                 )),
             );
         }
@@ -730,37 +810,47 @@ impl Tab {
                 w.zoom(clock, end, pivot, span);
                 e.prevent_default();
             }));
-        let labels = column()
-            .width(64.)
-            .fill_height()
-            .justify_content(JustifyContent::SPACE_BETWEEN)
-            .children([axis.high, (axis.high + axis.low) / 2., axis.low].map(|v| {
-                mono(tick(v))
-                    .font_size(11.)
-                    .color(C::TextMuted)
-                    .text_align(TextAlign::Right)
-            }));
-        let ticks = line()
-            .fill_width()
-            .padding_left(72.)
-            .justify_content(JustifyContent::SPACE_BETWEEN)
-            .children((0..=4).map(|i| {
-                let us = window.at(i as f64 / 4.);
-                mono(format!("{:.3} s", us as f64 / 1e6))
-                    .font_size(11.)
-                    .color(C::TextMuted)
-            }));
-        column()
-            .fill_width()
-            .flex_grow(1.)
-            .flex_basis(0.)
-            .min_height(148.)
-            .gap(6.)
-            .key(r.node)
-            .child(header)
-            .child(grow(line().fill_width()).child(labels).child(graph))
-            .child(ticks)
+        chart(r.node, header, graph, axis, window)
     }
+}
+
+fn chart(
+    key: usize,
+    header: Element,
+    graph: Element,
+    axis: crate::plot::Axis,
+    window: Window,
+) -> Element {
+    let labels = column()
+        .width(64.)
+        .fill_height()
+        .justify_content(JustifyContent::SPACE_BETWEEN)
+        .children([axis.high, (axis.high + axis.low) / 2., axis.low].map(|v| {
+            mono(tick(v))
+                .font_size(11.)
+                .color(C::TextMuted)
+                .text_align(TextAlign::Right)
+        }));
+    let ticks = line()
+        .fill_width()
+        .padding_left(72.)
+        .justify_content(JustifyContent::SPACE_BETWEEN)
+        .children((0..=4).map(|i| {
+            let us = window.at(i as f64 / 4.);
+            mono(format!("{:.3} s", us as f64 / 1e6))
+                .font_size(11.)
+                .color(C::TextMuted)
+        }));
+    column()
+        .fill_width()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_height(148.)
+        .gap(6.)
+        .key(key)
+        .child(header)
+        .child(grow(line().fill_width()).child(labels).child(graph))
+        .child(ticks)
 }
 
 fn fraction(e: &PointerInput) -> f64 {

@@ -1,0 +1,74 @@
+syntax = "proto3";
+package verlet.v1;
+
+// One channel starts with a declaration and ends with an explicit completion.
+message Frame {
+  uint64 sequence = 1;
+  uint64 source_time_us = 2;
+  oneof body {
+    Declaration start = 3;
+    Value sample = 4;
+    Gap gap = 5;
+    Finish finish = 6;
+  }
+}
+
+message Declaration {
+  string target = 1;
+  string capability = 2;
+  string path = 3;
+  repeated Selector selection = 4;
+  string binding = 5;
+  string acquisition = 6;
+  string clock = 7;
+  uint32 rate_hz = 8;
+  Descriptor output = 9;
+  string source = 10;
+  optional string origin_json = 11;
+}
+
+message Selector {
+  oneof step {
+    string field = 1;
+    uint64 index = 2;
+  }
+}
+
+message Descriptor {
+  string kind = 1;
+  optional string unit = 2;
+  string record_name = 3;
+  repeated Field fields = 4;
+  Descriptor element = 5;
+  oneof length {
+    uint64 fixed = 6;
+    uint64 at_most = 7;
+  }
+  oneof limits {
+    FloatRange floats = 8;
+    UnsignedRange integers = 9;
+  }
+}
+message Field { string name = 1; Descriptor output = 2; }
+message FloatRange { float low = 1; float high = 2; }
+message UnsignedRange { uint64 low = 1; uint64 high = 2; }
+
+// The declaration gives integer widths and the order of record members.
+message Value {
+  oneof data {
+    float real = 1;
+    uint64 unsigned = 2;
+    sint32 signed = 3;
+    bool boolean = 4;
+    Values children = 5;
+  }
+}
+message Values { repeated Value items = 1; }
+message Gap {
+  uint64 count = 1;
+  string code = 2;
+  string reason = 3;
+  uint64 index = 4;
+  uint64 length = 5;
+}
+message Finish { string code = 1; string message = 2; }

@@ -1,0 +1,122 @@
+# MCAP recording and playback
+
+## Capture
+
+```sh
+cargo run --features mock -- --mock record motor.state --binding telemetry --rate 100 --count 500 -o motor.mcap
+cargo run --features mock -- --mock record motor.state --select speed --rate 50 -o speed.mcap --json
+```
+
+The second command runs until Ctrl-C. Record one selection with `--select`,
+or pass several capability IDs to record whole values. All IDs on a command
+share the requested rate and binding constraints. The default is 10 Hz.
+`--count` limits each stream separately. A gap counts as one event.
+`--json` reports the file, stream count, delivered samples and number of
+missing observations after the recorder closes.
+
+Use the same hardware options as [watch](../README.md#read-and-watch-a-board)
+to record declared memory or an ELF selection. The CLI checks each request
+against the layout before attachment and saves the memory or ELF origin.
+The file can contain addresses, paths and firmware identity. Review it before
+sharing it.
+
+A recorder owns an independent watch for each request. The session shares
+compatible acquisitions with [other readers](subscriptions.md). Disk writes
+and compression run on the recording thread. A slow recorder may overrun its
+own cursor. The next event then records the missing count and reason.
+The display's history length, frame rate and downsampling have no effect on
+the file. The [desktop](desktop.md#record-and-replay) records its active
+scalar selections. Choose the whole parent on the CLI to retain every field.
+
+## Playback
+
+```sh
+cargo run -- replay motor.mcap --speed 0.5 --from-ms 250 --count 20
+cargo run -- replay motor.mcap --instant --jsonl
+cargo run -p verlet-desktop -- motor.mcap
+```
+
+Playback accepts completed Verlet v1 MCAP files. Other MCAP producers can
+use different message types. The reader rejects unrecognized channels.
+Opening a recording does no device discovery, live reads, writes or calls.
+
+The CLI follows the host timeline at 1× by default. `--speed` accepts 0.01
+through 100. `--instant` skips pacing. `--count` limits events across all
+streams. The JSON Lines output starts with a schema, stream and clock for
+each channel. Stream and schema IDs start at one and belong to this file.
+Each sample or gap preserves the original `sequence` and `time_us`.
+`elapsed_us` is the recorder offset. All three are decimal strings.
+A final `failure` record reports a recorded source error. Successfully
+replaying that diagnostic still counts as successful playback.
+
+## Rust API
+
+The [recording crate](../crates/verlet-recording/src/lib.rs) depends on
+`verlet-core`. The core has no MCAP or Protobuf dependency. Pass a session
+from an active runtime and a fresh destination path.
+
+```rust
+use std::{num::NonZeroU64, path::Path};
+use verlet_core::{Session, WatchOptions};
+use verlet_recording::{Capture, Error, Recording, Request};
+
+fn record_motor(session: &Session, file: &Path) -> Result<Recording, Error> {
+    let request = Request {
+        id: "motor.state".parse()?,
+        selection: vec![],
+        options: WatchOptions::new(100).binding("telemetry".parse()?),
+        origin_json: None,
+    };
+    let capture = Capture::subscribe(session, [request])?;
+    capture.write(file, NonZeroU64::new(500), || false)?;
+    let recording = Recording::open(file)?;
+    for event in recording.seek(250_000) {
+        let stream = &recording.streams()[event.stream];
+        println!("{} {:?}", stream.id, event.observation);
+    }
+    Ok(recording)
+}
+```
+
+`write` blocks. Run it on a worker and supply a stop predicate for an
+interactive capture. `seek` returns the slice starting at the first event
+at or after a host offset in microseconds. It never synthesizes a value.
+
+## File contract
+
+The MCAP profile is `verlet.v1`. Each subscription gets a channel and the
+embedded [Protobuf schema](../crates/verlet-recording/recording.proto).
+The build uses a Rust compiler for the schema. No system protoc is required.
+The writer uses Zstandard chunks with indexes and checksums.
+
+1. A start frame declares the target, capability ID, display path, selection,
+   provider, binding, rate, acquisition method, clock, descriptor and optional
+   origin. The descriptor carries integer widths, units, bounds, ordered
+   record members and array lengths.
+2. Each sample or gap carries a 64-bit sequence and source timestamp. The
+   payload stores floats as binary32. Composite children follow declaration
+   order. Gaps cover explicit ranges of missing observations.
+3. A finish frame closes each channel. A terminal source error ends the
+   capture and records the diagnostic on the affected channel. The CLI
+   reports failure after finalizing the file.
+
+MCAP log time starts at Unix time and advances with a monotonic host clock.
+It marks when the recorder consumes an event. Scheduling and disk stalls
+can delay receipt. Publish time equals log time because the source clock has
+no guaranteed epoch mapping. Use source timestamps for control-loop timing.
+Compare different clock domains only with an independent synchronization
+measurement.
+
+## Limits and failure handling
+
+The first reader checks the file and builds an in-memory index before
+playback. A capture supports 1,024 streams, 2 million events, 128 MiB of
+uncompressed declaration and event payloads, and 4 MiB per frame. Decoded
+objects and indexes take additional memory. At 1 kHz on two channels, the
+event limit allows about 16 minutes 40 seconds without gaps.
+
+When an event would exceed a limit, the recorder finishes the playable
+prefix and reports `recording_limit`. Invalid declarations fail before
+file creation. An existing destination is never overwritten. A disk error
+or forced kill can leave an incomplete file. The reader rejects incomplete
+or corrupt files. Automatic recovery and disk-backed seeking remain future work.

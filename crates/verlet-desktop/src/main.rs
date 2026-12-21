@@ -1,4 +1,5 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
+mod media;
 mod model;
 mod plot;
 mod reader;
@@ -11,10 +12,11 @@ use rxui::{
     SplitPosition, Task, TreeData, TreeNode, TreeState, WindowOptions,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions, demo};
+use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions};
 
+#[cfg(any(feature = "mock", test))]
 fn open_demo(runtime: &Runtime) -> Result<Session, String> {
-    let target = demo::target().map_err(|e| e.to_string())?;
+    let target = verlet_core::demo::target().map_err(|e| e.to_string())?;
     let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
     runtime.client().open(id).map_err(|e| e.to_string())
 }
@@ -123,6 +125,7 @@ impl Tab {
 }
 
 struct Desk {
+    media: media::Media,
     tabs: Vec<Tab>,
     current: usize,
     runtime: Arc<Runtime>,
@@ -136,12 +139,17 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(runtime: Arc<Runtime>, pump: Pump, first: Session) -> Result<Self, String> {
-        let tab = Tab::new(first, &pump)?;
+    fn new(runtime: Arc<Runtime>, pump: Pump, first: Option<Session>) -> Result<Self, String> {
+        let tabs = first
+            .map(|s| Tab::new(s, &pump))
+            .transpose()?
+            .into_iter()
+            .collect();
         Ok(Self {
             runtime,
             pump,
-            tabs: vec![tab],
+            tabs,
+            media: media::Media::default(),
             current: 0,
             opening: None,
             error: None,
@@ -222,6 +230,7 @@ impl Desk {
         ));
     }
 
+    #[cfg(any(feature = "mock", test))]
     fn open(&mut self, cx: &mut Context<'_, Self>) {
         if self.opening.is_some() {
             return;
@@ -248,6 +257,7 @@ impl Desk {
                         });
                 match result {
                     Ok(tab) => {
+                        app.media.selected = None;
                         app.current = app.tabs.len();
                         app.tabs.push(tab);
                     }
@@ -282,7 +292,15 @@ impl Desk {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Arc::new(Runtime::new());
-    let session = open_demo(&runtime)?;
+    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    #[cfg(feature = "mock")]
+    let session = if file.is_none() {
+        Some(open_demo(&runtime)?)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "mock"))]
+    let session = None;
     let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
     let target = model.clone();
     let app = Application::new()
@@ -298,6 +316,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let desk = Desk::new(runtime.clone(), pump, session)
                 .map_err(|e| ApplicationError::Native(e.into()))?;
             let root = cx.new(|_| desk);
+            if let Some(path) = file {
+                root.update(cx, |app, cx| app.load_recording(path, cx));
+            }
             *model.borrow_mut() = Some(root.clone());
             cx.open_window(
                 WindowOptions::new()

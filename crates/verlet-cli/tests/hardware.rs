@@ -474,3 +474,30 @@ fn explicit_views_keep_the_declared_type_and_distinguish_pointer_addresses() {
         "invalid_metadata",
     );
 }
+
+#[test]
+fn record_validates_the_whole_layout_before_opening_any_probe_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.mcap");
+    let file = path.to_str().unwrap();
+    error(
+        layout(&["record", "drive.speed", "missing", "-o", file, "--json"]),
+        1,
+        "unknown_capability",
+    );
+    error(
+        layout(&[
+            "record",
+            "drive.speed",
+            "--rate",
+            "101",
+            "-o",
+            file,
+            "--json",
+        ]),
+        1,
+        "invalid_rate",
+    );
+    error(layout(&["replay", file, "--jsonl"]), 2, "invalid_arguments");
+    assert!(!path.exists());
+}

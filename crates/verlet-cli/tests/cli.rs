@@ -413,3 +413,51 @@ fn multi_read_is_ordered_and_never_emits_partial_results() {
         "unknown_capability"
     );
 }
+
+#[test]
+fn record_then_replay_two_streams_without_a_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.mcap");
+    let file = path.to_str().unwrap();
+    let args = [
+        "record",
+        "sim.counter",
+        "motor.state",
+        "--rate",
+        "100",
+        "--count",
+        "3",
+        "-o",
+        file,
+        "--json",
+    ];
+    let stats = parse(&success(&args));
+    assert_eq!(stats["streams"], 2);
+    assert_eq!(stats["samples"], "6");
+    assert!(!run(&args).status.success());
+    let replay = Command::new(env!("CARGO_BIN_EXE_verlet"))
+        .args(["replay", file, "--instant", "--jsonl"])
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let lines = String::from_utf8(replay.stdout)
+        .unwrap()
+        .lines()
+        .map(parse)
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 12);
+    assert_eq!(lines[1]["id"], 1);
+    assert_eq!(lines[4]["id"], 2);
+    let samples = &lines[6..];
+    assert!(samples.iter().all(|s| s["elapsed_us"].is_string()));
+    assert!(
+        samples.iter().any(|s| s["stream"] == 1
+            && s["value"].as_str().unwrap().parse::<u64>().unwrap() > (1 << 53))
+    );
+    assert!(
+        samples
+            .iter()
+            .any(|s| s["stream"] == 2 && s["value"]["current"] == 1.5)
+    );
+    assert_eq!(run(&["replay", file, "--jsonl"]).status.code(), Some(2));
+}

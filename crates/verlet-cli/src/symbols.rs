@@ -200,7 +200,10 @@ impl ElfArgs {
     ) -> Result<(MemorySignal, Origin), CliError> {
         let (id, rate) = match command {
             Command::Read { id, .. } => (id, None),
-            Command::Watch { id, options, .. } => (id, Some(options.rate)),
+            Command::Watch { id, options, .. }
+            | Command::Record(super::capture::Record { id, options, .. }) => {
+                (id, Some(options.rate))
+            }
             _ => unreachable!("validated hardware command"),
         };
         let query = self.query()?.ok_or(CliError::Arguments(

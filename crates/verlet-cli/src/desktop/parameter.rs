@@ -120,9 +120,14 @@ pub(crate) fn describe(reply: &Reply) -> String {
                 format!(
                     "{}  {}  {fields}",
                     p.id,
-                    p.read_only
-                        .as_ref()
-                        .map_or_else(|| "writable".into(), |s| format!("read only ({s})"))
+                    p.read_only.as_ref().map_or_else(
+                        || if p.write_binding.as_deref() == Some("debug-ram") {
+                            "direct RAM".into()
+                        } else {
+                            "writable".into()
+                        },
+                        |s| format!("read only ({s})")
+                    )
                 )
             })
             .collect::<Vec<_>>()
@@ -136,7 +141,12 @@ pub(crate) fn describe(reply: &Reply) -> String {
                 || descriptor.read_only.clone().unwrap_or_default(),
                 |id| format!("edit {id}"),
             );
-            format!("{}  {active}  {access}", descriptor.id)
+            let mode = if descriptor.write_binding.as_deref() == Some("debug-ram") {
+                "  direct RAM"
+            } else {
+                ""
+            };
+            format!("{}  {active}  {access}{mode}", descriptor.id)
         }
         Reply::Status(a) => {
             let mut line = format!(

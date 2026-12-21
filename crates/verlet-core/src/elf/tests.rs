@@ -605,6 +605,12 @@ fn browser_collapses_rust_storage_without_changing_physical_steps() {
     let rows = index.search_members(Some(steering), "angle").unwrap();
     assert_eq!(rows[0].info.display_path, "STEERING.angle");
     assert_eq!(rows[0].info.union_steps, [2]);
+    assert!(index.resolve_edit(steering, &rows[0].path).is_ok());
+    assert!(
+        index
+            .resolve_edit(id(&index, "choice"), &[field("gain")])
+            .is_err()
+    );
     assert_eq!(
         index
             .resolve_leaf(steering, &rows[0].path)
@@ -705,6 +711,13 @@ fn variant_tags_bind_and_payloads_stay_behind_every_guard() {
     use crate::MemoryType;
     let i = ElfIndex::from_bytes(ENUMS).unwrap();
     let setpoint = id(&i, "commands::SETPOINT");
+    assert!(i.resolve_edit(setpoint, &path(TAG)).is_err());
+    assert_eq!(
+        i.resolve_edit(setpoint, &path("Some.__0"))
+            .unwrap_err()
+            .code(),
+        "guarded_payload"
+    );
     let tag = i.inspect(setpoint, &path(TAG)).unwrap();
     assert_eq!(names(&tag, 0), ["None"]);
     assert_eq!(names(&tag, 1), ["Some"]);
@@ -716,15 +729,20 @@ fn variant_tags_bind_and_payloads_stay_behind_every_guard() {
     );
     let some = path("Some.__0");
     let payload = i.inspect(setpoint, &some).unwrap();
-    assert_eq!(payload.problem, Some(Problem::GuardedPayload));
+    assert_eq!(payload.problem, None);
     assert_eq!(payload.address, tag.address.map(|a| a + 4));
     assert_eq!(payload.guards[0].address, tag.address);
     assert_eq!(payload.guards[0].step, 0);
     assert_eq!(payload.guards[0].variant.tag, Tag::Is(1));
-    for as_type in [None, Some(MemoryType::F32)] {
-        let error = i.resolve_read(setpoint, &some, None, as_type).unwrap_err();
-        assert_eq!(error.code(), "guarded_payload");
-    }
+    let read = i.resolve_read(setpoint, &some, None, None).unwrap();
+    assert_eq!(read.guard_mode(), Some(crate::GuardMode::BestEffort));
+    assert_eq!(read.guards()[0].tag, Tag::Is(1));
+    assert!(read.offset(4).is_err());
+    assert!(i.resolve_leaf(setpoint, &some).is_err());
+    let error = i
+        .resolve_read(setpoint, &some, None, Some(MemoryType::F32))
+        .unwrap_err();
+    assert_eq!(error.code(), "guarded_payload");
     // The enum itself remains available as an explicit view of raw memory.
     assert!(
         i.resolve_read(setpoint, &[], None, Some(MemoryType::U32))
@@ -740,7 +758,18 @@ fn variant_tags_bind_and_payloads_stay_behind_every_guard() {
     let inner = i.inspect(axis, &path("command.Torque.__0.@tag")).unwrap();
     assert_eq!(inner.guards.len(), 1);
     assert_eq!(torque.guards[1].address, inner.address);
-    assert_eq!(inner.problem, Some(Problem::GuardedPayload));
+    assert_eq!(inner.problem, None);
+    assert_eq!(torque.memory_read().unwrap().guards().len(), 2);
+    let nested = i
+        .resolve_read(
+            id(&i, "commands::NESTED"),
+            &path("Some.__0.Some.__0"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(nested.guard_mode(), Some(crate::GuardMode::SingleWord));
+    assert_eq!(nested.guards().len(), 2);
     let target = [field("targets"), Index(1), field(TAG)];
     assert_eq!(names(&i.inspect(axis, &target).unwrap(), 0), ["None"]);
     i.resolve_leaf(axis, &target).unwrap();
@@ -787,6 +816,25 @@ fn niche_and_signed_tags_follow_the_debug_description() {
         Some(Problem::UnsupportedType)
     );
     assert!(i.resolve_leaf(unset, &path("Ok.__0")).is_err());
+}
+
+#[test]
+fn wide_or_unaligned_tags_leave_the_payload_inspectable_only() {
+    for (size, offset) in [(8, 0), (4, 1)] {
+        let mut i = ElfIndex::from_bytes(ENUMS).unwrap();
+        let root = id(&i, "commands::SETPOINT");
+        let ty = i.resolve(SymbolQuery::Id(root)).unwrap().ty.unwrap();
+        let part = i.debug.nodes[&ty].variant_part.unwrap();
+        let tag = i.debug.nodes[&part].discriminant.unwrap();
+        let integer = i.debug.nodes[&tag].ty.unwrap();
+        i.debug.nodes.get_mut(&tag).unwrap().offset = Some(offset);
+        i.debug.nodes.get_mut(&integer).unwrap().size = Some(size);
+        let field = path("Some.__0");
+        let info = i.inspect(root, &field).unwrap();
+        assert_eq!(info.guards[0].ty.size, Some(size));
+        assert_eq!(info.problem, Some(Problem::GuardedPayload));
+        assert!(i.resolve_read(root, &field, None, None).is_err());
+    }
 }
 
 #[test]

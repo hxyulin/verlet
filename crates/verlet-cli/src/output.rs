@@ -260,9 +260,13 @@ impl Node<'_> {
                 for role in &capability.roles {
                     write!(out, " · {role}")?;
                 }
-                if bindings.is_empty() {
-                    for signature in &capability.operations {
-                        write!(out, " · {}", signature.operation())?;
+                for signature in &capability.operations {
+                    let op = signature.operation();
+                    if !bindings.iter().any(|b| b.operation == op) {
+                        write!(out, " · {op}")?;
+                        if !bindings.is_empty() {
+                            write!(out, " (unbound)")?;
+                        }
                     }
                 }
                 for binding in bindings {
@@ -589,7 +593,7 @@ pub(crate) fn write_change(out: &mut impl Write, change: &Change) -> io::Result<
 }
 
 /// Encodes a value without losing bits or producing invalid JSON numbers.
-fn value_json(value: &Value) -> Json {
+pub(crate) fn value_json(value: &Value) -> Json {
     match value {
         Value::U8(v) => json!(v),
         Value::U16(v) => json!(v),

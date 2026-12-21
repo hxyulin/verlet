@@ -8,6 +8,58 @@ available with the `mock` feature.
 cargo run --locked -p verlet-desktop --features mock
 ```
 
+## Edit a scalar in RAM
+
+Use this debugger workflow only with a known firmware image and initialized,
+writable storage. A probe can change controller state immediately. Check that
+the bench can tolerate the change. The host cannot prove the running build,
+the initialization state of a static cell or whether the compiler reloads it.
+
+1. In **Connect** or **Symbols**, select one direct scalar in the ELF.
+   Alternatively enter a verified address, ID and scalar type in **Address**.
+2. Choose **Enable RAM edit**. This opens **Parameters** without a store
+   or a new watch. An existing read-only ID keeps its access. Use a new ID
+   for the edit if you already watch the field.
+3. Select the parameter to read it. Edit the draft and choose **Apply**.
+   **Restore** stages the previous value. Choose **Apply** again to send it.
+
+Write access lasts for that session. Saving a hardware workspace does not
+save it. With [desktop sharing](desktop-ipc.md) on, local clients can also
+apply these parameters. The parameter descriptor reports
+`"write_binding":"debug-ram"`. Clients cannot enable new RAM edits over IPC.
+
+For a standalone command, use a single named scalar or a single
+`--memory` declaration. Read it first. The example assumes an initialized
+`f32` field named `kp` and a verified current value of 0.5.
+
+```sh
+cargo run -- --chip "$CHIP" --probe "$PROBE" --elf "$ELF" \
+  --symbol controller --member kp read gain --json
+cargo run -- --chip "$CHIP" --probe "$PROBE" --elf "$ELF" \
+  --symbol controller --member kp write-ram gain 0.6 --expect 0.5 --json
+```
+
+The command requires `--expect`. A fresh read must match the baseline
+exactly. A stale value returns `ram_conflict` without writing. An identical
+replacement returns `unchanged`. Otherwise the probe issues one native-width
+store, flushes it and reads the scalar again. Matching bits return `verified`.
+A mismatch returns `ram_mismatch`. A failed verification returns
+`ram_unverified`. Loss of the store acknowledgement returns `outcome_unknown`.
+Read again after a failure. Verlet never retries a store.
+
+The comparison, store and readback are separate transfers. Firmware can race
+them, overwrite a value on the next tick or use a cached copy. Readback
+confirms only the bytes the probe saw. This path bypasses firmware limits,
+revision checks, persistence and control-tick acknowledgement.
+
+Rust clients explicitly call `MemorySignal::into_debug_parameter`, use
+`ProbeMemory::layout_entries` and call `Session::write_checked`. Ordinary
+watches stay read-only. Use `ElfIndex::resolve_edit` for named selections.
+The ELF path rejects SDK mirrors, tags, guarded payloads and union
+interpretations. A recognized Rust `MaybeUninit::value` storage step is
+allowed. Explicit addresses carry no DWARF evidence. Pointer chains,
+offsets, type overrides and overlapping writable ranges are unsupported.
+
 ## Edit beside the plot
 
 1. Choose **Tune**. The left browser opens **Parameters** at `motor.config`.
@@ -223,8 +275,8 @@ that used the new value.
 
 The [firmware SDK](firmware-sdk.md#accept-a-write-on-the-control-tick)
 can validate one scalar write per control tick and return a revision and
-tick. The queue runs in firmware memory. ELF symbols, published mirrors and
-current MEM-AP bindings remain read-only.
+tick. The queue runs in firmware memory. A host transport for that queue
+is still pending. A debugger RAM edit does not call this API.
 
 ## Future work
 

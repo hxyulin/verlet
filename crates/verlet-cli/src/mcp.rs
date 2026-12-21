@@ -128,7 +128,7 @@ impl ServerHandler for Adapter {
             ),
             scoped(
                 APPLY,
-                "Explicitly change a live parameter in the selected tab. Supply decimal or boolean strings. Omit field for a scalar. Check outcome and readback. After a lost reply query status with the same edit_id.",
+                "Explicitly change a live parameter in the selected tab. A debug-ram binding writes RAM directly and bypasses firmware validation. Supply decimal or boolean strings. Omit field for a scalar. Check outcome and readback. After a lost reply query status with the same edit_id.",
                 json!({"id":text,"edit_id":uuid,"changes":{"type":"array","minItems":1,"items":{"type":"object","properties":{"field":text,"value":text},"required":["value"],"additionalProperties":false}}}),
                 &["id", "edit_id", "changes"],
             ),

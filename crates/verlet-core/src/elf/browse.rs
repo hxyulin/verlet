@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub struct Member<'a> {
     /// Static definition owning the selected bytes.
     pub root: &'a Symbol,
-    /// Exact steps to supply to [`ElfIndex::resolve_leaf`], including union arms.
+    /// Exact steps to supply to [`ElfIndex::resolve_read`], including union arms.
     pub path: Vec<Selector>,
     /// Physical layout, presentation and any binding problem.
     pub info: Inspection,
@@ -91,7 +91,7 @@ impl ElfIndex {
     /// Pass a root ID to restrict the walk. Arrays above 64 elements, pointer
     /// targets and unsupported layouts are left for explicit inspection. Union
     /// alternatives are listed as candidates without claiming that any is active.
-    /// Variant payloads carry their [`super::Guard`]s and cannot be bound. The query
+    /// Variant payloads carry their [`super::Guard`]s into the read plan. The query
     /// also matches names of enum tags and variants.
     ///
     /// # Errors

@@ -17,6 +17,30 @@ pub enum ScalarType {
     U64,
 }
 
+impl ScalarType {
+    /// Parse a finite scalar at its exact width for a user-supplied edit.
+    pub fn parse_input(self, text: &str) -> Option<Value> {
+        let s = text.trim();
+        Some(match self {
+            ScalarType::U8 => Value::U8(s.parse().ok()?),
+            ScalarType::U16 => Value::U16(s.parse().ok()?),
+            ScalarType::U32 => Value::U32(s.parse().ok()?),
+            ScalarType::U64 => Value::U64(s.parse().ok()?),
+            ScalarType::I8 => Value::I8(s.parse().ok()?),
+            ScalarType::I16 => Value::I16(s.parse().ok()?),
+            ScalarType::I32 => Value::I32(s.parse().ok()?),
+            ScalarType::Bool => Value::Bool(s.parse().ok()?),
+            ScalarType::F32 => {
+                let v: f32 = s.parse().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                Value::F32(v)
+            }
+        })
+    }
+}
+
 impl fmt::Display for ScalarType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {

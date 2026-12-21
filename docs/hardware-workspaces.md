@@ -84,7 +84,7 @@ previous_address = 0x2400000c
 - `member` traverses the physical layout, including wrappers and explicit
   union arms. `select` selects within the exposed capability value. A scalar
   memory signal has an empty `select`. Keep the declared type and any union
-  steps and enum tag mappings needed to detect interpretation changes.
+  steps, enum tag mappings and guard conditions needed to detect interpretation changes.
 - Each image key groups requests for **Locate ELF**. Its optional path follows
   the [relative path rules](workspaces.md#saving-and-recovery) for recordings.
   Each row's symbol ID embeds the SHA-256 of its last accepted ELF. Partial
@@ -166,8 +166,10 @@ first eight digits of its SHA-256 above the search box. Hover for the path.
   its [discovery budget](elf.md#compact-member-names), the previous list
   stays available. Narrow the search to a root or expand it by hand.
 - Hover for the full path, source, type and address. An unavailable field
-  shows the reason. Read an enum's stored tag with `@tag`. A guarded
-  payload cannot be checked. Selecting a union arm chooses an interpretation.
+  shows the reason. Read an enum's stored tag with `@tag`. For a guarded
+  payload the tooltip shows [single word or best effort](elf.md#guarded-reads).
+  Select it to watch or plot. RAM edits stay disabled. A changed tag address,
+  type or condition requires review. Selecting a union arm chooses an interpretation.
 - Click a readable field or press Space to check it. Shift-click or
   Shift-Space extends the selection across visible readable fields. Arrow
   keys move the focus and expand or collapse branches. Enter on a tree row

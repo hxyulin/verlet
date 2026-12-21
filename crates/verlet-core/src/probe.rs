@@ -1,4 +1,4 @@
-//! Experimental, opt-in SWD reads for single-core Cortex-M targets.
+//! Experimental, opt-in SWD access for single-core Cortex-M targets.
 //!
 //! MEM-AP is the default attachment. Neither mode guarantees uninterrupted execution.
 //! Supply the RAM layout for the running firmware. Use [`Runtime::attach_probe`]
@@ -16,9 +16,9 @@ use crate::owner::{Registration, SessionOwner};
 use crate::provider::{Driver, Plan};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
-    Descriptor, Device, Error, Interface, MemoryRead, MemoryType, Operation, Role, Runtime,
-    RuntimeError, Selector, Session, SessionId, Signature, Source, SourceError, SubscriptionSpec,
-    Target, TargetId, Transport, Unit, Value, WatchOptions,
+    Descriptor, Device, Error, GuardMode, Interface, MemoryGuard, MemoryRead, MemoryType,
+    Operation, Role, Runtime, RuntimeError, Selector, Session, SessionId, Signature, Source,
+    SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
 mod link;
@@ -32,6 +32,11 @@ pub(crate) trait Memory {
     /// Fill `words` from consecutive addresses. After an error the interface
     /// may hold stale register state, so drop it and open another.
     fn read(&mut self, address: u64, words: &mut [u32]) -> Result<(), SourceError>;
+
+    /// Issue and flush exactly one scalar store. Never widen it or retry it.
+    fn write(&mut self, _address: u64, _value: &Value) -> Result<(), SourceError> {
+        Err(SourceError::Failed("memory writes unavailable".into()))
+    }
 
     fn read_word(&mut self, address: u64) -> Result<u32, SourceError> {
         let mut word = [0];
@@ -78,6 +83,14 @@ impl RamRead {
     }
 
     pub fn sample_with(&self, memory: &mut dyn Memory) -> Result<Value, SourceError> {
+        if let Some(word) = self.direct_word() {
+            let raw = if self.external_guards().is_empty() {
+                memory.read_word(word)?
+            } else {
+                self.read_batch(&Batch::Block(Block::word(word)), memory)?[0]
+            };
+            return self.decode(raw);
+        }
         self.ram
             .sample(&self.read, |address| memory.read_word(address))
     }
@@ -90,8 +103,68 @@ impl RamRead {
             .then_some(self.read.address & !3)
     }
 
+    // Inline conditions use each lane's own word, so they need no shared checks.
+    fn external_guards(&self) -> &[MemoryGuard] {
+        if self.read.guard_mode() == Some(GuardMode::BestEffort) {
+            self.read.guards()
+        } else {
+            &[]
+        }
+    }
+
+    pub fn compatible(&self, other: &Self) -> bool {
+        self.external_guards() == other.external_guards()
+    }
+
+    /// One bounded worker turn. Check outer tags first and last. Compare
+    /// the stored values, including niche codes, but ignore unrelated lanes.
+    pub fn read_batch(
+        &self,
+        batch: &Batch,
+        memory: &mut dyn Memory,
+    ) -> Result<Vec<u32>, SourceError> {
+        let guards = self.external_guards();
+        if guards.is_empty() {
+            return batch.read(memory);
+        }
+        let mut before = Vec::with_capacity(guards.len());
+        for guard in guards {
+            let address = guard.address & !3;
+            let word = match before.iter().find(|(a, _)| *a == address) {
+                Some(&(_, word)) => word,
+                None => {
+                    let word = memory.read_word(address)?;
+                    before.push((address, word));
+                    word
+                }
+            };
+            ram::check_guard(guard, word)?;
+        }
+        let words = batch.read(memory)?;
+        for (address, old) in before.into_iter().rev() {
+            let new = memory.read_word(address)?;
+            for guard in guards.iter().filter(|g| g.address & !3 == address) {
+                let stored = |word| ram::tag_value(guard, word);
+                // A nested tag may also occupy a lane in a requested payload word.
+                if stored(old) != stored(new)
+                    || batch
+                        .index(address)
+                        .is_some_and(|i| stored(words[i]) != stored(old))
+                {
+                    return Err(SourceError::Gap("variant_changed".into()));
+                }
+            }
+        }
+        Ok(words)
+    }
+
     /// Interpret the contents of [`Self::direct_word`].
     pub fn decode(&self, word: u32) -> Result<Value, SourceError> {
+        if self.read.guard_mode() == Some(GuardMode::SingleWord) {
+            for guard in self.read.guards() {
+                ram::check_guard(guard, word)?;
+            }
+        }
         ram::decode(self.read.ty, self.read.address, word)
     }
 
@@ -152,7 +225,7 @@ pub(crate) struct ProbeCatalog {
     ram: Ram,
     link: std::sync::Weak<Mutex<Option<Link>>>,
     speed_khz: Option<u32>,
-    signals: Vec<MemorySignal>,
+    signals: Vec<ProbeEntry>,
 }
 
 impl Session {
@@ -163,7 +236,7 @@ impl Session {
 
     pub(crate) fn append_memory(
         &mut self,
-        signals: Vec<MemorySignal>,
+        signals: Vec<ProbeEntry>,
         reuse: bool,
     ) -> Result<(), Error> {
         let catalog = self
@@ -173,22 +246,41 @@ impl Session {
         let mut registrations = Vec::new();
         let mut additions = Vec::new();
         for signal in signals {
-            if let Some(old) = catalog.signals.iter().find(|s| s.id == signal.id) {
-                if reuse && old == &signal {
+            if let Some(old) = catalog
+                .signals
+                .iter()
+                .find(|s| s.capability.id == signal.capability.id)
+            {
+                if reuse && (old == &signal || old.includes_signal(&signal)) {
                     continue;
                 }
-                return Err(Error::DuplicateCapability(signal.id));
+                return Err(Error::DuplicateCapability(signal.capability.id));
             }
             if catalog.signals.len() + additions.len() >= MAX_PROBE_SIGNALS {
                 return Err(Error::InvalidMetadata("probe signal limit reached"));
             }
             let read = &signal.read;
-            if !read.address.is_multiple_of(read.base_alignment())
-                || !catalog.ram.contains_word(read.address & !3)
-            {
+            if !catalog.ram.accepts(read) {
                 return Err(Error::InvalidMetadata(
                     "naturally aligned read in accessible RAM",
                 ));
+            }
+            if signal.editable() {
+                if !read.guards().is_empty()
+                    || !read.deref_offsets.is_empty()
+                    || !catalog.ram.writable(read.address, read.ty.width())
+                {
+                    return Err(Error::InvalidMetadata("direct scalar in writable RAM"));
+                }
+                // Cooperating writers are serialized by ID. Never allow a second
+                // writable ID for any of the same bytes.
+                if catalog.signals.iter().chain(&additions).any(|old| {
+                    old.editable()
+                        && old.read.address < read.address + read.ty.width()
+                        && read.address < old.read.address + old.read.ty.width()
+                }) {
+                    return Err(Error::InvalidMetadata("overlapping RAM edits"));
+                }
             }
             let read = Arc::new(RamRead {
                 read: read.clone(),
@@ -201,7 +293,7 @@ impl Session {
             registrations.push(
                 signal
                     .clone()
-                    .registration(Plan::MemoryRead(Arc::clone(&read)), Plan::MemoryPoll(read))?,
+                    .registration(Plan::MemoryRead(Arc::clone(&read)), Plan::MemoryPoll(read)),
             );
             additions.push(signal);
         }
@@ -473,6 +565,11 @@ impl ProbeMemory {
         self.contains_word(address & !3)
     }
 
+    /// Check every fixed transfer, including variant tags.
+    pub fn accepts(&self, read: &MemoryRead) -> bool {
+        self.ram.accepts(read)
+    }
+
     /// Bind a single inferred scalar. The polling rate is a host request.
     #[cfg(feature = "elf")]
     pub fn bind_elf(
@@ -535,6 +632,18 @@ impl ProbeMemory {
     /// Rejects empty layouts, duplicate IDs, invalid rates, misalignment and
     /// bases outside readable RAM. Pointer destinations are checked at sample time.
     pub fn layout(self, id: TargetId, signals: Vec<MemorySignal>) -> Result<ProbeLayout, Error> {
+        self.layout_entries(id, signals.into_iter().map(Into::into).collect())
+    }
+
+    /// Validate a mix of ordinary signals, SDK mirrors and explicit debugger edits.
+    ///
+    /// # Errors
+    /// Rejects invalid reads, conflicting entries and writes outside writable RAM.
+    pub fn layout_entries(
+        self,
+        id: TargetId,
+        signals: Vec<ProbeEntry>,
+    ) -> Result<ProbeLayout, Error> {
         if signals.is_empty() {
             return Err(Error::InvalidMetadata("empty memory layout"));
         }
@@ -785,39 +894,138 @@ impl MemorySignal {
             clock: ClockSource::Host,
             sample: Arc::clone(&sample),
         };
-        SessionOwner::register_batch(session, vec![self.registration(plan, Plan::Poll(sample))?])
+        SessionOwner::register_batch(
+            session,
+            vec![ProbeEntry::from(self).registration(plan, Plan::Poll(sample))],
+        )
     }
 
-    fn registration(self, read_plan: Plan, poll_plan: Plan) -> Result<Registration, Error> {
-        let mut descriptor = Descriptor::scalar(self.read.ty.into());
-        descriptor.unit = self.unit;
-        let read = Binding {
-            id: "swd".parse()?,
-            source: Source::Memory,
-            operation: Operation::Read,
-            status: Availability::Available,
-            subscription: None,
-        };
-        let clock = ClockSource::Host;
+    /// Opt in to checked, direct RAM replacements for this one session.
+    /// The firmware does not validate, acknowledge or persist these changes.
+    pub fn into_debug_parameter(self) -> ProbeEntry {
+        let mut entry = ProbeEntry::from(self);
+        let read = entry
+            .capability
+            .signature(Operation::Read)
+            .and_then(Signature::output)
+            .expect("memory signal has a read");
+        entry
+            .capability
+            .operations
+            .push(Signature::Write(read.clone()));
+        entry.capability.roles.push(Role::Parameter);
+        entry
+    }
+}
+
+/// One validated source of operations for a probe layout. Ordinary
+/// [`MemorySignal`]s never expose a write binding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeEntry {
+    capability: Capability,
+    read: MemoryRead,
+    max_rate_hz: Option<u32>,
+}
+
+impl From<MemorySignal> for ProbeEntry {
+    fn from(signal: MemorySignal) -> Self {
+        let mut descriptor = Descriptor::scalar(signal.read.ty.into());
+        descriptor.unit = signal.unit;
         let mut operations = vec![Signature::Read(descriptor.clone())];
-        let mut routes = vec![(read.clone(), read_plan)];
-        if let Some(max_rate_hz) = self.max_rate_hz {
+        if signal.max_rate_hz.is_some() {
             operations.push(Signature::Subscribe(descriptor));
-            let poll = Binding {
-                operation: Operation::Subscribe,
-                subscription: Some(SubscriptionSpec {
-                    acquisition: Acquisition::Poll,
-                    clock,
-                    max_rate_hz,
-                }),
-                ..read
-            };
-            routes.push((poll, poll_plan));
         }
-        Ok(Registration {
-            capability: Capability::new(self.id, vec![Role::Signal], operations),
-            routes,
+        Self {
+            capability: Capability::new(signal.id, vec![Role::Signal], operations),
+            read: signal.read,
+            max_rate_hz: signal.max_rate_hz,
+        }
+    }
+}
+
+#[cfg(feature = "elf")]
+impl crate::elf::FirmwareCapability {
+    /// Only a published operation becomes a live route. A declared write
+    /// cannot turn a mirror into a debugger parameter.
+    pub fn probe_entry(&self) -> Option<ProbeEntry> {
+        let mirror = self.mirror.as_ref()?;
+        Some(ProbeEntry {
+            capability: self.declaration.subset(&mirror.operations).ok()?,
+            read: mirror.read.clone(),
+            max_rate_hz: mirror
+                .operations
+                .contains(&Operation::Subscribe)
+                .then_some(crate::MAX_RATE_HZ),
         })
+    }
+}
+
+impl ProbeEntry {
+    // A restored watch may reuse a live parameter. A watch can never
+    // acquire a write route by reopening a workspace.
+    fn includes_signal(&self, requested: &Self) -> bool {
+        self.editable()
+            && !requested.editable()
+            && self.read == requested.read
+            && self.max_rate_hz == requested.max_rate_hz
+            && requested
+                .capability
+                .operations
+                .iter()
+                .all(|op| self.capability.operations.contains(op))
+    }
+
+    fn editable(&self) -> bool {
+        self.capability.signature(Operation::Write).is_some()
+    }
+
+    /// Inspect potential bindings offline, before validating the selected chip.
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.capability
+            .operations
+            .iter()
+            .map(|sig| {
+                let operation = sig.operation();
+                Binding {
+                    id: if operation == Operation::Write {
+                        "debug-ram"
+                    } else {
+                        "swd"
+                    }
+                    .parse()
+                    .expect("fixed binding ID"),
+                    source: Source::Memory,
+                    operation,
+                    status: Availability::Unknown,
+                    subscription: (operation == Operation::Subscribe).then(|| SubscriptionSpec {
+                        acquisition: Acquisition::Poll,
+                        clock: ClockSource::Host,
+                        max_rate_hz: self.max_rate_hz.expect("poll rate"),
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    fn registration(self, read_plan: Plan, poll_plan: Plan) -> Registration {
+        let routes = self
+            .bindings()
+            .into_iter()
+            .map(|mut binding| {
+                binding.status = Availability::Available;
+                let plan = match binding.operation {
+                    Operation::Read => read_plan.clone(),
+                    Operation::Subscribe => poll_plan.clone(),
+                    Operation::Write => Plan::MemoryWrite(self.read.address),
+                    Operation::Invoke => unreachable!("no procedures in RAM layouts"),
+                };
+                (binding, plan)
+            })
+            .collect();
+        Registration {
+            capability: self.capability,
+            routes,
+        }
     }
 }
 

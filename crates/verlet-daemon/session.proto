@@ -79,6 +79,21 @@ message MemorySignal {
   optional string unit = 5;
   // Absent for read only.
   optional uint32 max_rate_hz = 6;
+  // Leave type empty for guarded reads so older daemons reject the signal.
+  GuardedScalar guarded = 7;
+}
+
+message GuardedScalar {
+  string type = 1;
+  repeated MemoryGuard guards = 2;
+}
+
+message MemoryGuard {
+  uint64 address = 1;
+  string type = 2;
+  // Absent selects any stored value outside except.
+  optional sint64 equal = 3;
+  repeated sint64 except = 4;
 }
 
 message Detach {

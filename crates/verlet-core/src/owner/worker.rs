@@ -13,23 +13,27 @@ use crate::{Error, Operation, Session, SourceError, Value};
 
 const MAX_PENDING: usize = 32;
 type Reply = Result<(u64, Arc<Value>), Error>;
-type ReadResult = Result<Vec<(u64, Arc<Value>)>, Error>;
+type TransferResult = Result<Vec<(u64, Arc<Value>)>, Error>;
 
 pub(super) enum Request {
     One(Snapshot),
+    Write(u64, Value),
     Many(Batch, Vec<Snapshot>),
 }
 
 #[derive(Default)]
-pub(super) struct ReadQueue {
+pub(super) struct RequestQueue {
     scatter: bool,
-    pending: VecDeque<(Request, mpsc::Sender<ReadResult>)>,
+    pending: VecDeque<(Request, mpsc::Sender<TransferResult>)>,
     // Disconnect drops all senders, including for a transfer still in USB.
-    in_flight: Option<mpsc::Sender<ReadResult>>,
+    in_flight: Option<mpsc::Sender<TransferResult>>,
 }
 
-impl ReadQueue {
-    pub(super) fn submit(&mut self, request: Request) -> Result<mpsc::Receiver<ReadResult>, Error> {
+impl RequestQueue {
+    pub(super) fn submit(
+        &mut self,
+        request: Request,
+    ) -> Result<mpsc::Receiver<TransferResult>, Error> {
         if self.pending.len() == MAX_PENDING {
             return Err(Error::QueueFull);
         }
@@ -59,14 +63,14 @@ impl Poll {
 #[derive(Default)]
 struct Schedule {
     last_poll: Option<SubscriptionId>,
-    prefer_read: bool,
+    prefer_request: bool,
     /// Words of a failed batch, read one by one to isolate the bad source.
     /// They precede new polls so each history stays in slot order.
     retries: VecDeque<(u64, Vec<Claim>)>,
 }
 
 enum Work {
-    Read(Request),
+    Request(Request),
     Poll(Poll),
 }
 
@@ -81,23 +85,29 @@ impl Schedule {
         let Some(live) = &mut state.live else {
             return Step::Closed;
         };
-        let queue = live.queue.as_ref().expect("managed probe has a read queue");
+        let queue = live
+            .queue
+            .as_ref()
+            .expect("managed probe has a request queue");
         let now = live.driver.now();
-        if queue.pending.is_empty() || !self.prefer_read {
+        if queue.pending.is_empty() || !self.prefer_request {
             let scatter = queue.scatter;
             let poll = self
                 .next_retry(&state.subscriptions)
                 .or_else(|| self.next_due(live, &mut state.subscriptions, now, scatter));
             if let Some(poll) = poll {
-                self.prefer_read = true;
+                self.prefer_request = true;
                 return Step::Run(Work::Poll(poll));
             }
         }
-        let queue = live.queue.as_mut().expect("managed probe has a read queue");
+        let queue = live
+            .queue
+            .as_mut()
+            .expect("managed probe has a request queue");
         if let Some((request, reply)) = queue.pending.pop_front() {
-            self.prefer_read = false;
+            self.prefer_request = false;
             queue.in_flight = Some(reply);
-            return Step::Run(Work::Read(request));
+            return Step::Run(Work::Request(request));
         }
         Step::Wait(
             state
@@ -142,15 +152,18 @@ impl Schedule {
             let active = subscriptions.get_mut(&id).expect("selected under lock");
             return live.claim(id, active, now).map(Poll::Alone);
         };
-        let due = subscriptions
-            .values()
-            .filter_map(|active| live.due_word(active, now).map(|(_, word)| word));
+        let read = Arc::clone(read);
+        let due = subscriptions.values().filter_map(|active| {
+            live.due_word(active, now)
+                .filter(|(other, _)| read.compatible(other))
+                .map(|(_, word)| word)
+        });
         let batch = read.batch(word, due, scatter);
         let mut claims = Vec::new();
         for (&id, active) in subscriptions {
             if live
                 .due_word(active, now)
-                .is_some_and(|(_, word)| batch.index(word).is_some())
+                .is_some_and(|(other, word)| read.compatible(other) && batch.index(word).is_some())
             {
                 claims.extend(live.claim(id, active, now));
             }
@@ -169,7 +182,7 @@ impl Schedule {
 
 impl Live {
     /// The word a due poll reads, if it is known without following a pointer.
-    fn due_word(&self, active: &Active, now: u64) -> Option<(&RamRead, u64)> {
+    fn due_word(&self, active: &Active, now: u64) -> Option<(&Arc<RamRead>, u64)> {
         if active.next_due_us()? > now {
             return None;
         }
@@ -207,14 +220,25 @@ impl Interface {
 }
 
 impl Request {
-    fn run(self, shared: &Shared, memory: &mut dyn Memory) -> (Interface, ReadResult) {
+    fn run(self, shared: &Shared, memory: &mut dyn Memory) -> (Interface, TransferResult) {
         match self {
+            Self::Write(address, value) => {
+                // A store occupies one turn and is never part of a retry batch.
+                let result = memory.write(address, &value);
+                (
+                    Interface::after(&result),
+                    result.map(|()| Vec::new()).map_err(Error::Source),
+                )
+            }
             Self::One(snapshot) => {
                 let (interface, value) = shared.observe_with(&snapshot, Operation::Read, memory);
                 (interface, value.map(|item| vec![item]))
             }
             Self::Many(batch, snapshots) => {
-                let words = batch.read(memory);
+                let words = snapshots[0]
+                    .memory()
+                    .expect("RAM batch")
+                    .read_batch(&batch, memory);
                 let end = Instant::now();
                 let interface = Interface::after(&words);
                 let result = words.map_err(Error::Source).and_then(|words| {
@@ -240,9 +264,9 @@ impl SessionOwner {
     pub(crate) fn enable_queue(&self, scatter: bool) -> Result<Session, Error> {
         let mut state = self.session.shared.lock();
         let live = state.live.as_mut().ok_or_else(disconnected)?;
-        live.queue = Some(ReadQueue {
+        live.queue = Some(RequestQueue {
             scatter,
-            ..ReadQueue::default()
+            ..RequestQueue::default()
         });
         Ok(self.session.clone())
     }
@@ -306,7 +330,7 @@ impl SessionOwner {
         let shared = &self.session.shared;
         let poll = match work {
             Work::Poll(poll) => poll,
-            Work::Read(request) => {
+            Work::Request(request) => {
                 let (interface, result) = request.run(shared, memory);
                 let mut state = shared.lock();
                 if let Some(reply) = state
@@ -333,7 +357,7 @@ impl SessionOwner {
                 interface
             }
             Poll::Batch(batch, claims) => {
-                let result = batch.read(memory);
+                let result = claims[0].direct().0.read_batch(batch, memory);
                 let end = Instant::now();
                 let interface = Interface::after(&result);
                 if !batch.is_single() && matches!(result, Err(SourceError::Failed(_))) {
@@ -365,6 +389,10 @@ impl SessionOwner {
 struct Unavailable(SourceError);
 
 impl Memory for Unavailable {
+    fn write(&mut self, _: u64, _: &Value) -> Result<(), SourceError> {
+        Err(self.0.clone())
+    }
+
     fn read(&mut self, _: u64, _: &mut [u32]) -> Result<(), SourceError> {
         Err(self.0.clone())
     }
@@ -376,7 +404,7 @@ impl Shared {
     pub(crate) fn read_batch(
         &self,
         entries: &[(&Arc<super::Entry>, &crate::Binding)],
-    ) -> Option<ReadResult> {
+    ) -> Option<TransferResult> {
         let mut state = self.lock();
         let live = state.live.as_mut()?;
         let queue = live.queue.as_mut()?;
@@ -390,6 +418,12 @@ impl Shared {
             snapshots.push(live.driver.reserve_memory(entry, read));
         }
         let first = snapshots.first()?.memory()?;
+        if snapshots
+            .iter()
+            .any(|s| !first.compatible(s.memory().expect("RAM batch")))
+        {
+            return None;
+        }
         let batch = first.batch(addresses[0], addresses.iter().copied(), queue.scatter);
         if addresses.iter().any(|&word| batch.index(word).is_none()) {
             return None;

@@ -199,7 +199,7 @@ struct Live {
     driver: Driver,
     plans: Vec<Plan>,
     #[cfg(feature = "probe-rs")]
-    queue: Option<worker::ReadQueue>,
+    queue: Option<worker::RequestQueue>,
 }
 
 struct Active {
@@ -501,16 +501,40 @@ impl Shared {
         route: RouteId,
         value: Value,
     ) -> Result<Sent, Error> {
-        let (write, dispatched_us, ticket) = {
-            let state = self.lock();
-            let live = state.live()?;
-            let Plan::Write(write) = live.plans[route.0].clone() else {
-                return Err(Error::InvalidMetadata("write plan"));
-            };
-            (write, live.driver.now(), state.journal.dispatch())
+        let plan = self.plan(route)?;
+        let (reply, dispatched_us, ticket) = match plan {
+            Plan::Write(write) => {
+                let (now, ticket) = {
+                    let state = self.lock();
+                    (state.live()?.driver.now(), state.journal.dispatch())
+                };
+                (write((now, value.clone())), now, ticket)
+            }
+            #[cfg(feature = "probe-rs")]
+            Plan::MemoryWrite(address) => {
+                let (receiver, now, ticket) = {
+                    let mut state = self.lock();
+                    let live = state.live.as_mut().ok_or_else(disconnected)?;
+                    let queue = live
+                        .queue
+                        .as_mut()
+                        .ok_or(Error::InvalidMetadata("missing probe worker"))?;
+                    let receiver = queue.submit(worker::Request::Write(address, value.clone()))?;
+                    (receiver, live.driver.now(), state.journal.dispatch())
+                };
+                self.0.schedule.notify_one();
+                let reply = match receiver.recv() {
+                    Ok(Ok(_)) => Ok(()),
+                    Err(_) | Ok(Err(Error::Source(SourceError::Disconnected))) => {
+                        Err(CallError::Disconnected)
+                    }
+                    Ok(Err(error)) => Err(CallError::Failed(error.to_string())),
+                };
+                (reply, now, ticket)
+            }
+            _ => return Err(Error::InvalidMetadata("write plan")),
         };
-        let journal = ticket.map(|ticket| (ticket, value.clone()));
-        let reply = write((dispatched_us, value));
+        let journal = ticket.map(|ticket| (ticket, value));
         let received_us = self.lock().live.as_ref().map(|live| live.driver.now());
         // Invalidate successful writes before verification. Settle failures
         // after publication so a disconnect cannot wake the recorder first.

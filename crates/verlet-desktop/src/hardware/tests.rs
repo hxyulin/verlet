@@ -29,7 +29,7 @@ fn selection_preserves_the_physical_path_and_an_unverified_identity() {
     select(&mut s, "GIMBAL.motors[1].current");
     let req = s.request(Action::Plot(None)).unwrap();
     assert_eq!(
-        req.items[0].signal.read,
+        req.items[0].origin.read,
         MemoryRead::at(0x2400000c, MemoryType::F32)
     );
     assert_eq!(req.board.speed, SwdSpeed::Auto);
@@ -51,7 +51,7 @@ fn preflight_rejects_invalid_requests_offline() {
     s.ty = MemoryType::I16;
     let req = s.request(Action::Plot(None)).unwrap();
     assert_eq!(
-        req.items[0].signal.read,
+        req.items[0].origin.read,
         MemoryRead::at(0x20000000, MemoryType::I16)
     );
     s.rate = "1001".into();
@@ -177,7 +177,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     } else {
         req.connect(desk.runtime.clone()).unwrap()
     };
-    session.read(&req.items[0].signal.id).unwrap();
+    session.read(&req.items[0].id).unwrap();
     let sid = session.id().unwrap();
     println!("Driver reports {} kHz", session.probe_speed_khz().unwrap());
     desk.accept_probe(pending, session, req).unwrap();
@@ -327,7 +327,7 @@ fn checked_ranges_skip_unreadable_nodes_and_rebinding_chooses_one() {
 }
 
 #[test]
-fn tags_are_readable_and_guarded_payloads_are_inspect_only() {
+fn guarded_payloads_preserve_checks_through_selection_workspace_and_recording() {
     let image = Image::indexed(fixture().path.with_file_name("enums").join("enums.elf")).unwrap();
     let page = image.members(None, "SETPOINT").unwrap();
     assert!(
@@ -338,8 +338,31 @@ fn tags_are_readable_and_guarded_payloads_are_inspect_only() {
     assert!(
         page.rows
             .iter()
-            .any(|r| r.field.is_none() && r.detail.contains("inactive"))
+            .any(|r| r.field.is_some() && r.detail.contains("best effort"))
     );
+    let mut s = setup();
+    let image = Arc::new(image);
+    s.install(image.clone());
+    select(&mut s, "SETPOINT.Some.__0");
+    assert!(s.request(Action::EditRam).is_err());
+    let req = s.request(Action::Watch).unwrap();
+    req.layout().unwrap();
+    let origin = &req.items[0].origin;
+    let saved = toml::to_string(&origin.memory).unwrap();
+    let Memory::Elf(symbol) = toml::from_str(&saved).unwrap() else {
+        panic!()
+    };
+    symbol.validate().unwrap();
+    let restored = image.resolve(&symbol).unwrap();
+    assert!(origin.same_read(&restored));
+    let metadata = restored.recording();
+    assert_eq!(metadata["guard_mode"], "best_effort");
+    assert_eq!(metadata["guards"][0]["tag"], 1);
+    assert_eq!(metadata["guards"][0]["name"], "Some");
+    let Memory::Elf(changed) = toml::from_str(&saved.replace("tag = 1", "tag = 0")).unwrap() else {
+        panic!()
+    };
+    assert!(!symbol.same_interpretation(&changed));
 }
 
 fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
@@ -649,4 +672,91 @@ fn member_limit_leaves_paged_arrays_and_scoped_search_available() {
             .address,
         0x24000000 + 3 * 64 * 64 * 4 + 4999 * 4
     );
+}
+
+#[test]
+fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
+    let mut s = setup();
+    s.install(Arc::new(
+        Image::indexed(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../verlet-firmware/tests/fixtures/motor.elf"),
+        )
+        .unwrap(),
+    ));
+    let mut desk = attached(s, Action::Firmware, "sdk");
+    let tab = &desk.tabs[0];
+    assert!(tab.work.rows.is_empty());
+    assert_eq!(tab.work.session.discovery().count(), 3);
+    assert_eq!(tab.parameters.rows.len(), 1);
+    assert!(tab.parameters.rows[0].spec.info.read_only.is_some());
+    assert!(
+        tab.work
+            .session
+            .watch(&"motor.kp".parse().unwrap(), 10)
+            .is_err()
+    );
+    let sid = tab.work.id;
+    let mut extra = setup();
+    extra.name = "bench.gain".into();
+    extra.address = "0x24000000".into();
+    desk.extend_probe(sid, extra.request(Action::EditRam).unwrap())
+        .unwrap();
+    let tab = &desk.tabs[0];
+    assert_eq!(tab.parameters.rows.len(), 2);
+    assert!(tab.parameters.rows[0].spec.info.read_only.is_some());
+    assert_eq!(
+        tab.parameters.rows[1].spec.info.write_binding.as_deref(),
+        Some("debug-ram")
+    );
+    assert!(tab.work.rows.is_empty());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
+    use crate::tests::finish;
+    use rxui::{
+        TestUi,
+        TextInputEvent::{Insert, SelectAll},
+        drawing::GraphicsContext,
+    };
+    let mut s = setup();
+    s.install(fixture());
+    select(&mut s, "GIMBAL.motors[1].current");
+    s.browser.picks[0].name = "bench.gain".into();
+    let desk = attached(s, Action::EditRam, "edit-ui");
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    let read = |d: &Desk| {
+        d.tabs[0]
+            .work
+            .session
+            .read_fresh(&"bench.gain".parse().unwrap())
+            .unwrap()
+            .value
+    };
+    assert!(ui.click("param-0").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert!(ui.click("param-0-0").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("1.75".into())).unwrap();
+    assert_eq!(ui.read(read), Value::F32(0.));
+    assert!(ui.click("param-apply").unwrap());
+    finish(&mut ui);
+    assert_eq!(ui.read(read), Value::F32(1.75));
+    assert!(ui.click("param-restore").unwrap());
+    assert_eq!(ui.read(read), Value::F32(1.75));
+    assert!(ui.click("param-apply").unwrap());
+    finish(&mut ui);
+    assert_eq!(ui.read(read), Value::F32(0.));
 }

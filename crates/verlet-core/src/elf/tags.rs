@@ -13,25 +13,7 @@ pub const TAG: &str = "@tag";
 
 const MAX_ALTERNATIVES: usize = 4096;
 
-/// The stored tag values that select one alternative.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Tag {
-    /// Exactly this value, with the sign of the stored tag type.
-    Is(i128),
-    /// Any value outside this list. Niche layouts describe the variant that
-    /// owns the payload this way. An empty list always matches.
-    Except(Vec<i128>),
-}
-
-impl Tag {
-    pub fn matches(&self, stored: impl Into<i128>) -> bool {
-        let stored = stored.into();
-        match self {
-            Self::Is(value) => stored == *value,
-            Self::Except(values) => !values.contains(&stored),
-        }
-    }
-}
+pub use crate::memory::Tag;
 
 /// One named tag of a fieldless enum, or one variant of a data-carrying enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +235,7 @@ impl super::Inspection {
     }
 }
 
-/// A payload read cannot check its tag, so a value could belong to another variant.
+/// A bare address or an explicit view would discard the conditions on these bytes.
 pub(super) fn unguarded(guards: &[Guard]) -> Result<(), Error> {
     if guards.is_empty() {
         Ok(())

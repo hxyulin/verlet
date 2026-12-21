@@ -223,6 +223,8 @@ pub(crate) enum Plan {
     MemoryRead(Arc<RamRead>),
     #[cfg(feature = "probe-rs")]
     MemoryPoll(Arc<RamRead>),
+    #[cfg(feature = "probe-rs")]
+    MemoryWrite(u64),
     Stream(Start),
     Write(Handler<(u64, Value), (), CallError>),
     Invoke(Handler<Value, Value, CallError>),
@@ -232,6 +234,7 @@ impl Plan {
     pub fn matches(&self, binding: &Binding) -> bool {
         #[cfg(feature = "probe-rs")]
         match self {
+            Self::MemoryWrite(_) => return binding.operation == Operation::Write,
             Self::MemoryRead(_) => return binding.operation == Operation::Read,
             Self::MemoryPoll(_) => {
                 return binding

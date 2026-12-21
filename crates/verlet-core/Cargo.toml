@@ -10,12 +10,14 @@ description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]
 mock = []
-elf = ["dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
+elf = ["dep:serde", "dep:serde_json", "dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
 probe-rs = ["dep:probe-rs", "dep:probe-rs-target"]
 # The pinned driver provides independent block and scattered reads.
 probe-rs-batch = ["probe-rs"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 object = { workspace = true, optional = true, features = ["compression"] }
 gimli = { version = "0.34", optional = true, default-features = false, features = ["read", "std"] }
 rustc-demangle = { version = "0.1", optional = true }

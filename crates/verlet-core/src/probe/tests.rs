@@ -908,3 +908,238 @@ fn concurrent_probe_additions_publish_both_routes() {
     }
     runtime.shutdown().unwrap();
 }
+
+#[cfg(feature = "elf")]
+#[test]
+fn sdk_mirrors_expose_only_the_declared_runtime_subset() {
+    let elf = crate::elf::ElfIndex::from_bytes(include_bytes!(
+        "../../../verlet-firmware/tests/fixtures/motor.elf"
+    ))
+    .unwrap();
+    let entries = elf.firmware().unwrap();
+    assert_eq!(entries.len(), 5);
+    let kp = &entries[1];
+    assert!(kp.declaration().signature(Operation::Write).is_some());
+    let mirror = kp.mirror().unwrap();
+    assert!(elf.resolve_edit(mirror.symbol, &mirror.path).is_err());
+    let layout = ProbeMemory::new(CHIP)
+        .unwrap()
+        .layout_entries(
+            "board".parse().unwrap(),
+            entries.iter().filter_map(|e| e.probe_entry()).collect(),
+        )
+        .unwrap();
+    assert_eq!(layout.discovery().count(), 3);
+    let (cap, routes) = layout.discovery().next().unwrap();
+    assert_eq!(cap.id, kp.declaration().id);
+    assert_eq!(cap.roles, [Role::Parameter, Role::Signal]);
+    assert!(cap.signature(Operation::Write).is_none());
+    assert_eq!(routes.len(), 1);
+    assert!(layout.validate_request(&cap.id, &[], None).is_ok());
+    assert!(
+        layout
+            .validate_request(&cap.id, &[], Some(WatchOptions::new(10)))
+            .is_err()
+    );
+    let (speed, _) = layout.discovery().last().unwrap();
+    assert_eq!(
+        speed
+            .signature(Operation::Subscribe)
+            .unwrap()
+            .output()
+            .unwrap()
+            .unit,
+        Some(Unit::RadiansPerSecond)
+    );
+}
+
+#[test]
+fn debug_ram_requires_direct_disjoint_writable_scalars() {
+    let edit = |name: &str, read| {
+        MemorySignal {
+            id: name.parse().unwrap(),
+            read,
+            unit: None,
+            max_rate_hz: None,
+        }
+        .into_debug_parameter()
+    };
+    let layout = |entries| {
+        ProbeMemory::new(CHIP)
+            .unwrap()
+            .layout_entries("board".parse().unwrap(), entries)
+    };
+    for address in [0x0800_0000, 0x4000_0000, RAM + 1] {
+        assert!(layout(vec![edit("bad", MemoryRead::at(address, MemoryType::U32))]).is_err());
+    }
+    let word = MemoryRead::at(RAM, MemoryType::F32);
+    assert!(layout(vec![edit("chain", word.clone().dereference(0))]).is_err());
+    assert!(
+        layout(vec![
+            edit("gain", word),
+            edit("alias", MemoryRead::at(RAM + 1, MemoryType::I8))
+        ])
+        .is_err()
+    );
+}
+
+#[cfg(feature = "mock")]
+#[test]
+fn debug_ram_edits_preserve_neighbors_and_journal_real_readback() {
+    use crate::{CheckedWrite, WriteEvent};
+    for mode in [AttachMode::MemAp, AttachMode::Debug] {
+        let runtime = Runtime::new();
+        let fields = [
+            (
+                "lo",
+                RAM,
+                MemoryType::Bool,
+                Value::Bool(false),
+                Value::Bool(true),
+            ),
+            ("mid", RAM + 1, MemoryType::I8, Value::I8(0), Value::I8(-2)),
+            (
+                "hi",
+                RAM + 2,
+                MemoryType::U16,
+                Value::U16(0),
+                Value::U16(0x1234),
+            ),
+            (
+                "gain",
+                RAM + 4,
+                MemoryType::F32,
+                Value::F32(0.),
+                Value::F32(-1.5),
+            ),
+            (
+                "small",
+                RAM + 8,
+                MemoryType::U8,
+                Value::U8(0),
+                Value::U8(255),
+            ),
+            (
+                "signed",
+                RAM + 10,
+                MemoryType::I16,
+                Value::I16(0),
+                Value::I16(-32768),
+            ),
+            (
+                "count",
+                RAM + 12,
+                MemoryType::U32,
+                Value::U32(0),
+                Value::U32(u32::MAX),
+            ),
+            (
+                "delta",
+                RAM + 16,
+                MemoryType::I32,
+                Value::I32(0),
+                Value::I32(i32::MIN),
+            ),
+        ];
+        let mut entries: Vec<_> = fields
+            .iter()
+            .map(|(name, address, ty, _, _)| {
+                MemorySignal {
+                    id: name.parse().unwrap(),
+                    read: MemoryRead::at(*address, *ty),
+                    unit: None,
+                    max_rate_hz: Some(100),
+                }
+                .into_debug_parameter()
+            })
+            .collect();
+        entries.push(
+            MemorySignal {
+                id: "word".parse().unwrap(),
+                read: MemoryRead::at(RAM, MemoryType::U32),
+                unit: None,
+                max_rate_hz: None,
+            }
+            .into(),
+        );
+        let layout = ProbeMemory::new(CHIP)
+            .unwrap()
+            .layout_entries("board".parse().unwrap(), entries)
+            .unwrap();
+        let sid = runtime
+            .attach_mock_probe(layout, selector("ram-edits"), SwdSpeed::Auto, mode)
+            .unwrap();
+        let session = runtime.client().open(sid).unwrap();
+        let mut log = session.write_journal();
+        for (name, _, _, before, after) in fields {
+            let id = name.parse().unwrap();
+            assert!(session.write(&id, after.clone()).is_err());
+            assert!(
+                matches!(session.write_checked(&id, &before, after.clone()), Ok(CheckedWrite::Applied {readback: Ok(v)}) if v == after)
+            );
+            assert_eq!(
+                session.write_checked(&id, &before, after.clone()).unwrap(),
+                CheckedWrite::Conflict(after.clone())
+            );
+            assert_eq!(
+                session.write_checked(&id, &after, after.clone()).unwrap(),
+                CheckedWrite::Unchanged
+            );
+            let Some(WriteEvent::Write { observation, .. }) = log.poll() else {
+                panic!()
+            };
+            assert_eq!(observation.binding.as_str(), "debug-ram");
+            let evidence = observation.checked.as_ref().unwrap();
+            assert_eq!(evidence.before.value, before);
+            assert_eq!(
+                evidence.readback.as_ref().unwrap().as_ref().unwrap().value,
+                after
+            );
+            assert!(log.poll().is_none());
+        }
+        let word = "word".parse().unwrap();
+        assert_eq!(session.read(&word).unwrap().value, Value::U32(0x1234_fe01));
+        assert!(
+            session
+                .write_checked(&word, &Value::U32(0), Value::U32(1))
+                .is_err()
+        );
+        assert!(
+            session
+                .write_checked(
+                    &"gain".parse().unwrap(),
+                    &Value::F32(-1.5),
+                    Value::F32(f32::NAN)
+                )
+                .is_err()
+        );
+        runtime.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn guarded_layout_checks_every_tag_and_forbids_pointer_and_write_routes() {
+    use crate::Tag;
+    let read = |address, ty, tag| {
+        MemoryRead::at(RAM, MemoryType::F32).guarded_by(MemoryGuard { address, ty, tag })
+    };
+    assert!(read(RAM + 1, MemoryType::U16, Tag::Is(1)).is_err());
+    assert!(read(RAM, MemoryType::I8, Tag::Is(255)).is_err());
+    assert!(read(RAM, MemoryType::F32, Tag::Except(vec![])).is_err());
+    let chip = ProbeMemory::new(CHIP).unwrap();
+    assert!(!chip.accepts(&read(0x0800_0000, MemoryType::U8, Tag::Is(1)).unwrap()));
+    let read = read(RAM + 4, MemoryType::U32, Tag::Is(1)).unwrap();
+    assert!(chip.accepts(&read));
+    assert!(!chip.accepts(&read.clone().dereference(0)));
+    let entry = MemorySignal {
+        id: "payload".parse().unwrap(),
+        read,
+        unit: None,
+        max_rate_hz: None,
+    }
+    .into_debug_parameter();
+    assert!(
+        chip.layout_entries("board".parse().unwrap(), vec![entry])
+            .is_err()
+    );
+}

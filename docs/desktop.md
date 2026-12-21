@@ -31,6 +31,12 @@ cargo run -p verlet-desktop -- firmware.elf
    include later additions. Recordings preserve the address and type, plus
    the ELF fingerprint and physical path for selected fields.
 
+For [SDK firmware](firmware-sdk.md#find-a-mirror-from-the-host), choose
+**Load SDK mirrors** to connect with the declared IDs, units and roles.
+For one selected scalar, **Enable RAM edit** opens [Parameters](parameter-tuning.md#edit-a-scalar-in-ram).
+This grants direct write access for the current session, including to
+shared clients. Only **Apply** sends the edit.
+
 Choose **Workspace → Save as** to keep the chip, SWD clock request and
 physical signal definitions. Reopening a [hardware workspace](hardware-workspaces.md)
 lets you review a rebuild and connect several watches at once.

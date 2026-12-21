@@ -11,7 +11,7 @@ use std::{
 };
 use verlet_core::{
     Availability, Binding, CallError, CapabilityId, CheckedWrite, Descriptor, Limits, Operation,
-    Role, ScalarType, Session, SessionId, Signature, Type, Value,
+    Role, Session, SessionId, Signature, Type, Value,
 };
 use verlet_inspect::{
     Attempt, Change, Code, EditId, Error, Outcome, Parameter, ParameterAction, ParameterField,
@@ -126,6 +126,10 @@ pub fn discover(session: &Session) -> Vec<Spec> {
                     id: cap.id.to_string(),
                     path: cap.path.clone(),
                     fields,
+                    write_binding: bindings
+                        .iter()
+                        .find(|b| b.operation == Operation::Write)
+                        .map(|b| b.id.to_string()),
                     read_only,
                 },
             })
@@ -134,26 +138,8 @@ pub fn discover(session: &Session) -> Vec<Spec> {
 }
 
 fn parse(d: &Descriptor, text: &str) -> Option<Value> {
-    let s = text.trim();
     let Type::Scalar(ty) = d.ty else { return None };
-    let v = match ty {
-        ScalarType::U8 => Value::U8(s.parse().ok()?),
-        ScalarType::U16 => Value::U16(s.parse().ok()?),
-        ScalarType::U32 => Value::U32(s.parse().ok()?),
-        ScalarType::U64 => Value::U64(s.parse().ok()?),
-        ScalarType::I8 => Value::I8(s.parse().ok()?),
-        ScalarType::I16 => Value::I16(s.parse().ok()?),
-        ScalarType::I32 => Value::I32(s.parse().ok()?),
-        ScalarType::Bool => Value::Bool(s.parse().ok()?),
-        ScalarType::F32 => {
-            let v: f32 = s.parse().ok()?;
-            if !v.is_finite() {
-                return None;
-            }
-            Value::F32(v)
-        }
-    };
-    d.accepts_input(&v).then_some(v)
+    ty.parse_input(text).filter(|v| d.accepts_input(v))
 }
 
 impl Spec {

@@ -6,8 +6,8 @@ use verlet_core::probe::{
     AttachMode, MemorySignal, ProbeLayout, ProbeMemory, ProbeSelector, SwdSpeed,
 };
 use verlet_core::{
-    Availability, Binding, Capability, ClockSource, Connection, MemoryRead, Operation, Reading,
-    Signature, SubscriptionSpec,
+    Availability, Binding, Capability, ClockSource, Connection, MemoryGuard, MemoryRead, Operation,
+    Reading, Signature, SubscriptionSpec, Tag,
 };
 use verlet_recording::wire;
 
@@ -175,6 +175,45 @@ pub struct Probe {
     pub mode: AttachMode,
 }
 
+fn encode_guard(g: &MemoryGuard) -> pb::MemoryGuard {
+    // MemoryRead admits only codes representable by the stored integer (at most 32 bits).
+    let (equal, except) = match &g.tag {
+        Tag::Is(n) => (Some(*n as i64), vec![]),
+        Tag::Except(ns) => (None, ns.iter().map(|&n| n as i64).collect()),
+    };
+    pb::MemoryGuard {
+        address: g.address,
+        r#type: g.ty.to_string(),
+        equal,
+        except,
+    }
+}
+
+fn decode_read(s: &pb::MemorySignal) -> Result<MemoryRead, Error> {
+    let Some(guarded) = &s.guarded else {
+        let mut read = MemoryRead::at(s.address, s.r#type.parse()?);
+        read.deref_offsets.clone_from(&s.deref_offsets);
+        return Ok(read);
+    };
+    if !s.r#type.is_empty() || !s.deref_offsets.is_empty() || guarded.guards.is_empty() {
+        return Err(Error::invalid("expected one guarded scalar"));
+    }
+    let mut read = MemoryRead::at(s.address, guarded.r#type.parse()?);
+    for g in &guarded.guards {
+        let tag = match g.equal {
+            Some(n) if g.except.is_empty() => Tag::Is(n.into()),
+            Some(_) => return Err(Error::invalid("conflicting variant conditions")),
+            None => Tag::Except(g.except.iter().copied().map(i128::from).collect()),
+        };
+        read = read.guarded_by(MemoryGuard {
+            address: g.address,
+            ty: g.r#type.parse()?,
+            tag,
+        })?;
+    }
+    Ok(read)
+}
+
 pub fn swd(
     target: &verlet_core::TargetId,
     chip: &str,
@@ -201,7 +240,15 @@ pub fn swd(
             .map(|s| pb::MemorySignal {
                 id: s.id.to_string(),
                 address: s.read.address,
-                r#type: s.read.ty.to_string(),
+                r#type: if s.read.guards().is_empty() {
+                    s.read.ty.to_string()
+                } else {
+                    String::new()
+                },
+                guarded: (!s.read.guards().is_empty()).then(|| pb::GuardedScalar {
+                    r#type: s.read.ty.to_string(),
+                    guards: s.read.guards().iter().map(encode_guard).collect(),
+                }),
                 deref_offsets: s.read.deref_offsets.clone(),
                 unit: s.unit.as_ref().map(ToString::to_string),
                 max_rate_hz: s.max_rate_hz,
@@ -218,16 +265,12 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
         .map(|s| {
             Ok(MemorySignal {
                 id: s.id.parse()?,
-                read: MemoryRead {
-                    address: s.address,
-                    ty: s.r#type.parse()?,
-                    deref_offsets: s.deref_offsets,
-                },
+                read: decode_read(&s)?,
                 unit: s.unit.map(|u| u.parse()).transpose()?,
                 max_rate_hz: s.max_rate_hz,
             })
         })
-        .collect::<Result<Vec<_>, verlet_core::Error>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     Ok(Probe {
         layout: ProbeMemory::new(&swd.chip)?.layout(swd.target.parse()?, signals)?,
         selector: swd.probe.parse()?,

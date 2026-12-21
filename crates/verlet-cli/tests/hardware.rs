@@ -580,7 +580,17 @@ fn enum_tags_and_guarded_payloads_are_visible_offline() {
         "--json",
     ]));
     let row = &payload["symbols"][0];
-    assert_eq!(row["status"], "guarded_payload");
+    assert_eq!(row["status"], "resolved");
+    assert_eq!(row["guard_mode"], "best_effort");
+    let reply = success(run(&[
+        "--elf",
+        ENUMS,
+        "symbols",
+        "--members",
+        "REPLY.Ok",
+        "--json",
+    ]));
+    assert_eq!(reply["symbols"][0]["guard_mode"], "single_word");
     let guard = &row["guards"][0];
     assert_eq!(guard["name"], "Velocity");
     assert_eq!(guard["tag"], 1);
@@ -609,9 +619,139 @@ fn enum_tags_and_guarded_payloads_are_visible_offline() {
             "commands::SETPOINT",
             "--member",
             "Some.__0",
+            "--as",
+            "f32",
             "--jsonl",
         ]),
         1,
         "guarded_payload",
     );
+}
+
+const MOTOR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../verlet-firmware/tests/fixtures/motor.elf"
+);
+
+#[test]
+fn sdk_catalog_keeps_declarations_and_limits_access_to_exposed_operations() {
+    let caps = success(run(&[
+        "--elf",
+        MOTOR,
+        "--chip",
+        "STM32H723VG",
+        "capabilities",
+        "--json",
+    ]));
+    assert_eq!(caps.as_array().unwrap().len(), 5);
+    assert_eq!(caps[0]["bindings"], json!([]));
+    assert_eq!(caps[1]["id"], "motor.kp");
+    assert_eq!(caps[1]["operations"][1]["operation"], "write");
+    assert_eq!(caps[1]["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(caps[1]["bindings"][0]["operation"], "read");
+    assert_eq!(caps[3]["operations"][0]["output"]["unit"], "rad/s");
+    assert_eq!(caps[3]["bindings"][1]["operation"], "subscribe");
+    let catalog = success(run(&[
+        "--elf",
+        MOTOR,
+        "capabilities",
+        "--catalog",
+        "--json",
+    ]));
+    assert!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["bindings"] == json!([]))
+    );
+    error(
+        run(&[
+            "--elf",
+            MOTOR,
+            "--chip",
+            "STM32H723VG",
+            "watch",
+            "motor.kp",
+            "--jsonl",
+        ]),
+        1,
+        "unsupported_operation",
+    );
+    error(
+        run(&[
+            "--elf",
+            MOTOR,
+            "--chip",
+            "STM32H723VG",
+            "read",
+            "motor.current",
+            "--json",
+        ]),
+        1,
+        "binding_unavailable",
+    );
+    let out = run(&[
+        "--elf",
+        MOTOR,
+        "--chip",
+        "STM32H723VG",
+        "read",
+        "motor.speed",
+        "motor.kp",
+        "--batch",
+        "--json",
+    ]);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("select an exact --probe")
+    );
+}
+
+#[test]
+fn ram_edits_preflight_selection_type_and_baseline_before_usb() {
+    let edit = |opts: &[&str], value, expected| {
+        let mut args = vec!["--chip", "STM32H723VG"];
+        args.extend_from_slice(opts);
+        args.extend(["write-ram", "p", value, "--expect", expected, "--json"]);
+        run(&args)
+    };
+    for opts in [
+        &["--memory", "p:i8:0x24000000", "--deref", "0"][..],
+        &["--memory", "p:i8:0x24000000", "--as", "u8"],
+        &["--memory", "q:i8:0x24000000"],
+        &["--elf", MOTOR],
+    ] {
+        error(edit(opts, "1", "0"), 2, "invalid_arguments");
+    }
+    let lane = &["--memory", "p:i8:0x24000001"];
+    error(edit(lane, "128", "0"), 2, "invalid_arguments");
+    error(edit(lane, "1", "-129"), 2, "invalid_arguments");
+    error(
+        edit(
+            &[
+                "--elf",
+                MOTOR,
+                "--linkage",
+                "verlet.motor.kp",
+                "--member",
+                "__0.value",
+            ],
+            "2",
+            "1",
+        ),
+        1,
+        "invalid_elf",
+    );
+    for out in [
+        edit(lane, "-128", "0"),
+        edit(&["--elf", ELF, "--symbol", "reading"], "1.5", "0"),
+    ] {
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("select an exact --probe")
+        );
+    }
 }

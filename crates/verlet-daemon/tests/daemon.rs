@@ -772,3 +772,40 @@ fn a_client_starts_the_daemon_on_demand_and_a_stop_request_ends_it() {
     let failed = Client::connect_or_start(&endpoint, || Err(io::ErrorKind::NotFound.into()));
     assert_eq!(code(failed), "daemon_unavailable");
 }
+
+#[test]
+fn swd_attachments_preserve_guard_conditions_across_the_socket() {
+    use verlet_core::{MemoryGuard, Tag};
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let Attach::Swd(mut spec) = swd("1209:4853:guards", "STM32H723VG") else {
+        unreachable!()
+    };
+    spec.signals[0].read = MemoryRead::at(0x2400_0000, MemoryType::F32)
+        .guarded_by(MemoryGuard {
+            address: 0x2400_0004,
+            ty: MemoryType::I8,
+            tag: Tag::Is(-1),
+        })
+        .unwrap();
+    spec.signals[1].read = MemoryRead::at(0x2400_0004, MemoryType::U16)
+        .guarded_by(MemoryGuard {
+            address: 0x2400_0006,
+            ty: MemoryType::U8,
+            tag: Tag::Except(vec![0, 1]),
+        })
+        .unwrap();
+    let attached = client
+        .attach(Attach::Swd(spec), Access::User, false)
+        .unwrap();
+    let session = client.open(attached.id).unwrap();
+    for name in ["drive.speed", "drive.flags"] {
+        assert_eq!(code(session.read(&id(name))), "sample_gap");
+    }
+    let mut watch = session
+        .watch_with(&id("drive.speed"), &[], WatchOptions::new(10))
+        .unwrap();
+    assert!(matches!(watch.recv_timeout(WAIT).unwrap(),
+        Receive::Event(WatchEvent::Gap { reason: verlet_core::GapReason::Source(s), .. }) if s == "inactive_variant"));
+}

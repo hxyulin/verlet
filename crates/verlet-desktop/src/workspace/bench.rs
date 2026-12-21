@@ -174,9 +174,9 @@ fn validate_read(ram: &ProbeMemory, d: &Declaration, request: &Request) -> Resul
             request.ty, read.ty, read.address
         ));
     }
-    if !read.address.is_multiple_of(read.base_alignment()) || !ram.contains_byte(read.address) {
+    if !ram.accepts(read) {
         return Err(format!(
-            "{:#x} is misaligned or outside readable RAM",
+            "Read at {:#x} or its tag is misaligned or outside readable RAM",
             read.address
         ));
     }

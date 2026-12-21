@@ -198,14 +198,19 @@ and closes the backend. A process-wide lease excludes another owner of
 the same interface, including a direct `ProbeTarget`. During teardown the
 lease remains held until the backend closes.
 
-Each managed probe accepts 32 pending one-shot reads in FIFO order plus
+Each managed probe accepts 32 pending requests in FIFO order plus
 one active transfer. The next request fails with `queue_full` before dispatch.
 The worker opens a memory interface on first use and keeps it across
 transfers. Each one-shot read fetches fresh data. When both classes are
-ready, the worker alternates one queued read with one polling turn.
+ready, the worker alternates one queued request with one polling turn.
+
+A [checked RAM edit](parameter-tuning.md#edit-a-scalar-in-ram) uses the same
+queue. Its baseline read, store and verification read each take a turn.
+The session reserves the capability while the edit runs. Polls can run
+between those turns. A store never participates in a read batch or retry.
 
 The worker picks the oldest deadline and rotates through ties. It gathers
-only due watches and reads each distinct aligned RAM word once per batch.
+only due watches and reads each distinct payload word once per batch.
 The [planner](../crates/verlet-core/src/probe/ram.rs) groups consecutive
 addresses into blocks of up to 128 words within one RAM region and one
 1 KiB address page. The [patched driver](probe-rs.md#driver-source) can
@@ -214,6 +219,12 @@ CMSIS-DAP, the worker sends up to 64 explicit addresses in a turn. No
 transfer covers the holes between them. Other backends keep contiguous
 blocks and separate polling turns for scattered addresses. Pointer chains
 run separately.
+
+[Guarded payloads](elf.md#guarded-reads) that fit with their tags in one
+word can join ordinary batches. Other payloads share a batch only when
+their ordered tag addresses, types and conditions match. One worker turn
+includes the checks before and after the payload. Each per-word retry
+repeats the checks.
 
 Use `Session::read_many` for independent one-shot reads. It checks every
 binding first, preserves caller order and repeats results for duplicate

@@ -94,7 +94,7 @@ pub use catalog::{Catalog, Signature};
 pub use error::{CallError, Error, GapReason, SourceError};
 pub use id::{BindingId, CapabilityId, TargetId};
 pub use journal::{CheckedEvidence, Observed, WriteEvent, WriteJournal, WriteObservation};
-pub use memory::{MemoryRead, MemoryType};
+pub use memory::{GuardMode, MemoryGuard, MemoryRead, MemoryType, Tag};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
 pub use presentation::short_labels;
 pub use runtime::{Client, Runtime, RuntimeError, SessionId, SessionInfo, SessionState};

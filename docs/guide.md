@@ -106,6 +106,11 @@ Verify the chip, address, type and unit against the running image.
 
 ## Discover signals in firmware
 
+For [SDK declarations](firmware-sdk.md#find-a-mirror-from-the-host), run
+`cargo run -- --elf "$ELF" capabilities --json`. Supply `--chip` to check the
+RAM map. Use a published ID directly with `read`, `watch` or `record`.
+For explicit debugger writes, see [Edit a scalar in RAM](parameter-tuning.md#edit-a-scalar-in-ram).
+
 These examples inspect the [ARM fixture](../crates/verlet-core/tests/fixtures/elf)
 without opening a probe. Its Rust `GIMBAL` static contains two motors.
 

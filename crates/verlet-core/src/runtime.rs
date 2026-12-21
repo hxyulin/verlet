@@ -329,6 +329,19 @@ impl Runtime {
         id: SessionId,
         signals: Vec<crate::probe::MemorySignal>,
     ) -> Result<Session, RuntimeError> {
+        self.add_probe_entries(id, signals.into_iter().map(Into::into).collect())
+    }
+
+    /// Append reviewed probe entries without upgrading existing read bindings.
+    ///
+    /// # Errors
+    /// Fails atomically under the same conditions as [`Self::add_probe_signals`].
+    #[cfg(feature = "probe-rs")]
+    pub fn add_probe_entries(
+        &self,
+        id: SessionId,
+        signals: Vec<crate::probe::ProbeEntry>,
+    ) -> Result<Session, RuntimeError> {
         let mut state = self.registry.lock().expect("runtime registry poisoned");
         if state.stopped {
             return Err(RuntimeError::Stopped);

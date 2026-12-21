@@ -69,21 +69,18 @@ impl Node {
             .and_then(|n| usize::try_from(n).ok())
             .map(|n| (0, n));
         let id = m.root.id;
-        let field = if info.problem.is_none() && info.guards.is_empty() {
-            ty.and_then(|t| t.memory_type())
-                .zip(info.address)
-                .map(|(ty, address)| Field {
-                    id,
-                    path: m.path.clone(),
-                    full: full.clone(),
-                    display: info.display_path,
-                    read: MemoryRead::at(address, ty),
-                    union: !info.union_steps.is_empty(),
-                })
-        } else {
-            None
-        };
+        let field = info.memory_read().ok().map(|read| Field {
+            id,
+            path: m.path.clone(),
+            full: full.clone(),
+            display: info.display_path,
+            read,
+            union: !info.union_steps.is_empty(),
+        });
         let mut detail = full;
+        if let Some(mode) = field.as_ref().and_then(|f| f.read.guard_mode()) {
+            detail += &format!("   ·   Guarded, {mode}");
+        }
         if let Some(a) = info.address {
             detail += &format!("   {a:#010x}");
         }

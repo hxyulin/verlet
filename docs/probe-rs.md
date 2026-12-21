@@ -8,8 +8,13 @@ with a J-Link OB at 1 MHz SWD. Neither mode guarantees uninterrupted execution.
 - `AttachMode::MemAp` opens the Arm memory access port without starting a
   core debug session. It cannot use devices that need extra core setup.
 - `AttachMode::Debug` creates a standard probe-rs session. Opening and
-  closing it can halt the CPU and clear breakpoints. The client still
-  has read-only access to the declared signals.
+  closing it can halt the CPU and clear breakpoints.
+
+Both modes default to reads. A [RAM edit](parameter-tuning.md#edit-a-scalar-in-ram)
+opts in one direct scalar. The memory interface issues a byte, halfword or
+word store at its natural alignment and flushes the transfer. A probe that
+cannot store that width fails the request. Verlet never rewrites a wider
+word to edit one lane.
 
 Run the [driver tests](../crates/verlet-core/src/probe/tests.rs) without
 a board. They use the probe-rs fake core and never enumerate USB devices.
@@ -177,6 +182,10 @@ the corresponding little-endian bytes from the containing word. The
 entire word must be readable RAM. Halfwords require even addresses.
 The reader preserves signedness and float bits. A boolean occupies one
 byte and accepts only zero and one.
+
+For [guarded enum values](elf.md#guarded-reads), keep the complete
+`MemoryRead` returned by `ElfIndex::resolve_read`. Reconstructing a read
+from just its address and type discards the tag conditions.
 
 `MemoryRead::at(address, ty).offset(8)?.dereference(4)` loads the pointer
 at `address + 8` and reads `ty` at the pointer value plus four bytes. Each

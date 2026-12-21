@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Tab, reader::Pump};
-use verlet_core::{Capability, MockHandlers, MockTarget, Runtime, Unit};
+use verlet_core::{Capability, MockHandlers, MockTarget, Runtime, ScalarType, Unit};
 
 fn change(key: &str, value: &str) -> Change {
     Change {
@@ -236,4 +236,82 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
         endpoint.remote_request(share, submit).unwrap_err().code,
         Code::EditExpired
     );
+}
+
+#[test]
+fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() {
+    use verlet_core::{
+        MemoryRead, MemoryType,
+        probe::{AttachMode, MemorySignal, ProbeMemory, SwdSpeed},
+    };
+    let runtime = Runtime::new();
+    let field = MemorySignal {
+        id: "gain".parse().unwrap(),
+        read: MemoryRead::at(0x2400_0000, MemoryType::F32),
+        unit: None,
+        max_rate_hz: Some(50),
+    };
+    let layout = ProbeMemory::new("STM32H723VG")
+        .unwrap()
+        .layout_entries(
+            "board".parse().unwrap(),
+            vec![field.clone().into_debug_parameter()],
+        )
+        .unwrap();
+    let sid = runtime
+        .attach_mock_probe(
+            layout,
+            "1234:5678:share-ram".parse().unwrap(),
+            SwdSpeed::Auto,
+            AttachMode::MemAp,
+        )
+        .unwrap();
+    let session = runtime.add_probe_signal(sid, field).unwrap();
+    let share: ShareId = "11111111-1111-4111-8111-111111111111".parse().unwrap();
+    let lifetime = Arc::new(());
+    let mut journal = session.write_journal();
+    let endpoint = Endpoint {
+        session,
+        lifetime: Arc::downgrade(&lifetime),
+        tuning: Tuning::default(),
+        remote: Some(share),
+        wake: None,
+    };
+    endpoint.tuning.0.lock().unwrap().allowed = Some(share);
+    let ParameterResult::Read {
+        descriptor,
+        edit_id: Some(edit_id),
+        ..
+    } = endpoint
+        .remote_request(share, ParameterAction::Read { id: "gain".into() })
+        .unwrap()
+        .parameter
+    else {
+        panic!()
+    };
+    assert_eq!(descriptor.write_binding.as_deref(), Some("debug-ram"));
+    let submit = ParameterAction::Apply {
+        id: "gain".into(),
+        edit_id,
+        changes: vec![Change {
+            field: None,
+            value: "1.25".into(),
+        }],
+    };
+    for _ in 0..2 {
+        let reply = endpoint.remote_request(share, submit.clone()).unwrap();
+        assert!(
+            matches!(reply.parameter, ParameterResult::Status(a) if a.outcome == Outcome::Verified)
+        );
+    }
+    assert_eq!(journal.drain().len(), 1);
+    assert_eq!(
+        endpoint
+            .session
+            .read(&"gain".parse().unwrap())
+            .unwrap()
+            .value,
+        Value::F32(1.25)
+    );
+    runtime.shutdown().unwrap();
 }

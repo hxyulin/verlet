@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use clap::Args;
 use serde_json::json;
 use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed};
-use verlet_core::{MemoryRead, MemoryType, Runtime};
+use verlet_core::{CheckedWrite, MemoryRead, MemoryType, Runtime, ScalarType};
 
 use super::symbols::{Origin, Origins};
 use super::{Cli, CliError, Command, capabilities, output, path, run_managed};
@@ -147,6 +147,49 @@ fn memory(text: &str) -> Result<MemorySignal, &'static str> {
     })
 }
 
+fn sdk_capabilities(
+    cli: &Cli,
+    catalog: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let hw = &cli.hardware;
+    let index = hw.elf.open()?;
+    let firmware = index.firmware()?;
+    let target = cli.target.clone().unwrap_or("board".parse()?);
+    let chip = hw.chip.as_deref().map(ProbeMemory::new).transpose()?;
+    let mut rows = Vec::new();
+    for item in firmware {
+        let bindings = match (catalog, item.probe_entry()) {
+            (false, Some(entry)) => {
+                let mut bindings = entry.bindings();
+                if let Some(chip) = &chip {
+                    let address = item.mirror().expect("mirror route").read.address;
+                    for binding in &mut bindings {
+                        binding.status = if chip.contains_byte(address) {
+                            verlet_core::Availability::Available
+                        } else {
+                            verlet_core::Availability::Blocked("outside accessible RAM".into())
+                        };
+                    }
+                }
+                bindings
+            }
+            _ => Vec::new(),
+        };
+        rows.push((item.declaration(), bindings));
+    }
+    let entries = rows
+        .iter()
+        .map(|(cap, bindings)| (*cap, bindings.as_slice()))
+        .collect::<Vec<_>>();
+    capabilities(out, &target, &entries, json)?;
+    if !json && !catalog && entries.iter().any(|(_, b)| b.is_empty()) {
+        writeln!(out, "Only operations marked ‘via swd’ have a mirror.")?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let hw = &cli.hardware;
     let mut signals = hw.signals.clone();
@@ -176,14 +219,35 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             out,
         );
     }
+    if hw.elf.sdk() {
+        if !hw.view.is_empty()
+            || !signals.is_empty()
+            || matches!(cli.command, Command::WriteRam { .. })
+        {
+            return Err(CliError::Arguments(
+                "SDK mirrors cannot be edited or mixed with manual layouts or views",
+            ));
+        }
+        if let Command::Capabilities { catalog, json } = cli.command {
+            return sdk_capabilities(cli, catalog, json, out);
+        }
+    }
+    if matches!(cli.command, Command::WriteRam { .. }) && !hw.view.is_empty() {
+        return Err(CliError::Arguments(
+            "RAM edits require a direct scalar without --as, --offset or --deref",
+        ));
+    }
     if (!hw.elf.is_empty() || !hw.view.is_empty())
         && !matches!(
             cli.command,
-            Command::Read { .. } | Command::Watch { .. } | Command::Record(_)
+            Command::Read { .. }
+                | Command::Watch { .. }
+                | Command::Record(_)
+                | Command::WriteRam { .. }
         )
     {
         return Err(CliError::Arguments(
-            "use ELF and memory view options with symbols, read, watch or record",
+            "use ELF options with symbols, capabilities, read, watch, record or write-ram",
         ));
     }
     if let Command::Probes { json } = cli.command {
@@ -241,13 +305,37 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             Origin::manual(signal.read.clone(), declared, offset),
         );
     }
-    if !hw.elf.is_empty() {
+    if !hw.elf.is_empty() && !hw.elf.sdk() {
         let (signal, origin) = hw.elf.bind(&cli.command, &memory, &hw.view)?;
         origins.insert(signal.id.clone(), origin);
         signals.push(signal);
     }
     let declared = matches!(cli.command, Command::Attach { .. }).then(|| signals.clone());
-    let layout = memory.layout(target.clone(), signals)?;
+    let mut replacement = None;
+    let entries = if hw.elf.sdk() {
+        hw.elf.mirrors(&cli.command, &mut origins)?
+    } else if let Command::WriteRam {
+        id, expect, value, ..
+    } = &cli.command
+    {
+        if signals.len() != 1 || signals[0].id != *id {
+            return Err(CliError::Arguments(
+                "select exactly one RAM scalar with the requested ID",
+            ));
+        }
+        let signal = signals.remove(0);
+        let ty = ScalarType::from(signal.read.ty);
+        let parse = |s: &str| {
+            ty.parse_input(s).ok_or(CliError::Arguments(
+                "expected finite values at the selected scalar type and width",
+            ))
+        };
+        replacement = Some((parse(expect)?, parse(value)?));
+        vec![signal.into_debug_parameter()]
+    } else {
+        signals.into_iter().map(Into::into).collect()
+    };
+    let layout = memory.layout_entries(target.clone(), entries)?;
     match &cli.command {
         Command::Targets { json } => {
             let target = layout.target();
@@ -288,7 +376,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
         }
         // The layout above is the whole request. The service checks it again.
-        Command::Attach { .. } => {}
+        Command::Attach { .. } | Command::WriteRam { .. } => {}
         Command::Desktop(_)
         | Command::Mcp
         | Command::Replay(_)
@@ -320,6 +408,116 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         return super::service::attach(verlet_daemon::Attach::Swd(swd), *json, out);
     }
     let runtime = Runtime::new();
-    runtime.attach_probe(layout, probe, speed, mode)?;
+    let sid = runtime.attach_probe(layout, probe, speed, mode)?;
+    if let (Command::WriteRam { id, json, .. }, Some((expected, value))) =
+        (&cli.command, replacement)
+    {
+        let result = (|| {
+            let session = runtime.client().open(sid)?;
+            let outcome = session.write_checked_if(id, &expected, value.clone(), || {
+                !super::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+            })?;
+            report_edit(out, id, &value, outcome, *json, &origins[id])
+        })();
+        return result.and(runtime.shutdown().map_err(CliError::from));
+    }
     run_managed(cli, &runtime, out, &origins)
+}
+
+fn report_edit(
+    out: &mut impl Write,
+    id: &verlet_core::CapabilityId,
+    value: &verlet_core::Value,
+    outcome: CheckedWrite,
+    json: bool,
+    origin: &Origin,
+) -> Result<(), CliError> {
+    let status = match outcome {
+        CheckedWrite::Conflict(actual) => {
+            return Err(CliError::RamEdit(
+                "ram_conflict",
+                format!("{id} is now {actual}. Nothing written"),
+            ));
+        }
+        CheckedWrite::Unchanged => "unchanged",
+        CheckedWrite::Applied {
+            readback: Ok(actual),
+        } if value.identical(&actual) => "verified",
+        CheckedWrite::Applied {
+            readback: Ok(actual),
+        } => {
+            return Err(CliError::RamEdit(
+                "ram_mismatch",
+                format!("Wrote {id}, read back {actual}. Read again before retrying"),
+            ));
+        }
+        CheckedWrite::Applied {
+            readback: Err(error),
+        } => {
+            return Err(CliError::RamEdit(
+                "ram_unverified",
+                format!("Wrote {id} but could not verify it. Read again before retrying. {error}"),
+            ));
+        }
+    };
+    if json {
+        writeln!(
+            out,
+            "{}",
+            json!({"id":id.as_str(), "binding":"debug-ram", "status":status, "value":output::value_json(value), "origin": origin.json()})
+        )?;
+    } else {
+        origin.write(out)?;
+        writeln!(out, "{id} = {value} · RAM {status}")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verlet_core::{SourceError, Value};
+
+    #[test]
+    fn ram_output_distinguishes_conflicts_mismatches_and_unknown_readback() {
+        let origin = Origin::manual(
+            MemoryRead::at(0x2400_0000, MemoryType::F32),
+            MemoryType::F32,
+            None,
+        );
+        let requested = Value::F32(1.5);
+        let id = "gain".parse().unwrap();
+        let report = |result| {
+            let mut out = vec![];
+            report_edit(&mut out, &id, &requested, result, true, &origin)?;
+            Ok::<serde_json::Value, CliError>(serde_json::from_slice(&out).unwrap())
+        };
+        let applied = |readback| CheckedWrite::Applied { readback };
+        assert_eq!(
+            report(CheckedWrite::Unchanged).unwrap()["status"],
+            "unchanged"
+        );
+        assert_eq!(
+            report(applied(Ok(requested.clone()))).unwrap()["status"],
+            "verified"
+        );
+        assert_eq!(
+            report(CheckedWrite::Conflict(Value::F32(0.)))
+                .unwrap_err()
+                .code(),
+            "ram_conflict"
+        );
+        assert_eq!(
+            report(applied(Ok(Value::F32(0.)))).unwrap_err().code(),
+            "ram_mismatch"
+        );
+        assert_eq!(
+            report(applied(Err(verlet_core::Error::Source(
+                SourceError::Disconnected
+            ))))
+            .unwrap_err()
+            .code(),
+            "ram_unverified"
+        );
+    }
 }

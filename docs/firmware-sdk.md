@@ -71,26 +71,40 @@ memory the cache does not cover. See [scalar mirrors on Cortex-M7](probe-rs.md#s
 
 ## Find a mirror from the host
 
-The existing [ELF discovery](elf.md) finds each mirror by its symbol,
-`verlet.<id>`. The slot keeps its native type in the debug information,
-so `--as` is not needed.
+Inspect the catalog without a probe. The motor example declares five
+capabilities. Three publish values into RAM.
 
 ```sh
 ELF=crates/verlet-firmware/tests/fixtures/motor.elf
-cargo run -- --elf "$ELF" symbols --members motor::SPEED
-cargo run -- --elf "$ELF" symbols --linkage verlet.motor.speed --member __0.value
+cargo run -- --elf "$ELF" capabilities --catalog --json
+cargo run -- --elf "$ELF" --chip STM32H723VG capabilities
 ```
 
-For a board, pass the same symbol and member to `read` or `watch` with your
-[attachment options](guide.md#read-and-watch-a-board). Supply `--unit` yourself.
-`__0.value` is the path through the mirror's storage in debug information
-from the pinned compiler. Search with `--members` after a compiler change.
+`--catalog` lists every signature without bindings. Omit it to see which
+operations have a mirror. Without a chip, their RAM status is `unknown`.
+A chip checks addresses against its memory map. Neither proves that the
+board runs this build.
 
-Verlet does not read `.verlet` yet. The CLI and desktop therefore show neither
-the declared unit, roles and operations nor capabilities without a mirror. They
-also do not enforce exposure. `watch` can poll `motor.kp` even though its mirror
-exposes only `read`. The probe route is read only, so no declaration makes
-the host write.
+The checked-in example is for offline inspection. For a live read, set
+`ELF` to the image running on your board and supply its
+[probe options](guide.md#read-and-watch-a-board). If it publishes these
+IDs, the host resolves the fields and keeps their types, units and roles.
+
+```sh
+cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" read motor.kp --json
+cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" watch motor.speed --rate 50 --count 10 --jsonl
+```
+
+In the desktop connection dialog choose **Load SDK mirrors**. The live
+catalog starts with only the published operations and no active watches.
+`motor.kp` appears read-only in **Parameters**. Its declaration includes
+`write`, but the mirror publishes only `read`. The speed mirror also allows
+`subscribe`. The polling ceiling is a host limit.
+
+Rust callers use `ElfIndex::firmware()` for the complete catalog and
+`FirmwareCapability::probe_entry()` for its live subset. Pass entries to
+`ProbeMemory::layout_entries`. The [raw symbol browser](elf.md) remains
+available for inspecting storage separately, including on legacy images.
 
 ## What it costs
 
@@ -185,8 +199,9 @@ let reply = client.take();
 
 Nothing here reaches the host yet. The crate has no transport, so firmware
 code or a test calls `submit`. The `capabilities!` macro does not create a
-`Parameter`, and `.verlet` does not describe one. The host's MEM-AP, ELF and
-mirror routes stay read only.
+`Parameter`, and `.verlet` does not describe one.
+[Debugger edits](parameter-tuning.md#edit-a-scalar-in-ram) bypass this queue.
+SDK mirrors remain read-only.
 
 ### Who owns what
 
@@ -361,15 +376,12 @@ The section holds one UTF-8 JSON object per line, in any order. This is version 
 ```
 
 `unit` and `mirror` are optional. `type` applies to every operation and uses the
-names of the [host's scalar types](types.md#schema-and-identity). A host reader should
-
-- bound the section size, line length and entry count, and report an unknown
-  `v` instead of guessing
-- parse IDs, roles and units with the host's own types
-- resolve `mirror.symbol` by exact linkage and require its debug type to equal
-  `type`
-- offer bindings only for the operations listed under `mirror`
-- keep every other declaration visible as unavailable.
+names of the [host's scalar types](types.md#schema-and-identity). The host accepts
+up to 4 MiB, 4,096 entries and 16 KiB per line. It validates IDs, roles, units and
+operation sets. Each mirror must resolve by exact linkage to one direct
+scalar of the declared type, size and address. An unsupported version,
+a duplicate ID or inconsistent evidence rejects the SDK catalog as a
+whole. Raw ELF inspection still works independently.
 
 ## Check a change
 

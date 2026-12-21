@@ -4,7 +4,7 @@ use super::{
     escaped,
     tags::{Alternative, Guard, TAG, Tag, unguarded},
 };
-use crate::{MemoryRead, MemoryType, Selector};
+use crate::{MemoryGuard, MemoryRead, MemoryType, Selector};
 use gimli as g;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,34 @@ pub struct Inspection {
     pub problem: Option<Problem>,
 }
 
+impl Inspection {
+    /// Build a read with all the conditions that select this scalar.
+    ///
+    /// # Errors
+    /// Returns the inspection problem for an unsupported selection.
+    pub fn memory_read(&self) -> Result<MemoryRead, Problem> {
+        if let Some(problem) = self.problem {
+            return Err(problem);
+        }
+        let ty = self
+            .ty
+            .as_ref()
+            .and_then(TypeInfo::memory_type)
+            .ok_or(Problem::UnsupportedType)?;
+        let mut read = MemoryRead::at(self.address.ok_or(Problem::DynamicLocation)?, ty);
+        for guard in &self.guards {
+            read = read
+                .guarded_by(MemoryGuard {
+                    address: guard.address.ok_or(Problem::DynamicLocation)?,
+                    ty: guard.ty.memory_type().ok_or(Problem::GuardedPayload)?,
+                    tag: guard.variant.tag.clone(),
+                })
+                .map_err(|_| Problem::GuardedPayload)?;
+        }
+        Ok(read)
+    }
+}
+
 /// A scalar derived from a checked sequence of offsets in this snapshot.
 #[derive(Debug)]
 pub struct ResolvedLeaf<'a> {
@@ -144,6 +172,7 @@ struct Selection {
     key: Key,
     ty: TypeInfo,
     union_steps: Vec<usize>,
+    interprets_union: bool,
     alternatives: Result<Vec<Alternative>, Problem>,
     /// Tag offsets are relative to the root and become addresses later.
     guards: Vec<(u64, Guard)>,
@@ -278,7 +307,7 @@ impl DebugInfo {
         })
     }
 
-    // Only affects presentation, after checking the actual member extent.
+    // Recognize storage wrappers only after checking the actual member extent.
     // Never skip a step during resolution, including a MaybeUninit union arm.
     fn storage_layer(
         &self,
@@ -427,6 +456,7 @@ impl DebugInfo {
         let mut offset = 0u64;
         let mut ty = self.layout(key)?;
         let mut union_steps = Vec::new();
+        let mut interprets_union = false;
         let mut display_member = String::new();
         let mut guards = Vec::new();
         let mut tags = None;
@@ -487,6 +517,7 @@ impl DebugInfo {
             offset = offset.checked_add(relative).ok_or(Problem::Overflow)?;
             if !matches!(step, Selector::Field(name) if self.storage_layer(node, &ty, name, relative, &child))
             {
+                interprets_union |= ty.encoding == Encoding::Union;
                 append_step(&mut display_member, step);
             }
             ty = child;
@@ -501,6 +532,7 @@ impl DebugInfo {
             key,
             ty,
             union_steps,
+            interprets_union,
             alternatives,
             guards,
         })
@@ -540,6 +572,7 @@ impl ElfIndex {
             union_steps,
             alternatives,
             guards,
+            ..
         } = match layout {
             Ok(walk) => walk,
             Err(p) if path.is_empty() => {
@@ -619,7 +652,15 @@ impl ElfIndex {
                 Encoding::Record | Encoding::Union | Encoding::Variants | Encoding::Array
             ) {
                 Some(Problem::MemberRequired)
-            } else if !guards.is_empty() {
+            } else if guards.len() > crate::memory::MAX_GUARDS
+                || guards.iter().any(|g| {
+                    let Some(width) = g.ty.memory_type().map(MemoryType::width) else {
+                        return true;
+                    };
+                    g.address
+                        .is_none_or(|a| a > u64::from(u32::MAX) || !a.is_multiple_of(width))
+                })
+            {
                 Some(Problem::GuardedPayload)
             } else {
                 let Some(ty) = ty.memory_type() else {
@@ -665,7 +706,7 @@ impl ElfIndex {
     ) -> Result<MemoryRead, Error> {
         self.artifact.check_build_id(running_build_id)?;
         let Some(ty) = as_type else {
-            return self.resolve_leaf(id, path)?.memory_read();
+            return Ok(self.describe(id, path, false)?.memory_read()?);
         };
         self.artifact.check_image()?;
         let info = self.describe(id, path, false)?;
@@ -688,6 +729,37 @@ impl ElfIndex {
             info.address.ok_or(Problem::DynamicLocation)?,
             ty,
         ))
+    }
+
+    /// Infer a direct debugger edit from an explicit scalar selection.
+    /// This checks the ELF, not whether the running program accepts edits.
+    ///
+    /// # Errors
+    /// Rejects mirrors, overlapping union interpretations, enum tags, guarded fields and unsupported storage.
+    pub fn resolve_edit(&self, id: SymbolId, path: &[Selector]) -> Result<MemoryRead, Error> {
+        let leaf = self.resolve_leaf(id, path)?;
+        let root = self.resolve(SymbolQuery::Id(id))?;
+        if root
+            .names
+            .linkage
+            .iter()
+            .chain(&root.names.debug_linkage)
+            .any(|n| n.starts_with(b"verlet."))
+            || (!leaf.union_steps().is_empty()
+                && self
+                    .debug
+                    .walk(root.ty.ok_or(Problem::Untyped)?, path)?
+                    .interprets_union)
+            || matches!(leaf.ty().encoding, Encoding::Enum { .. })
+            || path
+                .iter()
+                .any(|s| matches!(s, Selector::Field(name) if name == TAG))
+        {
+            return Err(Error::Malformed(
+                "select a direct scalar outside SDK mirrors, tags and unions",
+            ));
+        }
+        leaf.memory_read()
     }
 
     pub fn resolve_leaf(&self, id: SymbolId, path: &[Selector]) -> Result<ResolvedLeaf<'_>, Error> {

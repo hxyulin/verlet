@@ -62,6 +62,10 @@ impl Tab {
             }
             let editable = info.read_only.is_none();
             let blocked = !self.connected || r.busy();
+            if editable && self.work.board.is_some() {
+                list = list
+                    .child(small("Direct RAM · bypasses firmware validation").color(C::Warning));
+            }
             if let Some(reason) = &info.read_only {
                 list = list.child(small(format!("Read only · {reason}")));
             }

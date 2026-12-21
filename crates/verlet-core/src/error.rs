@@ -119,7 +119,7 @@ pub enum Error {
     UnknownBinding(BindingId),
     /// No candidate provides the requested timestamp domain.
     ClockMismatch(CapabilityId),
-    /// A managed device cannot accept another pending read.
+    /// A managed device cannot accept another pending request.
     QueueFull,
     /// Another handle is already writing this capability.
     WriteBusy(CapabilityId),

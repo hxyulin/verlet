@@ -8,7 +8,7 @@ use verlet_core::{
     CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, Session, SessionId,
     WatchOptions,
     elf::{ElfIndex, SymbolId, SymbolQuery, Tag},
-    probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed},
+    probe::{AttachMode, MemorySignal, ProbeEntry, ProbeMemory, ProbeSelector, SwdSpeed},
 };
 
 pub const DEFAULT_POLL_HZ: u32 = 50;
@@ -24,6 +24,10 @@ impl Image {
     pub fn label(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         format!("{name} · {:.8}", self.index.artifact().fingerprint())
+    }
+
+    pub fn firmware(&self) -> Result<&[verlet_core::elf::FirmwareCapability], String> {
+        self.index.firmware().map_err(|e| e.to_string())
     }
 
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
@@ -121,34 +125,61 @@ impl Setup {
 
     fn request(&self, action: Action) -> Result<Request, String> {
         let mut items = Vec::new();
-        if self.manual {
+        if matches!(action, Action::Firmware) {
+            let image = self.image.as_ref().ok_or("Open an ELF first")?;
+            for cap in image.firmware()? {
+                let Some(mirror) = cap.mirror() else { continue };
+                let origin = image.declaration("app".into(), mirror.symbol, &mirror.path)?;
+                let unit = cap
+                    .declaration()
+                    .operations
+                    .iter()
+                    .find_map(|s| s.output())
+                    .and_then(|d| d.unit.clone());
+                let id = &cap.declaration().id;
+                if items.iter().any(|other: &Item| conflict(&other.id, id)) {
+                    return Err(format!("Conflicting SDK path {id}"));
+                }
+                items.push(Item {
+                    id: id.clone(),
+                    unit,
+                    entry: cap.probe_entry().expect("published mirror"),
+                    origin,
+                    rate: DEFAULT_POLL_HZ,
+                });
+            }
+        } else if self.manual {
             let read = MemoryRead::at(parse_address(&self.address)?, self.ty);
             items.push(Item::new(
                 Declaration::manual(read),
                 &self.name,
                 &self.unit,
                 &self.rate,
+                action,
             )?);
         } else {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
+            if matches!(action, Action::EditRam) && self.browser.picks.len() != 1 {
+                return Err("Select one scalar to enable RAM editing".into());
+            }
             for pick in &self.browser.picks {
                 let f = &pick.field;
+                if matches!(action, Action::EditRam) {
+                    image
+                        .index
+                        .resolve_edit(f.id, &f.path)
+                        .map_err(|e| e.to_string())?;
+                }
                 let origin = image.declaration("app".into(), f.id, &f.path)?;
                 let rate = if pick.rate.trim().is_empty() {
                     &self.rate
                 } else {
                     &pick.rate
                 };
-                let item = Item::new(origin, &pick.name, &pick.unit, rate)
+                let item = Item::new(origin, &pick.name, &pick.unit, rate, action)
                     .map_err(|e| format!("{} · {e}", pick.field.display))?;
-                if items
-                    .iter()
-                    .any(|other| conflict(&other.signal.id, &item.signal.id))
-                {
-                    return Err(format!(
-                        "Conflicting ID {}. Edit the selection.",
-                        item.signal.id
-                    ));
+                if items.iter().any(|other| conflict(&other.id, &item.id)) {
+                    return Err(format!("Conflicting ID {}. Edit the selection.", item.id));
                 }
                 items.push(item);
             }
@@ -182,8 +213,16 @@ impl Setup {
 
 #[derive(Clone, Copy)]
 pub enum Action {
+    Firmware,
+    EditRam,
     Watch,
     Plot(Option<ChartId>),
+}
+
+impl Action {
+    fn watches(self) -> bool {
+        matches!(self, Self::Watch | Self::Plot(_))
+    }
 }
 
 struct Request {
@@ -193,7 +232,9 @@ struct Request {
 }
 
 struct Item {
-    signal: MemorySignal,
+    id: CapabilityId,
+    unit: Option<verlet_core::Unit>,
+    entry: ProbeEntry,
     origin: Declaration,
     rate: u32,
 }
@@ -209,13 +250,22 @@ pub fn paths_conflict(a: &str, b: &str) -> bool {
 }
 
 impl Item {
-    fn new(origin: Declaration, name: &str, unit: &str, rate: &str) -> Result<Self, String> {
-        let rate = rate
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=MAX_RATE_HZ).contains(r))
-            .ok_or_else(|| format!("Enter a poll rate from 1 to {MAX_RATE_HZ} Hz"))?;
+    fn new(
+        origin: Declaration,
+        name: &str,
+        unit: &str,
+        rate: &str,
+        action: Action,
+    ) -> Result<Self, String> {
+        let rate = if action.watches() {
+            rate.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|r| (1..=MAX_RATE_HZ).contains(r))
+                .ok_or_else(|| format!("Enter a poll rate from 1 to {MAX_RATE_HZ} Hz"))?
+        } else {
+            DEFAULT_POLL_HZ
+        };
         let signal = MemorySignal {
             id: name
                 .trim()
@@ -229,7 +279,13 @@ impl Item {
             max_rate_hz: Some(MAX_RATE_HZ),
         };
         Ok(Self {
-            signal,
+            id: signal.id.clone(),
+            unit: signal.unit.clone(),
+            entry: if matches!(action, Action::EditRam) {
+                signal.into_debug_parameter()
+            } else {
+                signal.into()
+            },
             origin,
             rate,
         })
@@ -238,7 +294,7 @@ impl Item {
         Source {
             id: SignalId::Raw(node),
             clock: verlet_core::ClockSource::Host,
-            unit: self.signal.unit.clone(),
+            unit: self.unit.clone(),
         }
     }
 }
@@ -258,15 +314,18 @@ impl Drop for Pending {
 }
 
 impl Request {
-    fn signals(&self) -> Vec<MemorySignal> {
-        self.items.iter().map(|item| item.signal.clone()).collect()
+    fn signals(&self) -> Vec<ProbeEntry> {
+        self.items.iter().map(|item| item.entry.clone()).collect()
     }
 
     fn apply(&self, w: &mut Workspace, pump: &crate::reader::Pump) -> Result<(), String> {
+        if !self.action.watches() {
+            return Ok(());
+        }
         let mut staged = Vec::new();
         let mut sources = Vec::new();
         for item in &self.items {
-            let i = signal_index(w, &item.signal.id)?;
+            let i = signal_index(w, &item.id)?;
             if !w.row(i).is_some_and(model::Row::running) {
                 staged.push(w.stage_watch(i, WatchOptions::new(item.rate), pump)?);
             }
@@ -288,11 +347,14 @@ impl Request {
     fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
         let chip = &self.board.chip;
         let layout = ProbeMemory::new(chip)
-            .and_then(|m| m.layout(chip.parse()?, self.signals()))
+            .and_then(|m| m.layout_entries(chip.parse()?, self.signals()))
             .map_err(|e| e.to_string())?;
+        if !self.action.watches() {
+            return Ok(layout);
+        }
         for item in &self.items {
             layout
-                .validate_request(&item.signal.id, &[], Some(WatchOptions::new(item.rate)))
+                .validate_request(&item.id, &[], Some(WatchOptions::new(item.rate)))
                 .map_err(|e| e.to_string())?;
         }
         Ok(layout)
@@ -459,8 +521,12 @@ impl Desk {
                 setup.browser.applied(&self.tabs[self.current].work);
             }
             self.dismiss_picker();
+            if !action.watches() {
+                self.active().show_symbols = false;
+                self.active().parameters.show = matches!(action, Action::EditRam);
+            }
         } else {
-            if request.items.len() > remaining {
+            if action.watches() && request.items.len() > remaining {
                 return Err(format!("Only {remaining} watches available"));
             }
             let runtime = self.runtime.clone();
@@ -492,10 +558,11 @@ impl Desk {
         let mut work = Workspace::empty(session)?;
         request.apply(&mut work, &self.pump)?;
         for item in request.items {
-            request.board.origins.insert(item.signal.id, item.origin);
+            request.board.origins.insert(item.id, item.origin);
         }
         work.board = Some(Arc::new(request.board));
-        let tab = Tab::from_workspace(work);
+        let mut tab = Tab::from_workspace(work);
+        tab.parameters.show = matches!(request.action, Action::EditRam);
         self.dashboard.offline = None;
         self.media.selected = None;
         self.current = self.tabs.len();
@@ -513,7 +580,7 @@ impl Desk {
         let mut count = 0;
         let mut sources = Vec::new();
         for (n, item) in request.items.iter().enumerate() {
-            let id = &item.signal.id;
+            let id = &item.id;
             let mut index = usize::MAX - n;
             if let Some(old) = board.origins.get(id) {
                 if !old.same_read(&item.origin) {
@@ -521,7 +588,7 @@ impl Desk {
                 }
                 index = signal_index(&tab.work, id)?;
                 let signal = tab.work.nodes[index].signal.as_ref().expect("signal index");
-                if signal.descriptor.unit != item.signal.unit {
+                if signal.descriptor.unit != item.unit {
                     let unit = signal
                         .descriptor
                         .unit
@@ -531,8 +598,20 @@ impl Desk {
                         "{id} already uses {unit}. Keep that unit or choose another ID."
                     ));
                 }
+                if matches!(request.action, Action::EditRam)
+                    && !tab
+                        .parameters
+                        .rows
+                        .iter()
+                        .any(|r| &r.spec.id == id && r.spec.info.read_only.is_none())
+                {
+                    return Err(format!(
+                        "{id} is already read only. Choose a new ID for the RAM edit."
+                    ));
+                }
                 if let Some(row) = tab.work.row(index) {
-                    if row.running() && row.options.rate_hz != item.rate {
+                    if request.action.watches() && row.running() && row.options.rate_hz != item.rate
+                    {
                         return Err(format!(
                             "{id} already watches at {} Hz",
                             row.options.rate_hz
@@ -549,7 +628,7 @@ impl Desk {
             }
             sources.push(item.source(index));
         }
-        if count + self.count() > model::MAX_ROWS {
+        if request.action.watches() && count + self.count() > model::MAX_ROWS {
             return Err("Remove watches or select fewer fields".into());
         }
         if let Action::Plot(target) = request.action {
@@ -557,13 +636,13 @@ impl Desk {
         }
         let session = self
             .runtime
-            .add_probe_signals(sid, request.signals())
+            .add_probe_entries(sid, request.signals())
             .map_err(|e| e.to_string())?;
         let updated = Arc::make_mut(&mut board);
         for item in &request.items {
             updated
                 .origins
-                .entry(item.signal.id.clone())
+                .entry(item.id.clone())
                 .or_insert_with(|| item.origin.clone());
         }
         self.publish_board(sid, session, &board);
@@ -573,7 +652,7 @@ impl Desk {
                 Some(image.clone());
         }
         request.apply(&mut tab.work, &self.pump)?;
-        let index = signal_index(&tab.work, &request.items[0].signal.id)?;
+        let index = signal_index(&tab.work, &request.items[0].id)?;
         tab.search.clear();
         tab.tree = tree(&tab.work.nodes, "");
         tab.select(index);
@@ -588,6 +667,7 @@ impl Desk {
             let local = Arc::make_mut(tab.work.board.as_mut().expect("probe workspace"));
             local.origins.clone_from(&board.origins);
             tab.work.nodes = model::discover(&session);
+            tab.parameters.append(&session);
             if let Some(setup) = &mut tab.symbols {
                 setup.browser.refresh_existing(&tab.work);
             }

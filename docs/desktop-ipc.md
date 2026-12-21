@@ -4,7 +4,9 @@ The CLI and MCP adapter can inspect charts, measure a captured interval,
 navigate tabs and edit a running Verlet desktop. The desktop owns the probe
 and applies changes through the same model as the native controls.
 Clients cannot open files, attach a probe, specify new memory addresses,
-write target memory or save workspaces.
+enable writes or save workspaces. They can apply an existing
+[debug-ram parameter](parameter-tuning.md#edit-a-scalar-in-ram) directly
+to its selected address. Check `write_binding` before applying an edit.
 
 ## Share the desktop
 

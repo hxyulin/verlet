@@ -1,7 +1,7 @@
 use super::*;
 use crate::probe::{MemorySignal, ProbeMemory};
 use crate::provider::Driver;
-use crate::{GapReason, MemoryRead, MemoryType, Receive, Watch, WatchEvent};
+use crate::{GapReason, MemoryGuard, MemoryRead, MemoryType, Receive, Tag, Watch, WatchEvent};
 use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex};
 use std::thread;
@@ -13,6 +13,7 @@ const WAIT: Duration = Duration::from_secs(5);
 enum Event {
     Open,
     Read(u64, usize),
+    Write(u64),
     Scatter(Vec<u64>),
     Close,
     Teardown,
@@ -27,6 +28,8 @@ struct Bus {
     lost: bool,
     /// Number of transfers to let through before blocking.
     budget: Option<usize>,
+    // Simulate a firmware store after a specific transfer.
+    after_read: VecDeque<(u64, u64, u32)>,
     log: Vec<Event>,
 }
 
@@ -83,6 +86,15 @@ impl MemoryDevice for Probe {
 struct Lent<'a>(&'a Board);
 
 impl Memory for Lent<'_> {
+    fn write(&mut self, address: u64, value: &Value) -> Result<(), SourceError> {
+        let Value::U32(value) = value else { panic!() };
+        self.0.edit(|bus| {
+            bus.log.push(Event::Write(address));
+            bus.words.insert(address, *value);
+            Err(SourceError::Failed("lost acknowledgement".into()))
+        })
+    }
+
     fn read_scattered(&mut self, words: &mut [(u64, u32)]) -> Result<(), SourceError> {
         self.0.edit(|bus| {
             bus.log.push(Scatter(words.iter().map(|p| p.0).collect()));
@@ -117,6 +129,12 @@ impl Memory for Lent<'_> {
                 return Err(SourceError::Failed("fault".into()));
             }
             *word = bus.words.get(&address).copied().unwrap_or(0);
+        }
+        if let Some((trigger, dest, value)) = bus.after_read.front().copied()
+            && address == trigger
+        {
+            bus.after_read.pop_front();
+            bus.words.insert(dest, value);
         }
         Ok(())
     }
@@ -192,7 +210,7 @@ impl Bench {
     }
 
     /// Queue a read as `Session::read` does, without waiting for its reply.
-    fn submit(&self, name: &str) -> mpsc::Receiver<ReadResult> {
+    fn submit(&self, name: &str) -> mpsc::Receiver<TransferResult> {
         let id = name.parse().unwrap();
         let entry = self.session.entry(&id).unwrap();
         let mut state = self.session.shared.lock();
@@ -721,4 +739,231 @@ fn losing_the_probe_in_a_block_closes_the_session_without_retries() {
     }
     assert!(reply.recv().is_err());
     assert!(bench.session.shared.check_open().is_err());
+}
+
+#[test]
+fn an_uncertain_store_is_never_retried_or_reported_as_verified() {
+    let board = Board::default();
+    let entry = MemorySignal {
+        id: "gain".parse().unwrap(),
+        read: u32_at(0),
+        unit: None,
+        max_rate_hz: None,
+    }
+    .into_debug_parameter();
+    let owner = ProbeMemory::new("STM32H723VG")
+        .unwrap()
+        .layout_entries("board".parse().unwrap(), vec![entry])
+        .unwrap()
+        .into_owner();
+    let session = owner.enable_queue(false).unwrap();
+    let mut probe = Probe(board.clone());
+    thread::scope(|scope| {
+        scope.spawn(move || owner.run_probe(&mut probe));
+        let _stop = Disconnect(session.clone());
+        let id = "gain".parse().unwrap();
+        let mut journal = session.write_journal();
+        let result = session.write_checked(&id, &Value::U32(0), Value::U32(7));
+        assert!(matches!(
+            result,
+            Err(Error::Call {
+                cause: crate::CallError::Failed(_),
+                ..
+            })
+        ));
+        let Some(crate::WriteEvent::Write { observation, .. }) = journal.poll() else {
+            panic!()
+        };
+        assert!(observation.checked.as_ref().unwrap().readback.is_none());
+        assert_eq!(read(&session, "gain"), Ok(Value::U32(7)));
+    });
+    assert_eq!(
+        board.take_log(),
+        [
+            Open,
+            Read(RAM, 1),
+            Event::Write(RAM),
+            Close,
+            Open,
+            Read(RAM, 1),
+            Close,
+            Teardown
+        ]
+    );
+}
+
+fn guarded(read: MemoryRead, offset: u64, ty: MemoryType, tag: Tag) -> MemoryRead {
+    read.guarded_by(MemoryGuard {
+        address: RAM + offset,
+        ty,
+        tag,
+    })
+    .unwrap()
+}
+
+#[test]
+fn inline_guards_share_the_raw_word_and_skip_inactive_decode() {
+    let payload = guarded(
+        MemoryRead::at(RAM + 2, MemoryType::Bool),
+        1,
+        MemoryType::I8,
+        Tag::Is(-1),
+    );
+    let payload = guarded(payload, 2, MemoryType::U8, Tag::Except(vec![2]));
+    let mut bench = Bench::new(&[("payload", payload), ("raw", u32_at(0))]);
+    bench.clock_ms(10_100);
+    let mut watch = bench.watch("payload", 4);
+    let mut raw = bench.watch("raw", 4);
+    bench.board.set(0, 0x0002_ff00);
+    assert_eq!(bench.drain(), [Read(RAM, 1)]);
+    assert_eq!(gap(&mut watch), "inactive_variant");
+    assert_eq!(sample(&mut raw).2, Value::U32(0x0002_ff00));
+    bench.clock_ms(10_300);
+    bench.board.set(0, 0x0001_ff00);
+    assert_eq!(bench.drain(), [Read(RAM, 1)]);
+    assert_eq!(sample(&mut watch).2, Value::Bool(true));
+    bench.clock_ms(10_550);
+    bench.board.set(0, 0x0001_0000);
+    assert_eq!(bench.drain(), [Read(RAM, 1)]);
+    assert_eq!(gap(&mut watch), "inactive_variant");
+}
+
+#[test]
+fn shared_guards_bracket_each_batch_and_discard_changed_niche_codes() {
+    let field = |word| {
+        let read = guarded(u32_at(word), 0, MemoryType::U8, Tag::Is(1));
+        let read = guarded(read, 1, MemoryType::I8, Tag::Is(-1));
+        guarded(read, 6, MemoryType::U16, Tag::Except(vec![0]))
+    };
+    let mut bench = Bench::new(&[("a", field(2)), ("b", field(3))]);
+    bench.clock_ms(10_100);
+    let mut a = bench.watch("a", 4);
+    let mut b = bench.watch("b", 4);
+    assert_eq!(bench.drain(), [Read(RAM, 1)]);
+    assert_eq!(gap(&mut a), "inactive_variant");
+    assert_eq!(gap(&mut b), "inactive_variant");
+    bench.clock_ms(10_300);
+    bench.board.set(0, 0xff01);
+    bench.board.set(1, 1 << 16);
+    bench.board.set(2, 10);
+    bench.board.set(3, 11);
+    bench
+        .board
+        .edit(|bus| bus.after_read.push_back((RAM + 8, RAM + 4, 2 << 16)));
+    let reads = [
+        Read(RAM, 1),
+        Read(RAM + 4, 1),
+        Read(RAM + 8, 2),
+        Read(RAM + 4, 1),
+    ];
+    assert_eq!(bench.drain(), reads);
+    assert_eq!(gap(&mut a), "variant_changed");
+    assert_eq!(gap(&mut b), "variant_changed");
+    // An unrelated lane changing in the outer tag word is harmless.
+    bench.clock_ms(10_550);
+    bench
+        .board
+        .edit(|bus| bus.after_read.push_back((RAM + 8, RAM, 0x12ff01)));
+    assert_eq!(bench.drain(), [reads.as_slice(), &[Read(RAM, 1)]].concat());
+    let a = sample(&mut a);
+    let b = sample(&mut b);
+    assert_eq!(a.1, b.1);
+    assert_eq!((a.2, b.2), (Value::U32(10), Value::U32(11)));
+}
+
+#[test]
+fn identical_addresses_with_different_guards_never_share_a_checked_batch() {
+    let arm = |n| guarded(u32_at(1), 0, MemoryType::U32, Tag::Is(n));
+    let mut bench = Bench::new(&[("a", arm(0)), ("b", arm(1)), ("raw", u32_at(1))]);
+    bench.clock_ms(10_100);
+    let mut a = bench.watch("a", 4);
+    let mut b = bench.watch("b", 4);
+    let mut raw = bench.watch("raw", 4);
+    bench.board.set(1, 42);
+    assert_eq!(bench.drain().len(), 5);
+    assert_eq!(sample(&mut a).2, Value::U32(42));
+    assert_eq!(gap(&mut b), "inactive_variant");
+    assert_eq!(sample(&mut raw).2, Value::U32(42));
+}
+
+#[test]
+fn guarded_scatter_retries_repeat_the_checks() {
+    let field = |word| guarded(u32_at(word), 0, MemoryType::U8, Tag::Is(1));
+    let mut bench = Bench::new(&[("a", field(1)), ("b", field(4))]);
+    enable_scatter(&bench.session);
+    bench.board.set(0, 1);
+    bench.clock_ms(10_100);
+    let mut a = bench.watch("a", 4);
+    let mut b = bench.watch("b", 4);
+    bench.board.edit(|bus| bus.faults.insert(RAM + 16));
+    assert_eq!(
+        bench.turn().unwrap(),
+        [Read(RAM, 1), Scatter(vec![RAM + 4, RAM + 16])]
+    );
+    bench.board.set(0, 0);
+    assert_eq!(bench.drain(), [Read(RAM, 1), Read(RAM, 1)]);
+    assert_eq!(gap(&mut a), "inactive_variant");
+    assert_eq!(gap(&mut b), "inactive_variant");
+}
+
+#[test]
+fn guarded_fresh_reads_bracket_the_group_but_never_use_a_cached_tag() {
+    let board = Board::default();
+    let field = |word| guarded(u32_at(word), 0, MemoryType::U32, Tag::Is(1));
+    with_worker(&[("a", field(1)), ("b", field(2))], &board, |session| {
+        board.set(0, 1);
+        board.set(1, 10);
+        board.set(2, 20);
+        let ids = ["b", "a"].map(|name| name.parse().unwrap());
+        let rows = session.read_many(&ids).unwrap();
+        assert_eq!(
+            board.take_log(),
+            [Open, Read(RAM, 1), Read(RAM + 4, 2), Read(RAM, 1)]
+        );
+        assert_eq!(rows[0].value, Value::U32(20));
+        assert_eq!(rows[1].value, Value::U32(10));
+        board.edit(|bus| bus.after_read.push_back((RAM + 4, RAM, 0)));
+        assert_eq!(
+            read(&session, "a"),
+            Err(Error::Source(SourceError::Gap("variant_changed".into())))
+        );
+        assert_eq!(
+            read(&session, "a"),
+            Err(Error::Source(SourceError::Gap("inactive_variant".into())))
+        );
+        assert_eq!(
+            board.take_log(),
+            [Read(RAM, 1), Read(RAM + 4, 1), Read(RAM, 1), Read(RAM, 1)]
+        );
+    });
+}
+
+#[test]
+fn a_tag_in_a_payload_lane_must_also_match_during_the_transfer() {
+    let read = guarded(
+        MemoryRead::at(RAM + 5, MemoryType::U8),
+        0,
+        MemoryType::U32,
+        Tag::Is(0),
+    );
+    let read = guarded(read, 4, MemoryType::U8, Tag::Is(1));
+    let mut bench = Bench::new(&[("nested", read)]);
+    bench.clock_ms(10_100);
+    let mut watch = bench.watch("nested", 4);
+    // Drive 1 -> 0 -> 1 on the inner tag. Only the payload transfer sees 0.
+    bench.board.set(1, 0x2a01);
+    bench.board.edit(|bus| {
+        bus.after_read
+            .extend([(RAM + 4, RAM + 4, 0x2a00), (RAM + 4, RAM + 4, 0x2a01)])
+    });
+    assert_eq!(
+        bench.drain(),
+        [
+            Read(RAM, 1),
+            Read(RAM + 4, 1),
+            Read(RAM + 4, 1),
+            Read(RAM + 4, 1)
+        ]
+    );
+    assert_eq!(gap(&mut watch), "variant_changed");
 }

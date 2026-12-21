@@ -282,6 +282,9 @@ impl Session {
     /// the handler's rejection or uncertainty about the write's outcome.
     pub fn write(&self, id: &CapabilityId, value: Value) -> Result<(), Error> {
         let (route, binding, input) = self.write_route(id, &value)?;
+        if binding.source == Source::Memory {
+            return Err(Error::InvalidMetadata("RAM edits require write_checked"));
+        }
         let guard = self.shared.reserve_write(id)?;
         let mut sent = self.shared.write(&guard, route, value)?;
         self.publish(&mut sent, id, binding, input, || None);
@@ -330,7 +333,10 @@ impl Session {
         let Some(Signature::Write(input)) = entry.capability.signature(Operation::Write) else {
             return Err(Error::UnsupportedOperation(id.clone(), Operation::Write));
         };
-        if !input.accepts_input(value) {
+        if !input.accepts_input(value)
+            || (binding.source == Source::Memory
+                && matches!(value, Value::F32(v) if !v.is_finite()))
+        {
             return Err(Error::TypeMismatch(id.clone()));
         }
         Ok((entry.route(binding), binding, input))

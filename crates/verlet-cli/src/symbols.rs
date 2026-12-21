@@ -159,6 +159,7 @@ struct ElfOrigin {
     union_steps: Vec<usize>,
     alternatives: Vec<Alternative>,
     tag_size: Option<u64>,
+    guards: Vec<Guard>,
 }
 
 impl Origin {
@@ -196,6 +197,10 @@ impl Origin {
             origin["full_path"] = json!(elf.full_path);
             origin["display_path"] = json!(elf.display_path);
             origin["member"] = output::selection_json(&elf.path);
+            if let Some(mode) = self.read.guard_mode() {
+                origin["guard_mode"] = json!(mode.as_str());
+                origin["guards"] = elf.guards.iter().map(guard_json).collect();
+            }
             if !elf.union_steps.is_empty() {
                 origin["union_steps"] = json!(elf.union_steps);
             }
@@ -227,6 +232,9 @@ impl Origin {
         }
         if let Some(elf) = &self.elf {
             write!(out, " (firmware unverified)")?;
+            if let Some(mode) = self.read.guard_mode() {
+                write!(out, " (guarded, {mode})")?;
+            }
             if !elf.union_steps.is_empty() {
                 write!(out, "\n  Explicit union member, active member unknown")?;
             }
@@ -248,7 +256,7 @@ impl ElfArgs {
             && self.unit.is_none()
     }
 
-    fn open(&self) -> Result<ElfIndex, CliError> {
+    pub fn open(&self) -> Result<ElfIndex, CliError> {
         Ok(ElfIndex::open(
             self.elf
                 .as_ref()
@@ -268,6 +276,64 @@ impl ElfArgs {
         }
     }
 
+    pub fn sdk(&self) -> bool {
+        self.elf.is_some()
+            && self.symbol.is_none()
+            && self.linkage.is_none()
+            && self.symbol_id.is_none()
+            && self.member.is_none()
+            && self.unit.is_none()
+    }
+
+    pub fn mirrors(
+        &self,
+        command: &Command,
+        origins: &mut Origins,
+    ) -> Result<Vec<verlet_core::probe::ProbeEntry>, CliError> {
+        use verlet_core::{Availability, Error, Operation};
+        let (first, rest, op) = match command {
+            Command::Read { id, additional, .. } => (id, additional.as_slice(), Operation::Read),
+            Command::Watch { id, .. } => (id, &[][..], Operation::Subscribe),
+            Command::Record(args) => (&args.id, args.additional.as_slice(), Operation::Subscribe),
+            _ => unreachable!("validated hardware command"),
+        };
+        let index = self.open()?;
+        let catalog = index.firmware()?;
+        if catalog.is_empty() {
+            return Err(CliError::Arguments(
+                "no SDK metadata in this ELF, select --symbol, --linkage or --symbol-id",
+            ));
+        }
+        let mut entries = Vec::new();
+        for id in std::iter::once(first).chain(rest) {
+            if origins.contains_key(id) {
+                continue;
+            }
+            let item = catalog
+                .binary_search_by_key(&id.as_str(), |c| c.declaration().id.as_str())
+                .map(|i| &catalog[i])
+                .map_err(|_| Error::UnknownCapability(id.clone()))?;
+            if item.declaration().signature(op).is_none() {
+                return Err(Error::UnsupportedOperation(id.clone(), op).into());
+            }
+            let mirror = item
+                .mirror()
+                .filter(|m| m.operations.contains(&op))
+                .ok_or_else(|| {
+                    Error::Unavailable(
+                        id.clone(),
+                        op,
+                        Availability::Unsupported("no SDK mirror exposes this operation".into()),
+                    )
+                })?;
+            let root = index.resolve(SymbolQuery::Id(mirror.symbol))?;
+            let origin = Self::resolve(&index, root, &mirror.path, &View::default())?;
+            origins.insert(id.clone(), origin);
+            entries.push(item.probe_entry().expect("validated mirror"));
+        }
+        Ok(entries)
+    }
+
     pub fn bind(
         &self,
         command: &Command,
@@ -275,7 +341,7 @@ impl ElfArgs {
         view: &View,
     ) -> Result<(MemorySignal, Origin), CliError> {
         let (id, rate) = match command {
-            Command::Read { id, .. } => (id, None),
+            Command::Read { id, .. } | Command::WriteRam { id, .. } => (id, None),
             Command::Watch { id, options, .. }
             | Command::Record(super::capture::Record { id, options, .. }) => {
                 (id, Some(options.rate))
@@ -288,8 +354,11 @@ impl ElfArgs {
         let index = self.open()?;
         let root = index.resolve(query)?;
         let member = path(&self.member);
+        if matches!(command, Command::WriteRam { .. }) {
+            index.resolve_edit(root.id, member)?;
+        }
         let origin = Self::resolve(&index, root, member, view)?;
-        if !memory.contains_byte(origin.read.address) {
+        if !memory.accepts(&origin.read) {
             return Err(verlet_core::elf::Error::from(Problem::OutsideRam).into());
         }
         if let Some(rate) = rate
@@ -344,6 +413,7 @@ impl ElfArgs {
                 union_steps: info.union_steps,
                 alternatives,
                 tag_size,
+                guards: info.guards,
             }),
         })
     }
@@ -421,7 +491,14 @@ impl ElfArgs {
                 .then(|| Self::resolve(&index, root, member, view))
                 .transpose()?;
             let transfer_address = origin.as_ref().map(|o| o.read.address).or(info.address);
+            let inferred = info.memory_read().ok();
+            let mode = inferred.as_ref().and_then(MemoryRead::guard_mode);
             let ram = match (&memory, transfer_address) {
+                (Some(m), _)
+                    if origin.is_none() && inferred.as_ref().is_some_and(|r| !m.accepts(r)) =>
+                {
+                    "outside_ram"
+                }
                 (Some(m), Some(addr)) if m.contains_byte(addr) => "readable",
                 (Some(_), Some(_)) => "outside_ram",
                 _ => "unchecked",
@@ -497,6 +574,9 @@ impl ElfArgs {
                 if !info.alternatives.is_empty() {
                     row["alternatives"] = alternatives_json(&info.alternatives, tag_size);
                 }
+                if let Some(mode) = mode {
+                    row["guard_mode"] = json!(mode.as_str());
+                }
                 if !info.guards.is_empty() {
                     row["guards"] = info.guards.iter().map(guard_json).collect();
                 }
@@ -523,6 +603,9 @@ impl ElfArgs {
                     let mut note = String::new();
                     if !info.union_steps.is_empty() {
                         note.push_str("  (union arm, active member unknown)");
+                    }
+                    if let Some(mode) = mode {
+                        note.push_str(&format!("  ({mode})"));
                     }
                     if !info.guards.is_empty() {
                         let guards = guard_text(root, member, &info.guards);
@@ -561,6 +644,9 @@ impl ElfArgs {
                     origin.write(out)?;
                 } else if !info.union_steps.is_empty() {
                     writeln!(out, "  Union arm, active member unknown")?;
+                }
+                if let Some(mode) = mode {
+                    writeln!(out, "  Guarded, {mode}")?;
                 }
                 if !info.guards.is_empty() {
                     let guards = guard_text(root, member, &info.guards);
@@ -717,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn enum_origins_name_tags_and_payload_reads_stop_before_the_probe() {
+    fn enum_origins_preserve_alternatives_and_guarded_reads_refuse_explicit_views() {
         let bind = |symbol: &str, member: &[&str], view: View| {
             let cli = Cli::try_parse_from(
                 [
@@ -774,8 +860,16 @@ mod tests {
         )
         .unwrap();
         assert!(origin.get("alternatives").is_none());
+        let (_, origin, text) = bind(
+            "commands::SETPOINT",
+            &["--member", "Some.__0"],
+            View::default(),
+        )
+        .unwrap();
+        assert_eq!(origin["guard_mode"], "best_effort");
+        assert_eq!(origin["guards"][0]["tag"], 1);
+        assert!(text.contains("guarded, best effort"));
         for (member, as_type, offset) in [
-            ("Some.__0", None, None),
             ("Some.__0", Some(MemoryType::U32), None),
             ("Some", Some(MemoryType::F32), Some(4)),
         ] {

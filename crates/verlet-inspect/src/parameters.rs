@@ -63,6 +63,9 @@ pub struct Parameter {
     pub path: String,
     pub fields: Vec<ParameterField>,
     pub read_only: Option<String>,
+    /// The route Apply uses. A debug-ram store bypasses firmware validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_binding: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

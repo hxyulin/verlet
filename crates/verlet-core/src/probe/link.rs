@@ -45,6 +45,10 @@ pub(super) struct Link {
     port: FullyQualifiedApAddress,
     pub(super) scatter: bool,
     _lease: Lease,
+    // FakeProbe ignores stores and panics for subword writes. Keep a sparse
+    // image for that backend only, including across memory port reopens.
+    #[cfg(feature = "mock")]
+    simulated: Option<std::collections::HashMap<u64, u32>>,
 }
 
 impl Link {
@@ -59,6 +63,9 @@ impl Link {
         // backend. Other drivers implement the API as a loop of single reads.
         let scatter = cfg!(feature = "probe-rs-batch")
             && Probe::try_into::<probe_rs::probe::cmsisdap::CmsisDap>(&mut probe).is_some();
+        #[cfg(feature = "mock")]
+        let simulated = Probe::try_into::<probe_rs::probe::fake_probe::FakeProbe>(&mut probe)
+            .map(|_| std::collections::HashMap::new());
         let backend = match mode {
             AttachMode::MemAp => {
                 let DebugSequence::Arm(sequence) = target.debug_sequence else {
@@ -88,6 +95,8 @@ impl Link {
             port: FullyQualifiedApAddress::v1_with_default_dp(ap),
             scatter,
             _lease: lease,
+            #[cfg(feature = "mock")]
+            simulated,
         })
     }
 }
@@ -103,6 +112,8 @@ impl MemoryDevice for Link {
         .map_err(read_error)?;
         Ok(Box::new(Port {
             memory,
+            #[cfg(feature = "mock")]
+            simulated: self.simulated.as_mut(),
             #[cfg(feature = "probe-rs-batch")]
             cmsis_dap: self.scatter,
         }))
@@ -114,9 +125,41 @@ struct Port<'link> {
     memory: Box<dyn ArmMemoryInterface + 'link>,
     #[cfg(feature = "probe-rs-batch")]
     cmsis_dap: bool,
+    #[cfg(feature = "mock")]
+    simulated: Option<&'link mut std::collections::HashMap<u64, u32>>,
 }
 
 impl Memory for Port<'_> {
+    fn write(&mut self, address: u64, value: &crate::Value) -> Result<(), SourceError> {
+        use crate::Value;
+        let (bits, width) = match *value {
+            Value::Bool(v) => (u32::from(v), 1),
+            Value::U8(v) => (u32::from(v), 1),
+            Value::I8(v) => (u32::from(v.cast_unsigned()), 1),
+            Value::U16(v) => (u32::from(v), 2),
+            Value::I16(v) => (u32::from(v.cast_unsigned()), 2),
+            Value::U32(v) => (v, 4),
+            Value::I32(v) => (v.cast_unsigned(), 4),
+            Value::F32(v) => (v.to_bits(), 4),
+            _ => return Err(SourceError::Failed("unsupported RAM value".into())),
+        };
+        #[cfg(feature = "mock")]
+        if let Some(words) = &mut self.simulated {
+            let word = words.entry(address & !3).or_default();
+            let shift = (address % 4) * 8;
+            let mask = u32::MAX >> (32 - width * 8);
+            *word = (*word & !(mask << shift)) | (bits << shift);
+            return Ok(());
+        }
+        match width {
+            1 => self.memory.write_8(address, &[bits as u8]),
+            2 => self.memory.write_16(address, &[bits as u16]),
+            _ => self.memory.write_32(address, &[bits]),
+        }
+        .map_err(read_error)?;
+        self.memory.flush().map_err(read_error)
+    }
+
     fn read(&mut self, address: u64, words: &mut [u32]) -> Result<(), SourceError> {
         #[cfg(feature = "probe-rs-batch")]
         if self.cmsis_dap && words.len() > 1 {
@@ -125,11 +168,27 @@ impl Memory for Port<'_> {
                 .read_independent_32(address, words)
                 .map_err(|e| transfer_error(e, true));
         }
-        self.memory.read_32(address, words).map_err(read_error)
+        self.memory.read_32(address, words).map_err(read_error)?;
+        #[cfg(feature = "mock")]
+        if let Some(image) = &self.simulated {
+            for (i, value) in words.iter_mut().enumerate() {
+                if let Some(bits) = image.get(&(address + 4 * i as u64)) {
+                    *value = *bits;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[cfg(feature = "probe-rs-batch")]
     fn read_scattered(&mut self, words: &mut [(u64, u32)]) -> Result<(), SourceError> {
+        #[cfg(feature = "mock")]
+        if self.simulated.is_some() {
+            for (address, value) in words {
+                *value = self.read_word(*address)?;
+            }
+            return Ok(());
+        }
         self.memory
             .read_scattered_32(words)
             .map_err(|e| transfer_error(e, true))

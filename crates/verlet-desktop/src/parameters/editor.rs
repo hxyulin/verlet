@@ -11,13 +11,23 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(session: &Session) -> Self {
-        Self {
+        let mut panel = Self {
             show: false,
             search: String::new(),
             expanded: None,
             lifetime: Arc::new(()),
-            rows: discover(session)
+            rows: vec![],
+        };
+        panel.append(session);
+        panel
+    }
+
+    // Probe catalogs only append. Keep drafts and tasks pinned to their rows.
+    pub fn append(&mut self, session: &Session) {
+        self.rows.extend(
+            discover(session)
                 .into_iter()
+                .skip(self.rows.len())
                 .map(|spec| Row {
                     spec,
                     state: State::default(),
@@ -25,9 +35,8 @@ impl Panel {
                     draft: vec![],
                     task: None,
                     error: None,
-                })
-                .collect(),
-        }
+                }),
+        );
     }
 }
 

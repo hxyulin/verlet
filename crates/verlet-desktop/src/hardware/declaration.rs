@@ -29,6 +29,8 @@ pub struct Symbol {
     pub union_steps: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     alternatives: Vec<Alternative>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guards: Vec<Guard>,
 }
 
 mod symbol_id {
@@ -55,6 +57,39 @@ struct Alternative {
     except: Option<Vec<i64>>,
 }
 
+impl TryFrom<verlet_core::elf::Alternative> for Alternative {
+    type Error = String;
+
+    fn try_from(a: verlet_core::elf::Alternative) -> Result<Self, Self::Error> {
+        let (tag, except) = match a.tag {
+            Tag::Is(n) => (Some(i64::try_from(n).map_err(|_| "Invalid tag")?), None),
+            Tag::Except(v) => (
+                None,
+                Some(
+                    v.into_iter()
+                        .map(i64::try_from)
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| "Invalid tag")?,
+                ),
+            ),
+        };
+        Ok(Self {
+            name: a.name,
+            tag,
+            except,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guard {
+    step: usize,
+    address: u64,
+    ty: String,
+    variant: Alternative,
+}
+
 impl Symbol {
     pub fn validate(&self) -> Result<(), String> {
         if self.qualified.is_empty()
@@ -69,6 +104,9 @@ impl Symbol {
                 .alternatives
                 .iter()
                 .any(|a| a.tag.is_some() == a.except.is_some())
+            || self.guards.iter().any(|g| {
+                g.step >= self.member.len() || g.variant.tag.is_some() == g.variant.except.is_some()
+            })
             || self.linkage_hex.as_ref().is_some_and(|s| {
                 s.is_empty()
                     || !s.len().is_multiple_of(2)
@@ -86,6 +124,7 @@ impl Symbol {
             && self.declared_type == other.declared_type
             && self.union_steps == other.union_steps
             && self.alternatives == other.alternatives
+            && self.guards == other.guards
     }
 }
 
@@ -135,6 +174,20 @@ impl Declaration {
                 if !s.union_steps.is_empty() {
                     v["union_steps"] = json!(s.union_steps);
                 }
+                if let Some(mode) = self.read.guard_mode() {
+                    v["guard_mode"] = json!(mode.as_str());
+                    v["guards"] = s
+                        .guards
+                        .iter()
+                        .map(|g| {
+                            let mut row = json!(g.variant);
+                            row["step"] = json!(g.step);
+                            row["address"] = json!(format!("{:#x}", g.address));
+                            row["type"] = json!({"name":g.ty});
+                            row
+                        })
+                        .collect();
+                }
                 if !s.alternatives.is_empty() {
                     v["alternatives"] = json!(s.alternatives);
                 }
@@ -168,23 +221,18 @@ impl Image {
         let alternatives = info
             .alternatives
             .into_iter()
-            .map(|a| {
-                let (tag, except) = match a.tag {
-                    Tag::Is(n) => (Some(i64::try_from(n).map_err(|_| "Invalid tag")?), None),
-                    Tag::Except(v) => (
-                        None,
-                        Some(
-                            v.into_iter()
-                                .map(i64::try_from)
-                                .collect::<Result<_, _>>()
-                                .map_err(|_| "Invalid tag")?,
-                        ),
-                    ),
-                };
-                Ok::<_, String>(Alternative {
-                    name: a.name,
-                    tag,
-                    except,
+            .map(Alternative::try_from)
+            .collect::<Result<_, _>>()?;
+        let guards = info
+            .guards
+            .into_iter()
+            .zip(read.guards())
+            .map(|(g, check)| {
+                Ok::<_, String>(Guard {
+                    step: g.step,
+                    address: check.address,
+                    ty: check.ty.to_string(),
+                    variant: g.variant.try_into()?,
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -199,6 +247,7 @@ impl Image {
                 declared_type: info.ty.ok_or("Missing declared type")?.name,
                 union_steps: info.union_steps,
                 alternatives,
+                guards,
             })),
             read,
             details: Some(Details {

@@ -214,8 +214,8 @@ The Rust API separates lookup, inspection and resolution.
 | `index.inspect(id, selectors)` | Type, address, direct children, enum alternatives, payload guards and any obstacle to an SWD read |
 | `index.search_members(root_id, query)` | Scalar candidates with exact selectors and compact paths. Pass `None` for all roots |
 | `Member::labels(&rows)` | Short labels in result order |
-| `index.resolve_leaf(id, selectors)` | A fixed address, exact scalar encoding, storage extent and evidence for the selection, or a diagnostic |
-| `index.resolve_read(id, selectors, running_build_id, as_type)` | A `MemoryRead` using the inferred type or an explicit interpretation |
+| `index.resolve_leaf(id, selectors)` | An unguarded scalar at a fixed address, or a diagnostic |
+| `index.resolve_read(id, selectors, running_build_id, as_type)` | A `MemoryRead` with the inferred type and any variant guards, or an explicit view of unguarded storage |
 
 `SymbolQuery` has three variants, `Qualified`, `Linkage` and `Id`. Keep
 substring search separate from resolution. Store query strings and raw name
@@ -300,18 +300,21 @@ to this build and keeps its value. One C tag can have several names.
 **`None` is a sample.** Reading the `@tag` of an empty `SETPOINT` returns `0`.
 A gap means that Verlet has no observation. Neither replaces the other.
 
-**A payload is visible but guarded.** Inspection and search report its address,
-type and the tag condition for each enclosing variant, with the status
-`guarded_payload`. Verlet refuses to read or watch it, including with `--as`,
-`--offset` or `--deref`. One memory read cannot prove that the tag still
-selected those bytes, so a value could belong to another variant. A path
-through an enum's only possible variant has no guard and binds as usual.
-To view raw enum storage, select the enum itself and supply `--as`.
+**A payload is conditional.** Select the scalar under the desired variant.
+For example, `SETPOINT.Some.__0` has a value only when `SETPOINT.@tag` is
+`1`. The [guard mode](#guarded-reads) tells you how Verlet checks the tag.
+An inactive payload produces a gap. The watch resumes when the arm is active.
+
+Use the inferred type for these reads. Verlet rejects `--as`, `--offset`,
+`--deref` and RAM edits on a guarded path. To inspect raw storage regardless
+of the variant, select the enum itself and supply `--as`. A path through
+an enum's only possible variant has no guard.
 
 | JSON field | Content |
 | --- | --- |
 | `type.encoding` | `enum` for a scalar with a `signed` flag, `variants` for an enum with payloads |
 | `alternatives` | Each `name` with one `tag`, or `except` with the tags that belong to the other variants |
+| `guard_mode` | `single_word` or `best_effort` for supported conditional reads, also saved in the recording origin |
 | `guards` | One entry per guarded step, outermost first, with the variant's name and condition, the `step` in `member`, and the tag's `address` and `type` |
 
 Tags stored in 64 bits use decimal strings. Narrower tags use numbers. An
@@ -366,6 +369,34 @@ Only the resolved declaration and validated read plan enter the
 the same signal for multiple clients must yield one compatible subscription
 and one acquisition per deadline. Parsing, demangling and field traversal never
 run on the acquisition path.
+
+## Guarded reads
+
+Verlet chooses the mode from the ELF layout. Each tag must be a naturally
+aligned integer of 8, 16 or 32 bits. The probe checks the containing RAM
+word of every tag and the payload before opening the device. A wide or
+misaligned tag, or more than eight enclosing conditions, leaves the payload
+available for inspection with status `guarded_payload`.
+
+| Mode | Probe transfers | Example |
+| --- | --- | --- |
+| `single_word` | Decode every condition and the payload from the same aligned word. | `PENDING.Some.__0` |
+| `best_effort` | Check the tags from outermost to innermost, read the payload batch, then check the tag words in reverse order. | `SETPOINT.Some.__0` |
+
+Fields due together with identical conditions share checks within each
+[bounded batch](runtime.md#probe-io). The worker reads each distinct tag word
+once per check, compares only the tag lanes and discards the batch if a code
+changes, even when both values select the same variant. A retry starts with
+fresh checks. A false condition stops the read before further transfers.
+
+A one-shot read returns `sample_gap`. A watch emits a source gap with reason
+`inactive_variant` for a false condition or `variant_changed` for a change
+during the batch. Plot the enclosing `@tag` alongside the payload to see
+which variant replaced it.
+
+Matching tags cannot rule out a change away and back or an update within
+the same variant. Use a firmware snapshot when coherence matters. A tag
+check cannot authorize a later debugger store.
 
 ## Artifact matching and output
 
@@ -424,7 +455,7 @@ The index accepts at most 256 MiB each for the file and decompressed
 DWARF sections, one million debug entries and one million ELF symbols.
 It limits reference and selector depth to 128 and an expanded record to
 4,096 children. A fixed array needs one zero-based subrange per array type.
-Bit fields, guarded enum payloads and dynamic locations cannot supply an
+Bit fields and dynamic locations cannot supply an
 inferred live scalar. Pointer traversal requires explicit steps. The index does not evaluate location lists or load split debug files.
 
 Physical validation remains open. Compare a known word with the manual

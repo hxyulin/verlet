@@ -129,7 +129,8 @@ the CLI and MCP tools, captured chart analysis and desktop commands.
   instance. Sharing starts off. The CLI inspector and stdio MCP adapter use
   the same typed client. A new watch uses an existing session and can increase
   probe traffic. Clients can explicitly [apply parameters](parameter-tuning.md)
-  through a declared write handler. They cannot open a probe or write raw memory.
+  through a declared write handler, including a RAM edit enabled in the
+  desktop. They cannot open a probe or choose new memory addresses.
 - Reserve `verlet://` links for navigation. For example,
   `verlet://show/<view>/chart/<chart>` could focus an existing chart.
   A missing destination should produce an explanation. A link cannot

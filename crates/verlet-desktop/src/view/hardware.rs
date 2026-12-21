@@ -192,6 +192,31 @@ impl Setup {
         } else {
             source = source.child(spacer());
         }
+        if !self.manual
+            && self.rebind.is_none()
+            && let Some(image) = &self.image
+        {
+            match image.firmware() {
+                Ok(caps) if !caps.is_empty() => {
+                    let n = caps.iter().filter(|c| c.mirror().is_some()).count();
+                    source = source.child(rxui::tooltip(
+                        cx,
+                        quiet(format!("Load {n} SDK mirrors"))
+                            .key("load-mirrors")
+                            .disabled(n == 0 || self.selected.is_none())
+                            .on_click(
+                                cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
+                            ),
+                        format!(
+                            "{} declared · {n} published. Connect without starting watches.",
+                            caps.len()
+                        ),
+                    ));
+                }
+                Err(error) => body = body.child(small(error).color(C::Danger)),
+                _ => {}
+            }
+        }
         if self.session.is_none() || self.image.is_none() {
             source = source.child(
                 quiet("Open ELF…")
@@ -274,6 +299,8 @@ impl Setup {
             .map(|p| p.field.read.ty)
             .filter(|ty| self.rebind.is_some() && *ty != self.ty);
         let n = self.browser.picks.len();
+        let can_edit =
+            self.manual || (n == 1 && self.browser.picks[0].field.read.guards().is_empty());
         let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
         let disabled = if self.rebind.is_some() {
             n != 1
@@ -312,6 +339,16 @@ impl Setup {
                     .fill_width()
                     .child(small("Firmware unverified").color(C::Warning))
                     .child(spacer())
+                    .child(if self.restore.is_none() && self.rebind.is_none() && can_edit {
+                        rxui::tooltip(cx,
+                            quiet("Enable RAM edit")
+                                .key("edit-ram")
+                                .disabled(disabled)
+                                .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::EditRam, cx))),
+                            "Opens Parameters. Apply writes directly to RAM for this session. Shared clients can apply edits too.")
+                    } else {
+                        rxui::row()
+                    })
                     .child(if bulk {
                         quiet(format!("Watch {n}"))
                             .key("watch-fields")

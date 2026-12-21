@@ -276,6 +276,9 @@ queue cannot delay a reply. No queue grows without a bound.
   tests use it so they never meet the daemon of the user.
 - `verlet attach` takes the mock or an exact SWD layout. ELF options stay
   with the in-process commands until the daemon can add probe signals.
+  Rust clients can attach a resolved guarded layout. Its scalar type and
+  tag conditions travel together in `GuardedScalar`. The ordinary type
+  field stays empty so older daemons reject the declaration.
 - `Server::use_fake_probes`, behind the `mock` feature, serves SWD
   attachments from the simulated core of probe-rs. The tests use it. No
   test opens USB.

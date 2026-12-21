@@ -33,7 +33,7 @@ impl Block {
     }
 }
 
-/// A turn reads each distinct word once, even if several byte lanes are due.
+/// A batch reads each distinct payload word once, even if several lanes are due.
 pub(crate) enum Batch {
     Block(Block),
     Scattered(Vec<u64>),
@@ -69,26 +69,49 @@ impl Batch {
 
 /// Readable RAM regions of the selected core.
 #[derive(Clone, Debug)]
-pub(super) struct Ram(Arc<[Range<u64>]>);
+pub(super) struct Ram {
+    readable: Arc<[Range<u64>]>,
+    writable: Arc<[Range<u64>]>,
+}
 
 impl Ram {
     pub(super) fn new(chip: &Target) -> Self {
-        Self(
-            chip.memory_map
-                .iter()
-                .filter_map(MemoryRegion::as_ram_region)
-                .filter(|ram| ram.is_readable() && ram.accessible_by(&chip.cores[0].name))
-                .map(|ram| ram.range.clone())
+        let regions = chip
+            .memory_map
+            .iter()
+            .filter_map(MemoryRegion::as_ram_region)
+            .filter(|ram| ram.is_readable() && ram.accessible_by(&chip.cores[0].name));
+        Self {
+            readable: regions.clone().map(|r| r.range.clone()).collect(),
+            writable: regions
+                .filter(|r| r.is_writable())
+                .map(|r| r.range.clone())
                 .collect(),
-        )
+        }
+    }
+
+    pub(super) fn writable(&self, address: u64, width: u64) -> bool {
+        self.writable
+            .iter()
+            .any(|r| r.contains(&address) && width <= r.end - address)
     }
 
     pub(super) fn contains_word(&self, address: u64) -> bool {
         address <= u64::from(u32::MAX) - 3
             && self
-                .0
+                .readable
                 .iter()
                 .any(|r| r.contains(&address) && address + 4 <= r.end)
+    }
+
+    pub(super) fn accepts(&self, read: &MemoryRead) -> bool {
+        read.address.is_multiple_of(read.base_alignment())
+            && self.contains_word(read.address & !3)
+            && (read.guards().is_empty() || read.deref_offsets.is_empty())
+            && read
+                .guards()
+                .iter()
+                .all(|g| self.contains_word(g.address & !3))
     }
 
     /// Every address comes from a validated direct read in this session. Keep
@@ -126,7 +149,7 @@ impl Ram {
     pub(super) fn block(&self, anchor: u64, due: impl Iterator<Item = u64>) -> Block {
         let page = anchor - anchor % PAGE_BYTES;
         let Some(region) = self
-            .0
+            .readable
             .iter()
             .find(|r| r.contains(&anchor) && anchor + 4 <= r.end)
         else {
@@ -183,6 +206,26 @@ impl Ram {
     }
 }
 
+pub(super) fn tag_value(guard: &crate::MemoryGuard, word: u32) -> i128 {
+    match decode(guard.ty, guard.address, word) {
+        Ok(Value::I8(n)) => n.into(),
+        Ok(Value::I16(n)) => n.into(),
+        Ok(Value::I32(n)) => n.into(),
+        Ok(Value::U8(n)) => n.into(),
+        Ok(Value::U16(n)) => n.into(),
+        Ok(Value::U32(n)) => n.into(),
+        _ => unreachable!("only integer tags are admitted"),
+    }
+}
+
+pub(super) fn check_guard(guard: &crate::MemoryGuard, word: u32) -> Result<(), SourceError> {
+    if guard.tag.matches(tag_value(guard, word)) {
+        Ok(())
+    } else {
+        Err(SourceError::Gap("inactive_variant".into()))
+    }
+}
+
 /// Interpret the bytes at `address` within the aligned word that holds them.
 pub(super) fn decode(ty: MemoryType, address: u64, word: u32) -> Result<Value, SourceError> {
     let bits = word >> ((address % 4) * 8);
@@ -210,10 +253,13 @@ mod tests {
 
     /// Adjacent regions separated at these byte offsets.
     fn ram(bounds: &[u64]) -> Ram {
-        Ram(bounds
-            .windows(2)
-            .map(|b| BASE + b[0]..BASE + b[1])
-            .collect())
+        Ram {
+            readable: bounds
+                .windows(2)
+                .map(|b| BASE + b[0]..BASE + b[1])
+                .collect(),
+            writable: Arc::default(),
+        }
     }
 
     fn words(range: Range<u64>) -> impl Iterator<Item = u64> {

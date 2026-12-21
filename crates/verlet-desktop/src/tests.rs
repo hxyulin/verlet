@@ -33,7 +33,7 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
-fn finish(ui: &mut TestUi<Desk>) {
+pub(crate) fn finish(ui: &mut TestUi<Desk>) {
     let start = Instant::now();
     while ui.runtime().pending_tasks() > 0 {
         ui.runtime().poll_tasks();

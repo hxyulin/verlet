@@ -21,6 +21,8 @@
 
 mod browse;
 mod dwarf;
+mod firmware;
+pub use firmware::{FirmwareCapability, Mirror};
 mod layout;
 mod names;
 mod storage;
@@ -133,7 +135,7 @@ impl fmt::Display for Error {
                 f.write_str("select a field or index with --member")
             }
             Self::Binding(Problem::GuardedPayload) => f.write_str(
-                "payload may be inactive, a read cannot check its tag. Select the variant's @tag instead",
+                "this access cannot check every variant guard. Select the variant's @tag instead",
             ),
             Self::Binding(p) => write!(f, "cannot resolve memory signal ({})", p.code()),
         }
@@ -298,6 +300,7 @@ pub struct ElfIndex {
     artifact: Artifact,
     debug: DebugInfo,
     roots: Vec<Symbol>,
+    firmware: Result<Vec<FirmwareCapability>, String>,
     definitions: HashMap<Definition, usize>,
     qualified: HashMap<String, Vec<usize>>,
     linkage: HashMap<Vec<u8>, Vec<usize>>,
@@ -366,6 +369,7 @@ impl ElfIndex {
             artifact,
             debug,
             roots,
+            firmware: Ok(Vec::new()),
             definitions: HashMap::new(),
             qualified: HashMap::new(),
             linkage: HashMap::new(),
@@ -395,6 +399,8 @@ impl ElfIndex {
                 }
             }
         }
+        // Raw DWARF browsing remains independent of SDK metadata.
+        index.firmware = firmware::load(&file, &index).map_err(|e| e.to_string());
         Ok(index)
     }
 

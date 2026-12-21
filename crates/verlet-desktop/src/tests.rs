@@ -655,3 +655,74 @@ fn native_controls_for_analysis() {
         before
     );
 }
+
+#[test]
+fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
+    use verlet_core::Selector;
+    use verlet_desktop::derived::{Break, Number, Program};
+    use verlet_recording::{Capture, Request};
+
+    let mut target = verlet_core::demo::target().unwrap();
+    let session = target.open().unwrap();
+    let id = "motor.state".parse().unwrap();
+    let options = WatchOptions::new(100).binding("telemetry".parse().unwrap());
+    let mut speed = session
+        .watch_with(&id, &[Selector::Field("speed".into())], options.clone())
+        .unwrap();
+    let capture = Capture::subscribe(
+        &session,
+        [Request {
+            id,
+            selection: vec![],
+            options,
+            origin_json: None,
+        }],
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    for _ in 0..32 {
+        target.sample_due();
+        events.push(speed.poll().unwrap().expect("scheduled telemetry"));
+        target.advance_us(10_000).unwrap();
+    }
+    let live = model::Snapshot(events.into());
+    let fixture: toml::Table =
+        toml::from_str(include_str!("../../../docs/examples/analysis.verlet.toml")).unwrap();
+    let formulas: Vec<_> = fixture["derived"]
+        .as_table()
+        .unwrap()
+        .iter()
+        .map(|(key, definition)| (key.as_str(), definition["expression"].as_str().unwrap()))
+        .collect();
+    let program = Program::compile(&[("speed", speed.descriptor())], &formulas).unwrap();
+    let reference = program
+        .evaluate("speed", &live.0, 0..32, &["ripple"])
+        .unwrap();
+    assert_eq!(reference["ripple"][9].value, Err(Break::WarmingUp));
+    assert!(matches!(reference["ripple"][10].value,Ok(Number::Float(x)) if (x-0.18).abs()<1e-5));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("speed.mcap");
+    let stats = capture
+        .write(&path, std::num::NonZeroU64::new(32), || false)
+        .unwrap();
+    assert_eq!((stats.streams, stats.samples), (1, 32));
+    let mut file = media::Playback::open(&path).unwrap();
+    for at in [25, 12] {
+        let receipt = file.recording.seek(0)[at].elapsed_us;
+        file.seek(receipt);
+        let track = &file.tracks[0];
+        assert_eq!(track.descriptor, *speed.descriptor());
+        let data = file.history(
+            track,
+            plot::Window {
+                start: 0,
+                span: at as u64 * 10_000,
+            },
+        );
+        let replay = program
+            .evaluate("speed", &data.0, at..at + 1, &["ripple"])
+            .unwrap();
+        assert_eq!(replay["ripple"][0], reference["ripple"][at]);
+    }
+}

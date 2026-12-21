@@ -11,8 +11,7 @@ use std::{
 };
 use verlet_core::{Error, Receive, Watch, WatchEvent};
 
-pub const LIMIT: usize = 10_000;
-pub const WINDOW_US: u64 = 10_000_000;
+pub use verlet_desktop::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 
 pub fn time(event: &WatchEvent) -> u64 {
     match event {

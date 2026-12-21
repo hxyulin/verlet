@@ -1,5 +1,5 @@
-# Proposed workspace format. Bind "motor" to the demo or a compatible recording.
-version = 1
+# Design fixture for derived signals. Requires the proposed version 2 reader.
+version = 2
 name = "Motor response"
 
 [sources.motor]
@@ -40,10 +40,10 @@ title = "Motor response"
 time_group = "motor_time"
 height = 2
 left = { unit = "rad/s", range = "auto" }
-right = { unit = "A", range = [0.0, 4.0] }
+right = { unit = "A", range = "auto" }
 traces = [
   { signal = "speed", label = "Speed", axis = "left", color = "blue" },
-  { signal = "smooth", label = "Mean · 100 ms", axis = "left", style = "dashed" },
+  { signal = "smooth", label = "Mean · 100 ms", axis = "left", color = "teal" },
   { signal = "current", label = "Current", axis = "right", color = "amber" },
 ]
 
@@ -52,6 +52,6 @@ id = "residual"
 title = "Speed residual"
 time_group = "motor_time"
 height = 1
-left = { unit = "rad/s", range = "symmetric" }
-traces = [{ signal = "ripple", axis = "left" }]
+left = { unit = "rad/s", range = "auto" }
+traces = [{ signal = "ripple", axis = "left", color = "purple" }]
 measurements = [{ signal = "ripple", metrics = ["min", "max", "mean", "rms"] }]

@@ -162,40 +162,15 @@ can also meet this test. A lone peak leaves the fundamental unconfirmed.
 
 ## Equations, transforms and scripts
 
-**+ Trace → Formula** opens a single expression field. Insert signal names
-from the picker. Show the inferred unit, time alignment, a short preview and
-any error before applying. Start with presets for scale, offset, absolute
-value and moving mean. Each preset produces an editable expression.
-Name the result once and reuse it in charts, tables and other formulas.
+The [derived signal design](derived-signals.md) proposes a shared editor.
+**Transform** starts from a trace and fills in a preset. **+ Trace → Formula**
+starts with an expression. Preview the result, inferred unit and timing
+before applying. Keep raw signals available alongside the results.
 
-| Expression | Use |
-| --- | --- |
-| `command - measured` | Tracking error in the inputs' common unit |
-| `moving_mean(speed, 100ms)` | Trailing mean using source time |
-| `speed - smooth` | Residual using an already named filtered signal |
-| `derivative(speed)` | Change per second using actual elapsed time |
-| `rms(current, 250ms)` | Rolling current magnitude |
-
-Use a small typed expression language with a versioned function set.
-Resolve signal names to stable IDs, reject dependency cycles and check
-units before evaluating. Preserve raw integer precision for subtraction
-before any floating conversion. Make lossy conversions explicit. Division
-by zero, missing inputs and invalid time steps yield diagnostic gaps.
-A bad edit leaves the last valid formula and its plots running.
-
-Default to exact timestamps in one domain. Even a matching configured
-rate does not guarantee alignment. For multiple rates let the user choose
-a driving signal and an explicit previous-value hold with a maximum age.
-Show that policy next to the formula. Never reach through a gap, clock
-reset or schema boundary. Distinguish timestamp agreement from a coherent
-hardware snapshot. Defer interpolation until the user can opt into its delay.
-
-Stateful functions reset on segment boundaries. Warm up from preceding
-raw samples on replay seeks. Mark insufficient history rather than filling
-with zeros. Define trailing windows as (t − width, t]. The same segment
-and warm-up inputs must yield the same result whether played, sought or
-viewed live. Save formulas and their settings in the workspace. Capture
-their raw inputs to MCAP. Report missing dependencies before recording.
+Start with a single input timeline. Overlay `moving_mean(speed, 100ms)` as
+`smooth`, then plot `speed - smooth` in a second chart. A named result can
+feed multiple charts and formulas. The [example](examples/analysis.verlet.toml)
+shows the proposed workspace representation.
 
 Defer general scripting until expressions hit a concrete limitation.
 A later script can consume typed sample windows and produce a declared

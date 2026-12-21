@@ -155,8 +155,8 @@ choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields.
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
-The [chart design](charts.md) covers planned drag gestures, scale controls
-and derived signals.
+See the planned [chart controls](charts.md) and
+[derived signals and transforms](derived-signals.md).
 
 ## Planned firmware and probe workflow
 

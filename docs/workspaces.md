@@ -54,9 +54,8 @@ measurements = [{ signal = "speed", metrics = ["min", "max", "mean"] }]
 ```
 
 The parser rejects unsupported versions, duplicate IDs, dangling references,
-incompatible units, mixed clocks on a chart and unknown fields. Formulas,
-manual scales and line styles in the
-[analysis proposal](examples/analysis.verlet.toml) are future work.
+incompatible units, mixed clocks on a chart and unknown fields. The [version 2 example](examples/analysis.verlet.toml)
+includes proposed formulas and will fail to load in the current desktop.
 
 ## Binding a workspace
 
@@ -105,9 +104,15 @@ Absolute paths, parent traversal and symlinks that leave the directory
 require **Locate recording**. A different recording start time triggers a
 new-run warning. The timestamp alone cannot establish file identity.
 
+## Proposed version 2
+
+[Derived signals](derived-signals.md) add a `derived` table keyed by
+workspace signal name. Traces and pins can refer to a raw request or a
+calculated result. Preserve the raw inputs even when the layout only
+plots the result. Keep version 1 for existing raw-only workspaces.
+
 ## Later phases
 
 Keep geometry, recent paths, pane sizes and crash recovery local. Save
 annotations and loop ranges only against an identified run and clock.
-Add derived signals.
 Keep comparison across runs as a separate step.

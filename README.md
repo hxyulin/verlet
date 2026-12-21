@@ -320,6 +320,7 @@ cargo test --workspace --all-features --locked
 - [MCAP recording and playback](docs/recording.md)
 - [Desktop application design](docs/desktop.md)
 - [Persistent workspaces](docs/workspaces.md) and [chart interactions](docs/charts.md)
+- [Derived signals and transforms](docs/derived-signals.md)
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)
 - [Live memory watches with probe-rs](docs/probe-rs.md)

@@ -1,8 +1,9 @@
 # Firmware declarations in Rust and C
 
 This is a design proposal. The macros, headers and build tools shown here
-do not exist yet. The [Rust firmware crate](firmware-sdk.md) implements a first
-part, scalar declarations and RAM mirrors with a different syntax. Both examples
+do not exist yet. The [Rust firmware crate](firmware-sdk.md) supports scalar
+declarations, RAM mirrors and an in-memory queue for checked scalar writes.
+It uses a different syntax and has no host transport yet. Both examples
 describe the same motor controller. A firmware author defines the records in the
 project's language, then connects operations to existing functions.
 

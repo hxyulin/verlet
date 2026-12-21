@@ -8,7 +8,7 @@ use std::sync::{
 
 use verlet_core::{
     CallError, Capability, CapabilityId, CheckedWrite, Descriptor, MockHandlers, MockTarget,
-    Operation, Role, ScalarType, Session, Signature, Value,
+    Operation, Role, ScalarType, Session, Signature, Value, WriteEvent,
 };
 use verlet_firmware::{Client, Control, Exchange, Parameter, Reader, Reply, Request};
 
@@ -96,6 +96,7 @@ fn bench() -> Bench {
 #[test]
 fn a_checked_host_write_is_applied_on_a_tick_and_verified() {
     let bench = bench();
+    let mut journal = bench.session.write_journal();
     bench.target.advance_us(42_000).unwrap();
     let outcome = bench
         .session
@@ -111,6 +112,17 @@ fn a_checked_host_write_is_applied_on_a_tick_and_verified() {
     assert_eq!((reply.result, reply.revision, reply.tick), (Ok(()), 1, 42));
     let state = bench.kp.state().unwrap();
     assert_eq!((state.value, state.revision, state.tick), (1.8, 1, 42));
+    // The mock reports microseconds to the host. Only the firmware knows the tick.
+    let Some(WriteEvent::Write { observation, .. }) = journal.poll() else {
+        panic!("missing checked write")
+    };
+    assert_eq!(observation.dispatched_us, 42_000);
+    assert_eq!(observation.reply, Ok(()));
+    let checked = observation.checked.as_ref().unwrap();
+    assert_eq!(checked.before.value, Value::F32(0.5));
+    let readback = checked.readback.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(readback.value, Value::F32(state.value));
+    assert_eq!(journal.poll(), None);
 }
 
 #[test]

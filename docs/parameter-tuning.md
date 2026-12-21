@@ -136,15 +136,25 @@ The regression test samples before each update for 1,500 ticks. With
 0.46% and RMS tracking error from 2.59 to 1.89 rad/s in this model. Desktop
 plots sample at 100 Hz and can miss peaks between observations.
 
+## Recording and firmware
+
+[MCAP captures](recording.md#recorded-writes) include dispatched writes and
+their outcomes. CLI replay shows those records without applying them. The host
+records dispatch and reply times. Only a target can confirm the control tick
+that used the new value.
+
+The [firmware SDK](firmware-sdk.md#accept-a-write-on-the-control-tick)
+can validate one scalar write per control tick and return a revision and
+tick. The queue runs in firmware memory. ELF symbols, published mirrors and
+current MEM-AP bindings remain read-only.
+
 ## Future work
 
 - Pin a complete reference trial, align another on the same target event
   and compare equal source-time windows. Exclude incomplete trials and
   windows spanning a gain change. Retain reference data independently of
   short-lived inspection captures.
-- Record changes in MCAP with their clock domains. Only a confirmed target
-  event can place a change on an exact control tick. Replay displays the
-  event without executing it.
-- Use a [firmware handler](firmware-sdk.md#parameters) with a bounded queue,
-  validation at the control tick and an explicit reply. ELF symbols, published
-  mirrors and current MEM-AP read bindings remain read-only.
+- Show write markers in desktop replay and distinguish confirmed application
+  times from host observations.
+- Connect the host to the firmware queue and support replacing both gains
+  together at a single tick.

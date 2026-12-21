@@ -147,6 +147,6 @@ fn a_parameter_and_its_exchange_add_code_and_no_static_ram() {
     };
     // docs/firmware-sdk.md quotes these numbers. The storage is the caller's,
     // and the example asserts its size when it builds.
-    assert_eq!(flash(PARAMETERS) - flash(MOTOR), 856);
+    assert_eq!(flash(PARAMETERS) - flash(MOTOR), 864);
     assert_eq!(footprint(PARAMETERS).1, footprint(MOTOR).1);
 }

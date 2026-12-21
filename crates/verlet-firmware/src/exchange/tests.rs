@@ -150,6 +150,7 @@ fn an_unknown_handle_is_rejected_on_the_control_tick() {
         };
         assert_eq!(control.service(4), Some(reply));
         assert_eq!(client.take(), Some(reply));
+        assert_eq!(reply.value::<u32>(), None);
     }
     assert_eq!(count.get(), 3);
 
@@ -203,22 +204,25 @@ fn a_zero_capacity_exchange_refuses_every_request() {
 }
 
 #[test]
-fn splitting_again_keeps_waiting_requests_and_untaken_replies() {
+fn splitting_again_cannot_redirect_requests_or_replies_to_a_new_table() {
     let mut count = Parameter::new(0_u32);
     let mut exchange = Exchange::<3>::new();
     {
         let (writer, _) = count.split();
         let (mut client, mut control) = exchange.split([writer]);
         client.submit(request(1, 5, 0)).unwrap();
-        client.submit(request(2, 6, 1)).unwrap();
+        client.submit(request(2, 6, 0)).unwrap();
         control.service(1);
     }
-    let (writer, count) = count.split();
+    let mut other = Parameter::new(10_u32);
+    let (writer, other) = other.split();
     let (mut client, mut control) = exchange.split([writer]);
-    assert_eq!(client.submit(request(2, 6, 1)), Err(SubmitError::Duplicate));
-    assert_eq!(client.take().unwrap().id, 1);
-    assert_eq!(control.service(2).unwrap().id, 2);
-    assert_eq!(count.get(), 6);
+    assert_eq!(client.take(), None);
+    assert_eq!(control.service(2), None);
+    assert_eq!(other.get(), 10);
+    client.submit(request(2, 7, 0)).unwrap();
+    assert_eq!(control.service(3).unwrap().id, 2);
+    assert_eq!(other.get(), 7);
 }
 
 /// What the exchange should hold, kept as two plain queues.
@@ -320,14 +324,16 @@ fn a_client_and_a_control_context_share_an_exchange_across_threads() {
     let coherent = AtomicU32::new(0);
 
     thread::scope(|scope| {
-        scope.spawn(|| {
+        let worker = scope.spawn(|| {
             let mut tick = 0;
+            let mut replies = std::vec::Vec::new();
             while !done.load(Relaxed) {
                 tick += 1;
                 if let Some(reply) = control.service(tick) {
-                    assert_eq!((reply.result, reply.tick), (Ok(()), tick));
+                    replies.push((tick, reply));
                 }
             }
+            replies
         });
         // Request `i` writes `i + 1` over revision `i`, so a coherent state
         // always shows a value equal to its revision.
@@ -357,6 +363,11 @@ fn a_client_and_a_control_context_share_an_exchange_across_threads() {
             thread::yield_now();
         }
         done.store(true, Relaxed);
+        let replies = worker.join().unwrap();
+        assert_eq!(replies.len(), REQUESTS as usize);
+        for (id, (tick, reply)) in (0..).zip(replies) {
+            assert_eq!((reply.id, reply.result, reply.tick), (id, Ok(()), tick));
+        }
     });
     assert_eq!(count.state().unwrap().value, REQUESTS);
 }

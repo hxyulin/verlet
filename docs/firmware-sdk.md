@@ -196,6 +196,11 @@ client or control handle for an exchange. A `Writer` cannot be copied and
 moves into one `Control`, so two control handles never change one parameter.
 A `Reader` can be copied to any context.
 
+Each call to `Exchange::split` starts an empty queue. A handle index can
+refer to a different parameter in the new table. Finish pending requests and
+take any replies you need before dropping the old handles. Splitting a
+`Parameter` again preserves its active value, revision and tick.
+
 | Handle | Context | Can do |
 | --- | --- | --- |
 | `Client` | One transport context | `submit`, `take` |
@@ -224,8 +229,9 @@ replace. The expected revision is required. There is no unconditional write.
 | `Reject::Refused` | The application's `check` function returned false. | `rejected` |
 
 The control tick checks in the table's order and the first failure decides. A
-rejection changes neither the value, the revision nor the tick. Every reply
-also carries the active value and revision after the decision. The host has
+rejection changes neither the value, the revision nor the tick. For a known
+handle, the reply carries the active value and revision after the decision.
+`Reply::value` returns `None` for an unknown handle. The host has
 no binding for the exchange yet.
 [A test](../crates/verlet-firmware/tests/host_semantics.rs) runs these outcomes
 through a mock target's write handler and checks the host's
@@ -277,9 +283,9 @@ through a mock target's write handler and checks the host's
 These are measured for `thumbv7em-none-eabihf` with Rust 1.100.1,
 `opt-level = "s"` and fat LTO. The [motor example](../crates/verlet-firmware/examples/motor/src/main.rs)
 with its `parameters` feature has one `f32` parameter and a four-slot
-exchange. The feature adds 856 bytes of flash to the image with three
-mirrors, and no static RAM because the example takes its storage as
-arguments.
+exchange. The feature adds 864 loadable bytes to the image with three
+mirrors. The flash address span grows by 866 bytes including alignment.
+The caller supplies 148 bytes of storage, so the example adds no static RAM.
 
 | Code | Flash |
 | --- | --- |
@@ -289,7 +295,7 @@ arguments.
 | `take` | 126 B |
 | `state` | 96 B |
 | The store sequence of an accepted write | 82 B |
-| Both `split` calls | 66 B |
+| Both `split` calls | 74 B |
 | Dispatch table for `f32` | 16 B |
 
 | Storage | RAM |

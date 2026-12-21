@@ -96,9 +96,12 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Decodes the active value. `None` if `T` is not the parameter's type
-    /// and the word is not valid for it.
+    /// Decodes the active value. Returns `None` for an unknown handle or
+    /// a word that cannot represent a value of `T`.
     pub fn value<T: Scalar>(&self) -> Option<T> {
+        if self.result == Err(Reject::UnknownHandle) {
+            return None;
+        }
         T::decode(self.bits)
     }
 }
@@ -129,7 +132,7 @@ impl core::error::Error for SubmitError {}
 ///
 /// A slot holds a request and later its reply. Accepting a request therefore
 /// reserves the space for its reply, and replies come back in request order.
-/// The storage is all zeros when empty, so a static one sits in `.bss`.
+/// Fresh storage is all zeros, so a static one sits in `.bss`.
 ///
 /// ```
 /// use verlet_firmware::{Exchange, Parameter, Request};
@@ -201,12 +204,17 @@ impl<const N: usize> Exchange<N> {
     /// [`Control`] handle, which takes over `writers`.
     ///
     /// A request's handle is an index into `writers`. The exclusive borrow
-    /// lasts as long as either handle. Splitting again later keeps requests
-    /// and replies that were still in the slots.
+    /// lasts as long as either handle. Each split starts an empty queue.
+    /// Drain outstanding replies before dropping the old handles if needed.
     pub fn split<'a, const K: usize>(
         &'a mut self,
         writers: [Writer<'a>; K],
     ) -> (Client<'a, N>, Control<'a, K, N>) {
+        // A new table can map the same handle to a different parameter.
+        // No request or reply from the old table may cross this boundary.
+        *self.submitted.get_mut() = 0;
+        *self.serviced.get_mut() = 0;
+        *self.taken.get_mut() = 0;
         let ring = &*self;
         (Client(ring), Control { ring, writers })
     }
@@ -317,6 +325,7 @@ impl<const K: usize, const N: usize> Control<'_, K, N> {
             return None;
         }
         let slot = self.ring.slot(serviced)?;
+        let id = slot[ID].load(Relaxed);
         let handle = slot[META].load(Relaxed) as u16;
         let decision = match self.writers.get_mut(usize::from(handle)) {
             Some(writer) => {
@@ -332,11 +341,12 @@ impl<const K: usize, const N: usize> Control<'_, K, N> {
         slot[BITS].store(decision.bits, Relaxed);
         slot[REVISION].store(decision.revision, Relaxed);
         slot[TICK].store(tick, Relaxed);
+        // Once published, the client can take the reply and reuse the slot.
         self.ring
             .serviced
             .store(Exchange::<N>::next(serviced), Release);
         Some(Reply {
-            id: slot[ID].load(Relaxed),
+            id,
             handle,
             result: decision.result,
             bits: decision.bits,

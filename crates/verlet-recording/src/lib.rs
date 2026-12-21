@@ -2,7 +2,9 @@
 mod capture;
 mod change;
 mod playback;
-mod wire;
+/// The `verlet.v1` Protobuf forms of declarations, values and events. The
+/// session daemon sends the same messages that a recording stores.
+pub mod wire;
 
 pub use capture::{Capture, Request, Stats};
 pub use change::{Change, ChangeKind, Checked, Outcome, RecordedWrite};

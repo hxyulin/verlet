@@ -4223,6 +4223,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "verlet-core",
+ "verlet-daemon",
  "verlet-inspect",
  "verlet-recording",
 ]
@@ -4238,6 +4239,23 @@ dependencies = [
  "probe-rs-target",
  "rustc-demangle",
  "sha2",
+]
+
+[[package]]
+name = "verlet-daemon"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "getrandom",
+ "prost",
+ "prost-build",
+ "protox",
+ "tokio",
+ "uuid",
+ "verlet-core",
+ "verlet-inspect",
+ "verlet-recording",
 ]
 
 [[package]]

@@ -1,26 +1,39 @@
 //! Local inspection, analysis and control of a shared desktop.
-mod operations;
-mod parameters;
-pub use operations::*;
-pub use parameters::*;
 mod client;
 mod history;
-pub use history::{
-    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, Interval,
-    MAX_LIMIT,
-};
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod local;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod local;
+mod operations;
+mod parameters;
 mod server;
 pub mod snapshot;
 
+/// Fixed-name local endpoints for other Verlet services. They live beside the
+/// desktop sockets and use the same per-user checks. Desktop discovery lists
+/// only UUID names, so it never sees one.
+pub mod endpoint {
+    pub use crate::local::{Endpoint, connect_endpoint as connect};
+}
+
 pub use client::Client;
-use serde::{Deserialize, Serialize};
+pub use history::{
+    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, Interval,
+    MAX_LIMIT,
+};
+pub use operations::{
+    AnalysisQuery, Applied, Command, Frequency, Peak, Report, Signal, Signals, Spectrum, Statistics,
+};
+pub use parameters::{
+    Attempt, Change, EditId, Outcome, Parameter, ParameterAction, ParameterField, ParameterReply,
+    ParameterResult, ParameterValue,
+};
 pub use server::{Request, Server};
+
+use serde::{Deserialize, Serialize};
 use std::{fmt, io, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
@@ -227,8 +240,11 @@ fn timeout() -> Error {
 fn version() -> Error {
     Error::new(Code::UnsupportedVersion, "Expected verlet.inspect.v1")
 }
-fn internal(_: io::Error) -> Error {
-    Error::new(Code::Internal, "Cannot access local inspection endpoint")
+fn internal(error: io::Error) -> Error {
+    Error::new(
+        Code::Internal,
+        &format!("Cannot access local inspection endpoint: {error}"),
+    )
 }
 
 async fn read_line(stream: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec<u8>, Error> {

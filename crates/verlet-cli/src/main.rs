@@ -7,6 +7,7 @@ mod desktop;
 mod hardware;
 mod mcp;
 mod output;
+mod service;
 mod symbols;
 
 use std::{
@@ -21,9 +22,10 @@ use std::{
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use verlet_core::{
-    Binding, BindingId, Capability, CapabilityId, Client, ClockSource, Error, Receive, Runtime,
-    RuntimeError, Selector, TargetId, Watch, WatchOptions,
+    Binding, BindingId, Capability, CapabilityId, Client, ClockSource, Error, Reading, Receive,
+    Runtime, RuntimeError, Selector, TargetId, WatchOptions,
 };
+use verlet_daemon::SessionId;
 
 #[cfg(any(feature = "mock", test))]
 use verlet_core::MockTarget;
@@ -86,6 +88,37 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Attach a target in the shared service and print its session ID
+    Attach {
+        /// Print a JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close a session of the shared service for every client
+    Detach {
+        /// Session ID from `verlet attach` or `verlet sessions`
+        session: SessionId,
+        /// Print a JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the sessions of the shared service
+    Sessions {
+        /// Print a JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the shared service in the foreground
+    #[command(hide = true)]
+    Daemon {
+        /// Exit after this long without a session or connection
+        #[arg(long, value_name = "MS", default_value_t = 10_000)]
+        idle_ms: u64,
+        /// Serve SWD attachments from a simulated core, without opening USB
+        #[cfg(any(feature = "mock", test))]
+        #[arg(long)]
+        fake_probes: bool,
+    },
     /// Read one or more values in one session
     Read {
         /// Capability ID, as listed by `verlet capabilities`
@@ -99,6 +132,9 @@ enum Command {
         /// Field or array path within the result, e.g. `speed` or `motors[1].current`
         #[arg(long, value_name = "PATH", value_parser = parse_path)]
         select: Option<FieldPath>,
+        /// Read from this session of the shared service instead of attaching
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
         /// Print a JSON object
         #[arg(long)]
         json: bool,
@@ -116,6 +152,9 @@ enum Command {
         select: Option<FieldPath>,
         #[command(flatten)]
         options: WatchArgs,
+        /// Watch this session of the shared service instead of attaching
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
         /// Stop after this many sample or gap records
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         count: Option<u64>,
@@ -200,13 +239,17 @@ enum CliError {
     Recording(verlet_recording::Error),
     Elf(verlet_core::elf::Error),
     Runtime(RuntimeError),
+    /// The shared service reported a failure, with the code of the in-process API.
+    Service(verlet_daemon::Error),
+    /// No shared service is running, so it holds no session.
+    Stopped(String),
     AmbiguousTarget(TargetId),
     Arguments(&'static str),
     Io(io::Error),
 }
 
 impl CliError {
-    fn code(&self) -> &'static str {
+    fn code(&self) -> &str {
         match self {
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
@@ -214,6 +257,8 @@ impl CliError {
             Self::Recording(_) => "recording_error",
             Self::Elf(error) => error.code(),
             Self::Runtime(error) => error.code(),
+            Self::Service(error) => error.code(),
+            Self::Stopped(_) => "unknown_session",
             Self::AmbiguousTarget(_) => "ambiguous_target",
             Self::Arguments(_) => "invalid_arguments",
             Self::Io(_) => "io_error",
@@ -229,6 +274,8 @@ impl fmt::Display for CliError {
             Self::Recording(error) => error.fmt(f),
             Self::Elf(error) => error.fmt(f),
             Self::Runtime(error) => fmt::Display::fmt(error, f),
+            Self::Service(error) => fmt::Display::fmt(error, f),
+            Self::Stopped(reason) => f.write_str(reason),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
             Self::Io(error) => fmt::Display::fmt(error, f),
@@ -255,6 +302,12 @@ impl From<verlet_core::elf::Error> for CliError {
 impl From<verlet_core::Error> for CliError {
     fn from(error: verlet_core::Error) -> Self {
         Self::Runtime(RuntimeError::Target(error))
+    }
+}
+
+impl From<verlet_daemon::Error> for CliError {
+    fn from(error: verlet_daemon::Error) -> Self {
+        Self::Service(error)
     }
 }
 
@@ -290,8 +343,9 @@ fn main() -> ExitCode {
         Err(error) => error.exit(),
     };
 
-    // The MCP transport owns stdout on its own worker.
-    let result = if matches!(cli.command, Command::Mcp) {
+    // The MCP transport owns stdout on its own worker. The service prints
+    // nothing itself, and a lock held here would block any worker that does.
+    let result = if matches!(cli.command, Command::Mcp | Command::Daemon { .. }) {
         dispatch(&cli, &mut io::stdout())
     } else {
         dispatch(&cli, &mut io::stdout().lock())
@@ -299,13 +353,20 @@ fn main() -> ExitCode {
     finish(result, structured, &mut io::stderr().lock())
 }
 
+fn install_interrupt_handler() -> Result<(), CliError> {
+    ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed)).map_err(io::Error::other)?;
+    Ok(())
+}
+
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     if matches!(
         cli.command,
-        Command::Watch { .. } | Command::Read { .. } | Command::Record(_) | Command::Replay(_)
+        Command::Watch { session: None, .. }
+            | Command::Read { session: None, .. }
+            | Command::Record(_)
+            | Command::Replay(_)
     ) {
-        ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))
-            .map_err(io::Error::other)?;
+        install_interrupt_handler()?;
     }
     if matches!(cli.command, Command::Desktop(_) | Command::Mcp) {
         #[cfg(any(feature = "mock", test))]
@@ -324,6 +385,9 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             Command::Desktop(action) => runtime.block_on(action.run(out)),
             _ => runtime.block_on(mcp::run()).map_err(CliError::Io),
         };
+    }
+    if let Some(result) = service_command(cli, out) {
+        return result;
     }
     if let Command::Replay(args) = &cli.command {
         #[cfg(any(feature = "mock", test))]
@@ -356,11 +420,90 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 "--mock cannot be combined with probe options or discovery",
             ));
         }
+        if let Command::Attach { json } = cli.command {
+            if cli.target.as_ref().is_some_and(|id| id.as_str() != "sim-1") {
+                return Err(Error::UnknownTarget(cli.target.clone().expect("checked")).into());
+            }
+            return service::attach(verlet_daemon::Attach::Demo, json, out);
+        }
         return run(cli, demo::target()?, out);
     }
     hardware::run(cli, out)?;
     out.flush()?;
     Ok(())
+}
+
+/// Commands that name a session of the shared service, or the service itself.
+/// They take no target, probe or layout options.
+fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliError>> {
+    let uses_service = matches!(
+        cli.command,
+        Command::Daemon { .. }
+            | Command::Sessions { .. }
+            | Command::Detach { .. }
+            | Command::Read {
+                session: Some(_),
+                ..
+            }
+            | Command::Watch {
+                session: Some(_),
+                ..
+            }
+    );
+    if !uses_service {
+        return None;
+    }
+    #[cfg(any(feature = "mock", test))]
+    if cli.mock {
+        return Some(Err(CliError::Arguments(
+            "a service session cannot be combined with --mock",
+        )));
+    }
+    if !cli.hardware.is_empty() || cli.target.is_some() {
+        return Some(Err(CliError::Arguments(
+            "a service session accepts no target or probe options",
+        )));
+    }
+    let result = match &cli.command {
+        #[cfg(any(feature = "mock", test))]
+        Command::Daemon {
+            idle_ms,
+            fake_probes,
+        } => service::daemon(*idle_ms, *fake_probes),
+        #[cfg(not(any(feature = "mock", test)))]
+        Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
+        Command::Sessions { json } => service::sessions(*json, out),
+        Command::Detach { session, json } => service::detach(*session, *json, out),
+        Command::Read {
+            id,
+            additional,
+            batch,
+            select,
+            session: Some(session),
+            json,
+        } => {
+            let ids: Vec<_> = std::iter::once(id).chain(additional).collect();
+            service::read(*session, &ids, *batch, path(select), *json, out)
+        }
+        Command::Watch {
+            id,
+            select,
+            options,
+            session: Some(session),
+            count,
+            jsonl,
+        } => service::watch(
+            *session,
+            id,
+            path(select),
+            options.options(),
+            *count,
+            *jsonl,
+            out,
+        ),
+        _ => unreachable!("checked above"),
+    };
+    Some(result.and_then(|()| Ok(out.flush()?)))
 }
 
 fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Write) -> ExitCode {
@@ -503,6 +646,12 @@ fn run_live(
         Command::Probes { .. } | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }
+        Command::Attach { .. }
+        | Command::Detach { .. }
+        | Command::Sessions { .. }
+        | Command::Daemon { .. } => {
+            return Err(CliError::Arguments("command uses the shared service"));
+        }
         Command::Targets { json } => {
             let targets = targets.iter().map(|(_, target)| target);
             if *json {
@@ -526,6 +675,7 @@ fn run_live(
             batch,
             json,
             select,
+            session: _,
         } => {
             let session = open()?;
             // Finish all reads before writing any output.
@@ -536,27 +686,14 @@ fn run_live(
                 ids.map(|key| session.read_selected(key, path(select)))
                     .collect::<Result<Vec<_>, _>>()?
             };
-            if *json {
-                let mut rows = readings.iter().map(|reading| {
-                    let mut row = output::reading_json(&session.target().id, reading);
-                    if let Some(origin) = origins.get(&reading.capability.id) {
-                        row["origin"] = origin.json();
-                    }
-                    row
-                });
-                if additional.is_empty() {
-                    writeln!(out, "{}", rows.next().expect("the command requires one ID"))?;
-                } else {
-                    writeln!(out, "{}", serde_json::Value::Array(rows.collect()))?;
-                }
-            } else {
-                for reading in &readings {
-                    if let Some(origin) = origins.get(&reading.capability.id) {
-                        origin.write(out)?;
-                    }
-                    output::write_reading(out, reading)?;
-                }
-            }
+            write_readings(
+                out,
+                &session.target().id,
+                &readings,
+                !additional.is_empty(),
+                *json,
+                origins,
+            )?;
         }
         Command::Watch {
             id,
@@ -564,6 +701,7 @@ fn run_live(
             options,
             count,
             jsonl,
+            session: _,
         } => {
             let session = open()?;
             let subscription = session.watch_with(id, path(select), options.options())?;
@@ -580,10 +718,43 @@ fn run_live(
     Ok(())
 }
 
+/// One JSON object for a single ID, an array for several, or one text line each.
+fn write_readings(
+    out: &mut impl Write,
+    target: &TargetId,
+    readings: &[Reading<'_>],
+    several: bool,
+    json: bool,
+    origins: &symbols::Origins,
+) -> Result<(), CliError> {
+    if json {
+        let mut rows = readings.iter().map(|reading| {
+            let mut row = output::reading_json(target, reading);
+            if let Some(origin) = origins.get(&reading.capability.id) {
+                row["origin"] = origin.json();
+            }
+            row
+        });
+        if several {
+            writeln!(out, "{}", serde_json::Value::Array(rows.collect()))?;
+        } else {
+            writeln!(out, "{}", rows.next().expect("the command requires one ID"))?;
+        }
+    } else {
+        for reading in readings {
+            if let Some(origin) = origins.get(&reading.capability.id) {
+                origin.write(out)?;
+            }
+            output::write_reading(out, reading)?;
+        }
+    }
+    Ok(())
+}
+
 fn watch(
     out: &mut impl Write,
     target_id: &TargetId,
-    mut watch: Watch,
+    mut watch: impl output::Stream,
     count: Option<u64>,
     jsonl: bool,
     origin: Option<&symbols::Origin>,
@@ -609,7 +780,7 @@ fn watch(
         if INTERRUPTED.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let event = match watch.recv_timeout(Duration::from_millis(100))? {
+        let event = match watch.next(Duration::from_millis(100))? {
             Receive::Event(event) => event,
             Receive::TimedOut => continue,
             Receive::Closed => return Ok(()),

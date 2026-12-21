@@ -38,7 +38,7 @@ pub fn instances() -> io::Result<Vec<Uuid>> {
     }
     Ok(ids)
 }
-fn name(id: Uuid) -> String {
+fn name(id: impl std::fmt::Display) -> String {
     format!(r"\\.\pipe\verlet-{id}")
 }
 
@@ -92,7 +92,7 @@ fn sid_string(logon: bool) -> io::Result<String> {
     })
 }
 
-fn pipe(id: Uuid, first: bool) -> io::Result<NamedPipeServer> {
+fn pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     let sddl = format!(
         "O:{}D:P(A;;GA;;;{})\0",
         sid_string(false)?,
@@ -120,16 +120,20 @@ fn pipe(id: Uuid, first: bool) -> io::Result<NamedPipeServer> {
         let result = ServerOptions::new()
             .first_pipe_instance(first)
             .reject_remote_clients(true)
-            .create_with_security_attributes_raw(name(id), (&raw mut attrs).cast());
+            .create_with_security_attributes_raw(name, (&raw mut attrs).cast());
         LocalFree(descriptor);
         result
     }
 }
 pub async fn connect(id: Uuid) -> io::Result<NamedPipeClient> {
+    open(name(id)).await
+}
+
+async fn open(name: String) -> io::Result<NamedPipeClient> {
     // A concurrent caller may have connected before the server replenishes
     // its listening instance. The client deadline bounds these retries.
     let client = loop {
-        match ClientOptions::new().open(name(id)) {
+        match ClientOptions::new().open(&name) {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await
             }
@@ -173,18 +177,60 @@ pub struct Listener {
 impl Listener {
     pub fn bind() -> io::Result<Self> {
         let id = Uuid::new_v4();
-        let server = pipe(id, true)?;
+        let server = pipe(&name(id), true)?;
         let marker = directory()?.join(id.to_string());
         fs::File::create_new(&marker)?;
         Ok(Self { id, marker, server })
     }
     pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
         self.server.connect().await?;
-        Ok(mem::replace(&mut self.server, pipe(self.id, false)?))
+        Ok(mem::replace(&mut self.server, pipe(&name(self.id), false)?))
     }
 }
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.marker);
+    }
+}
+
+fn named(text: &str) -> io::Result<String> {
+    // A UUID would collide with a desktop pipe.
+    let plain = !text.is_empty()
+        && text.len() <= 48
+        && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    if !plain || text.parse::<Uuid>().is_ok() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(name(text))
+}
+
+/// Connect to a fixed pipe and check its owner, as for a desktop pipe.
+pub async fn connect_endpoint(name: &str) -> io::Result<NamedPipeClient> {
+    open(named(name)?).await
+}
+
+/// The single listener for one fixed name. Only the first instance of a
+/// pipe can be created, so a second starter fails.
+pub struct Endpoint {
+    name: String,
+    server: NamedPipeServer,
+}
+
+impl Endpoint {
+    /// Returns `AddrInUse` while another process holds this name.
+    pub fn bind(name: &str) -> io::Result<Self> {
+        let name = named(name)?;
+        match pipe(&name, true) {
+            Ok(server) => Ok(Self { name, server }),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                Err(io::ErrorKind::AddrInUse.into())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
+        self.server.connect().await?;
+        Ok(mem::replace(&mut self.server, pipe(&self.name, false)?))
     }
 }

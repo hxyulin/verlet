@@ -26,15 +26,15 @@ The [three changes since 0.32.0](https://github.com/hxyulin/probe-rs/compare/48f
 combine address and data transfers, pipeline independent RAM reads, and pack
 scattered words. Attachment and breakpoint handling are unchanged.
 
-The CLI and desktop enable `verlet-core/probe-rs-batch`. In a separate
-Rust workspace, copy both patch entries to the root manifest to use that
-feature. Cargo ignores patches in dependency manifests. The base `probe-rs`
-feature works with the published release. Linux CI tests that combination
-in a separate copy without the Git overrides.
+The CLI, desktop and daemon enable `verlet-core/probe-rs-batch`. The two
+Git dependencies follow `verlet-core` into a consuming workspace. No root
+patch is needed. The base `probe-rs` feature uses only the upstream API.
+Linux CI replaces both Git dependencies with the published 0.32.0 crates
+in a temporary checkout to test that path.
 
 Keep the two revisions together on upgrades. Recheck the attach and drop
-paths, compare the [bench results](swd-performance.md), and remove the
-overrides once an upstream release supports the required APIs.
+paths, compare the [bench results](swd-performance.md), and replace the
+Git dependencies once an upstream release supports the required APIs.
 
 ## Why the attachment matters
 

@@ -5,9 +5,57 @@ use std::io::{self, Write};
 
 use serde_json::{Value as Json, json};
 use verlet_core::{
-    Availability, Binding, Capability, Descriptor, Length, Limits, Observed, Reading, Schema,
-    Selector, Signature, Target, TargetId, Type, Value, Watch, WatchEvent,
+    Acquisition, Availability, Binding, Capability, ClockSource, Descriptor, Length, Limits,
+    Observed, Reading, Receive, Schema, Selector, Signature, Target, TargetId, Type, Value,
+    WatchEvent,
 };
+
+use crate::CliError;
+
+/// A watch in this process or in the daemon. Both print the same records.
+pub(crate) trait Stream {
+    fn capability(&self) -> &Capability;
+    fn binding(&self) -> &Binding;
+    fn descriptor(&self) -> &Descriptor;
+    fn selection(&self) -> &[Selector];
+    fn rate_hz(&self) -> u32;
+    fn acquisition(&self) -> Acquisition;
+    fn clock_source(&self) -> ClockSource;
+    fn next(&mut self, timeout: std::time::Duration) -> Result<Receive, CliError>;
+}
+
+macro_rules! stream {
+    ($watch:ty) => {
+        impl Stream for $watch {
+            fn capability(&self) -> &Capability {
+                self.capability()
+            }
+            fn binding(&self) -> &Binding {
+                self.binding()
+            }
+            fn descriptor(&self) -> &Descriptor {
+                self.descriptor()
+            }
+            fn selection(&self) -> &[Selector] {
+                self.selection()
+            }
+            fn rate_hz(&self) -> u32 {
+                self.rate_hz()
+            }
+            fn acquisition(&self) -> Acquisition {
+                self.acquisition()
+            }
+            fn clock_source(&self) -> ClockSource {
+                self.clock_source()
+            }
+            fn next(&mut self, timeout: std::time::Duration) -> Result<Receive, CliError> {
+                Ok(self.recv_timeout(timeout)?)
+            }
+        }
+    };
+}
+stream!(verlet_core::Watch);
+stream!(verlet_daemon::Watch);
 use verlet_recording::{Change, ChangeKind, Outcome};
 
 /// Each capture describes one schema and stream.
@@ -345,7 +393,7 @@ pub(crate) fn write_reading(out: &mut impl Write, reading: &Reading<'_>) -> io::
 }
 
 /// The schema, stream and clock records that precede the samples.
-pub(crate) fn stream_header(target: &TargetId, watch: &Watch) -> [Json; 3] {
+pub(crate) fn stream_header(target: &TargetId, watch: &impl Stream) -> [Json; 3] {
     let (mut stream, types) = observation_metadata(
         target,
         watch.capability(),
@@ -391,7 +439,7 @@ pub(crate) fn replay_header(index: usize, s: &verlet_recording::Stream) -> [Json
     ]
 }
 
-pub(crate) fn write_watch_header(out: &mut impl Write, watch: &Watch) -> io::Result<()> {
+pub(crate) fn write_watch_header(out: &mut impl Write, watch: &impl Stream) -> io::Result<()> {
     writeln!(
         out,
         "{} · {} · {} Hz · {} via {} · {} clock",

@@ -25,6 +25,9 @@
 
 ## Quick start
 
+Verlet is in development. For Rust projects, [pin a Git revision](docs/api.md#try-a-published-revision)
+and use its matching documentation.
+
 Install [Rust with rustup](https://rustup.rs/) and run these commands from the
 repository root. The mock target runs locally without a board or probe.
 

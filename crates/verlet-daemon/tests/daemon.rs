@@ -1,0 +1,774 @@
+//! A server and its clients over in-memory pipes and the real local endpoint.
+//! No test opens a physical probe.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use prost::Message;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::sync::mpsc;
+use verlet_core::probe::{AttachMode, MemorySignal, SwdSpeed};
+use verlet_core::{
+    CapabilityId, GapReason, MemoryRead, MemoryType, MockSignal, MockTarget, Receive, Unit, Value,
+    WatchEvent, WatchOptions,
+};
+use verlet_daemon::pb;
+use verlet_daemon::{
+    Access, Attach, BUILD, Client, Endpoint, Limits, PROTOCOL, Server, SessionId, Stop, Swd, Token,
+    serve,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// A server on its own thread, reached through in-memory pipes.
+struct Host {
+    server: Server,
+    streams: Option<mpsc::UnboundedSender<DuplexStream>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Host {
+    fn new(limits: Limits) -> Self {
+        let server = Server::new(limits);
+        let (streams, mut incoming) = mpsc::unbounded_channel::<DuplexStream>();
+        let accepting = server.clone();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                while let Some(stream) = incoming.recv().await {
+                    accepting.accept(stream);
+                }
+            });
+            accepting.shutdown();
+        });
+        Self {
+            server,
+            streams: Some(streams),
+            thread: Some(thread),
+        }
+    }
+
+    fn pipe(&self, buffer: usize) -> DuplexStream {
+        let (near, far) = tokio::io::duplex(buffer);
+        self.streams.as_ref().unwrap().send(far).unwrap();
+        near
+    }
+
+    fn client(&self) -> Client {
+        Client::over(self.pipe(64 * 1024)).unwrap()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        drop(self.streams.take());
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+fn id(text: &str) -> CapabilityId {
+    text.parse().unwrap()
+}
+
+/// A mock whose only signal reports the sample time and counts its calls.
+fn counting(calls: &Arc<AtomicUsize>) -> MockTarget {
+    let calls = Arc::clone(calls);
+    let mut target = MockTarget::new("bench".parse().unwrap());
+    target
+        .add_signal(MockSignal::u64(id("ticks"), Unit::Count, move |us| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            us
+        }))
+        .unwrap();
+    target
+}
+
+fn sample(watch: &mut verlet_daemon::Watch) -> (u64, u64) {
+    match watch.recv_timeout(WAIT).unwrap() {
+        Receive::Event(WatchEvent::Sample(s)) => (s.sequence, s.time_us),
+        other => panic!("expected a sample, got {other:?}"),
+    }
+}
+
+fn code<T>(result: Result<T, verlet_daemon::Error>) -> String {
+    match result {
+        Ok(_) => panic!("expected a failure"),
+        Err(error) => error.code().to_owned(),
+    }
+}
+
+#[test]
+fn repeated_opens_and_immediate_drops_return_both_quotas() {
+    let host = Host::new(Limits::default());
+    let (id, _) = host
+        .server
+        .attach_mock(counting(&Arc::default()), Access::User)
+        .unwrap();
+    let client = host.client();
+    let ticks = "ticks".parse().unwrap();
+    // A failed start must also return its slot.
+    {
+        let session = client.open(id).unwrap();
+        let missing = "missing".parse().unwrap();
+        for _ in 0..65 {
+            assert_eq!(
+                code(session.watch_with(&missing, &[], WatchOptions::new(10))),
+                "unknown_capability"
+            );
+        }
+    }
+    for _ in 0..130 {
+        let session = client.open(id).unwrap();
+        let watch = session
+            .watch_with(&ticks, &[], WatchOptions::new(10))
+            .unwrap();
+        drop(session);
+        drop(watch);
+    }
+    assert!(client.open(id).unwrap().read(&ticks).is_ok());
+}
+
+#[test]
+fn unknown_request_names_the_build_and_keeps_the_connection_usable() {
+    let host = Host::new(Limits::default());
+    let mut stream = host.pipe(1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let welcome = greet(&mut stream, PROTOCOL).await;
+        send(&mut stream, &pb::Request { id: 5, body: None }).await;
+        let message: pb::Message = receive(&mut stream).await.unwrap();
+        let Some(pb::message::Body::Reply(reply)) = message.body else {
+            panic!("expected reply")
+        };
+        assert_eq!(reply.id, 5);
+        let Some(pb::reply::Body::Error(error)) = reply.body else {
+            panic!("expected failure")
+        };
+        assert_eq!(error.code, "unsupported_request");
+        assert!(error.message.contains(&welcome.build));
+        assert!(matches!(
+            ask(&mut stream, 6, pb::request::Body::Sessions(pb::Sessions {})).await,
+            pb::reply::Body::Sessions(_)
+        ));
+    });
+}
+
+#[test]
+fn two_clients_at_one_rate_share_one_source_subscription() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = Host::new(Limits::default());
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&calls), Access::User)
+        .unwrap();
+    let (first, second) = (host.client(), host.client());
+    assert_ne!(first.sessions().unwrap(), vec![]);
+    let options = || WatchOptions::new(100);
+    let mut a = first
+        .open(session)
+        .unwrap()
+        .watch_with(&id("ticks"), &[], options())
+        .unwrap();
+    let mut b = second
+        .open(session)
+        .unwrap()
+        .watch_with(&id("ticks"), &[], options())
+        .unwrap();
+    assert_eq!(a.rate_hz(), 100);
+    assert_eq!(a.binding().id.as_str(), "mock");
+    assert_eq!(a.capability().id, id("ticks"));
+
+    let mut seen = [Vec::new(), Vec::new()];
+    for _ in 0..40 {
+        seen[0].push(sample(&mut a).1);
+        seen[1].push(sample(&mut b).1);
+    }
+    // Both readers sit on one 100 Hz grid.
+    for times in &seen {
+        assert!(times.windows(2).all(|w| w[1] == w[0] + 10_000), "{times:?}");
+    }
+    assert!(seen[0].contains(&seen[1][0]));
+    // One sample per slot serves both. Two subscriptions would call twice.
+    let slots = (seen[0][39].max(seen[1][39]) / 10_000 + 1) as usize;
+    let observed = calls.load(Ordering::Relaxed);
+    assert!(
+        observed >= 40 && observed <= slots + 16,
+        "{observed} calls for {slots} slots"
+    );
+    assert!(observed < 2 * 40);
+}
+
+#[test]
+fn dropping_one_client_leaves_the_other_running_without_a_gap() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = Host::new(Limits::default());
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&calls), Access::User)
+        .unwrap();
+    let (stays, leaves) = (host.client(), host.client());
+    let open = |client: &Client| {
+        client
+            .open(session)
+            .unwrap()
+            .watch_with(&id("ticks"), &[], WatchOptions::new(200))
+            .unwrap()
+    };
+    let mut kept = open(&stays);
+    let mut lost = open(&leaves);
+    for n in 0..10 {
+        assert_eq!(sample(&mut kept).0, n);
+        sample(&mut lost);
+    }
+    // The whole connection goes, as when its process is killed.
+    drop(lost);
+    drop(leaves);
+    for n in 10..80 {
+        assert_eq!(sample(&mut kept).0, n);
+    }
+}
+
+async fn send(stream: &mut DuplexStream, message: &impl Message) {
+    let bytes = message.encode_to_vec();
+    stream
+        .write_all(&(bytes.len() as u32).to_le_bytes())
+        .await
+        .unwrap();
+    stream.write_all(&bytes).await.unwrap();
+}
+
+async fn receive<M: Message + Default>(stream: &mut DuplexStream) -> Option<M> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length).await.ok()?;
+    let mut bytes = vec![0; u32::from_le_bytes(length) as usize];
+    stream.read_exact(&mut bytes).await.ok()?;
+    Some(M::decode(bytes.as_slice()).unwrap())
+}
+
+async fn greet(stream: &mut DuplexStream, protocol: &str) -> pb::Welcome {
+    let hello = pb::Hello {
+        protocol: protocol.into(),
+        build: "test".into(),
+    };
+    send(stream, &hello).await;
+    receive(stream).await.unwrap()
+}
+
+async fn ask(stream: &mut DuplexStream, id: u64, body: pb::request::Body) -> pb::reply::Body {
+    send(
+        stream,
+        &pb::Request {
+            id,
+            body: Some(body),
+        },
+    )
+    .await;
+    loop {
+        let message: pb::Message = receive(stream).await.unwrap();
+        if let Some(pb::message::Body::Reply(reply)) = message.body {
+            assert_eq!(reply.id, id);
+            return reply.body.unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stalled_client_gets_its_own_buffer_overrun_gap() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = Host::new(Limits {
+        stream_queue: 2,
+        ..Limits::default()
+    });
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&calls), Access::User)
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // A client that speaks the protocol by hand, so it can stop reading.
+    let mut stalled = host.pipe(256);
+    let watch = runtime.block_on(async {
+        assert_eq!(greet(&mut stalled, PROTOCOL).await.protocol, PROTOCOL);
+        let open = pb::Open {
+            session: Some(pb::SessionRef {
+                instance: session.instance.to_string(),
+                number: session.number,
+            }),
+            token: vec![],
+        };
+        let pb::reply::Body::Opened(opened) =
+            ask(&mut stalled, 1, pb::request::Body::Open(open)).await
+        else {
+            panic!("open failed")
+        };
+        let watch = pb::Watch {
+            handle: opened.handle,
+            capability: "ticks".into(),
+            selection: vec![],
+            rate_hz: 1000,
+            binding: None,
+            clock: None,
+        };
+        let pb::reply::Body::Watching(watching) =
+            ask(&mut stalled, 2, pb::request::Body::Watch(watch)).await
+        else {
+            panic!("watch failed")
+        };
+        watching.watch
+    });
+
+    // The healthy reader shares the subscription and never sees the stall.
+    let healthy = host.client();
+    let mut reader = healthy
+        .open(session)
+        .unwrap()
+        .watch_with(&id("ticks"), &[], WatchOptions::new(1000))
+        .unwrap();
+    for n in 0..600 {
+        assert_eq!(sample(&mut reader).0, n);
+    }
+
+    let gap = runtime.block_on(async {
+        let search = async {
+            let mut next = 0;
+            loop {
+                let message: pb::Message = receive(&mut stalled).await.unwrap();
+                let Some(pb::message::Body::Events(events)) = message.body else {
+                    continue;
+                };
+                assert_eq!(events.watch, watch);
+                for frame in events.frames {
+                    assert_eq!(frame.sequence, next, "sequences count every slot");
+                    match frame.body.unwrap() {
+                        verlet_recording::wire::Body::Gap(gap) => return gap,
+                        _ => next += 1,
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(WAIT, search).await.unwrap()
+    });
+    assert_eq!(gap.code, "buffer_overrun");
+    assert!(gap.count > 0);
+    for n in 600..700 {
+        assert_eq!(sample(&mut reader).0, n);
+    }
+}
+
+#[test]
+fn a_reader_that_stops_taking_events_cannot_delay_a_reply() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = Host::new(Limits::default());
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&calls), Access::User)
+        .unwrap();
+    let client = host.client();
+    let opened = client.open(session).unwrap();
+    let mut idle = opened
+        .watch_with(&id("ticks"), &[], WatchOptions::new(1000))
+        .unwrap();
+    // More events than the watch holds, with nobody taking them.
+    let start = Instant::now();
+    while calls.load(Ordering::Relaxed) < 1500 {
+        assert!(start.elapsed() < 4 * WAIT, "the mock stopped sampling");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(client.sessions().unwrap().len(), 1);
+    assert_eq!(
+        opened.read(&id("ticks")).unwrap().reading().capability.id,
+        id("ticks")
+    );
+
+    let mut next = 0;
+    let lost = loop {
+        match idle.recv_timeout(WAIT).unwrap() {
+            Receive::Event(WatchEvent::Sample(s)) => {
+                assert_eq!(s.sequence, next);
+                next += 1;
+            }
+            Receive::Event(WatchEvent::Gap {
+                sequence,
+                count,
+                reason,
+                ..
+            }) => {
+                assert_eq!(sequence, next);
+                assert_eq!(reason, GapReason::BufferOverrun);
+                break count;
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sample(&mut idle).0, next + lost);
+}
+
+#[test]
+fn losing_the_administrator_detaches_the_session_unless_it_is_kept() {
+    let host = Host::new(Limits::default());
+    let reader = host.client();
+
+    let admin = host.client();
+    let private = admin.attach(Attach::Demo, Access::Private, false).unwrap();
+    assert_eq!(private.target.id.as_str(), "sim-1");
+    let session = reader.open_with(private.id, private.token).unwrap();
+    let mut watch = session
+        .watch_with(&id("sim.counter"), &[], WatchOptions::new(100))
+        .unwrap();
+    sample(&mut watch);
+    drop(admin);
+    let end = loop {
+        match watch.recv_timeout(WAIT) {
+            Ok(Receive::Event(_)) => {}
+            other => break other,
+        }
+    };
+    assert_eq!(code(end), "disconnected");
+    assert_eq!(watch.recv_timeout(WAIT).unwrap(), Receive::Closed);
+    assert_eq!(code(session.read(&id("sim.counter"))), "disconnected");
+    let gone = Instant::now();
+    while !reader.sessions().unwrap().is_empty() {
+        assert!(gone.elapsed() < WAIT, "the session was not retired");
+        thread::yield_now();
+    }
+    assert_eq!(
+        code(reader.open_with(private.id, private.token)),
+        "unknown_session"
+    );
+
+    let admin = host.client();
+    let kept = admin.attach(Attach::Demo, Access::User, true).unwrap();
+    drop(admin);
+    thread::sleep(Duration::from_millis(100));
+    let listed = reader.sessions().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].id, listed[0].access, listed[0].keep),
+        (kept.id, Access::User, true)
+    );
+    let session = reader.open(kept.id).unwrap();
+    assert!(matches!(
+        session.read(&id("sim.counter")).unwrap().reading().value,
+        Value::U64(_)
+    ));
+    // Any client may close a kept user session once its administrator has gone.
+    reader.detach(kept.id).unwrap();
+    assert_eq!(code(reader.open(kept.id)), "unknown_session");
+    assert_eq!(code(reader.detach(kept.id)), "unknown_session");
+}
+
+#[test]
+fn a_private_session_is_hidden_and_needs_its_token() {
+    let host = Host::new(Limits::default());
+    let (owner, other) = (host.client(), host.client());
+    assert_eq!(
+        code(owner.attach(Attach::Demo, Access::Private, true)),
+        "invalid_request"
+    );
+    let private = owner.attach(Attach::Demo, Access::Private, false).unwrap();
+    assert_eq!(owner.sessions().unwrap().len(), 1);
+    owner.open(private.id).unwrap();
+
+    assert_eq!(other.sessions().unwrap(), vec![]);
+    assert_eq!(code(other.open(private.id)), "unknown_session");
+    assert_eq!(code(other.detach(private.id)), "unknown_session");
+    let mut wrong = private.token.to_bytes();
+    wrong[0] ^= 1;
+    assert_eq!(
+        code(other.open_with(private.id, Token::from_bytes(wrong))),
+        "unknown_session"
+    );
+    assert_eq!(other.sessions().unwrap(), vec![]);
+
+    let session = other.open_with(private.id, private.token).unwrap();
+    assert_eq!(session.id(), private.id);
+    assert!(
+        session
+            .discovery()
+            .any(|(cap, _)| cap.id == id("sim.speed"))
+    );
+    let listed = other.sessions().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].access, Access::Private);
+    // The token opens the session. Only its administrator closes it.
+    assert_eq!(code(other.detach(private.id)), "permission_denied");
+
+    let shared = owner.attach(Attach::Demo, Access::User, false).unwrap();
+    assert_eq!(other.sessions().unwrap().len(), 2);
+    assert_eq!(code(other.detach(shared.id)), "permission_denied");
+    owner.detach(shared.id).unwrap();
+    owner.detach(private.id).unwrap();
+    assert_eq!(
+        code(other.open_with(private.id, private.token)),
+        "unknown_session"
+    );
+}
+
+#[test]
+fn an_id_from_an_earlier_daemon_instance_is_unknown() {
+    let earlier = Host::new(Limits::default());
+    let stale = earlier
+        .client()
+        .attach(Attach::Demo, Access::User, true)
+        .unwrap()
+        .id;
+    let later = Host::new(Limits::default());
+    let client = later.client();
+    // The later instance has an attachment with the same number.
+    let current = client.attach(Attach::Demo, Access::User, true).unwrap().id;
+    assert_eq!(current.number, stale.number);
+    assert_ne!(current.instance, stale.instance);
+    assert_eq!(client.instance(), later.server.instance());
+    let error = client.open(stale).unwrap_err();
+    assert_eq!(error.code(), "unknown_session");
+    assert!(error.to_string().contains(&stale.to_string()));
+    assert_eq!(code(client.detach(stale)), "unknown_session");
+    client.open(current).unwrap();
+    let text = stale.to_string();
+    assert_eq!(text.parse::<SessionId>().unwrap(), stale);
+}
+
+#[test]
+fn both_sides_refuse_another_protocol_version_and_name_the_daemon() {
+    let host = Host::new(Limits::default());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut old = host.pipe(1024);
+    runtime.block_on(async {
+        let welcome = greet(&mut old, "verlet.session.v0").await;
+        assert_eq!(welcome.protocol, PROTOCOL);
+        assert_eq!(welcome.build, BUILD);
+        // The daemon answers, then closes without serving a request.
+        assert!(receive::<pb::Message>(&mut old).await.is_none());
+    });
+
+    let (near, mut far) = tokio::io::duplex(1024);
+    let newer = thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let hello: pb::Hello = receive(&mut far).await.unwrap();
+                assert_eq!(hello.protocol, PROTOCOL);
+                let welcome = pb::Welcome {
+                    protocol: "verlet.session.v9".into(),
+                    build: "9.9.9".into(),
+                    instance: String::new(),
+                };
+                send(&mut far, &welcome).await;
+            });
+    });
+    let error = Client::over(near).unwrap_err();
+    newer.join().unwrap();
+    assert_eq!(error.code(), "version_mismatch");
+    for part in ["9.9.9", "verlet.session.v9", PROTOCOL] {
+        assert!(error.to_string().contains(part), "{error}");
+    }
+}
+
+fn swd(probe: &str, chip: &str) -> Attach {
+    Attach::Swd(Swd {
+        target: "bench".parse().unwrap(),
+        chip: chip.into(),
+        probe: probe.parse().unwrap(),
+        speed: SwdSpeed::Auto,
+        mode: AttachMode::MemAp,
+        signals: vec![
+            MemorySignal {
+                id: id("drive.speed"),
+                read: MemoryRead::at(0x2400_0000, MemoryType::F32),
+                unit: Some(Unit::RadiansPerSecond),
+                max_rate_hz: Some(100),
+            },
+            MemorySignal {
+                id: id("drive.flags"),
+                read: MemoryRead::at(0x2400_0004, MemoryType::U16),
+                unit: None,
+                max_rate_hz: None,
+            },
+        ],
+    })
+}
+
+#[test]
+fn an_swd_attachment_sends_declarations_and_shares_one_probe() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    // The daemon validates the layout itself, before it opens a device.
+    assert_eq!(
+        code(client.attach(
+            swd("1209:4853:daemon-swd", "NoSuchChip"),
+            Access::Private,
+            false
+        )),
+        "source_failed"
+    );
+    let attached = client
+        .attach(
+            swd("1209:4853:daemon-swd", "STM32H723VG"),
+            Access::User,
+            false,
+        )
+        .unwrap();
+    assert_eq!(attached.target.id.as_str(), "bench");
+    assert_eq!(attached.target.connection.transport.to_string(), "swd");
+    assert_eq!(
+        code(client.attach(
+            swd("1209:4853:daemon-swd", "STM32H723VG"),
+            Access::User,
+            false
+        )),
+        "probe_busy"
+    );
+
+    let other = host.client();
+    let session = other.open(attached.id).unwrap();
+    let catalog: Vec<_> = session
+        .discovery()
+        .map(|(cap, bindings)| (cap.id.to_string(), bindings.len()))
+        .collect();
+    assert_eq!(
+        catalog,
+        [("drive.speed".to_owned(), 2), ("drive.flags".to_owned(), 1)]
+    );
+    let speed = session.read(&id("drive.speed")).unwrap();
+    let reading = speed.reading();
+    assert_eq!(reading.value, Value::F32(0.0));
+    assert_eq!(reading.binding.id.as_str(), "swd");
+    assert_eq!(reading.descriptor.unit, Some(Unit::RadiansPerSecond));
+    let batch = session
+        .read_many(&[id("drive.flags"), id("drive.speed")])
+        .unwrap();
+    assert_eq!(batch[0].reading().value, Value::U16(0));
+    assert_eq!(batch[0].reading().time_us, batch[1].reading().time_us);
+    assert_eq!(
+        code(session.watch_with(&id("drive.flags"), &[], WatchOptions::new(10))),
+        "unsupported_operation"
+    );
+    let mut watch = session
+        .watch_with(&id("drive.speed"), &[], WatchOptions::new(100))
+        .unwrap();
+    assert_eq!(watch.clock_source().to_string(), "host");
+    assert!(matches!(
+        watch.recv_timeout(WAIT).unwrap(),
+        Receive::Event(WatchEvent::Sample(s)) if s.value == Value::F32(0.0)
+    ));
+    client.detach(attached.id).unwrap();
+    assert_eq!(code(session.read(&id("drive.speed"))), "disconnected");
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A name no other test process uses, inside the real per-user directory.
+fn endpoint() -> Endpoint {
+    Endpoint::named(format!(
+        "test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn daemon(endpoint: &Endpoint, idle: Duration, stop: &Stop) -> thread::JoinHandle<io::Result<()>> {
+    let (endpoint, stop) = (endpoint.clone(), stop.clone());
+    thread::spawn(move || {
+        let limits = Limits {
+            idle,
+            ..Limits::default()
+        };
+        serve(&endpoint, limits, &stop)
+    })
+}
+
+fn connect(endpoint: &Endpoint) -> Client {
+    let start = Instant::now();
+    loop {
+        if let Some(client) = Client::connect(endpoint).unwrap() {
+            return client;
+        }
+        assert!(start.elapsed() < WAIT, "the daemon did not listen");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_local_endpoint_admits_one_daemon_that_exits_when_idle() {
+    let endpoint = endpoint();
+    assert!(Client::connect(&endpoint).unwrap().is_none());
+    let stop = Stop::default();
+    let idle = Duration::from_millis(300);
+    let first = daemon(&endpoint, idle, &stop);
+    let client = connect(&endpoint);
+    assert_eq!(client.build(), BUILD);
+
+    // A second starter loses and leaves the first one serving.
+    let second = daemon(&endpoint, idle, &stop).join().unwrap();
+    assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let again = Client::connect_or_start(&endpoint, || panic!("a daemon is listening")).unwrap();
+    assert_eq!(again.instance(), client.instance());
+
+    // A kept session holds the daemon open with no connection.
+    let kept = client.attach(Attach::Demo, Access::User, true).unwrap();
+    drop((client, again));
+    thread::sleep(idle * 3);
+    assert!(!first.is_finished());
+    let client = connect(&endpoint);
+    let session = client.open(kept.id).unwrap();
+    let mut watch = session
+        .watch_with(&id("sim.counter"), &[], WatchOptions::new(100))
+        .unwrap();
+    assert_eq!(sample(&mut watch).0, 0);
+    client.detach(kept.id).unwrap();
+    drop((watch, session, client));
+
+    first.join().unwrap().unwrap();
+    assert!(Client::connect(&endpoint).unwrap().is_none());
+}
+
+#[test]
+fn a_client_starts_the_daemon_on_demand_and_a_stop_request_ends_it() {
+    let endpoint = endpoint();
+    let stop = Stop::default();
+    let mut started = None;
+    let client = Client::connect_or_start(&endpoint, || {
+        started = Some(daemon(&endpoint, Duration::from_secs(60), &stop));
+        Ok(())
+    })
+    .unwrap();
+    let attached = client.attach(Attach::Demo, Access::Private, false).unwrap();
+    let session = client.open(attached.id).unwrap();
+    let mut watch = session
+        .watch_with(&id("sim.counter"), &[], WatchOptions::new(100))
+        .unwrap();
+    sample(&mut watch);
+
+    stop.request();
+    started.unwrap().join().unwrap().unwrap();
+    // A daemon that goes away ends every watch and request.
+    let end = loop {
+        match watch.recv_timeout(WAIT) {
+            Ok(Receive::Event(_)) => {}
+            other => break other,
+        }
+    };
+    assert_eq!(code(end), "disconnected");
+    assert_eq!(code(client.sessions()), "disconnected");
+    assert!(Client::connect(&endpoint).unwrap().is_none());
+
+    let failed = Client::connect_or_start(&endpoint, || Err(io::ErrorKind::NotFound.into()));
+    assert_eq!(code(failed), "daemon_unavailable");
+}

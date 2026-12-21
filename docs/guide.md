@@ -5,6 +5,7 @@ Run the commands from the repository root. Rustup selects the pinned toolchain.
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
 - [Inspect a layout](#inspect-a-hardware-layout), [search firmware](#discover-signals-in-firmware) or [read a board](#read-and-watch-a-board)
 - [Try the mock CLI](#try-the-mock-target) or [use structured output](#use-the-cli-from-a-script)
+- [Choose a Rust API and pin a revision](api.md)
 - [Mock a target in Rust](#mock-a-target-in-rust) or [share a session](#share-a-managed-session)
 - [Design and reference](#design-and-reference)
 
@@ -335,8 +336,40 @@ runtime.shutdown()?;
 ```
 
 The [complete Rust example](../crates/verlet-core/src/runtime.rs) runs without
-hardware. Separate CLI invocations have separate runtimes. Sharing a live
-connection across processes will require a longer-lived host.
+hardware. Separate CLI invocations have separate runtimes unless they name
+a session of the shared service.
+
+## Share a session between CLI processes
+
+`verlet attach` hands the target to a [service](daemon.md) that keeps it
+after the command exits. The command prints a session ID. Any `read` or
+`watch` of the same user can then name that session, from any terminal.
+Two watches of one signal at one rate share one subscription.
+
+```sh
+verlet --mock attach                      # prints a session ID
+verlet sessions
+verlet watch motor.state --session <id>   # terminal B
+verlet watch motor.state --session <id>   # terminal C
+verlet read motor.config --session <id> --json
+verlet detach <id>
+```
+
+A board takes the same [layout options](#inspect-a-hardware-layout) as a
+direct command:
+
+```sh
+verlet --chip STM32H723VG --probe <selector> --target bench \
+  --f32 drive.speed:0x24000000:rad/s:100 attach
+```
+
+The service holds the probe until `verlet detach`. A direct command on the
+same probe reports `probe_busy` meanwhile. `attach` starts the service when
+none is running, and the service exits ten seconds after its last session
+and client are gone. `attach`, `detach` and `sessions` accept `--json`.
+`read` and `watch` print the same text, JSON and JSON Lines with and
+without `--session`. A session that is gone reports `unknown_session`.
+ELF options, `record` and writes do not take `--session` yet.
 
 ## Design and reference
 

@@ -9,9 +9,14 @@ before sharing a log, screenshot or recording.
 
 Install [rustup](https://rustup.rs/) and your platform's native build tools.
 The [toolchain file](rust-toolchain.toml) selects Rust, Clippy and rustfmt.
-Run commands from the repository root. The workspace includes the CLI, core
-and recording crates by default. Use `-p verlet-desktop` for the desktop
-app or `--workspace` to include every crate.
+The host crates require Rust 1.99. The firmware SDK supports Rust 1.88.
+Run commands from the repository root. By default `cargo run` starts the CLI.
+Use `-p verlet-desktop` for the app, `-p verlet-daemon` for the service
+or `--workspace` to check all eight crates.
+
+Keep shared versions and lints in [Cargo.toml](Cargo.toml). Enable features
+specific to one crate in its own manifest. All members inherit the Git
+repository and disable registry publication while the API evolves.
 
 Install [prek](https://prek.j178.dev/installation/) and run `prek install` in
 each worktree. This installs the pre-commit and commit-message hooks. Use
@@ -25,7 +30,9 @@ stage any fixes that a hook makes.
 | [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery and probe access |
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
 | [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |
+| [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
 | [verlet-recording](crates/verlet-recording) | MCAP capture, the recording schema and offline replay |
+| [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
 | [verlet-web](crates/verlet-web) | Local MCAP replay in the browser and the WebGPU plot |
 

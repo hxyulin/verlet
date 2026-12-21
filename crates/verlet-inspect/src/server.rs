@@ -22,6 +22,14 @@ pub struct Request {
     pub query: Query,
     reply: oneshot::Sender<Job>,
 }
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("query", &self.query)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Request {
     pub fn respond(self, job: impl FnOnce() -> Result<Output, Error> + Send + 'static) {
         let _ = self.reply.send(Box::new(job));
@@ -36,6 +44,14 @@ pub struct Server {
     history: crate::HistoryStore,
     views: HashMap<ViewId, ShareId>,
 }
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("shared_views", &self.views.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Server {
     /// The wake callback must schedule a UI turn.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {

@@ -3,11 +3,13 @@ use crate::{
     change::{ChangeKind, Checked, Outcome, RecordedWrite},
 };
 use verlet_core::{
-    Acquisition, CallError, Capability, Catalog, ClockSource, Descriptor, Field, GapReason, Length,
-    Limits, Observed, Sample, ScalarType, Selector, Signature, Source, TargetId, Type, Value,
-    Watch, WatchEvent, WriteEvent,
+    CallError, Capability, Catalog, ClockSource, Descriptor, Field, GapReason, Length, Limits,
+    Observed, Sample, ScalarType, Selector, Signature, TargetId, Type, Value, Watch, WatchEvent,
+    WriteEvent,
 };
 
+/// Generated `verlet.v1` messages.
+#[allow(missing_docs)]
 pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/verlet.v1.rs"));
 }
@@ -20,7 +22,8 @@ use pb::{
 
 const BAD: Error = Error::Invalid("invalid Verlet declaration or value");
 
-fn describe(d: &Descriptor) -> pb::Descriptor {
+/// Encode a descriptor with its unit, limits and member order.
+pub fn describe(d: &Descriptor) -> pb::Descriptor {
     let mut out = pb::Descriptor {
         unit: d.unit.as_ref().map(ToString::to_string),
         limits: d.limits.map(|l| match l {
@@ -59,7 +62,11 @@ fn index(n: u64) -> Result<usize, Error> {
     n.try_into().map_err(|_| BAD)
 }
 
-fn descriptor(d: pb::Descriptor) -> Result<Descriptor, Error> {
+/// Decode a descriptor.
+///
+/// # Errors
+/// Rejects unknown kinds, units and missing members.
+pub fn descriptor(d: pb::Descriptor) -> Result<Descriptor, Error> {
     let ty = match d.kind.as_str() {
         "invocation" => Type::InvocationId,
         "array" => Type::Array {
@@ -100,21 +107,40 @@ fn descriptor(d: pb::Descriptor) -> Result<Descriptor, Error> {
     })
 }
 
+/// Encode a field path.
+pub fn select(path: &[Selector]) -> Vec<pb::Selector> {
+    path.iter()
+        .map(|s| pb::Selector {
+            step: Some(match s {
+                Selector::Field(name) => Step::Field(name.clone()),
+                Selector::Index(n) => Step::Index(*n as u64),
+            }),
+        })
+        .collect()
+}
+
+/// Decode a field path.
+///
+/// # Errors
+/// Rejects an empty step and an index beyond this platform's range.
+pub fn selection(path: Vec<pb::Selector>) -> Result<Vec<Selector>, Error> {
+    path.into_iter()
+        .map(|s| {
+            Ok(match s.step.ok_or(BAD)? {
+                Step::Field(name) => Selector::Field(name),
+                Step::Index(n) => Selector::Index(index(n)?),
+            })
+        })
+        .collect()
+}
+
+/// The declaration that opens a stream.
 pub fn start(target: &TargetId, w: &Watch, origin_json: Option<String>) -> Body {
     Body::Start(Box::new(pb::Declaration {
         target: target.to_string(),
         capability: w.capability().id.to_string(),
         path: w.capability().path.clone(),
-        selection: w
-            .selection()
-            .iter()
-            .map(|s| pb::Selector {
-                step: Some(match s {
-                    Selector::Field(name) => Step::Field(name.clone()),
-                    Selector::Index(n) => Step::Index(*n as u64),
-                }),
-            })
-            .collect(),
+        selection: select(w.selection()),
         binding: w.binding().id.to_string(),
         acquisition: w.acquisition().to_string(),
         clock: w.clock_source().to_string(),
@@ -125,6 +151,10 @@ pub fn start(target: &TargetId, w: &Watch, origin_json: Option<String>) -> Body 
     }))
 }
 
+/// Decode and validate a stream declaration.
+///
+/// # Errors
+/// Rejects invalid IDs, rates, descriptors and unknown names.
 pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
     let output = descriptor(d.output.ok_or(BAD)?)?;
     let id: verlet_core::CapabilityId = d.capability.parse().map_err(|_| BAD)?;
@@ -142,28 +172,11 @@ pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
         target: d.target.parse().map_err(|_| BAD)?,
         id,
         path: d.path,
-        selection: d
-            .selection
-            .into_iter()
-            .map(|s| {
-                Ok(match s.step.ok_or(BAD)? {
-                    Step::Field(name) => Selector::Field(name),
-                    Step::Index(n) => Selector::Index(index(n)?),
-                })
-            })
-            .collect::<Result<_, Error>>()?,
+        selection: selection(d.selection)?,
         binding: d.binding.parse().map_err(|_| BAD)?,
-        acquisition: match d.acquisition.as_str() {
-            "poll" => Acquisition::Poll,
-            "stream" => Acquisition::Stream,
-            _ => return Err(BAD),
-        },
+        acquisition: d.acquisition.parse().map_err(|_| BAD)?,
         clock: clock(&d.clock)?,
-        source: match d.source.as_str() {
-            "mock" => Source::Mock,
-            "memory" => Source::Memory,
-            _ => return Err(BAD),
-        },
+        source: d.source.parse().map_err(|_| BAD)?,
         rate_hz: d.rate_hz,
         descriptor: output,
         origin_json: d.origin_json,
@@ -171,15 +184,19 @@ pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
     })
 }
 
-fn clock(name: &str) -> Result<ClockSource, Error> {
-    match name {
-        "host" => Ok(ClockSource::Host),
-        "target" => Ok(ClockSource::Target),
-        _ => Err(BAD),
-    }
+/// Parse a clock domain name.
+///
+/// # Errors
+/// Rejects any name other than `host` and `target`.
+pub fn clock(name: &str) -> Result<ClockSource, Error> {
+    name.parse().map_err(|_| BAD)
 }
 
-fn encode(v: &Value, d: &Descriptor) -> pb::Value {
+/// Encode a value that its descriptor accepts.
+///
+/// # Panics
+/// Panics if the value does not have the descriptor's shape.
+pub fn encode(v: &Value, d: &Descriptor) -> pb::Value {
     let data = match v {
         Value::F32(x) => Data::Real(*x),
         Value::Bool(x) => Data::Boolean(*x),
@@ -213,7 +230,11 @@ fn encode(v: &Value, d: &Descriptor) -> pb::Value {
     pb::Value { data: Some(data) }
 }
 
-fn decode(v: pb::Value, d: &Descriptor) -> Result<Value, Error> {
+/// Decode a value at the descriptor's exact widths.
+///
+/// # Errors
+/// Rejects a value outside the descriptor's shape or range.
+pub fn decode(v: pb::Value, d: &Descriptor) -> Result<Value, Error> {
     use ScalarType as S;
     Ok(match (&d.ty, v.data.ok_or(BAD)?) {
         (Type::Scalar(S::F32), Data::Real(x)) => Value::F32(x),
@@ -250,6 +271,7 @@ fn decode(v: pb::Value, d: &Descriptor) -> Result<Value, Error> {
     })
 }
 
+/// Encode one sample or gap.
 pub fn frame(event: &WatchEvent, d: &Descriptor) -> Frame {
     let (sequence, source_time_us, body) = match event {
         WatchEvent::Sample(s) => (s.sequence, s.time_us, Body::Sample(encode(&s.value, d))),
@@ -279,6 +301,10 @@ pub fn frame(event: &WatchEvent, d: &Descriptor) -> Frame {
     }
 }
 
+/// Decode one sample or gap.
+///
+/// # Errors
+/// Rejects other frame bodies, empty gaps and unknown gap codes.
 pub fn event(body: Body, d: &Descriptor, sequence: u64, time_us: u64) -> Result<WatchEvent, Error> {
     Ok(match body {
         Body::Sample(v) => WatchEvent::Sample(Sample {
@@ -321,6 +347,7 @@ fn observed(r: pb::Reading, d: &Descriptor) -> Result<Observed, Error> {
     })
 }
 
+/// Encode one journal entry.
 pub fn journal(event: &WriteEvent) -> Event {
     let body = match event {
         WriteEvent::Missed { sequence, count } => Note::Missed(pb::MissedWrites {

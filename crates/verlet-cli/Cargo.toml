@@ -13,13 +13,14 @@ name = "verlet"
 path = "src/main.rs"
 
 [features]
-mock = ["verlet-core/mock"]
+mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 tokio.workspace = true
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
+verlet-daemon.workspace = true
 ctrlc.workspace = true
 clap.workspace = true
 serde_json.workspace = true
@@ -28,6 +29,7 @@ verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 [dev-dependencies]
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
+verlet-daemon = { workspace = true, features = ["mock"] }
 
 [lints]
 workspace = true

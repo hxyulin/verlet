@@ -246,7 +246,8 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         origins.insert(signal.id.clone(), origin);
         signals.push(signal);
     }
-    let layout = memory.layout(target, signals)?;
+    let declared = matches!(cli.command, Command::Attach { .. }).then(|| signals.clone());
+    let layout = memory.layout(target.clone(), signals)?;
     match &cli.command {
         Command::Targets { json } => {
             let target = layout.target();
@@ -286,11 +287,16 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 layout.validate_request(key, path(&args.select), Some(args.options.options()))?;
             }
         }
+        // The layout above is the whole request. The service checks it again.
+        Command::Attach { .. } => {}
         Command::Desktop(_)
         | Command::Mcp
         | Command::Replay(_)
         | Command::Probes { .. }
-        | Command::Symbols { .. } => {
+        | Command::Symbols { .. }
+        | Command::Detach { .. }
+        | Command::Sessions { .. }
+        | Command::Daemon { .. } => {
             unreachable!("handled before layout validation")
         }
     }
@@ -301,6 +307,17 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let mode = hw.attach.unwrap_or_default();
     if super::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
+    }
+    if let (Command::Attach { json }, Some(signals)) = (&cli.command, declared) {
+        let swd = verlet_daemon::Swd {
+            target,
+            chip: chip.to_owned(),
+            probe,
+            speed,
+            mode,
+            signals,
+        };
+        return super::service::attach(verlet_daemon::Attach::Swd(swd), *json, out);
     }
     let runtime = Runtime::new();
     runtime.attach_probe(layout, probe, speed, mode)?;

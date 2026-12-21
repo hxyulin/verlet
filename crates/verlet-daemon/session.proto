@@ -1,0 +1,239 @@
+syntax = "proto3";
+package verlet.session.v1;
+
+import "recording.proto";
+
+// Every message travels as a little-endian u32 length followed by its bytes.
+// The client sends Hello, then Requests. The daemon sends Welcome, then Messages.
+
+message Hello {
+  // "verlet.session.v1". The daemon closes the connection on any other value.
+  string protocol = 1;
+  string build = 2;
+}
+
+// Sent even on a protocol mismatch, so the client can name the running daemon.
+message Welcome {
+  string protocol = 1;
+  string build = 2;
+  // Random for each daemon start. Session IDs from another instance are unknown.
+  string instance = 3;
+}
+
+message SessionRef {
+  string instance = 1;
+  uint64 number = 2;
+}
+
+message Request {
+  // Chosen by the client and returned in the Reply.
+  uint64 id = 1;
+  oneof body {
+    Sessions sessions = 2;
+    Attach attach = 3;
+    Detach detach = 4;
+    Open open = 5;
+    Close close = 6;
+    GetCatalog catalog = 7;
+    Read read = 8;
+    ReadMany read_many = 9;
+    Watch watch = 10;
+    Unwatch unwatch = 11;
+  }
+}
+
+message Sessions {}
+
+message Attach {
+  // "private" or "user".
+  string access = 1;
+  // Let the attachment outlive this connection. Requires "user".
+  bool keep = 2;
+  oneof target {
+    Mock mock = 3;
+    Swd swd = 4;
+  }
+}
+
+// A target the daemon builds itself. Only "demo" exists.
+message Mock { string name = 1; }
+
+// Memory declarations. The daemon validates them again before opening USB.
+message Swd {
+  string target = 1;
+  string chip = 2;
+  string probe = 3;
+  // Absent tries 4000, 2000, 1000 and 400 kHz.
+  optional uint32 speed_khz = 4;
+  // "mem-ap" or "debug".
+  string mode = 5;
+  repeated MemorySignal signals = 6;
+}
+
+message MemorySignal {
+  string id = 1;
+  uint64 address = 2;
+  // u8, u16, u32, i8, i16, i32, f32 or bool.
+  string type = 3;
+  repeated sint32 deref_offsets = 4;
+  optional string unit = 5;
+  // Absent for read only.
+  optional uint32 max_rate_hz = 6;
+}
+
+message Detach {
+  SessionRef session = 1;
+  bytes token = 2;
+}
+
+message Open {
+  SessionRef session = 1;
+  // Required for a private session that this connection did not attach.
+  bytes token = 2;
+}
+
+message Close { uint64 handle = 1; }
+message GetCatalog { uint64 handle = 1; }
+
+message Read {
+  uint64 handle = 1;
+  string capability = 2;
+  repeated verlet.v1.Selector selection = 3;
+}
+
+// Independent reads that may share a transfer and a timestamp.
+message ReadMany {
+  uint64 handle = 1;
+  repeated string capabilities = 2;
+}
+
+message Watch {
+  uint64 handle = 1;
+  string capability = 2;
+  repeated verlet.v1.Selector selection = 3;
+  uint32 rate_hz = 4;
+  optional string binding = 5;
+  optional string clock = 6;
+}
+
+message Unwatch { uint64 watch = 1; }
+
+message Message {
+  oneof body {
+    Reply reply = 1;
+    Events events = 2;
+    End end = 3;
+  }
+}
+
+message Reply {
+  uint64 id = 1;
+  oneof body {
+    verlet.v1.Failure error = 2;
+    Done done = 3;
+    SessionList sessions = 4;
+    Attached attached = 5;
+    Opened opened = 6;
+    Catalog catalog = 7;
+    Readings readings = 8;
+    Watching watching = 9;
+  }
+}
+
+message Done {}
+
+message Target {
+  string id = 1;
+  string device = 2;
+  string interface = 3;
+  string transport = 4;
+}
+
+message SessionInfo {
+  SessionRef session = 1;
+  Target target = 2;
+  // "running" or "closing".
+  string state = 3;
+  string access = 4;
+  bool keep = 5;
+}
+
+message SessionList { repeated SessionInfo sessions = 1; }
+
+message Attached {
+  SessionRef session = 1;
+  // 16 random bytes. Opens a private session from another connection.
+  bytes token = 2;
+  Target target = 3;
+}
+
+message Opened {
+  // Names this connection's catalog snapshot in later requests.
+  uint64 handle = 1;
+  Target target = 2;
+}
+
+message Catalog { repeated Capability capabilities = 1; }
+
+message Capability {
+  string id = 1;
+  string path = 2;
+  repeated string roles = 3;
+  repeated Signature operations = 4;
+  repeated Binding bindings = 5;
+}
+
+message Signature {
+  // read, subscribe, write or invoke.
+  string operation = 1;
+  verlet.v1.Descriptor input = 2;
+  verlet.v1.Descriptor output = 3;
+}
+
+message Binding {
+  string id = 1;
+  string source = 2;
+  string operation = 3;
+  // unknown, unsupported, blocked or available.
+  string status = 4;
+  string reason = 5;
+  Subscription subscription = 6;
+}
+
+message Subscription {
+  string acquisition = 1;
+  string clock = 2;
+  uint32 max_rate_hz = 3;
+}
+
+message Reading {
+  string capability = 1;
+  string binding = 2;
+  string source = 3;
+  string clock = 4;
+  uint64 time_us = 5;
+  repeated verlet.v1.Selector selection = 6;
+  // Describes the selected value.
+  verlet.v1.Descriptor output = 7;
+  verlet.v1.Value value = 8;
+}
+
+message Readings { repeated Reading items = 1; }
+
+message Watching {
+  // Tags the Events and End messages of this watch. Never reused on a connection.
+  uint64 watch = 1;
+  verlet.v1.Declaration declaration = 2;
+}
+
+// Samples and gaps in order. Frames carry no start or finish body.
+message Events {
+  uint64 watch = 1;
+  repeated verlet.v1.Frame frames = 2;
+}
+
+// The watch has ended. An absent error means it completed.
+message End {
+  uint64 watch = 1;
+  verlet.v1.Failure error = 2;
+}

@@ -10,6 +10,11 @@ The desktop holds one for all tabs. Each live CLI command creates one and
 shuts it down on exit. Two processes cannot share a probe. A recording stops
 when its desktop closes. A browser cannot open a probe through probe-rs.
 
+The [first slice](#first-slice) is built in
+[`verlet-daemon`](../crates/verlet-daemon/src/lib.rs) and the CLI. The
+[guide](guide.md#share-a-session-between-cli-processes) shows the commands.
+Everything after it is still a proposal.
+
 ## Decisions
 
 | Question | Decision |
@@ -128,9 +133,12 @@ buffer sizes.
 - **Hello.** Both sides send the protocol version. The daemon adds its
   instance UUID and build version. On a mismatch the client reports the
   running daemon's version and leaves the process alone.
-- **Start on demand.** A client that finds no listener starts `verletd`
-  and retries. A lock file beside the socket decides between two starters
-  and lets a new daemon remove a stale socket.
+- **Start on demand.** `verlet attach` starts the service when it finds no
+  listener, then retries for five seconds. It runs its own binary as
+  `verlet daemon`, so the client and the service always have the same
+  build. `verletd` is the same service as a standalone binary. A lock file
+  beside the socket decides between two starters and lets a new daemon
+  remove a stale socket. The loser exits with status 0.
 - **Frames.** Stream declarations, samples, gaps and write events reuse
   `Declaration`, `Value`, `Gap` and `Event` from `verlet.v1`. A live stream,
   a file and a browser stream then share one typed encoding with exact
@@ -147,9 +155,11 @@ buffer sizes.
 The client mirrors core methods including
 `Client::sessions` and `open`, `Session::discovery`, `read`, `read_many`,
 `watch_with`, `write`, `write_checked`, `invoke` and `write_journal`,
-`Watch::poll` and `recv_timeout`. Events and errors use the core types
-`WatchEvent`, `WriteEvent` and `Error`. Keep I/O behind one small
-byte-frame transport so a WebSocket can replace the socket.
+`Watch::poll` and `recv_timeout`. Events use the core types `WatchEvent`
+and `WriteEvent`. An error is the stable code and the message of the core
+error that the daemon saw, because the core error type has no public
+constructor. Keep I/O behind one small byte-frame transport so a WebSocket
+can replace the socket.
 
 ## Writes, parameters and the journal
 
@@ -231,6 +241,45 @@ verlet detach <id>
 
 Defer writes, journal access, recording, adding probe signals, desktop
 changes, MCP and network listeners.
+
+### As built
+
+The schema is [`session.proto`](../crates/verlet-daemon/session.proto),
+package `verlet.session.v1`. Each message is a little-endian `u32` length
+and a Protobuf body. A request is at most 1 MiB and a reply or stream
+message at most 4 MiB.
+
+| Limit | Value | When it is reached |
+| --- | --- | --- |
+| Connections | 64 | The daemon closes the new connection. |
+| Requests in flight per connection | 8 | The request fails with `busy`. |
+| Open sessions per connection | 64 | `open` fails with `busy`. |
+| Watches per connection | 64 | `watch` fails with `busy`. |
+| Stream messages queued per connection | 32 | The drain thread stops taking frames. The core cursor of that reader falls behind and reports a `buffer_overrun` gap. |
+| Frames queued per watch in the client | 1024 | The client drops the newest frames and reports one `buffer_overrun` gap. |
+| Idle exit | 10 s | The daemon exits when it has no session, no connection and no attach in progress. |
+
+The client reserves one queue slot for each open handle and watch before
+requesting it. Drop uses that slot to send the release without waiting.
+The daemon processes releases in order even when all request workers are busy.
+A full client queue rejects new work with `busy`. A panicking request worker
+returns `internal_error`. An unrecognized request returns `unsupported_request`
+and identifies the daemon build.
+
+Replies go ahead of stream messages on a connection, so a full stream
+queue cannot delay a reply. No queue grows without a bound.
+
+- A session ID is the daemon instance UUID, a hyphen and the attachment
+  number. `verlet attach` creates a `user` session with `keep`, because the
+  command exits as soon as it has printed the ID.
+- `VERLET_DAEMON_ENDPOINT` names another socket in the same directory. The
+  tests use it so they never meet the daemon of the user.
+- `verlet attach` takes the mock or an exact SWD layout. ELF options stay
+  with the in-process commands until the daemon can add probe signals.
+- `Server::use_fake_probes`, behind the `mock` feature, serves SWD
+  attachments from the simulated core of probe-rs. The tests use it. No
+  test opens USB.
+- The Windows named-pipe endpoint has not run on Windows yet.
 
 ## Later steps
 
@@ -329,9 +378,10 @@ gains a target application time. The wire carries journal entries as
 
 ## Open questions
 
-1. **Packaging.** A separate `verletd` binary, or a hidden mode of the
-   `verlet` and `verlet-desktop` binaries. The desktop bundle must be able
-   to start the daemon without the CLI installed.
+1. **Packaging.** The CLI starts the service from its own binary, and
+   `verletd` exists for a supervisor. The desktop bundle must be able to
+   start the daemon without the CLI installed. Decide whether it ships
+   `verletd` or gets a hidden mode of its own.
 2. **Default.** Whether the desktop ever uses the daemon by default, and
    what it does when the daemon fails to start.
 3. **Detached recordings.** Whether **Record** in the desktop may outlive

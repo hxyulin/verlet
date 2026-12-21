@@ -1,4 +1,5 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
+mod acquire;
 mod analysis;
 mod charts;
 mod hardware;
@@ -11,8 +12,10 @@ mod plot;
 mod reader;
 mod reference;
 mod rig;
+mod scope;
 mod sharing;
 mod states;
+mod trigger;
 mod view;
 mod workspace;
 
@@ -274,6 +277,10 @@ impl Desk {
 
     fn refresh(&mut self) {
         self.pump.acknowledge();
+        // A background tab captures too. Its own rows refresh when selected.
+        for tab in &mut self.tabs {
+            tab.work.settle_trigger();
+        }
         if let Some(tab) = self.tabs.get_mut(self.current) {
             for row in &mut tab.work.rows {
                 row.refresh();

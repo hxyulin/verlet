@@ -166,6 +166,10 @@ impl Row {
     pub fn running(&self) -> bool {
         self.buffer.is_some()
     }
+    /// The history this row's reader fills while it runs.
+    pub fn buffer(&self) -> Option<&Buffer> {
+        self.buffer.as_ref()
+    }
     pub fn visible(&self) -> &Snapshot {
         self.frozen.as_ref().unwrap_or(&self.live)
     }
@@ -201,6 +205,7 @@ impl Row {
 pub struct Workspace {
     pub session: Session,
     pub board: Option<Arc<crate::hardware::Board>>,
+    pub trigger: Box<crate::scope::Scope>,
     pub id: SessionId,
     pub nodes: Vec<Node>,
     pub rows: Vec<Row>,
@@ -218,6 +223,7 @@ impl Workspace {
         Ok(Self {
             id: session.id().ok_or("Expected a managed session")?,
             board: None,
+            trigger: Default::default(),
             nodes: discover(&session),
             session,
             rows: vec![],

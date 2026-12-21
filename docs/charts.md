@@ -162,6 +162,111 @@ peak. Each needs at least 3 dB prominence, 32 times the median non-DC
 density and at least 0.1% of the strongest peak's density. Unrelated tones
 can also meet this test. A lone peak leaves the fundamental unconfirmed.
 
+## Capture on a trigger
+
+A live tab holds one single-shot trigger. It waits for a watched signal to
+cross a level, keeps a set time before and after that sample for every
+watch on the same clock, then freezes the tab on the result.
+
+Try it on the demo. The speed crosses 10 rad/s upward every two seconds.
+
+```sh
+cargo run -p verlet-desktop --features mock --locked
+```
+
+1. Select the `state.speed` legend name and choose **Trigger…**.
+2. Enter level `10` and hysteresis `0.5`. Keep 200 ms before and 800 ms
+   after. Choose **Arm**. The charts keep following live data.
+3. At the next crossing the strip shows **Collecting**, then **Triggered**
+   with the source time of the trigger sample. The tab freezes on the
+   captured window and a vertical marker shows that sample in every chart
+   on the clock.
+4. **Live** resumes and restores the earlier time span. **Show capture**
+   returns to the window. **Rearm** leaves the capture and waits for the
+   next crossing. **Clear** drops the capture.
+
+**Stop** disarms a waiting trigger. During collection it keeps what has
+arrived. If you froze the view yourself before the trigger fired, your view
+stays and the strip offers **Show capture**. A tab in the background
+captures and freezes without being selected. Replay and offline tabs have
+no trigger. Workspace files store neither the settings nor the capture.
+
+### What fires the trigger
+
+- A rising edge needs one sample at or below level minus hysteresis. It
+  fires on the first later sample at or above the level. A falling edge
+  needs a sample at or above level plus hysteresis and fires at or below
+  the level. A blank hysteresis is zero.
+- The hysteresis is one-sided. [Frequency](#find-oscillations) uses a band
+  on both sides of its level and confirms a crossing at the far limit.
+- The trigger time is the timestamp of the sample that fired. Verlet does
+  not interpolate between samples. The signal crossed after the previous
+  sample and no later than this one.
+- A gap, an invalid or non-finite value and a skipped sequence number all
+  cancel the approach. The trigger never fires across lost samples. The
+  next crossing needs a new sample beyond the hysteresis limit.
+- Integer signals compare exactly, including counters above 2⁵³. A bool
+  has no level. Rising fires on the first true after a false.
+- Samples received before **Arm** are history. They can fill the window
+  before the trigger but cannot start an approach.
+
+### What the capture holds
+
+- Every watch that was running on the trigger's clock at **Arm**. The
+  capture reads the histories the desktop already keeps. It adds no watch,
+  changes no rate and sends no read. Watches on the other clock freeze as
+  they do with **Freeze**.
+- Events with a source time from the trigger time minus **Before** through
+  the trigger time plus **After**, both inclusive. Samples that share the
+  first or last timestamp are all kept. The bounds stop at zero and at the
+  end of the clock. Gaps stay where they happened.
+- Each trace completes when that stream delivers an observation past the
+  end of the window. Verlet compares source timestamps only, so late or
+  batched delivery of one stream does not change what another keeps.
+- **Before** plus **After** can be at most 10 s, and at most 10,000
+  events at the watch rate. A burst beyond that keeps the first 10,000
+  events of a trace.
+- Formulas recalculate from the captured inputs. Measure, Analyze and the
+  [desktop snapshot](desktop-ipc.md) read the frozen window as usual.
+
+The strip names every trace that is incomplete and why.
+
+| Note | Meaning |
+| --- | --- |
+| history starts late | The watch started, or its history was cut, after the window began |
+| stream ended, stream failed | The stream finished inside the window |
+| watch stopped | The watch was stopped, removed or replaced with another rate or binding |
+| stopped early | You chose **Stop** before this stream passed the end of the window |
+| cut at 10000 events | The window held more events than one history keeps |
+| history overrun | The history dropped events before the capture read them |
+
+A stream that goes silent never passes the end of its window. The strip
+shows **Waiting for** with its name until you choose **Stop**. A trigger
+whose own watch stops, is replaced or ends before firing disarms and says so.
+
+### Implementation
+
+The [detector](../crates/verlet-desktop/src/trigger.rs) is a pure function
+of one stream's events. The [capture](../crates/verlet-desktop/src/acquire.rs)
+aligns to an anchor, which is a time on one source clock. It does not
+depend on the detector, so another feature can start one from its own
+anchor. The
+[display pump](../crates/verlet-desktop/src/reader.rs) advances both after
+each pass over its readers, with a cursor into each bounded history. The
+result does not depend on frame timing, batch size or the selected tab.
+The [tab state](../crates/verlet-desktop/src/scope.rs) freezes on immutable
+snapshots with a new generation and reuses the pinned time for the marker.
+
+```sh
+cargo test -p verlet-desktop --features mock --locked trigger
+cargo test -p verlet-desktop --features mock --locked acquire
+cargo test -p verlet-desktop --features mock --locked scope
+cargo test -p verlet-desktop --features mock --locked native_controls_for_triggers -- --ignored
+```
+
+Either-slope, state and expression conditions, normal and auto modes, a
+level line on the chart and control from the CLI and MCP remain future work.
+
 ## Equations, transforms and scripts
 
 [Trace transforms](desktop.md#transform-a-trace) work on live and recorded

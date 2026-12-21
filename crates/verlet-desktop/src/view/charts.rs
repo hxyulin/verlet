@@ -10,6 +10,7 @@ mod reference;
 mod rig;
 mod snapshot;
 mod states;
+mod trigger;
 use super::{
     C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style, toggle,
 };
@@ -342,6 +343,7 @@ impl<'a> Board<'a> {
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
             root = root.child(small(error.clone()).padding_x(16.).color(C::Danger));
         }
+        root = root.children(self.trigger_strip(cx));
         if let Some(selection) = &book.selection {
             root = root.child(self.strip(selection, cx));
             if selection.more {

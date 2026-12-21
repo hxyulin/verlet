@@ -377,6 +377,7 @@ impl Board<'_> {
                     .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
                     .on_click(cx.listener(move |app, _, cx| app.analyze(Some((id, signal)), cx))),
             )
+            .children(self.trigger_item(cx, signal))
             .child(
                 quiet("Transform…")
                     .key("transform")

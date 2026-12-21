@@ -1,4 +1,5 @@
 //! One fair consumer for the desktop. Core workers still own all acquisition.
+use crate::acquire::Job;
 use std::{
     collections::VecDeque,
     sync::{
@@ -30,7 +31,7 @@ pub struct History {
 }
 
 impl History {
-    fn push(&mut self, event: WatchEvent) {
+    pub fn push(&mut self, event: WatchEvent) {
         let earliest = time(&event).saturating_sub(WINDOW_US);
         while self.events.len() >= LIMIT || self.events.front().is_some_and(|e| time(e) < earliest)
         {
@@ -79,36 +80,64 @@ impl Reader {
     }
 }
 
+enum Task {
+    Read(Box<Reader>),
+    // The tab owns the job. Dropping it there cancels it here.
+    Capture(Weak<Mutex<Job>>),
+}
+
 pub struct Pump {
-    sender: Option<mpsc::Sender<Reader>>,
+    sender: Option<mpsc::Sender<Task>>,
     pending: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Pump {
     pub fn new(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Reader>();
+        let (tx, rx) = mpsc::channel::<Task>();
         let pending = Arc::new(AtomicBool::new(false));
         let flag = pending.clone();
         let worker = thread::Builder::new()
             .name("verlet-display".into())
             .spawn(move || {
                 let mut readers = Vec::new();
+                let mut jobs = Vec::new();
                 let mut changed = false;
                 let mut last = Instant::now();
                 loop {
-                    if readers.is_empty() && !changed {
+                    let first = if readers.is_empty() && jobs.is_empty() && !changed {
                         let Ok(first) = rx.recv() else { break };
-                        readers.push(first);
+                        Some(first)
                     } else {
                         match rx.recv_timeout(Duration::from_millis(8)) {
-                            Ok(reader) => readers.push(reader),
+                            Ok(task) => Some(task),
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        }
+                    };
+                    for task in first.into_iter().chain(rx.try_iter()) {
+                        match task {
+                            Task::Read(reader) => readers.push(*reader),
+                            Task::Capture(job) => jobs.push(job),
                         }
                     }
-                    readers.extend(rx.try_iter());
+                    // A capture reads the histories after every reader has
+                    // drained. Keep each one alive until then, so a stream
+                    // that ends in this pass still hands over its last events.
+                    let held: Vec<_> = readers
+                        .iter()
+                        .filter(|_| !jobs.is_empty())
+                        .filter_map(|r| r.buffer.upgrade())
+                        .collect();
                     readers.retain_mut(|r| r.drain(&mut changed));
+                    jobs.retain(|job: &Weak<Mutex<Job>>| {
+                        job.upgrade().is_some_and(|job| {
+                            let mut job = job.lock().expect("trigger job poisoned");
+                            changed |= job.advance();
+                            !job.finished()
+                        })
+                    });
+                    drop(held);
                     if changed && last.elapsed() >= Duration::from_millis(16) {
                         if !flag.swap(true, Ordering::AcqRel) && !wake() {
                             break;
@@ -131,12 +160,22 @@ impl Pump {
             watch,
             buffer: Arc::downgrade(&buffer),
         };
+        self.send(Task::Read(Box::new(reader)))?;
+        Ok(buffer)
+    }
+
+    /// Advance this job after each pass over the readers, until it finishes
+    /// or its owner drops it. A job reads histories. It never adds a reader.
+    pub fn capture(&self, job: &Arc<Mutex<Job>>) -> Result<(), String> {
+        self.send(Task::Capture(Arc::downgrade(job)))
+    }
+
+    fn send(&self, task: Task) -> Result<(), String> {
         self.sender
             .as_ref()
             .expect("live display sender")
-            .send(reader)
-            .map_err(|_| "Display reader stopped".to_string())?;
-        Ok(buffer)
+            .send(task)
+            .map_err(|_| "Display reader stopped".to_string())
     }
 
     pub fn pending(&self) -> bool {

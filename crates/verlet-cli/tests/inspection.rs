@@ -15,15 +15,15 @@ const BIN: &str = env!("CARGO_BIN_EXE_verlet");
 
 #[test]
 fn cli_and_both_mcp_versions_inspect_the_same_share() {
-    let mut server = Server::default();
     let (tx, rx) = mpsc::channel();
-    let grant = server
-        .share(move || {
-            let _ = tx.send(());
-        })
-        .unwrap();
-    let share_id = grant.id();
+    let wake = tx.clone();
+    let mut server = Server::start(move || {
+        let _ = wake.send(true);
+    })
+    .unwrap();
     let view_id = Default::default();
+    server.sync_views([view_id]);
+    let share_id = server.share_id(view_id).unwrap();
     let chart = Chart {
         id: 7,
         title: "Motor".into(),
@@ -59,7 +59,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     );
     let capture_id = server.history().retain(share_id, &chart, data).unwrap();
     let worker = thread::spawn(move || {
-        while rx.recv_timeout(Duration::from_secs(10)).is_ok() {
+        while let Ok(true) = rx.recv_timeout(Duration::from_secs(10)) {
             while let Some(request) = server.next_request() {
                 let query = request.query.clone();
                 let history = server.history();
@@ -246,7 +246,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         drop(input);
         assert!(child.wait().unwrap().success());
     }
-    drop(grant);
+    tx.send(false).unwrap();
     worker.join().unwrap();
 }
 

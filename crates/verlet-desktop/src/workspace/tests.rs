@@ -299,16 +299,20 @@ fn native_controls_for_workspaces() {
             .any(|(_, node)| node.label() == Some("Disconnect")
                 && node.supports_action(rxui::accesskit::Action::Click))
     );
-    assert!(
-        published
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Share this tab locally")
-                && node.supports_action(rxui::accesskit::Action::Click))
+    assert!(published.nodes.iter().any(|(_, node)| node.label()
+        == Some("Share all tabs locally · Off")
+        && node.supports_action(rxui::accesskit::Action::Click)));
+    assert_eq!(
+        ui.semantics("share-desktop").unwrap().unwrap().checked,
+        Some(rxui::Checked::False)
     );
-    assert!(ui.click("share-tab").unwrap());
-    assert!(ui.click("confirm-share").unwrap());
-    assert!(ui.read(|d| d.selected_grant().is_some()));
+    assert!(ui.click("share-desktop").unwrap());
+    assert!(ui.read(|d| d.inspection.is_some()));
+    assert_eq!(
+        ui.semantics("share-desktop").unwrap().unwrap().checked,
+        Some(rxui::Checked::True)
+    );
+    assert!(ui.click("cancel-workspace").unwrap());
     ui.render().unwrap();
     let shared = rxui::AccessKitTree::new()
         .update(ui.ui(), "Verlet", 1.)
@@ -318,11 +322,11 @@ fn native_controls_for_workspaces() {
         shared
             .nodes
             .iter()
-            .any(|(_, node)| node.label().is_some_and(|s| s.contains("Shared")))
+            .any(|(_, node)| node.label() == Some("Workspace · Sharing"))
     );
     assert!(ui.click("workspace").unwrap());
-    assert!(ui.click("share-tab").unwrap());
-    assert!(ui.read(|d| d.selected_grant().is_none()));
+    assert!(ui.click("share-desktop").unwrap());
+    assert!(ui.read(|d| d.inspection.is_none()));
     assert_eq!(
         ui.semantics("appearance-System").unwrap().unwrap().checked,
         Some(rxui::Checked::True)

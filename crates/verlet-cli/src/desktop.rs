@@ -58,7 +58,7 @@ impl Action {
                 if list.views.is_empty() {
                     writeln!(
                         out,
-                        "No shared tabs. Choose Workspace → Share this tab locally."
+                        "No shared tabs. Open a tab and enable Workspace → Share all tabs locally."
                     )?;
                 }
                 for v in list.views {

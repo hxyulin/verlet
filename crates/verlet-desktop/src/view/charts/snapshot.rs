@@ -495,8 +495,10 @@ mod tests {
             .unwrap();
         assert_eq!(readout.time_us, 30);
         assert!(desk.active().work.frozen);
-        let grant = desk.inspection.share(|| {}).unwrap();
-        let store = desk.inspection.history();
+        let mut server = verlet_inspect::Server::start(|| {}).unwrap();
+        server.sync_views([id]);
+        let share_id = server.share_id(id).unwrap();
+        let store = server.history();
         let mut hidden = verlet_inspect::ChartHistory::default();
         let hidden_snapshot = desk
             .draft_snapshot(id, Some(chart.0))
@@ -504,7 +506,7 @@ mod tests {
             .summarize(Some(&mut hidden));
         assert_eq!(
             store
-                .retain(grant.id(), &hidden_snapshot.charts[0], hidden)
+                .retain(share_id, &hidden_snapshot.charts[0], hidden)
                 .unwrap_err()
                 .code,
             verlet_inspect::Code::TraceUnavailable
@@ -514,12 +516,10 @@ mod tests {
         desk.active().work.follow();
         let mut history = verlet_inspect::ChartHistory::default();
         let frozen = draft.summarize(Some(&mut history));
-        let capture_id = store
-            .retain(grant.id(), &frozen.charts[0], history)
-            .unwrap();
+        let capture_id = store.retain(share_id, &frozen.charts[0], history).unwrap();
         let events = store
             .query(verlet_inspect::HistoryQuery {
-                share_id: grant.id(),
+                share_id,
                 capture_id,
                 chart_id,
                 key: trace.key.clone(),

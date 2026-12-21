@@ -86,8 +86,7 @@ pub struct ChartHistory {
     bytes: usize,
 }
 impl ChartHistory {
-    /// Add one populated window in source order. Withhold host diagnostics
-    /// before accounting for or retaining any strings.
+    /// Add one populated window in source order, accounting for diagnostic strings.
     pub fn push(
         &mut self,
         key: &str,
@@ -106,8 +105,7 @@ impl ChartHistory {
             return;
         }
         let mut values = Vec::with_capacity(count);
-        for mut event in events {
-            event.withhold_diagnostic();
+        for event in events {
             self.bytes += match &event.event {
                 Event::Gap { code, reason, .. } => code.capacity() + reason.capacity(),
                 Event::Invalid { reason } => reason.capacity(),
@@ -216,7 +214,7 @@ impl Store {
     }
 }
 
-/// Shared by the listener and its workers. A grant must still be active
+/// Shared by the listener and its workers. The tab must still be shared
 /// when a worker publishes a capture, even if it was valid at dispatch.
 #[derive(Clone, Default)]
 pub struct HistoryStore(Arc<Mutex<Store>>);
@@ -280,7 +278,7 @@ impl HistoryStore {
         });
         Ok(id)
     }
-    /// Read only the original grant's capture, never a replacement chart.
+    /// Read only the capture belonging to this tab and sharing interval.
     pub fn query(&self, q: HistoryQuery) -> Result<History, Error> {
         let mut store = self.0.lock().expect("history lock poisoned");
         if !store.active.contains(&q.share_id) {
@@ -366,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_bounds_keep_ties_breaks_and_redacted_diagnostics_in_order() {
+    fn closed_bounds_keep_ties_breaks_and_diagnostics_in_order() {
         let (store, mut q) = fixture(vec![
             sample(5),
             sample(10),
@@ -375,13 +373,13 @@ mod tests {
                 event: Event::Gap {
                     code: "sample_gap".into(),
                     count: u64::MAX,
-                    reason: "private".into(),
+                    reason: "missed deadline".into(),
                 },
             },
             Observation {
                 time_us: 10,
                 event: Event::Invalid {
-                    reason: "private".into(),
+                    reason: "invalid sample".into(),
                 },
             },
             Observation {
@@ -397,7 +395,7 @@ mod tests {
         assert_eq!(result.events[0], sample(10));
         assert!(result.truncated && result.pending && !result.limited);
         let json = serde_json::to_string(&result).unwrap();
-        assert!(!json.contains("private"));
+        assert!(json.contains("missed deadline") && json.contains("invalid sample"));
         assert!(json.contains("\"18446744073709551615\""));
         assert_eq!(serde_json::from_str::<History>(&json).unwrap(), result);
         q.limit = 3;

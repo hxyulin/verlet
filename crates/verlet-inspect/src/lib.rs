@@ -1,4 +1,4 @@
-//! Read-only, local inspection of explicitly shared desktop views.
+//! Read-only, local inspection of all tabs on a shared desktop.
 mod client;
 mod history;
 pub use history::{
@@ -15,7 +15,7 @@ pub mod snapshot;
 
 pub use client::Client;
 use serde::{Deserialize, Serialize};
-pub use server::{Grant, Request, Server};
+pub use server::{Request, Server};
 use std::{fmt, io, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
@@ -24,7 +24,7 @@ const MAX_REQUEST: usize = 16 * 1024;
 const MAX_REPLY: usize = 1024 * 1024;
 const VERSION: &str = "verlet.inspect.v1";
 
-/// A fresh identifier for one sharing interval, independent of the tab ID.
+/// A tab's address for one desktop sharing interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ShareId(uuid::Uuid);

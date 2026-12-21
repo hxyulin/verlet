@@ -4,24 +4,23 @@ Inspect the same chart that an operator sees while the desktop keeps its
 probe connection. The CLI and MCP adapter read the desktop model. They
 cannot open files, attach probes, change polling, edit charts or write memory.
 
-## Share one tab
+## Share the desktop
 
-Choose **Workspace → Share this tab locally → Start sharing** in a live,
-replay or offline tab. Look for **Shared** in its title. Sharing follows
-that tab across focus changes. Other tabs stay private, even on the same
-session.
+Sharing starts off. Turn on **Workspace → Share all tabs locally** once.
+The toolbar shows **Workspace · Sharing**. This covers every live, replay
+and offline tab in this desktop instance, including tabs you open later.
+There are no per-request prompts.
 
-**Any local application running as your user can read shared tabs.**
-An assistant may forward data to its provider. This includes names,
-formulas, visible chart history and watch values, including new watches.
-Freezing a chart still exposes the latest watch values. Use
-[Copy snapshot](desktop.md#share-a-desktop-snapshot) for a one-time export
-you can review first.
+**Any local application running as your user can read all open tabs.**
+This includes formulas, visible chart history, diagnostics and latest
+watch values, even when charts are frozen. An assistant may forward data
+to its provider. For a one-time export you can review first, use
+[Copy snapshot](desktop.md#share-a-desktop-snapshot).
 
-Choose **Workspace → Stop sharing** to revoke access. Closing the tab,
-replacing its document or quitting the desktop also ends sharing. Reopening
-a workspace starts private. Each new share gets a different `share_id`.
-Revocation cannot recall data already delivered.
+Turn the same switch off to stop inspection and invalidate all captures.
+Closing a tab retires its `share_id` and leaves sharing on, even if no tabs
+remain. Reopening a tab or switching sharing off and on gives it a new ID.
+Stopping sharing cannot recall data already delivered.
 
 ## Inspect from a shell
 
@@ -32,7 +31,7 @@ cargo build -p verlet-cli --locked
 cargo run -p verlet-desktop --features mock --locked
 ```
 
-Share a tab, then run the CLI in another terminal. The examples assume
+Enable sharing, then run the CLI in another terminal. The examples assume
 `verlet` is on your PATH. You can also use `target/debug/verlet` directly.
 
 ```sh
@@ -70,7 +69,7 @@ the absolute path to the built executable if the host cannot find it.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `desktop_list_views` | None | Shared tabs with source kind, workspace label, page, selection state and share ID |
+| `desktop_list_views` | None | All tabs on shared desktops with source kind, workspace label, page, selection state and share ID |
 | `desktop_get_snapshot` | Required `share_id`, optional integer `chart_id` | The current snapshot. Pass a chart ID to capture its history. |
 | `desktop_get_history` | `share_id`, `capture_id`, `chart_id`, `key`. Optional `start_us`, `end_us`, `limit` | Typed observations from the captured window |
 
@@ -90,13 +89,11 @@ CLI JSON and MCP structured results use the same
 [Rust types](../crates/verlet-inspect/src/lib.rs). A capture wraps the
 `verlet.desktop.v1` object in `snapshot` and adds `share_id`, `scope`
 and `omitted`. Chart scope includes the selected chart, its dependencies
-through any nested formulas and its cursor selection. Host diagnostics can
-contain file paths or probe details. The desktop withholds free-form error
-messages and lists the affected fields in `omitted`. Signal paths and
-user-entered text remain visible.
+through any nested formulas and its cursor selection. Diagnostics include
+the original error text, which can contain file paths or probe details.
+The `omitted` list is empty on these desktops.
 
-The desktop starts one local listener on its first share. The last revoke
-shuts it down. Each instance uses a random UUID. Clients rediscover instances
+Each desktop listens only while sharing is on. Each instance uses a random UUID. Clients rediscover instances
 on each operation, ignore stale endpoints and reject duplicate share IDs.
 
 - macOS and Linux use Unix sockets under `/tmp/verlet-<uid>`. Both ends
@@ -123,10 +120,9 @@ to narrow a snapshot or lower the event limit for history. Retry `busy` or `time
 
 The desktop limits requests to 16 KiB, replies to 1 MiB and active requests
 to eight. The client has a two-second deadline. MCP limits the structured
-payload to 64 KiB. The UI resolves grants and captures immutable buffers.
-Workers count visible events and encode replies. Revoking a tab cancels
-in-flight requests, including lists. Repeat an interrupted inspection of
-another tab.
+payload to 64 KiB. The UI resolves open tabs and captures immutable buffers.
+Workers count visible events and encode replies. Turning sharing off
+cancels in-flight requests, including lists.
 
 ## Query captured history
 
@@ -175,17 +171,16 @@ The following `desktop_get_history` arguments select up to 64 events in
   means the original chart window was incomplete. `pending` means the
   displayed calculation was still awaiting input.
 - Samples preserve their scalar types and sequence numbers. Gaps, invalid
-  results and warm-up events each count as one event. Gap counts and codes
-  survive, but the desktop withholds diagnostic text. Use [MCAP](recording.md)
-  for full exports.
+  results and warm-up events each count as one event. Gaps keep their count,
+  code and reason. Use [MCAP](recording.md) for full exports.
 
 ### Lifetime and availability
 
 Each desktop retains up to four captures for 30 seconds each, with a
 combined 32 MiB budget. It keeps only the visible raw and calculated events.
 It evicts the oldest capture first. Reading a capture never extends its life.
-On `capture_expired`, fetch a new focused snapshot. Stopping sharing
-invalidates every capture for that share.
+On `capture_expired`, fetch a new focused snapshot. Closing a tab retires its
+captures. Turning sharing off invalidates every capture in the desktop.
 
 Only visible traces with a published window have history. Check
 `visible`, `unavailable` and `window` if a key returns `trace_unavailable`.

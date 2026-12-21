@@ -828,11 +828,13 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
     let mut data = verlet_inspect::ChartHistory::default();
     let saved = draft.summarize(Some(&mut data));
     assert_eq!(&saved.charts[0], chart);
-    let grant = desk.inspection.share(|| {}).unwrap();
-    let store = desk.inspection.history();
-    let capture_id = store.retain(grant.id(), &saved.charts[0], data).unwrap();
+    let mut server = verlet_inspect::Server::start(|| {}).unwrap();
+    server.sync_views([saved.view_id]);
+    let share_id = server.share_id(saved.view_id).unwrap();
+    let store = server.history();
+    let capture_id = store.retain(share_id, &saved.charts[0], data).unwrap();
     let q = verlet_inspect::HistoryQuery {
-        share_id: grant.id(),
+        share_id,
         capture_id,
         chart_id: chart.id,
         key: "ripple".into(),
@@ -844,7 +846,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
         store.query(q.clone()).unwrap().events,
         std::slice::from_ref(readout)
     );
-    drop(grant);
+    drop(server);
     assert_eq!(
         store.query(q).unwrap_err().code,
         verlet_inspect::Code::ShareUnavailable

@@ -129,11 +129,11 @@ counts, wide integer values and floats use strings. A sample value such as
 `{"type":"u64","value":"18446744073709551615"}` keeps its original width.
 Use [MCAP](#record-and-replay) for full histories.
 
-For repeated inspection, choose **Workspace → Share this tab locally**.
-Programs running as your user can read [captured chart history](desktop-ipc.md#query-captured-history)
-and the latest watch values, even while the charts are frozen. See the
-[CLI and MCP setup](desktop-ipc.md). Choose **Workspace → Stop sharing**
-to revoke access.
+For repeated inspection, enable **Workspace → Share all tabs locally**.
+Programs running as your user can read every current and future tab in
+this desktop, including [captured chart history](desktop-ipc.md#query-captured-history),
+diagnostics and latest watch values. Turn the switch off to stop access.
+Sharing starts off each time you launch Verlet. See the [CLI and MCP setup](desktop-ipc.md).
 
 ## Record and replay
 

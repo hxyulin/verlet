@@ -123,9 +123,10 @@ the CLI and MCP tools, and captured chart history.
   existing history without attaching, changing the polling rate or creating
   a watch. Bound history queries by time and sample count. Report gaps,
   truncation and exact typed values through the same API as the CLI.
-- The desktop serves only explicitly shared tabs over local IPC. The CLI
-  inspector and stdio MCP adapter use the same read-only client. Neither
-  opens a probe. Desktop inspection runs without the session service.
+- One switch enables local IPC for all current and future tabs in a desktop
+  instance. Sharing starts off. The CLI inspector and stdio MCP adapter use
+  the same read-only client. Neither opens a probe. Desktop inspection runs
+  without the session service.
 - Reserve `verlet://` links for navigation. For example,
   `verlet://show/<view>/chart/<chart>` could focus an existing chart.
   A missing destination should produce an explanation. A link cannot

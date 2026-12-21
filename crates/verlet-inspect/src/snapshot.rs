@@ -208,19 +208,6 @@ pub struct Observation {
     pub event: Event,
 }
 
-impl Observation {
-    /// Remove host diagnostics before disclosing events over local IPC.
-    pub fn withhold_diagnostic(&mut self) -> bool {
-        match &mut self.event {
-            Event::Gap { reason, .. } | Event::Invalid { reason } => {
-                *reason = "Diagnostic withheld".into();
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {

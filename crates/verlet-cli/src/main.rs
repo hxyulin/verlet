@@ -49,7 +49,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Inspect explicitly shared desktop tabs without opening a probe
+    /// Inspect all tabs on a shared desktop without opening a probe
     #[command(subcommand)]
     Desktop(desktop::Action),
     /// Serve read-only desktop inspection tools over MCP stdio

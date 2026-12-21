@@ -4,7 +4,6 @@ use rxui::{Context, FileDialog, Task};
 #[derive(Default)]
 pub struct Manager {
     pub open: bool,
-    pub confirm_share: Option<verlet_desktop::snapshot::ViewId>,
     pub benches: Vec<bench::Bench>,
     pub offline: Option<usize>,
     pub loaded: Option<Loaded>,
@@ -77,7 +76,6 @@ impl Desk {
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(mut b) => {
                         b.view_id = tab.view_id;
-                        b.grant = tab.grant.take();
                         *tab = b;
                     }
                     Err(e) => {
@@ -165,7 +163,6 @@ impl Desk {
     pub fn close_dashboard(&mut self) {
         self.back_to_sources();
         self.dashboard.open = false;
-        self.dashboard.confirm_share = None;
         self.dashboard.dialog = None;
         self.dashboard.loaded = None;
         self.dashboard.suggested = None;

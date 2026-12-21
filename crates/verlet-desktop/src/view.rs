@@ -254,13 +254,6 @@ fn browser_button(cx: Ui<'_, '_>) -> Element {
         .on_click(cx.listener(|app, _, _| app.collapsed = !app.collapsed))
 }
 
-fn shared_title(mut title: String, shared: bool) -> String {
-    if shared {
-        title.push_str("   ·   Shared");
-    }
-    title
-}
-
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
         let mut top = line()
@@ -287,7 +280,6 @@ impl View for Desk {
                     .unwrap_or(tab.work.session.target().id.as_str()),
                 tab.work.id
             );
-            let title = shared_title(title, tab.work.charts.document.grant.is_some());
             let mut item = button(
                 line()
                     .child(dot(if tab.connected {
@@ -320,13 +312,10 @@ impl View for Desk {
             tabs = tabs.child(item);
         }
         for (i, b) in self.dashboard.benches.iter().enumerate() {
-            let mut item = quiet(shared_title(
-                format!(
-                    "{}{}   ·   Offline",
-                    b.loaded.file.name,
-                    if b.dirty { " *" } else { "" }
-                ),
-                b.grant.is_some(),
+            let mut item = quiet(format!(
+                "{}{}   ·   Offline",
+                b.loaded.file.name,
+                if b.dirty { " *" } else { "" }
             ))
             .key(format!("bench-{i}"))
             .flex_shrink(0.)
@@ -340,9 +329,9 @@ impl View for Desk {
             tabs = tabs.child(item);
         }
         for (i, file) in self.media.files.iter().enumerate() {
-            let mut item = quiet(shared_title(
-                format!("▷  {}", file.charts.document.name().unwrap_or(&file.name)),
-                file.charts.document.grant.is_some(),
+            let mut item = quiet(format!(
+                "▷  {}",
+                file.charts.document.name().unwrap_or(&file.name)
             ))
             .key(format!("file-{i}"))
             .flex_shrink(0.)
@@ -376,11 +365,15 @@ impl View for Desk {
                     })),
             )
             .child(
-                quiet("Workspace")
-                    .leading_icon(Icon::SETTINGS)
-                    .key("workspace")
-                    .disabled(self.opening.is_some())
-                    .on_click(cx.listener(|app, _, _| app.dashboard.open = true)),
+                quiet(if self.inspection.is_some() {
+                    "Workspace · Sharing"
+                } else {
+                    "Workspace"
+                })
+                .leading_icon(Icon::SETTINGS)
+                .key("workspace")
+                .disabled(self.opening.is_some())
+                .on_click(cx.listener(|app, _, _| app.dashboard.open = true)),
             )
             .child(
                 quiet(if self.opening.is_some() {

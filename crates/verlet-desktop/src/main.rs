@@ -212,7 +212,7 @@ impl Tab {
 }
 
 struct Desk {
-    inspection: verlet_inspect::Server,
+    inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     // RXUI uses None for an explicit theme, here High contrast.
     appearance: Option<rxui::ThemeMode>,
@@ -244,7 +244,7 @@ impl Desk {
             .collect();
         Ok(Self {
             appearance: Some(rxui::ThemeMode::System),
-            inspection: Default::default(),
+            inspection: None,
             inspect_wake: None,
             runtime,
             pump,

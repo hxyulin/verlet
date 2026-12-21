@@ -25,7 +25,7 @@ cargo run -p verlet-desktop -- firmware.elf
    **Firmware unverified** means the board has supplied no build identity.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
    and the last heartbeat check. Use **Parameters → Sets** to
-   [save and compare tuning values](parameter-sets.md).
+   [save, compare and restore tuning values](parameter-sets.md).
 5. Choose **Symbols** on a live probe tab to add more fields or an address.
    **Review selection** lists all checked fields, including filtered ones.
    Existing plots and recordings continue through the same connection.

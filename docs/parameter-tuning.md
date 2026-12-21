@@ -1,7 +1,7 @@
 # Parameter tuning
 
-Use [parameter sets](parameter-sets.md) to save a baseline or compare values
-before and after a tuning session. Opening a set never writes to the board.
+Use [parameter sets](parameter-sets.md) to save a baseline, review changes
+and restore selected values. Opening a set never writes to the board.
 Use the editor below to apply an individual change.
 
 The **Tune** tab runs a writable PI speed controller locally. The original

@@ -114,6 +114,15 @@ impl Row {
             self.error = None;
         }
     }
+    pub(super) fn stage(&mut self, current: Value, proposed: Value) -> bool {
+        if self.busy() || self.stale() || (0..self.draft.len()).any(|i| self.dirty(i)) {
+            return false;
+        }
+        self.state.active = Some(current);
+        self.discard();
+        self.draft = self.texts(&proposed);
+        true
+    }
     pub fn dirty(&self, i: usize) -> bool {
         self.baseline
             .as_ref()

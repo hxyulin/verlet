@@ -281,6 +281,15 @@ impl Endpoint {
     }
 
     fn read(&self, spec: &Spec) -> Result<ParameterResult, Error> {
+        let (snapshot, edit_id) = self.refresh(spec)?;
+        Ok(ParameterResult::Read {
+            descriptor: spec.info.clone(),
+            active: encode(snapshot.value()),
+            edit_id,
+        })
+    }
+
+    fn refresh(&self, spec: &Spec) -> Result<(ParameterSnapshot, Option<EditId>), Error> {
         if spec.info.fields.is_empty() {
             return Err(invalid("Unsupported parameter shape"));
         }
@@ -303,7 +312,7 @@ impl Endpoint {
             invalid(&format!("{} ({})", e, e.code()))
         })?;
         let active = snapshot.value().clone();
-        state.checked = snapshot.revision().map(|_| snapshot);
+        state.checked = snapshot.revision().map(|_| snapshot.clone());
         let checked = state.checked.clone();
         state.active = Some(active.clone());
         state.needs_read = false;
@@ -324,11 +333,7 @@ impl Endpoint {
         } else {
             None
         };
-        Ok(ParameterResult::Read {
-            descriptor: spec.info.clone(),
-            active: encode(&active),
-            edit_id,
-        })
+        Ok((snapshot, edit_id))
     }
 
     fn apply(
@@ -338,11 +343,28 @@ impl Endpoint {
         changes: Vec<Change>,
         local: Option<Baseline>,
     ) -> Result<Attempt, Error> {
+        let local = if let Some(base) = local {
+            let next = spec.replace(&base.value, &changes)?;
+            Some((base, next))
+        } else {
+            None
+        };
+        self.apply_if(spec, edit_id, changes, local, || true)
+    }
+
+    fn apply_if(
+        &self,
+        spec: &Spec,
+        edit_id: EditId,
+        changes: Vec<Change>,
+        local: Option<(Baseline, Value)>,
+        proceed: impl FnOnce() -> bool,
+    ) -> Result<Attempt, Error> {
         let key = self.key(spec);
         let (base, next, mut attempt) = {
             let mut book = self.tuning.0.lock().unwrap();
             book.prune();
-            let base = if let Some(share) = self.remote {
+            let (base, next) = if let Some(share) = self.remote {
                 let edit = book
                     .edits
                     .get(&edit_id)
@@ -360,11 +382,11 @@ impl Endpoint {
                         Err(invalid("Edit already submitted with different input"))
                     };
                 }
-                edit.baseline.clone()
+                let next = spec.replace(&edit.baseline.value, &changes)?;
+                (edit.baseline.clone(), next)
             } else {
                 local.ok_or_else(expired)?
             };
-            let next = spec.replace(&base.value, &changes)?;
             let state = book.states.entry(key.clone()).or_default();
             if state.busy {
                 return Err(busy());
@@ -394,7 +416,8 @@ impl Endpoint {
             wake()
         }
         let authorized = || {
-            self.lifetime.upgrade().is_some()
+            proceed()
+                && self.lifetime.upgrade().is_some()
                 && self
                     .remote
                     .is_none_or(|share| self.tuning.0.lock().unwrap().allowed == Some(share))
@@ -412,7 +435,12 @@ impl Endpoint {
         let state = book.states.entry(key).or_default();
         // CheckedWrite reports a value, not a new edit token. Never pair
         // that value with the revision from the previous read.
-        if base.checked.is_some() && !matches!(result, Ok(CheckedWrite::Unchanged)) {
+        if base
+            .checked
+            .as_ref()
+            .is_some_and(|s| s.revision().is_some())
+            && !matches!(result, Ok(CheckedWrite::Unchanged))
+        {
             state.checked = None;
             state.needs_read = true;
         }

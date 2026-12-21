@@ -876,3 +876,53 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
         });
     }
 }
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_legacy_sdk_set_only_stages_a_draft() {
+    use crate::{parameters::sets::Document, tests::finish};
+    use rxui::{TestUi, drawing::GraphicsContext};
+
+    let mut s = setup();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    let mut desk = attached(s, Action::Firmware, "legacy-set");
+    let mut journal = desk.tabs[0].work.session.write_journal();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gain.verlet-params.toml");
+    std::fs::write(
+        &path,
+        "version=1\nname='Gain'\n[[parameters]]\nid='motor.gain'\ntype='f32'\nvalue='1.5'\n",
+    )
+    .unwrap();
+    desk.tabs[0]
+        .parameters
+        .sets
+        .choose(Some(Document::open(&path).unwrap()));
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    for key in ["parameters", "parameter-sets", "set-review"] {
+        ui.render().unwrap();
+        assert!(ui.click(key).unwrap(), "{key}");
+        finish(&mut ui);
+    }
+    ui.render().unwrap();
+    assert!(ui.semantics("set-apply").unwrap().is_none());
+    assert!(ui.click("set-stage-0").unwrap());
+    ui.render().unwrap();
+    ui.read(|desk| {
+        let row = &desk.tabs[0].parameters.rows[0];
+        assert_eq!(row.active(0), "0");
+        assert_eq!(row.draft, ["1.5"]);
+        assert!(row.can_apply());
+    });
+    assert!(journal.drain().is_empty());
+}

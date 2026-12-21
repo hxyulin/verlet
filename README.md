@@ -88,7 +88,7 @@ Debug attachment can halt the processor and clear breakpoints.
 | Analyze captures and control the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |
 | Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
-| Save a tuning baseline and compare it with a board or another file | [Parameter sets](docs/parameter-sets.md) |
+| Save a tuning baseline, compare values and restore selected changes | [Parameter sets](docs/parameter-sets.md) |
 | Publish signals and tune parameters from Rust firmware | [Firmware SDK](docs/firmware-sdk.md) |
 | Inspect a transition or joint pose | [States](docs/states.md) · [Model](docs/model.md) |
 | Share a session between Rust clients | [Rust examples](docs/guide.md#mock-a-target-in-rust) · [Runtime](docs/runtime.md) |

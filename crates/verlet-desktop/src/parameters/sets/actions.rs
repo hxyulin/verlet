@@ -138,14 +138,14 @@ impl Desk {
         }
     }
 
-    pub fn read_set(&mut self, capture: bool, cx: &mut Context<'_, Self>) {
+    pub fn read_set(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
         let tab = self.active();
         let token = Arc::downgrade(&tab.parameters.lifetime);
         let sets = &mut tab.parameters.sets;
         if sets.busy() || !tab.connected {
             return;
         }
-        let (ids, name, proposals) = if capture {
+        let (ids, name, proposals) = if purpose == Purpose::Capture {
             let name = sets.name.trim();
             if name.is_empty() {
                 sets.message = Some("Provide a set name".into());
@@ -158,9 +158,18 @@ impl Desk {
                 None,
             )
         } else {
-            let Some(doc) = sets.current().cloned() else {
-                return;
+            let doc = match purpose {
+                Purpose::Restore => sets.baseline.clone(),
+                Purpose::Undo => sets.report.as_ref().map(|r| r.undo()),
+                Purpose::Remaining => sets
+                    .report
+                    .as_ref()
+                    .filter(|r| r.purpose != Purpose::Undo)
+                    .map(|r| r.remaining()),
+                _ => sets.current().cloned(),
             };
+            let Some(doc) = doc else { return };
+            sets.review = None;
             sets.comparison = None;
             (
                 doc.parameters.iter().map(|e| e.id.clone()).collect(),
@@ -168,6 +177,7 @@ impl Desk {
                 Some(doc),
             )
         };
+        let desired = proposals.clone();
         let session = tab.work.session.clone();
         let identity = session.firmware_identity();
         let session_id = tab.work.id;
@@ -202,11 +212,116 @@ impl Desk {
                     return;
                 }
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(result) if capture => sets.captured(result),
-                    Ok(result) => sets.comparison = Some(result),
+                    Ok(result) if purpose == Purpose::Capture => sets.captured(result),
+                    Ok(result) if purpose == Purpose::Compare => sets.comparison = Some(result),
+                    Ok(result) => match Review::new(
+                        &tab.work.session,
+                        purpose,
+                        desired.expect("review document"),
+                        result,
+                        sets.report.as_ref(),
+                    ) {
+                        Ok(review) => {
+                            sets.review = Some(review);
+                            sets.results = false;
+                            sets.search.clear();
+                            sets.expanded = None;
+                            sets.changed_only = true;
+                        }
+                        Err(e) => sets.message = Some(e),
+                    },
                     Err(e) => sets.message = Some(e),
                 }
             },
         ));
+    }
+
+    pub fn apply_set(&mut self, cx: &mut Context<'_, Self>) {
+        let tuning = self.tuning.clone();
+        let wake = self.inspect_wake.clone();
+        let tab = self.active();
+        let sets = &mut tab.parameters.sets;
+        if sets.busy() || !tab.connected {
+            return;
+        }
+        let Some(review) = sets.review.take() else {
+            return;
+        };
+        let plan = match review.plan(&tab.work.session) {
+            Ok(plan) => plan,
+            Err(e) => {
+                sets.message = Some(e);
+                return;
+            }
+        };
+        let progress = plan.progress();
+        sets.progress = Some(progress.clone());
+        sets.message = None;
+        let lifetime = Arc::downgrade(&tab.parameters.lifetime);
+        let endpoint = Endpoint {
+            session: tab.work.session.clone(),
+            remote: None,
+            tuning,
+            wake,
+            lifetime: lifetime.clone(),
+        };
+        sets.task = Some(cx.spawn_blocking(
+            move || plan.run(&endpoint, &progress),
+            move |app, result, _| {
+                app.sync_parameters();
+                let Some(sets) = Destination::Tab(lifetime).sets(app) else {
+                    return;
+                };
+                sets.progress = None;
+                sets.task = None;
+                match result {
+                    Ok(report) => {
+                        sets.results = true;
+                        sets.report = Some(report);
+                        sets.changed_only = false;
+                        sets.search.clear();
+                    }
+                    Err(e) => {
+                        sets.message = Some(format!(
+                            "Apply interrupted. Check active values before retrying. {e}"
+                        ))
+                    }
+                }
+            },
+        ));
+    }
+
+    pub fn stage_set_entry(&mut self, id: &str) {
+        let tab = self.active();
+        let panel = &mut tab.parameters;
+        let sets = &mut panel.sets;
+        let Some(review) = &sets.review else { return };
+        if sets.busy() || !tab.connected || !review.legacy || !review.current(&tab.work.session) {
+            return;
+        }
+        let Some((index, row)) = panel
+            .rows
+            .iter_mut()
+            .enumerate()
+            .find(|(_, r)| r.spec.info.id == id)
+        else {
+            return;
+        };
+        let Some(diff) = review
+            .desired
+            .compare(Some(&review.active))
+            .into_iter()
+            .find(|r| r.id == id && r.decision == Decision::Changed)
+        else {
+            return;
+        };
+        if !row.stage(diff.other.unwrap().value(), diff.saved.unwrap().value()) {
+            sets.message = Some("Finish the current edit before staging this value.".into());
+            return;
+        }
+        sets.review = None;
+        sets.show = false;
+        panel.expanded = Some(index);
+        panel.search.clear();
     }
 }

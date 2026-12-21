@@ -1,9 +1,8 @@
 # Parameter sets
 
-Capture active [tuning values](parameter-tuning.md) and compare them with
-a saved baseline or a second file. Capture and comparison issue no writes.
-To change a value, use the individual parameter editor. Applying or
-restoring a group is [planned](#review-and-apply).
+Capture active [tuning values](parameter-tuning.md), compare them with a
+saved set and restore selected changes. Opening a file, capturing a
+baseline and reviewing changes issue no writes. Only **Apply** sends them.
 
 ## The bench workflow
 
@@ -20,6 +19,12 @@ restoring a group is [planned](#review-and-apply).
    the capture. **Compare file** opens a second file without reading the
    target. With no live tab, choose **Parameter sets** in the top bar
    to compare two files offline.
+5. Choose **Review set** for an open file or **Restore baseline** for
+   the capture. Check the target and the fresh active values. Select the
+   rows to change and choose **Apply**. You can leave blocked rows out.
+6. Inspect each result. **Last apply** reopens the latest report in that
+   tab. **Undo last apply** starts a fresh review of verified changes.
+   Select the values to restore and choose **Apply** again.
 
 ## File format
 
@@ -72,7 +77,10 @@ fields = [
 
 ## Review and apply
 
-The following workflow is planned. The desktop currently stops at comparison.
+Every review starts with nothing selected. **Select compatible** adds
+matching rows visible under the current search and keeps your manual
+choices. If a search hides selected rows, clear the search to review them
+before applying. **Clear** removes all selections.
 
 The [identity check](firmware-identity.md#verify-once-per-owner-and-recheck-on-use)
 compares the live application with the selected ELF. The set's source describes
@@ -89,11 +97,9 @@ where the values came from. These are independent comparisons.
 | Live build mismatch, restart, pending mailbox or unresolved write | Block a new Apply. Resolve the attachment or pending outcome and read again. |
 | Offline or replay | Compare saved sets without target access. Never issue a live edit from replay data. |
 
-Start with nothing selected. A blocked row need not prevent applying a
-deliberately chosen compatible subset. Never silently drop a selected row.
-An edit to the file, selection, proposal, binding or target invalidates any
-previous authorization. Reading a baseline is a sequence of observations.
-Show the time span. A reset or disconnect invalidates the entire capture.
+The mock has no build ID. Select its changes individually and send them
+together. A mock compares exact values and cannot detect a change away
+and back. Boot-checked SDK parameters also compare the slot revision.
 
 ### One application attempt
 
@@ -103,8 +109,8 @@ Show the time span. A reset or disconnect invalidates the entire capture.
    tab, session, build and boot. Keep this evidence in memory.
 2. Before the first write, recheck every selected entry against that plan
    using fresh observations. If one baseline changed or any row is blocked,
-   send nothing. Show the new diff. Refresh must never accept a new
-   baseline on the user's behalf.
+   send nothing. The report shows any conflicting observations. Start
+   another review to accept the new baseline.
 3. Submit one checked replacement at a time in displayed file order.
    Recheck authority, identity, revision and value at dispatch through the
    same owner and per-capability reservation as a single edit. Let polls
@@ -128,8 +134,8 @@ Compare its current value and revision against the verified post-write
 state and require the same session and boot. A later change is a conflict.
 After a reset, compare a saved baseline in a new review instead.
 
-**Sequential writes can span control ticks.** Show this next to Apply for
-multiple capabilities. When a controller requires a simultaneous gain
+**Sequential writes can span control ticks.** **Cancel remaining** stops
+unsent writes. When a controller requires a simultaneous gain
 change, expose a single record write or wait for an explicit firmware
 group operation. A set never implies atomic commit.
 
@@ -139,10 +145,8 @@ group operation. A set never implies atomic commit.
   execution independent of RXUI. The session owner supplies identity,
   checked observations, reservations and the write journal. The target
   needs no file parser, preset storage or additional queue.
-- Capture, save, load and read-only comparison work with the mock and
-  SDK parameters. Next add explicit selection, preflight, Apply and
-  restore on the mock and boot-checked SDK.
-  Do not depend on daemon migration.
+- Bulk Apply and Restore run in the desktop with the mock and boot-checked
+  SDK. CLI and MCP clients can still apply individual edits.
 - Later, expose preview, apply, cancel and status through the same
   [sharing switch](desktop-ipc.md#share-the-desktop). Send typed values,
   never a server-side file path. Scope a short-lived plan ID to the tab,

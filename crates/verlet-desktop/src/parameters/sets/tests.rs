@@ -325,3 +325,339 @@ fn native_offline_review_without_sessions_has_no_capture_or_live_read() {
     assert!(ui.click("sets-close").unwrap());
     assert!(ui.read(|desk| desk.tabs.is_empty() && !desk.offline_sets.show));
 }
+
+#[derive(Clone, Copy)]
+enum Fault {
+    None,
+    Reject,
+    LoseReply,
+    BadReadback,
+    ChangeNext,
+}
+
+struct Bench {
+    _runtime: verlet_core::Runtime,
+    lifetime: Arc<()>,
+    endpoint: Endpoint,
+    values: Arc<Mutex<[u64; 3]>>,
+    writes: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Bench {
+    fn new(fault: Fault) -> Self {
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        let values = Arc::new(Mutex::new([1, 2, 3]));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        for (i, name) in ["z", "a", "m"].into_iter().enumerate() {
+            let read = values.clone();
+            let update = values.clone();
+            let log = writes.clone();
+            let d = Descriptor::scalar(ScalarType::U64);
+            target
+                .add_capability(
+                    Capability::new(
+                        name.parse().unwrap(),
+                        vec![Role::Parameter],
+                        vec![Signature::Read(d.clone()), Signature::Write(d)],
+                    ),
+                    &[Operation::Read, Operation::Write],
+                    MockHandlers::default()
+                        .sample(move |_| Ok(Value::U64(read.lock().unwrap()[i])))
+                        .write(move |v| {
+                            let Value::U64(value) = v else { panic!() };
+                            log.lock().unwrap().push(i);
+                            let mut state = update.lock().unwrap();
+                            if i == 1 {
+                                match fault {
+                                    Fault::Reject => {
+                                        return Err(CallError::Rejected("busy".into()));
+                                    }
+                                    Fault::LoseReply => {
+                                        state[i] = value;
+                                        return Err(CallError::Failed("timeout".into()));
+                                    }
+                                    Fault::BadReadback => return Ok(()),
+                                    _ => (),
+                                }
+                            }
+                            if i == 0 && matches!(fault, Fault::ChangeNext) {
+                                state[1] = 99;
+                            }
+                            state[i] = value;
+                            Ok(())
+                        }),
+                )
+                .unwrap();
+        }
+        let runtime = verlet_core::Runtime::new();
+        let session = runtime
+            .client()
+            .open(runtime.attach_mock(target).unwrap())
+            .unwrap();
+        let lifetime = Arc::new(());
+        let endpoint = Endpoint {
+            session,
+            lifetime: Arc::downgrade(&lifetime),
+            tuning: Tuning::default(),
+            remote: None,
+            wake: None,
+        };
+        Self {
+            _runtime: runtime,
+            lifetime,
+            endpoint,
+            values,
+            writes,
+        }
+    }
+
+    fn review(&self, desired: Document, purpose: Purpose, report: Option<&Report>) -> Review {
+        let ids = desired
+            .parameters
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>();
+        let session = &self.endpoint.session;
+        let active = observe(session, None, "current".into(), &ids, Some(&desired)).unwrap();
+        Review::new(session, purpose, desired, active, report).unwrap()
+    }
+
+    fn selected(&self) -> Review {
+        let mut text = String::from("version=1\nname='Drive'\n");
+        for (id, n) in [("z", 11), ("a", 22), ("m", 33)] {
+            text.push_str(&format!(
+                "[[parameters]]\nid='{id}'\ntype='u64'\nvalue='{n}'\n"
+            ));
+        }
+        let mut review = self.review(Document::parse(&text).unwrap(), Purpose::Apply, None);
+        assert!(review.selected.is_empty());
+        review.select_compatible("");
+        assert!(review.selected.is_empty(), "no build ID");
+        review.selected.extend(["a".into(), "m".into(), "z".into()]);
+        review
+    }
+
+    fn run(&self, review: Review) -> Report {
+        let plan = review.plan(&self.endpoint.session).unwrap();
+        let progress = plan.progress();
+        plan.run(&self.endpoint, &progress)
+    }
+}
+
+#[test]
+fn compatible_selection_respects_search_and_keeps_manual_choices() {
+    let b = Bench::new(Fault::None);
+    let mut review = b.selected();
+    review.selected.clear();
+    review.same_build = true;
+    let Content::Scalar(field) = &mut review.desired.parameters[0].content else {
+        panic!()
+    };
+    field.limits = Some(Limits::U64(0, 100));
+    review.select_compatible("z");
+    assert!(
+        review.selected.is_empty(),
+        "changed limits require manual selection"
+    );
+    review.selected.insert("z".into());
+    review.select_compatible("a");
+    assert_eq!(review.selected, BTreeSet::from(["z".into(), "a".into()]));
+    review.target_changed = true;
+    review.select_compatible("");
+    assert!(!review.selected.contains("m"));
+}
+
+#[test]
+fn preflight_checks_the_last_row_before_the_first_store_and_never_rebases() {
+    let b = Bench::new(Fault::None);
+    let review = b.selected();
+    b.values.lock().unwrap()[2] = 42;
+    let result = b.run(review);
+    assert!(b.writes.lock().unwrap().is_empty());
+    assert_eq!(result.rows[0].outcome, Outcome::NotSent);
+    assert_eq!(result.rows[2].outcome, Outcome::Conflict);
+    assert_eq!(result.rows[2].observed, Some(encode(&Value::U64(42))));
+    assert_eq!(result.rows[2].before.value(), Value::U64(3));
+}
+
+#[test]
+fn only_selected_rows_are_sent_in_file_order_and_undo_checks_post_write_values() {
+    let b = Bench::new(Fault::None);
+    let mut journal = b.endpoint.session.write_journal();
+    let mut review = b.selected();
+    review.selected.remove("a");
+    let report = b.run(review);
+    assert_eq!(report.verified(), 2);
+    assert_eq!(*b.writes.lock().unwrap(), [0, 2]);
+    assert_eq!(*b.values.lock().unwrap(), [11, 2, 33]);
+    let events = journal.drain();
+    assert_eq!(events.len(), 2);
+    for (event, id) in events.iter().zip(["z", "m"]) {
+        let verlet_core::WriteEvent::Write { observation, .. } = event else {
+            panic!()
+        };
+        assert_eq!(observation.id.as_str(), id);
+        assert!(
+            observation
+                .checked
+                .as_ref()
+                .unwrap()
+                .readback
+                .as_ref()
+                .unwrap()
+                .is_ok()
+        );
+    }
+    b.values.lock().unwrap()[2] = 77;
+    let mut undo = b.review(report.undo(), Purpose::Undo, Some(&report));
+    assert_eq!(
+        undo.desired.compare(Some(&undo.active))[1].decision,
+        Decision::Unavailable("Changed since Apply")
+    );
+    assert!(undo.selected.is_empty());
+    undo.selected.insert("z".into());
+    assert_eq!(b.run(undo).verified(), 1);
+    assert_eq!(*b.values.lock().unwrap(), [1, 2, 77]);
+    assert_eq!(journal.drain().len(), 1);
+}
+
+#[test]
+fn stop_at_first_unverified_change_and_never_infer_a_missing_acknowledgement() {
+    for (fault, outcome) in [
+        (Fault::Reject, Outcome::Rejected),
+        (Fault::LoseReply, Outcome::Unknown),
+        (Fault::BadReadback, Outcome::Applied),
+        (Fault::ChangeNext, Outcome::Conflict),
+    ] {
+        let b = Bench::new(fault);
+        let mut journal = b.endpoint.session.write_journal();
+        let report = b.run(b.selected());
+        assert_eq!(report.rows[0].outcome, Outcome::Verified);
+        assert_eq!(report.rows[1].outcome, outcome);
+        assert_eq!(report.rows[2].outcome, Outcome::NotSent);
+        assert_eq!(report.undo().parameters.len(), 1);
+        assert_eq!(
+            journal.drain().len(),
+            if outcome == Outcome::Conflict { 1 } else { 2 }
+        );
+        let remaining = b.review(report.remaining(), Purpose::Remaining, None);
+        assert!(remaining.selected.is_empty());
+        assert_eq!(remaining.desired.parameters.len(), 2);
+        assert_eq!(b.values.lock().unwrap()[2], 3);
+        if outcome == Outcome::Unknown {
+            assert_eq!(
+                remaining.desired.compare(Some(&remaining.active))[0].decision,
+                Decision::Unchanged
+            );
+            assert_eq!(report.rows[1].outcome, Outcome::Unknown);
+        }
+        assert!(journal.drain().is_empty());
+    }
+}
+
+#[test]
+fn cancel_before_dispatch_between_rows_or_on_tab_close() {
+    let mut b = Bench::new(Fault::None);
+    let plan = b.selected().plan(&b.endpoint.session).unwrap();
+    let p = plan.progress();
+    let stop = p.clone();
+    b.endpoint.wake = Some(Arc::new(move || stop.cancel()));
+    assert_eq!(plan.run(&b.endpoint, &p).verified(), 0);
+    assert!(b.writes.lock().unwrap().is_empty());
+
+    let plan = b.selected().plan(&b.endpoint.session).unwrap();
+    let p = plan.progress();
+    let stop = p.clone();
+    b.endpoint.wake = Some(Arc::new(move || {
+        if stop.completed() == 1 {
+            stop.cancel()
+        }
+    }));
+    let result = plan.run(&b.endpoint, &p);
+    assert_eq!(result.verified(), 1);
+    assert_eq!(result.rows[1].outcome, Outcome::NotSent);
+    let mut review = b.selected();
+    review.selected.remove("z");
+    let plan = review.plan(&b.endpoint.session).unwrap();
+    let p = plan.progress();
+    drop(b.lifetime);
+    assert_eq!(plan.run(&b.endpoint, &p).verified(), 0);
+    assert_eq!(*b.writes.lock().unwrap(), [0]);
+}
+
+#[test]
+fn a_review_cannot_cross_sessions_or_silently_drop_a_blocked_selection() {
+    let b = Bench::new(Fault::None);
+    let other = Bench::new(Fault::None);
+    assert!(b.selected().plan(&other.endpoint.session).is_err());
+    let mut review = b.selected();
+    review.selected.insert("extra".into());
+    assert!(review.plan(&b.endpoint.session).is_err());
+    let mut review = b.selected();
+    review.active.outside.insert("m".into());
+    assert!(review.plan(&b.endpoint.session).is_err());
+    assert!(b.writes.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_restore_and_undo_each_require_selection_and_apply() {
+    use crate::tests::{demo_desk, finish};
+    use rxui::{
+        TestUi,
+        TextInputEvent::{Insert, SelectAll},
+        drawing::GraphicsContext,
+    };
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    let click = |ui: &mut TestUi<Desk>, key: &str| {
+        ui.render().unwrap();
+        assert!(ui.click(key).unwrap(), "{key}");
+        finish(ui);
+    };
+    for key in [
+        "new-tuning",
+        "parameter-sets",
+        "sets-capture",
+        "set-pick-motor.config",
+        "sets-confirm",
+        "sets-close",
+        "param-0-0",
+    ] {
+        click(&mut ui, key);
+    }
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("1.8".into())).unwrap();
+    click(&mut ui, "param-apply");
+    let session = ui.read(|d| d.tabs[d.current].work.session.clone());
+    let mut journal = session.write_journal();
+    let value = || {
+        session
+            .read_fresh(&"motor.config".parse().unwrap())
+            .unwrap()
+            .value
+    };
+    let tuned = value();
+    click(&mut ui, "parameter-sets");
+    click(&mut ui, "set-restore");
+    click(&mut ui, "set-select-0");
+    assert_eq!(value(), tuned);
+    assert!(journal.drain().is_empty());
+    click(&mut ui, "set-apply");
+    let restored = value();
+    assert_ne!(restored, tuned);
+    assert_eq!(journal.drain().len(), 1);
+    click(&mut ui, "set-undo");
+    assert_eq!(value(), restored);
+    click(&mut ui, "set-select-0");
+    click(&mut ui, "set-apply");
+    assert_eq!(value(), tuned);
+    assert_eq!(journal.drain().len(), 1);
+}

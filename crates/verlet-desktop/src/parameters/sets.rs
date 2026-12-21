@@ -1,5 +1,8 @@
-//! Tab-local observations. Nothing in this module creates an edit or submits a write.
+//! Saved values are portable. Only an explicit, tab-local review can create a write plan.
 mod actions;
+mod apply;
+use apply::{Evidence, Progress};
+pub use apply::{Purpose, Report, Review};
 mod format;
 #[cfg(test)]
 mod tests;
@@ -24,6 +27,10 @@ pub struct Sets {
     pub partial: Option<Observations>,
     pub comparison: Option<Observations>,
     pub message: Option<String>,
+    pub review: Option<Review>,
+    pub report: Option<Report>,
+    pub results: bool,
+    pub progress: Option<Arc<Progress>>,
     task: Option<rxui::Task>,
     dialog: Option<rxui::DialogTask>,
 }
@@ -67,6 +74,7 @@ pub struct Observations {
     pub elapsed: Option<Duration>,
     pub errors: BTreeMap<String, String>,
     outside: HashSet<String>,
+    evidence: HashMap<String, Evidence>,
 }
 
 impl Observations {
@@ -76,6 +84,7 @@ impl Observations {
             elapsed: None,
             errors: BTreeMap::new(),
             outside: HashSet::new(),
+            evidence: HashMap::new(),
         }
     }
 }
@@ -215,6 +224,15 @@ fn observe(
                         {
                             result.outside.insert(id.clone());
                         }
+                        if proposals.is_some() {
+                            result.evidence.insert(
+                                id.clone(),
+                                Evidence {
+                                    spec: spec.clone(),
+                                    snapshot,
+                                },
+                            );
+                        }
                         result.doc.parameters.push(entry);
                     }
                     Err(reason) => {
@@ -299,6 +317,9 @@ impl Document {
             let other = comparison.and_then(|r| r.doc.find(id));
             let (decision, bounds_changed) = match (comparison, other) {
                 (None, _) => (Decision::Uncompared, false),
+                (Some(c), Some(_)) if c.errors.contains_key(id) => {
+                    (Decision::Unavailable(&c.errors[id]), false)
+                }
                 (Some(c), Some(entry)) => saved.compare(entry, c.outside.contains(id)),
                 (Some(c), None) => (
                     c.errors

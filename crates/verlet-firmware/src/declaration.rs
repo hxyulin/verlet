@@ -105,8 +105,26 @@ const fn check_unit(unit: &[u8]) {
         !unit.is_empty() && unit[0] != b' ' && unit[unit.len() - 1] != b' ',
         "a unit is not empty and has no surrounding spaces"
     );
+    // Unit::from_str uses Unicode trim. The const validator receives UTF-8.
     let mut i = 0;
     while i < unit.len() {
+        let (_, tail) = unit.split_at(i);
+        let space = match tail {
+            [0xc2, 0xa0, ..] => 2,
+            [0xe1, 0x9a, 0x80, ..]
+            | [0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, ..]
+            | [0xe2, 0x81, 0x9f, ..]
+            | [0xe3, 0x80, 0x80, ..] => 3,
+            _ => 0,
+        };
+        assert!(
+            space == 0 || (i > 0 && i + space < unit.len()),
+            "a unit has no surrounding spaces"
+        );
+        assert!(
+            !matches!(tail, [0xc2, 0x80..=0x9f, ..]),
+            "a unit has no control characters"
+        );
         assert!(
             !unit[i].is_ascii_control() && unit[i] != b'"' && unit[i] != b'\\',
             "a unit has no control characters, quotes or backslashes"
@@ -258,6 +276,9 @@ mod tests {
         quoted_id: "printable ASCII", id: "motor\"kp";
         aliased_type: "not an alias", ty: ["Gain", "f32"];
         padded_unit: "surrounding spaces", unit: Some(" A");
+        nbsp_unit: "surrounding spaces", unit: Some("\u{a0}A");
+        ideographic_space: "surrounding spaces", unit: Some("m\u{3000}");
+        control_unit: "no control characters", unit: Some("m\u{85}s");
         quoted_unit: "no control characters", unit: Some("\"");
         unknown_role: "a scalar role is", roles: &["procedure"];
         repeated_operation: "listed once", operations: &["read", "read"];

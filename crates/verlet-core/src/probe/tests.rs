@@ -161,8 +161,8 @@ fn each_read_is_fresh_and_each_shared_deadline_transfers_once() {
     let mut counter = signal(RAM + 4);
     counter.id = "instrumented".parse().unwrap();
     let id = counter.id.clone();
-    counter
-        .register(&mut target.owner, move || {
+    MemorySignal::from(counter)
+        .register(&mut target.owner, move |_| {
             match count.fetch_add(1, Relaxed) {
                 0 => Ok(0x8000_0000),
                 1 => Ok(0x7fc0_0123),
@@ -170,6 +170,7 @@ fn each_read_is_fresh_and_each_shared_deadline_transfers_once() {
                 3 => Ok(3.5f32.to_bits()),
                 _ => Err(SourceError::Disconnected),
             }
+            .map(|bits| Value::F32(f32::from_bits(bits)))
         })
         .unwrap();
     let session = target.open().unwrap();
@@ -347,7 +348,8 @@ fn failed_setup_and_transport_loss_release_the_interface_and_require_reopening()
     let mut device = layout();
     let mut loss = signal(RAM + 4);
     loss.id = "loss".parse().unwrap();
-    loss.register(&mut device.owner, || Err(SourceError::Disconnected))
+    MemorySignal::from(loss)
+        .register(&mut device.owner, |_| Err(SourceError::Disconnected))
         .unwrap();
     let first = managed(&runtime, device, serial, AttachMode::MemAp).unwrap();
     let old = runtime.client().open(first).unwrap();
@@ -397,12 +399,13 @@ fn gated(runtime: &Runtime, serial: &str) -> (Session, Gate) {
         item.id = name.parse().unwrap();
         let tx = tx.clone();
         let rx = Arc::clone(&rx);
-        item.register(&mut device.owner, move || {
-            tx.send((name, thread::current().id())).unwrap();
-            rx.lock().unwrap().recv_timeout(WAIT).unwrap();
-            Ok(42f32.to_bits())
-        })
-        .unwrap();
+        MemorySignal::from(item)
+            .register(&mut device.owner, move |_| {
+                tx.send((name, thread::current().id())).unwrap();
+                rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+                Ok(Value::F32(42.0))
+            })
+            .unwrap();
     }
     let id = runtime
         .attach_with(
@@ -494,5 +497,264 @@ fn worker_alternates_reads_and_due_polls_and_rotates_across_subscriptions() {
         drop((left, right));
         gate.release.send(()).unwrap();
     });
+    runtime.shutdown().unwrap();
+}
+
+#[cfg(feature = "elf")]
+#[test]
+fn elf_words_use_the_manual_reader_and_shared_polling_in_both_modes() {
+    use crate::elf::{ElfIndex, SymbolQuery};
+    let index = ElfIndex::from_bytes(include_bytes!("../../tests/fixtures/elf/app.elf")).unwrap();
+    let root = index
+        .resolve(SymbolQuery::Qualified("app::control::GIMBAL"))
+        .unwrap();
+    let leaf = index
+        .resolve_leaf(
+            root.id,
+            &[
+                Selector::Field("motors".into()),
+                Selector::Index(1),
+                Selector::Field("current".into()),
+            ],
+        )
+        .unwrap();
+    let id = signal(RAM).id;
+    let runtime = Runtime::new();
+    for mode in [AttachMode::MemAp, AttachMode::Debug] {
+        let manual = fake("manual-reference", mode, vec![signal(RAM + 12)]).unwrap();
+        let expected = manual.open().unwrap().read(&id).unwrap().value;
+        let layout = ProbeMemory::new(CHIP)
+            .unwrap()
+            .bind_elf(
+                "board".parse().unwrap(),
+                id.clone(),
+                &leaf,
+                None,
+                None,
+                Some(10),
+            )
+            .unwrap();
+        let session = managed(&runtime, layout, "elf-derived", mode).unwrap();
+        let client = runtime.client();
+        let reader = client.open(session).unwrap();
+        let result = reader.read(&id).unwrap();
+        assert_eq!(result.descriptor.unit, None);
+        let (Value::F32(actual), Value::F32(expected)) = (&result.value, expected) else {
+            panic!()
+        };
+        assert_eq!(actual.to_bits(), expected.to_bits());
+        let mut first = reader.watch(&id, 10).unwrap();
+        let second = client.open(session).unwrap().watch(&id, 10).unwrap();
+        assert_eq!(first.subscription, second.subscription);
+        assert!(
+            matches!(first.recv_timeout(WAIT).unwrap(),Receive::Event(WatchEvent::Sample(s)) if s.value==result.value)
+        );
+        runtime.detach(session).unwrap();
+    }
+    runtime.shutdown().unwrap();
+}
+
+#[cfg(feature = "elf")]
+#[test]
+fn elf_preflight_rejects_invalid_words_and_mismatches_before_open() {
+    use crate::elf::{ElfIndex, SymbolQuery};
+    let index = ElfIndex::from_bytes(include_bytes!("../../tests/fixtures/elf/app.elf")).unwrap();
+    let id = signal(RAM).id;
+    let plan = |name, build: Option<&[u8]>, rate| {
+        let root = index.resolve(SymbolQuery::Qualified(name)).unwrap();
+        let leaf = index.resolve_leaf(root.id, &[])?;
+        ProbeMemory::new(CHIP).unwrap().bind_elf(
+            "board".parse().unwrap(),
+            id.clone(),
+            &leaf,
+            build,
+            Some(Unit::Count),
+            rate,
+        )
+    };
+    for (name, build, rate, code) in [
+        ("reading", Some(&b"wrong"[..]), None, "artifact_mismatch"),
+        ("calibration", None, None, "outside_ram"),
+        ("alias", None, None, "missing_debug_info"),
+        ("reading", None, Some(1001), "invalid_rate"),
+    ] {
+        assert_eq!(plan(name, build, rate).unwrap_err().code(), code);
+    }
+    let layout = plan("reading", index.artifact().build_id.as_deref(), None).unwrap();
+    layout.validate_request(&id, &[], None).unwrap();
+    assert!(
+        layout
+            .validate_request(&id, &[], Some(WatchOptions::new(1)))
+            .is_err()
+    );
+    let runtime = Runtime::new();
+    let session = managed(&runtime, layout, "elf-unit", AttachMode::MemAp).unwrap();
+    assert_eq!(
+        runtime
+            .client()
+            .open(session)
+            .unwrap()
+            .read(&id)
+            .unwrap()
+            .descriptor
+            .unit,
+        Some(Unit::Count)
+    );
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn subword_reads_decode_only_the_selected_little_endian_lanes() {
+    let ram = ProbeMemory::new(CHIP).unwrap().ram;
+    for (offset, ty, expected) in [
+        (0, MemoryType::U8, Value::U8(1)),
+        (1, MemoryType::I8, Value::I8(-1)),
+        (2, MemoryType::U16, Value::U16(0x8002)),
+        (0, MemoryType::I16, Value::I16(-255)),
+        (0, MemoryType::U32, Value::U32(0x8002_ff01)),
+        (0, MemoryType::I32, Value::I32(0x8002_ff01u32 as i32)),
+        (0, MemoryType::Bool, Value::Bool(true)),
+        (0, MemoryType::F32, Value::F32(f32::from_bits(0x8002_ff01))),
+    ] {
+        let read = MemoryRead::at(RAM + offset, ty);
+        let actual = ram
+            .sample(&read, |address| {
+                assert_eq!(address, RAM);
+                Ok(0x8002_ff01)
+            })
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert!(Descriptor::scalar(ty.into()).accepts(&actual));
+        assert!(!Descriptor::scalar(crate::ScalarType::U64).accepts(&actual));
+    }
+    let end = MemoryRead::at(0x2404_ffff, MemoryType::Bool);
+    assert_eq!(
+        ram.sample(&end, |address| {
+            assert_eq!(address, 0x2404_fffc);
+            Ok(0)
+        }),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        ram.sample(&end, |_| Ok(2 << 24)),
+        Err(SourceError::Gap("invalid_bool".into()))
+    );
+}
+
+#[test]
+fn pointer_chains_are_fresh_and_invalid_addresses_never_reach_the_port() {
+    let ram = ProbeMemory::new(CHIP).unwrap().ram;
+    let read = MemoryRead::at(RAM + 4, MemoryType::I16)
+        .offset(-4)
+        .unwrap()
+        .dereference(4)
+        .dereference(-2);
+    for destination in [RAM + 32, RAM + 80] {
+        let mut calls = Vec::new();
+        let result = ram.sample(&read, |address| {
+            calls.push(address);
+            Ok(match calls.len() {
+                1 => RAM as u32 + 4,
+                2 => destination as u32,
+                3 => 0xfffe_0000,
+                _ => panic!("unexpected transfer"),
+            })
+        });
+        assert_eq!(calls, [RAM, RAM + 8, destination - 4]);
+        assert_eq!(result, Ok(Value::I16(-2)));
+    }
+    for (value, reason) in [
+        (0, "null_pointer"),
+        (u32::MAX, "address_overflow"),
+        (0x0800_0000, "invalid_pointer_address"),
+        (RAM as u32 + 1, "invalid_pointer_address"),
+    ] {
+        let mut calls = 0;
+        assert_eq!(
+            ram.sample(&read, |_| {
+                calls += 1;
+                Ok(value)
+            }),
+            Err(SourceError::Gap(reason.into()))
+        );
+        assert_eq!(calls, 1);
+    }
+    for (value, reason) in [
+        (1, "address_overflow"),
+        (0xe000_edf0, "invalid_scalar_address"),
+        (RAM as u32 + 3, "invalid_scalar_address"),
+    ] {
+        let mut values = [RAM as u32, value].into_iter();
+        assert_eq!(
+            ram.sample(&read, |_| Ok(values.next().unwrap())),
+            Err(SourceError::Gap(reason.into()))
+        );
+    }
+    assert!(MemoryRead::at(0, MemoryType::I8).offset(-1).is_err());
+    assert!(
+        MemoryRead::at(u32::MAX.into(), MemoryType::Bool)
+            .offset(1)
+            .is_err()
+    );
+}
+
+#[cfg(feature = "elf")]
+#[test]
+fn one_owned_session_mixes_elf_manual_atomic_and_dynamic_reads() {
+    use crate::elf::{ElfIndex, SymbolQuery};
+    let index = ElfIndex::from_bytes(include_bytes!("../../tests/fixtures/elf/app.elf")).unwrap();
+    let resolve = |name: &[u8], ty| {
+        let root = index.resolve(SymbolQuery::Linkage(name)).unwrap();
+        index.resolve_read(root.id, &[], None, ty).unwrap()
+    };
+    let runtime = Runtime::new();
+    for mode in [AttachMode::MemAp, AttachMode::Debug] {
+        let signals = [
+            ("counter", resolve(b"C_COUNTER", None)),
+            ("delta", resolve(b"delta", None)),
+            ("ready", resolve(b"ready", None)),
+            (
+                "mirror",
+                resolve(b"verlet.yaw.error", Some(MemoryType::F32)),
+            ),
+            ("manual", MemoryRead::at(RAM + 3, MemoryType::U8)),
+            ("ptr", MemoryRead::at(RAM, MemoryType::I32).dereference(4)),
+        ]
+        .into_iter()
+        .map(|(name, read)| MemorySignal {
+            id: name.parse().unwrap(),
+            read,
+            unit: None,
+            max_rate_hz: Some(10),
+        })
+        .collect();
+        let layout = ProbeMemory::new(CHIP)
+            .unwrap()
+            .layout("board".parse().unwrap(), signals)
+            .unwrap();
+        let id = managed(&runtime, layout, "mixed", mode).unwrap();
+        let session = runtime.client().open(id).unwrap();
+        let second = runtime.client().open(id).unwrap();
+        let mut ptr = session.watch(&"ptr".parse().unwrap(), 10).unwrap();
+        let mut counter = second.watch(&"counter".parse().unwrap(), 10).unwrap();
+        assert!(
+            matches!(ptr.recv_timeout(WAIT).unwrap(), Receive::Event(WatchEvent::Gap{reason:crate::GapReason::Source(s),..}) if s == "null_pointer")
+        );
+        assert!(
+            matches!(counter.recv_timeout(WAIT).unwrap(), Receive::Event(WatchEvent::Sample(s)) if s.value == Value::U32(0))
+        );
+        for (name, expected) in [
+            ("delta", Value::I16(0)),
+            ("ready", Value::Bool(false)),
+            ("mirror", Value::F32(0.0)),
+            ("manual", Value::U8(0)),
+        ] {
+            assert_eq!(
+                session.read(&name.parse().unwrap()).unwrap().value,
+                expected
+            );
+        }
+        runtime.detach(id).unwrap();
+    }
     runtime.shutdown().unwrap();
 }

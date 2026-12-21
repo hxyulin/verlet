@@ -16,4 +16,4 @@ mock = []
 ctrlc = "3.5"
 clap.workspace = true
 serde_json.workspace = true
-verlet-core = { workspace = true, features = ["probe-rs"] }
+verlet-core = { workspace = true, features = ["probe-rs", "elf"] }

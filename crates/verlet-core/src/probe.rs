@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use probe_rs::config::{MemoryRange, MemoryRegion, Registry};
+use probe_rs::config::Registry;
 use probe_rs::probe::{DebugProbeSelector, Probe, WireProtocol, list::Lister};
 use probe_rs_target::{ApAddress, CoreAccessOptions};
 
@@ -16,13 +16,15 @@ use crate::owner::SessionOwner;
 use crate::provider::{Driver, Plan, Sampler};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
-    Descriptor, Device, Error, Interface, Operation, Role, Runtime, RuntimeError, ScalarType,
-    Selector, Session, SessionId, Signature, Source, SourceError, SubscriptionSpec, Target,
-    TargetId, Transport, Unit, Value, WatchOptions,
+    Descriptor, Device, Error, Interface, MemoryRead, MemoryType, Operation, Role, Runtime,
+    RuntimeError, Selector, Session, SessionId, Signature, Source, SourceError, SubscriptionSpec,
+    Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
 mod link;
+mod ram;
 use link::Link;
+use ram::Ram;
 
 /// How to establish access to the same RAM. There is no fallback between modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +229,20 @@ impl ProbeLayout {
     /// # Errors
     /// Rejects unsupported chips, invalid addresses, rates and duplicate IDs.
     pub fn new(id: TargetId, target_name: &str, signals: Vec<F32Signal>) -> Result<Self, Error> {
+        ProbeMemory::new(target_name)?
+            .layout(id, signals.into_iter().map(MemorySignal::from).collect())
+    }
+}
+
+/// A chip and core selected from the probe registry, without a USB connection.
+pub struct ProbeMemory {
+    ram: Ram,
+    chip: probe_rs::config::Target,
+    port: u8,
+}
+
+impl ProbeMemory {
+    pub fn new(target_name: &str) -> Result<Self, Error> {
         let chip = Registry::from_builtin_families()
             .get_target_by_name(target_name)
             .map_err(failed)?;
@@ -245,6 +261,85 @@ impl ProbeLayout {
         if !core.core_type.is_cortex_m() || options.targetsel.is_some() {
             return Err(Error::InvalidMetadata("single-drop Cortex-M"));
         }
+        Ok(Self {
+            ram: Ram::new(&chip),
+            chip,
+            port,
+        })
+    }
+
+    /// Whether the full four-byte range starting here lies in readable RAM.
+    pub fn contains_word(&self, address: u64) -> bool {
+        self.ram.contains_word(address)
+    }
+
+    /// Whether the aligned transfer containing this byte fits in readable RAM.
+    pub fn contains_byte(&self, address: u64) -> bool {
+        self.contains_word(address & !3)
+    }
+
+    /// Bind a single inferred scalar. The polling rate is a host request.
+    #[cfg(feature = "elf")]
+    pub fn bind_elf(
+        self,
+        target: TargetId,
+        id: CapabilityId,
+        leaf: &crate::elf::ResolvedLeaf<'_>,
+        running_build_id: Option<&[u8]>,
+        unit: Option<Unit>,
+        rate_hz: Option<u32>,
+    ) -> Result<ProbeLayout, crate::elf::Error> {
+        leaf.artifact().check_build_id(running_build_id)?;
+        let read = leaf.memory_read()?;
+        if let Some(rate) = rate_hz
+            && !(1..=crate::session::MAX_RATE_HZ).contains(&rate)
+        {
+            return Err(crate::elf::Error::Plan(Error::InvalidRate(rate)));
+        }
+        if !self.contains_byte(read.address) {
+            return Err(crate::elf::Problem::OutsideRam.into());
+        }
+        self.layout(
+            target,
+            vec![MemorySignal {
+                id,
+                read,
+                unit,
+                max_rate_hz: rate_hz,
+            }],
+        )
+        .map_err(crate::elf::Error::Plan)
+    }
+
+    /// Build one session layout from any mix of manual and ELF reads.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use verlet_core::{MemoryRead, MemoryType, probe::{MemorySignal, ProbeMemory}};
+    ///
+    /// let counter = MemorySignal {
+    ///     id: "ticks".parse()?,
+    ///     read: MemoryRead::at(0x2001_0000, MemoryType::U32),
+    ///     unit: None,
+    ///     max_rate_hz: Some(100),
+    /// };
+    /// let error = MemorySignal {
+    ///     id: "error".parse()?,
+    ///     read: MemoryRead::at(0x2001_0004, MemoryType::F32).dereference(8),
+    ///     unit: None,
+    ///     max_rate_hz: None,
+    /// };
+    /// let memory = ProbeMemory::new("STM32H723VG")?;
+    /// let layout = memory.layout("board".parse()?, vec![counter, error])?;
+    /// assert_eq!(layout.discovery().count(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects empty layouts, duplicate IDs, invalid rates, misalignment and
+    /// bases outside readable RAM. Pointer destinations are checked at sample time.
+    pub fn layout(self, id: TargetId, signals: Vec<MemorySignal>) -> Result<ProbeLayout, Error> {
         if signals.is_empty() {
             return Err(Error::InvalidMetadata("empty memory layout"));
         }
@@ -261,41 +356,36 @@ impl ProbeLayout {
         // retains it until teardown so clients cannot close the USB handle.
         let link = Arc::new(Mutex::new(None::<Link>));
         for signal in signals {
-            let address = signal.address;
-            let end = address
-                .checked_add(4)
-                .ok_or(Error::InvalidMetadata("RAM word end"))?;
-            let in_ram = chip
-                .memory_map
-                .iter()
-                .filter_map(MemoryRegion::as_ram_region)
-                .any(|ram| {
-                    ram.is_readable()
-                        && ram.accessible_by(&core.name)
-                        && ram.range.contains_range(&(address..end))
-                });
-            if !address.is_multiple_of(4) || !in_ram {
-                return Err(Error::InvalidMetadata("aligned word in readable RAM"));
+            let read = &signal.read;
+            if !read.address.is_multiple_of(read.base_alignment())
+                || !self.contains_byte(read.address)
+            {
+                return Err(Error::InvalidMetadata(
+                    "naturally aligned read in accessible RAM",
+                ));
             }
             let link = Arc::clone(&link);
-            signal.register(&mut owner, move || {
+            let ram = self.ram.clone();
+            signal.register(&mut owner, move |read| {
                 let mut guard = link.lock().map_err(|_| SourceError::Disconnected)?;
                 let access = guard.as_mut().ok_or(SourceError::Disconnected)?;
-                let result = access.read_word(address);
+                let result = ram.sample(read, |address| access.read_word(address));
                 if matches!(result, Err(SourceError::Disconnected)) {
                     *guard = None;
                 }
                 result
             })?;
         }
-        Ok(Self {
+        Ok(ProbeLayout {
             owner,
-            chip,
-            port,
+            chip: self.chip,
+            port: self.port,
             link,
         })
     }
+}
 
+impl ProbeLayout {
     /// The host's description of this target. This cannot verify firmware identity.
     pub fn target(&self) -> &Target {
         self.owner.session.target()
@@ -441,15 +531,35 @@ impl Drop for WorkerLink {
     }
 }
 
-impl F32Signal {
+/// A named memory read in a probe session. Omit the rate for read-only access.
+#[derive(Debug, Clone)]
+pub struct MemorySignal {
+    pub id: CapabilityId,
+    pub read: MemoryRead,
+    pub unit: Option<Unit>,
+    pub max_rate_hz: Option<u32>,
+}
+
+impl From<F32Signal> for MemorySignal {
+    fn from(s: F32Signal) -> Self {
+        Self {
+            id: s.id,
+            read: MemoryRead::at(s.address, MemoryType::F32),
+            unit: Some(s.unit),
+            max_rate_hz: s.max_rate_hz,
+        }
+    }
+}
+
+impl MemorySignal {
     fn register(
         self,
         owner: &mut SessionOwner,
-        read_word: impl Fn() -> Result<u32, SourceError> + Send + Sync + 'static,
+        acquire: impl Fn(&MemoryRead) -> Result<Value, SourceError> + Send + Sync + 'static,
     ) -> Result<(), Error> {
-        let sample: Sampler =
-            Arc::new(move |_| read_word().map(|bits| Value::F32(f32::from_bits(bits))));
-        let descriptor = Descriptor::scalar(ScalarType::F32).with_unit(self.unit);
+        let mut descriptor = Descriptor::scalar(self.read.ty.into());
+        let sample: Sampler = Arc::new(move |_| acquire(&self.read));
+        descriptor.unit = self.unit;
         let read = Binding {
             id: "swd".parse()?,
             source: Source::Memory,

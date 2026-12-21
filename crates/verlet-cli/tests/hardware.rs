@@ -176,3 +176,301 @@ fn invalid_declarations_fail_offline() {
         );
     }
 }
+
+const ELF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../verlet-core/tests/fixtures/elf/app.elf"
+);
+
+#[test]
+fn offline_symbols_separate_browsing_exact_inspection_and_ram_checks() {
+    let rows = success(run(&["--elf", ELF, "symbols", "GIMBAL", "--json"]));
+    assert_eq!(rows["artifact"]["match"], "unverified");
+    assert_eq!(rows["artifact"]["machine"], "Arm");
+    assert_eq!(rows["symbols"][0]["name"], "app::control::GIMBAL");
+    assert_eq!(rows["symbols"][0]["ram"], "unchecked");
+    let id = rows["symbols"][0]["id"].as_str().unwrap();
+    let root = success(run(&["symbols", "--elf", ELF, "--symbol-id", id, "--json"]));
+    assert_eq!(root["symbols"][0]["fields"][0]["type"]["count"], 2);
+    let result = success(run(&[
+        "--elf",
+        ELF,
+        "--chip",
+        "STM32H723VG",
+        "symbols",
+        "--symbol-id",
+        id,
+        "--member",
+        "motors[1].current",
+        "--json",
+    ]));
+    let word = &result["symbols"][0];
+    assert_eq!(word["address"], "0x2400000c");
+    assert_eq!(word["type"]["name"], "f32");
+    assert_eq!(word["ram"], "readable");
+    assert_eq!(word["status"], "resolved");
+    assert_eq!(
+        word["member"],
+        json!([{"field":"motors"},{"index":1},{"field":"current"}])
+    );
+    assert_eq!(
+        success(run(&["--elf", ELF, "symbols", "nothing-matches", "--json"]))["symbols"],
+        json!([])
+    );
+    let output = run(&[
+        "--elf",
+        ELF,
+        "symbols",
+        "--symbol",
+        "drive::Loop<float, 4>::state",
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("drive::Loop<float, 4>::state") && text.contains("unverified"));
+    let ambiguity = run(&["--elf", ELF, "symbols", "--symbol", "duplicate", "--json"]);
+    let reason: Value = serde_json::from_slice(&ambiguity.stderr).unwrap();
+    assert_eq!(reason["candidates"].as_array().unwrap().len(), 2);
+    error(ambiguity, 1, "ambiguous_symbol");
+}
+
+#[test]
+fn elf_errors_precede_probe_selection() {
+    for (args, code) in [
+        (
+            &["read", "x", "--symbol", "absent", "--json"][..],
+            "unknown_symbol",
+        ),
+        (
+            &["read", "x", "--symbol", "alias", "--json"],
+            "missing_debug_info",
+        ),
+        (
+            &["read", "x", "--symbol", "calibration", "--json"],
+            "outside_ram",
+        ),
+        (
+            &[
+                "read",
+                "x",
+                "--symbol",
+                "app::control::GIMBAL",
+                "--member",
+                "ptr",
+                "--json",
+            ],
+            "unsupported_type",
+        ),
+        (
+            &[
+                "read", "x", "--symbol", "reading", "--select", "x", "--json",
+            ],
+            "invalid_selection",
+        ),
+        (
+            &[
+                "watch", "x", "--symbol", "reading", "--rate", "0", "--jsonl",
+            ],
+            "invalid_rate",
+        ),
+        (
+            &[
+                "watch", "x", "--symbol", "history", "--member", "[3]", "--jsonl",
+            ],
+            "invalid_member",
+        ),
+    ] {
+        let mut command = vec!["--elf", ELF, "--chip", "STM32H723VG"];
+        command.extend(args);
+        error(run(&command), 1, code);
+    }
+    for args in [
+        &["symbols", "--json"][..],
+        &["--elf", ELF, "symbols", "--member", "x", "--json"],
+        &[
+            "--elf",
+            ELF,
+            "symbols",
+            "--symbol",
+            "x",
+            "--linkage",
+            "y",
+            "--json",
+        ],
+        &["--elf", ELF, "symbols", "x", "--symbol", "x", "--json"],
+        &["--elf", ELF, "--probe", "1234:5678", "symbols", "--json"],
+        &[
+            "--elf",
+            ELF,
+            "--f32",
+            "x:0x24000000:V",
+            "read",
+            "x",
+            "--json",
+        ],
+    ] {
+        error(run(args), 2, "invalid_arguments");
+    }
+}
+
+#[test]
+fn union_members_are_explicit_and_discarded_words_fail_before_probe_selection() {
+    let union = success(run(&[
+        "--elf", ELF, "symbols", "--symbol", "choice", "--json",
+    ]));
+    let root = &union["symbols"][0];
+    assert_eq!(root["type"]["encoding"], "union");
+    assert_eq!(root["status"], "member_required");
+    assert_eq!(root["fields"][0]["offset"], 0);
+    assert_eq!(union["diagnostics"], json!([]));
+    let selected = success(run(&[
+        "--elf", ELF, "symbols", "--symbol", "choice", "--member", "gain", "--json",
+    ]));
+    let word = &selected["symbols"][0];
+    assert_eq!(word["union_steps"], json!([0]));
+    assert_eq!(word["address"], root["address"]);
+    assert_eq!(word["status"], "resolved");
+    error(
+        run(&[
+            "--elf",
+            ELF,
+            "--chip",
+            "STM32H723VG",
+            "read",
+            "x",
+            "--symbol",
+            "choice",
+            "--json",
+        ]),
+        1,
+        "member_required",
+    );
+    let linked = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-core/tests/fixtures/elf/linked/linked.elf"
+    );
+    error(
+        run(&[
+            "--elf",
+            linked,
+            "--chip",
+            "STM32H723VG",
+            "watch",
+            "gain",
+            "--symbol",
+            "discarded",
+            "--jsonl",
+        ]),
+        1,
+        "outside_storage",
+    );
+}
+
+#[test]
+fn typed_layouts_and_extra_read_ids_are_validated_before_open() {
+    let caps = success(run(&[
+        "--chip",
+        "STM32H723VG",
+        "--memory",
+        "a:u8:0x24000003",
+        "--memory",
+        "b:i16:0x24000002::50",
+        "--memory",
+        "c:bool:0x2404ffff",
+        "capabilities",
+        "--json",
+    ]));
+    assert_eq!(caps[0]["types"], json!(["u8"]));
+    assert_eq!(caps[1]["types"], json!(["i16"]));
+    assert_eq!(caps[1]["bindings"][1]["max_rate_hz"], 50);
+    assert_eq!(caps[2]["types"], json!(["bool"]));
+    error(
+        layout(&["read", "temp", "missing", "--json"]),
+        1,
+        "unknown_capability",
+    );
+    for (spec, status, code) in [
+        ("x:u64:0x24000000", 2, "invalid_arguments"),
+        ("x:i16:0x24000001", 1, "invalid_metadata"),
+        ("x:u8:0x24050000", 1, "invalid_metadata"),
+        ("x:bool:0x100000000", 1, "invalid_metadata"),
+    ] {
+        error(
+            run(&[
+                "--chip",
+                "STM32H723VG",
+                "--memory",
+                spec,
+                "capabilities",
+                "--json",
+            ]),
+            status,
+            code,
+        );
+    }
+    error(
+        run(&[
+            "--chip",
+            "STM32H723VG",
+            "--elf",
+            ELF,
+            "--symbol",
+            "count",
+            "--memory",
+            "a:u8:0x24000003",
+            "read",
+            "a",
+            "--json",
+        ]),
+        1,
+        "duplicate_capability",
+    );
+}
+
+#[test]
+fn explicit_views_keep_the_declared_type_and_distinguish_pointer_addresses() {
+    let inspect = |args: &[&str]| {
+        let mut command = vec!["--elf", ELF, "--chip", "STM32H723VG", "symbols", "--json"];
+        command.extend_from_slice(args);
+        run(&command)
+    };
+    let mirror = success(inspect(&["--linkage", "verlet.yaw.error", "--as", "f32"]));
+    let row = &mirror["symbols"][0];
+    assert_eq!(row["status"], "resolved");
+    assert_eq!(row["ram"], "readable");
+    assert_eq!(row["section"], ".dtcm");
+    assert_eq!(row["size"], 4);
+    let origin = &row["origin"];
+    assert_eq!(origin["address"], "0x20010000");
+    assert_eq!(origin["declared_type"], row["type"]["name"]);
+    assert_eq!(origin["explicit_type"], true);
+    assert_eq!(origin["type"], "f32");
+
+    let root = "app::control::GIMBAL";
+    let direct = success(inspect(&[
+        "--symbol", root, "--offset", "0xc", "--as", "u32",
+    ]));
+    assert_eq!(direct["symbols"][0]["origin"]["offset"], 12);
+    assert_eq!(direct["symbols"][0]["origin"]["address"], "0x2400000c");
+    let chain = success(inspect(&[
+        "--symbol", root, "--member", "ptr", "--deref", "4", "--deref", "-0x2", "--as", "i16",
+    ]));
+    let origin = &chain["symbols"][0]["origin"];
+    assert_eq!(origin["pointer_address"], "0x24000010");
+    assert_eq!(origin["deref_offsets"], json!([4, -2]));
+    assert!(origin.get("address").is_none());
+    error(
+        inspect(&["--symbol", root, "--deref", "0"]),
+        2,
+        "invalid_arguments",
+    );
+    error(
+        inspect(&["--symbol", root, "--offset", "1", "--as", "u32"]),
+        1,
+        "unaligned",
+    );
+    error(
+        inspect(&["--symbol", root, "--offset", "-0x30000000", "--as", "u32"]),
+        1,
+        "invalid_metadata",
+    );
+}

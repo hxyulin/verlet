@@ -5,13 +5,16 @@ use std::num::NonZeroU32;
 
 use clap::Args;
 use serde_json::json;
-use verlet_core::Runtime;
-use verlet_core::probe::{AttachMode, F32Signal, ProbeLayout, ProbeSelector};
+use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector};
+use verlet_core::{MemoryRead, MemoryType, Runtime};
 
+use super::symbols::{Origin, Origins};
 use super::{Cli, CliError, Command, capabilities, output, path, run_managed};
 
 #[derive(Debug, Args)]
 pub(super) struct Hardware {
+    #[command(flatten)]
+    pub(super) elf: super::symbols::ElfArgs,
     /// Exact probe selector from 'verlet probes'
     #[arg(long, global = true, value_name = "SELECTOR")]
     probe: Option<ProbeSelector>,
@@ -26,16 +29,51 @@ pub(super) struct Hardware {
     attach: Option<AttachMode>,
     /// Declare an aligned RAM word. Repeat for more signals. Omit MAX_HZ for read only
     #[arg(long = "f32", global = true, value_parser = signal, value_name = "ID:ADDRESS:UNIT[:MAX_HZ]")]
-    signals: Vec<F32Signal>,
+    signals: Vec<MemorySignal>,
+    /// Declare a typed RAM signal. Repeat for more signals. Empty UNIT omits the unit
+    #[arg(long, global = true, value_parser = memory, value_name = "ID:TYPE:ADDRESS[:UNIT[:MAX_HZ]]")]
+    memory: Vec<MemorySignal>,
+    #[command(flatten)]
+    view: View,
+}
+
+#[derive(Debug, Default, Args)]
+pub(super) struct View {
+    /// Interpret the selected storage as u8, u16, u32, i8, i16, i32, f32 or bool
+    #[arg(long = "as", global = true, value_name = "TYPE")]
+    pub as_type: Option<MemoryType>,
+    /// Signed byte offset from the selected address, before following pointers
+    #[arg(long, global = true, value_parser = displacement, allow_hyphen_values = true, value_name = "BYTES")]
+    pub offset: Option<i32>,
+    /// Read a 32-bit pointer and add this signed byte offset. Repeat for a chain
+    #[arg(long, global = true, value_parser = displacement, allow_hyphen_values = true, value_name = "BYTES")]
+    pub deref: Vec<i32>,
+}
+
+impl View {
+    pub fn is_empty(&self) -> bool {
+        self.offset.is_none() && self.deref.is_empty() && self.as_type.is_none()
+    }
+
+    pub fn apply(&self, mut read: MemoryRead) -> Result<MemoryRead, CliError> {
+        if let Some(ty) = self.as_type {
+            read.ty = ty;
+        }
+        read.deref_offsets.clone_from(&self.deref);
+        Ok(read.offset(self.offset.unwrap_or_default())?)
+    }
 }
 
 impl Hardware {
     pub(super) fn is_empty(&self) -> bool {
-        self.probe.is_none()
+        self.elf.is_empty()
+            && self.probe.is_none()
             && self.chip.is_none()
             && self.speed_khz.is_none()
             && self.attach.is_none()
             && self.signals.is_empty()
+            && self.memory.is_empty()
+            && self.view.is_empty()
     }
 }
 
@@ -47,27 +85,51 @@ fn mode(text: &str) -> Result<AttachMode, &'static str> {
     }
 }
 
-fn signal(text: &str) -> Result<F32Signal, &'static str> {
+fn address(text: &str) -> Result<u64, &'static str> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => text.parse(),
+    }
+    .map_err(|_| "expected a decimal or 0x-prefixed RAM address")
+}
+
+fn displacement(text: &str) -> Result<i32, &'static str> {
+    let magnitude = address(text.strip_prefix(['-', '+']).unwrap_or(text))?;
+    let value = i128::from(magnitude);
+    i32::try_from(if text.starts_with('-') { -value } else { value })
+        .map_err(|_| "offset must fit in a signed 32-bit integer")
+}
+
+fn signal(text: &str) -> Result<MemorySignal, &'static str> {
+    let (id, rest) = text
+        .split_once(':')
+        .ok_or("expected ID:ADDRESS:UNIT[:MAX_HZ]")?;
+    let signal = memory(&format!("{id}:f32:{rest}"))?;
+    if signal.unit.is_none() {
+        return Err("expected a unit for --f32");
+    }
+    Ok(signal)
+}
+
+fn memory(text: &str) -> Result<MemorySignal, &'static str> {
     let mut fields = text.split(':');
-    let format = "expected ID:ADDRESS:UNIT[:MAX_HZ]";
+    let format = "expected ID:TYPE:ADDRESS[:UNIT[:MAX_HZ]]";
     let id = fields
         .next()
         .ok_or(format)?
         .parse()
         .map_err(|_| "invalid signal ID")?;
-    let address = fields.next().ok_or(format)?;
-    let address = match address
-        .strip_prefix("0x")
-        .or_else(|| address.strip_prefix("0X"))
-    {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => address.parse(),
-    }
-    .map_err(|_| "expected a decimal or 0x-prefixed RAM address")?;
-    let unit = fields
+    let ty = fields
         .next()
         .ok_or(format)?
         .parse()
+        .map_err(|_| "expected u8, u16, u32, i8, i16, i32, f32 or bool")?;
+    let read = MemoryRead::at(address(fields.next().ok_or(format)?)?, ty);
+    let unit = fields
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .transpose()
         .map_err(|_| "invalid unit")?;
     let max_rate_hz = fields
         .next()
@@ -77,9 +139,9 @@ fn signal(text: &str) -> Result<F32Signal, &'static str> {
     if fields.next().is_some() {
         return Err(format);
     }
-    Ok(F32Signal {
+    Ok(MemorySignal {
         id,
-        address,
+        read,
         unit,
         max_rate_hz,
     })
@@ -87,6 +149,30 @@ fn signal(text: &str) -> Result<F32Signal, &'static str> {
 
 pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let hw = &cli.hardware;
+    let mut signals = hw.signals.clone();
+    signals.extend_from_slice(&hw.memory);
+    if let Command::Symbols { query, json } = &cli.command {
+        if hw.probe.is_some()
+            || hw.speed_khz.is_some()
+            || hw.attach.is_some()
+            || cli.target.is_some()
+            || !signals.is_empty()
+        {
+            return Err(CliError::Arguments(
+                "symbols accepts only ELF options and an optional --chip",
+            ));
+        }
+        return hw
+            .elf
+            .list(query.as_deref(), hw.chip.as_deref(), &hw.view, *json, out);
+    }
+    if (!hw.elf.is_empty() || !hw.view.is_empty())
+        && !matches!(cli.command, Command::Read { .. } | Command::Watch { .. })
+    {
+        return Err(CliError::Arguments(
+            "use ELF and memory view options with symbols, read or watch",
+        ));
+    }
     if let Command::Probes { json } = cli.command {
         if !hw.is_empty() || cli.target.is_some() {
             return Err(CliError::Arguments(
@@ -117,15 +203,35 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         return Ok(());
     }
     let chip = hw.chip.as_deref().ok_or(CliError::Arguments(
-        "provide --chip and at least one --f32 declaration",
+        "provide --chip with --memory, --f32 or --elf",
     ))?;
-    if hw.signals.is_empty() {
-        return Err(CliError::Arguments(
-            "provide at least one --f32 declaration",
-        ));
+    if signals.is_empty() && hw.elf.is_empty() {
+        return Err(CliError::Arguments("provide --memory, --f32 or --elf"));
     }
     let target = cli.target.clone().unwrap_or("board".parse()?);
-    let layout = ProbeLayout::new(target, chip, hw.signals.clone())?;
+    let memory = ProbeMemory::new(chip)?;
+    let mut origins = Origins::new();
+    for signal in &mut signals {
+        let declared = signal.read.ty;
+        let mut offset = None;
+        if hw.elf.is_empty()
+            && let Command::Read { id, .. } | Command::Watch { id, .. } = &cli.command
+            && signal.id == *id
+        {
+            signal.read = hw.view.apply(signal.read.clone())?;
+            offset = hw.view.offset;
+        }
+        origins.insert(
+            signal.id.clone(),
+            Origin::manual(signal.read.clone(), declared, offset),
+        );
+    }
+    if !hw.elf.is_empty() {
+        let (signal, origin) = hw.elf.bind(&cli.command, &memory, &hw.view)?;
+        origins.insert(signal.id.clone(), origin);
+        signals.push(signal);
+    }
+    let layout = memory.layout(target, signals)?;
     match &cli.command {
         Command::Targets { json } => {
             let target = layout.target();
@@ -144,14 +250,25 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             capabilities(out, &layout.target().id, &entries, *json)?;
             return Ok(());
         }
-        Command::Read { id, select, .. } => layout.validate_request(id, path(select), None)?,
+        Command::Read {
+            id,
+            additional,
+            select,
+            ..
+        } => {
+            for key in std::iter::once(id).chain(additional) {
+                layout.validate_request(key, path(select), None)?;
+            }
+        }
         Command::Watch {
             id,
             select,
             options,
             ..
         } => layout.validate_request(id, path(select), Some(options.options()))?,
-        Command::Probes { .. } => unreachable!("handled before layout validation"),
+        Command::Probes { .. } | Command::Symbols { .. } => {
+            unreachable!("handled before layout validation")
+        }
     }
     let probe = hw.probe.clone().ok_or(CliError::Arguments(
         "select an exact --probe from 'verlet probes'",
@@ -167,5 +284,5 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     let runtime = Runtime::new();
     runtime.attach_probe(layout, probe, speed, mode)?;
-    run_managed(cli, &runtime, out)
+    run_managed(cli, &runtime, out, &origins)
 }

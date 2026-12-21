@@ -78,10 +78,13 @@ Start without a fork and revisit this policy if a full session becomes necessary
 1. `ProbeSelector::list` enumerates probes without attaching. Pick an
    unambiguous interface. A probe selector cannot identify the board or
    its running firmware.
-2. Create a `ProbeLayout` from a target ID, exact chip name and `F32Signal`
-   declarations. Each declaration gives the capability ID, byte address and
-   unit. Set `max_rate_hz` to `None` for read only or `Some(rate)` to allow
-   polls. Call `Runtime::attach_probe(layout, selector, speed_khz, mode)`
+2. Create a `ProbeLayout` with `ProbeMemory::new(chip)?.layout(target, signals)`.
+   Each `MemorySignal` gives a capability ID, a `MemoryRead`, optional unit and
+   optional maximum polling rate. Leave the rate unset for read only.
+   Mix explicit addresses with [ELF-derived reads](elf.md) in one layout.
+   The `F32Signal` constructor path and `ProbeMemory::bind_elf` for one
+   inferred scalar remain available.
+   Call `Runtime::attach_probe(layout, selector, speed_khz, mode)`
    with a nonzero SWD speed and explicit attachment mode. The
    [CLI examples](../README.md#read-and-watch-a-board) use this path.
 3. Before opening a probe, the [driver](../crates/verlet-core/src/probe.rs)
@@ -96,13 +99,46 @@ Start without a fork and revisit this policy if a full session becomes necessary
    standard debug attachment with default permissions. It never switches
    modes on error. Changing modes requires closing the owner first.
 
-## From one word to a shared watch
+## Memory reads
+
+A direct read uses one aligned `read_word_32` through the core's
+[`memory_interface`][memory]. For an 8- or 16-bit value the reader extracts
+the corresponding little-endian bytes from the containing word. The
+entire word must be readable RAM. Halfwords require even addresses.
+The reader preserves signedness and float bits. A boolean occupies one
+byte and accepts only zero and one.
+
+`MemoryRead::at(address, ty).offset(8)?.dereference(4)` loads the pointer
+at `address + 8` and reads `ty` at the pointer value plus four bytes. Each
+additional pointer step costs one transfer. Every sample starts at the
+static base and checks each new transfer against the same RAM map.
+A null pointer, overflowing displacement, invalid destination or invalid
+boolean produces `sample_gap` on a read or a recoverable gap on a watch.
+A pointer can change between transfers. Separate reads cannot establish
+a consistent snapshot.
+
+### Scalar mirrors on Cortex-M7
+
+The [optimized Rust fixture](../crates/verlet-core/tests/fixtures/elf/mirror.rs)
+publishes a local float with `publish_f32!("verlet.yaw.error", error)`.
+The macro evaluates the expression once and stores its bits in an
+`AtomicU32`. The fixture linker puts the four-byte slot at `0x20010000`
+in DTCM. This offline fixture has no startup code. A running application
+must initialize the slot, for example by placing it in its zeroed BSS.
+Zero cannot distinguish startup from a published zero. The last store
+wins and polling can skip updates.
+
+On STM32H723, [DTCM bypasses the Cortex-M7 data cache](https://www.st.com/resource/en/application_note/dm00306681.pdf#page=7).
+Both attachment modes use the same memory interface. The
+[probe-rs 0.32.0 AHB3 implementation](https://docs.rs/crate/probe-rs/0.32.0/source/src/architecture/arm/ap/memory_ap/amba_ahb3.rs)
+sets CSW bit 27 (`HPROT[3]`, cacheable). The DTCM example requires no
+cache maintenance. Check debug access behavior separately for cached RAM.
+
+## Shared watches
 
 Each client calls `runtime.client().open(id)` with the returned session ID.
-All handles share one probe and subscription registry. Each `Session::read` makes a fresh transfer.
-Both modes borrow [`memory_interface`][memory] on the core's configured
-port and issue one `read_word_32`. The signal decodes the little-endian
-word using `f32::from_bits`. No probe handle crosses the client boundary.
+All handles share one probe and subscription registry. Each `Session::read`
+acquires a fresh value. No probe handle crosses the client boundary.
 
 The [managed worker](runtime.md#probe-io) schedules shared polls and services
 one-shot reads. Use `Watch::recv_timeout` to wait for an event. On shutdown
@@ -113,19 +149,18 @@ For direct, synchronous control, use `ProbeTarget::attach` and
 `ProbeTarget::open`. Call `ProbeTarget::sample_due` when a watch starts
 and whenever `next_poll_in` reaches zero. Recheck the delay when a reader
 joins. Clients call `Watch::poll` to drain their own cursors. Compatible
-watches share one transfer per deadline. The host stamps completed reads
+watches share one acquisition per deadline. The host stamps completed reads
 with a monotonic clock. Missed slots keep their scheduled times.
 
 One mutex serializes transfers outside the session registry lock. A failed
-read stops the affected watch. Recognized transport loss [disconnects all
+port transfer stops the affected watch. Recognized transport loss [disconnects all
 clients](failures.md#reads-and-watches). Closing the owner releases the probe
 after in-flight work, even if sessions or watches still exist.
 
 ## Still open
 
-- Read the symbol and type from a [matching ELF](capabilities.md#where-declarations-come-from).
-  Today the caller must supply the layout and verify firmware identity and
-  RAM freshness. A single word provides no multiword coherence guarantee.
+- Verify the running build independently of the [host ELF](elf.md).
+  Today the caller must verify firmware identity and RAM freshness. A single word provides no multiword coherence guarantee.
 - Compare both modes and the isolated breakpoint-preserving prototype on
   the same board. The optional driver uses unmodified probe-rs 0.32.0.
 

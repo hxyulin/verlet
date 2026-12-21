@@ -20,8 +20,8 @@ that can read current does not automatically know how to write it.
 
 ## Schema and identity
 
-The host currently supports `f32`, `u64`, invocation IDs, named records and
-fixed or bounded arrays. Rust descriptors hold resolved types. `Schema` gives
+The host supports booleans, signed and unsigned 8-, 16- and 32-bit integers,
+`f32`, `u64`, invocation IDs, named records and fixed or bounded arrays. Rust descriptors hold resolved types. `Schema` gives
 each distinct type a local index when building a catalog or a stream header.
 The table below describes the wider planned type system.
 
@@ -144,6 +144,7 @@ losing two frames.
 the first missing sequence and covers `count` observations. The example loses
 sequences 1 and 2.
 
+Booleans use JSON booleans. Integers up to 32 bits use JSON numbers.
 Timestamps, sequences, gap counts, `u64` values and limits, and invocation IDs
 use decimal strings to preserve all 64 bits. Schema indices, array lengths,
 selection indices, stream and schema IDs, and rates remain JSON numbers.

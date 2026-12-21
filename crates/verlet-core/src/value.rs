@@ -4,6 +4,13 @@ use std::{collections::BTreeMap, fmt};
 /// The logical type of a scalar value, independent of how a binding encodes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarType {
+    U8,
+    U16,
+    U32,
+    I8,
+    I16,
+    I32,
+    Bool,
     /// 32-bit floating point.
     F32,
     /// Unsigned 64-bit integer.
@@ -13,6 +20,13 @@ pub enum ScalarType {
 impl fmt::Display for ScalarType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::Bool => "bool",
             Self::F32 => "f32",
             Self::U64 => "u64",
         })
@@ -24,6 +38,13 @@ impl fmt::Display for ScalarType {
 pub enum Value {
     /// 32-bit floating point.
     F32(f32),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    Bool(bool),
     /// Unsigned 64-bit integer.
     U64(u64),
     /// Identifier of an accepted asynchronous procedure.
@@ -63,6 +84,13 @@ impl Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::U8(value) => value.fmt(f),
+            Self::U16(value) => value.fmt(f),
+            Self::U32(value) => value.fmt(f),
+            Self::I8(value) => value.fmt(f),
+            Self::I16(value) => value.fmt(f),
+            Self::I32(value) => value.fmt(f),
+            Self::Bool(value) => value.fmt(f),
             Self::F32(value) => value.fmt(f),
             Self::U64(value) | Self::InvocationId(value) => value.fmt(f),
             Self::Record(fields) => {

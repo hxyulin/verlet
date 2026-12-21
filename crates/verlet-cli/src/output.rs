@@ -106,7 +106,7 @@ fn types_json(schema: &Schema<'_>) -> Json {
         .collect()
 }
 
-fn selection_json(path: &[Selector]) -> Json {
+pub(crate) fn selection_json(path: &[Selector]) -> Json {
     path.iter()
         .map(|step| match step {
             Selector::Field(name) => json!({"field":name}),
@@ -429,6 +429,13 @@ pub(crate) fn write_event(
 /// Encodes a value without losing bits or producing invalid JSON numbers.
 fn value_json(value: &Value) -> Json {
     match value {
+        Value::U8(v) => json!(v),
+        Value::U16(v) => json!(v),
+        Value::U32(v) => json!(v),
+        Value::I8(v) => json!(v),
+        Value::I16(v) => json!(v),
+        Value::I32(v) => json!(v),
+        Value::Bool(v) => json!(v),
         Value::F32(v) if v.is_finite() => json!(v),
         Value::F32(v) if v.is_nan() => json!("NaN"),
         Value::F32(v) if *v > 0.0 => json!("Infinity"),
@@ -500,6 +507,27 @@ mod tests {
         let tree = String::from_utf8(text).unwrap();
         for id in ids {
             assert!(tree.contains(id), "missing {id} in {tree}");
+        }
+    }
+
+    #[test]
+    fn scalar_samples_preserve_small_integer_extremes_and_boolean_values() {
+        for (value, expected) in [
+            (Value::U8(u8::MAX), json!(255)),
+            (Value::U16(u16::MAX), json!(65535)),
+            (Value::U32(u32::MAX), json!(4294967295u32)),
+            (Value::I8(i8::MIN), json!(-128)),
+            (Value::I16(i16::MIN), json!(-32768)),
+            (Value::I32(i32::MIN), json!(-2147483648i32)),
+            (Value::Bool(false), json!(false)),
+        ] {
+            assert_eq!(value.to_string(), expected.to_string());
+            let event = WatchEvent::Sample(Sample {
+                sequence: 0,
+                time_us: 0,
+                value,
+            });
+            assert_eq!(event_json(&event)["value"], expected);
         }
     }
 

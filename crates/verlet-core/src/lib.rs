@@ -40,8 +40,11 @@
 mod binding;
 mod capability;
 mod catalog;
+#[cfg(feature = "elf")]
+pub mod elf;
 mod error;
 mod id;
+mod memory;
 mod mock;
 mod owner;
 #[cfg(feature = "probe-rs")]
@@ -61,6 +64,7 @@ pub use capability::{
 pub use catalog::{Catalog, Signature};
 pub use error::{CallError, Error, GapReason, SourceError};
 pub use id::{BindingId, CapabilityId, TargetId};
+pub use memory::{MemoryRead, MemoryType};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
 pub use runtime::{Client, Runtime, RuntimeError, SessionId, SessionInfo, SessionState};
 pub use schema::{Descriptor, Field, Length, Limits, Schema, Selector, Type, TypeId};

@@ -1,0 +1,438 @@
+use super::{
+    ElfIndex, Error, MAX_DEPTH, Problem, SymbolId, SymbolQuery,
+    dwarf::{DebugInfo, Key, Node},
+    escaped,
+};
+use crate::{MemoryRead, MemoryType, Selector};
+use gimli as g;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Float,
+    Signed,
+    Unsigned,
+    Bool,
+    Pointer,
+    Record,
+    Union,
+    Array,
+    Other,
+}
+
+#[derive(Debug)]
+pub struct TypeInfo {
+    pub name: String,
+    pub encoding: Encoding,
+    pub size: Option<u64>,
+    pub count: Option<u64>,
+    pub stride: Option<u64>,
+}
+
+impl TypeInfo {
+    /// The native scalar representation, when a single transfer suffices.
+    pub fn memory_type(&self) -> Option<MemoryType> {
+        Some(match (self.encoding, self.size?) {
+            (Encoding::Float, 4) => MemoryType::F32,
+            (Encoding::Signed, 1) => MemoryType::I8,
+            (Encoding::Signed, 2) => MemoryType::I16,
+            (Encoding::Signed, 4) => MemoryType::I32,
+            (Encoding::Unsigned, 1) => MemoryType::U8,
+            (Encoding::Unsigned, 2) => MemoryType::U16,
+            (Encoding::Unsigned, 4) => MemoryType::U32,
+            (Encoding::Bool, 1) => MemoryType::Bool,
+            _ => return None,
+        })
+    }
+}
+
+impl super::Artifact {
+    fn check_image(&self) -> Result<(), Problem> {
+        if self.machine != super::Machine::Arm
+            || self.address_bits != 32
+            || !self.little_endian
+            || !self.executable
+        {
+            return Err(Problem::UnsupportedImage);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct FieldInfo {
+    pub name: String,
+    pub offset: Option<u64>,
+    pub ty: Option<TypeInfo>,
+}
+
+#[derive(Debug)]
+pub struct Inspection {
+    pub address: Option<u64>,
+    pub ty: Option<TypeInfo>,
+    pub fields: Vec<FieldInfo>,
+    /// Zero-based selector positions that explicitly chose a union member.
+    pub union_steps: Vec<usize>,
+    /// The reason an ARM memory read is unavailable, before chip RAM checks.
+    pub problem: Option<Problem>,
+}
+
+/// A scalar derived from a checked sequence of offsets in this snapshot.
+#[derive(Debug)]
+pub struct ResolvedLeaf<'a> {
+    artifact: &'a super::Artifact,
+    id: SymbolId,
+    address: u64,
+    ty: TypeInfo,
+    binding_problem: Option<Problem>,
+    union_steps: Vec<usize>,
+}
+
+impl ResolvedLeaf<'_> {
+    pub fn artifact(&self) -> &super::Artifact {
+        self.artifact
+    }
+    pub fn id(&self) -> SymbolId {
+        self.id
+    }
+    pub fn address(&self) -> u64 {
+        self.address
+    }
+    pub fn ty(&self) -> &TypeInfo {
+        &self.ty
+    }
+    /// These selectors reinterpret shared storage. The active member is unknown.
+    pub fn union_steps(&self) -> &[usize] {
+        &self.union_steps
+    }
+    /// Plan a direct read using the selected DWARF representation.
+    pub fn memory_read(&self) -> Result<MemoryRead, Error> {
+        if let Some(p) = self.binding_problem {
+            return Err(p.into());
+        }
+        Ok(MemoryRead::at(
+            self.address,
+            self.ty.memory_type().ok_or(Problem::UnsupportedType)?,
+        ))
+    }
+
+    pub fn f32_address(&self) -> Result<u64, Error> {
+        let read = self.memory_read()?;
+        if read.ty != MemoryType::F32 {
+            return Err(Problem::UnsupportedType.into());
+        }
+        Ok(read.address)
+    }
+}
+
+struct Selection {
+    offset: u64,
+    key: Key,
+    ty: TypeInfo,
+    union_steps: Vec<usize>,
+}
+
+impl DebugInfo {
+    fn underlying(&self, mut key: Key) -> Result<&Node, Problem> {
+        for _ in 0..MAX_DEPTH {
+            let node = self.nodes.get(&key).ok_or(Problem::Untyped)?;
+            if node.unsupported {
+                return Err(Problem::UnsupportedType);
+            }
+            match node.tag {
+                g::DW_TAG_typedef
+                | g::DW_TAG_volatile_type
+                | g::DW_TAG_const_type
+                | g::DW_TAG_restrict_type => {
+                    key = node.ty.ok_or(Problem::Untyped)?;
+                }
+                _ => return Ok(node),
+            }
+        }
+        Err(Problem::Conflict)
+    }
+
+    pub fn layout(&self, key: Key) -> Result<TypeInfo, Problem> {
+        self.describe(key, 0)
+    }
+
+    fn describe(&self, key: Key, depth: usize) -> Result<TypeInfo, Problem> {
+        if depth >= MAX_DEPTH {
+            return Err(Problem::Conflict);
+        }
+        let node = self.underlying(key)?;
+        let mut size = node.size;
+        let mut count = None;
+        let mut stride = None;
+        let mut name = node.name.as_deref().map(escaped);
+        let encoding = match node.tag {
+            g::DW_TAG_base_type => match node.encoding {
+                Some(g::DW_ATE_float) => Encoding::Float,
+                Some(g::DW_ATE_signed | g::DW_ATE_signed_char) => Encoding::Signed,
+                Some(g::DW_ATE_unsigned | g::DW_ATE_unsigned_char) => Encoding::Unsigned,
+                Some(g::DW_ATE_boolean) => Encoding::Bool,
+                _ => Encoding::Other,
+            },
+            g::DW_TAG_structure_type | g::DW_TAG_class_type => Encoding::Record,
+            g::DW_TAG_union_type => Encoding::Union,
+            g::DW_TAG_pointer_type => Encoding::Pointer,
+            g::DW_TAG_array_type => {
+                let [bound] = node.children.as_slice() else {
+                    return Err(Problem::UnsupportedType);
+                };
+                let bound = &self.nodes[bound];
+                if bound.unsupported {
+                    return Err(Problem::UnsupportedType);
+                }
+                let len = bound.count.ok_or(Problem::UnsupportedType)?;
+                let element = self.describe(node.ty.ok_or(Problem::Untyped)?, depth + 1)?;
+                let width = element.size.ok_or(Problem::UnsupportedType)?;
+                let step = node.stride.or(bound.stride).unwrap_or(width);
+                if step < width
+                    || width == 0
+                    || (node.stride.is_some()
+                        && bound.stride.is_some()
+                        && node.stride != bound.stride)
+                {
+                    return Err(Problem::Conflict);
+                }
+                let bytes = step.checked_mul(len).ok_or(Problem::Overflow)?;
+                if size.is_some_and(|s| s != bytes) {
+                    return Err(Problem::Conflict);
+                }
+                size = Some(bytes);
+                count = Some(len);
+                stride = Some(step);
+                name = Some(format!("[{}; {len}]", element.name));
+                Encoding::Array
+            }
+            _ => Encoding::Other,
+        };
+        Ok(TypeInfo {
+            name: name.unwrap_or_else(|| format!("{encoding:?}")),
+            encoding,
+            size,
+            count,
+            stride,
+        })
+    }
+
+    fn walk(&self, mut key: Key, path: &[Selector]) -> Result<Selection, Problem> {
+        if path.len() > MAX_DEPTH {
+            return Err(Problem::InvalidMember);
+        }
+        let mut offset = 0u64;
+        let mut ty = self.layout(key)?;
+        let mut union_steps = Vec::new();
+        for (position, step) in path.iter().enumerate() {
+            let node = self.underlying(key)?;
+            let (next, relative) = match step {
+                Selector::Field(name)
+                    if matches!(ty.encoding, Encoding::Record | Encoding::Union) =>
+                {
+                    if ty.encoding == Encoding::Union {
+                        union_steps.push(position);
+                    }
+                    let mut found = node
+                        .children
+                        .iter()
+                        .map(|k| &self.nodes[k])
+                        .filter(|field| field.name.as_deref() == Some(name.as_bytes()));
+                    let field = found.next().ok_or(Problem::InvalidMember)?;
+                    if found.next().is_some() {
+                        return Err(Problem::Conflict);
+                    }
+                    if field.unsupported {
+                        return Err(Problem::UnsupportedType);
+                    }
+                    (field.ty, field.offset.ok_or(Problem::UnsupportedType)?)
+                }
+                Selector::Index(i) if ty.encoding == Encoding::Array => {
+                    let index = *i as u64;
+                    if index >= ty.count.ok_or(Problem::UnsupportedType)? {
+                        return Err(Problem::InvalidMember);
+                    }
+                    (
+                        node.ty,
+                        ty.stride
+                            .ok_or(Problem::UnsupportedType)?
+                            .checked_mul(index)
+                            .ok_or(Problem::Overflow)?,
+                    )
+                }
+                _ => return Err(Problem::InvalidMember),
+            };
+            key = next.ok_or(Problem::Untyped)?;
+            let child = self.layout(key)?;
+            let end = relative
+                .checked_add(child.size.ok_or(Problem::UnsupportedType)?)
+                .ok_or(Problem::Overflow)?;
+            if end > ty.size.ok_or(Problem::UnsupportedType)? {
+                return Err(Problem::Conflict);
+            }
+            offset = offset.checked_add(relative).ok_or(Problem::Overflow)?;
+            ty = child;
+        }
+        Ok(Selection {
+            offset,
+            key,
+            ty,
+            union_steps,
+        })
+    }
+}
+
+impl ElfIndex {
+    /// Describe a root without expanding record members.
+    pub fn summary(&self, id: SymbolId) -> Result<Inspection, Error> {
+        self.describe(id, &[], false)
+    }
+
+    /// Inspect a physical path and its immediate children, even for non-readable types.
+    pub fn inspect(&self, id: SymbolId, path: &[Selector]) -> Result<Inspection, Error> {
+        self.describe(id, path, true)
+    }
+
+    fn describe(&self, id: SymbolId, path: &[Selector], expand: bool) -> Result<Inspection, Error> {
+        let root = self.resolve(SymbolQuery::Id(id))?;
+        let layout = root
+            .ty
+            .ok_or(Problem::Untyped)
+            .and_then(|k| self.debug.walk(k, path));
+        let Selection {
+            offset,
+            key,
+            ty,
+            union_steps,
+        } = match layout {
+            Ok(walk) => walk,
+            Err(p) if path.is_empty() => {
+                return Ok(Inspection {
+                    address: root.address,
+                    ty: None,
+                    fields: vec![],
+                    union_steps: Vec::new(),
+                    problem: Some(root.problem.unwrap_or(p)),
+                });
+            }
+            Err(p) => return Err(p.into()),
+        };
+        let address = root
+            .address
+            .map(|a| a.checked_add(offset).ok_or(Problem::Overflow))
+            .transpose()?;
+        let mut fields = Vec::new();
+        if expand && matches!(ty.encoding, Encoding::Record | Encoding::Union) {
+            let children = &self.debug.underlying(key)?.children;
+            if children.len() > 4096 {
+                return Err(Error::Limit);
+            }
+            for child in children {
+                let field = &self.debug.nodes[child];
+                fields.push(FieldInfo {
+                    name: field.name.as_deref().map(escaped).unwrap_or_default(),
+                    offset: field.offset,
+                    ty: field
+                        .ty
+                        .filter(|_| !field.unsupported)
+                        .and_then(|k| self.debug.layout(k).ok()),
+                });
+            }
+        }
+        let problem = root.problem.or_else(|| {
+            if matches!(
+                ty.encoding,
+                Encoding::Record | Encoding::Union | Encoding::Array
+            ) {
+                Some(Problem::MemberRequired)
+            } else {
+                let Some(ty) = ty.memory_type() else {
+                    return Some(Problem::UnsupportedType);
+                };
+                if let Err(p) = self.artifact.check_image() {
+                    Some(p)
+                } else if address.is_none_or(|a| a > (1u64 << 32) - ty.width()) {
+                    Some(Problem::Overflow)
+                } else if !address?.is_multiple_of(ty.width()) {
+                    Some(Problem::Unaligned)
+                } else {
+                    None
+                }
+            }
+        });
+        Ok(Inspection {
+            address,
+            ty: Some(ty),
+            fields,
+            union_steps,
+            problem,
+        })
+    }
+
+    /// Resolve one declaration for a mixed memory layout. An explicit type
+    /// interprets the selected storage, including untyped linker objects.
+    /// Apply any user offsets and pointer steps before chip validation.
+    ///
+    /// # Errors
+    /// Rejects mismatched builds, invalid storage and invalid member paths.
+    /// Without an explicit type the selected leaf must be directly readable.
+    pub fn resolve_read(
+        &self,
+        id: SymbolId,
+        path: &[Selector],
+        running_build_id: Option<&[u8]>,
+        as_type: Option<MemoryType>,
+    ) -> Result<MemoryRead, Error> {
+        self.artifact.check_build_id(running_build_id)?;
+        let Some(ty) = as_type else {
+            return self.resolve_leaf(id, path)?.memory_read();
+        };
+        self.artifact.check_image()?;
+        let info = self.describe(id, path, false)?;
+        match info.problem {
+            None
+            | Some(
+                Problem::MemberRequired
+                | Problem::UnsupportedType
+                | Problem::Unaligned
+                | Problem::Untyped,
+            ) => {}
+            Some(p) => return Err(p.into()),
+        }
+        let root = self.resolve(SymbolQuery::Id(id))?;
+        if root.section.is_none() {
+            return Err(Problem::OutsideStorage.into());
+        }
+        Ok(MemoryRead::at(
+            info.address.ok_or(Problem::DynamicLocation)?,
+            ty,
+        ))
+    }
+
+    pub fn resolve_leaf(&self, id: SymbolId, path: &[Selector]) -> Result<ResolvedLeaf<'_>, Error> {
+        let info = self.describe(id, path, false)?;
+        if let Some(p) = info.problem
+            && !matches!(
+                p,
+                Problem::UnsupportedType | Problem::UnsupportedImage | Problem::Unaligned
+            )
+        {
+            return Err(p.into());
+        }
+        let ty = info.ty.ok_or(Problem::UnsupportedType)?;
+        if !matches!(
+            ty.encoding,
+            Encoding::Float | Encoding::Signed | Encoding::Unsigned | Encoding::Bool
+        ) || ty.size.is_none_or(|s| s == 0)
+        {
+            return Err(Problem::UnsupportedType.into());
+        }
+        Ok(ResolvedLeaf {
+            artifact: &self.artifact,
+            id,
+            address: info.address.ok_or(Problem::DynamicLocation)?,
+            ty,
+            binding_problem: info.problem,
+            union_steps: info.union_steps,
+        })
+    }
+}

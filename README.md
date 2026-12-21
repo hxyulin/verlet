@@ -21,10 +21,40 @@ cargo run -- --chip STM32H723VG --target bench --f32 encoder.speed:0x24000000:ra
 inspect the supplied layout offline. Without a layout, `targets --json`
 returns `[]`. The target name defaults to `board`.
 
-Repeat `--f32 ID:ADDRESS:UNIT[:MAX_HZ]` for each little-endian word.
+Repeat `--memory ID:TYPE:ADDRESS[:UNIT[:MAX_HZ]]` to declare signals.
+Use `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32` or `bool`. An empty unit
+allows a rate without a unit. The older `--f32 ID:ADDRESS:UNIT[:MAX_HZ]`
+syntax still works.
+
+```sh
+cargo run -- --chip STM32H723VG --memory ticks:u32:0x20010000::50 \
+  --memory ready:bool:0x20010004 capabilities --json
+```
+
 Addresses accept decimal or hexadecimal with a `0x` prefix. Omit the maximum
 rate to expose only reads. The example address illustrates the syntax.
 Verify the chip, address, type and unit against the running image.
+
+## Discover signals in firmware
+
+These examples inspect the [ARM fixture](crates/verlet-core/tests/fixtures/elf)
+without opening a probe. Its Rust `GIMBAL` static contains two motors.
+
+```sh
+ELF=crates/verlet-core/tests/fixtures/elf/app.elf
+cargo run -- --elf "$ELF" symbols GIMBAL
+cargo run -- --elf "$ELF" symbols --symbol 'drive::Loop<float, 4>::state' --json
+cargo run -- --elf "$ELF" --chip STM32H723VG symbols \
+  --symbol app::control::GIMBAL --member 'motors[1].current'
+```
+
+Use `--symbol` for a qualified name, `--linkage` for a linker name or
+`--symbol-id` for one definition in that file. Use `--member` to follow
+fields and fixed array indices. A chip name adds a readable RAM check.
+To inspect a union, name the member explicitly, for example
+`--symbol choice --member gain`. Verlet shows that interpretation even
+when the active member or initialization state is unknown.
+See [ELF and DWARF discovery](docs/elf.md) for the Rust API and limits.
 
 ## Read and watch a board
 
@@ -37,6 +67,41 @@ cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap 
 cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
   --f32 "encoder.speed:${ADDRESS}:rad/s:100" watch encoder.speed --rate 10 --count 5 --jsonl
 ```
+
+With an ELF from the running build, replace the manual declaration with
+an exact selection. This example assumes your firmware has the same
+`GIMBAL` layout as the example above. Set `FIRMWARE` to your own image.
+
+```sh
+cargo run -- --elf "$FIRMWARE" --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" \
+  --attach mem-ap watch motor.current --symbol app::control::GIMBAL \
+  --member 'motors[1].current' --unit A --rate 10 --count 5 --jsonl
+```
+
+Use `read ticks ready --json` with the two manual declarations above and
+your attachment options to read both values through one connection.
+Reads run in order. Each has its own timestamp. A watch streams one ID.
+
+Memory reads require natural alignment and readable RAM. For an explicit
+interpretation, use `--as TYPE`. Add `--offset BYTES` before any pointer
+steps. Each `--deref BYTES` loads a 32-bit pointer and adds a signed byte
+offset. The CLI applies these options to the first ID. For example, inspect
+a [published float](crates/verlet-core/tests/fixtures/elf/mirror.rs) or
+plan a pointer read offline.
+
+```sh
+cargo run -- --elf "$ELF" --chip STM32H723VG symbols --linkage verlet.yaw.error --as f32
+cargo run -- --elf "$ELF" symbols --symbol app::control::GIMBAL --member ptr --deref 0 --as f32
+```
+
+The second command resolves the pointer slot. A live read follows the
+pointer every time. See [memory reads](docs/probe-rs.md#memory-reads)
+for the transfer rules and failure behavior.
+
+The SWD reader cannot verify the running build. Check the image yourself.
+ELF-derived reads and stream headers include an `origin` with the host
+artifact, definition, member path, address and `unverified` match state.
+Omit `--unit` when the unit is unknown.
 
 **Choose the mode explicitly.** `mem-ap` opens the Arm memory port.
 `debug` can halt cores and clear breakpoints on attach and exit. Neither
@@ -116,8 +181,9 @@ want and resolve its input or output against that table. Each binding reports
 its ID, provider (`source`), operation, status and any reason it cannot run.
 Subscribe bindings also report `acquisition`, `clock` and `max_rate_hz`.
 
-A read returns one object with the chosen binding, a `time_us` timestamp and a
-value. Resolve its type with `read.types[read.type]`, even for a scalar. A watch
+A single read returns one object with the chosen binding, a `time_us`
+timestamp and a value. Multiple IDs return an ordered array of these
+objects. If any read fails, the CLI emits no partial output. Resolve its type with `read.types[read.type]`, even for a scalar. A watch
 writes a schema, a stream description and a clock description, then one
 `sample` or `gap` record per line. The stream identifies the chosen `binding` and `acquisition`.
 The clock record gives the timestamp source and unit. Resolve the stream type with
@@ -139,6 +205,7 @@ writes one object with `code` and `message` to stderr.
 | Exit status | Error codes |
 | --- | --- |
 | 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error` |
+| 1 (ELF) | `invalid_elf`, `elf_limit`, `unknown_symbol`, `ambiguous_symbol`, `stale_symbol`, `artifact_mismatch`, `missing_debug_info`, `dynamic_location`, `conflicting_evidence`, `unsupported_type`, `unsupported_image`, `outside_storage`, `outside_ram`, `unaligned`, `member_required`, `invalid_member`, `address_overflow` |
 | 1 (probe) | `probe_busy`, `queue_full` |
 | 1 (runtime) | `runtime_stopped`, `unknown_session`, `session_closing`, `worker_start_failed`, `worker_panicked`, `session_id_exhausted` |
 | 2 | `invalid_arguments` |
@@ -212,6 +279,7 @@ cargo test --workspace --all-features --locked
 - [Host session runtime](docs/runtime.md)
 - [Session ownership and the internal provider boundary](docs/sessions.md)
 - [Live memory watches with probe-rs](docs/probe-rs.md)
+- [ELF and DWARF signal discovery](docs/elf.md)
 - [Shared subscriptions and the mock sampling loop](docs/subscriptions.md)
 - [Devices, bindings and capability discovery](docs/capabilities.md)
 - [Operation failures and sample gaps](docs/failures.md)

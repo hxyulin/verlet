@@ -4,6 +4,7 @@
 mod demo;
 mod hardware;
 mod output;
+mod symbols;
 
 use std::{
     ffi::OsStr,
@@ -45,6 +46,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Search or inspect static data in an ELF file without opening a probe
+    Symbols {
+        /// Substring of a source, demangled or linker name
+        query: Option<String>,
+        /// Print artifact, symbol and diagnostic metadata
+        #[arg(long)]
+        json: bool,
+    },
     /// List probe selectors without attaching to a target
     Probes {
         /// Print a JSON array
@@ -66,10 +75,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read one value
+    /// Read one or more values sequentially in one session
     Read {
         /// Capability ID, as listed by `verlet capabilities`
         id: CapabilityId,
+        /// Additional IDs in read order. Each value has its own timestamp
+        #[arg(value_name = "ID", conflicts_with = "select")]
+        additional: Vec<CapabilityId>,
         /// Field or array path within the result, e.g. `speed` or `motors[1].current`
         #[arg(long, value_name = "PATH", value_parser = parse_path)]
         select: Option<FieldPath>,
@@ -165,6 +177,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    Elf(verlet_core::elf::Error),
     Runtime(RuntimeError),
     AmbiguousTarget(TargetId),
     Arguments(&'static str),
@@ -174,6 +187,7 @@ enum CliError {
 impl CliError {
     fn code(&self) -> &'static str {
         match self {
+            Self::Elf(error) => error.code(),
             Self::Runtime(error) => error.code(),
             Self::AmbiguousTarget(_) => "ambiguous_target",
             Self::Arguments(_) => "invalid_arguments",
@@ -185,11 +199,18 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Elf(error) => error.fmt(f),
             Self::Runtime(error) => fmt::Display::fmt(error, f),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
             Self::Io(error) => fmt::Display::fmt(error, f),
         }
+    }
+}
+
+impl From<verlet_core::elf::Error> for CliError {
+    fn from(error: verlet_core::elf::Error) -> Self {
+        Self::Elf(error)
     }
 }
 
@@ -245,7 +266,12 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     #[cfg(any(feature = "mock", test))]
     if cli.mock {
-        if !cli.hardware.is_empty() || matches!(cli.command, Command::Probes { .. }) {
+        if !cli.hardware.is_empty()
+            || matches!(
+                cli.command,
+                Command::Probes { .. } | Command::Symbols { .. }
+            )
+        {
             return Err(CliError::Arguments(
                 "--mock cannot be combined with probe options or discovery",
             ));
@@ -264,7 +290,28 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
         Err(CliError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             if structured {
-                print_json_error(stderr, error.code(), &error.to_string());
+                if let CliError::Elf(verlet_core::elf::Error::Ambiguous(candidates)) = &error {
+                    let rows: Vec<_> = candidates
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id":c.id.to_string(), "location":c.location, "name":c.name,
+                                "status": c.problem.map_or("resolved", |p|p.code()),
+                            })
+                        })
+                        .collect();
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        json!({
+                            "code": error.code(),
+                            "message": "ambiguous symbol, select by --symbol-id",
+                            "candidates": rows,
+                        })
+                    );
+                } else {
+                    print_json_error(stderr, error.code(), &error.to_string());
+                }
             } else {
                 // Nothing is left to report to if stderr is closed.
                 let _ = writeln!(stderr, "error: {error}");
@@ -305,7 +352,7 @@ fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliErr
     } else {
         let runtime = Runtime::new();
         runtime.attach_mock(target)?;
-        run_managed(cli, &runtime, out)?;
+        run_managed(cli, &runtime, out, &symbols::Origins::new())?;
     }
     out.flush()?;
     Ok(())
@@ -324,17 +371,27 @@ fn capabilities(
     }
 }
 
-fn run_managed(cli: &Cli, runtime: &Runtime, out: &mut impl Write) -> Result<(), CliError> {
+fn run_managed(
+    cli: &Cli,
+    runtime: &Runtime,
+    out: &mut impl Write,
+    origins: &symbols::Origins,
+) -> Result<(), CliError> {
     // Always stop and join the worker, including on a closed output pipe.
     let result = if INTERRUPTED.load(Ordering::Relaxed) {
         Ok(())
     } else {
-        run_live(cli, &runtime.client(), out)
+        run_live(cli, &runtime.client(), out, origins)
     };
     result.and(runtime.shutdown().map_err(CliError::from))
 }
 
-fn run_live(cli: &Cli, client: &Client, out: &mut impl Write) -> Result<(), CliError> {
+fn run_live(
+    cli: &Cli,
+    client: &Client,
+    out: &mut impl Write,
+    origins: &symbols::Origins,
+) -> Result<(), CliError> {
     let targets = client.targets()?;
     let open = || -> Result<_, CliError> {
         let mut matching = targets.iter().filter(|(_, target)| {
@@ -354,7 +411,7 @@ fn run_live(cli: &Cli, client: &Client, out: &mut impl Write) -> Result<(), CliE
         Ok(client.open(*id)?)
     };
     match &cli.command {
-        Command::Probes { .. } => {
+        Command::Probes { .. } | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }
         Command::Targets { json } => {
@@ -374,17 +431,38 @@ fn run_live(cli: &Cli, client: &Client, out: &mut impl Write) -> Result<(), CliE
                 *json,
             )?;
         }
-        Command::Read { id, json, select } => {
+        Command::Read {
+            id,
+            additional,
+            json,
+            select,
+        } => {
             let session = open()?;
-            let reading = session.read_selected(id, path(select))?;
+            // Finish all reads before writing any output. These are independent observations.
+            let readings = std::iter::once(id)
+                .chain(additional)
+                .map(|key| session.read_selected(key, path(select)))
+                .collect::<Result<Vec<_>, _>>()?;
             if *json {
-                writeln!(
-                    out,
-                    "{}",
-                    output::reading_json(&session.target().id, &reading)
-                )?;
+                let mut rows = readings.iter().map(|reading| {
+                    let mut row = output::reading_json(&session.target().id, reading);
+                    if let Some(origin) = origins.get(&reading.capability.id) {
+                        row["origin"] = origin.json();
+                    }
+                    row
+                });
+                if additional.is_empty() {
+                    writeln!(out, "{}", rows.next().expect("the command requires one ID"))?;
+                } else {
+                    writeln!(out, "{}", serde_json::Value::Array(rows.collect()))?;
+                }
             } else {
-                output::write_reading(out, &reading)?;
+                for reading in &readings {
+                    if let Some(origin) = origins.get(&reading.capability.id) {
+                        origin.write(out)?;
+                    }
+                    output::write_reading(out, reading)?;
+                }
             }
         }
         Command::Watch {
@@ -396,7 +474,14 @@ fn run_live(cli: &Cli, client: &Client, out: &mut impl Write) -> Result<(), CliE
         } => {
             let session = open()?;
             let subscription = session.watch_with(id, path(select), options.options())?;
-            watch(out, &session.target().id, subscription, *count, *jsonl)?;
+            watch(
+                out,
+                &session.target().id,
+                subscription,
+                *count,
+                *jsonl,
+                origins.get(id),
+            )?;
         }
     }
     Ok(())
@@ -408,12 +493,20 @@ fn watch(
     mut watch: Watch,
     count: Option<u64>,
     jsonl: bool,
+    origin: Option<&symbols::Origin>,
 ) -> Result<(), CliError> {
     if jsonl {
-        for record in output::stream_header(target_id, &watch) {
+        let mut header = output::stream_header(target_id, &watch);
+        if let Some(origin) = origin {
+            header[1]["origin"] = origin.json();
+        }
+        for record in header {
             writeln!(out, "{record}")?;
         }
     } else {
+        if let Some(origin) = origin {
+            origin.write(out)?;
+        }
         output::write_watch_header(out, &watch)?;
     }
     out.flush()?;
@@ -552,12 +645,14 @@ mod tests {
         let mut out = Vec::new();
         let client = runtime.client();
         assert_eq!(
-            run_live(&cli, &client, &mut out).unwrap_err().code(),
+            run_live(&cli, &client, &mut out, &symbols::Origins::new())
+                .unwrap_err()
+                .code(),
             "ambiguous_target"
         );
         assert!(out.is_empty());
         runtime.detach(first).unwrap();
-        run_live(&cli, &client, &mut out).unwrap();
+        run_live(&cli, &client, &mut out, &symbols::Origins::new()).unwrap();
         assert_eq!(
             serde_json::from_slice::<Json>(&out).unwrap()["time_us"],
             "0"

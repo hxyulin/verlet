@@ -164,8 +164,10 @@ Selecting `read` implies neither `subscribe` nor `write`.
 
 For example, USB alone might expose motor speed and faults. A matching ELF with DWARF can add
 source locations and a memory binding for speed. That binding still needs a probe.
+The [signal discovery guide](elf.md) describes how to resolve a C, C++ or Rust
+variable without confusing its linker name with a capability ID.
 
-Accept an explicit ELF path or locate a candidate with `plfw info --firmware <id> --json=2`
+The CLI accepts an explicit ELF path. A future integration could locate a candidate with `plfw info --firmware <id> --json=2`
 and the selected profile. File presence alone cannot establish a match.
 
 If the build IDs disagree, ignore build-specific declarations and keep the runtime subset.

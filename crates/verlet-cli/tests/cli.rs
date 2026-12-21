@@ -397,3 +397,19 @@ fn motor_watch_resolves_and_reports_routes_before_emitting_frames() {
         assert_eq!(lines[4]["sequence"], "1");
     }
 }
+
+#[test]
+fn multi_read_is_ordered_and_never_emits_partial_results() {
+    let rows = parse(&success(&["read", "sim.counter", "sim.speed", "--json"]));
+    assert_eq!(rows[0]["capability"], "sim.counter");
+    assert_eq!(rows[0]["value"], "9007199254740993");
+    assert_eq!(rows[1]["capability"], "sim.speed");
+    assert_eq!(rows[1]["types"], json!(["f32"]));
+    assert!(rows[1]["time_us"].is_string());
+    let error = run(&["read", "sim.speed", "missing", "--json"]);
+    assert!(error.stdout.is_empty());
+    assert_eq!(
+        parse(&String::from_utf8(error.stderr).unwrap())["code"],
+        "unknown_capability"
+    );
+}

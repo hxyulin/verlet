@@ -237,6 +237,13 @@ impl Descriptor {
         }
         match (&self.ty, value) {
             (Type::InvocationId, Value::InvocationId(_))
+            | (Type::Scalar(ScalarType::U8), Value::U8(_))
+            | (Type::Scalar(ScalarType::U16), Value::U16(_))
+            | (Type::Scalar(ScalarType::U32), Value::U32(_))
+            | (Type::Scalar(ScalarType::I8), Value::I8(_))
+            | (Type::Scalar(ScalarType::I16), Value::I16(_))
+            | (Type::Scalar(ScalarType::I32), Value::I32(_))
+            | (Type::Scalar(ScalarType::Bool), Value::Bool(_))
             | (Type::Scalar(ScalarType::F32), Value::F32(_))
             | (Type::Scalar(ScalarType::U64), Value::U64(_)) => true,
             (Type::Record { fields, .. }, Value::Record(values)) => {

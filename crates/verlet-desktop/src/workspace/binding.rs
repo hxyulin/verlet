@@ -252,7 +252,14 @@ impl Preview {
         if matches!(self.target, Destination::Live(_)) && count > remaining {
             return Err(format!("Need {count} watches, {remaining} available"));
         }
-        let mut doc = Document::default();
+        let mode = match self.target {
+            Destination::Live(_) => crate::docking::Mode::Live,
+            Destination::Replay(_) => crate::docking::Mode::Replay,
+        };
+        let mut doc = Document {
+            dock: crate::docking::Panels::load(mode, &self.loaded.file.extensions),
+            ..Document::default()
+        };
         let mut signals = HashMap::new();
         let mut loaded = self.loaded.clone();
         let mut watches = vec![];

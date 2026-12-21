@@ -261,7 +261,11 @@ impl Desk {
                     .ok_or_else(chart_missing)?;
                 let board = self.chart_board();
                 let view = board.chart_view(chart, board.viewport(chart.clock));
-                if charts.page != Page::Charts
+                if !charts
+                    .document
+                    .dock
+                    .visible(crate::docking::Panel::Analysis)
+                    || charts.page != Page::Charts
                     || !view.window.contains(a_us.0)
                     || !view.window.contains(b_us.0)
                 {
@@ -372,6 +376,10 @@ impl Desk {
     }
 
     fn show_chart_page(&mut self) {
+        self.charts()
+            .document
+            .dock
+            .show(crate::docking::Panel::Analysis);
         if self.charts().page != Page::Charts {
             self.turn_page(Page::Charts);
         }

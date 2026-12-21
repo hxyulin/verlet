@@ -68,6 +68,7 @@ fn live_round_trip_and_close_keep_the_original_session_running() {
         .unwrap();
     w.charts.edit(Edit::Resize(first, 3)).unwrap();
     w.span = 1_000_000;
+    w.charts.document.dock.toggle_browser();
     let expected = w.charts.list().to_vec();
     let out = desk.board().unwrap().snapshot(&path).unwrap();
     out.save(path.clone(), None).unwrap();
@@ -83,6 +84,24 @@ fn live_round_trip_and_close_keep_the_original_session_running() {
     assert_eq!(desk.tabs.len(), 2);
     assert_eq!(desk.tabs[0].work.id, desk.tabs[1].work.id);
     assert_eq!(desk.active().work.charts.list(), expected);
+    assert!(
+        !desk
+            .active()
+            .work
+            .charts
+            .document
+            .dock
+            .visible(crate::docking::Panel::Browser)
+    );
+    desk.active().work.charts.document.dock.reset();
+    assert!(
+        !desk.tabs[0]
+            .work
+            .charts
+            .document
+            .dock
+            .visible(crate::docking::Panel::Browser)
+    );
     assert_eq!(desk.active().work.rows.len(), 2);
     assert!(!desk.active().work.charts.can_undo());
     desk.close();

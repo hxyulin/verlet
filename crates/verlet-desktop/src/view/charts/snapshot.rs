@@ -277,7 +277,9 @@ impl Board<'_> {
         let book = self.charts();
         let view = self.chart_view(c, self.viewport(c.clock));
         let cursor = self.inspection(c.clock, view).at;
-        let shown = book.page == Page::Charts && book.maximized().is_none_or(|id| id == c.id);
+        let shown = book.document.dock.visible(crate::docking::Panel::Analysis)
+            && book.page == Page::Charts
+            && book.maximized().is_none_or(|id| id == c.id);
         Ok(api::Chart {
             id: c.id.0,
             title: c.name(),

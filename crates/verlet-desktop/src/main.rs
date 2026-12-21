@@ -2,6 +2,7 @@
 mod acquire;
 mod analysis;
 mod charts;
+mod docking;
 mod hardware;
 mod history;
 mod measure;
@@ -23,7 +24,7 @@ use model::{Index, MAX_ROWS, Node, Workspace};
 use reader::Pump;
 use rxui::{
     Application, ApplicationError, Context, Entity, FocusHandle, Key, ScrollHandle, SelectionMode,
-    SplitPosition, Task, TreeData, TreeNode, TreeState, WindowOptions,
+    Task, TreeData, TreeNode, TreeState, WindowOptions,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions};
@@ -238,9 +239,6 @@ struct Desk {
     error: Option<String>,
     search_focus: FocusHandle,
     changes: ScrollHandle,
-    sidebar: SplitPosition,
-    console: SplitPosition,
-    collapsed: bool,
 }
 
 impl Desk {
@@ -269,9 +267,6 @@ impl Desk {
             error: None,
             search_focus: FocusHandle::new(),
             changes: ScrollHandle::new(),
-            sidebar: SplitPosition::Pixels(226.),
-            console: SplitPosition::Fraction(0.79),
-            collapsed: false,
         })
     }
 
@@ -332,6 +327,9 @@ impl Desk {
             };
             tab.work.watch(index, options, plot, &self.pump)
         })();
+        if result.is_ok() && plot {
+            tab.work.charts.document.dock.show(docking::Panel::Analysis);
+        }
         tab.error = result.err();
     }
 
@@ -411,7 +409,6 @@ impl Desk {
                         app.current = app.tabs.len();
                         app.tabs.push(tab);
                         if tuning {
-                            app.collapsed = false;
                             app.active().parameters.show = true;
                             app.read_parameter(0, cx);
                         }

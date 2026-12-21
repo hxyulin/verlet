@@ -410,6 +410,7 @@ impl Playback {
         };
         playback.charts =
             Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
+        playback.charts.document.dock = crate::docking::Panels::new(crate::docking::Mode::Replay);
         Ok(playback)
     }
 

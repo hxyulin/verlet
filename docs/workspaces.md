@@ -24,6 +24,15 @@ cargo run -p verlet-desktop --features mock -- docs/examples/motor.verlet.toml
 
 ## Shared layout fields
 
+[Docking](desktop.md#arrange-panels) uses optional
+`extensions.verlet_live_dock_v1` and `extensions.verlet_replay_dock_v1` tables.
+They store the panel order, selected tab in each group, browser visibility
+and split positions in logical pixels or fractions. The default layout
+needs no table. Changing panels does not change the workspace version.
+The desktop rebuilds each layout from panel names on open. A malformed
+layout, a duplicate or missing panel, or an invalid divider position
+restores the default for that mode. Saving replaces that mode’s layout.
+
 Use one source and one initial time span per tab. The file accepts at most
 2 MiB, 64 raw signal requests, 32 charts, 64 placements and 32 visible
 signals. Live watches also count against the app-wide 32-row limit.
@@ -36,7 +45,7 @@ signals. Live watches also count against the app-wide 32-row limit.
 | `charts` | ID, title, time group, height from 1 to 4, left and optional right axes with automatic ranges, and ordered traces. |
 | `traces` | Signal name, optional label, left or right axis, color and initial visibility. Colors are blue, teal, amber, purple and pink. |
 | `measurements` | Optional chart entries with a trace's signal name and the unique metrics pinned to that trace. |
-| `extensions` | Optional application-specific TOML data. The desktop preserves this table without interpreting it. |
+| `extensions` | Optional application-specific TOML data. The desktop reads its panel layouts here and preserves other entries. |
 
 A missing binding means automatic selection. Live saves include watch-table
 rows even when hidden, stopped or absent from all charts. Review them before

@@ -12,14 +12,15 @@ mod workspace;
 use crate::{
     Desk, Tab,
     charts::{Edit, SignalId},
+    docking::{Panel, Panels},
     model::{Index, Row},
     plot::Color,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, Element, FontFamily, FontWeight, Icon, IntoElement, Key, KeyInput,
-    KeyboardKey, ResizeEvent, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
-    TreeProposal, View, ViewContext, button, choice, column, icon, icon_button, label, row,
-    select_keyed, split_column, split_row,
+    ButtonVariant, ChoiceEvent, DockEvent, Element, FontFamily, FontWeight, Icon, IntoElement, Key,
+    KeyInput, KeyboardKey, TabContentPolicy, TextAlign, TextChangeEvent, TextOverflow,
+    ThemeColor as C, TreeProposal, View, ViewContext, button, choice, column, dock, dock_panel,
+    icon, icon_button, label, row, select_keyed,
     taffy::prelude::{AlignItems, JustifyContent},
     text_input, virtual_list, virtual_tree,
 };
@@ -248,11 +249,64 @@ impl WatchWarning {
     }
 }
 
+impl Desk {
+    fn change_panels(&mut self, change: impl FnOnce(&mut Panels)) {
+        let charts = self.charts();
+        let was_visible = charts.document.dock.visible(Panel::Analysis);
+        change(&mut charts.document.dock);
+        if was_visible && !charts.document.dock.visible(Panel::Analysis) {
+            charts.cursor = None;
+            charts.menu = None;
+            charts.rig.drag = None;
+            // Hidden formulas stop evaluating. A later freeze must use fresh input.
+            charts.invalidate();
+        }
+    }
+}
+
+fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> Element {
+    let tree = panels.displayed();
+    dock(&tree, |key| {
+        let panel = Panel::from_key(key);
+        // The resolver runs for every tab. Only build plots, trees and watch rows for visible panes.
+        let content = if panels.visible(panel) {
+            let content = build(panel);
+            // A short pane still needs room to reach the inspector or chart toolbar.
+            match panel {
+                Panel::Browser => column()
+                    .fill_width()
+                    .fill_height()
+                    .scroll_y()
+                    .child(content.min_height(340.)),
+                Panel::Analysis => column()
+                    .fill_width()
+                    .fill_height()
+                    .scroll_y()
+                    .child(content.min_height(265.)),
+                Panel::Watches => content,
+            }
+        } else {
+            column()
+        };
+        dock_panel(panel.title(), content)
+    })
+    .key("workspace-dock")
+    .content_policy(TabContentPolicy::MountSelected)
+    .divider_size(5.)
+    .min_pane_size(212., 125.)
+    .on_event(cx.listener(|app, event: &DockEvent, _| {
+        app.change_panels(|dock| dock.apply(event));
+    }))
+    .into_element()
+}
+
 fn browser_button(cx: Ui<'_, '_>) -> Element {
     icon_button(Icon::PANEL_LEFT)
         .accessibility_label("Toggle browser")
         .key("toggle-browser")
-        .on_click(cx.listener(|app, _, _| app.collapsed = !app.collapsed))
+        .on_click(cx.listener(|app, _, _| {
+            app.change_panels(Panels::toggle_browser);
+        }))
 }
 
 impl View for Desk {
@@ -268,7 +322,9 @@ impl View for Desk {
             .child(icon(style::MARK.clone()).size(25., 25.))
             .child(label("Verlet").font_weight(FontWeight::BOLD).font_size(17.))
             .child(label("/").color(C::Border).font_size(19.));
-        if self.collapsed || self.media.selected.is_some() {
+        if self.board().is_some_and(|b| {
+            !b.charts().document.dock.visible(Panel::Browser) || self.media.selected.is_some()
+        }) {
             top = top.child(browser_button(cx));
         }
         let mut tabs = grow(line().scroll_x());
@@ -472,8 +528,6 @@ impl View for Desk {
             );
             return root.child(top).child(grow(file.view(
                 cx,
-                self.collapsed,
-                self.sidebar,
                 self.error.as_deref(),
                 &self.changes,
             )));
@@ -527,33 +581,26 @@ impl View for Desk {
                         .accessibility_label("Close workspace")
                         .on_click(cx.listener(|app, _, _| app.close())),
                 );
-            let main = split_column(tab.plots(cx, &self.changes), tab.table(cx))
-                .position(self.console)
-                .min_first(230.)
-                .min_second(84.)
-                .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.console = e.position));
-            let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));
-            if self.collapsed {
-                body = body.child(main);
-            } else {
-                body = body.child(
-                    split_row(
-                        if let Some(s) = &tab.symbols
-                            && tab.show_symbols
-                            && tab.connected
-                        {
-                            s.symbol_panel(cx, self.search_focus.clone())
-                        } else {
-                            tab.browser(cx, self.search_focus.clone())
-                        },
-                        main,
-                    )
-                    .position(self.sidebar)
-                    .min_first(212.)
-                    .min_second(668.)
-                    .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.sidebar = e.position)),
-                );
-            }
+            let body = grow(column().fill_width())
+                .key(format!("workspace-{}", self.current))
+                .child(docked(
+                    cx,
+                    &tab.work.charts.document.dock,
+                    |panel| match panel {
+                        Panel::Browser => {
+                            if let Some(s) = &tab.symbols
+                                && tab.show_symbols
+                                && tab.connected
+                            {
+                                s.symbol_panel(cx, self.search_focus.clone())
+                            } else {
+                                tab.browser(cx, self.search_focus.clone())
+                            }
+                        }
+                        Panel::Analysis => tab.plots(cx, &self.changes),
+                        Panel::Watches => tab.table(cx),
+                    },
+                ));
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
             let target = tab.work.session.target().id.as_str();
             let state = if tab.connected {
@@ -627,13 +674,23 @@ impl View for Desk {
                     ));
                 }
             }
-            root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
-                if app.setup.is_none() && app.watch_warning.is_none() && app.formula.is_none() && app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
-                    let _=app.search_focus.focus(cx);
-                    e.prevent_default();
-                    e.stop_propagation();
-                }
-            }));
+            root = root.child(top).child(body).child(bottom).on_key_down_capture(
+                cx.listener(|app, e: &KeyInput, cx| {
+                    if app.setup.is_none()
+                        && app.watch_warning.is_none()
+                        && app.formula.is_none()
+                        && app.analysis.is_none()
+                        && !app.dashboard.open
+                        && e.event.modifiers.primary()
+                        && matches!(&e.event.key, KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f"))
+                    {
+                        app.change_panels(|dock| dock.show(Panel::Browser));
+                        let _ = app.search_focus.focus(cx);
+                        e.prevent_default();
+                        e.stop_propagation();
+                    }
+                }),
+            );
         } else {
             root = root.child(top).child(
                 grow(
@@ -948,7 +1005,7 @@ impl Tab {
             .height(34.)
             .padding_left(10.)
             .padding_right(22.)
-            .child(heading("Watches"))
+            .child(small("Signal"))
             .child(
                 small(self.work.rows.len().to_string())
                     .padding_x(5.)
@@ -1019,8 +1076,10 @@ impl Tab {
                         .text_align(TextAlign::Left)
                         .text_overflow(TextOverflow::Ellipsis)
                         .on_click(cx.listener(move |app, _, _| {
-                            app.collapsed = false;
+                            app.change_panels(|dock| dock.show(Panel::Browser));
                             let tab = app.active();
+                            tab.show_symbols = false;
+                            tab.parameters.show = false;
                             if !tab.search.is_empty() {
                                 tab.filter(String::new());
                             }
@@ -1116,7 +1175,11 @@ impl Tab {
         if self.work.rows.is_empty() {
             panel = panel.child(small("Select a signal and choose Watch or Plot.").padding(16.));
         }
-        panel.child(table)
+        row()
+            .fill_width()
+            .fill_height()
+            .scroll_x()
+            .child(panel.min_width(680.).child(table))
     }
 
     fn plots(&self, cx: Ui<'_, '_>, changes: &rxui::ScrollHandle) -> Element {

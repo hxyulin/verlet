@@ -498,7 +498,6 @@ impl Desk {
         let tab = Tab::from_workspace(work);
         self.dashboard.offline = None;
         self.media.selected = None;
-        self.collapsed = false;
         self.current = self.tabs.len();
         self.tabs.push(tab);
         pending.id = None;

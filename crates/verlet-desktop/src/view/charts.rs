@@ -54,7 +54,7 @@ impl Desk {
         }
     }
 
-    fn charts(&mut self) -> &mut Charts {
+    pub(super) fn charts(&mut self) -> &mut Charts {
         if self.media.selected.is_some() {
             &mut self.playback().charts
         } else {
@@ -104,6 +104,7 @@ impl<'a> Board<'a> {
         line()
             .fill_width()
             .height(38.)
+            .scroll_x()
             .padding_x(12.)
             .flex_shrink(0.)
             .child(

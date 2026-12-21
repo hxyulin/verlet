@@ -3,12 +3,12 @@ use super::{
 };
 use crate::{
     charts::{Edit, SignalId},
+    docking::Panel,
     media::Playback,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, Element, IntoElement, Key, ResizeEvent, SliderEvent, SplitPosition,
-    TextChangeEvent, TextOverflow, button, choice, column, label, segmented, slider, split_row,
-    text_input,
+    ButtonVariant, ChoiceEvent, Element, IntoElement, Key, SliderEvent, TextChangeEvent,
+    TextOverflow, button, choice, column, label, segmented, slider, text_input,
 };
 use std::time::Instant;
 
@@ -20,8 +20,6 @@ impl Playback {
     pub(super) fn view(
         &self,
         cx: Ui<'_, '_>,
-        collapsed: bool,
-        sidebar: SplitPosition,
         error: Option<&str>,
         changes: &rxui::ScrollHandle,
     ) -> Element {
@@ -31,20 +29,13 @@ impl Playback {
         if playing {
             cx.request_animation_frame();
         }
-        let toolbar = line().gap(4.).child(heading("Replay"));
-        let lanes = Board::Replay(self, pos).view(cx, toolbar, changes);
-        let body = if collapsed {
-            lanes
-        } else {
-            grow(
-                split_row(self.browser(cx), lanes)
-                    .position(sidebar)
-                    .min_first(212.)
-                    .min_second(520.)
-                    .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.sidebar = e.position))
-                    .into_element(),
-            )
-        };
+        let body = super::docked(cx, &self.charts.document.dock, |panel| match panel {
+            Panel::Browser => self.browser(cx),
+            Panel::Analysis => {
+                Board::Replay(self, pos).view(cx, line().gap(4.).child(heading("Replay")), changes)
+            }
+            Panel::Watches => unreachable!("replay layouts only contain Browser and Analysis"),
+        });
         let diagnostic = error.map(str::to_owned).or_else(|| {
             self.recording.streams().iter().find_map(|s| {
                 s.failure

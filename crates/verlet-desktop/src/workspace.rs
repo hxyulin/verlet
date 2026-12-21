@@ -36,6 +36,7 @@ pub struct Loaded {
 
 #[derive(Default)]
 pub struct Document {
+    pub dock: crate::docking::Panels,
     pub view_id: verlet_desktop::snapshot::ViewId,
     // Identity for asynchronous dialogs, independent of the shared session ID.
     pub token: Arc<()>,
@@ -314,6 +315,8 @@ impl<'a> Active<'a> {
                 )
             });
         }
+        let mut extensions = original.map(|f| f.extensions.clone()).unwrap_or_default();
+        doc.dock.save(&mut extensions)?;
         let file = File {
             version: if origin.hardware.is_some() {
                 4
@@ -330,7 +333,7 @@ impl<'a> Active<'a> {
             signals,
             time_groups: IndexMap::from([(group, TimeGroup { span_us })]),
             charts: list,
-            extensions: original.map(|f| f.extensions.clone()).unwrap_or_default(),
+            extensions,
         };
         file.validate()?;
         names.retain(|id, _| !matches!(id, SignalId::Derived(_)));

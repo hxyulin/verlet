@@ -180,6 +180,18 @@ impl Desk {
                     )
                     .text_overflow(TextOverflow::Ellipsis),
                 );
+                content = content.child(
+                    line().child(small("Panel layout")).child(spacer()).child(
+                        quiet("Reset panels")
+                            .key("reset-panels")
+                            .on_click(cx.listener(|app, _, _| {
+                                if let Some(doc) = app.document_mut() {
+                                    doc.dock.reset();
+                                }
+                                app.close_dashboard();
+                            })),
+                    ),
+                );
                 let mut controls = line()
                     .fill_width()
                     .child(

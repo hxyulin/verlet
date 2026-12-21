@@ -173,6 +173,23 @@ The [recording guide](recording.md) describes file compatibility and limits.
 The desktop expands up to 4,096 recorded fields. Each visible field
 displays at most 10,000 observations at once.
 
+## Arrange panels
+
+Drag a **Browser**, **Analysis** or **Watches** tab by its title. Drop on the
+highlighted edge of a pane to split it or in the center to group the panels
+as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
+Press Escape during a drag to cancel. The session bar stays above the panels.
+Replay has Browser and Analysis, with playback controls below both.
+
+The browser button hides a standalone Browser or selects its neighbor in a
+tab group. Use the same icon in the session bar to bring it back.
+Switching panels keeps watches, recordings and parameter drafts intact.
+**Workspace → Reset panels** restores the default arrangement in this tab.
+
+Choose **Workspace → Save** to keep the arrangement in the workspace file.
+Live and replay layouts are independent. The charts, States and Model pages
+move together inside Analysis. See [workspace storage](workspaces.md#shared-layout-fields).
+
 ## Arrange charts
 
 Live sessions and recordings use the same controls. Try **+ Trace** on
@@ -368,13 +385,12 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 | Area | Interaction |
 | --- | --- |
 | Session bar | Open an ELF, connect or disconnect, see the selected target, transport and match state. |
-| Left browser | Switch between **Capabilities** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
-| Main plot | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
-| Watch table below the plot | Show signal, exact value, unit, type, actual binding, requested rate and state. Toggle a trace, change rate, stop or remove a watch. |
+| Browser | Switch between **Capabilities** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
+| Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
+| Watches | Show signal, exact value, unit, type, actual binding, requested rate and state. Toggle a trace, change rate, stop or remove a watch. |
 | Inspector | Open on demand for the selected tree item or watch. Show the declaration, live route, memory interpretation and full diagnostic. |
 
-Start with resizable splits. Collapse the browser and inspector independently.
-On narrow windows the inspector replaces the browser until dismissed. Use
+The inspector moves with the browser. Use
 the system theme, tabular digits and monospaced addresses. Label traces by
 name and unit. Show focus, gaps and connection state without relying on color.
 
@@ -501,5 +517,7 @@ whole catalog and the probe.
    `cargo test -p verlet-desktop h723_desktop_session -- --ignored --nocapture`.
    This test opens a real MEM-AP connection. It never flashes the board.
 
-Free docking, cross-process sharing through `verletd`,
-writes, flashing and core control remain separate work.
+The [docking tests](../crates/verlet-desktop/src/docking.rs) exercise panel
+grouping, splitting, resizing and workspace storage. Floating windows,
+individual dockable charts, [cross-process sharing](daemon.md), flashing
+and core control remain separate work.

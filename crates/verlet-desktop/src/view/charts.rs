@@ -196,9 +196,9 @@ impl<'a> Board<'a> {
                 .key("chart-stack")
                 .fill_width()
                 .scroll_y()
-                .gap(10.)
-                .padding_x(16.)
-                .padding_y(8.),
+                .gap(8.)
+                .padding_x(12.)
+                .padding_y(4.),
         );
         if book.list().is_empty() {
             stack = stack
@@ -258,37 +258,23 @@ impl<'a> Board<'a> {
                 .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
         });
         let dual = c.axis(Side::Right).is_some();
-        let mut legend = column()
-            .fill_width()
-            .flex_shrink(0.)
-            .max_height(156.)
-            .scroll_y();
+        let mut legend = grow(line().height(28.).gap(12.).scroll_x());
         let mut series = Vec::new();
         for t in &c.traces {
             let signal = t.signal;
             if let Some((driver, reason)) = self.charts().missing(signal) {
                 let name = self.charts().derived_name(signal).unwrap_or(driver);
                 let reason = format!("{driver} unavailable · {reason}");
-                legend = legend.child(
-                    line()
-                        .height(26.)
+                let label = if t.label.is_empty() { name } else { &t.label };
+                legend = legend.child(rxui::tooltip(
+                    cx,
+                    quiet(format!("{label} · Rebind"))
+                        .key(format!("rebind-{}-{signal}", id.0))
                         .flex_shrink(0.)
-                        .fill_width()
-                        .child(small(if t.label.is_empty() {
-                            name.to_owned()
-                        } else {
-                            t.label.clone()
-                        }))
-                        .child(grow(
-                            small(reason)
-                                .color(C::Warning)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ))
-                        .child(
-                            quiet("Rebind")
-                                .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
-                        ),
-                );
+                        .color(C::Warning)
+                        .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
+                    reason,
+                ));
                 continue;
             }
             let shown = c.visible(t);
@@ -301,6 +287,8 @@ impl<'a> Board<'a> {
             let name_button = quiet(name)
                 .key(format!("trace-{}-{}", id.0, signal))
                 .padding_x(2.)
+                .max_width(196.)
+                .color(if shown { C::Text } else { C::TextDisabled })
                 .height(24.)
                 .text_align(TextAlign::Left)
                 .text_overflow(TextOverflow::Ellipsis);
@@ -333,48 +321,35 @@ impl<'a> Board<'a> {
             } else {
                 self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
             };
-            let mut entry = line()
-                .gap(4.)
-                .fill_width()
-                .height(26.)
-                .flex_shrink(0.)
-                .child(
-                    button(row().size(16., 3.).radius(1.5).background(if shown {
-                        color
-                    } else {
-                        cx.theme().color(C::TextMuted)
-                    }))
-                    .key(format!("swatch-{}-{}", id.0, signal))
-                    .variant(ButtonVariant::Quiet)
-                    .width(30.)
-                    .height(24.)
-                    .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
-                    .on_click(
-                        cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal))),
-                    ),
+            let mut entry = line().gap(2.).height(24.).flex_shrink(0.).child(
+                button(
+                    line()
+                        .size(22., 24.)
+                        .justify_content(JustifyContent::CENTER)
+                        .child(row().size(16., 3.).radius(1.5).background(if shown {
+                            color
+                        } else {
+                            cx.theme().color(C::TextMuted)
+                        })),
                 )
-                .child(grow(name_button));
+                .key(format!("swatch-{}-{}", id.0, signal))
+                .variant(ButtonVariant::Quiet)
+                .width(22.)
+                .padding(0.)
+                .height(24.)
+                .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
+                .on_click(cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal)))),
+            );
+            let mut detail = format!("{} · {clock} clock", self.name(signal));
+            let mut note = None;
             if let Self::Live(w) = self
                 && let Some(r) = w.row(self.driver(signal))
                 && !r.running()
             {
-                entry = entry.child(small(status(r)));
-            }
-            if dual {
-                entry = entry.child(small(match t.side {
-                    Side::Left => "L",
-                    Side::Right => "R",
-                }));
+                note = Some(status(r));
             }
             if shown {
                 let data = self.history(signal, window);
-                if let Some(waiting) = data.waiting() {
-                    entry = entry.child(small(waiting));
-                }
-                let incomplete = self.charts().incomplete(signal);
-                if incomplete > 0 {
-                    entry = entry.child(small(format!("{incomplete} incomplete")));
-                }
                 let events = visible(&data, window);
                 let event = match (hover, self) {
                     (Some(x), _) => nearest(data.events(), window.at(x)),
@@ -386,44 +361,67 @@ impl<'a> Board<'a> {
                             .and_then(|i| events.get(i))
                     }),
                 };
-                if hover.is_some()
-                    && let Some(point) = event
-                {
-                    let details = data.matched_inputs(point.time());
-                    if !details.is_empty() {
-                        entry = entry.child(
-                            small(details.join("   ·   "))
-                                .max_width(310.)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        );
-                    }
-                }
-                let reading = match event {
+                let waiting = data.waiting();
+                let incomplete = self.charts().incomplete(signal);
+                let state = match event {
                     Some(Event::Sample(v)) => {
-                        format!("{} {}   ·   {} µs", v.value, unit(t), v.time_us)
+                        detail.push_str(&format!(" · {} {}", v.value, unit(t)));
+                        // The pending tail already reports the last settled timestamp.
+                        if waiting.is_none()
+                            || data.events().iter().next_back().map(Event::time) != Some(v.time_us)
+                        {
+                            detail.push_str(&format!(" @ {} µs", v.time_us));
+                        }
+                        None
                     }
                     Some(Event::Gap { count, reason, .. }) => {
-                        format!("Gap ×{count} · {reason}")
+                        detail.push_str(&format!(" · {reason}"));
+                        Some(format!("Gap ×{count}"))
                     }
-                    Some(Event::WarmingUp { .. }) => "Warming up".into(),
-                    Some(Event::Invalid { reason, .. }) => reason.into(),
+                    Some(Event::WarmingUp { .. }) => Some("Warming up".into()),
+                    Some(Event::Invalid { reason, .. }) => {
+                        detail.push_str(&format!(" · {reason}"));
+                        Some("Invalid".into())
+                    }
+                    None if waiting.is_some() => Some("Waiting".into()),
                     None if matches!(signal, SignalId::Derived(_))
                         && self.charts().calculated(signal).is_none() =>
                     {
-                        "Calculating…".into()
+                        Some("Calculating…".into())
                     }
-                    None => "—".into(),
+                    None => Some("—".into()),
                 };
-                let ty = &self.descriptor(signal).ty;
+                note = note.or(state);
+                if let Some(waiting) = waiting {
+                    detail.push_str(&format!(" · {waiting}"));
+                }
+                if incomplete > 0 {
+                    detail.push_str(&format!(" · {incomplete} incomplete"));
+                    note.get_or_insert_with(|| format!("{incomplete} incomplete"));
+                }
+                entry = entry.child(rxui::tooltip(cx, name_button, detail));
+                if hover.is_some()
+                    && let Some(Event::Sample(v)) = event
+                {
+                    entry = entry.child(mono(crate::measure::compact(v.value)).color(color));
+                }
                 series.push(Series {
                     data,
                     ink: color,
                     side: t.side,
-                    step: matches!(ty, Type::Scalar(ScalarType::Bool)),
+                    step: matches!(self.descriptor(signal).ty, Type::Scalar(ScalarType::Bool)),
                 });
-                entry = entry.child(mono(reading).selectable(true));
             } else {
-                entry = entry.child(small("Hidden"));
+                entry = entry.child(rxui::tooltip(cx, name_button, format!("{detail} · Hidden")));
+            }
+            if let Some(note) = note {
+                entry = entry.child(small(note).color(C::Warning));
+            }
+            if dual {
+                entry = entry.child(small(match t.side {
+                    Side::Left => "L",
+                    Side::Right => "R",
+                }));
             }
             legend = legend.child(entry);
         }
@@ -444,9 +442,12 @@ impl<'a> Board<'a> {
                     .max_width(148.)
                     .text_overflow(TextOverflow::Ellipsis),
             )
-            .child(small(format!("{clock} clock")))
-            .child(spacer());
-        let mut extra = 0.;
+            .child(row().width(1.).height(14.).background(C::Divider))
+            .child(legend);
+        if let Some(x) = hover {
+            header = header.child(mono(format!("{} µs", window.at(x))));
+        }
+        let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, left_axis), (Side::Right, right_axis)] {
             if let Some(trace) = c.axis(side) {
                 let side = match side {
@@ -463,9 +464,7 @@ impl<'a> Board<'a> {
                     .text_overflow(TextOverflow::Ellipsis),
                 );
                 if axis.base != 0 {
-                    legend = legend
-                        .child(mono(format!("{side}   Δ from {}", axis.base)).color(C::TextMuted));
-                    extra += 18.;
+                    offsets.push(format!("{side}   Δ from {}", axis.base));
                 }
             }
         }
@@ -518,27 +517,27 @@ impl<'a> Board<'a> {
             .justify_content(JustifyContent::SPACE_BETWEEN)
             .children((0..=4).map(|i| {
                 let us = window.at(i as f64 / 4.);
-                mono(format!("{:.3} s", us as f64 / 1e6))
-                    .font_size(11.)
-                    .color(C::TextMuted)
+                mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
             }));
         let pins = self.pins(c, view, cx);
-        if pins.is_some() {
-            extra += 24.;
-        }
-        let chart = column()
+        let extra =
+            if pins.is_some() { 24. } else { 0. } + if offsets.is_empty() { 0. } else { 18. };
+        let mut chart = column()
             .fill_width()
             .flex_grow(f32::from(c.height))
             .flex_basis(0.)
-            .min_height(
-                132. + extra + 26. * c.traces.len().min(6) as f32 + 44. * f32::from(c.height - 1),
-            )
+            .min_height(132. + extra + 44. * f32::from(c.height - 1))
             .gap(3.)
             .key(id.0)
-            .child(header)
-            .child(legend)
-            .child(body)
-            .child(ticks);
+            .child(header);
+        if !offsets.is_empty() {
+            chart = chart.child(
+                mono(offsets.join("    "))
+                    .color(C::TextMuted)
+                    .selectable(true),
+            );
+        }
+        let chart = chart.child(body).child(ticks);
         if let Some(pins) = pins {
             chart.child(pins)
         } else {
@@ -680,12 +679,10 @@ fn labels(active: bool, axis: Axis, align: TextAlign) -> Element {
     if !active {
         return labels;
     }
-    labels.children([axis.high, (axis.high + axis.low) / 2., axis.low].map(|v| {
-        mono(tick(v))
-            .font_size(11.)
-            .color(C::TextMuted)
-            .text_align(align)
-    }))
+    labels.children(
+        [axis.high, (axis.high + axis.low) / 2., axis.low]
+            .map(|v| mono(tick(v)).color(C::TextMuted).text_align(align)),
+    )
 }
 
 fn tick(n: f64) -> String {

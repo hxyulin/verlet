@@ -342,7 +342,9 @@ impl Editor {
         } else {
             "New formula"
         };
-        let mut header = line().fill_width().child(heading(title)).child(spacer());
+        let mut header = crate::view::dialog_header()
+            .child(heading(title).font_size(16.))
+            .child(spacer());
         if self.editing {
             header = header.child(
                 quiet("Duplicate")
@@ -352,7 +354,10 @@ impl Editor {
         }
         let mut body = column().fill_width().padding(14.).gap(10.).child(header);
         let name = if self.editing {
-            mono(self.draft.key.clone()).selectable(true)
+            mono(self.draft.key.clone())
+                .color(C::Focus)
+                .selectable(true)
+                .text_overflow(TextOverflow::Ellipsis)
         } else {
             text_input(self.draft.key.clone())
                 .key("formula-name")
@@ -365,10 +370,11 @@ impl Editor {
         body = body.child(
             line()
                 .fill_width()
-                .child(name.width(166.))
+                .child(name.width(144.))
                 .child(mono("="))
                 .child(grow(
                     text_input(self.draft.expression.clone())
+                        .font_family(rxui::FontFamily::Monospace)
                         .key("formula-expression")
                         .focus_handle(self.focus.clone())
                         .text_editing_identity(rxui::TextEditingIdentity::new(self.insertion, 0))
@@ -379,7 +385,7 @@ impl Editor {
                 )),
         );
         let query = self.query.to_lowercase();
-        let mut list = column().fill_width().height(110.).scroll_y();
+        let mut list = grow(column().fill_width().scroll_y());
         for (key, path) in self
             .choices
             .iter()
@@ -388,13 +394,23 @@ impl Editor {
         {
             let token = reference(key);
             list = list.child(
-                rxui::button(line().fill_width().child(mono(token.clone())).child(grow(
-                    small(path.clone()).text_overflow(TextOverflow::Ellipsis),
-                )))
+                rxui::button(
+                    column()
+                        .fill_width()
+                        .gap(2.)
+                        .child(
+                            mono(token.clone())
+                                .color(C::Text)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .child(small(path.clone()).text_overflow(TextOverflow::Ellipsis)),
+                )
                 .variant(ButtonVariant::Quiet)
                 .key(format!("insert-{key}"))
                 .fill_width()
-                .height(26.)
+                .height(42.)
+                .padding_x(6.)
+                .padding_y(3.)
                 .flex_shrink(0.)
                 .on_click(cx.listener(move |app, _, cx| {
                     app.change_formula(|d| d.draft.expression.push_str(&token), cx);
@@ -406,12 +422,15 @@ impl Editor {
                 })),
             );
         }
-        body = body
+        let inputs = column()
+            .width(246.)
+            .fill_height()
+            .gap(4.)
             .child(
                 text_input(self.query.clone())
                     .key("formula-search")
                     .fill_width()
-                    .placeholder("Find an input to append")
+                    .placeholder("Search inputs")
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
                         if let Some(editor) = &mut app.formula {
                             editor.query = e.value.clone();
@@ -419,15 +438,16 @@ impl Editor {
                     })),
             )
             .child(list);
-        let mixed = self.sampling.view(cx);
-        let height = if mixed.is_some() { 134. } else { 160. };
-        if let Some(controls) = mixed {
-            body = body.child(controls);
+        let mut right = grow(column().fill_height().gap(8.));
+        if let Some(controls) = self.sampling.view(cx) {
+            right = right.child(controls);
         }
-        let mut area = column()
+        let mut area = grow(column())
             .key("preview-area")
             .fill_width()
-            .height(height)
+            .padding(10.)
+            .background(C::Background)
+            .radius(5.)
             .gap(6.);
         if let Some(plan) = &self.plan {
             let meta = plan.program.output(&self.draft.key).unwrap();
@@ -517,7 +537,15 @@ impl Editor {
                     .child(small(error.clone()).color(C::Danger)),
             );
         }
-        body = body.child(area);
+        body = body.child(
+            line()
+                .fill_width()
+                .height(272.)
+                .gap(14.)
+                .child(inputs)
+                .child(rxui::row().width(1.).fill_height().background(C::Border))
+                .child(right.child(area)),
+        );
         if !self.uses.is_empty() {
             body = body.child(
                 column()
@@ -527,7 +555,12 @@ impl Editor {
                     .child(small(format!("Used by {}", self.uses.join(", ")))),
             );
         }
-        let mut actions = line().key("formula-actions").fill_width();
+        let mut actions = line()
+            .key("formula-actions")
+            .fill_width()
+            .border_top(1.)
+            .border_color(C::Border)
+            .height(42.);
         if self.editing {
             actions = actions.child(
                 quiet("Delete")
@@ -566,7 +599,7 @@ impl Editor {
                 .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Apply))),
         );
         modal(body.child(actions))
-            .width(680.)
+            .width(816.)
             .key("formula-editor")
             .on_dismiss(cx.listener(|app, _, _| app.formula = None))
     }

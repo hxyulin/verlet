@@ -4,7 +4,7 @@ use super::{
 };
 use crate::history::{History, Sample};
 use crate::{
-    measure::{Annotation, Focus, Marker, Metric, Selection, Stats, decimal},
+    measure::{Annotation, Focus, Marker, Metric, Selection, Stats, compact, decimal},
     plot::{Guides, Plot, Window},
 };
 use rxui::{
@@ -47,7 +47,10 @@ impl Desk {
 }
 
 fn reading(sample: Option<&Sample>) -> String {
-    sample.map_or_else(|| "—".into(), |s| format!("{} @ {} µs", s.value, s.time_us))
+    sample.map_or_else(
+        || "—".into(),
+        |s| format!("{} @ {} µs", compact(s.value), s.time_us),
+    )
 }
 
 fn marker_button(cx: Ui<'_, '_>, m: Marker, text: String, key: &str, selected: bool) -> Element {
@@ -436,9 +439,8 @@ impl<'a> Board<'a> {
             format!("{} Hz", decimal(1e6 / a.abs_diff(b) as f64))
         };
         let mut content = column().gap(8.).fill_width().padding(10.).child(
-            line()
-                .fill_width()
-                .child(heading("Measurements"))
+            crate::view::dialog_header()
+                .child(heading("Measurements").font_size(16.))
                 .child(spacer())
                 .child(small(format!("Cursor reciprocal   {reciprocal}")))
                 .child(quiet("Close").key("close-measures").on_click(
@@ -464,7 +466,7 @@ impl<'a> Board<'a> {
                     s.marker == Some(Marker::Midrange),
                 )),
         );
-        let mut table = column().gap(5.).fill_width().max_height(315.).scroll_y();
+        let mut table = column().gap(6.).fill_width().max_height(320.).scroll_y();
         for (label, at) in [("A", a), ("B", b)] {
             for input in s.focused().matched_inputs(at) {
                 table = table.child(
@@ -484,46 +486,86 @@ impl<'a> Board<'a> {
                 let Some(summary) = s.stats(signal) else {
                     continue;
                 };
-                let mut metrics = line().gap(3.).height(30.).fill_width().scroll_x();
+                let mut metrics = line().gap(3.).height(52.).fill_width().scroll_x();
                 for metric in Metric::ALL {
                     let pinned = t.pins.contains(&metric);
-                    metrics = metrics.child(
-                        quiet(format!("{} {}", metric.label(), summary.read(metric)))
-                            .key(format!("pin-{}-{}-{:?}", id.0, signal, metric))
-                            .variant(if pinned {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Default
-                            })
-                            .padding_x(6.)
-                            .height(25.)
-                            .flex_shrink(0.)
-                            .on_click(cx.listener(move |app, _, _| {
-                                app.edit_chart(Edit::Pin(id, signal, metric))
-                            })),
+                    let value = summary.read(metric);
+                    let label = metric.label();
+                    let cell = rxui::button(
+                        column()
+                            .fill_width()
+                            .gap(3.)
+                            .child(small(label).color(if pinned { C::Focus } else { C::TextMuted }))
+                            .child(mono(&value).color(C::Text)),
+                    )
+                    .key(format!("pin-{}-{}-{:?}", id.0, signal, metric))
+                    .accessibility_label(format!(
+                        "{} {label} {value}",
+                        if pinned { "Unpin" } else { "Pin" }
+                    ))
+                    .variant(ButtonVariant::Quiet)
+                    .background(if pinned { C::RowSelected } else { C::Surface })
+                    .radius(4.)
+                    .padding_x(6.)
+                    .padding_y(4.)
+                    .height(45.)
+                    .min_width(93.)
+                    .flex_grow(1.)
+                    .flex_shrink(0.)
+                    .on_click(
+                        cx.listener(move |app, _, _| app.edit_chart(Edit::Pin(id, signal, metric))),
                     );
+                    let extreme = match metric {
+                        Metric::Min => summary.min,
+                        Metric::Max => summary.max,
+                        _ => None,
+                    };
+                    metrics = metrics.child(if let Some(sample) = extreme {
+                        rxui::tooltip(
+                            cx,
+                            cell,
+                            format!("{} @ {} µs", sample.value, sample.time_us),
+                        )
+                    } else {
+                        cell
+                    });
                 }
                 table = table.child(
                     column()
                         .fill_width()
                         .flex_shrink(0.)
                         .border_top(1.)
-                        .border_color(C::Divider)
+                        .border_color(C::Border)
+                        .padding_y(4.)
                         .child(
                             line()
+                                .height(22.)
                                 .fill_width()
-                                .child(small(c.name()))
-                                .child(small(self.title(t)).color(ink(t.color, cx)))
+                                .child(
+                                    heading(self.title(t))
+                                        .color(ink(t.color, cx))
+                                        .max_width(360.)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                .child(
+                                    small(c.name())
+                                        .max_width(200.)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
                                 .child(spacer())
                                 .child(small(summary.coverage())),
                         )
                         .child(metrics)
-                        .child(small(format!(
-                            "A   {}     B   {}     Δy   {}",
-                            reading(summary.ends[0].as_ref()),
-                            reading(summary.ends[1].as_ref()),
-                            summary.delta()
-                        ))),
+                        .child(
+                            mono(format!(
+                                "A   {}     B   {}     Δy   {}",
+                                reading(summary.ends[0].as_ref()),
+                                reading(summary.ends[1].as_ref()),
+                                summary.delta()
+                            ))
+                            .color(C::TextMuted)
+                            .selectable(true),
+                        ),
                 );
             }
         }

@@ -1,10 +1,8 @@
 //! Keep incomplete age edits out of the compiled graph.
 use super::{Ui, line, mono, quiet, small, spacer};
-use crate::charts::Sampling;
+use crate::{charts::Sampling, view::toggle};
 use indexmap::IndexMap;
-use rxui::{
-    ButtonVariant, Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input,
-};
+use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input};
 use verlet_desktop::derived::{Alignment, duration_us};
 
 enum Mode {
@@ -96,15 +94,19 @@ impl Controls {
         if self.timelines.len() < 2 && self.driver.is_none() {
             return None;
         }
-        let mut choices = line().scroll_x().height(30.).min_width(0.).flex_grow(1.);
+        let mut choices = line()
+            .gap(2.)
+            .scroll_x()
+            .height(30.)
+            .min_width(0.)
+            .flex_grow(1.);
         for name in &self.timelines {
             let key = name.clone();
             let selected = self.driver.as_ref() == Some(name);
             choices = choices.child(
-                quiet(name)
+                toggle(name, selected)
                     .key(format!("driver-{name}"))
                     .flex_shrink(0.)
-                    .variant(variant(selected))
                     .on_click(cx.listener(move |app, _, cx| {
                         app.change_formula(
                             |e| {
@@ -140,17 +142,17 @@ impl Controls {
                 _ => None,
             };
             let mut row = line()
+                .gap(4.)
                 .fill_width()
                 .height(32.)
                 .flex_shrink(0.)
-                .child(mono(name).width(145.).text_overflow(TextOverflow::Ellipsis));
+                .child(mono(name).width(118.).text_overflow(TextOverflow::Ellipsis));
             for (label, hold) in [("Exact", false), ("Previous", true)] {
                 let key = name.clone();
                 let selected = previous.is_some() == hold;
                 row = row.child(
-                    quiet(label)
+                    toggle(label, selected)
                         .key(format!("{}-{name}", label.to_lowercase()))
-                        .variant(variant(selected))
                         .on_click(cx.listener(move |app, _, cx| {
                             if selected {
                                 return;
@@ -174,7 +176,7 @@ impl Controls {
                 let key = name.clone();
                 row = row.child(spacer()).child(small("Max age")).child(
                     text_input(age.clone())
-                        .width(114.)
+                        .width(84.)
                         .key(format!("age-{name}"))
                         .placeholder("15ms")
                         .on_change(cx.listener(move |app, event: &TextChangeEvent, cx| {
@@ -193,14 +195,6 @@ impl Controls {
         }
         body = body.child(policies);
         Some(body)
-    }
-}
-
-fn variant(selected: bool) -> ButtonVariant {
-    if selected {
-        ButtonVariant::Primary
-    } else {
-        ButtonVariant::Quiet
     }
 }
 

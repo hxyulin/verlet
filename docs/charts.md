@@ -12,7 +12,9 @@ What is moving? What are the units? Am I looking at live or recorded time?
 Start with the signal browser, a chart stack and a collapsible watch table.
 The shared toolbar shows the source, time span, **Live** or **Freeze**,
 **Measure** and **+ Chart**. A replay tab keeps its transport and timeline.
-Each chart has a title, an inline legend with values, **+ Trace** and a menu.
+Each chart keeps its title, legend, **+ Trace** and menu on one line.
+Show values while the pointer is over the plot. Keep gaps and failures
+visible even when the pointer leaves.
 Keep the inspector closed until requested.
 
 | Intent | Direct action | Keyboard or menu equivalent |

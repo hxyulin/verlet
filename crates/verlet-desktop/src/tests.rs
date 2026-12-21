@@ -77,6 +77,7 @@ fn native_controls_and_charts() {
     assert!(ui.click("freeze").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
     ui.resize([960, 660]);
+    let single = ui.element("chart-1").unwrap().unwrap().content_bounds;
     assert!(ui.click("add-trace-1").unwrap());
     ui.text_input(rxui::TextInputEvent::Insert("current".into()))
         .unwrap();
@@ -87,6 +88,10 @@ fn native_controls_and_charts() {
     assert!(window.activate_focused(runtime).unwrap());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list()[0].traces.len()), 2);
     let rect = ui.element("chart-1").unwrap().unwrap().content_bounds;
+    assert_eq!(
+        rect.height, single.height,
+        "the overlay should share the header"
+    );
     let pos = |x: f32| [rect.x + rect.width * x, rect.y + rect.height * 0.5];
     let modifiers = rxui::Modifiers {
         shift: true,

@@ -154,8 +154,9 @@ A second at 36 ms makes it ambiguous. A command at 40 ms closes the
 decision in either case. Even an exact match at 37 ms must wait for
 the next distinct timestamp to rule out duplicates.
 
-- Publish the decided prefix per result. Show the pending tail as
-  **Waiting for command**, with the last settled time. Exclude it from
+- Publish the decided prefix per result. Hover over the trace name to
+  see **Waiting for command** and the last settled time. Show **Waiting**
+  inline when the window has no settled sample. Exclude the pending tail from
   statistics and analysis. Other charts and independent formulas keep
   updating. Do not stall acquisition or use a wall-clock timeout as
   evidence of a missing source event.

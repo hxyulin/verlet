@@ -171,8 +171,8 @@ impl Desk {
             opening: None,
             error: None,
             search_focus: FocusHandle::new(),
-            sidebar: SplitPosition::Pixels(268.),
-            console: SplitPosition::Fraction(0.68),
+            sidebar: SplitPosition::Pixels(232.),
+            console: SplitPosition::Fraction(0.82),
             collapsed: false,
         })
     }

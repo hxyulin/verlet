@@ -33,7 +33,7 @@ impl Playback {
         let toolbar = line()
             .padding_x(16.)
             .fill_width()
-            .height(42.)
+            .height(36.)
             .flex_shrink(0.)
             .child(heading("Replay"))
             .child(spacer());
@@ -44,7 +44,7 @@ impl Playback {
             grow(
                 split_row(self.browser(cx), lanes)
                     .position(sidebar)
-                    .min_first(232.)
+                    .min_first(212.)
                     .min_second(520.)
                     .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.sidebar = e.position))
                     .into_element(),
@@ -58,7 +58,7 @@ impl Playback {
             })
         });
         let mut status = line()
-            .height(32.)
+            .height(26.)
             .padding_x(16.)
             .fill_width()
             .background(C::Surface)
@@ -99,7 +99,7 @@ impl Playback {
                     }))
                     .child(grow(
                         column()
-                            .gap(4.)
+                            .gap(1.)
                             .child(
                                 label(t.name.clone())
                                     .font_size(13.)
@@ -114,7 +114,7 @@ impl Playback {
             .variant(ButtonVariant::Quiet)
             .key(format!("track-{i}"))
             .fill_width()
-            .height(50.)
+            .height(40.)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
                 let source = app.playback().source(i);
@@ -127,8 +127,8 @@ impl Playback {
         }
         panel()
             .background(C::Surface)
-            .padding(12.)
-            .gap(10.)
+            .padding(10.)
+            .gap(6.)
             .child(heading("Recorded signals"))
             .child(
                 text_input(self.search.clone())

@@ -47,6 +47,14 @@ impl Metric {
     }
 }
 
+/// Short labels for the chart. Keep integer counters exact, even above 2^53.
+pub fn compact(value: Scalar) -> String {
+    match value {
+        Scalar::Float(n) => decimal(n),
+        _ => value.to_string(),
+    }
+}
+
 pub fn decimal(n: f64) -> String {
     if n.abs() >= 1e10 || (n != 0. && n.abs() < 1e-5) {
         return format!("{n:.6e}");
@@ -231,8 +239,8 @@ impl Stats {
             return "—".into();
         };
         match metric {
-            Metric::Min => lo.value.to_string(),
-            Metric::Max => hi.value.to_string(),
+            Metric::Min => compact(lo.value),
+            Metric::Max => compact(hi.value),
             Metric::PeakToPeak => difference(hi, lo),
             Metric::Mean => self
                 .integer_mean
@@ -506,6 +514,14 @@ mod tests {
             clock: ClockSource::Target,
             isolated: None,
         }
+    }
+
+    #[test]
+    fn compact_readings_keep_exact_counters_and_short_float_labels() {
+        assert_eq!(compact(Scalar::Integer(i128::MAX)), i128::MAX.to_string());
+        assert_eq!(compact(Scalar::Float(-0.03600025177001953)), "-0.036");
+        assert_eq!(compact(Scalar::Single(11.32)), "11.32");
+        assert_ne!(compact(Scalar::Float(1e-9)), "0");
     }
 
     #[test]

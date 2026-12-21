@@ -24,8 +24,7 @@ impl Desk {
             "Workspace"
         };
         let mut content = column().fill_width().padding(12.).gap(12.).child(
-            line()
-                .fill_width()
+            super::dialog_header()
                 .child(heading(title))
                 .child(spacer())
                 .child(

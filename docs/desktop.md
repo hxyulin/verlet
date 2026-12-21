@@ -72,6 +72,9 @@ just the overlay. Use the curved arrow to undo a chart edit.
 - The picker shows the proposed axis. Matching units share the range
   of their visible samples. A different or unknown unit needs its own
   axis. For a third scale or a different clock, use a new chart.
+- Move over the plot to compare values near the pointer. Hover over a
+  trace name for its full value, sample time, clock and pending input.
+  Scroll the legend horizontally when the traces exceed the chart width.
 - Click a colored line to hide just that trace. Click the name to rename,
   recolor, solo, move, copy or remove it. Solo again restores the previous
   visibility. **Move** to **New chart** splits a trace out of an overlay.
@@ -133,9 +136,9 @@ name. Remove its placements and dependent references first.
 When an expression combines timelines, choose the driver under **Sample at**.
 Each other input starts on **Exact**. For a value that holds between updates,
 select **Previous** and enter a maximum age such as `15ms`. Check the
-match counts and oldest held value in the preview. At a cursor, inspect
-the raw input value, source timestamp and age. **More** lists the matched
-inputs for A and B on the focused trace. Try the
+match counts and oldest held value in the preview. In **Measure → More**,
+inspect the raw input value, source timestamp and age at A and B for
+the focused trace. Try the
 [tracking example](multi-input-formulas.md#start-with-tracking-error).
 
 **Workspace → Save as** saves definitions, raw inputs and pins together.
@@ -162,7 +165,8 @@ recording continue while the chart is frozen.
 - Click **Min** or **Max** to mark the first occurrence. **More** offers
   time midpoint, midrange and a table of the linked traces. The cursor
   reciprocal is 1 / |Δt|. It does not detect oscillations.
-- Click a metric in the table to pin it below a chart. Click a pinned
+- Hover over **Min** or **Max** in the table for the full value and time.
+  Click a metric to pin it below a chart. Click a pinned
   value to remove it. Pins use A–B during measurement and the visible
   window otherwise. Saving the workspace keeps the metric choices.
 - Under **More**, name a point at the active cursor or enter a value

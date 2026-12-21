@@ -123,20 +123,15 @@ impl Inspection {
     }
 
     pub(crate) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
-        let mut header = line().fill_width().child(grow(
+        let mut header = crate::view::dialog_header().child(grow(
             heading(self.title.clone())
                 .color(ink(self.color, cx))
                 .text_overflow(TextOverflow::Ellipsis),
         ));
         for (spectrum, label) in [(false, "Frequency"), (true, "Spectrum")] {
             header = header.child(
-                quiet(label)
+                crate::view::toggle(label, self.spectrum == spectrum)
                     .key(label)
-                    .variant(if self.spectrum == spectrum {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Quiet
-                    })
                     .on_click(cx.listener(move |app, _, _| {
                         if let Some(a) = &mut app.analysis {
                             a.spectrum = spectrum;

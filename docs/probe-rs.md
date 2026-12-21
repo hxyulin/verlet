@@ -2,7 +2,7 @@
 
 The optional `probe-rs` feature in `verlet-core` supports two explicit ways
 to attach over SWD. Neither is the default. Both use the same typed RAM
-reader. We tested both modes on an [STM32H723VG bench](../crates/verlet-firmware/examples/h723/)
+reader. We tested both modes on an [STM32H723VG bench](../crates/verlet-firmware/examples/h723/README.md)
 with a J-Link OB at 1 MHz SWD. The choice for live control stays open.
 
 - `AttachMode::MemAp` opens the Arm memory access port without starting a
@@ -33,6 +33,12 @@ expired when the command enters the queue. Keep the firmware's queue-time
 timestamp even if the host no longer asks the MCU to halt.
 
 ### What we measured on OmniCtrl 2 Pro
+
+The CLI resolved ten scalar fields from the flashed ELF. SWD reads returned
+the expected `i16` value of −1234, `f32` value of 12.5 and enabled data cache
+flag. A recording of the wave replayed on a second machine with all 150
+samples intact. Host recording gaps and missed firmware deadlines measure
+different things.
 
 The first MEM-AP sample after reset already showed 43 missed 1 ms periods
 and a maximum update interval of 44,530 µs. The count stayed at 43 across

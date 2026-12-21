@@ -62,9 +62,9 @@ cargo run --locked -- --elf crates/verlet-core/tests/fixtures/elf/app.elf symbol
 
 The desktop currently supports live mock sessions and Verlet MCAP recordings.
 For a board, use the [CLI or Rust API](docs/guide.md#read-and-watch-a-board).
-Both probe attachment modes have been tested with fake probes only. Review
-the [attachment behavior](docs/probe-rs.md) before connecting. Debug attachment
-can halt the processor and clear breakpoints.
+We tested live reads and recording on an STM32H723VG with a J-Link OB.
+Review the [attachment behavior](docs/probe-rs.md) before connecting.
+Debug attachment can halt the processor and clear breakpoints.
 
 ## Documentation
 
@@ -74,6 +74,8 @@ can halt the processor and clear breakpoints.
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |
 | Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
+| Publish signals from Rust firmware | [Firmware SDK](docs/firmware-sdk.md) |
+| Inspect a transition or joint pose | [States](docs/states.md) · [Model](docs/model.md) |
 | Share a session between Rust clients | [Rust examples](docs/guide.md#mock-a-target-in-rust) · [Runtime](docs/runtime.md) |
 
 See the [design index](docs/guide.md#design-and-reference) for the architecture,

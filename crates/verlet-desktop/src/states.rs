@@ -223,6 +223,11 @@ impl Timeline {
         &self.spans[first..end.max(first)]
     }
 
+    pub fn covers(&self, us: u64) -> bool {
+        self.spans.first().is_some_and(|s| s.start <= us)
+            && self.spans.last().is_some_and(|s| us <= s.end)
+    }
+
     pub fn at(&self, us: u64) -> Option<Reading> {
         let i = self
             .spans

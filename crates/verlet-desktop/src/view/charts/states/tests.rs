@@ -179,6 +179,13 @@ fn replay_finds_changes_beyond_the_window_and_keeps_gaps_separate() {
     let timeline: Arc<Timeline> = board.timeline(0);
     assert_eq!((timeline.gaps, timeline.missing), (1, 6));
     assert_eq!(timeline.at(3_000_000), Some(Reading::Gap));
+    for (at, expected) in [(600_000, 1), (4_000_000, 0)] {
+        assert!(!timeline.covers(at));
+        assert_eq!(
+            board.state_at(0, &timeline, at),
+            Some(Reading::Held(Scalar::Integer(expected)))
+        );
+    }
     assert_eq!(timeline.bounds(0), [Some(2_960_000), Some(3_030_000)]);
     assert_eq!(
         timeline.at(3_030_000),

@@ -239,6 +239,18 @@ impl<'a> Board<'a> {
             .child(self.state_detail(cx, focus, changes))
     }
 
+    fn state_at(self, raw: usize, timeline: &Timeline, us: u64) -> Option<Reading> {
+        if let Self::Replay(p, _) = self
+            && !timeline.covers(us)
+        {
+            // Pins can survive a zoom and a dense window can hit the event cap.
+            // Keep both neighbors so a change is still shown as an interval.
+            let data = p.measure_history(&p.tracks[raw], Window { start: us, span: 1 });
+            return Timeline::new(&data.events).at(us);
+        }
+        timeline.at(us)
+    }
+
     fn state_row(
         self,
         cx: Ui<'_, '_>,
@@ -268,7 +280,8 @@ impl<'a> Board<'a> {
         } else {
             name
         };
-        let (text, color, detail) = match selected.and_then(|us| timeline.at(us)) {
+        let (text, color, detail) = match selected.and_then(|us| self.state_at(raw, &timeline, us))
+        {
             Some(Reading::Held(v)) => (v.to_string(), C::Text, String::new()),
             Some(Reading::Between(a, b)) => (
                 format!("{a} → {b}"),
@@ -352,7 +365,9 @@ impl<'a> Board<'a> {
                 match e.event.key {
                     KeyboardKey::ArrowLeft => app.step_change(raw, false, cx),
                     KeyboardKey::ArrowRight => app.step_change(raw, true, cx),
-                    KeyboardKey::Escape => app.charts().pinned = None,
+                    KeyboardKey::Escape if app.charts().pinned.is_some() => {
+                        app.charts().pinned = None
+                    }
                     _ => return,
                 }
                 e.prevent_default();

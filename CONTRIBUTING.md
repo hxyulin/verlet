@@ -1,0 +1,75 @@
+# Contributing to Verlet
+
+Use a mock target or a short recording to reproduce a problem when possible.
+Include the operating system, Verlet revision and exact command or desktop
+steps. Remove private paths, probe serial numbers and sensitive samples
+before sharing a log, screenshot or recording.
+
+## Set up a checkout
+
+Install [rustup](https://rustup.rs/) and your platform's native build tools.
+The [toolchain file](rust-toolchain.toml) selects Rust, Clippy and rustfmt.
+Run commands from the repository root. The workspace includes the CLI, core
+and recording crates by default. Use `-p verlet-desktop` for the desktop
+app or `--workspace` to include every crate.
+
+Install [prek](https://prek.j178.dev/installation/) and run `prek install` in
+each worktree. This installs the pre-commit and commit-message hooks. Use
+UTF-8 without a byte order mark, LF endings and a final newline. Review and
+stage any fixes that a hook makes.
+
+## Find the right crate
+
+| Crate | Responsibility |
+| --- | --- |
+| [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery and probe access |
+| [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
+| [verlet-recording](crates/verlet-recording) | MCAP capture, the recording schema and offline replay |
+| [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
+
+Keep board and robot conventions out of the core. Preserve exact values,
+units, clock domains and gaps across clients. For changes to the probe-rs
+pins, review [both attachment and cleanup](docs/probe-rs.md) together.
+
+## Check a change
+
+The [CI workflow](.github/workflows/ci.yml) runs the all-feature tests on
+Linux, macOS and Windows. Linux also runs the file checks, default builds,
+default tests and documentation checks. To reproduce the checks locally
+in a POSIX shell, run
+
+```sh
+prek run --all-files
+cargo test --workspace --all-features --locked
+cargo check -p verlet-core --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+```
+
+The [hooks](prek.toml) run `cargo fmt --all --check` and Clippy with all
+features and warnings denied. Use `cargo fmt --all` to apply formatting.
+Keep `Cargo.lock` in sync with intentional dependency changes.
+
+For desktop interactions, run the extra tests on a machine with a graphics
+adapter and system fonts. These tests render offscreen and are skipped by
+the regular suite.
+
+```sh
+cargo test -p verlet-desktop --features mock --locked native_controls -- --ignored
+```
+
+## Submit a change
+
+- Use a [Conventional Commit](https://www.conventionalcommits.org/) subject,
+  such as `fix(cli): preserve the last sample` or `feat(desktop): add a cursor`.
+- Add a regression test for a bug. Use a deterministic mock for timing and
+  failure paths. State which checks used hardware, a mock or replay.
+- Update the [guide](docs/guide.md) for user-facing changes. Call out changes
+  to the public API, CLI output, workspace format or MCAP schema. Include a
+  screenshot for a visual change.
+
+## License
+
+Contributions are accepted under the same terms as Verlet, either the
+[MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE).

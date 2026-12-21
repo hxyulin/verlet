@@ -1,1 +1,4 @@
 * text=auto eol=lf
+*.elf binary
+*.mcap binary
+*.png binary

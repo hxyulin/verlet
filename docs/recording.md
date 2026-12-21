@@ -14,7 +14,7 @@ share the requested rate and binding constraints. The default is 10 Hz.
 `--json` reports the file, stream count, delivered samples and number of
 missing observations after the recorder closes.
 
-Use the same hardware options as [watch](../README.md#read-and-watch-a-board)
+Use the same hardware options as [watch](guide.md#read-and-watch-a-board)
 to record declared memory or an ELF selection. The CLI checks each request
 against the layout before attachment and saves the memory or ELF origin.
 The file can contain addresses, paths and firmware identity. Review it before

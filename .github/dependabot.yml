@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: monthly
+    groups:
+      # Review both pins together for changes to probe attachment and cleanup.
+      probe-rs:
+        patterns: ["probe-rs", "probe-rs-target"]
+      rust-dependencies:
+        update-types: [minor, patch]

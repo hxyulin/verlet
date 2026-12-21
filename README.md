@@ -1,350 +1,84 @@
+<div align="center">
+
+<img src="docs/assets/verlet.svg" width="64" height="64" alt="Verlet logo" />
+
 # Verlet
 
-Real-time debugging and instrumentation for embedded systems.
+**Real-time debugging and instrumentation for embedded systems**
 
-Verlet reads and watches typed signals from Rust and the CLI. The CLI uses
-[probe-rs over SWD](docs/probe-rs.md). The Rust library enables this backend
-with the `probe-rs` feature. Both attachment modes have been tested with fake
-probes. Physical board validation is still pending.
+*Watch typed signals, plot them together and replay the same run offline.*
 
-## Plot the demo on desktop
+[![Guide](https://img.shields.io/badge/Docs-Guide-10b981?style=flat-square)](docs/guide.md)
+[![Rust toolchain](https://img.shields.io/badge/Rust-1.100.1-orange?style=flat-square&logo=rust&logoColor=white)](rust-toolchain.toml)
+[![CI platforms](https://img.shields.io/badge/CI-Linux%20%7C%20macOS%20%7C%20Windows-555555?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![Recording format](https://img.shields.io/badge/Recording-MCAP-10b981?style=flat-square)](docs/recording.md)
+[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=flat-square)](#license)
 
-```sh
-cargo run -p verlet-desktop --features mock
-```
+[Quick start](#quick-start) · [Hardware](#hardware) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
-The [native desktop app](docs/desktop.md) opens a mock session with live speed
-and current charts. Choose **+ Trace** on the speed chart and select current
-to overlay it on the right axis. **Freeze** holds the charts while **Latest**
-keeps updating. Choose **Live** to follow incoming samples again.
+</div>
 
-Shift-drag across a plot to [measure an interval](docs/desktop.md#measure-a-time-interval).
-Choose **More** to compare traces and pin statistics below the charts.
-Choose **Done**, then click the speed trace and choose **Transform → Mean ·
-100 ms → Add trace** to [overlay a moving mean](docs/desktop.md#transform-a-trace).
-Choose **+ Chart → Formula**, name the result `ripple` and enter
-`speed - smooth` to plot the residual. [Save both formulas](docs/workspaces.md#version-2)
-with the layout or try the [analysis workspace](docs/examples/analysis.verlet.toml).
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/tracking-light.png">
+  <img src="docs/assets/tracking-dark.png" alt="Verlet tracking demo with speed error and its 100 ms moving mean on the same chart">
+</picture>
 
-The [tracking workspace](docs/examples/tracking.verlet.toml) compares two
-watches at different rates. Edit `error` to compare **Exact** with
-**Previous** and inspect the age of the reference at a cursor.
+## Quick start
+
+Install [Rust with rustup](https://rustup.rs/) and run these commands from the
+repository root. The mock target runs locally without a board or probe.
 
 ```sh
-cargo run -p verlet-desktop --features mock -- docs/examples/tracking.verlet.toml
+cargo run --locked -p verlet-desktop --features mock -- docs/examples/tracking.verlet.toml
 ```
 
-To [find oscillations](docs/desktop.md#analyze-a-trace), choose **10 s**,
-let the plot fill, then click the speed trace name and choose **Analyze**.
-The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.
+The demo compares a 1 kHz measurement with a 100 Hz reference. Hover to
+compare the error with its moving mean. Shift-drag to measure an interval.
+Use **Live** to resume following new samples.
 
-Choose **Workspace → Save as** to reuse a layout on a live session or an
-MCAP recording. Try the [motor workspace](docs/examples/motor.verlet.toml).
+To inspect the same target from the CLI, list its capabilities and watch five samples.
 
 ```sh
-cargo run -p verlet-desktop --features mock -- docs/examples/motor.verlet.toml
+cargo run --locked --features mock -- --mock capabilities
+cargo run --locked --features mock -- --mock watch motor.state --select speed --count 5
 ```
 
-The desktop can record mock sessions and open completed Verlet recordings.
-Use the CLI or Rust API for firmware inspection and live probes.
-
-## Record and replay
+Use `--json` for a single result or `--jsonl` for a stream. To capture a run
+and open it in the desktop app, choose a new filename for each recording.
 
 ```sh
-cargo run --features mock -- --mock record motor.state sim.counter --rate 100 --count 500 -o run.mcap
-cargo run -- replay run.mcap --from-ms 500 --speed 2
-cargo run -- replay run.mcap --instant --jsonl
-cargo run -p verlet-desktop -- run.mcap
+cargo run --locked --features mock -- --mock record motor.state --rate 100 --count 500 -o run.mcap
+cargo run --locked -p verlet-desktop -- run.mcap
 ```
 
-Choose a new filename for each run. Omit `--count` and press Ctrl-C to
-finish an interactive capture. Replay works offline without an ELF or a
-mock target. The [recording guide](docs/recording.md) covers the Rust API,
-clock domains, file limits and failure handling.
+## Hardware
 
-## Inspect a hardware layout
-
-Run these commands from the workspace root. Rustup selects the pinned toolchain.
+The CLI and Rust API can search Rust and C++ symbols, select fields with
+DWARF and read RAM over SWD. Try the included ARM image offline.
 
 ```sh
-cargo run -- probes --json
-cargo run -- --chip STM32H723VG --target bench --f32 encoder.speed:0x24000000:rad/s:100 targets
-cargo run -- --chip STM32H723VG --target bench --f32 encoder.speed:0x24000000:rad/s:100 capabilities --json
+cargo run --locked -- --elf crates/verlet-core/tests/fixtures/elf/app.elf symbols GIMBAL
 ```
 
-`probes` lists USB selectors without attaching. `targets` and `capabilities`
-inspect the supplied layout offline. Without a layout, `targets --json`
-returns `[]`. The target name defaults to `board`.
+The desktop currently supports live mock sessions and Verlet MCAP recordings.
+For a board, use the [CLI or Rust API](docs/guide.md#read-and-watch-a-board).
+Both probe attachment modes have been tested with fake probes only. Review
+the [attachment behavior](docs/probe-rs.md) before connecting. Debug attachment
+can halt the processor and clear breakpoints.
 
-Repeat `--memory ID:TYPE:ADDRESS[:UNIT[:MAX_HZ]]` to declare signals.
-Use `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32` or `bool`. An empty unit
-allows a rate without a unit. The older `--f32 ID:ADDRESS:UNIT[:MAX_HZ]`
-syntax still works.
+## Documentation
 
-```sh
-cargo run -- --chip STM32H723VG --memory ticks:u32:0x20010000::50 \
-  --memory ready:bool:0x20010004 capabilities --json
-```
-
-Addresses accept decimal or hexadecimal with a `0x` prefix. Omit the maximum
-rate to expose only reads. The example address illustrates the syntax.
-Verify the chip, address, type and unit against the running image.
-
-## Discover signals in firmware
-
-These examples inspect the [ARM fixture](crates/verlet-core/tests/fixtures/elf)
-without opening a probe. Its Rust `GIMBAL` static contains two motors.
-
-```sh
-ELF=crates/verlet-core/tests/fixtures/elf/app.elf
-cargo run -- --elf "$ELF" symbols GIMBAL
-cargo run -- --elf "$ELF" symbols --symbol 'drive::Loop<float, 4>::state' --json
-cargo run -- --elf "$ELF" --chip STM32H723VG symbols \
-  --symbol app::control::GIMBAL --member 'motors[1].current'
-```
-
-Use `--symbol` for a qualified name, `--linkage` for a linker name or
-`--symbol-id` for one definition in that file. Use `--member` to follow
-fields and fixed array indices. A chip name adds a readable RAM check.
-To inspect a union, name the member explicitly, for example
-`--symbol choice --member gain`. Verlet shows that interpretation even
-when the active member or initialization state is unknown.
-See [ELF and DWARF discovery](docs/elf.md) for the Rust API and limits.
-
-## Read and watch a board
-
-Set `PROBE` to an exact selector from `probes`, `CHIP` to the exact chip
-name, `ADDRESS` to the verified RAM address and `KHZ` to the requested SWD clock.
-
-```sh
-cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
-  --f32 "encoder.speed:${ADDRESS}:rad/s:100" read encoder.speed --json
-cargo run -- --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" --attach mem-ap \
-  --f32 "encoder.speed:${ADDRESS}:rad/s:100" watch encoder.speed --rate 10 --count 5 --jsonl
-```
-
-With an ELF from the running build, replace the manual declaration with
-an exact selection. This example assumes your firmware has the same
-`GIMBAL` layout as the example above. Set `FIRMWARE` to your own image.
-
-```sh
-cargo run -- --elf "$FIRMWARE" --probe "$PROBE" --chip "$CHIP" --speed-khz "$KHZ" \
-  --attach mem-ap watch motor.current --symbol app::control::GIMBAL \
-  --member 'motors[1].current' --unit A --rate 10 --count 5 --jsonl
-```
-
-Use `read ticks ready --json` with the two manual declarations above and
-your attachment options to read both values through one connection.
-Reads run in order. Each has its own timestamp. A watch streams one ID.
-
-Memory reads require natural alignment and readable RAM. For an explicit
-interpretation, use `--as TYPE`. Add `--offset BYTES` before any pointer
-steps. Each `--deref BYTES` loads a 32-bit pointer and adds a signed byte
-offset. The CLI applies these options to the first ID. For example, inspect
-a [published float](crates/verlet-core/tests/fixtures/elf/mirror.rs) or
-plan a pointer read offline.
-
-```sh
-cargo run -- --elf "$ELF" --chip STM32H723VG symbols --linkage verlet.yaw.error --as f32
-cargo run -- --elf "$ELF" symbols --symbol app::control::GIMBAL --member ptr --deref 0 --as f32
-```
-
-The second command resolves the pointer slot. A live read follows the
-pointer every time. See [memory reads](docs/probe-rs.md#memory-reads)
-for the transfer rules and failure behavior.
-
-The SWD reader cannot verify the running build. Check the image yourself.
-ELF-derived reads and stream headers include an `origin` with the host
-artifact, definition, member path, address and `unverified` match state.
-Omit `--unit` when the unit is unknown.
-
-**Choose the mode explicitly.** `mem-ap` opens the Arm memory port.
-`debug` can halt cores and clear breakpoints on attach and exit. Neither
-mode guarantees uninterrupted execution. Verlet never switches modes on
-failure. Each invocation opens one connection and closes it on exit.
-
-## Try the mock target
-
-Build with the `mock` feature and select `--mock` explicitly. The demo needs
-no probe, firmware or background service.
-
-```sh
-cargo run --features mock -- --mock targets
-cargo run --features mock -- --mock capabilities
-cargo run --features mock -- --mock capabilities --catalog
-cargo run --features mock -- --mock read motor.state
-cargo run --features mock -- --mock watch motor.state --select speed --rate 10 --count 5
-cargo run --features mock -- --mock watch motor.state --select current --binding telemetry --count 2 --jsonl
-cargo run --features mock -- --mock read sim.speed
-```
-
-The `targets` command lists available targets. Other commands open a fresh session
-on `sim-1` by default. Use the IDs from the capability tree for reads and watches.
-
-| Capability | Type | Behavior |
-| --- | --- | --- |
-| `motor.state` | `MotorState` | Read or watch speed, current and temperature together or select one field. |
-| `motor.config` | `MotorConfig` | Inspect the active gains and their limits. The demo exposes only reads. |
-| `sim.speed` | `f32` | Rises from 8 to 12 rad/s in one second and falls back in the next. |
-| `sim.counter` | `u64` | Starts at 9007199254740993 and increments once per millisecond of target time. |
-
-`capabilities` shows the operations advertised at runtime. Use `--catalog` to
-inspect all declarations without opening a session. The demo catalog also
-describes a configuration write and a `motor.home` procedure. Neither has a
-runtime binding. The CLI only issues reads and subscriptions.
-
-Pass `--select` separately from the ID. For example, `read motor.config --select kp`
-reads one gain. Nested records and arrays use paths such as `'motors[1].current'`.
-
-Each demo command starts a fresh in-process runtime with one mock target at
-time zero. The worker schedules both polls and demo telemetry. At a given
-target time, all watches see the same counter value regardless of their rate.
-
-The CLI samples immediately. The default rate is 10 Hz. Use `--rate`
-to request 1 to 1000 Hz. Omit `--count` to watch until interrupted.
-
-### Choose a watch binding
-
-`motor.state` has two subscription bindings. The session picks the first
-available one that meets your rate and clock requirements.
-
-| Binding | Acquisition | Clock | Maximum rate |
-| --- | --- | --- | --- |
-| `mock` | Poll the current record | Host | 100 Hz |
-| `telemetry` | Receive a complete record | Target | 1000 Hz |
-
-At 500 Hz the session picks `telemetry`. At 10 Hz you can request it with
-`--binding telemetry` or require target timestamps with `--clock target`.
-A pinned request fails if that binding cannot meet the requirements.
-A running watch never changes bindings. The demo simulates both clocks
-from zero so you can compare the same waveform through either route.
-
-## Use the CLI from a script
-
-```sh
-cargo run --quiet --features mock -- --mock targets --json
-cargo run --quiet --features mock -- --mock --target sim-1 capabilities --json
-cargo run --quiet --features mock -- --mock capabilities --catalog --json
-cargo run --quiet --features mock -- --mock watch motor.state --select current --count 2 --jsonl
-cargo run --quiet --features mock -- --mock read sim.counter --json
-cargo run --quiet --features mock -- --mock watch sim.counter --count 3 --jsonl
-```
-
-Discovery and capability queries return JSON arrays. Each capability lists its
-`roles`, `operations`, local `types` table and `bindings`. Find the operation you
-want and resolve its input or output against that table. Each binding reports
-its ID, provider (`source`), operation, status and any reason it cannot run.
-Subscribe bindings also report `acquisition`, `clock` and `max_rate_hz`.
-
-A single read returns one object with the chosen binding, a `time_us`
-timestamp and a value. Multiple IDs return an ordered array of these
-objects. If any read fails, the CLI emits no partial output. Resolve its type with `read.types[read.type]`, even for a scalar. A watch
-writes a schema, a stream description and a clock description, then one
-`sample` or `gap` record per line. The stream identifies the chosen `binding` and `acquisition`.
-The clock record gives the timestamp source and unit. Resolve the stream type with
-`schema.types[stream.type]`. See the [structured output examples](docs/types.md#host-output).
-
-Timestamps, sequence numbers, gap counts and `u64` values use decimal strings.
-The `--count` limit includes gaps and excludes the three header records.
-Each gap has a stable [code](docs/failures.md#reads-and-watches) and a
-human-readable `reason`. A missing element in a bounded array produces a gap
-only for clients that selected it. The watch continues at the next deadline.
-
-The runtime keeps acquiring while the CLI writes output. If a pipe blocks
-long enough to exhaust the 64-entry history, the next gap reports
-`buffer_overrun` and the number of lost samples.
-
-A terminal error leaves previous records on stdout. In structured modes the CLI
-writes one object with `code` and `message` to stderr.
-
-| Exit status | Error codes |
+| Task | Start here |
 | --- | --- |
-| 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error`, `recording_error`, `recording_limit` |
-| 1 (ELF) | `invalid_elf`, `elf_limit`, `unknown_symbol`, `ambiguous_symbol`, `stale_symbol`, `artifact_mismatch`, `missing_debug_info`, `dynamic_location`, `conflicting_evidence`, `unsupported_type`, `unsupported_image`, `outside_storage`, `outside_ram`, `unaligned`, `member_required`, `invalid_member`, `address_overflow` |
-| 1 (probe) | `probe_busy`, `queue_full` |
-| 1 (runtime) | `runtime_stopped`, `unknown_session`, `session_closing`, `worker_start_failed`, `worker_panicked`, `session_id_exhausted` |
-| 2 | `invalid_arguments` |
+| Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
+| Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
+| Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |
+| Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
+| Share a session between Rust clients | [Rust examples](docs/guide.md#mock-a-target-in-rust) · [Runtime](docs/runtime.md) |
 
-## Mock a target in Rust
-
-The CLI and desktop share the `mock` feature's fixture in [demo.rs](crates/verlet-core/src/demo.rs).
-The [Rust API example](crates/verlet-core/src/lib.rs) shows how to create a
-`MockTarget`, add a typed `MockSignal` and open a session.
-
-Drive polls and [scheduled mock streams](docs/subscriptions.md#scheduled-mock-streams)
-with `target.sample_due()` after opening the watches
-and after advancing to each deadline. `target.advance_us(delta)` only moves
-the clock. For [incoming streams](docs/subscriptions.md#incoming-streams),
-use `target.stream(&watch)?` to supply timestamped records. `watch.poll()` consumes
-one buffered event at a time. One-shot reads still work without a sampling pass.
-
-Two sessions on the same mock target can [share a subscription](docs/subscriptions.md)
-while reading at different times. Keep the target alive while driving it.
-Dropping a session leaves its watches running. Dropping the target disconnects
-all sessions. Use `set_value` to override the shared sample and `disconnect` to
-simulate loss of the target.
-
-Use `MockSignal::try_f32` or `MockSignal::try_u64` to inject a missing observation,
-a failed source or a disconnection. See [session behavior](docs/architecture.md#current-implementation)
-for how each affects reads and watches.
-
-Write and invoke handlers return `CallError`. Use `Rejected` only when the
-target declined the request without applying it. A lost reply leaves the
-outcome unknown. The session never retries these operations automatically.
-
-## Share a managed session
-
-Hand a configured mock to the [host runtime](docs/runtime.md) to run polls
-and scheduled streams independently of client output. Each client opens the same attachment ID.
-A blocked recorder can fall behind without delaying the plot.
-
-```rust
-let runtime = Runtime::new();
-let id = runtime.attach_mock(board)?;
-let mut recorder = runtime.client().open(id)?.watch(&speed, 100)?;
-let mut plot = runtime.client().open(id)?.watch(&speed, 100)?;
-
-let received = recorder.recv_timeout(Duration::from_millis(250))?;
-let ready = plot.poll()?;
-runtime.shutdown()?;
-```
-
-The [complete Rust example](crates/verlet-core/src/runtime.rs) runs without
-hardware. Separate CLI invocations have separate runtimes. Sharing a live
-connection across processes will require a longer-lived host.
-
-## Development
-
-Run `prek install` in each worktree to install the pre-commit and commit-message
-hooks. Use Conventional Commit subjects such as `feat(core): share subscriptions`
-or `fix(cli): preserve the last sample`.
-
-Text files use UTF-8 without a byte order mark and LF line endings. If a hook
-fixes a file, review and stage the changes before retrying. Rust changes must
-pass rustfmt and Clippy. Run the checks and tests locally with
-
-```sh
-prek run --all-files
-cargo test --workspace --all-features --locked
-```
-
-## Design
-
-- [Architecture and platform priorities](docs/architecture.md)
-- [MCAP recording and playback](docs/recording.md)
-- [Desktop application design](docs/desktop.md)
-- [Persistent workspaces](docs/workspaces.md) and [chart interactions](docs/charts.md)
-- [Derived signals and transforms](docs/derived-signals.md) and [multi-input formulas](docs/multi-input-formulas.md)
-- [Host session runtime](docs/runtime.md)
-- [Session ownership and the internal provider boundary](docs/sessions.md)
-- [Live memory watches with probe-rs](docs/probe-rs.md)
-- [ELF and DWARF signal discovery](docs/elf.md)
-- [Shared subscriptions and the mock sampling loop](docs/subscriptions.md)
-- [Devices, bindings and capability discovery](docs/capabilities.md)
-- [Operation failures and sample gaps](docs/failures.md)
-- [Proposed firmware declarations in Rust and C](docs/firmware.md)
-- [Firmware resource limits and Fleet H7 targets](docs/firmware.md#firmware-resource-limits)
-- [Types, values and recordings](docs/types.md)
+See the [design index](docs/guide.md#design-and-reference) for the architecture,
+capability model and firmware proposals. See [Contributing](CONTRIBUTING.md)
+for development setup and checks.
 
 ## License
 

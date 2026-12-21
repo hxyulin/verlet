@@ -86,7 +86,7 @@ Start without a fork and revisit this policy if a full session becomes necessary
    inferred scalar remain available.
    Call `Runtime::attach_probe(layout, selector, speed_khz, mode)`
    with a nonzero SWD speed and explicit attachment mode. The
-   [CLI examples](../README.md#read-and-watch-a-board) use this path.
+   [CLI examples](guide.md#read-and-watch-a-board) use this path.
 3. Before opening a probe, the [driver](../crates/verlet-core/src/probe.rs)
    checks the complete layout against the built-in chip definition.
    It requires one Cortex-M core, the default debug port and APv1.

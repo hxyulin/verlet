@@ -105,7 +105,7 @@ nor a live device. On a schema change, start a new stream before decoding more s
 
 ## Host output
 
-The [CLI](../README.md#use-the-cli-from-a-script) uses the same descriptor for
+The [CLI](guide.md#use-the-cli-from-a-script) uses the same descriptor for
 operation inputs and outputs, record fields, reads and streams. Its `type` is
 a zero-based index into a local `types` table. The descriptor carries any
 `unit`, `min` and `max`. Resolve the index in the table that describes the value.

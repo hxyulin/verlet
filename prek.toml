@@ -4,6 +4,23 @@ default_stages = ["pre-commit"]
 [[repos]]
 repo = "builtin"
 
+[[repos.hooks]]
+id = "check-merge-conflict"
+args = ["--assume-in-merge"]
+
+[[repos.hooks]]
+id = "check-case-conflict"
+
+[[repos.hooks]]
+id = "check-toml"
+
+[[repos.hooks]]
+id = "check-yaml"
+
+[[repos.hooks]]
+id = "check-added-large-files"
+args = ["--maxkb=1024", "--enforce-all"]
+
 # Match the full file as Unicode, excluding NULs from UTF-16 and UTF-32 text.
 [[repos.hooks]]
 id = "require-pattern"

@@ -3,7 +3,7 @@
 Verlet discovers static data in an explicitly selected ELF file. Inspect
 the type and bind one scalar to an SWD read or watch. Discovery runs on
 the host with no probe connection, firmware code, RAM or USB traffic.
-[Manual RAM declarations](../README.md#inspect-a-hardware-layout) remain available.
+[Manual RAM declarations](guide.md#inspect-a-hardware-layout) remain available.
 
 ## A session from the command line
 

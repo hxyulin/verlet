@@ -13,7 +13,7 @@ session.
 
 **Any local application running as your user can read shared tabs.**
 An assistant may forward data to its provider. This includes names,
-formulas, chart readouts and watch values, including newly added watches.
+formulas, visible chart history and watch values, including new watches.
 Freezing a chart still exposes the latest watch values. Use
 [Copy snapshot](desktop.md#share-a-desktop-snapshot) for a one-time export
 you can review first.
@@ -71,7 +71,8 @@ the absolute path to the built executable if the host cannot find it.
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `desktop_list_views` | None | Shared tabs with source kind, workspace label, page, selection state and share ID |
-| `desktop_get_snapshot` | Required `share_id`, optional integer `chart_id` | The current snapshot of that tab or chart |
+| `desktop_get_snapshot` | Required `share_id`, optional integer `chart_id` | The current snapshot. Pass a chart ID to capture its history. |
+| `desktop_get_history` | `share_id`, `capture_id`, `chart_id`, `key`. Optional `start_us`, `end_us`, `limit` | Typed observations from the captured window |
 
 Try “Inspect the shared speed chart. Compare the displayed value and its
 timestamp with the latest watch. Explain any gap.” If several tabs match,
@@ -110,14 +111,15 @@ connection open until the reply arrives. The desktop accepts these requests.
 
 ```jsonl
 {"protocol":"verlet.inspect.v1","op":"list"}
-{"protocol":"verlet.inspect.v1","op":"snapshot","share_id":"12b0687d-e5b5-41bb-880f-b5daf4353169","chart_id":2}
+{"protocol":"verlet.inspect.v1","op":"snapshot","share_id":"12b0687d-e5b5-41bb-880f-b5daf4353169","chart_id":1}
+{"protocol":"verlet.inspect.v1","op":"history","share_id":"12b0687d-e5b5-41bb-880f-b5daf4353169","capture_id":"66cb5303-dacf-4763-9d58-97daa91f20d7","chart_id":1,"key":"speed"}
 ```
 
 Replies carry `protocol`, `ok` and either `result` or `error`. The CLI
 prints the result alone or a structured error on stderr with `--json`.
 A missing or revoked share returns `share_unavailable`. A missing chart
 returns `chart_unavailable`. On `too_large`, use the supplied chart IDs
-to narrow the request. Retry `busy` or `timeout` after the desktop responds.
+to narrow a snapshot or lower the event limit for history. Retry `busy` or `timeout` after the desktop responds.
 
 The desktop limits requests to 16 KiB, replies to 1 MiB and active requests
 to eight. The client has a two-second deadline. MCP limits the structured
@@ -126,48 +128,66 @@ Workers count visible events and encode replies. Revoking a tab cancels
 in-flight requests, including lists. Repeat an interrupted inspection of
 another tab.
 
-## Planned history queries
+## Query captured history
 
-The current tools expose readouts and window counts. Use [MCAP](recording.md)
-for sample histories. A future focused snapshot could retain the exact
-windows under a short-lived `capture_id`. The proposed `desktop_get_history`
-tool and `verlet desktop history` command would take the share ID, capture
-ID, chart ID and exact trace key.
+Take a snapshot with `--chart` or pass `chart_id` to `desktop_get_snapshot`.
+Use the returned `capture_id` and the exact `key` from
+`snapshot.charts[0].traces`. A full-tab snapshot lists chart IDs without
+retaining events. The clipboard export stays unchanged.
 
-For example, this query would request up to 64 observations from a 100 ms interval.
+The demo’s first chart exposes the `speed` trace. Replace the two ID
+placeholders with the share ID and the capture ID from the focused snapshot.
+
+```sh
+verlet desktop snapshot <share-id> --chart 1 --json
+verlet desktop history <share-id> <capture-id> --chart 1 --key speed --limit 64 --json
+```
+
+The capture holds the same observations even if the live edge advances,
+the operator edits a formula or the replay seeks. A frozen chart supplies
+the frozen window. Queries never read a newer watch buffer, rerun formulas
+or seek in a recording.
+
+The following `desktop_get_history` arguments select up to 64 events in
+100 ms. Use `--start-us` and `--end-us` for the same bounds in the CLI.
 
 ```json
 {
   "share_id": "12b0687d-e5b5-41bb-880f-b5daf4353169",
   "capture_id": "66cb5303-dacf-4763-9d58-97daa91f20d7",
-  "chart_id": 2,
-  "key": "motor.speed",
+  "chart_id": 1,
+  "key": "speed",
   "start_us": "1500000",
   "end_us": "1600000",
   "limit": 64
 }
 ```
 
-### History semantics
+### Reading a result
 
-Use the same immutable raw or calculated buffers and window bounds the desktop
-used for the focused snapshot. A freeze, seek, formula edit or advancing live
-edge must never change an existing capture. Only retain events for visible,
-bound traces of a visible chart. Report unavailable or pending traces explicitly.
-Never read the rest of an MCAP file, evaluate a new expression or start a watch.
+- Bounds default to the chart’s inclusive window. Use decimal strings for
+  source-clock microseconds in JSON. Reversed or out-of-window bounds
+  return `invalid_request`.
+- `matching` counts events in range. `returned` counts the newest events
+  included in `events`, in chronological order. Ties keep their source
+  order. The default limit is 128. Valid limits run from 1 through 512.
+- `limited` means the request omitted older matching events. `truncated`
+  means the original chart window was incomplete. `pending` means the
+  displayed calculation was still awaiting input.
+- Samples preserve their scalar types and sequence numbers. Gaps, invalid
+  results and warm-up events each count as one event. Gap counts and codes
+  survive, but the desktop withholds diagnostic text. Use [MCAP](recording.md)
+  for full exports.
 
-- Default to the chart's inclusive window. Optional `start_us` and `end_us`
-  narrow it on the chart's source clock. Reject reversed or out-of-window
-  bounds. Keep events with equal timestamps in their original order.
-- Return the newest 128 events by default, at most 512, in chronological
-  order. Include clock, requested bounds, matching count, returned count,
-  `limited` and `truncated`. The first flag describes this response's limit.
-  The second reports incomplete retained history as in the chart window.
-- Reuse snapshot observations, including gaps, invalid results, warm-up,
-  exact scalar widths and decimal strings. No interpolation or downsampling.
-  Full exports belong in [MCAP](recording.md).
-- Retain at most four captures per desktop for 30 seconds each, with a
-  proposed 32 MiB total budget including referenced inputs. Evict oldest
-  first. If one chart cannot fit, report history unavailable and still
-  return its summary. Expired or evicted IDs return `capture_expired`.
-  Fetch a new snapshot to proceed. Revocation invalidates all its captures.
+### Lifetime and availability
+
+Each desktop retains up to four captures for 30 seconds each, with a
+combined 32 MiB budget. It keeps only the visible raw and calculated events.
+It evicts the oldest capture first. Reading a capture never extends its life.
+On `capture_expired`, fetch a new focused snapshot. Stopping sharing
+invalidates every capture for that share.
+
+Only visible traces with a published window have history. Check
+`visible`, `unavailable` and `window` if a key returns `trace_unavailable`.
+If the chart has no published windows or exceeds the budget, the snapshot
+still includes its summary and explains why in `history_unavailable`.

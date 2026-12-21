@@ -19,6 +19,7 @@ type Job = Box<dyn FnOnce() -> Result<Output, Error> + Send>;
 /// Owned by one desktop tab. Dropping it invalidates in-flight replies.
 pub struct Grant {
     id: ShareId,
+    history: crate::HistoryStore,
     changes: Arc<watch::Sender<()>>,
 }
 impl Grant {
@@ -29,6 +30,7 @@ impl Grant {
 impl Drop for Grant {
     fn drop(&mut self) {
         self.changes.send_replace(());
+        self.history.revoke(self.id);
     }
 }
 
@@ -46,10 +48,16 @@ impl Request {
 /// A single endpoint stays alive while any grant exists.
 #[derive(Default)]
 pub struct Server {
+    history: crate::HistoryStore,
     changes: Weak<watch::Sender<()>>,
     requests: Option<mpsc::Receiver<Request>>,
 }
 impl Server {
+    /// The bounded history shared by this desktop's grants.
+    pub fn history(&self) -> crate::HistoryStore {
+        self.history.clone()
+    }
+
     /// Start listening on the first grant. The wake callback must schedule a UI turn.
     pub fn share(&mut self, wake: impl Fn() + Send + Sync + 'static) -> io::Result<Grant> {
         let changes = if let Some(changes) = self.changes.upgrade() {
@@ -65,18 +73,22 @@ impl Server {
             let (tx, rx) = mpsc::sync_channel(8);
             let (changes, lifetime) = watch::channel(());
             let changes = Arc::new(changes);
+            let history = self.history();
             thread::Builder::new()
                 .name("desktop-inspection".into())
                 .spawn(move || {
-                    rt.block_on(listen(listener, lifetime, tx, Arc::new(wake)));
+                    rt.block_on(listen(listener, lifetime, tx, Arc::new(wake), history));
                     rt.shutdown_background();
                 })?;
             self.requests = Some(rx);
             self.changes = Arc::downgrade(&changes);
             changes
         };
+        let id = ShareId(Uuid::new_v4());
+        self.history.activate(id);
         Ok(Grant {
-            id: ShareId(Uuid::new_v4()),
+            id,
+            history: self.history(),
             changes,
         })
     }
@@ -97,13 +109,19 @@ async fn listen(
     mut lifetime: watch::Receiver<()>,
     tx: mpsc::SyncSender<Request>,
     wake: Arc<impl Fn() + Send + Sync + 'static>,
+    history: crate::HistoryStore,
 ) {
     let slots = Arc::new(Semaphore::new(8));
+    let mut expiry = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         let accepted = tokio::select! {
             biased;
             changed = lifetime.changed() => {
                 if changed.is_err() { break }
+                continue;
+            },
+            _ = expiry.tick() => {
+                history.expire();
                 continue;
             },
             stream = listener.accept() => stream,

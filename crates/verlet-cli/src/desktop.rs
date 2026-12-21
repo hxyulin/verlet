@@ -1,8 +1,8 @@
 use super::CliError;
 use std::io::Write;
 use verlet_inspect::{
-    Client, ShareId,
-    snapshot::{Event, Observation, Source},
+    CaptureId, Client, DEFAULT_LIMIT, HistoryQuery, ShareId,
+    snapshot::{Event, Observation, Source, Time},
 };
 
 #[derive(Debug, clap::Subcommand)]
@@ -12,7 +12,28 @@ pub enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a share from desktop list, optionally focusing one chart
+    /// Read the newest events in one captured chart window, in source order
+    History {
+        share: ShareId,
+        capture: CaptureId,
+        #[arg(long)]
+        chart: usize,
+        /// Exact trace key from the focused snapshot
+        #[arg(long)]
+        key: String,
+        /// Inclusive start on the chart clock, in microseconds
+        #[arg(long)]
+        start_us: Option<u64>,
+        /// Inclusive end on the chart clock, in microseconds
+        #[arg(long)]
+        end_us: Option<u64>,
+        /// Maximum number of events (1 to 512)
+        #[arg(long,default_value_t=DEFAULT_LIMIT)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a shared tab. Use --chart to capture a window for history
     Snapshot {
         share: ShareId,
         #[arg(long)]
@@ -52,6 +73,49 @@ impl Action {
                     )?;
                 }
             }
+            Self::History {
+                share,
+                capture,
+                chart,
+                ref key,
+                start_us,
+                end_us,
+                limit,
+                json,
+            } => {
+                let h = Client
+                    .history(HistoryQuery {
+                        share_id: share,
+                        capture_id: capture,
+                        chart_id: chart,
+                        key: key.clone(),
+                        start_us: start_us.map(Time),
+                        end_us: end_us.map(Time),
+                        limit,
+                    })
+                    .await
+                    .map_err(CliError::Inspection)?;
+                if json {
+                    writeln!(out, "{}", serde_json::json!(h))?;
+                    return Ok(());
+                }
+                writeln!(
+                    out,
+                    "{}  {:?}  {}..{} µs  {}/{} events{}{}{}",
+                    h.key,
+                    h.clock,
+                    h.start_us.0,
+                    h.end_us.0,
+                    h.returned,
+                    h.matching,
+                    if h.limited { "  limited" } else { "" },
+                    if h.truncated { "  truncated" } else { "" },
+                    if h.pending { "  pending" } else { "" }
+                )?;
+                for observation in &h.events {
+                    writeln!(out, "  {}", event(Some(observation)))?;
+                }
+            }
             Self::Snapshot { share, chart, json } => {
                 let capture = Client
                     .snapshot(share, chart)
@@ -60,6 +124,12 @@ impl Action {
                 if json {
                     writeln!(out, "{}", serde_json::json!(capture))?;
                     return Ok(());
+                }
+                if let Some(id) = capture.capture_id {
+                    writeln!(out, "Capture {id}  (30 s)")?;
+                }
+                if let Some(e) = capture.history_unavailable {
+                    writeln!(out, "History unavailable. {e}")?;
                 }
                 let s = capture.snapshot;
                 writeln!(

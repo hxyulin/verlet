@@ -14,21 +14,34 @@ use std::{
 use verlet_core::{ScalarType, Type};
 use verlet_desktop::{derived::Alignment, snapshot as api};
 
+struct CapturedWindow {
+    data: crate::history::History,
+    bounds: crate::plot::Window,
+    ty: Option<Type>,
+}
+
 // Pair each populated window in chart order with its immutable source data.
 pub(crate) struct Draft {
     snapshot: api::Snapshot,
-    windows: Vec<(crate::history::History, crate::plot::Window)>,
+    windows: Vec<CapturedWindow>,
 }
 impl Draft {
-    pub(crate) fn finish(mut self) -> api::Snapshot {
+    pub(crate) fn finish(self) -> api::Snapshot {
+        self.summarize(None)
+    }
+    pub(crate) fn summarize(
+        mut self,
+        mut history: Option<&mut verlet_inspect::ChartHistory>,
+    ) -> api::Snapshot {
         let summaries = self
             .snapshot
             .charts
             .iter_mut()
             .flat_map(|c| &mut c.traces)
-            .filter_map(|t| t.window.as_mut());
-        for (summary, (data, window)) in summaries.zip(self.windows) {
-            for e in visible(&data, window).iter() {
+            .filter_map(|t| Some((&t.key, t.window.as_mut()?)));
+        for ((key, summary), window) in summaries.zip(self.windows) {
+            let events = visible(&window.data, window.bounds);
+            for e in events.iter() {
                 match e {
                     Event::Sample(_) => summary.samples += 1,
                     Event::Gap { count, .. } => {
@@ -38,6 +51,13 @@ impl Draft {
                     Event::WarmingUp { .. } => summary.warming_up += 1,
                     Event::Invalid { .. } => summary.invalid += 1,
                 }
+            }
+            if let Some(history) = history.as_deref_mut() {
+                history.push(
+                    key,
+                    summary,
+                    events.iter().map(|e| observation(e, window.ty.as_ref())),
+                );
             }
         }
         self.snapshot
@@ -248,7 +268,7 @@ impl Board<'_> {
         self,
         c: &Chart,
         keys: &HashMap<SignalId, String>,
-        windows: &mut Vec<(crate::history::History, crate::plot::Window)>,
+        windows: &mut Vec<CapturedWindow>,
     ) -> Result<api::Chart, &'static str> {
         let book = self.charts();
         let view = self.chart_view(c, self.viewport(c.clock));
@@ -304,7 +324,7 @@ impl Board<'_> {
         t: &Trace,
         view: Viewport,
         cursor: Option<u64>,
-        windows: &mut Vec<(crate::history::History, crate::plot::Window)>,
+        windows: &mut Vec<CapturedWindow>,
     ) -> Option<api::Window> {
         let ty = t.signal.raw().map(|_| &self.descriptor(t.signal).ty);
         let data = if ty.is_some() {
@@ -338,7 +358,11 @@ impl Board<'_> {
                 .readout(&data, view, cursor)
                 .map(|e| observation(e, ty)),
         };
-        windows.push((data, view.window));
+        windows.push(CapturedWindow {
+            data,
+            bounds: view.window,
+            ty: ty.cloned(),
+        });
         Some(summary)
     }
 }
@@ -471,6 +495,49 @@ mod tests {
             .unwrap();
         assert_eq!(readout.time_us, 30);
         assert!(desk.active().work.frozen);
+        let grant = desk.inspection.share(|| {}).unwrap();
+        let store = desk.inspection.history();
+        let mut hidden = verlet_inspect::ChartHistory::default();
+        let hidden_snapshot = desk
+            .draft_snapshot(id, Some(chart.0))
+            .unwrap()
+            .summarize(Some(&mut hidden));
+        assert_eq!(
+            store
+                .retain(grant.id(), &hidden_snapshot.charts[0], hidden)
+                .unwrap_err()
+                .code,
+            verlet_inspect::Code::TraceUnavailable
+        );
+        let chart_id = snapshot.charts[0].id;
+        let draft = desk.draft_snapshot(id, Some(chart_id)).unwrap();
+        desk.active().work.follow();
+        let mut history = verlet_inspect::ChartHistory::default();
+        let frozen = draft.summarize(Some(&mut history));
+        let capture_id = store
+            .retain(grant.id(), &frozen.charts[0], history)
+            .unwrap();
+        let events = store
+            .query(verlet_inspect::HistoryQuery {
+                share_id: grant.id(),
+                capture_id,
+                chart_id,
+                key: trace.key.clone(),
+                start_us: None,
+                end_us: None,
+                limit: 128,
+            })
+            .unwrap();
+        assert!(events.truncated && !events.limited);
+        assert_eq!(
+            events.events.iter().map(|e| e.time_us).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        assert!(matches!(
+            events.events[1].event,
+            api::Event::Gap { count: 3, .. }
+        ));
+        assert_eq!(events.events.last(), Some(readout));
         desk.close();
         assert!(desk.desktop_snapshot(id).is_err());
     }

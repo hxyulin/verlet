@@ -812,6 +812,43 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
     assert!(
         matches!(readout.event, verlet_desktop::snapshot::Event::Sample { value: verlet_desktop::snapshot::Scalar::F64(v), .. } if Ok(Number::Float(v)) == reference["ripple"][12].value)
     );
+
+    // Capture the published frame, then seek and drop the calculation cache
+    // before the inspection worker has even summarized its inputs.
+    let chart = snapshot
+        .charts
+        .iter()
+        .find(|c| c.traces.iter().any(|t| t.key == "ripple"))
+        .unwrap();
+    let draft = desk
+        .draft_snapshot(snapshot.view_id, Some(chart.id))
+        .unwrap();
+    desk.media.files[0].seek(0);
+    desk.media.files[0].charts.invalidate();
+    let mut data = verlet_inspect::ChartHistory::default();
+    let saved = draft.summarize(Some(&mut data));
+    assert_eq!(&saved.charts[0], chart);
+    let grant = desk.inspection.share(|| {}).unwrap();
+    let store = desk.inspection.history();
+    let capture_id = store.retain(grant.id(), &saved.charts[0], data).unwrap();
+    let q = verlet_inspect::HistoryQuery {
+        share_id: grant.id(),
+        capture_id,
+        chart_id: chart.id,
+        key: "ripple".into(),
+        start_us: Some(verlet_desktop::snapshot::Time(120_000)),
+        end_us: Some(verlet_desktop::snapshot::Time(120_000)),
+        limit: 1,
+    };
+    assert_eq!(
+        store.query(q.clone()).unwrap().events,
+        std::slice::from_ref(readout)
+    );
+    drop(grant);
+    assert_eq!(
+        store.query(q).unwrap_err().code,
+        verlet_inspect::Code::ShareUnavailable
+    );
 }
 
 #[test]

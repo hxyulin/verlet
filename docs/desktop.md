@@ -130,8 +130,8 @@ counts, wide integer values and floats use strings. A sample value such as
 Use [MCAP](#record-and-replay) for full histories.
 
 For repeated inspection, choose **Workspace → Share this tab locally**.
-Any program running as your user can inspect that tab, including its
-latest watch values while the charts are frozen. See the
+Programs running as your user can read [captured chart history](desktop-ipc.md#query-captured-history)
+and the latest watch values, even while the charts are frozen. See the
 [CLI and MCP setup](desktop-ipc.md). Choose **Workspace → Stop sharing**
 to revoke access.
 

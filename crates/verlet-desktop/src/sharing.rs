@@ -3,7 +3,7 @@ use crate::{Desk, charts::Page, workspace::Active};
 use std::collections::HashSet;
 use verlet_desktop::{
     derived::references,
-    snapshot::{self, Event, Observation, Snapshot, Source, ViewId},
+    snapshot::{self, Observation, Snapshot, Source, ViewId},
 };
 use verlet_inspect::{Capture, Code, Error, Grant, Kind, Listing, Output, Query, Scope, View};
 
@@ -101,7 +101,11 @@ impl Desk {
     pub fn inspect_requests(&self) {
         // Each enqueued request schedules a wake. Limit the work in one UI turn.
         for request in std::iter::from_fn(|| self.inspection.next_request()).take(8) {
-            match request.query {
+            let store = self.inspection.history();
+            match request.query.clone() {
+                Query::History(query) => {
+                    request.respond(move || store.query(query).map(Output::History))
+                }
                 Query::List {} => {
                     let views = self.shared_views().map(|(_, v)| v).collect();
                     request.respond(move || {
@@ -124,13 +128,24 @@ impl Desk {
                             })
                         });
                     request.respond(move || {
-                        let (snapshot, scope) = focus(draft?.finish(), chart_id)?;
+                        let mut history = chart_id.map(|_| verlet_inspect::ChartHistory::default());
+                        let (snapshot, scope) =
+                            focus(draft?.summarize(history.as_mut()), chart_id)?;
                         let mut capture = Capture {
+                            capture_id: None,
+                            history_unavailable: None,
                             share_id,
                             scope,
                             omitted: vec![],
                             snapshot,
                         };
+                        if let Some(history) = history {
+                            match store.retain(share_id, &capture.snapshot.charts[0], history) {
+                                Ok(id) => capture.capture_id = Some(id),
+                                Err(e) if e.code == Code::ShareUnavailable => return Err(e),
+                                Err(e) => capture.history_unavailable = Some(e),
+                            }
+                        }
                         redact(&mut capture);
                         Ok(Output::Snapshot(Box::new(capture)))
                     });
@@ -198,12 +213,10 @@ fn redact(c: &mut Capture) {
     c.omitted.dedup();
 }
 fn redact_event(observation: &mut Option<Observation>, omitted: &mut Vec<String>) {
-    if let Some(Observation {
-        event: Event::Gap { reason, .. } | Event::Invalid { reason },
-        ..
-    }) = observation
+    if observation
+        .as_mut()
+        .is_some_and(Observation::withhold_diagnostic)
     {
-        *reason = "Diagnostic withheld".into();
         omitted.push("event.reason".into());
     }
 }
@@ -251,6 +264,7 @@ mod tests {
                             .any(|v| v.share_id == share && !v.selected)
                     );
                     let full = Client.snapshot(share, None).await.unwrap();
+                    assert!(full.capture_id.is_none());
                     assert_eq!(full.snapshot.view_id, id);
                     assert!(!full.snapshot.selected);
                     assert!(
@@ -271,6 +285,22 @@ mod tests {
                     assert_eq!(focused.scope, Scope::Chart { chart_id: chart });
                     assert_eq!(focused.snapshot.charts.len(), 1);
                     assert_eq!(focused.snapshot.charts[0], full.snapshot.charts[0]);
+                    let trace = &focused.snapshot.charts[0].traces[0];
+                    let query = verlet_inspect::HistoryQuery {
+                        share_id: share,
+                        capture_id: focused.capture_id.unwrap(),
+                        chart_id: chart,
+                        key: trace.key.clone(),
+                        start_us: None,
+                        end_us: None,
+                        limit: 128,
+                    };
+                    let events = Client.history(query.clone()).await.unwrap();
+                    assert_eq!(
+                        events.events.last(),
+                        trace.window.as_ref().unwrap().displayed.as_ref()
+                    );
+                    assert_eq!(Client.history(query).await.unwrap(), events);
                     assert_eq!(
                         Client.snapshot(share, Some(99999)).await.unwrap_err().code,
                         Code::ChartUnavailable

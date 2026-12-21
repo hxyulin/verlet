@@ -1,5 +1,9 @@
 //! Read-only, local inspection of explicitly shared desktop views.
 mod client;
+mod history;
+pub use history::{
+    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, MAX_LIMIT,
+};
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod local;
@@ -71,6 +75,10 @@ pub enum Scope {
 pub struct Capture {
     pub share_id: ShareId,
     pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_id: Option<CaptureId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_unavailable: Option<Error>,
     pub omitted: Vec<String>,
     pub snapshot: snapshot::Snapshot,
 }
@@ -80,12 +88,14 @@ pub struct Capture {
 pub enum Output {
     List(Listing),
     Snapshot(Box<Capture>),
+    History(History),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
     List {},
+    History(HistoryQuery),
     Snapshot {
         share_id: ShareId,
         chart_id: Option<usize>,
@@ -116,6 +126,8 @@ pub enum Code {
     UnsupportedVersion,
     ShareUnavailable,
     ChartUnavailable,
+    TraceUnavailable,
+    CaptureExpired,
     TooLarge,
     Busy,
     Timeout,
@@ -128,6 +140,8 @@ impl Code {
             Self::UnsupportedVersion => "unsupported_version",
             Self::ShareUnavailable => "share_unavailable",
             Self::ChartUnavailable => "chart_unavailable",
+            Self::TraceUnavailable => "trace_unavailable",
+            Self::CaptureExpired => "capture_expired",
             Self::TooLarge => "too_large",
             Self::Busy => "busy",
             Self::Timeout => "timeout",
@@ -152,6 +166,9 @@ impl Error {
         }
     }
     pub fn too_large(output: &Output) -> Self {
+        if matches!(output, Output::History(_)) {
+            return Self::new(Code::TooLarge, "Request fewer events with a smaller limit");
+        }
         let mut e = Self::new(Code::TooLarge, "Result too large. Request a single chart.");
         if let Output::Snapshot(c) = output {
             e.chart_ids = c.snapshot.charts.iter().take(64).map(|c| c.id).collect();

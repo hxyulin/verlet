@@ -116,7 +116,7 @@ and rejects a closed view. Background views can retain older readings.
 The clipboard action requires the view to still be selected.
 
 The [local inspection guide](desktop-ipc.md) covers sharing, discovery,
-the CLI and MCP tools, and the proposed history API.
+the CLI and MCP tools, and captured chart history.
 
 - Keep chart edits and navigation in the desktop.
 - The [runtime](runtime.md) owns acquisition. A desktop snapshot reads

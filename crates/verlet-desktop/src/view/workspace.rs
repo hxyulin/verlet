@@ -39,10 +39,10 @@ impl Desk {
         if let Some(id) = state.confirm_share {
             content = content
                 .child(small(
-                    "Any app running as your user can read this tab's watches,",
+                    "Local apps running as you can read this tab’s formulas,",
                 ))
                 .child(small(
-                    "formulas and charts, including new values while frozen.",
+                    "visible chart history and live watches, even while frozen.",
                 ))
                 .child(small("An assistant may send this data to its provider."))
                 .child(

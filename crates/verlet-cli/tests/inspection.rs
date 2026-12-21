@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 use verlet_inspect::{
-    Capture, Kind, Listing, Output, Query, Scope, Server, View,
-    snapshot::{Page, Schema, Snapshot, Source},
+    Capture, ChartHistory, Kind, Listing, Output, Query, Scope, Server, View,
+    snapshot::{Chart, Clock, Event, Observation, Page, Scalar, Schema, Snapshot, Source, Window},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_verlet");
@@ -24,12 +24,48 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         .unwrap();
     let share_id = grant.id();
     let view_id = Default::default();
+    let chart = Chart {
+        id: 7,
+        title: "Motor".into(),
+        visible: true,
+        clock: Clock::Target,
+        start_us: 0,
+        end_us: 2000,
+        cursor_us: None,
+        playhead_us: None,
+        traces: vec![],
+    };
+    let mut data = ChartHistory::default();
+    let window = Window {
+        samples: 3,
+        missing: 0,
+        gaps: 0,
+        invalid: 0,
+        warming_up: 0,
+        truncated: false,
+        pending: false,
+        displayed: None,
+    };
+    data.push(
+        "speed",
+        &window,
+        [0, 1, 2].into_iter().map(|i| Observation {
+            time_us: i * 1000,
+            event: Event::Sample {
+                sequence: i,
+                value: Scalar::U64(u64::MAX - i),
+            },
+        }),
+    );
+    let capture_id = server.history().retain(share_id, &chart, data).unwrap();
     let worker = thread::spawn(move || {
         while rx.recv_timeout(Duration::from_secs(10)).is_ok() {
             while let Some(request) = server.next_request() {
-                let query = request.query;
+                let query = request.query.clone();
+                let history = server.history();
                 request.respond(move || {
                     Ok(match query {
+                        Query::History(query) => Output::History(history.query(query)?),
                         Query::List {} => Output::List(Listing {
                             views: vec![View {
                                 share_id,
@@ -46,6 +82,8 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                         } if id == share_id => Output::Snapshot(Box::new(Capture {
                             share_id,
                             scope: Scope::Full,
+                            capture_id: None,
+                            history_unavailable: None,
                             omitted: vec![],
                             snapshot: Snapshot {
                                 schema: Schema::V1,
@@ -81,6 +119,39 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     assert_eq!(
         expected["snapshot"]["captured_unix_us"],
         u64::MAX.to_string()
+    );
+    let cli = Command::new(BIN)
+        .args([
+            "desktop",
+            "history",
+            &share_id.to_string(),
+            &capture_id.to_string(),
+            "--chart",
+            "7",
+            "--key",
+            "speed",
+            "--start-us",
+            "0",
+            "--end-us",
+            "1000",
+            "--limit",
+            "1",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let slice: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(slice["matching"], 2);
+    assert_eq!(slice["returned"], 1);
+    assert_eq!(slice["limited"], true);
+    assert_eq!(
+        slice["events"][0]["value"]["value"],
+        (u64::MAX - 1).to_string()
     );
     for modern in [true, false] {
         let mut child = Command::new(BIN)
@@ -135,7 +206,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             assert_eq!(init["serverInfo"]["name"], "verlet");
         }
         let tools = rpc("tools/list", json!({}));
-        assert_eq!(tools["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(tools["tools"].as_array().unwrap().len(), 3);
         let list = rpc("tools/call", json!({"name":"desktop_list_views"}));
         assert!(
             list["structuredContent"]["views"]
@@ -149,6 +220,23 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             json!({"name":"desktop_get_snapshot","arguments":{"share_id":share_id}}),
         );
         assert_eq!(snapshot["structuredContent"], expected);
+        let history = rpc(
+            "tools/call",
+            json!({"name":"desktop_get_history","arguments":{
+                "share_id":share_id,"capture_id":capture_id,"chart_id":7,"key":"speed","start_us":"0","end_us":"1000","limit":1
+            }}),
+        );
+        assert_eq!(history["structuredContent"], slice);
+        let unavailable = rpc(
+            "tools/call",
+            json!({"name":"desktop_get_history","arguments":{
+                "share_id":share_id,"capture_id":capture_id,"chart_id":7,"key":"alias"
+            }}),
+        );
+        assert_eq!(
+            unavailable["structuredContent"]["code"],
+            "trace_unavailable"
+        );
         let missing = rpc(
             "tools/call",
             json!({"name":"desktop_get_snapshot","arguments":{"share_id":"00000000-0000-0000-0000-000000000000"}}),

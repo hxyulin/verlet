@@ -1,6 +1,6 @@
 use crate::{
-    Capture, Error, Listing, MAX_REPLY, Message, Output, Query, Reply, ShareId, TIMEOUT, VERSION,
-    internal, invalid, local, read_line, timeout, unavailable, version,
+    Capture, Error, History, HistoryQuery, Listing, MAX_REPLY, Message, Output, Query, Reply,
+    ShareId, TIMEOUT, VERSION, internal, invalid, local, read_line, timeout, unavailable, version,
 };
 use std::{collections::HashSet, io};
 use tokio::{io::AsyncWriteExt, task::JoinSet, time::timeout as within};
@@ -23,25 +23,44 @@ impl Client {
         share_id: ShareId,
         chart_id: Option<usize>,
     ) -> Result<Capture, Error> {
+        let result = self
+            .request(share_id, Query::Snapshot { share_id, chart_id })
+            .await?;
+        let scope = chart_id.map_or(crate::Scope::Full, |chart_id| crate::Scope::Chart {
+            chart_id,
+        });
+        match result {
+            Output::Snapshot(c) if c.share_id == share_id && c.scope == scope => Ok(*c),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Request a bounded slice of the original visible trace, even after a seek.
+    pub async fn history(&self, query: HistoryQuery) -> Result<History, Error> {
+        let result = self
+            .request(query.share_id, Query::History(query.clone()))
+            .await?;
+        match result {
+            Output::History(h)
+                if h.share_id == query.share_id
+                    && h.capture_id == query.capture_id
+                    && h.chart_id == query.chart_id
+                    && h.key == query.key
+                    && h.returned == h.events.len()
+                    && h.returned <= query.limit =>
+            {
+                Ok(h)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    async fn request(&self, share_id: ShareId, query: Query) -> Result<Output, Error> {
         within(TIMEOUT, async {
             let (_, instance) = discover(Some(share_id)).await?;
-            let result = call(
-                instance.ok_or_else(unavailable)?,
-                Query::Snapshot { share_id, chart_id },
-            )
-            .await?;
-            match result {
-                Some(Output::Snapshot(c))
-                    if c.share_id == share_id
-                        && c.scope
-                            == chart_id.map_or(crate::Scope::Full, |chart_id| {
-                                crate::Scope::Chart { chart_id }
-                            }) =>
-                {
-                    Ok(*c)
-                }
-                _ => Err(unavailable()),
-            }
+            call(instance.ok_or_else(unavailable)?, query)
+                .await?
+                .ok_or_else(unavailable)
         })
         .await
         .map_err(|_| timeout())?

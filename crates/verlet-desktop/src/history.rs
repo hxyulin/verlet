@@ -305,7 +305,7 @@ impl<'a> Events<'a> {
             Self::Derived(v, _) => v.get(i).map(Event::from),
         }
     }
-    pub fn iter(self) -> impl DoubleEndedIterator<Item = Event<'a>> {
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = Event<'a>> + ExactSizeIterator {
         (0..self.len()).map(move |i| self.get(i).expect("event in range"))
     }
     pub fn partition(self, predicate: impl Fn(u64) -> bool) -> usize {

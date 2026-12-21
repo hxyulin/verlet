@@ -95,8 +95,8 @@ Support Windows, macOS and Linux from the first working session.
 - **[Desktop](desktop.md)** uses RXUI and wgpu for native panels, plots and the capability tree.
 - **CLI** prints tables and trees for people, JSON for single results and JSON Lines for
   streams. Scripts get stable error codes, timeouts and bounded captures.
-- **Rust API** exposes the same operations to applications and tests. An MCP adapter gives
-  agents access to those operations with read-only access by default.
+- **Rust API** exposes the same operations to applications and tests. The MCP adapter gives
+  agents read-only access to shared desktop views.
 
 ## One owner per connection
 
@@ -106,7 +106,7 @@ service, `verletd`, will host the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
 sockets on macOS and Linux and named pipes on Windows.
 
-### Desktop snapshots and proposed agent access
+### Desktop snapshots and agent access
 
 The [desktop snapshot](desktop.md#share-a-desktop-snapshot) reports what a
 tab displays, including the difference between frozen traces and the latest
@@ -115,19 +115,17 @@ share a session. The in-process reader resolves that ID after a tab switch
 and rejects a closed view. Background views can retain older readings.
 The clipboard action requires the view to still be selected.
 
-Future clients should follow these rules.
+The [local inspection guide](desktop-ipc.md) covers sharing, discovery,
+the CLI and MCP tools, and the proposed history API.
 
 - Keep chart edits and navigation in the desktop.
 - The [runtime](runtime.md) owns acquisition. A desktop snapshot reads
   existing history without attaching, changing the polling rate or creating
   a watch. Bound history queries by time and sample count. Report gaps,
   truncation and exact typed values through the same API as the CLI.
-- Expose that API over local IPC only when sharing is enabled. Limit it to
-  the current user and the tabs they share. Start with a CLI inspector and
-  a [stdio MCP adapter](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
-  for listing shared views, inspecting one view and querying its history.
-  Keep probe administration, arbitrary memory reads and writes out of this
-  interface. The adapter never opens the probe itself.
+- The desktop serves only explicitly shared tabs over local IPC. The CLI
+  inspector and stdio MCP adapter use the same read-only client. Neither
+  opens a probe. Desktop inspection runs without the session service.
 - Reserve `verlet://` links for navigation. For example,
   `verlet://show/<view>/chart/<chart>` could focus an existing chart.
   A missing destination should produce an explanation. A link cannot

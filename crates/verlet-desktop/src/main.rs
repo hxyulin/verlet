@@ -9,6 +9,7 @@ mod model;
 mod plot;
 mod reader;
 mod rig;
+mod sharing;
 mod states;
 mod view;
 mod workspace;
@@ -211,6 +212,8 @@ impl Tab {
 }
 
 struct Desk {
+    inspection: verlet_inspect::Server,
+    inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     // RXUI uses None for an explicit theme, here High contrast.
     appearance: Option<rxui::ThemeMode>,
     watch_warning: Option<view::WatchWarning>,
@@ -241,6 +244,8 @@ impl Desk {
             .collect();
         Ok(Self {
             appearance: Some(rxui::ThemeMode::System),
+            inspection: Default::default(),
+            inspect_wake: None,
             runtime,
             pump,
             tabs,
@@ -433,15 +438,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .themes(view::themes())
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {
-                entity.update(cx, |desk, _| desk.refresh());
+                entity.update(cx, |desk, _| {
+                    if desk.pump.pending() {
+                        desk.refresh();
+                    }
+                    desk.inspect_requests();
+                });
             }
         })
         .run(|cx| {
             let wake = cx.wake_handle()?;
             let pump = Pump::new(move || wake.wake().is_ok())
                 .map_err(|e| ApplicationError::Native(Box::new(e)))?;
-            let desk = Desk::new(runtime.clone(), pump, session)
+            let mut desk = Desk::new(runtime.clone(), pump, session)
                 .map_err(|e| ApplicationError::Native(e.into()))?;
+            let inspect_wake = cx.wake_handle()?;
+            desk.inspect_wake = Some(Arc::new(move || {
+                let _ = inspect_wake.wake();
+            }));
             let root = cx.new(|_| desk);
             if let Some(path) = file {
                 root.update(cx, |app, cx| {

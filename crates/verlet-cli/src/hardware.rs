@@ -286,7 +286,11 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 layout.validate_request(key, path(&args.select), Some(args.options.options()))?;
             }
         }
-        Command::Replay(_) | Command::Probes { .. } | Command::Symbols { .. } => {
+        Command::Desktop(_)
+        | Command::Mcp
+        | Command::Replay(_)
+        | Command::Probes { .. }
+        | Command::Symbols { .. } => {
             unreachable!("handled before layout validation")
         }
     }

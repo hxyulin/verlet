@@ -13,18 +13,19 @@ path = "src/main.rs"
 mock = ["verlet-core/mock"]
 
 [dependencies]
+verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 rxui = { version = "0.1.0", features = ["native-dialogs"] }
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-uuid = { version = "1", features = ["v4", "serde"] }
 toml = { version = "1", features = ["preserve_order"] }
 toml_parser = "1"
 indexmap = { version = "2", features = ["serde"] }
 tempfile.workspace = true
 
 [dev-dependencies]
+tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 pollster = "0.4"

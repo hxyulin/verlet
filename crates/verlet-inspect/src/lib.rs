@@ -1,0 +1,201 @@
+//! Read-only, local inspection of explicitly shared desktop views.
+mod client;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod local;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod local;
+mod server;
+pub mod snapshot;
+
+pub use client::Client;
+use serde::{Deserialize, Serialize};
+pub use server::{Grant, Request, Server};
+use std::{fmt, io, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_REQUEST: usize = 16 * 1024;
+const MAX_REPLY: usize = 1024 * 1024;
+const VERSION: &str = "verlet.inspect.v1";
+
+/// A fresh identifier for one sharing interval, independent of the tab ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ShareId(uuid::Uuid);
+
+impl fmt::Display for ShareId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::str::FromStr for ShareId {
+    type Err = uuid::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Live,
+    Replay,
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    pub share_id: ShareId,
+    pub workspace: Option<String>,
+    pub source: Kind,
+    pub page: snapshot::Page,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub views: Vec<View>,
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Scope {
+    Full,
+    Chart { chart_id: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Capture {
+    pub share_id: ShareId,
+    pub scope: Scope,
+    pub omitted: Vec<String>,
+    pub snapshot: snapshot::Snapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Output {
+    List(Listing),
+    Snapshot(Box<Capture>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Query {
+    List {},
+    Snapshot {
+        share_id: ShareId,
+        chart_id: Option<usize>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Message {
+    protocol: String,
+    #[serde(flatten)]
+    query: Query,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Reply {
+    protocol: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Output>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Error>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    InvalidRequest,
+    UnsupportedVersion,
+    ShareUnavailable,
+    ChartUnavailable,
+    TooLarge,
+    Busy,
+    Timeout,
+    Internal,
+}
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::ShareUnavailable => "share_unavailable",
+            Self::ChartUnavailable => "chart_unavailable",
+            Self::TooLarge => "too_large",
+            Self::Busy => "busy",
+            Self::Timeout => "timeout",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Error {
+    pub code: Code,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chart_ids: Vec<usize>,
+}
+impl Error {
+    pub fn new(code: Code, message: &str) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            chart_ids: vec![],
+        }
+    }
+    pub fn too_large(output: &Output) -> Self {
+        let mut e = Self::new(Code::TooLarge, "Result too large. Request a single chart.");
+        if let Output::Snapshot(c) = output {
+            e.chart_ids = c.snapshot.charts.iter().take(64).map(|c| c.id).collect();
+        }
+        e
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Error {}
+
+fn invalid() -> Error {
+    Error::new(Code::InvalidRequest, "Invalid inspection message")
+}
+fn unavailable() -> Error {
+    Error::new(
+        Code::ShareUnavailable,
+        "Share unavailable. List shared tabs again.",
+    )
+}
+fn timeout() -> Error {
+    Error::new(Code::Timeout, "Desktop inspection timed out")
+}
+fn version() -> Error {
+    Error::new(Code::UnsupportedVersion, "Expected verlet.inspect.v1")
+}
+fn internal(_: io::Error) -> Error {
+    Error::new(Code::Internal, "Cannot access local inspection endpoint")
+}
+
+async fn read_line(stream: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    BufReader::new(stream.take(max as u64 + 1))
+        .read_until(b'\n', &mut bytes)
+        .await
+        .map_err(internal)?;
+    if bytes.len() > max {
+        return Err(Error::new(Code::TooLarge, "Inspection message too large"));
+    }
+    if bytes.last() != Some(&b'\n') {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}

@@ -6,7 +6,7 @@
 //! JSON readers preserve all digits, signed zero and non-finite readings.
 //!
 //! ```
-//! use verlet_desktop::snapshot::{Snapshot, Source};
+//! use verlet_inspect::snapshot::{Snapshot, Source};
 //!
 //! fn frozen(text: &str) -> serde_json::Result<bool> {
 //!     let snapshot: Snapshot = serde_json::from_str(text)?;

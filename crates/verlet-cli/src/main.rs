@@ -3,7 +3,9 @@
 #[cfg(any(feature = "mock", test))]
 use verlet_core::demo;
 mod capture;
+mod desktop;
 mod hardware;
+mod mcp;
 mod output;
 mod symbols;
 
@@ -47,6 +49,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Inspect explicitly shared desktop tabs without opening a probe
+    #[command(subcommand)]
+    Desktop(desktop::Action),
+    /// Serve read-only desktop inspection tools over MCP stdio
+    Mcp,
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {
         /// Substring of a source, demangled, linker or member name
@@ -188,6 +195,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
     Elf(verlet_core::elf::Error),
     Runtime(RuntimeError),
@@ -199,6 +207,7 @@ enum CliError {
 impl CliError {
     fn code(&self) -> &'static str {
         match self {
+            Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
             Self::Recording(_) => "recording_error",
             Self::Elf(error) => error.code(),
@@ -213,6 +222,7 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
             Self::Elf(error) => error.fmt(f),
             Self::Runtime(error) => fmt::Display::fmt(error, f),
@@ -277,11 +287,13 @@ fn main() -> ExitCode {
         Err(error) => error.exit(),
     };
 
-    finish(
-        dispatch(&cli, &mut io::stdout().lock()),
-        structured,
-        &mut io::stderr().lock(),
-    )
+    // The MCP transport owns stdout on its own worker.
+    let result = if matches!(cli.command, Command::Mcp) {
+        dispatch(&cli, &mut io::stdout())
+    } else {
+        dispatch(&cli, &mut io::stdout().lock())
+    };
+    finish(result, structured, &mut io::stderr().lock())
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
@@ -291,6 +303,24 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     ) {
         ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))
             .map_err(io::Error::other)?;
+    }
+    if matches!(cli.command, Command::Desktop(_) | Command::Mcp) {
+        #[cfg(any(feature = "mock", test))]
+        if cli.mock {
+            return Err(CliError::Arguments("desktop inspection cannot use --mock"));
+        }
+        if !cli.hardware.is_empty() || cli.target.is_some() {
+            return Err(CliError::Arguments(
+                "desktop inspection accepts no target or probe options",
+            ));
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return match &cli.command {
+            Command::Desktop(action) => runtime.block_on(action.run(out)),
+            _ => runtime.block_on(mcp::run()).map_err(CliError::Io),
+        };
     }
     if let Command::Replay(args) = &cli.command {
         #[cfg(any(feature = "mock", test))]
@@ -337,7 +367,10 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
         Err(CliError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             if structured {
-                if let CliError::Elf(verlet_core::elf::Error::Ambiguous(candidates)) = &error {
+                if let CliError::Inspection(e) = &error {
+                    let _ = writeln!(stderr, "{}", json!(e));
+                } else if let CliError::Elf(verlet_core::elf::Error::Ambiguous(candidates)) = &error
+                {
                     let rows: Vec<_> = candidates
                         .iter()
                         .map(|c| {
@@ -459,7 +492,9 @@ fn run_live(
     };
     match &cli.command {
         Command::Record(args) => args.run(&open()?, origins, out)?,
-        Command::Replay(_) => return Err(CliError::Arguments("replay is offline")),
+        Command::Desktop(_) | Command::Mcp | Command::Replay(_) => {
+            return Err(CliError::Arguments("command does not use a session"));
+        }
         Command::Probes { .. } | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }

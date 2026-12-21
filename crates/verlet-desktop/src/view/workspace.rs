@@ -12,7 +12,9 @@ impl Desk {
     pub(super) fn workspace_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
         let state = &self.dashboard;
         let busy = self.opening.is_some() || state.saving.is_some();
-        let title = if state.disconnect.is_some() {
+        let title = if state.confirm_share.is_some() {
+            "Share this tab locally?"
+        } else if state.disconnect.is_some() {
             "Disconnect session"
         } else if state.rebind.is_some() {
             "Rebind signal"
@@ -34,7 +36,28 @@ impl Desk {
                         .on_click(cx.listener(|app, _, _| app.close_dashboard())),
                 ),
         );
-        if let Some(sid) = state.disconnect {
+        if let Some(id) = state.confirm_share {
+            content = content
+                .child(small(
+                    "Any app running as your user can read this tab's watches,",
+                ))
+                .child(small(
+                    "formulas and charts, including new values while frozen.",
+                ))
+                .child(small("An assistant may send this data to its provider."))
+                .child(
+                    button("Start sharing")
+                        .key("confirm-share")
+                        .on_click(cx.listener(move |app, _, _| {
+                            app.dashboard.confirm_share = None;
+                            if let Err(e) = app.start_sharing(id) {
+                                app.dashboard.message = Some(e)
+                            } else {
+                                app.close_dashboard();
+                            }
+                        })),
+                );
+        } else if let Some(sid) = state.disconnect {
             content = content.child(small(format!(
                 "Session {sid} will stop in all of these tabs."
             )));
@@ -235,20 +258,43 @@ impl Desk {
                     .on_click(cx.listener(|app, _, cx| app.choose_dashboard(false, cx))),
             );
             if let Some(id) = self.selected_view_id() {
-                actions = actions.child(spacer()).child(
-                    quiet("Copy snapshot")
-                        .key("copy-snapshot")
-                        .accessibility_description("Copy this view's chart and watch data as JSON")
-                        .on_click(cx.listener(move |app, _, cx| {
-                            let result = app.selected_snapshot_json(id).and_then(|text| {
-                                cx.write_clipboard_text(text).map_err(|e| e.to_string())
-                            });
-                            app.dashboard.message = Some(match result {
-                                Ok(()) => "Copied snapshot as JSON".into(),
-                                Err(e) => format!("Could not copy snapshot. {e}"),
-                            });
+                let shared = self.selected_grant().is_some();
+                actions = actions
+                    .child(spacer())
+                    .child(
+                        quiet(if shared {
+                            "Stop sharing"
+                        } else {
+                            "Share this tab locally"
+                        })
+                        .key("share-tab")
+                        .on_click(cx.listener(move |app, _, _| {
+                            if app.selected_view_id() != Some(id) {
+                                return;
+                            }
+                            if shared {
+                                app.stop_sharing();
+                            } else {
+                                app.dashboard.confirm_share = Some(id);
+                            }
                         })),
-                );
+                    )
+                    .child(
+                        quiet("Copy snapshot")
+                            .key("copy-snapshot")
+                            .accessibility_description(
+                                "Copy this view's chart and watch data as JSON",
+                            )
+                            .on_click(cx.listener(move |app, _, cx| {
+                                let result = app.selected_snapshot_json(id).and_then(|text| {
+                                    cx.write_clipboard_text(text).map_err(|e| e.to_string())
+                                });
+                                app.dashboard.message = Some(match result {
+                                    Ok(()) => "Copied snapshot as JSON".into(),
+                                    Err(e) => format!("Could not copy snapshot. {e}"),
+                                });
+                            })),
+                    );
             }
             content = content.child(actions);
         }

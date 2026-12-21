@@ -14,6 +14,36 @@ use std::{
 use verlet_core::{ScalarType, Type};
 use verlet_desktop::{derived::Alignment, snapshot as api};
 
+// Pair each populated window in chart order with its immutable source data.
+pub(crate) struct Draft {
+    snapshot: api::Snapshot,
+    windows: Vec<(crate::history::History, crate::plot::Window)>,
+}
+impl Draft {
+    pub(crate) fn finish(mut self) -> api::Snapshot {
+        let summaries = self
+            .snapshot
+            .charts
+            .iter_mut()
+            .flat_map(|c| &mut c.traces)
+            .filter_map(|t| t.window.as_mut());
+        for (summary, (data, window)) in summaries.zip(self.windows) {
+            for e in visible(&data, window).iter() {
+                match e {
+                    Event::Sample(_) => summary.samples += 1,
+                    Event::Gap { count, .. } => {
+                        summary.gaps += 1;
+                        summary.missing = summary.missing.saturating_add(count);
+                    }
+                    Event::WarmingUp { .. } => summary.warming_up += 1,
+                    Event::Invalid { .. } => summary.invalid += 1,
+                }
+            }
+        }
+        self.snapshot
+    }
+}
+
 impl Desk {
     pub(crate) fn selected_view_id(&self) -> Option<api::ViewId> {
         self.bench()
@@ -30,6 +60,15 @@ impl Desk {
 
     /// Resolve the original tab directly. Never fall back to another tab on the same session.
     pub(crate) fn desktop_snapshot(&self, id: api::ViewId) -> Result<api::Snapshot, &'static str> {
+        self.draft_snapshot(id, None).map(Draft::finish)
+    }
+
+    pub(crate) fn draft_snapshot(
+        &self,
+        id: api::ViewId,
+        chart: Option<usize>,
+    ) -> Result<Draft, &'static str> {
+        let mut windows = Vec::new();
         let selected = self.selected_view_id() == Some(id);
         let now = Instant::now();
         let captured_unix_us = SystemTime::now()
@@ -38,23 +77,26 @@ impl Desk {
             .and_then(|d| d.as_micros().try_into().ok())
             .ok_or("Invalid host clock")?;
         if let Some(b) = self.dashboard.benches.iter().find(|b| b.view_id == id) {
-            return Ok(api::Snapshot {
-                schema: api::Schema::V1,
-                view_id: id,
-                selected,
-                captured_unix_us,
-                workspace: Some(b.loaded.file.name.clone()),
-                source: api::Source::Offline {
-                    chip: b.hardware().chip.clone(),
-                    indexed: b.indexed(),
-                    ready: b.count(),
-                    total: b.rows.len(),
+            return Ok(Draft {
+                windows,
+                snapshot: api::Snapshot {
+                    schema: api::Schema::V1,
+                    view_id: id,
+                    selected,
+                    captured_unix_us,
+                    workspace: Some(b.loaded.file.name.clone()),
+                    source: api::Source::Offline {
+                        chip: b.hardware().chip.clone(),
+                        indexed: b.indexed(),
+                        ready: b.count(),
+                        total: b.rows.len(),
+                    },
+                    page: api::Page::Offline,
+                    charts: vec![],
+                    formulas: vec![],
+                    selection: None,
+                    chart_error: b.error.clone(),
                 },
-                page: api::Page::Offline,
-                charts: vec![],
-                formulas: vec![],
-                selection: None,
-                chart_error: b.error.clone(),
             });
         }
         let tab = self
@@ -109,7 +151,8 @@ impl Desk {
         let charts = book
             .list()
             .iter()
-            .map(|c| board.snapshot_chart(c, &keys))
+            .filter(|c| chart.is_none_or(|id| id == c.id.0))
+            .map(|c| board.snapshot_chart(c, &keys, &mut windows))
             .collect::<Result<_, _>>()?;
         let selection = book.selection.as_ref().and_then(|s| {
             Some(api::Selection {
@@ -120,22 +163,25 @@ impl Desk {
                 active: s.active,
             })
         });
-        Ok(api::Snapshot {
-            schema: api::Schema::V1,
-            view_id: id,
-            selected,
-            captured_unix_us,
-            workspace: book.document.name().map(str::to_owned),
-            source,
-            page: match book.page {
-                Page::Charts => api::Page::Charts,
-                Page::Model => api::Page::Model,
-                Page::States => api::Page::States,
+        Ok(Draft {
+            windows,
+            snapshot: api::Snapshot {
+                schema: api::Schema::V1,
+                view_id: id,
+                selected,
+                captured_unix_us,
+                workspace: book.document.name().map(str::to_owned),
+                source,
+                page: match book.page {
+                    Page::Charts => api::Page::Charts,
+                    Page::Model => api::Page::Model,
+                    Page::States => api::Page::States,
+                },
+                charts,
+                formulas,
+                selection,
+                chart_error: book.error.clone().or_else(|| book.calculation_error()),
             },
-            charts,
-            formulas,
-            selection,
-            chart_error: book.error.clone().or_else(|| book.calculation_error()),
         })
     }
 }
@@ -202,6 +248,7 @@ impl Board<'_> {
         self,
         c: &Chart,
         keys: &HashMap<SignalId, String>,
+        windows: &mut Vec<(crate::history::History, crate::plot::Window)>,
     ) -> Result<api::Chart, &'static str> {
         let book = self.charts();
         let view = self.chart_view(c, self.viewport(c.clock));
@@ -242,7 +289,7 @@ impl Board<'_> {
                         visible: c.visible(t),
                         unavailable: missing.map(|(key, why)| format!("{key}: {why}")),
                         window: if shown && c.visible(t) && missing.is_none() {
-                            self.snapshot_window(t, view, cursor)
+                            self.snapshot_window(t, view, cursor, windows)
                         } else {
                             None
                         },
@@ -257,6 +304,7 @@ impl Board<'_> {
         t: &Trace,
         view: Viewport,
         cursor: Option<u64>,
+        windows: &mut Vec<(crate::history::History, crate::plot::Window)>,
     ) -> Option<api::Window> {
         let ty = t.signal.raw().map(|_| &self.descriptor(t.signal).ty);
         let data = if ty.is_some() {
@@ -278,7 +326,7 @@ impl Board<'_> {
                     p.track_range(&p.tracks[raw], view.window).len() > crate::reader::LIMIT
                 }
             });
-        let mut summary = api::Window {
+        let summary = api::Window {
             truncated,
             samples: 0,
             gaps: 0,
@@ -290,17 +338,7 @@ impl Board<'_> {
                 .readout(&data, view, cursor)
                 .map(|e| observation(e, ty)),
         };
-        for e in visible(&data, view.window).iter() {
-            match e {
-                Event::Sample(_) => summary.samples += 1,
-                Event::Gap { count, .. } => {
-                    summary.gaps += 1;
-                    summary.missing = summary.missing.saturating_add(count);
-                }
-                Event::WarmingUp { .. } => summary.warming_up += 1,
-                Event::Invalid { .. } => summary.invalid += 1,
-            }
-        }
+        windows.push((data, view.window));
         Some(summary)
     }
 }

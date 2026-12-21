@@ -122,12 +122,18 @@ within the same clock and run. Offline tabs report chip and review counts.
 States and Model tabs identify the selected page without exporting scene
 geometry or a state timeline.
 
-The [Rust snapshot types](../crates/verlet-desktop/src/snapshot.rs) read
+The [Rust snapshot types](../crates/verlet-inspect/src/snapshot.rs) read
 the versioned JSON with `serde_json::from_str::<verlet_desktop::snapshot::Snapshot>`.
 The schema is `verlet.desktop.v1`. Timestamps, sequence numbers, missing
 counts, wide integer values and floats use strings. A sample value such as
 `{"type":"u64","value":"18446744073709551615"}` keeps its original width.
 Use [MCAP](#record-and-replay) for full histories.
+
+For repeated inspection, choose **Workspace → Share this tab locally**.
+Any program running as your user can inspect that tab, including its
+latest watch values while the charts are frozen. See the
+[CLI and MCP setup](desktop-ipc.md). Choose **Workspace → Stop sharing**
+to revoke access.
 
 ## Record and replay
 

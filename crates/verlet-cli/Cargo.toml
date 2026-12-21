@@ -13,6 +13,9 @@ path = "src/main.rs"
 mock = ["verlet-core/mock"]
 
 [dependencies]
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
+tokio.workspace = true
+verlet-inspect.workspace = true
 verlet-recording.workspace = true
 ctrlc = { version = "3.5", features = ["termination"] }
 clap.workspace = true

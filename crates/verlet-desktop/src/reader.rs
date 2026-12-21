@@ -139,6 +139,10 @@ impl Pump {
         Ok(buffer)
     }
 
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     pub fn acknowledge(&self) {
         self.pending.store(false, Ordering::Release);
     }

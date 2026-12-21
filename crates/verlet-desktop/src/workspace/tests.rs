@@ -260,7 +260,9 @@ fn native_controls_for_workspaces() {
     let path = dir.path().join("test.verlet.toml");
     fs::write(&path, EXAMPLE).unwrap();
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [960, 660], demo_desk()).unwrap();
+    let mut desk = demo_desk();
+    desk.inspect_wake = Some(Arc::new(|| {}));
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.runtime()
         .configure_tasks(
             Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
@@ -297,6 +299,30 @@ fn native_controls_for_workspaces() {
             .any(|(_, node)| node.label() == Some("Disconnect")
                 && node.supports_action(rxui::accesskit::Action::Click))
     );
+    assert!(
+        published
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Share this tab locally")
+                && node.supports_action(rxui::accesskit::Action::Click))
+    );
+    assert!(ui.click("share-tab").unwrap());
+    assert!(ui.click("confirm-share").unwrap());
+    assert!(ui.read(|d| d.selected_grant().is_some()));
+    ui.render().unwrap();
+    let shared = rxui::AccessKitTree::new()
+        .update(ui.ui(), "Verlet", 1.)
+        .unwrap()
+        .unwrap();
+    assert!(
+        shared
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label().is_some_and(|s| s.contains("Shared")))
+    );
+    assert!(ui.click("workspace").unwrap());
+    assert!(ui.click("share-tab").unwrap());
+    assert!(ui.read(|d| d.selected_grant().is_none()));
     assert_eq!(
         ui.semantics("appearance-System").unwrap().unwrap().checked,
         Some(rxui::Checked::True)
@@ -445,6 +471,17 @@ fn saved_formulas_keep_unplotted_drivers_unused_definitions_and_pins_on_replay()
     assert_eq!(w.rows.len(), 2);
     let c = w.charts.list()[0].id;
     w.charts.edit(Edit::Close(c)).unwrap();
+    let chart_id = w.charts.list()[0].id.0;
+    let draft = desk
+        .draft_snapshot(desk.selected_view_id().unwrap(), Some(chart_id))
+        .unwrap();
+    let (focused, _) = crate::sharing::focus(draft.finish(), Some(chart_id)).unwrap();
+    assert_eq!(focused.formulas.len(), 2);
+    let verlet_desktop::snapshot::Source::Live { watches, .. } = focused.source else {
+        panic!("expected live view")
+    };
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].key, "speed");
     let inputs = desk.board().unwrap().inputs();
     let charts = &mut desk.active().work.charts;
     let plan = charts

@@ -1,0 +1,127 @@
+use crate::{
+    Capture, Error, Listing, MAX_REPLY, Message, Output, Query, Reply, ShareId, TIMEOUT, VERSION,
+    internal, invalid, local, read_line, timeout, unavailable, version,
+};
+use std::{collections::HashSet, io};
+use tokio::{io::AsyncWriteExt, task::JoinSet, time::timeout as within};
+use uuid::Uuid;
+
+/// Discover active desktop processes afresh for each operation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Client;
+
+impl Client {
+    pub async fn list(&self) -> Result<Listing, Error> {
+        within(TIMEOUT, discover(None))
+            .await
+            .map_err(|_| timeout())?
+            .map(|(listing, _)| listing)
+    }
+
+    pub async fn snapshot(
+        &self,
+        share_id: ShareId,
+        chart_id: Option<usize>,
+    ) -> Result<Capture, Error> {
+        within(TIMEOUT, async {
+            let (_, instance) = discover(Some(share_id)).await?;
+            let result = call(
+                instance.ok_or_else(unavailable)?,
+                Query::Snapshot { share_id, chart_id },
+            )
+            .await?;
+            match result {
+                Some(Output::Snapshot(c))
+                    if c.share_id == share_id
+                        && c.scope
+                            == chart_id.map_or(crate::Scope::Full, |chart_id| {
+                                crate::Scope::Chart { chart_id }
+                            }) =>
+                {
+                    Ok(*c)
+                }
+                _ => Err(unavailable()),
+            }
+        })
+        .await
+        .map_err(|_| timeout())?
+    }
+}
+
+async fn discover(target: Option<ShareId>) -> Result<(Listing, Option<Uuid>), Error> {
+    let mut ids = local::instances().map_err(internal)?;
+    ids.sort_unstable();
+    let mut listing = Listing::default();
+    let mut seen = HashSet::new();
+    let mut instance = None;
+    let mut pending = JoinSet::new();
+    let mut ids = ids.into_iter();
+    let deadline = tokio::time::Instant::now() + TIMEOUT / 2;
+    loop {
+        while pending.len() < 8 {
+            let Some(id) = ids.next() else { break };
+            pending.spawn(async move { (id, call(id, Query::List {}).await) });
+        }
+        let Ok(next) = tokio::time::timeout_at(deadline, pending.join_next()).await else {
+            listing.partial = true;
+            break;
+        };
+        let Some(next) = next else { break };
+        match next {
+            Ok((id, Ok(Some(Output::List(part))))) => {
+                listing.partial |= part.partial;
+                for view in part.views {
+                    if Some(view.share_id) == target {
+                        instance = Some(id)
+                    }
+                    if !seen.insert(view.share_id) {
+                        return Err(invalid());
+                    }
+                    listing.views.push(view);
+                }
+            }
+            Ok((_, Ok(None))) => (),
+            _ => listing.partial = true,
+        }
+    }
+    listing.views.sort_by_key(|v| v.share_id.0);
+    if target.is_some() && instance.is_none() && listing.partial {
+        return Err(timeout());
+    }
+    Ok((listing, instance))
+}
+
+async fn call(id: Uuid, query: Query) -> Result<Option<Output>, Error> {
+    let mut stream = match local::connect(id).await {
+        Ok(s) => s,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(internal(e)),
+    };
+    let mut message = serde_json::to_vec(&Message {
+        protocol: VERSION.into(),
+        query,
+    })
+    .map_err(|_| invalid())?;
+    message.push(b'\n');
+    stream
+        .write_all(&message)
+        .await
+        .map_err(|_| unavailable())?;
+    let bytes = read_line(&mut stream, MAX_REPLY).await?;
+    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if reply.protocol != VERSION {
+        return Err(version());
+    }
+    match (reply.ok, reply.result, reply.error) {
+        (true, Some(o), None) => Ok(Some(o)),
+        (false, None, Some(e)) => Err(e),
+        _ => Err(invalid()),
+    }
+}

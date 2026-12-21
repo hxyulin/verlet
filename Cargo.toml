@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-firmware", "crates/verlet-recording"]
-default-members = ["crates/verlet-core", "crates/verlet-cli", "crates/verlet-firmware", "crates/verlet-recording"]
+members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-desktop", "crates/verlet-firmware", "crates/verlet-recording"]
+default-members = ["crates/verlet-inspect", "crates/verlet-core", "crates/verlet-cli", "crates/verlet-firmware", "crates/verlet-recording"]
 resolver = "3"
 
 [workspace.package]
@@ -9,6 +9,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+verlet-inspect = { path = "crates/verlet-inspect" }
+tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
 verlet-core = { path = "crates/verlet-core" }
 verlet-recording = { path = "crates/verlet-recording" }
 clap = { version = "4", features = ["derive"] }

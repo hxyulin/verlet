@@ -530,6 +530,16 @@ impl Playback {
         data
     }
 
+    /// The last observation of a track at or before a source timestamp.
+    pub fn event_at(&self, track: &Track, at: u64) -> Option<WatchEvent> {
+        let all = self.recording.seek(0);
+        let indices = &self.by_stream[track.stream];
+        let end = indices.partition_point(|&i| time(&all[i].observation) <= at);
+        let last = &indices[end.checked_sub(1)?..end];
+        let data = project(&self.recording, last, &track.selection);
+        data.events.first().cloned()
+    }
+
     // One bracketing observation on each side lets a slower trace resolve
     // cursor values at window boundaries without extrapolating.
     pub fn measure_history(&self, track: &Track, window: Window) -> Snapshot {

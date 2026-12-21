@@ -1,7 +1,7 @@
 //! Discrete signals on the same source windows and selected time as the charts.
 use super::{
-    Board, C, Desk, Page, SignalId, Ui, Viewport, fraction, grow, heading, ink, line, mono, panel,
-    quiet, small, spacer, ticks, toggle,
+    Board, C, Desk, SignalId, Ui, Viewport, fraction, grow, heading, ink, line, mono, panel, quiet,
+    small, spacer, ticks,
 };
 use crate::{
     measure::decimal,
@@ -34,17 +34,6 @@ fn instant(us: Option<u64>) -> String {
 }
 
 impl Desk {
-    fn turn_page(&mut self, page: Page) {
-        let charts = self.charts();
-        charts.page = page;
-        charts.cursor = None;
-        charts.menu = None;
-        charts.states.keep(&[]);
-        // Formula inputs only advance on the chart page. Drop the snapshot so
-        // that freezing here captures the current histories.
-        charts.invalidate();
-    }
-
     /// Hold one instant. Seeking a recording also moves its playhead there.
     fn pin(&mut self, raw: usize, clock: ClockSource, us: u64, seek: bool) {
         if self.media.selected.is_some() {
@@ -109,29 +98,6 @@ impl Desk {
 }
 
 impl<'a> Board<'a> {
-    /// Shared top row. A page switch must not move between one and more charts.
-    pub(super) fn pages(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
-        let current = self.charts().page;
-        let page = |name: &str, page: Page| {
-            toggle(name, current == page)
-                .key(format!("page-{}", name.to_lowercase()))
-                .on_click(cx.listener(move |app, _, _| app.turn_page(page)))
-        };
-        line()
-            .fill_width()
-            .height(38.)
-            .padding_x(12.)
-            .flex_shrink(0.)
-            .child(
-                line()
-                    .gap(2.)
-                    .child(page("Charts", Page::Charts))
-                    .child(page("States", Page::States)),
-            )
-            .child(spacer())
-            .child(toolbar)
-    }
-
     fn state_clock(self, raw: usize) -> ClockSource {
         match self {
             Self::Live(w) => w.row(raw).expect("watched state").clock,

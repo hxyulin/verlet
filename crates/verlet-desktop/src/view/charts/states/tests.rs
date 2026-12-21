@@ -216,7 +216,7 @@ fn native_controls_for_states() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     assert!(ui.click("page-states").unwrap());
-    assert!(ui.read(|d| d.tabs[0].work.charts.page == Page::States));
+    assert!(ui.read(|d| d.tabs[0].work.charts.page == charts::Page::States));
     ui.render().unwrap();
     assert!(ui.element("chart-stack").unwrap().is_none());
     let pinned = |ui: &mut TestUi<Desk>| ui.read(|d| d.board().unwrap().charts().pinned);

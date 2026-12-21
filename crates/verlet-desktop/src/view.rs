@@ -511,7 +511,11 @@ impl View for Desk {
                         .child(small("Latest values continue updating"));
                 } else {
                     bottom = bottom.child(small(
-                        "Scroll to zoom   ·   Drag to pan   ·   Space to freeze",
+                        if tab.work.charts.page == crate::charts::Page::Model {
+                            "Scroll to zoom   ·   Drag to orbit   ·   Space to freeze"
+                        } else {
+                            "Scroll to zoom   ·   Drag to pan   ·   Space to freeze"
+                        },
                     ));
                 }
             }

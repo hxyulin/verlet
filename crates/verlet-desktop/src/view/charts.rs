@@ -5,6 +5,7 @@ pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;
 mod menus;
+mod rig;
 mod states;
 use super::{
     C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style, toggle,
@@ -29,6 +30,18 @@ use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
 
 impl Desk {
+    fn turn_page(&mut self, page: Page) {
+        let charts = self.charts();
+        charts.page = page;
+        charts.rig.drag = None;
+        charts.cursor = None;
+        charts.menu = None;
+        charts.states.keep(&[]);
+        // Formula inputs only advance on the chart page. Drop the snapshot so
+        // that freezing here captures the current histories.
+        charts.invalidate();
+    }
+
     fn chart_board(&self) -> Board<'_> {
         use crate::workspace::Active;
         match self.board().expect("active chart") {
@@ -70,6 +83,30 @@ struct Viewport {
 }
 
 impl<'a> Board<'a> {
+    /// Shared top row. A page switch must not move between one and more charts.
+    fn pages(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
+        let current = self.charts().page;
+        let page = |name: &str, page: Page| {
+            toggle(name, current == page)
+                .key(format!("page-{}", name.to_lowercase()))
+                .on_click(cx.listener(move |app, _, _| app.turn_page(page)))
+        };
+        line()
+            .fill_width()
+            .height(38.)
+            .padding_x(12.)
+            .flex_shrink(0.)
+            .child(
+                line()
+                    .gap(2.)
+                    .child(page("Charts", Page::Charts))
+                    .child(page("States", Page::States))
+                    .child(page("Model", Page::Model)),
+            )
+            .child(spacer())
+            .child(toolbar)
+    }
+
     fn charts(self) -> &'a Charts {
         match self {
             Self::Live(w) => &w.charts,
@@ -222,8 +259,10 @@ impl<'a> Board<'a> {
         changes: &rxui::ScrollHandle,
     ) -> Element {
         let book = self.charts();
-        if book.page == Page::States {
-            return self.states(cx, toolbar, changes);
+        match book.page {
+            Page::States => return self.states(cx, toolbar, changes),
+            Page::Model => return self.rig_view(cx, toolbar),
+            Page::Charts => {}
         }
         if self.prepare() {
             cx.request_animation_frame();

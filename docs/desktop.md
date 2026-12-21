@@ -7,7 +7,8 @@ cargo run -p verlet-desktop --features mock
 ```
 
 The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
-as the CLI and adds `drive.status` for the [States view](states.md). It opens no USB devices. The two plots show fields from one
+as the CLI and adds `drive.status` for the [States view](states.md) and joint
+angles for the [Model view](model.md). It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
 **Workspace → Appearance** switches all tabs between **System**, **Light**
@@ -244,7 +245,7 @@ choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields.
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
-See the [chart controls](charts.md) and
+See the [model view](model.md), the [chart controls](charts.md) and
 [derived signals and transforms](derived-signals.md).
 
 ## Planned firmware and probe workflow

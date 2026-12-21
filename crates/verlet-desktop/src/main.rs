@@ -7,6 +7,7 @@ mod media;
 mod model;
 mod plot;
 mod reader;
+mod rig;
 mod states;
 mod view;
 mod workspace;
@@ -77,6 +78,7 @@ fn demo_target() -> Result<verlet_core::MockTarget, verlet_core::Error> {
             )])
             .scheduled_stream(telemetry),
     )?;
+    rig::demo::add(&mut target)?;
     Ok(target)
 }
 

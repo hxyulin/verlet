@@ -325,7 +325,7 @@ connection across processes will require a longer-lived host.
 
 - [Architecture and platform priorities](architecture.md)
 - [MCAP recording and playback](recording.md)
-- [Desktop application design](desktop.md) and [state history](states.md)
+- [Desktop application](desktop.md), [state history](states.md) and [3D model](model.md)
 - [Persistent workspaces](workspaces.md) and [chart interactions](charts.md)
 - [Derived signals and transforms](derived-signals.md) and [multi-input formulas](multi-input-formulas.md)
 - [Host session runtime](runtime.md)

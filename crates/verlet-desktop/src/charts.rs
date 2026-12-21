@@ -172,6 +172,7 @@ pub enum Page {
     #[default]
     Charts,
     States,
+    Model,
 }
 
 #[derive(Default)]
@@ -191,6 +192,7 @@ pub struct Charts {
     pub menu: Option<Menu>,
     pub input: String,
     pub error: Option<String>,
+    pub rig: crate::rig::Rig,
 }
 
 #[derive(Clone)]

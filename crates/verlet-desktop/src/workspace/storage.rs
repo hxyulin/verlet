@@ -90,20 +90,33 @@ impl Snapshot {
         let mut file = File::parse(&text)?;
         // Preserve explicitly located files in this tab without writing absolute paths.
         file.sources[0].hardware = self.file.sources[0].hardware.clone();
-        let mut temp = NamedTempFile::new_in(directory(&path)).map_err(|e| e.to_string())?;
-        temp.write_all(text.as_bytes())
-            .and_then(|_| temp.flush())
-            .and_then(|_| temp.as_file().sync_all())
-            .map_err(|e| e.to_string())?;
-        if let Some(prior) = previous.filter(|f| f.path == path) {
-            if read(&path).as_ref() != Ok(&prior.text) {
-                return Err("Workspace changed on disk. Reload it or save a copy.".into());
-            }
-            temp.persist(&path).map_err(|e| e.error.to_string())?;
+        if let Some(prior) = previous.as_ref().filter(|f| f.path == path) {
+            write(&path, &text, Some(prior))?;
         } else {
-            temp.persist_noclobber(&path)
-                .map_err(|e| format!("Choose a new file name. {}", e.error))?;
+            save_copy(&path, &text)?;
         }
         Ok((self, Loaded { path, text, file }))
     }
+}
+
+pub(crate) fn save_copy(path: &Path, text: &str) -> Result<(), String> {
+    write(path, text, None)
+}
+
+fn write(path: &Path, text: &str, previous: Option<&Loaded>) -> Result<(), String> {
+    let mut temp = NamedTempFile::new_in(directory(path)).map_err(|e| e.to_string())?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.flush())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    if let Some(prior) = previous {
+        if read(path).as_ref() != Ok(&prior.text) {
+            return Err("Workspace changed on disk. Reload it or save a copy.".into());
+        }
+        temp.persist(path).map_err(|e| e.error.to_string())?;
+    } else {
+        temp.persist_noclobber(path)
+            .map_err(|e| format!("Choose a new file name. {}", e.error))?;
+    }
+    Ok(())
 }

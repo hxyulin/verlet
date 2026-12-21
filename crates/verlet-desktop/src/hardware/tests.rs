@@ -23,6 +23,30 @@ fn fixture() -> Arc<Image> {
 }
 
 #[test]
+fn only_a_confirmed_image_records_boot_provenance() {
+    let mut setup = setup();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../verlet-firmware/tests/fixtures/identity.elf");
+    let image = Arc::new(Image::indexed(path).unwrap());
+    let expected = image.index.artifact().identity().unwrap();
+    setup.install(image);
+    let req = setup.request(Action::Firmware).unwrap();
+    let origin = &req.items[0].origin;
+    let live = verlet_core::probe::FirmwareIdentity {
+        build_id: expected.build_id,
+        boot_id: 32,
+        generation: 0,
+    };
+    assert_eq!(origin.recording(None)["match"], "unverified");
+    assert_eq!(origin.recording(Some(live))["artifact"]["boot_id"], "32");
+    let other = verlet_core::probe::FirmwareIdentity {
+        build_id: [0; 20],
+        ..live
+    };
+    assert_eq!(origin.recording(Some(other))["match"], "unverified");
+}
+
+#[test]
 fn selection_preserves_the_physical_path_and_an_unverified_identity() {
     let mut s = setup();
     s.install(fixture());
@@ -34,7 +58,7 @@ fn selection_preserves_the_physical_path_and_an_unverified_identity() {
     );
     assert_eq!(req.board.speed, SwdSpeed::Auto);
     assert_eq!(req.board.mode, AttachMode::MemAp);
-    let origin = req.items[0].origin.recording();
+    let origin = req.items[0].origin.recording(None);
     assert_eq!(origin["artifact"]["match"], "unverified");
     assert_eq!(origin["member"][1]["index"], 1);
     assert_eq!(origin["artifact"]["sha256"].as_str().unwrap().len(), 64);
@@ -355,7 +379,7 @@ fn guarded_payloads_preserve_checks_through_selection_workspace_and_recording() 
     symbol.validate().unwrap();
     let restored = image.resolve(&symbol).unwrap();
     assert!(origin.same_read(&restored));
-    let metadata = restored.recording();
+    let metadata = restored.recording(None);
     assert_eq!(metadata["guard_mode"], "best_effort");
     assert_eq!(metadata["guards"][0]["tag"], 1);
     assert_eq!(metadata["guards"][0]["name"], "Some");

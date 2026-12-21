@@ -20,8 +20,9 @@
    saved tab uses the same flow. Closing one shared tab leaves the other
    readers running. See [session ownership](workspaces.md#binding-a-workspace).
 
-**Firmware unverified** applies even when the host ELF matches exactly.
-SWD does not currently identify the running build. To use recorded data
+A matching local file verifies the host artifact. An ELF with an
+[SDK identity block](firmware-identity.md) also requires a live build
+match before connection. Legacy images remain **Firmware unverified**. To use recorded data
 instead, choose **Workspace → Use recording** from the offline tab.
 
 Try the [two-motor example](examples/gimbal.verlet.toml) offline. Choose

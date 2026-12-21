@@ -405,10 +405,11 @@ exposure. Keep [inferred memory signals](capabilities.md#where-declarations-come
 separate unless a declaration explicitly links them and the schemas agree.
 Name similarity cannot merge capabilities or override runtime permissions.
 
-- **Unknown identity.** Today's SWD reader has no firmware identity handshake.
-  Require an explicit file and report `unverified` in human and structured
-  output. The file fingerprint identifies the host artifact only.
-- **Match.** A future independent runtime build ID can confirm a match.
+- Offline inspection and legacy SWD images report `unverified`. The file
+  fingerprint identifies the host artifact only.
+- The [SDK identity block](firmware-identity.md) requires a live heartbeat
+  and matching build ID. A missing or stalled block gives `identity_unavailable`.
+  Successful attachment reports `verified`.
   Re-resolve the saved name, field path and expected type after each build.
 - **Mismatch.** Refuse the ELF-derived binding with `artifact_mismatch`.
   Continue to expose unrelated runtime capabilities. A changed type or

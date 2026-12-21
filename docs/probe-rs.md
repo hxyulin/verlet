@@ -244,8 +244,9 @@ after in-flight work, even if sessions or watches still exist.
 
 ## Still open
 
-- Verify the running build independently of the [host ELF](elf.md).
-  Today the caller must verify firmware identity and RAM freshness. A single word provides no multiword coherence guarantee.
+- Measure [identity checks](firmware-identity.md) and RAM freshness on
+  hardware. Legacy images require manual verification. A single word
+  provides no multiword coherence guarantee.
 - Compare both modes and the isolated breakpoint-preserving prototype on
   the same board. The memory-read fork keeps upstream's breakpoint behavior.
 

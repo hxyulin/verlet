@@ -90,6 +90,42 @@ fn schema_rejects_mixed_or_incomplete_declarations() {
 }
 
 #[test]
+fn restored_mirrors_still_require_a_live_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = fixture(dir.path());
+    let path = dir.path().join("app.elf");
+    fs::write(
+        &path,
+        include_bytes!("../../../verlet-firmware/tests/fixtures/identity.elf"),
+    )
+    .unwrap();
+    let image = Image::indexed(path).unwrap();
+    let mirror = image.firmware().unwrap()[0].mirror().unwrap();
+    loaded.file.charts.clear();
+    loaded.file.derived.clear();
+    let mut signal = loaded.file.signals[0].clone();
+    signal.memory = Some(
+        image
+            .declaration("app".into(), mirror.symbol, &mirror.path)
+            .unwrap()
+            .memory,
+    );
+    loaded.file.signals.clear();
+    loaded.file.signals.insert("gain".into(), signal);
+    let bench = Bench::open(loaded).unwrap();
+    let board = board("restore-without-heartbeat");
+    let batch = bench.batch(board.clone(), MAX_ROWS).unwrap();
+    let runtime = Runtime::new();
+    let result = runtime.attach_mock_probe(
+        batch.layout().unwrap(),
+        board.selector,
+        board.speed,
+        board.mode,
+    );
+    assert_eq!(result.unwrap_err().code(), "identity_unavailable");
+}
+
+#[test]
 fn review_advances_only_accepted_rows_and_keeps_the_old_definition() {
     let dir = tempfile::tempdir().unwrap();
     let mut l = fixture(dir.path());

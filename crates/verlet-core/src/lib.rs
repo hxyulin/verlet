@@ -71,6 +71,14 @@ pub mod demo;
 pub mod elf;
 mod error;
 mod id;
+/// The RAM publication and linked image expected by an ELF-derived route.
+#[cfg(any(feature = "elf", feature = "probe-rs"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub address: u64,
+    pub build_id: [u8; 20],
+}
+
 mod journal;
 mod memory;
 mod mock;
@@ -100,7 +108,8 @@ pub use presentation::short_labels;
 pub use runtime::{Client, Runtime, RuntimeError, SessionId, SessionInfo, SessionState};
 pub use schema::{Descriptor, Field, Length, Limits, Schema, Selector, Type, TypeId};
 pub use session::{
-    CheckedWrite, MAX_RATE_HZ, Reading, Receive, Sample, Session, Watch, WatchEvent,
+    CheckedWrite, MAX_RATE_HZ, ParameterSnapshot, Reading, Receive, Sample, Session, Watch,
+    WatchEvent,
 };
 pub use target::{Connection, Device, Interface, Target, Transport};
 pub use value::{ScalarType, Value};

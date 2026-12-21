@@ -105,6 +105,7 @@ impl Desk {
                 windows,
                 snapshot: api::Snapshot {
                     schema: api::Schema::V1,
+                    firmware: None,
                     view_id: id,
                     selected,
                     captured_unix_us,
@@ -194,6 +195,29 @@ impl Desk {
                 view_id: id,
                 selected,
                 captured_unix_us,
+                firmware: tab
+                    .and_then(|t| t.work.session.firmware_status())
+                    .map(|status| {
+                        use verlet_core::{elf::hex, probe::Health};
+                        api::Firmware {
+                            health: match status.health {
+                                Health::Matched => api::FirmwareHealth::Matched,
+                                Health::Unavailable => api::FirmwareHealth::Unavailable,
+                                Health::WrongFirmware => api::FirmwareHealth::WrongFirmware,
+                                Health::Restarted => api::FirmwareHealth::Restarted,
+                                Health::Disconnected => api::FirmwareHealth::Disconnected,
+                            },
+                            expected_build_id: hex(&status.expected.build_id),
+                            confirmed_build_id: status.observed.map(|id| hex(&id.build_id)),
+                            boot_id: status
+                                .observed
+                                .filter(|id| id.boot_id != 0)
+                                .map(|id| id.boot_id.to_string()),
+                            last_confirmed_ms_ago: status.last_confirmed.map(|when| {
+                                u64::try_from(when.elapsed().as_millis()).unwrap_or(u64::MAX)
+                            }),
+                        }
+                    }),
                 workspace: book.document.name().map(str::to_owned),
                 source,
                 page: match book.page {

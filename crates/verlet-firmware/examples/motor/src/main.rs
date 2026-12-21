@@ -132,8 +132,27 @@ pub mod tuning {
 /// Alternative to a transport task and queue when one probe owns the link.
 #[cfg(feature = "swd")]
 pub mod swd {
-    use verlet_firmware::swd::{Bounds, Control};
+    #[cfg(feature = "identity")]
+    use verlet_firmware::swd::BootControl as Control;
+    use verlet_firmware::swd::Bounds;
+    #[cfg(not(feature = "identity"))]
+    use verlet_firmware::swd::Control;
 
+    #[cfg(feature = "identity")]
+    verlet_firmware::swd_parameters! {
+        static PORT, IDENTITY;
+        fn start(boot_id: u64, gain: f32);
+        GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
+        SIGN: "motor.sign" => 1.0, Bounds::Either(-1.0, 1.0);
+    }
+
+    #[cfg(feature = "identity")]
+    #[unsafe(no_mangle)]
+    pub fn swd_start(boot_id: u64) -> Control<'static, 2> {
+        start(boot_id, 1.0)
+    }
+
+    #[cfg(not(feature = "identity"))]
     verlet_firmware::swd_parameters! {
         static PORT;
         fn start(gain: f32);
@@ -141,6 +160,7 @@ pub mod swd {
         SIGN: "motor.sign" => 1.0, Bounds::Either(-1.0, 1.0);
     }
 
+    #[cfg(not(feature = "identity"))]
     #[unsafe(no_mangle)]
     pub fn swd_start() -> Control<'static, 2> {
         start(1.0)

@@ -3,7 +3,7 @@ use super::{ElfIndex, Error, Problem, SymbolId, SymbolQuery};
 use crate::{
     Capability, Descriptor, Limits, MemoryRead, MemoryType, Operation, Role, Selector, Signature,
 };
-use object::{Object, ObjectSection};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
 use serde::Deserialize;
 use std::collections::HashSet;
 use verlet_firmware::swd::wire;
@@ -18,6 +18,8 @@ pub struct FirmwareCapability {
     pub(crate) declaration: Capability,
     pub(crate) mirror: Option<Mirror>,
     pub(crate) mailbox: Option<u64>,
+    #[cfg(feature = "probe-rs")]
+    pub(crate) identity: Option<crate::Identity>,
 }
 
 impl FirmwareCapability {
@@ -94,6 +96,68 @@ struct Exposure {
     operations: Vec<String>,
 }
 
+/// The exported storage opts in, even when the selected route is raw DWARF.
+/// Require one exact, loadable GNU note. An arbitrary build-id byte string
+/// from a debug file cannot establish which note the initializer copies.
+pub(super) fn identity(file: &object::File<'_>) -> Result<Option<crate::Identity>, Error> {
+    use object::{SectionFlags, elf};
+    let mut symbols = file
+        .symbols()
+        .filter(|s| s.name().ok() == Some(wire::IDENTITY_SYMBOL));
+    let Some(block) = symbols.next() else {
+        return Ok(None);
+    };
+    let invalid = || Error::Malformed("invalid firmware identity block");
+    let address = block.address();
+    let size = (wire::IDENTITY_WORDS * 4) as u64;
+    let section = file.section_by_index(block.section_index().ok_or_else(invalid)?)?;
+    if symbols.next().is_some()
+        || !file.is_little_endian()
+        || file.is_64()
+        || file.kind() != object::ObjectKind::Executable
+        || block.kind() != object::SymbolKind::Data
+        || block.size() != size
+        || !address.is_multiple_of(4)
+        || address > (1u64 << 32) - size
+        || address < section.address()
+        || address + size > section.address() + section.size()
+        || !matches!(section.flags(), SectionFlags::Elf {sh_flags,sh_type:elf::SHT_PROGBITS|elf::SHT_NOBITS}
+            if sh_flags.contains(elf::SHF_ALLOC | elf::SHF_WRITE) && !sh_flags.contains(elf::SHF_TLS))
+    {
+        return Err(invalid());
+    }
+    let invalid = || Error::Malformed("expected one loadable GNU SHA-1 build ID");
+    let mut notes = file
+        .sections()
+        .filter(|s| s.name().ok() == Some(".note.gnu.build-id"));
+    let note = notes.next().ok_or_else(invalid)?;
+    let data = note.data()?;
+    let start = note.address();
+    let end = start.checked_add(36).ok_or_else(invalid)?;
+    if notes.next().is_some()
+        || !start.is_multiple_of(4)
+        || !matches!(note.flags(), SectionFlags::Elf { sh_flags, sh_type:elf::SHT_NOTE }
+            if sh_flags.contains(elf::SHF_ALLOC))
+        || data.len() != 36
+        || &data[..16] != b"\x04\0\0\0\x14\0\0\0\x03\0\0\0GNU\0"
+        || file.build_id()? != Some(&data[16..])
+        || !file
+            .segments()
+            .any(|s| s.data_range(start, 36).ok().flatten() == Some(data))
+        || file.sections().any(|s| {
+            s.name().ok() == Some(".vector_table")
+                && s.address() < end
+                && start < s.address().saturating_add(s.size())
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(crate::Identity {
+        address,
+        build_id: data[16..].try_into().expect("20-byte descriptor"),
+    }))
+}
+
 pub(super) fn load(
     file: &object::File<'_>,
     index: &ElfIndex,
@@ -134,8 +198,21 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
         }
         entries.push(row.resolve(index).map_err(context)?);
     }
-    if let Some(base) = entries.iter().find_map(|e| e.mailbox) {
-        let mut ranges = vec![(base, base + (wire::WORDS * 4) as u64)];
+    let identity = index.artifact.identity();
+    let mailbox = entries.iter().find_map(|e| e.mailbox);
+    if mailbox.is_some() || identity.is_some() {
+        let mut ranges = Vec::new();
+        if let Some(base) = mailbox {
+            let words = if identity.is_some() {
+                wire::WORDS_V2
+            } else {
+                wire::WORDS
+            };
+            ranges.push((base, base + (words * 4) as u64));
+        }
+        if let Some(id) = identity {
+            ranges.push((id.address, id.address + (wire::IDENTITY_WORDS * 4) as u64));
+        }
         for e in &entries {
             if let Some(m) = &e.mirror {
                 let size = if e.mailbox.is_some() {
@@ -158,8 +235,12 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
 impl Row {
     fn resolve(self, index: &ElfIndex) -> Result<FirmwareCapability, Error> {
         if !matches!(
-            (self.v, self.swd.as_deref()),
-            (1, None) | (2, Some(wire::SYMBOL))
+            (
+                self.v,
+                self.swd.as_deref(),
+                index.artifact.identity().is_some()
+            ),
+            (1, None, _) | (2, Some(wire::SYMBOL), false) | (3, Some(wire::SYMBOL_V2), true)
         ) {
             return Err(Error::Invalid(format!(
                 "unsupported .verlet version {}",
@@ -221,8 +302,14 @@ impl Row {
                     "expected a readable, writable f32 parameter",
                 ));
             }
-            let root = index.resolve(SymbolQuery::Linkage(wire::SYMBOL.as_bytes()))?;
-            let size = (wire::WORDS * 4) as u64;
+            let symbol = self.swd.as_deref().expect("checked above");
+            let root = index.resolve(SymbolQuery::Linkage(symbol.as_bytes()))?;
+            let words = if self.v == 3 {
+                wire::WORDS_V2
+            } else {
+                wire::WORDS
+            };
+            let size = (words * 4) as u64;
             let address = root.address.ok_or(Problem::DynamicLocation)?;
             if root.problem.is_some()
                 || root.section.is_none()
@@ -244,6 +331,8 @@ impl Row {
             declaration,
             mirror,
             mailbox,
+            #[cfg(feature = "probe-rs")]
+            identity: index.artifact.identity(),
         })
     }
 }
@@ -329,6 +418,36 @@ mod tests {
 
     const MOTOR: &[u8] = include_bytes!("../../../verlet-firmware/tests/fixtures/motor.elf");
     const SPEED: &str = r#"{"v":1,"id":"motor.speed","type":"f32","roles":["signal"],"operations":["read","subscribe"],"mirror":{"symbol":"verlet.motor.speed","operations":["subscribe"]}}"#;
+
+    #[test]
+    fn identity_images_require_the_loadable_note_and_never_fall_back_to_v1() {
+        let bytes = include_bytes!("../../../verlet-firmware/tests/fixtures/identity.elf");
+        let index = ElfIndex::from_bytes(bytes).unwrap();
+        let id = index.artifact.identity().unwrap();
+        assert_eq!(Some(&id.build_id[..]), index.artifact.build_id.as_deref());
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let note = file.section_by_name(".note.gnu.build-id").unwrap();
+        let offset = note.file_range().unwrap().0 as usize;
+        for field in [0, 4, 8, 12] {
+            let mut invalid = bytes.to_vec();
+            invalid[offset + field] ^= 1;
+            assert!(ElfIndex::from_bytes(&invalid).is_err());
+        }
+        let data = file.section_by_name(".verlet").unwrap().data().unwrap();
+        let text = std::str::from_utf8(data).unwrap();
+        assert_eq!(parse(&index, text).unwrap().len(), 2);
+        let legacy = text
+            .replace("\"v\":3", "\"v\":2")
+            .replace("swd-v2", "swd-v1");
+        assert!(parse(&index, &legacy).is_err());
+        let mut overlap = ElfIndex::from_bytes(bytes).unwrap();
+        overlap.artifact.identity.as_mut().unwrap().address =
+            index.firmware().unwrap()[0].mailbox.unwrap() + 40;
+        assert!(matches!(
+            parse(&overlap, text),
+            Err(Error::Malformed("overlapping SDK storage"))
+        ));
+    }
 
     #[test]
     fn a_write_route_needs_versioned_evidence_and_a_matching_layout() {

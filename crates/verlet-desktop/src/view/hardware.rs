@@ -338,7 +338,11 @@ impl Setup {
             content = content.child(
                 line()
                     .fill_width()
-                    .child(small("Firmware unverified").color(C::Warning))
+                    .child(if self.image.as_ref().is_some_and(|i| i.requires_identity()) && !self.manual {
+                        small("Requires matching firmware")
+                    } else {
+                        small("Firmware unverified").color(C::Warning)
+                    })
                     .child(spacer())
                     .child(if self.restore.is_none() && self.rebind.is_none() && can_edit {
                         rxui::tooltip(cx,

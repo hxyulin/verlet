@@ -1,9 +1,13 @@
+mod sets;
 use super::*;
 use verlet_inspect::Outcome;
 
 impl Tab {
     pub(super) fn parameter_browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
         let p = &self.parameters;
+        if p.sets.show {
+            return p.sets.pane(Some(self), cx, focus);
+        }
         let search = p.search.trim().to_lowercase();
         let mut list = grow(column().fill_width().gap(6.).scroll_y());
         let mut found = false;
@@ -61,6 +65,7 @@ impl Tab {
                 continue;
             }
             let editable = info.read_only.is_none();
+            let stale = r.needs_refresh(&self.work.session);
             let blocked = !self.connected || r.busy();
             if editable && info.write_binding.as_deref() == Some("debug-ram") {
                 list = list
@@ -74,7 +79,7 @@ impl Tab {
                     .fill_width()
                     .gap(4.)
                     .child(spacer())
-                    .child(small(if r.stale() { "Last read" } else { "Active" }).width(58.));
+                    .child(small(if stale { "Last read" } else { "Active" }).width(58.));
                 if editable {
                     header = header.child(small("Draft").width(78.))
                 }
@@ -184,7 +189,7 @@ impl Tab {
                     } else {
                         button("Apply")
                             .key("param-apply")
-                            .disabled(blocked || !r.can_apply())
+                            .disabled(blocked || stale || !r.can_apply())
                             .on_click(cx.listener(move |app, _, cx| app.apply_parameter(index, cx)))
                     };
                     list = list.child(
@@ -201,7 +206,7 @@ impl Tab {
                         list = list.child(
                             quiet("Restore previous")
                                 .key("param-restore")
-                                .disabled(blocked || r.stale())
+                                .disabled(blocked || stale)
                                 .on_click(cx.listener(move |app, _, _| {
                                     app.active().parameters.rows[index].restore()
                                 })),
@@ -236,9 +241,9 @@ impl Tab {
                 if let Some(reason) = &a.message {
                     list = list.child(small(reason.clone()))
                 }
-                if r.stale() {
-                    list = list.child(small("Refresh before applying again."))
-                }
+            }
+            if stale && editable && self.connected {
+                list = list.child(small("Refresh before applying again."))
             }
         }
         if !found {
@@ -248,6 +253,13 @@ impl Tab {
             .gap(4.)
             .fill_width()
             .child(heading("Parameters"))
+            .child(
+                quiet("Sets")
+                    .key("parameter-sets")
+                    .padding_x(2.)
+                    .accessibility_label("Parameter sets")
+                    .on_click(cx.listener(|app, _, _| app.active().parameters.sets.show = true)),
+            )
             .child(spacer())
             .child(
                 quiet("Signals")

@@ -10,7 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use verlet_core::{Error, Receive, Watch, WatchEvent};
+use verlet_core::{Error, Receive, Session, Watch, WatchEvent, probe::Health};
 
 pub use verlet_desktop::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 
@@ -76,6 +76,7 @@ impl Reader {
 
 enum Task {
     Read(Box<Reader>),
+    Firmware(Session),
     // The tab owns the job. Dropping it there cancels it here.
     Capture(Weak<Mutex<Job>>),
 }
@@ -96,14 +97,22 @@ impl Pump {
             .spawn(move || {
                 let mut readers = Vec::new();
                 let mut jobs = Vec::new();
+                let mut firmware = Vec::new();
+                let mut check = Instant::now();
                 let mut changed = false;
                 let mut last = Instant::now();
                 loop {
-                    let first = if readers.is_empty() && jobs.is_empty() && !changed {
+                    let idle = readers.is_empty() && jobs.is_empty() && !changed;
+                    let first = if idle && firmware.is_empty() {
                         let Ok(first) = rx.recv() else { break };
                         Some(first)
                     } else {
-                        match rx.recv_timeout(Duration::from_millis(8)) {
+                        let wait = if idle {
+                            check.saturating_duration_since(Instant::now())
+                        } else {
+                            Duration::from_millis(8)
+                        };
+                        match rx.recv_timeout(wait) {
                             Ok(task) => Some(task),
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -113,7 +122,20 @@ impl Pump {
                         match task {
                             Task::Read(reader) => readers.push(*reader),
                             Task::Capture(job) => jobs.push(job),
+                            Task::Firmware(session) => firmware.push((session, None)),
                         }
+                    }
+                    // Read only the owner's cached status, even when the tab has no watches.
+                    if !firmware.is_empty() && Instant::now() >= check {
+                        check = Instant::now() + Duration::from_millis(100);
+                        firmware.retain_mut(|(session, previous)| {
+                            let Some(status) = session.firmware_status() else {
+                                return false;
+                            };
+                            let current = (status.health, status.last_confirmed);
+                            changed |= previous.replace(current) != Some(current);
+                            matches!(status.health, Health::Matched | Health::Unavailable)
+                        });
                     }
                     // A capture reads the histories after every reader has
                     // drained. Keep each one alive until then, so a stream
@@ -146,6 +168,13 @@ impl Pump {
             pending,
             worker: Some(worker),
         })
+    }
+
+    pub fn track_firmware(&self, session: &Session) -> Result<(), String> {
+        if session.firmware_status().is_some() {
+            self.send(Task::Firmware(session.clone()))?;
+        }
+        Ok(())
     }
 
     pub fn subscribe(&self, watch: Watch) -> Result<Buffer, String> {

@@ -21,6 +21,10 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn requires_identity(&self) -> bool {
+        self.index.artifact().identity().is_some()
+    }
+
     pub fn label(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         format!("{name} · {:.8}", self.index.artifact().fingerprint())
@@ -281,11 +285,7 @@ impl Item {
         Ok(Self {
             id: signal.id.clone(),
             unit: signal.unit.clone(),
-            entry: if matches!(action, Action::EditRam) {
-                signal.into_debug_parameter()
-            } else {
-                signal.into()
-            },
+            entry: origin.probe_entry(signal, matches!(action, Action::EditRam)),
             origin,
             rate,
         })
@@ -555,6 +555,7 @@ impl Desk {
         session: Session,
         mut request: Request,
     ) -> Result<(), String> {
+        self.pump.track_firmware(&session)?;
         let mut work = Workspace::empty(session)?;
         request.apply(&mut work, &self.pump)?;
         for item in request.items {

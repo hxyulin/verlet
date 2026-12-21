@@ -150,6 +150,7 @@ pub(super) struct Origin {
 }
 
 struct ElfOrigin {
+    identity: Option<verlet_core::Identity>,
     artifact: Json,
     id: SymbolId,
     name: String,
@@ -173,6 +174,23 @@ impl Origin {
         }
     }
 
+    pub fn identity(&self) -> Option<verlet_core::Identity> {
+        self.elf.as_ref()?.identity
+    }
+
+    pub fn verify(&mut self, live: verlet_core::probe::FirmwareIdentity) {
+        if let Some(elf) = &mut self.elf
+            && elf.identity.is_some_and(|id| id.build_id == live.build_id)
+        {
+            elf.artifact["match"] = json!("verified");
+            elf.artifact["boot_id"] = if live.boot_id == 0 {
+                Json::Null
+            } else {
+                json!(live.boot_id.to_string())
+            };
+        }
+    }
+
     pub fn json(&self) -> Json {
         let mut origin = json!({
             "source": if self.elf.is_some() { "elf" } else { "manual" },
@@ -191,7 +209,7 @@ impl Origin {
         }
         if let Some(elf) = &self.elf {
             origin["artifact"] = elf.artifact.clone();
-            origin["match"] = json!("unverified");
+            origin["match"] = elf.artifact["match"].clone();
             origin["symbol_id"] = json!(elf.id.to_string());
             origin["name"] = json!(elf.name);
             origin["full_path"] = json!(elf.full_path);
@@ -231,7 +249,15 @@ impl Origin {
             }
         }
         if let Some(elf) = &self.elf {
-            write!(out, " (firmware unverified)")?;
+            if elf.artifact["match"] == "verified" {
+                write!(
+                    out,
+                    " (build matched, boot {})",
+                    elf.artifact["boot_id"].as_str().unwrap_or("unknown")
+                )?;
+            } else {
+                write!(out, " (firmware unverified)")?;
+            }
             if let Some(mode) = self.read.guard_mode() {
                 write!(out, " (guarded, {mode})")?;
             }
@@ -409,6 +435,7 @@ impl ElfArgs {
             declared: info.ty.map(|ty| ty.name),
             elf: Some(ElfOrigin {
                 artifact: artifact(index.artifact()),
+                identity: index.artifact().identity(),
                 id: root.id,
                 name: root.names.display(),
                 full_path: root.full_path(member),
@@ -708,6 +735,31 @@ mod tests {
     use crate::{Cli, demo, run_live};
     use clap::Parser;
     use verlet_core::Runtime;
+
+    #[test]
+    fn an_offline_elf_origin_requires_matching_live_evidence() {
+        let index = ElfIndex::from_bytes(include_bytes!(
+            "../../verlet-firmware/tests/fixtures/identity.elf"
+        ))
+        .unwrap();
+        let mirror = index.firmware().unwrap()[0].mirror().unwrap();
+        let root = index.resolve(SymbolQuery::Id(mirror.symbol)).unwrap();
+        let mut origin = ElfArgs::resolve(&index, root, &mirror.path, &View::default()).unwrap();
+        let mut live = verlet_core::probe::FirmwareIdentity {
+            build_id: [0; 20],
+            boot_id: u64::MAX,
+            generation: 0,
+        };
+        origin.verify(live);
+        assert_eq!(origin.json()["match"], "unverified");
+        live.build_id = origin.identity().unwrap().build_id;
+        origin.verify(live);
+        assert_eq!(origin.json()["match"], "verified");
+        assert_eq!(origin.json()["artifact"]["boot_id"], u64::MAX.to_string());
+        let mut out = Vec::new();
+        origin.write(&mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("build matched"));
+    }
 
     #[test]
     fn origin_is_confined_to_the_read_object_and_stream_header() {

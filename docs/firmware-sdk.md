@@ -335,6 +335,34 @@ to its `Control`.
 
 ## Write over SWD
 
+Use the v2 mailbox for [build matching and reset detection](firmware-identity.md).
+Link with `-Tverlet.x -Tverlet-identity.x --build-id=sha1` after the board
+linker script. The identity script places the GNU note in `FLASH` after
+`.rodata`. Keep the note in the binary you flash. Supply a fresh nonzero
+boot ID on every start, or zero to publish values read-only.
+
+```rust
+use verlet_firmware::{swd::Bounds, swd_parameters};
+
+swd_parameters! {
+    static PORT, IDENTITY;
+    fn start(boot_id: u64, initial: f32);
+    KP: "motor.kp" => initial, Bounds::Range(0.0, 2.0);
+}
+
+let mut kp = 1.0;
+let mut control = start(boot_id, kp);
+// Run every control tick, including idle ticks.
+control.service(tick, |_, value| kp = value);
+```
+
+The SDK copies the build ID into a 36-byte RAM block and advances a
+heartbeat on each service call. The 44-byte mailbox includes the expected
+boot ID. Firmware rejects a stale boot before installing the value. The
+slots and bounds have the same layout as v1.
+
+### Legacy v1 mailbox
+
 Use one mailbox per firmware image and one probe owner. This path accepts
 `f32` parameters on targets with 32-bit compare-and-swap. Place the mailbox
 and slots in non-cacheable, probe-visible RAM. Startup must initialize both
@@ -451,7 +479,11 @@ checks the mailbox size and alignment and the slot's three DWARF fields
 selectors. The selector is the 32-bit FNV-1a of the ID, with zero mapped to
 one. It identifies a slot within the image. It cannot authenticate the board.
 
-The optional `limits` object on a version 2 row contains one pair of unsigned
+A version 3 row requires `"swd":"verlet.swd-v2"`, the larger mailbox
+and a validated `verlet.identity-v1` publication. An identity-enabled
+image cannot fall back to v1 writes.
+
+The optional `limits` object on a version 2 or 3 row contains one pair of unsigned
 32-bit integers under `range_bits` or `either_bits`. Each word holds the exact
 IEEE 754 bits of an `f32`. For example, `{"limits":{"range_bits":[0,1073741824]}}`
 allows values from zero through two. The host rejects reversed ranges, duplicate

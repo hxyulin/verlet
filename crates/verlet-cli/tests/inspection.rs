@@ -173,6 +173,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                             omitted: vec![],
                             snapshot: Snapshot {
                                 schema: Schema::V1,
+                                firmware: None,
                                 view_id,
                                 selected: true,
                                 captured_unix_us: u64::MAX,

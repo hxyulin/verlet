@@ -464,7 +464,7 @@ fn a_faulty_word_ends_only_its_own_watches() {
     bench.clock_ms(10_260);
     assert_eq!(bench.turn().unwrap(), [Read(RAM, 1)]);
     assert_eq!(
-        reply.try_recv().unwrap().unwrap()[0].1.as_ref(),
+        reply.try_recv().unwrap().unwrap().samples()[0].1.as_ref(),
         &Value::U32(10)
     );
     assert_eq!(
@@ -530,7 +530,7 @@ fn one_shot_reads_stay_fresh_and_alternate_with_blocks() {
     assert_eq!(bench.turn(), None);
     for (reply, value) in replies.iter().zip([2, 3]) {
         assert_eq!(
-            reply.try_recv().unwrap().unwrap()[0].1.as_ref(),
+            reply.try_recv().unwrap().unwrap().samples()[0].1.as_ref(),
             &Value::U32(value)
         );
     }
@@ -739,6 +739,31 @@ fn losing_the_probe_in_a_block_closes_the_session_without_retries() {
     }
     assert!(reply.recv().is_err());
     assert!(bench.session.shared.check_open().is_err());
+}
+
+#[test]
+fn retiring_the_owner_cancels_an_edit_that_has_not_reached_the_worker() {
+    let owner = owner(&[("a", u32_at(0))]);
+    let shared = &owner.session.shared;
+    let edit = Request::Parameter {
+        id: "gain".parse().unwrap(),
+        port: SdkPort {
+            mailbox: RAM,
+            slot: RAM + 64,
+            key: 1,
+            identity: None,
+        },
+        before: 1.,
+        after: 2.,
+        evidence: None,
+    };
+    let reply = {
+        let mut state = shared.lock();
+        let queue = state.live.as_mut().unwrap().queue.as_mut().unwrap();
+        queue.submit(edit).unwrap()
+    };
+    shared.disconnect();
+    assert!(matches!(reply.recv(), Ok(Err(Error::WriteCancelled(_)))));
 }
 
 #[test]

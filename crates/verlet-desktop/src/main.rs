@@ -220,6 +220,7 @@ impl Tab {
 }
 
 struct Desk {
+    offline_sets: parameters::sets::Sets,
     tuning: parameters::Tuning,
     inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -249,6 +250,7 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
+            offline_sets: Default::default(),
             tuning: Default::default(),
             appearance: Some(rxui::ThemeMode::System),
             inspection: None,
@@ -275,6 +277,15 @@ impl Desk {
         // A background tab captures too. Its own rows refresh when selected.
         for tab in &mut self.tabs {
             tab.work.settle_trigger();
+            if tab.connected
+                && let Some(status) = tab.work.session.firmware_status()
+            {
+                use verlet_core::probe::Health;
+                if !matches!(status.health, Health::Matched | Health::Unavailable) {
+                    tab.connected = false;
+                    tab.read_task = None;
+                }
+            }
         }
         if let Some(tab) = self.tabs.get_mut(self.current) {
             for row in &mut tab.work.rows {

@@ -1,5 +1,6 @@
 //! One copy of the observed parameter state per session. Drafts belong to tabs.
 mod editor;
+pub mod sets;
 #[cfg(test)]
 mod tests;
 use crate::Desk;
@@ -11,7 +12,7 @@ use std::{
 };
 use verlet_core::{
     Availability, Binding, CallError, CapabilityId, CheckedWrite, Descriptor, Limits, Operation,
-    Role, Session, SessionId, Signature, Type, Value,
+    ParameterSnapshot, Role, Session, SessionId, Signature, Type, Value,
 };
 use verlet_inspect::{
     Attempt, Change, Code, EditId, Error, Outcome, Parameter, ParameterAction, ParameterField,
@@ -202,17 +203,24 @@ type Key = (SessionId, CapabilityId);
 #[derive(Default, Clone)]
 struct State {
     active: Option<Value>,
+    checked: Option<ParameterSnapshot>,
     previous: Option<Value>,
     last: Option<Attempt>,
     busy: bool,
     needs_read: bool,
 }
 
+#[derive(Clone)]
+struct Baseline {
+    value: Value,
+    checked: Option<ParameterSnapshot>,
+}
+
 struct Edit {
     share: ShareId,
     key: Key,
     spec: Spec,
-    baseline: Value,
+    baseline: Baseline,
     at: Instant,
     attempt: Option<(Vec<Change>, Attempt)>,
 }
@@ -285,12 +293,18 @@ impl Endpoint {
             }
             state.busy = true;
         }
-        let result = self.session.read_fresh(&spec.id).map(|r| r.value);
+        let result = self.session.read_parameter(&spec.id);
         let mut book = self.tuning.0.lock().unwrap();
         book.changed = true;
         let state = book.states.entry(key.clone()).or_default();
         state.busy = false;
-        let active = result.map_err(|e| invalid(&format!("{} ({})", e, e.code())))?;
+        let snapshot = result.map_err(|e| {
+            state.needs_read = true;
+            invalid(&format!("{} ({})", e, e.code()))
+        })?;
+        let active = snapshot.value().clone();
+        state.checked = snapshot.revision().map(|_| snapshot);
+        let checked = state.checked.clone();
         state.active = Some(active.clone());
         state.needs_read = false;
         let edit_id = if let Some(share) = self.remote
@@ -300,7 +314,10 @@ impl Endpoint {
                 share,
                 key,
                 spec: spec.clone(),
-                baseline: active.clone(),
+                baseline: Baseline {
+                    value: active.clone(),
+                    checked,
+                },
                 at: Instant::now(),
                 attempt: None,
             })?)
@@ -319,7 +336,7 @@ impl Endpoint {
         spec: &Spec,
         edit_id: EditId,
         changes: Vec<Change>,
-        local: Option<Value>,
+        local: Option<Baseline>,
     ) -> Result<Attempt, Error> {
         let key = self.key(spec);
         let (base, next, mut attempt) = {
@@ -347,7 +364,7 @@ impl Endpoint {
             } else {
                 local.ok_or_else(expired)?
             };
-            let next = spec.replace(&base, &changes)?;
+            let next = spec.replace(&base.value, &changes)?;
             let state = book.states.entry(key.clone()).or_default();
             if state.busy {
                 return Err(busy());
@@ -376,17 +393,30 @@ impl Endpoint {
         if let Some(wake) = &self.wake {
             wake()
         }
-        let result = self
-            .session
-            .write_checked_if(&spec.id, &base, next.clone(), || {
-                self.lifetime.upgrade().is_some()
-                    && self
-                        .remote
-                        .is_none_or(|share| self.tuning.0.lock().unwrap().allowed == Some(share))
-            });
+        let authorized = || {
+            self.lifetime.upgrade().is_some()
+                && self
+                    .remote
+                    .is_none_or(|share| self.tuning.0.lock().unwrap().allowed == Some(share))
+        };
+        let result = match &base.checked {
+            Some(snapshot) => self
+                .session
+                .write_parameter_if(snapshot, next.clone(), authorized),
+            None => self
+                .session
+                .write_checked_if(&spec.id, &base.value, next.clone(), authorized),
+        };
         let mut book = self.tuning.0.lock().unwrap();
         book.changed = true;
         let state = book.states.entry(key).or_default();
+        // CheckedWrite reports a value, not a new edit token. Never pair
+        // that value with the revision from the previous read.
+        if base.checked.is_some() && !matches!(result, Ok(CheckedWrite::Unchanged)) {
+            state.checked = None;
+            state.needs_read = true;
+        }
+        let base = base.value;
         state.busy = false;
         let mut failure = None;
         attempt.outcome = match result {

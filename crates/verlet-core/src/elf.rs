@@ -227,6 +227,7 @@ pub enum Machine {
 
 #[derive(Debug)]
 pub struct Artifact {
+    identity: Option<crate::Identity>,
     fingerprint: [u8; 32],
     pub build_id: Option<Vec<u8>>,
     pub machine: Machine,
@@ -243,6 +244,11 @@ pub enum Match {
 }
 
 impl Artifact {
+    /// A live probe must verify this publication before using the image.
+    pub fn identity(&self) -> Option<crate::Identity> {
+        self.identity
+    }
+
     pub fn fingerprint(&self) -> String {
         hex(&self.fingerprint)
     }
@@ -344,6 +350,7 @@ impl ElfIndex {
         };
         let fingerprint = Sha256::digest(bytes).into();
         let artifact = Artifact {
+            identity: firmware::identity(&file)?,
             fingerprint,
             build_id: file.build_id()?.map(<[u8]>::to_vec),
             machine: if machine == object::elf::EM_ARM {

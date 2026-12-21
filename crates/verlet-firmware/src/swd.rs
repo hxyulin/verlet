@@ -24,6 +24,17 @@ pub mod wire {
     pub const STATUS: usize = 7;
     pub const TICK: usize = 8;
     pub const WORDS: usize = 9;
+    pub const SYMBOL_V2: &str = "verlet.swd-v2";
+    pub const MAGIC_V2: u32 = u32::from_le_bytes(*b"VSW2");
+    pub const BOOT_LO: usize = 9;
+    pub const BOOT_HI: usize = 10;
+    pub const WORDS_V2: usize = 11;
+    /// A transport rejection. Check before decoding a parameter [`outcome`].
+    pub const STALE_BOOT: u32 = 7;
+
+    pub const IDENTITY_SYMBOL: &str = "verlet.identity-v1";
+    pub const IDENTITY_MAGIC: u32 = u32::from_le_bytes(*b"VID1");
+    pub const IDENTITY_WORDS: usize = 9;
 
     /// Stable selector across link order changes. The catalog rejects collisions.
     pub const fn key(id: &str) -> u32 {
@@ -108,25 +119,7 @@ impl<'a, const N: usize> Control<'a, N> {
     /// # Panics
     /// A second consumer, duplicate selector or invalid default is a firmware bug.
     pub fn new(port: &'a Mailbox, mut entries: [(&'a Slot, crate::Parameter<f32>); N]) -> Self {
-        assert!(
-            port.0[wire::READY]
-                .compare_exchange(0, 1, Acquire, Relaxed)
-                .is_ok(),
-            "SWD mailbox already in use"
-        );
-        for i in 0..N {
-            let key = entries[i].0.key;
-            assert!(
-                !entries[..i].iter().any(|(slot, _)| slot.key == key),
-                "duplicate SWD selector"
-            );
-            let (slot, parameter) = &mut entries[i];
-            let (_, reader) = parameter.split();
-            let state = reader.state().expect("exclusive initial state");
-            assert!(state.value.is_finite(), "non-finite initial parameter");
-            slot.active.publish(state.value);
-            slot.revision.store(state.revision, Relaxed);
-        }
+        prepare(&port.0, &mut entries);
         port.0[wire::READY].store(wire::MAGIC, Release);
         Self { port, entries }
     }
@@ -134,16 +127,172 @@ impl<'a, const N: usize> Control<'a, N> {
     /// Call before the control step. The callback installs the accepted value
     /// in the field corresponding to the entry index before acknowledging it.
     pub fn service(&mut self, tick: u32, install: impl FnOnce(usize, f32)) {
-        use wire::*;
-        let words = &self.port.0;
-        let id = words[SUBMIT].load(Acquire);
-        if id == words[ACK].load(Relaxed) {
-            return;
+        service(&self.port.0, &mut self.entries, None, tick, install);
+    }
+}
+
+/// A v2 mailbox. The probe must stage both words of the expected boot ID.
+#[repr(transparent)]
+pub struct BootMailbox([AtomicU32; wire::WORDS_V2]);
+
+impl BootMailbox {
+    /// Expose the request and reply to a simulated host probe.
+    #[cfg(not(target_os = "none"))]
+    pub fn simulated_words(&self) -> &[AtomicU32; wire::WORDS_V2] {
+        &self.0
+    }
+
+    #[doc(hidden)]
+    pub const fn empty() -> Self {
+        Self([const { AtomicU32::new(0) }; wire::WORDS_V2])
+    }
+}
+
+/// Probe-visible build and boot ID, with a heartbeat advanced by the control tick.
+#[repr(transparent)]
+pub struct Identity([AtomicU32; wire::IDENTITY_WORDS]);
+
+impl Identity {
+    #[doc(hidden)]
+    pub const fn empty() -> Self {
+        Self([const { AtomicU32::new(0) }; wire::IDENTITY_WORDS])
+    }
+
+    /// Read the published identity as a simulated probe.
+    #[cfg(not(target_os = "none"))]
+    pub fn simulated_words(&self) -> [u32; wire::IDENTITY_WORDS] {
+        core::array::from_fn(|i| self.0[i].load(core::sync::atomic::Ordering::Acquire))
+    }
+
+    #[cfg(target_has_atomic = "32")]
+    fn matches(&self, request: &[AtomicU32]) -> bool {
+        let lo = self.0[2].load(Relaxed);
+        let hi = self.0[3].load(Relaxed);
+        lo | hi != 0
+            && lo == request[wire::BOOT_LO].load(Relaxed)
+            && hi == request[wire::BOOT_HI].load(Relaxed)
+    }
+}
+
+#[cfg(all(target_has_atomic = "32", target_os = "none"))]
+fn linked_build_id() -> [u32; 5] {
+    unsafe extern "C" {
+        static __verlet_build_id_note: [u32; 9];
+    }
+    // SAFETY: verlet-identity.x defines this aligned, immutable 36-byte
+    // object at the start of the flash note and checks its size at link time.
+    let note = unsafe { __verlet_build_id_note };
+    assert!(
+        note[..4] == [4, 20, 3, u32::from_le_bytes(*b"GNU\0")],
+        "bad build ID note"
+    );
+    [note[4], note[5], note[6], note[7], note[8]]
+}
+
+/// Sole consumer of a boot-checked SWD mailbox.
+#[cfg(target_has_atomic = "32")]
+pub struct BootControl<'a, const N: usize> {
+    port: &'a BootMailbox,
+    identity: &'a Identity,
+    entries: [(&'a Slot, crate::Parameter<f32>); N],
+}
+
+#[cfg(target_has_atomic = "32")]
+impl<'a, const N: usize> BootControl<'a, N> {
+    /// Publish the linked image's ID. Pass zero when the board cannot provide
+    /// a fresh boot ID. Firmware will publish values but reject all writes.
+    /// Host tests use a zero build ID in place of a firmware linker note.
+    ///
+    /// # Panics
+    /// A second consumer, duplicate selector, bad note or invalid default is a firmware bug.
+    pub fn new(
+        port: &'a BootMailbox,
+        identity: &'a Identity,
+        boot_id: u64,
+        mut entries: [(&'a Slot, crate::Parameter<f32>); N],
+    ) -> Self {
+        #[cfg(target_os = "none")]
+        let build = linked_build_id();
+        #[cfg(not(target_os = "none"))]
+        let build = [0; 5];
+        assert!(
+            identity.0[0]
+                .compare_exchange(0, 1, Acquire, Relaxed)
+                .is_ok(),
+            "identity already in use"
+        );
+        prepare(&port.0, &mut entries);
+        identity.0[2].store(boot_id as u32, Relaxed);
+        identity.0[3].store((boot_id >> 32) as u32, Relaxed);
+        for (word, value) in identity.0[4..].iter().zip(build) {
+            word.store(value, Relaxed);
         }
+        port.0[wire::READY].store(wire::MAGIC_V2, Release);
+        identity.0[0].store(wire::IDENTITY_MAGIC, Release);
+        Self {
+            port,
+            identity,
+            entries,
+        }
+    }
+
+    /// Advance the heartbeat every tick, even when idle. Install accepted
+    /// changes before acknowledging, as in [`Control::service`].
+    pub fn service(&mut self, tick: u32, install: impl FnOnce(usize, f32)) {
+        let heartbeat = &self.identity.0[1];
+        heartbeat.store(heartbeat.load(Relaxed).wrapping_add(1), Release);
+        service(
+            &self.port.0,
+            &mut self.entries,
+            Some(self.identity),
+            tick,
+            install,
+        );
+    }
+}
+
+#[cfg(target_has_atomic = "32")]
+fn prepare<const N: usize>(words: &[AtomicU32], entries: &mut [(&Slot, crate::Parameter<f32>); N]) {
+    assert!(
+        words[wire::READY]
+            .compare_exchange(0, 1, Acquire, Relaxed)
+            .is_ok(),
+        "SWD mailbox already in use"
+    );
+    for i in 0..N {
+        let key = entries[i].0.key;
+        assert!(
+            !entries[..i].iter().any(|(slot, _)| slot.key == key),
+            "duplicate SWD selector"
+        );
+        let (slot, parameter) = &mut entries[i];
+        let (_, reader) = parameter.split();
+        let state = reader.state().expect("exclusive initial state");
+        assert!(state.value.is_finite(), "non-finite initial parameter");
+        slot.active.publish(state.value);
+        slot.revision.store(state.revision, Relaxed);
+    }
+}
+
+#[cfg(target_has_atomic = "32")]
+fn service(
+    words: &[AtomicU32],
+    entries: &mut [(&Slot, crate::Parameter<f32>)],
+    identity: Option<&Identity>,
+    tick: u32,
+    install: impl FnOnce(usize, f32),
+) {
+    use wire::*;
+    let id = words[SUBMIT].load(Acquire);
+    if id == words[ACK].load(Relaxed) {
+        return;
+    }
+    let status = if identity.is_some_and(|identity| !identity.matches(words)) {
+        STALE_BOOT
+    } else {
         let key = words[KEY].load(Relaxed);
         let mut result = Err(Reject::UnknownHandle);
-        if let Some((index, (slot, parameter))) = self
-            .entries
+        if let Some((index, (slot, parameter))) = entries
             .iter_mut()
             .enumerate()
             .find(|(_, (s, _))| s.key == key)
@@ -167,10 +316,11 @@ impl<'a, const N: usize> Control<'a, N> {
             words[VALUE].store(slot.active.last().to_bits(), Relaxed);
             words[REVISION].store(slot.revision.load(Relaxed), Relaxed);
         }
-        words[STATUS].store(crate::exchange::code(result), Relaxed);
-        words[TICK].store(tick, Relaxed);
-        words[ACK].store(id, Release);
-    }
+        crate::exchange::code(result)
+    };
+    words[STATUS].store(status, Relaxed);
+    words[TICK].store(tick, Relaxed);
+    words[ACK].store(id, Release);
 }
 
 /// A static input constraint published in the ELF and enforced on the tick.
@@ -216,35 +366,71 @@ impl Bounds {
 /// control.service(1, |_, value| gain = value);
 /// assert_eq!(gain, KP.get());
 /// ```
+///
+/// To require a fresh boot ID, add the identity static and take the boot
+/// ID as the first argument. Pass zero if no fresh ID is available. On
+/// bare metal link with `-Tverlet.x -Tverlet-identity.x --build-id=sha1`.
+/// The main script must define `FLASH` and `.rodata`.
+///
+/// ```
+/// use verlet_firmware::{swd::Bounds, swd_parameters};
+/// swd_parameters! {
+///     static PORT, IDENTITY;
+///     fn start(boot_id: u64);
+///     KP: "motor.kp" => 1.0, Bounds::Range(0.0, 2.0);
+/// }
+/// let mut control = start(0); // Observation only.
+/// control.service(1, |_, _| unreachable!());
+/// ```
 #[macro_export]
 macro_rules! swd_parameters {
+    ($vis:vis static $mailbox:ident, $identity:ident;
+        $init_vis:vis fn $init:ident($boot:ident: u64 $(, $arg:ident: $ty:ty)* $(,)?);
+        $($slot:ident: $id:literal $(, $unit:literal)? => $value:expr, $bounds:expr;)+
+    ) => {
+        #[cfg_attr(target_os = "none", unsafe(export_name = "verlet.identity-v1"))]
+        $vis static $identity: $crate::swd::Identity = $crate::swd::Identity::empty();
+        $crate::swd_parameters!(@declare 3, "verlet.swd-v2", BootMailbox;
+            $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
+        $init_vis fn $init($boot: u64, $($arg: $ty),*) -> $crate::swd::BootControl<
+            'static, { [$(stringify!($slot)),+].len() }
+        > {
+            $crate::swd::BootControl::new(&$mailbox, &$identity, $boot,
+                [$($crate::swd_parameters!(@entry $slot, $value, $bounds)),+])
+        }
+    };
     ($vis:vis static $mailbox:ident;
         $init_vis:vis fn $init:ident($($arg:ident: $ty:ty),* $(,)?);
         $($slot:ident: $id:literal $(, $unit:literal)? => $value:expr, $bounds:expr;)+
     ) => {
-        $crate::swd_parameters!(@declare $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
+        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox;
+            $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
         $init_vis fn $init($($arg: $ty),*) -> $crate::swd::Control<
             'static, { [$(stringify!($slot)),+].len() }
         > {
-            $crate::swd::Control::new(&$mailbox, [$({
-                const RULE: $crate::swd::Bounds = $bounds;
-                let parameter = $crate::Parameter::new($value);
-                let checked = match RULE {
-                    $crate::swd::Bounds::Range(a,b) => parameter.limits(a,b),
-                    $crate::swd::Bounds::Either(..) => parameter.check(|v| {
-                        matches!(RULE, $crate::swd::Bounds::Either(a,b) if v == a || v == b)
-                    }),
-                };
-                (&$slot, checked)
-            }),+])
+            $crate::swd::Control::new(&$mailbox,
+                [$($crate::swd_parameters!(@entry $slot, $value, $bounds)),+])
         }
     };
+    (@entry $slot:ident, $value:expr, $bounds:expr) => {{
+        const RULE: $crate::swd::Bounds = $bounds;
+        let parameter = $crate::Parameter::new($value);
+        let checked = match RULE {
+            $crate::swd::Bounds::Range(a,b) => parameter.limits(a,b),
+            $crate::swd::Bounds::Either(..) => parameter.check(|v| {
+                matches!(RULE, $crate::swd::Bounds::Either(a,b) if v == a || v == b)
+            }),
+        };
+        (&$slot, checked)
+    }};
     ($vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)?;)+) => {
-        $crate::swd_parameters!(@declare $vis static $mailbox; $($slot: $id $(, $unit)?;)+);
+        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox;
+            $vis static $mailbox; $($slot: $id $(, $unit)?;)+);
     };
-    (@declare $vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)? $(=> $bounds:expr)?;)+) => {
-        #[cfg_attr(target_os = "none", unsafe(export_name = "verlet.swd-v1"))]
-        $vis static $mailbox: $crate::swd::Mailbox = $crate::swd::Mailbox::empty();
+    (@declare $version:literal, $symbol:literal, $kind:ident;
+        $vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)? $(=> $bounds:expr)?;)+) => {
+        #[cfg_attr(target_os = "none", unsafe(export_name = $symbol))]
+        $vis static $mailbox: $crate::swd::$kind = $crate::swd::$kind::empty();
         $(
             #[cfg_attr(target_os = "none", unsafe(export_name = concat!("verlet.", $id)))]
             $vis static $slot: $crate::swd::Slot = $crate::swd::Slot::new($id);
@@ -263,11 +449,11 @@ macro_rules! swd_parameters {
                 }.check();
                 #[cfg(target_os = "none")]
                 const TEXT: &str = concat!(
-                    "{\"v\":2,\"id\":\"", $id, "\",\"type\":\"f32\"",
+                    "{\"v\":", stringify!($version), ",\"id\":\"", $id, "\",\"type\":\"f32\"",
                     $(",\"unit\":\"", $unit, "\"",)?
                     ",\"roles\":[\"parameter\",\"signal\"],\"operations\":[\"read\",\"subscribe\",\"write\"]",
                     ",\"mirror\":{\"symbol\":\"verlet.", $id, "\",\"operations\":[\"read\",\"subscribe\"]}",
-                    ",\"swd\":\"verlet.swd-v1\""
+                    ",\"swd\":\"", $symbol, "\""
                 );
                 #[cfg(target_os = "none")]
                 #[used]
@@ -278,4 +464,77 @@ macro_rules! swd_parameters {
             };
         )+
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{wire::*, *};
+
+    #[test]
+    fn the_heartbeat_advances_while_idle_and_wraps_independently_of_the_tick() {
+        crate::swd_parameters! {
+            static PORT, IDENTITY;
+            fn start(boot_id: u64, gain: f32);
+            GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
+        }
+        assert_eq!(IDENTITY.simulated_words(), [0; IDENTITY_WORDS]);
+        let mut control = start(0x1234_5678_1122_3344, 1.5);
+        let initial = IDENTITY.simulated_words();
+        assert_eq!(
+            &initial[..4],
+            &[IDENTITY_MAGIC, 0, 0x1122_3344, 0x1234_5678]
+        );
+        assert_eq!(PORT.simulated_words()[READY].load(Acquire), MAGIC_V2);
+        assert_eq!(GAIN.get(), 1.5);
+        IDENTITY.0[1].store(u32::MAX, Relaxed);
+        control.service(42, |_, _| unreachable!());
+        assert_eq!(IDENTITY.simulated_words(), initial);
+        control.service(42, |_, _| unreachable!());
+        assert_eq!(IDENTITY.simulated_words()[1], 1);
+    }
+
+    #[test]
+    fn both_boot_words_must_match_and_zero_never_enables_writes() {
+        const BOOT: u64 = 0x1234_5678_1122_3344;
+        for (boot, request) in [
+            (0, 0),
+            (0, BOOT),
+            (BOOT, 0),
+            (BOOT, BOOT ^ 1),
+            (BOOT, BOOT ^ (1 << 32)),
+            (BOOT, BOOT),
+            (1 << 32, 1 << 32),
+        ] {
+            let port = BootMailbox::empty();
+            let identity = Identity::empty();
+            let slot = Slot::new("gain");
+            let mut control = BootControl::new(
+                &port,
+                &identity,
+                boot,
+                [(&slot, crate::Parameter::new(1.0))],
+            );
+            let words = port.simulated_words();
+            words[KEY].store(key("gain"), Relaxed);
+            words[EXPECT].store(1.0f32.to_bits(), Relaxed);
+            words[VALUE].store(2.0f32.to_bits(), Relaxed);
+            words[BOOT_LO].store(request as u32, Relaxed);
+            words[BOOT_HI].store((request >> 32) as u32, Relaxed);
+            words[SUBMIT].store(1, Release);
+            let mut installed = None;
+            control.service(42, |index, value| installed = Some((index, value)));
+            assert_eq!(words[ACK].load(Acquire), 1);
+            assert_eq!(words[TICK].load(Relaxed), 42);
+            let status = words[STATUS].load(Relaxed);
+            if boot != 0 && request == boot {
+                assert_eq!(installed, Some((0, 2.0)));
+                assert_eq!(outcome(status), Some(Ok(())));
+                assert_eq!(slot.simulated_words(), [2.0f32.to_bits(), 1, key("gain")]);
+            } else {
+                assert_eq!(installed, None);
+                assert_eq!(status, STALE_BOOT);
+                assert_eq!(slot.simulated_words(), [1.0f32.to_bits(), 0, key("gain")]);
+            }
+        }
+    }
 }

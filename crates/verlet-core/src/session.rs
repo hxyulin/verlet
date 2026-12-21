@@ -16,6 +16,40 @@ use crate::{
 /// Upper bound on requested subscription rates, independent of transport throughput.
 pub const MAX_RATE_HZ: u32 = 1_000;
 
+/// A fresh parameter value bound to its original session and capability.
+///
+/// Keep this snapshot while editing and pass it to [Session::write_parameter_if].
+/// It holds catalog metadata only and cannot keep a probe open.
+#[derive(Debug, Clone)]
+pub struct ParameterSnapshot {
+    entry: Arc<Entry>,
+    observed: Observed,
+    #[cfg(feature = "probe-rs")]
+    pub(crate) evidence: Option<(crate::probe::FirmwareIdentity, u32)>,
+}
+
+impl ParameterSnapshot {
+    /// The exact observed value, before any display conversion.
+    pub fn value(&self) -> &Value {
+        &self.observed.value
+    }
+
+    /// The slot revision for a boot-checked SDK parameter.
+    pub fn revision(&self) -> Option<u32> {
+        #[cfg(feature = "probe-rs")]
+        if let Some((_, revision)) = self.evidence {
+            return Some(revision);
+        }
+        None
+    }
+
+    /// The firmware evidence checked on both sides of the slot read.
+    #[cfg(feature = "probe-rs")]
+    pub fn firmware_identity(&self) -> Option<crate::probe::FirmwareIdentity> {
+        self.evidence.map(|(identity, _)| identity)
+    }
+}
+
 /// Evidence from a checked replacement. Only `Applied` dispatched a write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckedWrite {
@@ -194,6 +228,45 @@ impl Session {
         self.read_path(id, &[], true)
     }
 
+    /// Capture a fresh baseline for a checked edit.
+    ///
+    /// Boot-checked SDK slots also require an idle mailbox and consistent
+    /// firmware evidence. Other routes carry the same value as [Self::read_fresh].
+    ///
+    /// # Errors
+    /// Returns lookup, binding and source errors, including stale firmware evidence.
+    pub fn read_parameter(&self, id: &CapabilityId) -> Result<ParameterSnapshot, Error> {
+        let (entry, _) = self.resolve(id, Operation::Read)?;
+        #[cfg(feature = "probe-rs")]
+        if let Some(write) = entry
+            .bindings
+            .iter()
+            .find(|b| b.operation == Operation::Write)
+            && let crate::provider::Plan::ParameterWrite(port) =
+                self.shared.plan(entry.route(write))?
+            && port.identity.is_some()
+        {
+            let firmware = self.firmware_identity().ok_or(Error::IdentityUnavailable)?;
+            let (observed, revision) = self.shared.read_parameter(port, firmware)?;
+            return Ok(ParameterSnapshot {
+                entry: Arc::clone(entry),
+                observed,
+                evidence: Some((firmware, revision)),
+            });
+        }
+        let reading = self.read_fresh(id)?;
+        Ok(ParameterSnapshot {
+            entry: Arc::clone(entry),
+            observed: Observed {
+                clock: reading.clock,
+                time_us: reading.time_us,
+                value: reading.value,
+            },
+            #[cfg(feature = "probe-rs")]
+            evidence: None,
+        })
+    }
+
     fn read_path(
         &self,
         id: &CapabilityId,
@@ -370,6 +443,35 @@ impl Session {
         value: Value,
         authorized: impl FnOnce() -> bool,
     ) -> Result<CheckedWrite, Error> {
+        self.replace_if(id, expected, None, value, authorized)
+    }
+
+    /// Apply an edit only if the original session, value and slot evidence still match.
+    ///
+    /// # Errors
+    /// As [Self::write_checked_if]. A different session or invalidated firmware
+    /// generation cancels the edit before dispatch.
+    pub fn write_parameter_if(
+        &self,
+        baseline: &ParameterSnapshot,
+        value: Value,
+        authorized: impl FnOnce() -> bool,
+    ) -> Result<CheckedWrite, Error> {
+        let id = &baseline.entry.capability.id;
+        if !Arc::ptr_eq(self.entry(id)?, &baseline.entry) {
+            return Err(Error::WriteCancelled(id.clone()));
+        }
+        self.replace_if(id, baseline.value(), Some(baseline), value, authorized)
+    }
+
+    fn replace_if(
+        &self,
+        id: &CapabilityId,
+        expected: &Value,
+        baseline: Option<&ParameterSnapshot>,
+        value: Value,
+        authorized: impl FnOnce() -> bool,
+    ) -> Result<CheckedWrite, Error> {
         let (route, binding, input) = self.write_route(id, &value)?;
         let (entry, _) = self.resolve(id, Operation::Read)?;
         let read = entry.output(Operation::Read)?;
@@ -377,39 +479,55 @@ impl Session {
             return Err(Error::TypeMismatch(id.clone()));
         }
         let guard = self.shared.reserve_write(id)?;
-        let before = self.read_fresh(id)?;
-        if !before.value.identical(expected) {
-            return Ok(CheckedWrite::Conflict(before.value));
+        let before = self.read_parameter(id)?;
+        #[cfg(feature = "probe-rs")]
+        if before.firmware_identity().is_some_and(|f| f.boot_id == 0)
+            || baseline.is_some_and(|old| old.firmware_identity() != before.firmware_identity())
+        {
+            return Err(Error::WriteCancelled(id.clone()));
         }
-        if before.value.identical(&value) {
+        if !before.value().identical(expected)
+            || baseline.is_some_and(|old| old.revision() != before.revision())
+        {
+            return Ok(CheckedWrite::Conflict(before.observed.value));
+        }
+        if before.value().identical(&value) {
             return Ok(CheckedWrite::Unchanged);
         }
         if !authorized() {
             return Err(Error::WriteCancelled(id.clone()));
         }
-        let mut sent = self
-            .shared
-            .write(&guard, route, value, Some(&before.value))?;
+        let mut sent = self.shared.write(&guard, route, value, Some(&before))?;
         // The journal reuses these two reads. It never adds one.
-        let readback = sent.reply.is_ok().then(|| self.read_fresh(id));
+        let readback = sent.reply.is_ok().then(|| {
+            let after = self.read_parameter(id)?;
+            #[cfg(feature = "probe-rs")]
+            if after.evidence
+                != before
+                    .evidence
+                    .map(|(firmware, revision)| (firmware, revision.wrapping_add(1)))
+            {
+                return Err(Error::Source(crate::SourceError::Gap(
+                    "SDK parameter changed before readback".into(),
+                )));
+            }
+            Ok(after.observed)
+        });
         self.publish(&mut sent, id, binding, input, || {
             Some(CheckedEvidence {
                 descriptor: read.clone(),
-                before: Observed {
-                    clock: before.clock,
-                    time_us: before.time_us,
-                    value: before.value,
-                },
-                readback: readback.as_ref().map(|r| match r {
-                    Ok(r) => Ok(Observed {
-                        clock: r.clock,
-                        time_us: r.time_us,
-                        value: r.value.clone(),
-                    }),
-                    Err(e) => Err(e.clone()),
-                }),
+                before: before.observed,
+                readback: readback.clone(),
             })
         });
+        // Publish an explicit stale-boot rejection before retiring all readers.
+        #[cfg(feature = "probe-rs")]
+        if self
+            .firmware_status()
+            .is_some_and(|status| status.health == crate::probe::Health::Restarted)
+        {
+            self.shared.disconnect();
+        }
         sent.result(&guard)?;
         Ok(CheckedWrite::Applied {
             readback: readback

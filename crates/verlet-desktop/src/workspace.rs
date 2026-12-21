@@ -8,6 +8,7 @@ mod format;
 #[cfg(test)]
 mod hardware_tests;
 mod storage;
+pub(crate) use storage::save_copy;
 #[cfg(test)]
 mod tests;
 use crate::{

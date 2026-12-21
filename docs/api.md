@@ -128,6 +128,11 @@ the firmware protocol or introduce a plugin loader.
 
 ## Open API decisions
 
+The [firmware identity](firmware-identity.md) and
+[parameter set](parameter-sets.md) APIs separate live evidence from
+portable values. The session owner checks a boot and a revision. The
+desktop owns the saved file and comparison. Set application is planned.
+
 The [firmware exchange](firmware-sdk.md#accept-a-write-on-the-control-tick)
 already queues checked scalar parameter writes inside firmware. A host
 transport still needs build and catalog negotiation, per-connection handles

@@ -99,7 +99,17 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
     desk.sync_parameters();
     desk.tabs[1].parameters.rows[0].draft[0] = "1.8".into();
     let baseline = ep.session.read(&spec.id).unwrap().value;
-    let apply = |changes, base| ep.apply(&spec, EditId::default(), changes, Some(base));
+    let apply = |changes, base| {
+        ep.apply(
+            &spec,
+            EditId::default(),
+            changes,
+            Some(Baseline {
+                value: base,
+                checked: None,
+            }),
+        )
+    };
     assert!(apply(vec![change("ki", "2"), change("ki", "3")], baseline.clone()).is_err());
     assert!(apply(vec![change("unknown", "2")], baseline.clone()).is_err());
     assert_eq!(
@@ -167,7 +177,10 @@ fn a_lost_acknowledgement_blocks_new_submissions_until_a_fresh_read() {
                 field: None,
                 value: "true".into(),
             }],
-            Some(Value::Bool(false)),
+            Some(Baseline {
+                value: Value::Bool(false),
+                checked: None,
+            }),
         )
     };
     let unknown = apply().unwrap();

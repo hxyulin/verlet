@@ -28,6 +28,32 @@ fn fixture(handlers: MockHandlers) -> MockTarget {
 }
 
 #[test]
+fn a_snapshot_is_bound_to_its_owner_across_all_handles() {
+    let make = || {
+        fixture(
+            MockHandlers::default()
+                .sample(|_| Ok(Value::U64(17)))
+                .write(|_| panic!("no write expected")),
+        )
+    };
+    let first = make();
+    let second = make();
+    let snapshot = first.open().unwrap().read_parameter(&id()).unwrap();
+    assert_eq!(snapshot.value(), &Value::U64(17));
+    assert_eq!(snapshot.revision(), None);
+    let same = first.open().unwrap();
+    assert_eq!(
+        same.write_parameter_if(&snapshot, Value::U64(17), || true),
+        Ok(CheckedWrite::Unchanged)
+    );
+    let other = second.open().unwrap();
+    assert_eq!(
+        other.write_parameter_if(&snapshot, Value::U64(17), || true),
+        Err(Error::WriteCancelled(id()))
+    );
+}
+
+#[test]
 fn fresh_baseline_reservation_and_readback_cover_all_handles() {
     let cell = Arc::new(AtomicU64::new(0));
     let read = cell.clone();

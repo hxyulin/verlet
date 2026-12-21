@@ -8,7 +8,7 @@ use rxui::Context;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
     MAX_RATE_HZ, Runtime, Session, SessionId,
-    probe::{MemorySignal, ProbeLayout, ProbeMemory},
+    probe::{MemorySignal, ProbeEntry, ProbeLayout, ProbeMemory},
 };
 
 pub(super) enum Connection {
@@ -20,7 +20,7 @@ pub(super) struct Batch {
     token: Arc<()>,
     loaded: Loaded,
     skipped: Vec<Option<String>>,
-    signals: Vec<MemorySignal>,
+    signals: Vec<ProbeEntry>,
     board: Arc<Board>,
 }
 
@@ -78,12 +78,15 @@ impl Bench {
             }
             selected.push(id.clone());
             skipped.push(None);
-            signals.push(MemorySignal {
-                id,
-                read: d.read.clone(),
-                unit: s.descriptor()?.unit,
-                max_rate_hz: Some(MAX_RATE_HZ),
-            });
+            signals.push(d.probe_entry(
+                MemorySignal {
+                    id,
+                    read: d.read.clone(),
+                    unit: s.descriptor()?.unit,
+                    max_rate_hz: Some(MAX_RATE_HZ),
+                },
+                false,
+            ));
         }
         board.image = self.images.values().find_map(|v| v.as_ref().ok()).cloned();
         Ok(Batch {
@@ -100,7 +103,7 @@ impl Batch {
     pub(super) fn layout(&self) -> Result<ProbeLayout, String> {
         let chip = &self.board.chip;
         let layout = ProbeMemory::new(chip)
-            .and_then(|memory| memory.layout(chip.parse()?, self.signals.clone()))
+            .and_then(|memory| memory.layout_entries(chip.parse()?, self.signals.clone()))
             .map_err(|e| e.to_string())?;
         for (s, skip) in self.loaded.file.signals.values().zip(&self.skipped) {
             if skip.is_none() {
@@ -261,7 +264,7 @@ impl Desk {
                 let sid = *sid;
                 let session = self
                     .runtime
-                    .add_probe_signals(sid, batch.signals.clone())
+                    .add_probe_entries(sid, batch.signals.clone())
                     .map_err(|e| e.to_string())?;
                 self.publish_board(sid, session.clone(), &batch.board);
                 session
@@ -271,6 +274,9 @@ impl Desk {
                 self.runtime.client().open(sid).map_err(|e| e.to_string())?
             }
         };
+        if matches!(connection, Connection::New(_)) {
+            self.pump.track_firmware(&session)?;
+        }
         let tab = batch.stage(session, self)?;
         self.dashboard.benches.remove(i);
         self.dashboard.offline = None;

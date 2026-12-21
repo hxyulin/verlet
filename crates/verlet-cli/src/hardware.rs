@@ -327,9 +327,19 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         }
         let signal = signals.remove(0);
         edit_type = ScalarType::from(signal.read.ty);
-        vec![signal.into_debug_parameter()]
+        vec![
+            signal
+                .into_debug_parameter()
+                .with_identity(origins[id].identity()),
+        ]
     } else {
-        signals.into_iter().map(Into::into).collect()
+        signals
+            .into_iter()
+            .map(|s| {
+                let identity = origins[&s.id].identity();
+                verlet_core::probe::ProbeEntry::from(s).with_identity(identity)
+            })
+            .collect()
     };
     let replacement = match &cli.command {
         Command::Write {
@@ -440,6 +450,11 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     let runtime = Runtime::new();
     let sid = runtime.attach_probe(layout, probe, speed, mode)?;
+    if let Some(identity) = runtime.client().open(sid)?.firmware_identity() {
+        for origin in origins.values_mut() {
+            origin.verify(identity);
+        }
+    }
     if let Some((id, json, expected, value)) = replacement {
         let result = (|| {
             let session = runtime.client().open(sid)?;

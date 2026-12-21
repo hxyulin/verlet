@@ -23,7 +23,9 @@ cargo run -p verlet-desktop -- firmware.elf
    **Watch** adds table rows. **Plot** also places traces. For a manual
    address use **Connect & plot**. Verlet checks the reads before attachment.
    **Firmware unverified** means the board has supplied no build identity.
-   Use the ELF that produced the running image.
+   Hover over **Build matched** for the [running identity](firmware-identity.md)
+   and the last heartbeat check. Use **Parameters → Sets** to
+   [save and compare tuning values](parameter-sets.md).
 5. Choose **Symbols** on a live probe tab to add more fields or an address.
    **Review selection** lists all checked fields, including filtered ones.
    Existing plots and recordings continue through the same connection.

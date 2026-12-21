@@ -31,6 +31,7 @@ pub struct Job {
 
 impl Job {
     pub fn start(tab: &Tab, path: PathBuf) -> Result<Self, String> {
+        let firmware = tab.work.session.firmware_identity();
         let requests: Vec<_> = tab
             .work
             .rows
@@ -47,11 +48,11 @@ impl Job {
                     options: WatchOptions::new(r.options.rate_hz)
                         .binding(r.binding.clone())
                         .clock(r.clock),
-                    origin_json: tab
-                        .work
-                        .board
-                        .as_ref()
-                        .and_then(|b| b.origins.get(&s.id).map(|o| o.recording().to_string())),
+                    origin_json: tab.work.board.as_ref().and_then(|b| {
+                        b.origins
+                            .get(&s.id)
+                            .map(|o| o.recording(firmware).to_string())
+                    }),
                 }
             })
             .collect();

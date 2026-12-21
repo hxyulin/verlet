@@ -190,9 +190,10 @@ The second command resolves the pointer slot. A live read follows the
 pointer every time. See [memory reads](probe-rs.md#memory-reads)
 for the transfer rules and failure behavior.
 
-The SWD reader cannot verify the running build. Check the image yourself.
 ELF-derived reads and stream headers include an `origin` with the host
-artifact, definition, member path, address and `unverified` match state.
+artifact, definition, member path, address and match state. A live
+[SDK identity](firmware-identity.md) produces `verified`. Legacy images
+remain `unverified` and require a manual check.
 Omit `--unit` when the unit is unknown.
 
 ## Try the mock target

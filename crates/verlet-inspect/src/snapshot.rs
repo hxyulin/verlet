@@ -45,11 +45,33 @@ pub struct Snapshot {
     pub captured_unix_us: u64,
     pub workspace: Option<String>,
     pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<Firmware>,
     pub page: Page,
     pub charts: Vec<Chart>,
     pub formulas: Vec<Formula>,
     pub selection: Option<Selection>,
     pub chart_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwareHealth {
+    Matched,
+    Unavailable,
+    Restarted,
+    WrongFirmware,
+    Disconnected,
+}
+
+/// Last confirmed publication. A terminal status refers to the previous boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firmware {
+    pub health: FirmwareHealth,
+    pub expected_build_id: String,
+    pub confirmed_build_id: Option<String>,
+    pub boot_id: Option<String>,
+    pub last_confirmed_ms_ago: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

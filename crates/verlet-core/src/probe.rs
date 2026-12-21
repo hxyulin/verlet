@@ -21,6 +21,11 @@ use crate::{
     SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
+mod identity;
+pub use crate::Identity;
+pub(crate) use identity::BootCheck;
+use identity::Monitor;
+pub use identity::{FirmwareIdentity, FirmwareStatus, Health};
 mod link;
 mod mailbox;
 pub(crate) use mailbox::Port as SdkPort;
@@ -224,10 +229,17 @@ pub const MAX_PROBE_SIGNALS: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeCatalog {
+    monitor: Option<Arc<Monitor>>,
     ram: Ram,
     link: std::sync::Weak<Mutex<Option<Link>>>,
     speed_khz: Option<u32>,
     signals: Vec<ProbeEntry>,
+}
+
+fn block_boot_write(binding: &mut Binding) {
+    if binding.operation == Operation::Write && binding.id.as_str() == "swd-parameter" {
+        binding.status = Availability::Blocked("Boot ID unavailable".into());
+    }
 }
 
 impl Session {
@@ -245,9 +257,19 @@ impl Session {
             .probe
             .as_ref()
             .ok_or(Error::InvalidMetadata("expected a probe session"))?;
+        let live = self.firmware_identity();
         let mut registrations = Vec::new();
         let mut additions = Vec::new();
         for signal in signals {
+            if let Some(id) = signal.identity {
+                let monitor = catalog.monitor.as_ref().ok_or(Error::IdentityUnavailable)?;
+                if id != monitor.expected {
+                    return Err(Error::ArtifactMismatch);
+                }
+                if catalog.speed_khz.is_some() && live.is_none() {
+                    return Err(Error::IdentityUnavailable);
+                }
+            }
             if let Some(old) = catalog
                 .signals
                 .iter()
@@ -280,6 +302,18 @@ impl Session {
                 {
                     return Err(Error::InvalidMetadata("direct scalar in writable RAM"));
                 }
+                if let Some(monitor) = &catalog.monitor {
+                    let base = monitor.expected.address;
+                    if signal.port.is_some_and(|p| p.identity.is_none())
+                        || (read.address
+                            < base + (verlet_firmware::swd::wire::IDENTITY_WORDS * 4) as u64
+                            && base < read.address + read.ty.width())
+                    {
+                        return Err(Error::InvalidMetadata(
+                            "edit conflicts with firmware identity",
+                        ));
+                    }
+                }
                 // Cooperating writers are serialized by ID. Never allow a second
                 // writable ID for any of the same bytes.
                 if catalog.signals.iter().chain(&additions).any(|old| {
@@ -304,11 +338,15 @@ impl Session {
                     .upgrade()
                     .ok_or(Error::Source(SourceError::Disconnected))?,
             });
-            registrations.push(
-                signal
-                    .clone()
-                    .registration(Plan::MemoryRead(Arc::clone(&read)), Plan::MemoryPoll(read)),
-            );
+            let mut registration = signal
+                .clone()
+                .registration(Plan::MemoryRead(Arc::clone(&read)), Plan::MemoryPoll(read));
+            if live.is_some_and(|id| id.boot_id == 0) {
+                for (binding, _) in &mut registration.routes {
+                    block_boot_write(binding);
+                }
+            }
+            registrations.push(registration);
             additions.push(signal);
         }
         if !additions.is_empty() {
@@ -605,14 +643,17 @@ impl ProbeMemory {
         if !self.contains_byte(read.address) {
             return Err(crate::elf::Problem::OutsideRam.into());
         }
-        self.layout(
+        self.layout_entries(
             target,
-            vec![MemorySignal {
-                id,
-                read,
-                unit,
-                max_rate_hz: rate_hz,
-            }],
+            vec![
+                ProbeEntry::from(MemorySignal {
+                    id,
+                    read,
+                    unit,
+                    max_rate_hz: rate_hz,
+                })
+                .with_identity(leaf.artifact().identity()),
+            ],
         )
         .map_err(crate::elf::Error::Plan)
     }
@@ -673,7 +714,14 @@ impl ProbeMemory {
         // Catalog snapshots never hold the link. The managed worker also
         // retains it until teardown so clients cannot close the USB handle.
         let link = Arc::new(Mutex::new(None::<Link>));
+        let identity = signals.iter().find_map(|s| s.identity);
+        if identity.is_some_and(|id| !id.accessible(&self.ram)) {
+            return Err(Error::InvalidMetadata(
+                "firmware identity outside accessible RAM",
+            ));
+        }
         owner.session.probe = Some(Arc::new(ProbeCatalog {
+            monitor: identity.map(|id| Arc::new(Monitor::new(id))),
             ram: self.ram,
             link: Arc::downgrade(&link),
             speed_khz: None,
@@ -754,7 +802,32 @@ impl ProbeLayout {
         Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).speed_khz =
             Some(speed_khz);
         check()?;
-        let access = Link::attach(lease, probe, self.chip, self.port, mode)?;
+        let mut access = Link::attach(lease, probe, self.chip, self.port, mode)?;
+        if let Some(monitor) = self
+            .owner
+            .session
+            .probe
+            .as_ref()
+            .and_then(|c| c.monitor.as_ref())
+        {
+            monitor.attach(&mut access, cancelled)?;
+            if self
+                .owner
+                .session
+                .firmware_identity()
+                .is_some_and(|id| id.boot_id == 0)
+            {
+                // No handle exists yet. All clients must see this route as read-only.
+                for entry in
+                    Arc::get_mut(&mut self.owner.session.entries).expect("unpublished catalog")
+                {
+                    for binding in &mut Arc::get_mut(entry).expect("unpublished entry").bindings {
+                        block_boot_write(binding);
+                    }
+                }
+            }
+        }
+        check()?;
         *self
             .link
             .lock()
@@ -936,6 +1009,7 @@ impl MemorySignal {
 /// [`MemorySignal`]s never expose a write binding.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeEntry {
+    identity: Option<Identity>,
     port: Option<SdkPort>,
     capability: Capability,
     read: MemoryRead,
@@ -952,6 +1026,7 @@ impl From<MemorySignal> for ProbeEntry {
         }
         Self {
             port: None,
+            identity: None,
             capability: Capability::new(signal.id, vec![Role::Signal], operations),
             read: signal.read,
             max_rate_hz: signal.max_rate_hz,
@@ -966,6 +1041,7 @@ impl crate::elf::FirmwareCapability {
     pub fn probe_entry(&self) -> Option<ProbeEntry> {
         let mirror = self.mirror.as_ref()?;
         let port = self.mailbox.map(|mailbox| SdkPort {
+            identity: self.identity,
             mailbox,
             slot: mirror.read.address,
             key: verlet_firmware::swd::wire::key(self.declaration.id.as_str()),
@@ -975,6 +1051,7 @@ impl crate::elf::FirmwareCapability {
             operations.push(Operation::Write);
         }
         Some(ProbeEntry {
+            identity: self.identity,
             port,
             capability: self.declaration.subset(&operations).ok()?,
             read: mirror.read.clone(),
@@ -987,6 +1064,16 @@ impl crate::elf::FirmwareCapability {
 }
 
 impl ProbeEntry {
+    /// Carry the image contract when constructing an explicit DWARF view.
+    /// An SDK entry always retains its own contract.
+    #[must_use]
+    pub fn with_identity(mut self, identity: Option<Identity>) -> Self {
+        if self.port.is_none() && self.identity.is_none() {
+            self.identity = identity;
+        }
+        self
+    }
+
     // A restored watch may reuse a live parameter. A watch can never
     // acquire a write route by reopening a workspace.
     fn includes_signal(&self, requested: &Self) -> bool {
@@ -1007,7 +1094,9 @@ impl ProbeEntry {
 
     /// Check all transfers used by the declared operations before opening a probe.
     pub fn fits(&self, chip: &ProbeMemory) -> bool {
-        chip.accepts(&self.read) && self.port.is_none_or(|p| p.accessible(&chip.ram))
+        self.identity.is_none_or(|id| id.accessible(&chip.ram))
+            && chip.accepts(&self.read)
+            && self.port.is_none_or(|p| p.accessible(&chip.ram))
     }
 
     /// Inspect potential bindings offline, before validating the selected chip.

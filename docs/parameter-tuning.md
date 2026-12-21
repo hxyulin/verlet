@@ -1,5 +1,9 @@
 # Parameter tuning
 
+Use [parameter sets](parameter-sets.md) to save a baseline or compare values
+before and after a tuning session. Opening a set never writes to the board.
+Use the editor below to apply an individual change.
+
 The **Tune** tab runs a writable PI speed controller locally. The original
 **Demo** keeps its read-only gains and independent waveform. Both are
 available with the `mock` feature.
@@ -15,6 +19,12 @@ Select a parameter, read its value, change the draft and choose **Apply**.
 The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also
 serve edits through the shared CLI and MCP tools.
+
+With [firmware identity](firmware-identity.md), each edit retains its boot
+and original slot revision. An intervening change away and back still
+invalidates the edit. **Refresh** after a checked write to start another
+edit. If the board restarts, reconnect before editing. A matched build
+with an unknown boot ID allows observation only for SDK parameters.
 
 For parameters with declared bounds, the editor shows the inclusive range
 beside the type and unit. An invalid draft disables **Apply**. For a pair

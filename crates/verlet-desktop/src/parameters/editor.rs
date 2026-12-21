@@ -2,6 +2,7 @@ use super::*;
 use rxui::{Context, Task};
 
 pub struct Panel {
+    pub sets: sets::Sets,
     pub show: bool,
     pub search: String,
     pub expanded: Option<usize>,
@@ -12,6 +13,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(session: &Session) -> Self {
         let mut panel = Self {
+            sets: Default::default(),
             show: false,
             search: String::new(),
             expanded: None,
@@ -32,6 +34,7 @@ impl Panel {
                     spec,
                     state: State::default(),
                     baseline: None,
+                    checked: None,
                     draft: vec![],
                     task: None,
                     error: None,
@@ -44,9 +47,15 @@ pub struct Row {
     pub spec: Spec,
     state: State,
     baseline: Option<Value>,
+    checked: Option<ParameterSnapshot>,
     pub draft: Vec<String>,
     task: Option<Task>,
     pub error: Option<String>,
+}
+
+fn evidence(s: &Option<ParameterSnapshot>) -> Option<(verlet_core::probe::FirmwareIdentity, u32)> {
+    let s = s.as_ref()?;
+    Some((s.firmware_identity()?, s.revision()?))
 }
 
 impl Row {
@@ -73,6 +82,14 @@ impl Row {
     pub fn stale(&self) -> bool {
         self.state.needs_read
     }
+    pub fn needs_refresh(&self, session: &Session) -> bool {
+        self.stale()
+            || self
+                .state
+                .checked
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.firmware_identity() != session.firmware_identity())
+    }
     pub fn last(&self) -> Option<&Attempt> {
         self.state.last.as_ref()
     }
@@ -81,6 +98,7 @@ impl Row {
     }
     pub fn discard(&mut self) {
         self.baseline = self.state.active.clone();
+        self.checked = self.state.checked.clone();
         self.draft = self
             .baseline
             .as_ref()
@@ -92,6 +110,7 @@ impl Row {
         if let Some(old) = &self.state.previous {
             self.draft = self.texts(old);
             self.baseline = self.state.active.clone();
+            self.checked = self.state.checked.clone();
             self.error = None;
         }
     }
@@ -102,7 +121,7 @@ impl Row {
     }
     pub fn changed(&self, i: usize) -> bool {
         matches!((&self.baseline, &self.state.active), (Some(b), Some(a))
-            if !self.member(b, i).identical(self.member(a, i)))
+            if !self.member(b, i).identical(self.member(a, i)) || evidence(&self.checked) != evidence(&self.state.checked))
     }
     pub fn conflict(&self) -> bool {
         (0..self.draft.len()).any(|i| self.changed(i))
@@ -119,6 +138,7 @@ impl Row {
             let key = self.spec.info.fields[i].field.as_ref().unwrap();
             base.insert(key.clone(), now[key].clone());
         } else {
+            self.checked = self.state.checked.clone();
             self.baseline = Some(active.clone())
         }
     }
@@ -129,6 +149,7 @@ impl Row {
             }
         }
         self.baseline = self.state.active.clone();
+        self.checked = self.state.checked.clone();
         self.error = None;
     }
     pub fn valid(&self, i: usize) -> bool {
@@ -158,11 +179,12 @@ impl Row {
             })
     }
     fn observe(&mut self, s: &State) {
-        let changed = match (&self.state.active, &s.active) {
-            (None, None) => false,
-            (Some(a), Some(b)) => !a.identical(b),
-            _ => true,
-        };
+        let changed = evidence(&self.state.checked) != evidence(&s.checked)
+            || match (&self.state.active, &s.active) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !a.identical(b),
+                _ => true,
+            };
         self.state = s.clone();
         if changed && !(0..self.draft.len()).any(|i| self.dirty(i)) {
             self.discard();
@@ -200,7 +222,10 @@ impl Desk {
         let wake = self.inspect_wake.clone();
         let tab = self.active();
         let row = &mut tab.parameters.rows[index];
-        if !tab.connected || row.busy() || (apply && !row.can_apply()) {
+        if !tab.connected
+            || row.busy()
+            || (apply && (!row.can_apply() || row.needs_refresh(&tab.work.session)))
+        {
             return;
         }
         let lifetime = Arc::downgrade(&tab.parameters.lifetime);
@@ -213,7 +238,10 @@ impl Desk {
         };
         let spec = row.spec.clone();
         let changes = row.changes();
-        let baseline = row.baseline.clone();
+        let baseline = row.baseline.clone().map(|value| Baseline {
+            value,
+            checked: row.checked.clone(),
+        });
         row.error = None;
         row.task = Some(cx.spawn_blocking(
             move || {

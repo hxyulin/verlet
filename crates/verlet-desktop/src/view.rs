@@ -131,6 +131,55 @@ fn state_cell(r: &Row) -> Element {
     }
 }
 
+fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: &crate::hardware::Board) -> Element {
+    use verlet_core::{elf::hex, probe::Health};
+    let Some(status) = tab.work.session.firmware_status() else {
+        return rxui::tooltip(
+            cx,
+            small("Firmware unverified").color(C::Warning),
+            "This attachment has no running build ID. Verify the selected image before editing.",
+        );
+    };
+    let boot = status
+        .observed
+        .filter(|f| f.boot_id != 0)
+        .map(|f| f.boot_id.to_string());
+    let (label, color) = match status.health {
+        Health::Matched if boot.is_none() => ("Build matched · boot unknown", C::Warning),
+        Health::Matched => ("Build matched", C::Success),
+        Health::Unavailable => ("Waiting for heartbeat", C::Warning),
+        Health::WrongFirmware => ("Wrong firmware", C::Danger),
+        Health::Restarted => ("Board restarted", C::Danger),
+        Health::Disconnected => ("Disconnected", C::Warning),
+    };
+    let path = board
+        .origins
+        .values()
+        .filter_map(|o| o.details.as_ref())
+        .filter(|d| d.identity == Some(status.expected))
+        .map(|d| &d.path)
+        .min()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let confirmed = status
+        .observed
+        .map(|f| hex(&f.build_id))
+        .unwrap_or_default();
+    let last = status.last_confirmed.map_or_else(
+        || "never".into(),
+        |t| format!("{} ms ago", t.elapsed().as_millis()),
+    );
+    rxui::tooltip(
+        cx,
+        small(label).color(color),
+        format!(
+            "{path}\nExpected  {}\nConfirmed  {confirmed}\nBoot  {}\nLast confirmed  {last}",
+            hex(&status.expected.build_id),
+            boot.as_deref().unwrap_or("unknown")
+        ),
+    )
+}
+
 fn status(row: &Row) -> String {
     if row.failure.is_some() {
         return "Failed".into();
@@ -479,6 +528,16 @@ impl View for Desk {
             );
         }
         let mut root = panel().background(C::Background);
+        if self.bench().is_some() || self.media.selected.is_some() || self.tabs.is_empty() {
+            top = top.child(
+                quiet("Parameter sets")
+                    .key("offline-sets")
+                    .on_click(cx.listener(|app, _, _| app.offline_sets.show = true)),
+            );
+            if self.offline_sets.show {
+                root = root.child(self.offline_sets_dialog(cx));
+            }
+        }
         if let Some(setup) = &self.setup {
             root = root.child(setup.dialog(cx));
         }
@@ -628,7 +687,7 @@ impl View for Desk {
                 bottom = bottom
                     .child(rule())
                     .child(small(format!("{mode}  ·  {speed} kHz")))
-                    .child(small("Firmware unverified").color(C::Warning));
+                    .child(firmware_status(cx, tab, board));
             }
             let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
             let missing = tab

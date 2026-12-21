@@ -7,18 +7,43 @@ use std::time::{Duration, Instant};
 
 use super::{AcquisitionPass, disconnected};
 use super::{Active, Claim, Live, SessionOwner, SessionState, Shared, SubscriptionId};
-use crate::probe::{Batch, Block, Memory, MemoryDevice, RamRead};
+use crate::probe::{
+    Batch, Block, BootCheck, FirmwareIdentity, Memory, MemoryDevice, RamRead, SdkPort,
+};
 use crate::provider::{Plan, Snapshot};
 use crate::{Error, Operation, Session, SourceError, Value};
 
 const MAX_PENDING: usize = 32;
 type Reply = Result<(u64, Arc<Value>), Error>;
-type TransferResult = Result<Vec<(u64, Arc<Value>)>, Error>;
+type Samples = Vec<(u64, Arc<Value>)>;
+type TransferResult = Result<Transfer, Error>;
+
+pub(super) enum Transfer {
+    Samples(Samples),
+    Parameter(crate::Observed, u32),
+    Written,
+}
+
+impl Transfer {
+    pub(super) fn samples(self) -> Samples {
+        let Self::Samples(samples) = self else {
+            unreachable!("read requests return samples")
+        };
+        samples
+    }
+}
 
 pub(super) enum Request {
     One(Snapshot),
     Write(u64, Value),
-    Parameter(crate::probe::SdkPort, crate::CapabilityId, f32, f32),
+    ReadParameter(SdkPort, FirmwareIdentity),
+    Parameter {
+        port: SdkPort,
+        id: crate::CapabilityId,
+        before: f32,
+        after: f32,
+        evidence: Option<(FirmwareIdentity, u32)>,
+    },
     Many(Batch, Vec<Snapshot>),
 }
 
@@ -31,6 +56,16 @@ pub(super) struct RequestQueue {
 }
 
 impl RequestQueue {
+    /// A queued edit has not reached the mailbox. A dropped in-flight sender
+    /// still means that submission may have happened.
+    pub(super) fn cancel_pending_edits(&self) {
+        for (request, reply) in &self.pending {
+            if let Request::Parameter { id, .. } = request {
+                let _ = reply.send(Err(Error::WriteCancelled(id.clone())));
+            }
+        }
+    }
+
     pub(super) fn submit(
         &mut self,
         request: Request,
@@ -71,6 +106,7 @@ struct Schedule {
 }
 
 enum Work {
+    Health,
     Request(Request),
     Poll(Poll),
 }
@@ -221,34 +257,83 @@ impl Interface {
 }
 
 impl Request {
-    fn run(self, shared: &Shared, memory: &mut dyn Memory) -> (Interface, TransferResult) {
+    fn run(self, session: &Session, memory: &mut dyn Memory) -> (Interface, TransferResult) {
+        let shared = &session.shared;
         match self {
-            Self::Parameter(port, id, before, after) => {
-                let result = port.apply(memory, before, after);
+            Self::ReadParameter(port, firmware) => {
+                if session.firmware_identity() != Some(firmware) {
+                    return (
+                        Interface::Usable,
+                        Err(Error::Source(SourceError::Gap(
+                            "firmware identity changed before parameter read".into(),
+                        ))),
+                    );
+                }
+                let result = port.observe(
+                    memory,
+                    BootCheck {
+                        session,
+                        expected: firmware,
+                    },
+                );
+                let interface = Interface::after(&result);
+                let result = result.map_err(Error::Source).and_then(|(value, revision)| {
+                    let time_us = shared.lock().live()?.driver.now();
+                    Ok(Transfer::Parameter(
+                        crate::Observed {
+                            clock: crate::ClockSource::Host,
+                            time_us,
+                            value: Value::F32(value),
+                        },
+                        revision,
+                    ))
+                });
+                (interface, shared.check_loss(result))
+            }
+            Self::Parameter {
+                port,
+                id,
+                before,
+                after,
+                evidence,
+            } => {
+                if evidence
+                    .is_some_and(|(firmware, _)| session.firmware_identity() != Some(firmware))
+                {
+                    return (Interface::Usable, Err(Error::WriteCancelled(id)));
+                }
+                let result = port
+                    .apply(
+                        memory,
+                        before,
+                        after,
+                        evidence.map(|(expected, rev)| (BootCheck { session, expected }, rev)),
+                    )
+                    .map_err(|error| error.into_error(id, session));
                 let interface = match &result {
-                    Ok(()) | Err(crate::CallError::Rejected(_)) => Interface::Usable,
+                    Ok(())
+                    | Err(
+                        Error::Call {
+                            cause: crate::CallError::Rejected(_),
+                            ..
+                        }
+                        | Error::Source(SourceError::Gap(_)),
+                    ) => Interface::Usable,
                     Err(_) => Interface::Reopen,
                 };
-                (
-                    interface,
-                    result.map(|()| Vec::new()).map_err(|cause| Error::Call {
-                        id,
-                        operation: Operation::Write,
-                        cause,
-                    }),
-                )
+                (interface, result.map(|()| Transfer::Written))
             }
             Self::Write(address, value) => {
                 // A store occupies one turn and is never part of a retry batch.
                 let result = memory.write(address, &value);
                 (
                     Interface::after(&result),
-                    result.map(|()| Vec::new()).map_err(Error::Source),
+                    result.map(|()| Transfer::Written).map_err(Error::Source),
                 )
             }
             Self::One(snapshot) => {
                 let (interface, value) = shared.observe_with(&snapshot, Operation::Read, memory);
-                (interface, value.map(|item| vec![item]))
+                (interface, value.map(|item| Transfer::Samples(vec![item])))
             }
             Self::Many(batch, snapshots) => {
                 let words = snapshots[0]
@@ -270,7 +355,7 @@ impl Request {
                         })
                         .collect()
                 });
-                (interface, shared.check_loss(result))
+                (interface, shared.check_loss(result).map(Transfer::Samples))
             }
         }
     }
@@ -328,11 +413,19 @@ impl SessionOwner {
         let wake = &shared.0.schedule;
         let mut state = shared.lock();
         loop {
-            match schedule.next(&mut state) {
+            state.live.as_ref()?;
+            let health = self.session.health_delay();
+            if health == Some(Duration::ZERO) {
+                return Some(Work::Health);
+            }
+            let delay = match schedule.next(&mut state) {
                 Step::Run(work) => return Some(work),
                 Step::Closed => return None,
-                Step::Wait(None) => state = wake.wait(state).expect("session state lock poisoned"),
-                Step::Wait(Some(delay)) => {
+                Step::Wait(delay) => delay.into_iter().chain(health).min(),
+            };
+            match delay {
+                None => state = wake.wait(state).expect("session state lock poisoned"),
+                Some(delay) => {
                     (state, _) = wake
                         .wait_timeout(state, delay)
                         .expect("session state lock poisoned");
@@ -344,10 +437,23 @@ impl SessionOwner {
     /// Run one turn and deliver its results outside the session lock.
     fn perform(&self, work: Work, memory: &mut dyn Memory, schedule: &mut Schedule) -> Interface {
         let shared = &self.session.shared;
+        if matches!(work, Work::Health) {
+            return Interface::after(&self.session.check_health(memory));
+        }
+        // Continue resolving deadlines as gaps while the heartbeat is stale.
+        // Do not issue transfers or leave interactive requests queued indefinitely.
+        let mut unavailable;
+        let memory = if self.session.identity_suspended() {
+            unavailable = Unavailable(SourceError::Gap("firmware identity unavailable".into()));
+            &mut unavailable as &mut dyn Memory
+        } else {
+            memory
+        };
         let poll = match work {
+            Work::Health => unreachable!(),
             Work::Poll(poll) => poll,
             Work::Request(request) => {
-                let (interface, result) = request.run(shared, memory);
+                let (interface, result) = request.run(&self.session, memory);
                 let mut state = shared.lock();
                 if let Some(reply) = state
                     .live
@@ -415,12 +521,34 @@ impl Memory for Unavailable {
 }
 
 impl Shared {
+    pub(crate) fn read_parameter(
+        &self,
+        port: SdkPort,
+        firmware: FirmwareIdentity,
+    ) -> Result<(crate::Observed, u32), Error> {
+        let mut state = self.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        let queue = live
+            .queue
+            .as_mut()
+            .ok_or(Error::InvalidMetadata("missing probe worker"))?;
+        let reply = queue.submit(Request::ReadParameter(port, firmware))?;
+        self.0.schedule.notify_one();
+        drop(state);
+        let Transfer::Parameter(observed, revision) =
+            reply.recv().map_err(|_| disconnected())??
+        else {
+            unreachable!("slot reads return the value and revision together")
+        };
+        Ok((observed, revision))
+    }
+
     /// A single queue slot can cover a group only if all words fit one turn.
     /// Otherwise the caller issues ordinary reads, leaving room for due polls.
     pub(crate) fn read_batch(
         &self,
         entries: &[(&Arc<super::Entry>, &crate::Binding)],
-    ) -> Option<TransferResult> {
+    ) -> Option<Result<Samples, Error>> {
         let mut state = self.lock();
         let live = state.live.as_mut()?;
         let queue = live.queue.as_mut()?;
@@ -450,7 +578,12 @@ impl Shared {
         };
         self.0.schedule.notify_one();
         drop(state);
-        Some(reply.recv().unwrap_or_else(|_| Err(disconnected())))
+        Some(
+            reply
+                .recv()
+                .unwrap_or_else(|_| Err(disconnected()))
+                .map(Transfer::samples),
+        )
     }
 
     fn observe_with(

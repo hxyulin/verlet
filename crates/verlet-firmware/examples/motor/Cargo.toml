@@ -15,6 +15,7 @@ mirrors = []
 # Not a default: the checked-in `motor` image stays as it was.
 parameters = []
 swd = []
+identity = ["swd"]
 
 [dependencies]
 verlet-firmware = { path = "../.." }

@@ -427,6 +427,10 @@ impl Shared {
         // Destructors can themselves detach watches or close the connection.
         drop(state);
         drop(stops);
+        #[cfg(feature = "probe-rs")]
+        if let Some(queue) = &live.queue {
+            queue.cancel_pending_edits();
+        }
         drop(live);
     }
 
@@ -458,6 +462,7 @@ impl Shared {
                 let (time_us, value) = reply
                     .recv()
                     .map_err(|_| disconnected())??
+                    .samples()
                     .pop()
                     .expect("one read");
                 return Ok((clock, time_us, value));
@@ -500,7 +505,7 @@ impl Shared {
         _guard: &WriteGuard<'_>,
         route: RouteId,
         value: Value,
-        _expected: Option<&Value>,
+        _expected: Option<&crate::ParameterSnapshot>,
     ) -> Result<Sent, Error> {
         let plan = self.plan(route)?;
         let (reply, dispatched_us, ticket) = match plan {
@@ -517,8 +522,17 @@ impl Shared {
                     (Plan::MemoryWrite(address), _, _) => {
                         worker::Request::Write(*address, value.clone())
                     }
-                    (Plan::ParameterWrite(port), Some(Value::F32(before)), Value::F32(after)) => {
-                        worker::Request::Parameter(*port, _guard.id.clone(), *before, *after)
+                    (Plan::ParameterWrite(port), Some(before), Value::F32(after)) => {
+                        let Value::F32(active) = before.value() else {
+                            return Err(Error::InvalidMetadata("expected f32 slot"));
+                        };
+                        worker::Request::Parameter {
+                            port: *port,
+                            id: _guard.id.clone(),
+                            before: *active,
+                            after: *after,
+                            evidence: before.evidence,
+                        }
                     }
                     _ => return Err(Error::InvalidMetadata("expected checked f32 parameter")),
                 };
@@ -535,6 +549,14 @@ impl Shared {
                 self.0.schedule.notify_one();
                 let reply = match receiver.recv() {
                     Ok(Ok(_)) => Ok(()),
+                    // SDK staging is reversible up to the submit store. A
+                    // preflight failure never enters the write journal.
+                    Ok(Err(error))
+                        if matches!(plan, Plan::ParameterWrite(_))
+                            && !matches!(error, Error::Call { .. }) =>
+                    {
+                        return self.check_loss(Err(error));
+                    }
                     Err(_) | Ok(Err(Error::Source(SourceError::Disconnected))) => {
                         Err(CallError::Disconnected)
                     }
@@ -571,7 +593,7 @@ impl Shared {
         self.finish_call(id, Operation::Invoke, invoke(value))
     }
 
-    fn plan(&self, route: RouteId) -> Result<Plan, Error> {
+    pub(crate) fn plan(&self, route: RouteId) -> Result<Plan, Error> {
         Ok(self.lock().live()?.plans[route.0].clone())
     }
 

@@ -141,10 +141,20 @@ pub struct Details {
     pub full: String,
     display: String,
     build_id: Option<String>,
-    fingerprint: String,
+    pub fingerprint: String,
+    pub identity: Option<verlet_core::Identity>,
 }
 
 impl Declaration {
+    pub fn probe_entry(&self, signal: super::MemorySignal, editable: bool) -> super::ProbeEntry {
+        let entry = if editable {
+            signal.into_debug_parameter()
+        } else {
+            signal.into()
+        };
+        entry.with_identity(self.details.as_ref().and_then(|d| d.identity))
+    }
+
     pub fn same_read(&self, other: &Self) -> bool {
         self.read == other.read
             && match (&self.memory, &other.memory) {
@@ -164,13 +174,25 @@ impl Declaration {
         }
     }
 
-    pub fn recording(&self) -> serde_json::Value {
+    pub fn recording(
+        &self,
+        firmware: Option<verlet_core::probe::FirmwareIdentity>,
+    ) -> serde_json::Value {
         let mut origin = match (&self.memory, &self.details) {
             (Memory::Elf(s), Some(d)) => {
                 let mut v = json!({"source":"elf","explicit_type":false,"match":"unverified",
                     "symbol_id":s.symbol_id.to_string(),"name":s.qualified,"member":s.member,
                     "full_path":d.full,"display_path":d.display,"declared_type":s.declared_type,
                     "artifact":{"sha256":d.fingerprint,"match":"unverified","build_id":d.build_id}});
+                if let Some(live) = firmware
+                    && d.identity
+                        .is_some_and(|expected| expected.build_id == live.build_id)
+                {
+                    v["match"] = json!("verified");
+                    v["artifact"]["match"] = json!("verified");
+                    v["artifact"]["boot_id"] =
+                        json!((live.boot_id != 0).then(|| live.boot_id.to_string()));
+                }
                 if !s.union_steps.is_empty() {
                     v["union_steps"] = json!(s.union_steps);
                 }
@@ -256,6 +278,7 @@ impl Image {
                 display: info.display_path,
                 build_id: artifact.build_id.as_deref().map(hex),
                 fingerprint: artifact.fingerprint(),
+                identity: artifact.identity(),
             }),
         })
     }

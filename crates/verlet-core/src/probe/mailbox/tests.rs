@@ -60,7 +60,13 @@ impl<'a> Board<'a> {
     }
 
     fn submit(&mut self, expected: f32, value: f32) -> Result<(), CallError> {
-        self.port.apply(&mut &mut *self, expected, value)
+        self.port
+            .apply(&mut &mut *self, expected, value, None)
+            .map_err(|error| match error {
+                ApplyError::Unsent(error) => failure(error),
+                ApplyError::Submitted(error) => error,
+                ApplyError::StaleBoot => panic!("v1 cannot reject a boot"),
+            })
     }
 }
 
@@ -261,3 +267,5 @@ fn raw_edits_cannot_alias_the_slot_or_mailbox_in_either_registration_order() {
         }
     }
 }
+
+mod checked;

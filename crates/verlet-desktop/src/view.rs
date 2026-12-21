@@ -1,5 +1,6 @@
 mod charts;
 mod playback;
+mod workspace;
 use crate::{
     Desk, Tab,
     charts::{Edit, SignalId},
@@ -113,7 +114,15 @@ impl View for Desk {
             .child(row().width(1.).height(22.).background(C::Divider));
         let mut tabs = grow(line().scroll_x());
         for (i, tab) in self.tabs.iter().enumerate() {
-            let title = format!("{}   /   {}", tab.work.session.target().id, tab.work.id);
+            let title = format!(
+                "{}   /   {}",
+                tab.work
+                    .charts
+                    .document
+                    .name()
+                    .unwrap_or(tab.work.session.target().id.as_str()),
+                tab.work.id
+            );
             let mut item = button(
                 line()
                     .child(dot(if tab.connected {
@@ -123,7 +132,7 @@ impl View for Desk {
                     }))
                     .child(label(title).font_size(12.)),
             )
-            .key(tab.work.id.to_string())
+            .key(format!("live-{i}"))
             .variant(ButtonVariant::Quiet)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
@@ -137,25 +146,36 @@ impl View for Desk {
             tabs = tabs.child(item);
         }
         for (i, file) in self.media.files.iter().enumerate() {
-            let mut item = quiet(format!("▷  {}", file.name))
-                .key(format!("file-{i}"))
-                .flex_shrink(0.)
-                .on_click(cx.listener(move |app, _, _| app.media.selected = Some(i)));
+            let mut item = quiet(format!(
+                "▷  {}",
+                file.charts.document.name().unwrap_or(&file.name)
+            ))
+            .key(format!("file-{i}"))
+            .flex_shrink(0.)
+            .on_click(cx.listener(move |app, _, _| app.media.selected = Some(i)));
             if self.media.selected == Some(i) {
                 item = item.background(C::RowSelected);
             }
             tabs = tabs.child(item);
         }
-        top = top.child(tabs).child(
-            quiet(if self.opening.is_some() {
-                "Opening…"
-            } else {
-                "Open MCAP"
-            })
-            .key("open-file")
-            .disabled(self.opening.is_some())
-            .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
-        );
+        top = top
+            .child(tabs)
+            .child(
+                quiet("Workspace")
+                    .key("workspace")
+                    .disabled(self.opening.is_some())
+                    .on_click(cx.listener(|app, _, _| app.dashboard.open = true)),
+            )
+            .child(
+                quiet(if self.opening.is_some() {
+                    "Opening…"
+                } else {
+                    "Open MCAP"
+                })
+                .key("open-file")
+                .disabled(self.opening.is_some())
+                .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
+            );
         #[cfg(any(feature = "mock", test))]
         {
             top = top.child(
@@ -182,6 +202,9 @@ impl View for Desk {
             );
         }
         let mut root = panel().background(C::Background);
+        if self.dashboard.open {
+            root = root.child(self.workspace_dialog(cx));
+        }
         if let Some(i) = self.media.selected {
             let file = &self.media.files[i];
             top = top.child(
@@ -204,6 +227,7 @@ impl View for Desk {
         }
         if let Some(tab) = self.tabs.get(self.current) {
             let sid = tab.work.id;
+            let shared = self.tabs.iter().filter(|t| t.work.id == sid).count() > 1;
             let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
             if self.media.job.is_none() {
                 top = top.child(
@@ -218,13 +242,20 @@ impl View for Desk {
                     quiet("Disconnect")
                         .key("disconnect")
                         .disabled(!tab.connected || capturing)
-                        .on_click(cx.listener(move |app, _, _| app.disconnect(sid))),
+                        .on_click(cx.listener(move |app, _, _| {
+                            if shared {
+                                app.dashboard.open = true;
+                                app.dashboard.disconnect = Some(sid);
+                            } else {
+                                app.disconnect(sid);
+                            }
+                        })),
                 )
                 .child(
                     icon_button(Icon::X)
                         .key("close")
-                        .disabled(capturing)
-                        .accessibility_label("Close session")
+                        .disabled(capturing && !shared)
+                        .accessibility_label("Close workspace")
                         .on_click(cx.listener(|app, _, _| app.close())),
                 );
             let main = split_column(tab.plots(cx), tab.table(cx))
@@ -232,7 +263,7 @@ impl View for Desk {
                 .min_first(230.)
                 .min_second(156.)
                 .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.console = e.position));
-            let mut body = grow(column().fill_width()).key(sid.to_string());
+            let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));
             if self.collapsed {
                 body = body.child(main);
             } else {
@@ -278,7 +309,7 @@ impl View for Desk {
                 }));
             }
             root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
-                if e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
+                if !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
                     let _=app.search_focus.focus(cx);
                     e.prevent_default();
                     e.stop_propagation();

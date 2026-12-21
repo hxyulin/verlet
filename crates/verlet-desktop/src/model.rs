@@ -165,8 +165,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(session: Session, pump: &Pump) -> Result<Self, String> {
-        let mut workspace = Self {
+    pub fn empty(session: Session) -> Result<Self, String> {
+        Ok(Self {
             id: session.id().ok_or("Expected a managed session")?,
             nodes: discover(&session),
             session,
@@ -177,7 +177,11 @@ impl Workspace {
             target_offset: 0,
             charts: Charts::default(),
             dragging: None,
-        };
+        })
+    }
+
+    pub fn new(session: Session, pump: &Pump) -> Result<Self, String> {
+        let mut workspace = Self::empty(session)?;
         for field in ["speed", "current"] {
             let index = workspace
                 .nodes

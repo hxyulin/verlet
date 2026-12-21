@@ -1,0 +1,57 @@
+# Proposed workspace format. Bind "motor" to the demo or a compatible recording.
+version = 1
+name = "Motor response"
+
+[sources.motor]
+target = "sim-1"
+
+[signals.speed]
+source = "motor"
+capability = "motor.state"
+select = [{ field = "speed" }]
+type = "f32"
+unit = "rad/s"
+clock = "target"
+rate_hz = 100
+binding = "telemetry"
+
+[signals.current]
+source = "motor"
+capability = "motor.state"
+select = [{ field = "current" }]
+type = "f32"
+unit = "A"
+clock = "target"
+rate_hz = 100
+binding = "telemetry"
+
+[derived.smooth]
+expression = "moving_mean(speed, 100ms)"
+
+[derived.ripple]
+expression = "speed - smooth"
+
+[time_groups.motor_time]
+span_us = 2000000
+
+[[charts]]
+id = "response"
+title = "Motor response"
+time_group = "motor_time"
+height = 2
+left = { unit = "rad/s", range = "auto" }
+right = { unit = "A", range = [0.0, 4.0] }
+traces = [
+  { signal = "speed", label = "Speed", axis = "left", color = "blue" },
+  { signal = "smooth", label = "Mean · 100 ms", axis = "left", style = "dashed" },
+  { signal = "current", label = "Current", axis = "right", color = "amber" },
+]
+
+[[charts]]
+id = "residual"
+title = "Speed residual"
+time_group = "motor_time"
+height = 1
+left = { unit = "rad/s", range = "symmetric" }
+traces = [{ signal = "ripple", axis = "left" }]
+measurements = [{ signal = "ripple", metrics = ["min", "max", "mean", "rms"] }]

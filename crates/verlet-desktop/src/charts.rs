@@ -6,10 +6,11 @@ use verlet_core::{ClockSource, Unit};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignalId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Left,
     Right,
@@ -29,7 +30,7 @@ pub struct Trace {
     pub side: Side,
     pub color: usize,
     pub label: String,
-    hidden: bool,
+    pub hidden: bool,
 }
 
 impl Trace {
@@ -132,6 +133,7 @@ pub struct Charts {
     layout: Layout,
     history: VecDeque<Layout>,
     next_id: usize,
+    pub document: crate::workspace::Document,
     pub cursor: Option<(ClockSource, f64, Option<ChartId>)>,
     pub menu: Option<Menu>,
     pub input: String,
@@ -158,6 +160,24 @@ pub enum Edit {
 }
 
 impl Charts {
+    pub fn restore(
+        charts: Vec<Chart>,
+        document: crate::workspace::Document,
+    ) -> Result<Self, String> {
+        let next_id = charts.len();
+        let layout = Layout {
+            charts,
+            maximized: None,
+        };
+        layout.check_limits()?;
+        Ok(Self {
+            layout,
+            document,
+            next_id,
+            ..Self::default()
+        })
+    }
+
     pub fn new(sources: impl IntoIterator<Item = Source>) -> Self {
         let mut charts = Self::default();
         for source in sources {

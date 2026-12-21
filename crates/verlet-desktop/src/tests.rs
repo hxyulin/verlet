@@ -14,7 +14,7 @@ fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
     .unwrap();
 }
 
-fn demo_desk() -> Desk {
+pub(crate) fn demo_desk() -> Desk {
     let runtime = Arc::new(Runtime::new());
     let session = open_demo(&runtime).unwrap();
     let pump = Pump::new(|| true).unwrap();
@@ -107,7 +107,11 @@ fn native_controls_and_charts() {
     let root = ui.entity().clone();
     ui.runtime().update(|cx| {
         root.update(cx, |desk, cx| {
-            desk.start_capture(desk.tabs[0].work.id, path.clone(), cx)
+            desk.start_capture(
+                desk.tabs[0].work.charts.document.token.clone(),
+                path.clone(),
+                cx,
+            )
         })
     });
     ui.render().unwrap();
@@ -340,7 +344,7 @@ fn zoom_anchors_the_cursor_and_pan_is_bounded_by_available_history() {
     assert_eq!(w.offset(clock), 0);
 }
 
-fn sample_file(path: &std::path::Path) {
+pub(crate) fn sample_file(path: &std::path::Path) {
     use verlet_recording::{Capture, Request};
     let mut desk = demo_desk();
     let capture = Capture::subscribe(

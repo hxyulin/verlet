@@ -212,6 +212,29 @@ impl<'a> Board<'a> {
         let mut series = Vec::new();
         for t in &c.traces {
             let signal = t.signal;
+            if let Some((name, reason)) = self.charts().document.missing.get(&signal) {
+                legend = legend.child(
+                    line()
+                        .height(26.)
+                        .flex_shrink(0.)
+                        .fill_width()
+                        .child(small(if t.label.is_empty() {
+                            name.clone()
+                        } else {
+                            t.label.clone()
+                        }))
+                        .child(grow(
+                            small(reason.clone())
+                                .color(C::Warning)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        ))
+                        .child(
+                            quiet("Rebind")
+                                .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
+                        ),
+                );
+                continue;
+            }
             let shown = c.visible(t);
             let name = if t.label.is_empty() {
                 self.name(signal)

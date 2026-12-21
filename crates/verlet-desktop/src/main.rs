@@ -5,6 +5,7 @@ mod model;
 mod plot;
 mod reader;
 mod view;
+mod workspace;
 
 use model::{Index, MAX_ROWS, Node, Workspace};
 use reader::Pump;
@@ -69,7 +70,9 @@ struct Tab {
 
 impl Tab {
     fn new(session: Session, pump: &Pump) -> Result<Self, String> {
-        let work = Workspace::new(session, pump)?;
+        Ok(Self::from_workspace(Workspace::new(session, pump)?))
+    }
+    fn from_workspace(work: Workspace) -> Self {
         let mut tab = Self {
             tree: tree(&work.nodes, ""),
             work,
@@ -84,8 +87,10 @@ impl Tab {
             read_task: None,
             error: None,
         };
-        tab.select(tab.work.rows[0].node);
-        Ok(tab)
+        if let Some(row) = tab.work.rows.first() {
+            tab.select(row.node);
+        }
+        tab
     }
 
     fn select(&mut self, index: Index) {
@@ -127,6 +132,7 @@ impl Tab {
 
 struct Desk {
     media: media::Media,
+    dashboard: workspace::Manager,
     tabs: Vec<Tab>,
     current: usize,
     runtime: Arc<Runtime>,
@@ -151,6 +157,7 @@ impl Desk {
             pump,
             tabs,
             media: media::Media::default(),
+            dashboard: workspace::Manager::default(),
             current: 0,
             opening: None,
             error: None,
@@ -191,7 +198,11 @@ impl Desk {
             let options = WatchOptions {
                 rate_hz: rate,
                 binding: tab.route.clone(),
-                clock: None,
+                clock: tab
+                    .work
+                    .row(index)
+                    .filter(|r| r.options.binding == tab.route)
+                    .and_then(|r| r.options.clock),
             };
             tab.work.watch(index, options, plot, &self.pump)
         })();
@@ -205,7 +216,7 @@ impl Desk {
         };
         let (id, path) = (signal.id.clone(), signal.selection.clone());
         let session = tab.work.session.clone();
-        let sid = tab.work.id;
+        let token = tab.work.charts.document.token.clone();
         tab.reading = None;
         tab.error = None;
         tab.read_task = Some(cx.spawn_blocking(
@@ -215,7 +226,10 @@ impl Desk {
                     .map(|r| format!("{}  ·  {} µs", r.value, r.time_us))
             },
             move |app, result, _| {
-                if let Some(tab) = app.tabs.iter_mut().find(|t| t.work.id == sid)
+                if let Some(tab) = app
+                    .tabs
+                    .iter_mut()
+                    .find(|t| Arc::ptr_eq(&t.work.charts.document.token, &token))
                     && tab.connected
                     && tab.selected == Some(index)
                 {
@@ -268,14 +282,14 @@ impl Desk {
     }
 
     fn disconnect(&mut self, sid: SessionId) {
-        if let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|t| t.work.id == sid && t.connected)
-        {
+        if !self.tabs.iter().any(|t| t.work.id == sid && t.connected) {
+            return;
+        }
+        let result = self.runtime.detach(sid);
+        for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
-            if let Err(e) = self.runtime.detach(sid) {
+            if let Err(e) = &result {
                 tab.error = Some(e.to_string());
             }
         }
@@ -283,7 +297,9 @@ impl Desk {
 
     fn close(&mut self) {
         let sid = self.active().work.id;
-        self.disconnect(sid);
+        if self.tabs.iter().filter(|t| t.work.id == sid).count() == 1 {
+            self.disconnect(sid);
+        }
         self.tabs.remove(self.current);
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
         self.refresh();
@@ -317,7 +333,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|e| ApplicationError::Native(e.into()))?;
             let root = cx.new(|_| desk);
             if let Some(path) = file {
-                root.update(cx, |app, cx| app.load_recording(path, cx));
+                root.update(cx, |app, cx| {
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+                    {
+                        app.load_dashboard(path, false, cx)
+                    } else {
+                        app.load_recording(path, cx)
+                    }
+                });
             }
             *model.borrow_mut() = Some(root.clone());
             cx.open_window(

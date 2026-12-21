@@ -1,0 +1,258 @@
+//! Portable dashboard data and the tab-local mapping to runtime catalogs.
+mod actions;
+mod binding;
+mod format;
+mod storage;
+#[cfg(test)]
+mod tests;
+use crate::{
+    Desk, MAX_ROWS, Tab, WatchOptions, Workspace,
+    charts::{Chart, ChartId, Charts, Side, SignalId, Trace},
+    media::Playback,
+};
+pub use actions::Manager;
+pub use binding::{Destination, Preview};
+use format::{Axis, COLORS, File, Origin, Panel, Placement, Request, TimeGroup};
+use indexmap::IndexMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use verlet_core::ClockSource;
+
+#[derive(Clone)]
+pub struct Loaded {
+    pub path: PathBuf,
+    text: String,
+    pub file: File,
+}
+
+#[derive(Default)]
+pub struct Document {
+    // Identity for asynchronous dialogs, independent of the shared session ID.
+    pub token: Arc<()>,
+    pub loaded: Option<Loaded>,
+    names: HashMap<SignalId, String>,
+    panels: HashMap<ChartId, String>,
+    pub missing: HashMap<SignalId, (String, String)>,
+    pub default_span: Option<u64>,
+}
+
+impl Document {
+    pub fn name(&self) -> Option<&str> {
+        self.loaded.as_ref().map(|l| l.file.name.as_str())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Active<'a> {
+    Live(&'a Workspace),
+    Replay(&'a Playback),
+}
+
+impl<'a> Active<'a> {
+    pub fn charts(self) -> &'a Charts {
+        match self {
+            Self::Live(w) => &w.charts,
+            Self::Replay(p) => &p.charts,
+        }
+    }
+    pub fn span(self) -> u64 {
+        match self {
+            Self::Live(w) => w.span,
+            Self::Replay(p) => p.span,
+        }
+    }
+
+    fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
+        let charts = self.charts();
+        let doc = &charts.document;
+        let original = doc.loaded.as_ref().map(|l| &l.file);
+        let source = original
+            .map_or("main", |f| f.sources.get_index(0).unwrap().0)
+            .to_owned();
+        let group = original
+            .map_or("time", |f| f.time_groups.get_index(0).unwrap().0)
+            .to_owned();
+        let mut origin = Origin::default();
+        let mut requests = IndexMap::new();
+        match self {
+            Self::Live(w) => {
+                origin.target = Some(w.session.target().id.to_string());
+                for row in &w.rows {
+                    let signal = w.nodes[row.node].signal.as_ref().unwrap();
+                    requests.insert(
+                        SignalId(row.node),
+                        Request::new(
+                            &signal.id,
+                            &signal.descriptor,
+                            signal.selection.iter().cloned(),
+                            row.clock,
+                            &row.options,
+                        ),
+                    );
+                }
+            }
+            Self::Replay(p) => {
+                origin.target = p.recording.streams().first().map(|s| s.target.to_string());
+                origin.start_ns = Some(p.recording.start_ns());
+                origin.recording = storage::relative_hint(path, &p.path);
+                for (i, track) in p.tracks.iter().enumerate() {
+                    let id = SignalId(i);
+                    let plotted = charts
+                        .list()
+                        .iter()
+                        .any(|c| c.traces.iter().any(|t| t.signal == id));
+                    // A live dashboard can include watch-table rows without
+                    // placements. Keep those requests through a replay edit.
+                    let prior = doc.names.get(&id).and_then(|n| original?.signals.get(n));
+                    let watch_only = doc.names.get(&id).is_some_and(|name| {
+                        original.is_some_and(|file| {
+                            file.signals.contains_key(name)
+                                && !file
+                                    .charts
+                                    .iter()
+                                    .flat_map(|c| &c.traces)
+                                    .any(|t| &t.signal == name)
+                        })
+                    });
+                    if plotted || watch_only {
+                        let mut request = p.request(track);
+                        if let Some(prior) = prior
+                            && prior.binding.is_none()
+                        {
+                            request.binding = None;
+                        }
+                        requests.insert(id, request);
+                    }
+                }
+            }
+        }
+        if let Some(f) = original {
+            for (&id, (key, _)) in &doc.missing {
+                if let Some(spec) = f.signals.get(key) {
+                    requests.insert(id, spec.clone());
+                }
+            }
+        }
+        let mut names = doc.names.clone();
+        let mut panels = doc.panels.clone();
+        let mut signals = IndexMap::new();
+        for (id, mut request) in requests {
+            request.source = source.clone();
+            let key = stable_key(&mut names, id, "signal");
+            signals.insert(key, request);
+        }
+        let mut list = vec![];
+        for c in charts.list() {
+            let axis = |t: &Trace| Axis {
+                unit: t.unit.as_ref().map(ToString::to_string),
+                range: "auto".into(),
+            };
+            let mut traces = vec![];
+            for t in &c.traces {
+                traces.push(Placement {
+                    signal: names.get(&t.signal).ok_or("Missing chart signal")?.clone(),
+                    label: t.label.clone(),
+                    axis: t.side,
+                    color: COLORS[t.color].into(),
+                    visible: !t.hidden,
+                });
+            }
+            list.push(Panel {
+                id: stable_key(&mut panels, c.id, "chart"),
+                title: c.title.clone(),
+                time_group: group.clone(),
+                height: c.height,
+                left: axis(c.axis(Side::Left).ok_or("Missing left axis")?),
+                right: c.axis(Side::Right).map(axis),
+                traces,
+            });
+        }
+        let name = original.map(|f| f.name.clone()).unwrap_or_else(|| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .trim_end_matches(".verlet")
+                .to_owned()
+        });
+        let initial = match self {
+            Self::Live(_) => 5_000_000,
+            Self::Replay(p) => p.recording.duration_us().clamp(100_000, 5_000_000),
+        };
+        let span_us = doc
+            .default_span
+            .unwrap_or_else(|| original.map_or(initial, |f| f.time_groups[0].span_us));
+        let file = File {
+            version: 1,
+            name,
+            sources: IndexMap::from([(source, origin)]),
+            signals,
+            time_groups: IndexMap::from([(group, TimeGroup { span_us })]),
+            charts: list,
+            extensions: original.map(|f| f.extensions.clone()).unwrap_or_default(),
+        };
+        file.validate()?;
+        Ok(Snapshot {
+            file,
+            names,
+            panels,
+        })
+    }
+}
+
+fn stable_key<K: Copy + Eq + std::hash::Hash>(
+    keys: &mut HashMap<K, String>,
+    id: K,
+    prefix: &str,
+) -> String {
+    if let Some(key) = keys.get(&id) {
+        return key.clone();
+    }
+    let mut n = keys.len() + 1;
+    while keys.values().any(|k| *k == format!("{prefix}_{n}")) {
+        n += 1;
+    }
+    let key = format!("{prefix}_{n}");
+    keys.insert(id, key.clone());
+    key
+}
+
+struct Snapshot {
+    file: File,
+    names: HashMap<SignalId, String>,
+    panels: HashMap<ChartId, String>,
+}
+
+impl Playback {
+    fn request(&self, t: &crate::media::Track) -> Request {
+        let s = &self.recording.streams()[t.stream];
+        Request::new(
+            &s.id,
+            &t.descriptor,
+            s.selection.iter().chain(&t.selection).cloned(),
+            s.clock,
+            &WatchOptions::new(s.rate_hz).binding(s.binding.clone()),
+        )
+    }
+}
+
+impl Desk {
+    pub fn board(&self) -> Option<Active<'_>> {
+        if let Some(i) = self.media.selected {
+            Some(Active::Replay(&self.media.files[i]))
+        } else {
+            self.tabs.get(self.current).map(|t| Active::Live(&t.work))
+        }
+    }
+    pub fn document_mut(&mut self) -> Option<&mut Document> {
+        if let Some(i) = self.media.selected {
+            Some(&mut self.media.files[i].charts.document)
+        } else {
+            self.tabs
+                .get_mut(self.current)
+                .map(|t| &mut t.work.charts.document)
+        }
+    }
+}

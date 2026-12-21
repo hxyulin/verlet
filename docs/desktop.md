@@ -22,7 +22,7 @@ as the CLI. It opens no USB devices. The two plots show fields from one
   Space toggles freeze when a plot has focus.
 - Toggle all placements of a signal with the eye button. Stop its reader with the square button.
   Remove the row with the cross. **Disconnect** retains the final history.
-  Closing a tab also frees its history.
+  Closing a tab releases its readers. Other tabs on the session keep running.
 
 Run the model and reader tests with `cargo test -p verlet-desktop --features mock`.
 The rendering and interaction test requires a GPU adapter and system fonts.
@@ -37,7 +37,7 @@ Choose **Record** in a live tab and select a new file. Verlet snapshots the
 active watch list, including hidden rows. You can change plots, edit watches
 and switch tabs during capture. Choose **Stop** in the session bar to finish
 the file. The square button on a row stops only its display reader. One capture
-can run at a time. Stop it before disconnecting or closing its source tab.
+can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
 Use **Open MCAP** or launch directly into a read-only file tab.
 
@@ -84,9 +84,18 @@ Chart edits never start or stop a reader. **Plot** in the live browser
 also creates a watch if needed. Removing the last placement keeps that
 watch. Removing a watch removes its traces from all charts and undo history.
 Each tab holds up to 32 charts, 64 placements, 32 visible signals and
-64 undo steps. Closing the tab discards its layout.
+64 undo steps. Save edits before closing the tab.
 
-The [workspace design](workspaces.md) covers saving and rebinding layouts.
+## Save and reopen a layout
+
+Choose **Workspace → Save as** to create a `.verlet.toml` file. To keep
+the current time span, choose **Use … as default view** before saving.
+Open the file with **Workspace → Open workspace** or pass it as the
+desktop argument. Select a session or recording, review the matches, then
+choose **Apply in new tab**. Unresolved signals keep their places. Choose
+**Rebind** to select compatible fields.
+
+See [persistent workspaces](workspaces.md) for matching rules and examples.
 The [chart design](charts.md) covers planned drag gestures, scale controls,
 measurements and derived signals.
 

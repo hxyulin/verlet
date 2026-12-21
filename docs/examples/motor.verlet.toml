@@ -1,4 +1,4 @@
-# Proposed workspace format. Bind "motor" to the demo or a compatible recording.
+# Raw signals. Bind "motor" to the demo or a compatible recording.
 version = 1
 name = "Motor response"
 
@@ -25,12 +25,6 @@ clock = "target"
 rate_hz = 100
 binding = "telemetry"
 
-[derived.smooth]
-expression = "moving_mean(speed, 100ms)"
-
-[derived.ripple]
-expression = "speed - smooth"
-
 [time_groups.motor_time]
 span_us = 2000000
 
@@ -40,18 +34,16 @@ title = "Motor response"
 time_group = "motor_time"
 height = 2
 left = { unit = "rad/s", range = "auto" }
-right = { unit = "A", range = [0.0, 4.0] }
+right = { unit = "A", range = "auto" }
 traces = [
   { signal = "speed", label = "Speed", axis = "left", color = "blue" },
-  { signal = "smooth", label = "Mean · 100 ms", axis = "left", style = "dashed" },
   { signal = "current", label = "Current", axis = "right", color = "amber" },
 ]
 
 [[charts]]
-id = "residual"
-title = "Speed residual"
+id = "speed"
+title = "Motor speed"
 time_group = "motor_time"
 height = 1
-left = { unit = "rad/s", range = "symmetric" }
-traces = [{ signal = "ripple", axis = "left" }]
-measurements = [{ signal = "ripple", metrics = ["min", "max", "mean", "rms"] }]
+left = { unit = "rad/s", range = "auto" }
+traces = [{ signal = "speed", axis = "left", color = "teal" }]

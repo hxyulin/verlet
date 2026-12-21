@@ -1,0 +1,265 @@
+//! The versioned, portable subset. No session, tree or stream indices cross this boundary.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, Selector, Unit};
+
+pub const COLORS: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub version: u32,
+    pub name: String,
+    pub sources: IndexMap<String, Origin>,
+    #[serde(default)]
+    pub signals: IndexMap<String, Request>,
+    pub time_groups: IndexMap<String, TimeGroup>,
+    #[serde(default)]
+    pub charts: Vec<Panel>,
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub extensions: toml::Table,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub target: Option<String>,
+    pub recording: Option<String>,
+    pub start_ns: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TimeGroup {
+    pub span_us: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub source: String,
+    pub capability: String,
+    #[serde(default)]
+    pub select: Vec<Step>,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub unit: Option<String>,
+    pub clock: String,
+    pub rate_hz: u32,
+    pub binding: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Field(String),
+    Index(usize),
+}
+
+impl From<&Selector> for Step {
+    fn from(s: &Selector) -> Self {
+        match s {
+            Selector::Field(f) => Self::Field(f.clone()),
+            Selector::Index(i) => Self::Index(*i),
+        }
+    }
+}
+
+impl Request {
+    pub fn new(
+        id: &CapabilityId,
+        desc: &Descriptor,
+        selection: impl Iterator<Item = Selector>,
+        clock: ClockSource,
+        options: &WatchOptions,
+    ) -> Self {
+        Self {
+            source: String::new(),
+            capability: id.to_string(),
+            select: selection.map(|s| Step::from(&s)).collect(),
+            ty: desc.ty.to_string(),
+            unit: desc.unit.as_ref().map(ToString::to_string),
+            clock: clock.to_string(),
+            rate_hz: options.rate_hz,
+            binding: options.binding.as_ref().map(ToString::to_string),
+        }
+    }
+    pub fn domain(&self) -> Result<ClockSource, String> {
+        match self.clock.as_str() {
+            "host" => Ok(ClockSource::Host),
+            "target" => Ok(ClockSource::Target),
+            _ => Err("expected host or target clock".into()),
+        }
+    }
+    pub fn options(&self) -> Result<WatchOptions, String> {
+        Ok(WatchOptions {
+            rate_hz: self.rate_hz,
+            binding: self
+                .binding
+                .as_deref()
+                .map(str::parse::<BindingId>)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+            clock: Some(self.domain()?),
+        })
+    }
+    fn validate(&self) -> Result<(), String> {
+        self.capability
+            .parse::<CapabilityId>()
+            .map_err(|e| e.to_string())?;
+        self.options()?;
+        self.unit
+            .as_deref()
+            .map(str::parse::<Unit>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if !matches!(
+            self.ty.as_str(),
+            "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "f32"
+        ) {
+            return Err("unknown scalar type".into());
+        }
+        if !(1..=MAX_RATE_HZ).contains(&self.rate_hz) {
+            return Err("invalid rate_hz".into());
+        }
+        if self
+            .select
+            .iter()
+            .any(|s| matches!(s,Step::Field(f) if f.trim().is_empty()))
+        {
+            return Err("empty field selector".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Panel {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub time_group: String,
+    pub height: u8,
+    pub left: Axis,
+    pub right: Option<Axis>,
+    pub traces: Vec<Placement>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Axis {
+    pub unit: Option<String>,
+    pub range: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub signal: String,
+    #[serde(default)]
+    pub label: String,
+    pub axis: Side,
+    pub color: String,
+    #[serde(default = "yes")]
+    pub visible: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+impl File {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: Self = toml::from_str(text).map_err(|e: toml::de::Error| e.to_string())?;
+        file.validate()?;
+        Ok(file)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!("Unsupported workspace version {}", self.version));
+        }
+        if self.sources.len() != 1 || self.time_groups.len() != 1 {
+            return Err("Version 1 needs one source and one time group".into());
+        }
+        if self.name.trim().is_empty()
+            || self
+                .sources
+                .keys()
+                .chain(self.time_groups.keys())
+                .chain(self.signals.keys())
+                .any(|s| s.trim().is_empty())
+        {
+            return Err("Empty workspace name or identifier".into());
+        }
+        if !(100_000..=10_000_000).contains(&self.time_groups[0].span_us) {
+            return Err("time_groups span_us must be 100000 through 10000000".into());
+        }
+        if self.signals.len() > 64
+            || self.charts.len() > 32
+            || self.charts.iter().map(|c| c.traces.len()).sum::<usize>() > 64
+        {
+            return Err("Workspace exceeds 32 charts, 64 signals or 64 traces".into());
+        }
+        for (name, s) in &self.signals {
+            if !self.sources.contains_key(&s.source) {
+                return Err(format!(
+                    "signals.{name} references unknown source {}",
+                    s.source
+                ));
+            }
+            s.validate().map_err(|e| format!("signals.{name}: {e}"))?;
+        }
+        let mut ids = HashSet::new();
+        let mut visible = HashSet::new();
+        for (i, c) in self.charts.iter().enumerate() {
+            let at = format!("charts[{i}] ({})", c.id);
+            if c.id.trim().is_empty() || !ids.insert(&c.id) {
+                return Err(format!("{at}: duplicate or empty chart ID"));
+            }
+            if !self.time_groups.contains_key(&c.time_group) || !(1..=4).contains(&c.height) {
+                return Err(format!("{at}: invalid time group or height"));
+            }
+            let mut seen = HashSet::new();
+            let mut clock = None;
+            for (j, t) in c.traces.iter().enumerate() {
+                let at = format!("{at}.traces[{j}]");
+                let s = self
+                    .signals
+                    .get(&t.signal)
+                    .ok_or_else(|| format!("{at}: unknown signal {}", t.signal))?;
+                if !seen.insert(&t.signal) || !COLORS.contains(&t.color.as_str()) {
+                    return Err(format!("{at}: duplicate signal or unknown color"));
+                }
+                if clock.replace(&s.clock).is_some_and(|prev| prev != &s.clock) {
+                    return Err(format!("{at}: mixed clock domains"));
+                }
+                let axis = match t.axis {
+                    Side::Left => Some(&c.left),
+                    Side::Right => c.right.as_ref(),
+                };
+                if axis.is_none_or(|a| a.unit != s.unit || a.range != "auto") {
+                    return Err(format!(
+                        "{at}: missing axis, unit mismatch or unsupported range"
+                    ));
+                }
+                if t.visible {
+                    visible.insert(&t.signal);
+                }
+            }
+            for side in [Side::Left, Side::Right] {
+                let count = c.traces.iter().filter(|t| t.axis == side).count();
+                let axis = if side == Side::Left {
+                    Some(&c.left)
+                } else {
+                    c.right.as_ref()
+                };
+                if axis.is_some_and(|a| count == 0 || (count > 1 && a.unit.is_none())) {
+                    return Err(format!("{at}: empty axis or shared unknown unit"));
+                }
+            }
+        }
+        if visible.len() > MAX_ROWS {
+            return Err("More than 32 visible signals".into());
+        }
+        Ok(())
+    }
+}

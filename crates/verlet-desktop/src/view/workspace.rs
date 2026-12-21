@@ -1,0 +1,327 @@
+use super::{C, Ui, grow, heading, line, quiet, small, spacer};
+use crate::{
+    Desk,
+    workspace::{Active, Destination, Preview},
+};
+use rxui::{
+    ButtonVariant, Element, IntoElement, Overlay, TextChangeEvent, TextOverflow, button, column,
+    modal, text_input,
+};
+
+impl Desk {
+    pub(super) fn workspace_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+        let state = &self.dashboard;
+        let busy = self.opening.is_some() || state.saving.is_some();
+        let title = if state.disconnect.is_some() {
+            "Disconnect session"
+        } else if state.rebind.is_some() {
+            "Rebind signal"
+        } else if state.preview.is_some() {
+            "Review bindings"
+        } else if state.loaded.is_some() {
+            "Choose source"
+        } else {
+            "Workspace"
+        };
+        let mut content = column().fill_width().padding(12.).gap(12.).child(
+            line()
+                .fill_width()
+                .child(heading(title))
+                .child(spacer())
+                .child(
+                    quiet("Close")
+                        .key("cancel-workspace")
+                        .disabled(busy)
+                        .on_click(cx.listener(|app, _, _| app.close_dashboard())),
+                ),
+        );
+        if let Some(sid) = state.disconnect {
+            content = content.child(small(format!(
+                "Session {sid} will stop in all of these tabs."
+            )));
+            for (i, t) in self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.work.id == sid)
+            {
+                content = content.child(small(format!(
+                    "{}   {}",
+                    i + 1,
+                    t.work.charts.document.name().unwrap_or("Untitled")
+                )));
+            }
+            content = content.child(button("Disconnect all").on_click(cx.listener(
+                move |app, _, _| {
+                    app.disconnect(sid);
+                    app.close_dashboard();
+                },
+            )));
+        } else if busy {
+            content = content.child(small(if state.saving.is_some() {
+                "Saving workspace…"
+            } else {
+                "Opening…"
+            }));
+        } else if let Some(review) = &state.preview {
+            content = content.child(self.review(cx, review));
+        } else if let Some(loaded) = &state.loaded {
+            let file = &loaded.file;
+            content = content
+                .child(heading(file.name.clone()))
+                .child(small(format!(
+                    "{} charts   ·   {} signals   ·   {}",
+                    file.charts.len(),
+                    file.signals.len(),
+                    file.sources[0].target.as_deref().unwrap_or("Any target")
+                )));
+            if let Some(source) = self.board() {
+                let (name, disabled) = match source {
+                    Active::Live(w) => (
+                        format!("Session {} / {}", w.session.target().id, w.id),
+                        !self.tabs[self.current].connected,
+                    ),
+                    Active::Replay(p) => (format!("Recording {}", p.name), false),
+                };
+                content = content.child(
+                    button(name)
+                        .key("bind-active")
+                        .disabled(disabled)
+                        .on_click(cx.listener(|app, _, _| app.preview_active())),
+                );
+            }
+            if let Some(path) = state.suggested.clone() {
+                content = content.child(
+                    button(format!(
+                        "Open {}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ))
+                    .on_click(
+                        cx.listener(move |app, _, cx| app.load_dashboard(path.clone(), true, cx)),
+                    ),
+                );
+            }
+            content = content.child(
+                button("Locate recording…")
+                    .key("locate-recording")
+                    .on_click(cx.listener(|app, _, cx| app.choose_dashboard(true, cx))),
+            );
+            #[cfg(any(feature = "mock", test))]
+            {
+                content = content.child(quiet("New demo session").key("bind-demo").on_click(
+                    cx.listener(|app, _, _| {
+                        let result = crate::open_demo(&app.runtime).and_then(|session| {
+                            app.dashboard.demo = session.id();
+                            crate::Workspace::empty(session).map(Destination::Live)
+                        });
+                        app.preview_source(result);
+                    }),
+                ));
+            }
+        } else {
+            if let Some(board) = self.board() {
+                let doc = &board.charts().document;
+                let path = doc.loaded.as_ref().map(|l| l.path.clone());
+                content = content.child(
+                    small(
+                        path.as_ref()
+                            .map_or_else(|| "Untitled".into(), |p| p.display().to_string()),
+                    )
+                    .text_overflow(TextOverflow::Ellipsis),
+                );
+                let mut controls = line()
+                    .fill_width()
+                    .child(
+                        button("Save")
+                            .key("save-workspace")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener({
+                                let path = path.clone();
+                                move |app, _, cx| {
+                                    if let Some(p) = &path {
+                                        app.save_dashboard(p.clone(), cx)
+                                    } else {
+                                        app.save_dashboard_as(cx)
+                                    }
+                                }
+                            })),
+                    )
+                    .child(
+                        quiet("Save as…")
+                            .key("save-as")
+                            .on_click(cx.listener(|app, _, cx| app.save_dashboard_as(cx))),
+                    );
+                if let Some(path) = path {
+                    controls = controls
+                        .child(quiet("Reload").on_click(cx.listener(move |app, _, cx| {
+                            app.load_dashboard(path.clone(), false, cx)
+                        })))
+                        .child(
+                            quiet("Rebind…")
+                                .disabled(
+                                    matches!(board, Active::Live(_))
+                                        && !self.tabs[self.current].connected,
+                                )
+                                .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
+                        );
+                }
+                let span = board.span().clamp(100_000, 10_000_000);
+                content = content.child(controls).child(
+                    quiet(format!("Use {:.3} s as default view", span as f64 / 1e6))
+                        .key("default-view")
+                        .on_click(cx.listener(move |app, _, _| {
+                            if let Some(d) = app.document_mut() {
+                                d.default_span = Some(span);
+                            }
+                            app.dashboard.message =
+                                Some("Default view updated. Save to keep it.".into());
+                        })),
+                );
+            }
+            content = content.child(
+                button("Open workspace…")
+                    .key("open-workspace")
+                    .on_click(cx.listener(|app, _, cx| app.choose_dashboard(false, cx))),
+            );
+        }
+        if let Some(message) = &state.message {
+            content = content.child(small(message.clone()).color(C::Text).selectable(true));
+        }
+        modal(content)
+            .key("dashboard")
+            .width(540.)
+            .on_dismiss(cx.listener(|app, _, _| {
+                if app.opening.is_none() && app.dashboard.saving.is_none() {
+                    app.close_dashboard();
+                }
+            }))
+    }
+
+    fn review(&self, cx: Ui<'_, '_>, review: &Preview) -> Element {
+        let mut body = column()
+            .fill_width()
+            .gap(8.)
+            .child(heading(review.loaded.file.name.clone()))
+            .child(small(review.target.name()));
+        let mut list = column().fill_width().max_height(300.).scroll_y().gap(4.);
+        if let Some(i) = self.dashboard.rebind {
+            let query = self.dashboard.query.to_lowercase();
+            body = body.child(
+                text_input(self.dashboard.query.clone())
+                    .placeholder("Search compatible fields")
+                    .fill_width()
+                    .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                        app.dashboard.query = e.value.clone()
+                    })),
+            );
+            if review.matches[i].choice.is_ok() {
+                list = list.child(
+                    quiet("Leave unresolved")
+                        .key("unbind")
+                        .fill_width()
+                        .on_click(cx.listener(move |app, _, _| {
+                            if let Some(p) = &mut app.dashboard.preview {
+                                p.matches[i].choice = Err("Skipped during binding".into());
+                            }
+                            app.dashboard.rebind = None;
+                        })),
+                );
+            }
+            let choices = review.alternatives(i);
+            if choices.is_empty() {
+                list = list.child(small("No other field matches the type, unit and clock."));
+            }
+            for c in choices
+                .into_iter()
+                .filter(|c| c.label.to_lowercase().contains(&query))
+                .take(64)
+            {
+                list = list.child(
+                    quiet(c.label.clone())
+                        .fill_width()
+                        .flex_shrink(0.)
+                        .on_click(cx.listener(move |app, _, _| {
+                            if let Some(p) = &mut app.dashboard.preview {
+                                p.matches[i].choice = Ok(c.clone());
+                            }
+                            app.dashboard.rebind = None;
+                        })),
+                );
+            }
+            return body.child(list).child(
+                quiet("Back").on_click(cx.listener(|app, _, _| app.dashboard.rebind = None)),
+            );
+        }
+        if let Destination::Replay(p) = &review.target
+            && review.loaded.file.sources[0]
+                .start_ns
+                .is_some_and(|ns| ns != p.recording.start_ns())
+        {
+            body = body.child(
+                small("This recording has a different start time. Apply as a new run.")
+                    .color(C::Warning),
+            );
+        }
+        for (i, ((name, request), m)) in review
+            .loaded
+            .file
+            .signals
+            .iter()
+            .zip(&review.matches)
+            .enumerate()
+        {
+            let (text, color) = match &m.choice {
+                Ok(c) => (&c.label, C::TextMuted),
+                Err(e) => (e, C::Warning),
+            };
+            list = list.child(
+                line()
+                    .fill_width()
+                    .flex_shrink(0.)
+                    .child(grow(
+                        column()
+                            .gap(2.)
+                            .child(
+                                small(format!(
+                                    "{name}   ·   {} {}   ·   {}",
+                                    request.ty,
+                                    request.unit.as_deref().unwrap_or(""),
+                                    request.clock
+                                ))
+                                .color(C::Text),
+                            )
+                            .child(
+                                small(text.clone())
+                                    .color(color)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    ))
+                    .child(
+                        quiet("Rebind")
+                            .key(format!("rebind-{i}"))
+                            .on_click(cx.listener(move |app, _, _| {
+                                app.dashboard.rebind = Some(i);
+                                app.dashboard.query.clear();
+                            })),
+                    ),
+            );
+        }
+        let missing = review.matches.iter().filter(|m| m.choice.is_err()).count();
+        body.child(list).child(
+            line()
+                .fill_width()
+                .child(quiet("Back").on_click(cx.listener(|app, _, _| {
+                    app.back_to_sources();
+                    app.dashboard.message = None;
+                })))
+                .child(spacer())
+                .child(small(format!("{missing} unresolved")))
+                .child(
+                    button("Apply in new tab")
+                        .key("apply-workspace")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|app, _, _| app.apply_workspace())),
+                ),
+        )
+    }
+}

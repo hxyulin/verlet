@@ -147,7 +147,12 @@ impl WatchOptions {
         self
     }
 
-    pub(crate) fn resolve<'a>(
+    /// Preview the route a watch would use from the capability's binding list.
+    /// This does not start a subscription or check a particular field selection.
+    ///
+    /// # Errors
+    /// Returns the same route, rate and clock errors as a watch request.
+    pub fn resolve<'a>(
         &self,
         id: &CapabilityId,
         bindings: &'a [Binding],

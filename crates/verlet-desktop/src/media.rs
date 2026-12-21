@@ -112,14 +112,14 @@ pub struct Media {
 
 impl Desk {
     pub fn save_dialog(&mut self, cx: &mut Context<'_, Self>) {
-        let sid = self.active().work.id;
+        let token = self.active().work.charts.document.token.clone();
         self.error = None;
         let dialog = FileDialog::new()
             .title("Record active watches")
             .filter("MCAP", ["mcap"])
             .file_name("capture.mcap");
         match cx.save_file(dialog, move |app, result, cx| match result {
-            Ok(Some(path)) => app.start_capture(sid, path, cx),
+            Ok(Some(path)) => app.start_capture(token, path, cx),
             Err(e) => app.error = Some(e.to_string()),
             _ => {}
         }) {
@@ -128,11 +128,15 @@ impl Desk {
         }
     }
 
-    pub fn start_capture(&mut self, sid: SessionId, mut path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn start_capture(&mut self, token: Arc<()>, mut path: PathBuf, cx: &mut Context<'_, Self>) {
         if self.media.job.is_some() {
             return;
         }
-        let Some(tab) = self.tabs.iter().find(|t| t.work.id == sid && t.connected) else {
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| Arc::ptr_eq(&t.work.charts.document.token, &token) && t.connected)
+        else {
             return;
         };
         if path.extension().is_none() {
@@ -233,9 +237,10 @@ pub enum Step {
 
 pub struct Playback {
     pub name: String,
-    pub recording: Recording,
+    pub path: PathBuf,
+    pub recording: Arc<Recording>,
     pub tracks: Vec<Track>,
-    by_stream: Vec<Vec<usize>>,
+    by_stream: Arc<[Vec<usize>]>,
     pub search: String,
     pub charts: Charts,
     pub speed: f64,
@@ -250,11 +255,23 @@ pub struct Playback {
 impl Playback {
     pub fn open(path: &Path) -> Result<Self, String> {
         let recording = Recording::open(path).map_err(|e| e.to_string())?;
-        let mut tracks = vec![];
         let mut by_stream = vec![vec![]; recording.streams().len()];
         for (index, event) in recording.seek(0).iter().enumerate() {
             by_stream[event.stream].push(index);
         }
+        Self::from_recording(path, Arc::new(recording), by_stream.into())
+    }
+
+    pub fn another_view(&self) -> Result<Self, String> {
+        Self::from_recording(&self.path, self.recording.clone(), self.by_stream.clone())
+    }
+
+    fn from_recording(
+        path: &Path,
+        recording: Arc<Recording>,
+        by_stream: Arc<[Vec<usize>]>,
+    ) -> Result<Self, String> {
+        let mut tracks = vec![];
         let mut budget = 4096;
         for (index, s) in recording.streams().iter().enumerate() {
             let mut name = s.path.clone();
@@ -277,6 +294,7 @@ impl Playback {
         let span = end.clamp(100_000, 5_000_000);
         let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
         let mut playback = Self {
+            path: path.to_owned(),
             name: path
                 .file_name()
                 .unwrap_or_default()

@@ -1,6 +1,7 @@
 //! Host-side calculations shared by desktop views and headless callers.
 
 pub mod derived;
+pub mod trials;
 pub use verlet_inspect::snapshot;
 
 /// Maximum retained observations per desktop history, including warm-up.

@@ -6,6 +6,7 @@ pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;
 mod menus;
+mod reference;
 mod rig;
 mod snapshot;
 mod states;
@@ -606,6 +607,7 @@ impl<'a> Board<'a> {
             }
             legend = legend.child(entry);
         }
+        series.extend(self.reference_series(c, cx));
         let mut plot = Plot::new(
             series,
             window,
@@ -748,7 +750,13 @@ impl<'a> Board<'a> {
         );
         let ticks = ticks(window).padding_left(76.).padding_right(76.);
         let pins = self.pins(c, view, cx);
-        let extra = if offsets.is_empty() { 0. } else { 18. };
+        let trials = self.trial_strip(c, cx);
+        let extra = if offsets.is_empty() { 0. } else { 18. }
+            + if trials.is_some() {
+                reference::STRIP
+            } else {
+                0.
+            };
         let mut chart = column()
             .fill_width()
             .flex_grow(f32::from(c.height))
@@ -764,7 +772,10 @@ impl<'a> Board<'a> {
                     .selectable(true),
             );
         }
-        let chart = chart.child(body).child(ticks);
+        let mut chart = chart.child(body).child(ticks);
+        if let Some(trials) = trials {
+            chart = chart.child(trials);
+        }
         let mut footer = line()
             .height(30.)
             .fill_width()

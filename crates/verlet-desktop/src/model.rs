@@ -209,6 +209,7 @@ pub struct Workspace {
     pub host_offset: u64,
     pub target_offset: u64,
     pub charts: Charts,
+    pub compare: crate::reference::Compare,
     pub dragging: Option<u64>,
 }
 
@@ -225,6 +226,7 @@ impl Workspace {
             host_offset: 0,
             target_offset: 0,
             charts: Charts::default(),
+            compare: Default::default(),
             dragging: None,
         })
     }
@@ -263,6 +265,7 @@ impl Workspace {
             )?;
         }
         workspace.charts = Charts::new(workspace.rows.iter().map(|r| workspace.source(r)));
+        crate::reference::Compare::watch(&mut workspace, pump)?;
         Ok(workspace)
     }
 

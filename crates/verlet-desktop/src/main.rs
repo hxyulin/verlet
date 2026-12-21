@@ -9,6 +9,7 @@ mod model;
 mod parameters;
 mod plot;
 mod reader;
+mod reference;
 mod rig;
 mod sharing;
 mod states;
@@ -386,7 +387,8 @@ impl Desk {
                         .and_then(|s| s)
                         .and_then(|session| {
                             let sid = session.id().expect("managed demo");
-                            if app.count() + 2 > MAX_ROWS {
+                            // Tune also watches four fields of trial evidence.
+                            if app.count() + if tuning { 6 } else { 2 } > MAX_ROWS {
                                 let _ = app.runtime.detach(sid);
                                 return Err("Remove watches before opening another demo".into());
                             }

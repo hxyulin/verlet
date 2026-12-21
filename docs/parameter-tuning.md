@@ -18,7 +18,8 @@ cargo run --locked -p verlet-desktop --features mock
    alone. **Discard** resets the draft to the last observed value.
 3. Choose **Apply**. Verlet sends one complete record. **Verified** means
    the target acknowledged it and a fresh read matched both gains. Watch
-   the next complete step to see the change in overshoot.
+   the next complete step to see the change in overshoot, or
+   [pin a trial](#compare-with-a-pinned-trial) first to measure it.
 4. **Restore previous** stages the entire configuration from before the
    last acknowledged write. Review both fields and choose **Apply** to send it.
 
@@ -33,6 +34,64 @@ its own draft. If a sibling field changed, **Rebase** keeps your edits and
 takes untouched values from the latest record. If both writers edited the
 same field, choose **Keep draft** or **Use active** for it. Review the result
 before applying. **Discard** accepts the whole active record.
+
+## Compare with a pinned trial
+
+A trial is one run from rest, 1.5 seconds long. The strip under the speed
+chart measures the latest complete trial. The Tune tab watches four more
+fields of `motor.state` for it at 100 Hz, without plotting them.
+
+1. Wait for the **Latest** row. The trial that was running when the tab
+   opened has no observed start, so the first row appears after 3 seconds.
+2. Choose **Pin trial**. The desktop copies the latest complete trial. It
+   draws the copy in gray from the start of every trial that follows.
+3. Change `kp` to 1.8 and choose **Apply**. The strip reports the running
+   trial as skipped because its gains changed. The next whole trial fills
+   the **Latest** row, at most 3 seconds after the write.
+4. Compare the two rows. Overshoot falls from 15.31% to 0.46% and settling
+   from 1050 ms to 360 ms. Rise time stays near 220 ms.
+5. Choose **Unpin** to remove the reference. Pin again to replace it.
+
+| Column | Definition |
+| --- | --- |
+| Gains | The pair that computed the trial's first tick, as the target reported it |
+| Rise | Time from 10% to 90% of the step, between linearly interpolated crossings |
+| Overshoot | Excursion past the command as a percentage of the step |
+| Peak | Value and offset of the first extreme sample |
+| Settling | Offset of the first sample from which all stay within 2% of the step. The last tenth of the trial must qualify |
+| Steady error | Command minus the mean of the last tenth of the trial, once settled |
+| RMS error | Root mean square of command minus speed, one weight per sample |
+| IAE | Trapezoidal integral of the absolute error, in rad |
+
+The step runs from the trial's first sample to the command. A dash means
+the samples cannot support the value. Weak gains that never reach 90% have
+no rise time. With both gains at zero the speed stays flat, and the trial
+still counts.
+
+Both rows measure the same span of source time from their own first
+sample. If the trials differ in length by more than one sample, the strip
+says how much of them it compared. Nothing is resampled or filled in.
+
+Only complete trials are pinned or compared. A trial is excluded when
+
+- the history holds no sample of the trial before it, or no later trial
+  has started
+- a sample is missing or invalid, a sequence number skips or a timestamp
+  repeats, in any of the six fields
+- the target reported a gain change at or before one of its samples
+- the command moved
+
+A trial starts somewhere in the sample interval before its first sample,
+10 ms at 100 Hz. That shifts every offset by up to 10 ms. It also moves
+the baseline: a trial sampled 7 ms late starts from 0.18 rad/s and reads
+15.6% overshoot.
+
+The reference belongs to its tab. It outlives the 10 second chart history.
+A frozen chart keeps the strip and the overlay at the frozen samples.
+Closing the tab drops the reference. Saved workspaces, shared snapshots,
+the CLI and MCP do not include it. Pinning sends nothing to the target.
+Hiding the speed trace or removing one of the six `motor.state` watches
+hides the strip.
 
 ## Shared desktop, CLI and MCP
 
@@ -131,10 +190,29 @@ by `(clamped_u − speed) × dt / 0.2`. A write finishes elapsed ticks with the
 old pair. Each new trial resets speed and the integrator. Extra subscribers
 and UI redraws cannot advance target time.
 
+Each `motor.state` observation carries the evidence for its own tick on
+the target clock.
+
+| Field | Meaning |
+| --- | --- |
+| `trial` | Counter that rises by one at each reset |
+| `trial_kp`, `trial_ki` | The pair that computed the trial's first tick |
+| `gains_changed` | True from the first tick that another pair computed, until the reset |
+
+The desktop reads which gains produced a trial from these fields. It keeps
+no record of its own writes for this, so a write from the CLI, MCP or
+another tab is attributed the same way. A sampler that runs behind a write
+still sees the old pair's ticks as unchanged. Writing the first pair back
+leaves the flag set. A write on the final tick changes no tick of that
+trial. A write after the last 100 Hz sample of a trial leaves that trial's
+samples clean, and the next trial reports the new pair as its own.
+
 The regression test samples before each update for 1,500 ticks. With
 `ki = 10`, increasing `kp` from 0.5 to 1.8 reduces overshoot from 15.32% to
 0.46% and RMS tracking error from 2.59 to 1.89 rad/s in this model. Desktop
-plots sample at 100 Hz and can miss peaks between observations.
+plots sample at 100 Hz and can miss peaks between observations. The strip
+measures those 150 samples per trial. It reads 15.31% and 0.46%, with RMS
+errors of 2.65 and 1.97 rad/s.
 
 ## Recording and firmware
 
@@ -150,10 +228,9 @@ current MEM-AP bindings remain read-only.
 
 ## Future work
 
-- Pin a complete reference trial, align another on the same target event
-  and compare equal source-time windows. Exclude incomplete trials and
-  windows spanning a gain change. Retain reference data independently of
-  short-lived inspection captures.
+- Compare trials on real targets, in replay and from the CLI and MCP.
+  Align on a target event with an exact timestamp. Keep several references
+  and save them.
 - Show write markers in desktop replay and distinguish confirmed application
   times from host observations.
 - Connect the host to the firmware queue and support replacing both gains

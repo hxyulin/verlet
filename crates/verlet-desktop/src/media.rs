@@ -551,11 +551,17 @@ impl Playback {
         self.project(track, window, true)
     }
 
-    fn project(&self, track: &Track, window: Window, bracket: bool) -> Snapshot {
+    pub fn track_range(&self, track: &Track, window: Window) -> std::ops::Range<usize> {
         let all = self.recording.seek(0);
         let indices = &self.by_stream[track.stream];
         let start = indices.partition_point(|&i| time(&all[i].observation) < window.start);
         let end = indices.partition_point(|&i| time(&all[i].observation) <= window.at(1.));
+        start..end
+    }
+
+    fn project(&self, track: &Track, window: Window, bracket: bool) -> Snapshot {
+        let indices = &self.by_stream[track.stream];
+        let std::ops::Range { start, end } = self.track_range(track, window);
         let pad = usize::from(bracket);
         let indices = &indices
             [start.saturating_sub(pad)..(end + pad).min(indices.len()).min(start + LIMIT + pad)];

@@ -106,17 +106,18 @@ service, `verletd`, will host the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
 sockets on macOS and Linux and named pipes on Windows.
 
-### Proposed agent access
+### Desktop snapshots and proposed agent access
 
-Start with a read-only snapshot of the selected desktop tab. A user asking
-“why is this chart flat?” needs the displayed time range, freeze or replay
-state, trace visibility, units, sample times and gaps. A fresh target read
-cannot describe a frozen chart. Include the capture time and distinguish
-the displayed samples from the latest live values.
+The [desktop snapshot](desktop.md#share-a-desktop-snapshot) reports what a
+tab displays, including the difference between frozen traces and the latest
+watch values. Each open view has its own opaque ID, even when two tabs
+share a session. The in-process reader resolves that ID after a tab switch
+and rejects a closed view. Background views can retain older readings.
+The clipboard action requires the view to still be selected.
 
-- The desktop owns view state. Give each open tab an opaque, instance-scoped
-  handle. Resolve requests against that handle even if the user switches
-  tabs. Reject stale handles. Keep chart edits and navigation in the desktop.
+Future clients should follow these rules.
+
+- Keep chart edits and navigation in the desktop.
 - The [runtime](runtime.md) owns acquisition. A desktop snapshot reads
   existing history without attaching, changing the polling rate or creating
   a watch. Bound history queries by time and sample count. Report gaps,

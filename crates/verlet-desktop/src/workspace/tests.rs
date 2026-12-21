@@ -279,6 +279,24 @@ fn native_controls_for_workspaces() {
     };
     assert!(ui.click("workspace").unwrap());
     assert!(ui.element("save-workspace").unwrap().is_some());
+    let published = rxui::AccessKitTree::new()
+        .update(ui.ui(), "Verlet", 1.)
+        .unwrap()
+        .unwrap();
+    assert!(
+        published
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Copy snapshot")
+                && node.supports_action(rxui::accesskit::Action::Click))
+    );
+    assert!(
+        !published
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Disconnect")
+                && node.supports_action(rxui::accesskit::Action::Click))
+    );
     assert_eq!(
         ui.semantics("appearance-System").unwrap().unwrap().checked,
         Some(rxui::Checked::True)
@@ -485,6 +503,14 @@ fn missing_driver_keeps_all_results_and_one_rebind_repairs_the_chain() {
     assert_eq!(w.charts.missing(ripple).unwrap().0, "speed");
     assert!(w.charts.driver(ripple).is_none());
     assert!(!w.charts.prepare(|_| panic!("must not read missing driver")));
+    let snapshot = desk
+        .desktop_snapshot(desk.selected_view_id().unwrap())
+        .unwrap();
+    assert_eq!(snapshot.formulas.len(), 2);
+    let trace = &snapshot.charts[1].traces[0];
+    assert_eq!(trace.key, "ripple");
+    assert!(trace.unavailable.as_ref().unwrap().contains("speed"));
+    assert!(trace.window.is_none());
     desk.rebind_workspace();
     let preview = desk.dashboard.preview.as_mut().unwrap();
     assert_eq!(preview.loaded.file.derived.len(), 2);

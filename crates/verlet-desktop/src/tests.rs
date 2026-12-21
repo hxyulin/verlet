@@ -69,6 +69,11 @@ fn native_controls_and_charts() {
     assert!(ui.click("cancel-formula").unwrap());
     assert!(ui.click("measure").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
+    let snapshot = ui.read(|d| d.desktop_snapshot(d.selected_view_id().unwrap()).unwrap());
+    assert_eq!(
+        snapshot.selection.unwrap().cursors_us.map(|t| t.0),
+        ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at)
+    );
     assert!(ui.click("handle-A").unwrap());
     let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
     key(&mut ui, rxui::KeyboardKey::ArrowRight);
@@ -789,6 +794,24 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
             );
         }
     }
+    let mut desk = demo_desk();
+    desk.media.files.push(file);
+    desk.media.selected = Some(0);
+    let snapshot = desk
+        .desktop_snapshot(desk.selected_view_id().unwrap())
+        .unwrap();
+    assert_eq!(snapshot.formulas[1].expression, "speed - smooth");
+    let trace = snapshot
+        .charts
+        .iter()
+        .flat_map(|c| &c.traces)
+        .find(|t| t.key == "ripple")
+        .unwrap();
+    let readout = trace.window.as_ref().unwrap().displayed.as_ref().unwrap();
+    assert_eq!(readout.time_us, 120_000);
+    assert!(
+        matches!(readout.event, verlet_desktop::snapshot::Event::Sample { value: verlet_desktop::snapshot::Scalar::F64(v), .. } if Ok(Number::Float(v)) == reference["ripple"][12].value)
+    );
 }
 
 #[test]

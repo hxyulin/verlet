@@ -126,6 +126,7 @@ impl Loaded {
 }
 
 pub struct Bench {
+    pub view_id: verlet_desktop::snapshot::ViewId,
     pub loaded: Loaded,
     pub images: IndexMap<String, Result<Arc<Image>, String>>,
     pub rows: Vec<Row>,
@@ -236,6 +237,7 @@ impl Bench {
             })
             .collect();
         Self {
+            view_id: Default::default(),
             loaded,
             images: IndexMap::new(),
             rows,
@@ -287,6 +289,7 @@ impl Bench {
             })
             .collect();
         Ok(Self {
+            view_id: Default::default(),
             loaded,
             images,
             rows,

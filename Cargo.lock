@@ -3998,6 +3998,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
@@ -4041,6 +4042,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_parser",
+ "uuid",
  "verlet-core",
  "verlet-recording",
 ]

@@ -6,6 +6,7 @@ mod formula;
 mod measure;
 mod menus;
 mod rig;
+mod snapshot;
 mod states;
 use super::{
     C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style, toggle,
@@ -72,6 +73,12 @@ impl Desk {
 pub(super) enum Board<'a> {
     Live(&'a Workspace),
     Replay(&'a Playback, u64),
+}
+
+struct ChartCursor {
+    hover: Option<f64>,
+    pinned: Option<u64>,
+    at: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,6 +353,40 @@ impl<'a> Board<'a> {
         root
     }
 
+    fn inspection(self, clock: ClockSource, view: Viewport) -> ChartCursor {
+        let window = view.window;
+        let hover = self
+            .charts()
+            .cursor
+            .filter(|(domain, _, isolated)| *domain == clock && *isolated == view.isolated)
+            .map(|(_, x, _)| x);
+        let pinned = self.pinned(clock).filter(|&us| window.contains(us));
+        ChartCursor {
+            hover,
+            pinned,
+            at: hover.map(|x| window.at(x)).or(pinned),
+        }
+    }
+
+    fn readout<'h>(
+        self,
+        data: &'h History,
+        view: Viewport,
+        inspected: Option<u64>,
+    ) -> Option<Event<'h>> {
+        let events = visible(data, view.window);
+        match (inspected, self) {
+            (Some(us), _) => nearest(data.events(), us),
+            (_, Self::Live(_)) => events.iter().next_back(),
+            (_, Self::Replay(..)) => view.playhead.and_then(|us| {
+                events
+                    .partition(|t| t <= us)
+                    .checked_sub(1)
+                    .and_then(|i| events.get(i))
+            }),
+        }
+    }
+
     fn chart(
         self,
         cx: Ui<'_, '_>,
@@ -357,13 +398,11 @@ impl<'a> Board<'a> {
         let id = c.id;
         let clock = c.clock;
         let window = view.window;
-        let hover = self
-            .charts()
-            .cursor
-            .filter(|(domain, _, isolated)| *domain == clock && *isolated == view.isolated)
-            .map(|(_, x, _)| x);
-        let pinned = self.pinned(clock).filter(|&us| window.contains(us));
-        let inspected = hover.map(|x| window.at(x)).or(pinned);
+        let ChartCursor {
+            hover,
+            pinned,
+            at: inspected,
+        } = self.inspection(clock, view);
         let cursor = hover
             .or(pinned.map(|us| (us - window.start) as f64 / window.span as f64))
             .or_else(|| {
@@ -484,17 +523,7 @@ impl<'a> Board<'a> {
             }
             if shown {
                 let data = self.history(signal, window);
-                let events = visible(&data, window);
-                let event = match (inspected, self) {
-                    (Some(us), _) => nearest(data.events(), us),
-                    (_, Self::Live(_)) => events.iter().next_back(),
-                    (_, Self::Replay(..)) => view.playhead.and_then(|us| {
-                        events
-                            .partition(|t| t <= us)
-                            .checked_sub(1)
-                            .and_then(|i| events.get(i))
-                    }),
-                };
+                let event = self.readout(&data, view, inspected);
                 let waiting = data.waiting();
                 let incomplete = self.charts().incomplete(signal);
                 let state = match event {

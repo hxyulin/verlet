@@ -250,6 +250,7 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
     d.add_signal();
     let first = d.setup.take().unwrap().image.unwrap();
     fs::write(dir.path().join("app.elf"), [ELF, &[0]].concat()).unwrap();
+    let first_id = d.selected_view_id().unwrap();
     let mut other = Bench::open(l).unwrap();
     for i in 0..2 {
         other.accept(i);
@@ -258,7 +259,23 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
         other.apply_edit().unwrap();
     }
     d.show_bench(other);
+    let offline = d.selected_view_id().unwrap();
+    let preview = d.desktop_snapshot(offline).unwrap();
+    assert!(matches!(
+        preview.source,
+        verlet_desktop::snapshot::Source::Offline {
+            ready: 2,
+            total: 2,
+            ..
+        }
+    ));
+    assert!(preview.charts.is_empty());
     d.reuse_bench(id).unwrap();
+    assert!(d.desktop_snapshot(offline).is_err());
+    let second_id = d.selected_view_id().unwrap();
+    assert_ne!(first_id, second_id);
+    assert!(!d.desktop_snapshot(first_id).unwrap().selected);
+    assert!(d.desktop_snapshot(second_id).unwrap().selected);
     d.add_signal();
     let second = d.setup.take().unwrap().image.unwrap();
     assert_ne!(first.label(), second.label());

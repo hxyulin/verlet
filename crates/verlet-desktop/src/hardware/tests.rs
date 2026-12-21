@@ -458,6 +458,34 @@ fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
     desk.runtime.shutdown().unwrap();
 }
 
+// Exercise AccessKit's actual action translation, including Click on tree items.
+fn access_action(
+    ui: &mut rxui::TestUi<Desk>,
+    label: &str,
+    action: rxui::accesskit::Action,
+    data: Option<rxui::accesskit::ActionData>,
+) -> bool {
+    use rxui::accesskit::{ActionRequest, TreeId};
+    ui.prepare().unwrap();
+    let mut tree = rxui::AccessKitTree::new();
+    let snapshot = tree.update(ui.ui(), "Verlet", 1.).unwrap().unwrap();
+    let mut matches = snapshot.nodes.iter().filter(|(_, n)| {
+        n.supports_action(action) && n.label().is_some_and(|s| s.ends_with(label))
+    });
+    let target_node = matches
+        .next()
+        .unwrap_or_else(|| panic!("No {action:?} on {label}"))
+        .0;
+    assert!(matches.next().is_none(), "Ambiguous control {label}");
+    let request = ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data,
+    };
+    ui.semantic_action(tree.action(request).unwrap()).unwrap()
+}
+
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_symbol_sidebar_and_bulk_review() {
@@ -465,7 +493,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         Checked, KeyboardKey, SemanticAction, SemanticRole, TestUi, drawing::GraphicsContext,
     };
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let desk = attached(currents(), Action::Plot(None), "sidebar");
+    let desk = attached(currents(), super::Action::Plot(None), "sidebar");
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.runtime()
@@ -478,24 +506,9 @@ fn native_symbol_sidebar_and_bulk_review() {
     let chart = ui.semantics("chart-1").unwrap().unwrap();
     assert_eq!(chart.role, SemanticRole::Image);
     assert!(chart.description.unwrap().contains("right.current"));
-    let browser = ui.semantics("add-memory").unwrap().unwrap().id;
-    assert!(
-        ui.semantic_action(SemanticAction::Activate(browser))
-            .unwrap()
-    );
+    use rxui::accesskit::{Action, ActionData};
+    assert!(access_action(&mut ui, "Symbols", Action::Click, None));
     ui.prepare().unwrap();
-    let snapshot = rxui::AccessKitTree::new()
-        .update(ui.ui(), "Verlet", 1.)
-        .unwrap()
-        .unwrap();
-    assert!(
-        snapshot
-            .nodes
-            .iter()
-            .any(|(_, n)| n.role() == rxui::accesskit::Role::TreeItem
-                && n.label() == Some("GIMBAL")
-                && n.supports_action(rxui::accesskit::Action::Expand))
-    );
     let gimbal = ui
         .ui()
         .semantics()
@@ -503,18 +516,21 @@ fn native_symbol_sidebar_and_bulk_review() {
         .unwrap();
     assert_eq!(gimbal.expanded, Some(false));
     let root = gimbal.id;
-    assert!(ui.semantic_action(SemanticAction::Expand(root)).unwrap());
+    assert!(access_action(&mut ui, "GIMBAL", Action::Expand, None));
     ui.prepare().unwrap();
     assert_eq!(ui.ui().semantic_node(root).unwrap().expanded, Some(true));
     assert!(!ui.semantic_action(SemanticAction::Expand(root)).unwrap());
     assert!(ui.ui().semantics().any(|n| n.role == SemanticRole::TreeItem
         && n.label == Some("motors")
         && n.level == Some(2)));
-    assert!(ui.semantic_action(SemanticAction::Collapse(root)).unwrap());
-    assert!(ui.click("find-field").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("motors".into()))
-        .unwrap();
-    assert!(ui.click("members").unwrap());
+    assert!(access_action(&mut ui, "GIMBAL", Action::Collapse, None));
+    assert!(access_action(
+        &mut ui,
+        "Find symbol or field",
+        Action::SetValue,
+        Some(ActionData::Value("motors".into()))
+    ));
+    assert!(access_action(&mut ui, "Fields", Action::Click, None));
     let start = std::time::Instant::now();
     while ui.runtime().pending_tasks() > 0 {
         ui.runtime().poll_tasks();
@@ -530,7 +546,12 @@ fn native_symbol_sidebar_and_bulk_review() {
     assert!(flags.label.unwrap().ends_with("GIMBAL.motors[0].flags"));
     let flags = flags.id;
     assert!(!ui.semantic_action(SemanticAction::Activate(root)).unwrap());
-    assert!(ui.semantic_action(SemanticAction::Activate(flags)).unwrap());
+    assert!(access_action(
+        &mut ui,
+        "GIMBAL.motors[0].flags",
+        Action::Click,
+        None
+    ));
     let tree = ui.semantics("symbol-tree").unwrap().unwrap();
     assert_eq!(tree.active_descendant, Some(flags));
     let tree = tree.id;
@@ -555,22 +576,27 @@ fn native_symbol_sidebar_and_bulk_review() {
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks.len()),
         2
     );
-    let review = ui.semantics("review-symbols").unwrap().unwrap().id;
-    assert!(
-        ui.semantic_action(SemanticAction::Activate(review))
-            .unwrap()
-    );
-    let rate = ui.semantics("pick-Hz-0").unwrap().unwrap();
-    assert!(rate.label.unwrap().ends_with("GIMBAL.motors[0].flags"));
-    let target = rate.id;
-    assert!(
-        ui.semantic_action(SemanticAction::SetValue {
-            target,
-            value: "75".into()
-        })
+    assert!(access_action(
+        &mut ui,
+        "Review selection (2)",
+        Action::Click,
+        None
+    ));
+    let rate = ui
+        .semantics("pick-Hz-0")
         .unwrap()
-    );
-    assert!(ui.click("watch-fields").unwrap());
+        .unwrap()
+        .label
+        .unwrap()
+        .to_owned();
+    assert!(rate.ends_with("GIMBAL.motors[0].flags"));
+    assert!(access_action(
+        &mut ui,
+        &rate,
+        Action::SetValue,
+        Some(ActionData::Value("75".into()))
+    ));
+    assert!(access_action(&mut ui, "Watch 2", Action::Click, None));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows[2].options.rate_hz), 75);
     assert!(ui.read(|d| {
         let s = d.tabs[0].symbols.as_ref().unwrap();

@@ -36,6 +36,7 @@ pub struct Loaded {
 
 #[derive(Default)]
 pub struct Document {
+    pub view_id: verlet_desktop::snapshot::ViewId,
     // Identity for asynchronous dialogs, independent of the shared session ID.
     pub token: Arc<()>,
     pub loaded: Option<Loaded>,

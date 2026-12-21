@@ -229,11 +229,28 @@ impl Desk {
                         })),
                 );
             }
-            content = content.child(
+            let mut actions = line().fill_width().child(
                 button("Open workspace…")
                     .key("open-workspace")
                     .on_click(cx.listener(|app, _, cx| app.choose_dashboard(false, cx))),
             );
+            if let Some(id) = self.selected_view_id() {
+                actions = actions.child(spacer()).child(
+                    quiet("Copy snapshot")
+                        .key("copy-snapshot")
+                        .accessibility_description("Copy this view's chart and watch data as JSON")
+                        .on_click(cx.listener(move |app, _, cx| {
+                            let result = app.selected_snapshot_json(id).and_then(|text| {
+                                cx.write_clipboard_text(text).map_err(|e| e.to_string())
+                            });
+                            app.dashboard.message = Some(match result {
+                                Ok(()) => "Copied snapshot as JSON".into(),
+                                Err(e) => format!("Could not copy snapshot. {e}"),
+                            });
+                        })),
+                );
+            }
+            content = content.child(actions);
         }
         if let Some(message) = &state.message {
             content = content.child(small(message.clone()).color(C::Text).selectable(true));

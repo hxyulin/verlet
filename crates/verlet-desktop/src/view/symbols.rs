@@ -175,6 +175,14 @@ impl Setup {
                 .accessibility_role(SemanticRole::TreeItem)
                 .accessibility_label(n.field.as_ref().map_or(&n.label, |f| &f.full).clone())
                 .accessibility_level(n.depth + 1)
+                // AccessKit maps a tree item click to Select. Selection tracks
+                // keyboard focus independently of the checked leaves.
+                .accessibility_selected(b.focus == Some(i))
+                .on_semantic_action(cx.listener(move |app, _, _| {
+                    if let Some(s) = app.picker_mut() {
+                        s.click_symbol(i, false);
+                    }
+                }))
                 .fill_width()
                 .height(HEIGHT - 1.)
                 .padding_x(4.)
@@ -190,14 +198,7 @@ impl Setup {
                     }
                 }));
             if n.branch {
-                // RXUI dispatches Expand and Collapse only when the state will change.
-                row = row
-                    .accessibility_expanded(n.expanded)
-                    .on_semantic_action(cx.listener(move |app, _, _| {
-                        if let Some(s) = app.picker_mut() {
-                            s.click_symbol(i, false);
-                        }
-                    }));
+                row = row.accessibility_expanded(n.expanded);
             } else if n.field.is_some() {
                 row = row.accessibility_checked(checked);
             }

@@ -74,7 +74,10 @@ impl Desk {
                     return;
                 };
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(b) => *tab = b,
+                    Ok(mut b) => {
+                        b.view_id = tab.view_id;
+                        *tab = b;
+                    }
                     Err(e) => {
                         for row in &mut tab.rows {
                             row.review = bench::Review::Blocked("Unavailable".into());

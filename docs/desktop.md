@@ -95,6 +95,40 @@ The rendering and interaction test requires a GPU adapter and system fonts.
 cargo test -p verlet-desktop --features mock native_controls -- --ignored
 ```
 
+## Share a desktop snapshot
+
+Choose **Workspace → Copy snapshot** to copy the selected tab as JSON.
+This reads the desktop model without opening a connection, polling a
+target, freezing a chart or starting a calculation. Review the text before
+sharing it. It can include signal names, values, formulas and diagnostics.
+The desktop only writes to the clipboard on request.
+
+For a flat trace, compare the following fields.
+
+- `source.frozen` and `source.watches[].latest` describe the live tab and
+  its watch table. Use `key` to match a watch to its chart traces.
+- `charts[].traces[].window.displayed` is the chart readout at the cursor,
+  replay playhead or live edge. Check its timestamp and event kind. A gap
+  has a reason and missing count. It never supplies a replacement value.
+- Each window counts samples, gaps, invalid results and warm-up events.
+  `truncated` flags an incomplete window on the driver timeline.
+  Hidden charts and traces have no window summary. A missing binding
+  carries an `unavailable` message. A derived result awaiting its first
+  calculation has no window yet.
+
+Replay positions use elapsed recording time. Each chart reports the
+corresponding playhead on its source clock. Compare sample times only
+within the same clock and run. Offline tabs report chip and review counts.
+States and Model tabs identify the selected page without exporting scene
+geometry or a state timeline.
+
+The [Rust snapshot types](../crates/verlet-desktop/src/snapshot.rs) read
+the versioned JSON with `serde_json::from_str::<verlet_desktop::snapshot::Snapshot>`.
+The schema is `verlet.desktop.v1`. Timestamps, sequence numbers, missing
+counts, wide integer values and floats use strings. A sample value such as
+`{"type":"u64","value":"18446744073709551615"}` keeps its original width.
+Use [MCAP](#record-and-replay) for full histories.
+
 ## Record and replay
 
 Choose **Record** in a live tab and select a new file. Verlet snapshots the

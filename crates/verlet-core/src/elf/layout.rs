@@ -556,6 +556,8 @@ impl ElfIndex {
             // A summary leaves variants to inspection, along with their tag type.
             Ok(_) if !expand && ty.encoding == Encoding::Variants => (Vec::new(), None),
             Ok(alternatives) => (alternatives, None),
+            // Missing names do not invalidate a known integer representation.
+            Err(_) if matches!(ty.encoding, Encoding::Enum { .. }) => (Vec::new(), None),
             Err(p) => (Vec::new(), Some(p)),
         };
         let guards = guards
@@ -682,6 +684,7 @@ impl ElfIndex {
 
     pub fn resolve_leaf(&self, id: SymbolId, path: &[Selector]) -> Result<ResolvedLeaf<'_>, Error> {
         let info = self.describe(id, path, false)?;
+        unguarded(&info.guards)?;
         if let Some(p) = info.problem
             && !matches!(
                 p,

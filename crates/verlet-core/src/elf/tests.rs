@@ -652,6 +652,24 @@ fn names(info: &Inspection, stored: i128) -> Vec<&str> {
 }
 
 #[test]
+fn missing_enumerator_constant_preserves_the_integer_read() {
+    let mut i = ElfIndex::from_bytes(ENUMS).unwrap();
+    let root = id(&i, "mode");
+    let mut key = i.resolve(SymbolQuery::Id(root)).unwrap().ty.unwrap();
+    while i.debug.nodes[&key].children.is_empty() {
+        key = i.debug.nodes[&key].ty.unwrap();
+    }
+    let first = i.debug.nodes[&key].children[0];
+    let entry = i.debug.nodes.get_mut(&first).unwrap();
+    assert!(entry.constant.take().is_some());
+    assert!(i.inspect(root, &[]).unwrap().alternatives.is_empty());
+    assert_eq!(
+        i.resolve_read(root, &[], None, None).unwrap().ty,
+        crate::MemoryType::U8
+    );
+}
+
+#[test]
 fn fieldless_enums_read_as_their_exact_tag_type() {
     use crate::MemoryType;
     let i = ElfIndex::from_bytes(ENUMS).unwrap();

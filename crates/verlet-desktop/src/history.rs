@@ -182,6 +182,10 @@ impl<'a> From<&'a Observation> for Event<'a> {
                 count: *count,
                 reason,
             },
+            Err(Break::Alignment { .. }) => Self::Invalid {
+                time_us,
+                reason: "Input unavailable",
+            },
             Err(Break::WarmingUp) => Self::WarmingUp { time_us },
             Err(Break::NonFinite) => Self::Invalid {
                 time_us,

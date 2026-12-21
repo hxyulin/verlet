@@ -75,11 +75,12 @@ no chart or formula refers to the definition.
 
 ## Supported expressions
 
-Each formula uses a single raw input timeline, including through other
+In the chart editor each formula uses one raw timeline, including through other
 formulas. This covers smoothing, scaling, unit conversion, counter differences
 and residuals. Both operands of `speed - smooth` descend from `speed`.
-They refer to the same observations even when timestamps repeat. Combining
-independent watches needs a separate alignment decision.
+They refer to the same observations even when timestamps repeat. The
+[Rust batch evaluator](multi-input-formulas.md#evaluate-a-batch-in-rust)
+also combines independent watches with explicit alignment.
 
 | Expression | Meaning |
 | --- | --- |
@@ -221,20 +222,15 @@ workspace alongside it to reproduce the calculations.
 
 ## Next passes
 
-1. Add `rms(current, 250ms)` and `derivative(speed)`. The derivative uses
-   successive differences divided by elapsed source seconds. A zero or
-   negative interval gives a diagnostic break. Derive the output unit
-   explicitly, for example rad/s².
-2. Support `command - measured` across independent inputs in one session
-   and clock domain. Save the driver and alignment policy. Default to
-   exact source timestamps. Flag ambiguous duplicate matches. Offer
-   previous-value hold only with an explicit maximum age. Never cross a
-   gap or use a future sample. Show held age at the cursor. Equal times
-   alone cannot guarantee a coherent hardware snapshot.
-3. For live alignment, keep a driver position pending until each other
-   stream has advanced far enough to decide the match or ended. Bound
-   the pending history. Mark evicted undecided positions as incomplete.
-   Exercise delayed delivery and replay seeks before enabling this mode.
+The [multi-input evaluator](multi-input-formulas.md) supports exact matches
+and bounded previous values. The next steps are integrating live and replay
+snapshots, the editor and workspace version 3 for mixed timelines. The current reader accepts
+versions 1 and 2.
+
+Other planned transforms include `rms(current, 250ms)` and
+`derivative(speed)`. The derivative uses successive differences divided
+by elapsed source seconds. A zero or negative interval gives a diagnostic
+break. Derive the output unit explicitly, for example rad/s².
 
 Defer interpolation, cross-run alignment and general scripting. A workspace
 can describe calculations without executing arbitrary code.

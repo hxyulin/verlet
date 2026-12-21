@@ -1,10 +1,16 @@
 use super::{
-    Binary, Error, Kind, MAX_DEPTH, Node, Number, Numeric, Op, Output, Program, Unary,
+    Alignment, Binary, Domain, Error, Formula, Join, Kind, MAX_DEPTH, Node, Number, Numeric, Op,
+    Output, Program, Unary,
     parser::{Token, parse},
 };
 use crate::HISTORY_US;
 use indexmap::IndexMap;
 use verlet_core::{Descriptor, ScalarType, Type};
+
+struct Parsed<'a> {
+    formula: Formula<'a>,
+    tokens: Vec<Token>,
+}
 
 impl Program {
     /// Validate all definitions and resolve references, including forward references.
@@ -16,7 +22,38 @@ impl Program {
         inputs: &[(&str, &Descriptor)],
         definitions: &[(&str, &str)],
     ) -> Result<Self, Error> {
+        let definitions: Vec<_> = definitions
+            .iter()
+            .map(|&(key, expr)| Formula::new(key, expr))
+            .collect();
+        Self::build(inputs, &definitions, IndexMap::new())
+    }
+
+    /// Compile formulas with explicit input domains and driver choices.
+    ///
+    /// # Errors
+    /// Checks the same expression rules as [Self::compile], plus domain equality,
+    /// driver membership, alignment overrides and the combined history budget.
+    pub fn compile_aligned(
+        inputs: &[(&str, &Descriptor, Domain)],
+        definitions: &[Formula<'_>],
+    ) -> Result<Self, Error> {
+        let raw: Vec<_> = inputs.iter().map(|&(key, desc, _)| (key, desc)).collect();
+        let domains = inputs
+            .iter()
+            .map(|&(key, _, domain)| (key.to_owned(), domain))
+            .collect();
+        Self::build(&raw, definitions, domains)
+    }
+
+    fn build(
+        inputs: &[(&str, &Descriptor)],
+        definitions: &[Formula<'_>],
+        domains: IndexMap<String, Domain>,
+    ) -> Result<Self, Error> {
         let mut program = Self {
+            domains,
+            joins: Vec::new(),
             nodes: Vec::new(),
             inputs: IndexMap::new(),
             outputs: IndexMap::new(),
@@ -31,15 +68,16 @@ impl Program {
             }
         }
         let mut parsed = IndexMap::new();
-        for &(name, text) in definitions {
+        for &formula in definitions {
+            let name = formula.key;
             if name.trim().is_empty() || raw.contains_key(name) || parsed.contains_key(name) {
                 return Err(invalid_key(name));
             }
-            let tokens = parse(text).map_err(|message| Error::Definition {
+            let tokens = parse(formula.expression).map_err(|message| Error::Definition {
                 key: name.into(),
                 message,
             })?;
-            parsed.insert(name, tokens);
+            parsed.insert(name, Parsed { formula, tokens });
         }
         for name in parsed.keys() {
             program.resolve(name, &raw, &parsed, &mut Vec::new())?;
@@ -51,7 +89,7 @@ impl Program {
         &mut self,
         name: &'a str,
         raw: &IndexMap<&str, &Descriptor>,
-        parsed: &'a IndexMap<&str, Vec<Token>>,
+        parsed: &'a IndexMap<&str, Parsed<'_>>,
         path: &mut Vec<&'a str>,
     ) -> Result<(), Error> {
         if self.outputs.contains_key(name) {
@@ -68,7 +106,7 @@ impl Program {
             )));
         }
         path.push(name);
-        let tokens = &parsed[name];
+        let Parsed { formula, tokens } = &parsed[name];
         for token in tokens {
             if let Token::Reference(key) = token
                 && parsed.contains_key(key.as_str())
@@ -77,21 +115,46 @@ impl Program {
             }
         }
         path.pop();
-        let root = self.lower(tokens, raw).map_err(error)?;
+        let mut references = Vec::new();
+        let mut inputs = Vec::new();
+        let mut timelines = IndexMap::new();
+        for token in tokens {
+            let Token::Reference(key) = token else {
+                continue;
+            };
+            if references.contains(key) {
+                continue;
+            }
+            references.push(key.clone());
+            let id = self.reference(key, raw).map_err(error)?;
+            let timeline = self.nodes[id].driver.expect("reference has a timeline");
+            let raw_key = self
+                .inputs
+                .get_index(timeline)
+                .expect("input is registered")
+                .0;
+            timelines.insert(raw_key.clone(), timeline);
+            if let Some(output) = self.output(key) {
+                for dep in &output.inputs {
+                    if !inputs.contains(dep) {
+                        inputs.push(dep.clone());
+                    }
+                }
+            } else if !inputs.contains(key) {
+                inputs.push(key.clone());
+            }
+        }
+        let joins = self
+            .alignment(formula, &timelines, &references)
+            .map_err(error)?;
+        let root = self.lower(tokens, raw, &joins).map_err(error)?;
         let node = &self.nodes[root];
         let driver = node
             .driver
             .ok_or_else(|| error("a formula needs a raw input".into()))?;
-        let mut references = Vec::new();
-        for token in tokens {
-            if let Token::Reference(key) = token
-                && !references.contains(key)
-            {
-                references.push(key.clone());
-            }
-        }
         let output = Output {
             references,
+            inputs,
             driver: self
                 .inputs
                 .get_index(driver)
@@ -107,6 +170,99 @@ impl Program {
         };
         self.outputs.insert(name.into(), (root, output));
         Ok(())
+    }
+
+    // Only distinct operand timelines need an explicit join. A reference
+    // to a mixed result carries its existing decisions on its own driver.
+    fn alignment(
+        &mut self,
+        formula: &Formula<'_>,
+        timelines: &IndexMap<String, usize>,
+        references: &[String],
+    ) -> Result<IndexMap<usize, usize>, String> {
+        if timelines.len() <= 1 {
+            if formula.driver.is_some() || !formula.align.is_empty() {
+                return Err("single-timeline formulas infer their driver and alignment".into());
+            }
+            return Ok(IndexMap::new());
+        }
+        let key = formula
+            .driver
+            .ok_or("choose a driver when combining timelines")?;
+        let &driver = timelines
+            .get(key)
+            .ok_or_else(|| format!("'{key}' is not an operand timeline"))?;
+        for name in references {
+            if let Some(output) = self.output(name)
+                && output.inputs.len() > 1
+                && output.driver != key
+            {
+                return Err(format!("cannot realign mixed result '{name}'"));
+            }
+        }
+        let mut overrides = IndexMap::new();
+        for &(name, policy) in formula.align {
+            if name == key
+                || !timelines.contains_key(name)
+                || overrides.insert(name, policy).is_some()
+            {
+                return Err(format!("invalid or duplicate secondary '{name}'"));
+            }
+            if let Alignment::Previous { max_age_us } = policy
+                && !(1..=HISTORY_US).contains(&max_age_us)
+            {
+                return Err("maximum age must be positive and at most 10 seconds".into());
+            }
+        }
+        let mut joins = IndexMap::new();
+        for (name, &secondary) in timelines {
+            if secondary == driver {
+                continue;
+            }
+            if self.domains[name] != self.domains[key] {
+                return Err(format!("'{key}' and '{name}' need the same run and clock"));
+            }
+            let policy = overrides.get(name.as_str()).copied().unwrap_or_default();
+            let join = Join {
+                driver,
+                secondary,
+                policy,
+            };
+            let id = self
+                .joins
+                .iter()
+                .position(|j| *j == join)
+                .unwrap_or_else(|| {
+                    self.joins.push(join);
+                    self.joins.len() - 1
+                });
+            joins.insert(secondary, id);
+        }
+        Ok(joins)
+    }
+
+    // Align the largest native subtrees, keeping their transforms at the
+    // original cadence. Synthetic edges do not consume syntax depth.
+    fn project(&mut self, arg: usize, joins: &IndexMap<usize, usize>) -> usize {
+        let node = &self.nodes[arg];
+        let Some(&join) = node.driver.and_then(|key| joins.get(&key)) else {
+            return arg;
+        };
+        let spec = self.joins[join];
+        let age = match spec.policy {
+            Alignment::Exact => 0,
+            Alignment::Previous { max_age_us } => max_age_us,
+        };
+        let id = self.nodes.len();
+        self.nodes.push(Node {
+            op: Op::Align { arg, join },
+            driver: Some(spec.driver),
+            numeric: node.numeric,
+            unit: node.unit.clone(),
+            depth: node.depth,
+            lookback_us: node.lookback_us + age,
+        });
+        id
     }
 
     fn reference(&mut self, key: &str, raw: &IndexMap<&str, &Descriptor>) -> Result<usize, String> {
@@ -142,6 +298,7 @@ impl Program {
         &mut self,
         tokens: &[Token],
         raw: &IndexMap<&str, &Descriptor>,
+        joins: &IndexMap<usize, usize>,
     ) -> Result<usize, String> {
         let mut stack = Vec::new();
         for token in tokens {
@@ -154,6 +311,16 @@ impl Program {
                 Token::Binary(op) => {
                     let right = stack.pop().expect("parsed right operand");
                     let left = stack.pop().expect("parsed left operand");
+                    let (a, b) = (&self.nodes[left], &self.nodes[right]);
+                    let (left, right) =
+                        if a.driver.is_some() && b.driver.is_some() && a.driver != b.driver {
+                            if a.unit.is_none() || b.unit.is_none() {
+                                return Err("independent operands require known units".into());
+                            }
+                            (self.project(left, joins), self.project(right, joins))
+                        } else {
+                            (left, right)
+                        };
                     self.binary(*op, left, right)?
                 }
                 _ => {

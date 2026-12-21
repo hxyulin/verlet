@@ -140,6 +140,10 @@ Use **Rebind** on the raw request to repair all dependent results.
 
 ## Later phases
 
+The [multi-input proposal](multi-input-formulas.md#proposed-workspace-version-3)
+reserves version 3 for formulas that need explicit alignment across
+timelines. The current desktop rejects those files.
+
 Keep geometry, recent paths, pane sizes and crash recovery local. Save
 annotations and loop ranges only against an identified run and clock.
 Keep comparison across runs as a separate step.

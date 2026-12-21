@@ -1,4 +1,4 @@
-//! Typed expressions over one source timeline. Compiling and evaluating a
+//! Typed expressions over bounded source histories. Compiling and evaluating a
 //! program never opens a watch. Each evaluation starts with fresh state.
 //!
 //! ```
@@ -20,12 +20,47 @@
 //! assert_eq!(result["ripple"][0].value, Ok(Number::Float(1.)));
 //! # Ok(()) }
 //! ```
+//!
+//! # Aligned formulas
+//!
+//! Choose a raw driver for each expression that combines timelines.
+//! An open secondary must advance past a driver time before a match is final.
+//!
+//! ```
+//! use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
+//! use verlet_desktop::derived::{Alignment, Domain, End, Formula, Number, Program, Run, Snapshot};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let domain = Domain { run: Run::Recording(1), clock: ClockSource::Target };
+//! let speed = Descriptor::scalar(ScalarType::F32).with_unit(Unit::RadiansPerSecond);
+//! let policies = [("command", Alignment::Previous { max_age_us: 15_000 })];
+//! let program = Program::compile_aligned(
+//!     &[("command", &speed, domain), ("measured", &speed, domain)],
+//!     &[Formula::new("error", "command - measured").on("measured", &policies)],
+//! )?;
+//! let sample = |time_us, value| WatchEvent::Sample(Sample {
+//!     sequence: 0, time_us, value: Value::F32(value),
+//! });
+//! let command = [sample(30_000, 100.)];
+//! let measured = [sample(37_000, 94.)];
+//! let result = program.evaluate_batch(&[
+//!     ("command", Snapshot::new(domain, &command, End::Next(40_000))),
+//!     ("measured", Snapshot::new(domain, &measured, End::Drained)),
+//! ], &["error"])?;
+//! assert_eq!(result["error"].observations[0].value, Ok(Number::Float(6.)));
+//! # Ok(()) }
+//! ```
 
+mod alignment;
 mod compile;
 mod evaluate;
 mod number;
 mod parser;
 
+use alignment::Join;
+pub use alignment::{
+    AlignedSeries, Alignment, Domain, End, Formula, Match, Matches, Miss, Run, Snapshot,
+};
 use indexmap::IndexMap;
 use std::{fmt, sync::Arc};
 use verlet_core::{GapReason, ScalarType, Unit};
@@ -55,11 +90,13 @@ pub struct Output {
     pub driver: String,
     /// Direct signal references in expression order, without duplicates.
     pub references: Vec<String>,
+    /// All raw dependencies, in first reference order.
+    pub inputs: Vec<String>,
     /// Representation of successful samples.
     pub kind: Kind,
     /// Engineering unit, if known.
     pub unit: Option<Unit>,
-    /// Maximum sum of trailing windows along any input path, in microseconds.
+    /// Maximum sum of trailing windows and hold budgets along any input path, in microseconds.
     pub lookback_us: u64,
 }
 
@@ -72,6 +109,13 @@ pub enum Break {
         count: u64,
         /// Diagnostic from the source.
         reason: Arc<GapReason>,
+    },
+    /// The secondary timeline could not supply a usable operand.
+    Alignment {
+        /// Raw workspace key of the secondary timeline.
+        input: Arc<str>,
+        /// Why the match failed. Secondary losses are distinct from driver gaps.
+        reason: Arc<Miss>,
     },
     /// A delta or window needs more contiguous history.
     WarmingUp,
@@ -124,6 +168,8 @@ impl std::error::Error for Error {}
 #[derive(Debug)]
 pub struct Program {
     nodes: Vec<Node>,
+    domains: IndexMap<String, Domain>,
+    joins: Vec<Join>,
     inputs: IndexMap<String, usize>,
     outputs: IndexMap<String, (usize, Output)>,
 }
@@ -162,6 +208,7 @@ enum Op {
     Constant(Number),
     Unary(Unary, usize),
     Binary(Binary, usize, usize),
+    Align { arg: usize, join: usize },
     Delta(usize),
     Mean(usize, u64),
 }

@@ -4,6 +4,8 @@ use rxui::{Context, FileDialog, Task};
 #[derive(Default)]
 pub struct Manager {
     pub open: bool,
+    pub benches: Vec<bench::Bench>,
+    pub offline: Option<usize>,
     pub loaded: Option<Loaded>,
     pub suggested: Option<PathBuf>,
     pub preview: Option<Box<Preview>>,
@@ -17,6 +19,106 @@ pub struct Manager {
 }
 
 impl Desk {
+    fn document_token(&self) -> Option<&Arc<()>> {
+        self.bench()
+            .map(|b| &b.token)
+            .or_else(|| self.board().map(|a| &a.charts().document.token))
+    }
+
+    pub fn show_bench(&mut self, bench: bench::Bench) {
+        self.close_dashboard();
+        self.media.selected = None;
+        self.dashboard.offline = Some(self.dashboard.benches.len());
+        self.dashboard.benches.push(bench);
+        self.error = None;
+    }
+
+    pub fn review_workspace(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(active) = self.board() else { return };
+        if !matches!(active, Active::Live(w) if w.board.is_some()) {
+            self.rebind_workspace();
+            return;
+        }
+        let Some(mut loaded) = active.charts().document.loaded.clone() else {
+            return;
+        };
+        let snapshot = active.snapshot(&loaded.path);
+        self.dashboard.open = true;
+        match snapshot {
+            Ok(snapshot) => loaded.file = snapshot.file,
+            Err(e) => {
+                self.dashboard.message = Some(e);
+                return;
+            }
+        }
+        self.index_bench(loaded, cx);
+    }
+
+    fn index_bench(&mut self, loaded: Loaded, cx: &mut Context<'_, Self>) {
+        let tab = bench::Bench::loading(loaded.clone());
+        let token = tab.token.clone();
+        self.show_bench(tab);
+        self.opening = Some(cx.spawn_blocking(
+            move || bench::Bench::open(loaded),
+            move |app, result, _| {
+                app.opening = None;
+                let Some(tab) = app
+                    .dashboard
+                    .benches
+                    .iter_mut()
+                    .find(|b| Arc::ptr_eq(&b.token, &token))
+                else {
+                    return;
+                };
+                match result.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(b) => *tab = b,
+                    Err(e) => {
+                        for row in &mut tab.rows {
+                            row.review = bench::Review::Blocked("Unavailable".into());
+                        }
+                        tab.error = Some(e)
+                    }
+                }
+            },
+        ));
+    }
+
+    pub fn locate_image(&mut self, key: String, cx: &mut Context<'_, Self>) {
+        let Some(token) = self.bench().map(|b| b.token.clone()) else {
+            return;
+        };
+        let dialog = FileDialog::new().title("Locate firmware ELF");
+        match cx.pick_file(dialog, move |app, result, cx| {
+            app.dashboard.dialog = None;
+            if !same_tab(Some(&token), app.document_token()) {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    app.opening = Some(cx.spawn_blocking(
+                        move || crate::hardware::Image::indexed(path),
+                        move |app, result, _| {
+                            app.opening = None;
+                            let Some(b) = app.bench_mut().filter(|b| Arc::ptr_eq(&b.token, &token))
+                            else {
+                                return;
+                            };
+                            match result.map_err(|e| e.to_string()).and_then(|r| r) {
+                                Ok(image) => b.replace(&key, Arc::new(image)),
+                                Err(e) => b.error = Some(e),
+                            }
+                        },
+                    ));
+                }
+                Err(e) => app.error = Some(e.to_string()),
+                Ok(None) => {}
+            }
+        }) {
+            Ok(task) => self.dashboard.dialog = Some(task),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     pub fn back_to_sources(&mut self) {
         self.dashboard.preview = None;
         self.dashboard.rebind = None;
@@ -86,6 +188,7 @@ impl Desk {
             self.dashboard.preview = Some(preview);
             return;
         }
+        self.dashboard.offline = None;
         match preview.target {
             Destination::Live(w) => {
                 self.current = self.tabs.len();
@@ -103,7 +206,7 @@ impl Desk {
     }
 
     pub fn choose_dashboard(&mut self, recording: bool, cx: &mut Context<'_, Self>) {
-        let token = self.board().map(|a| a.charts().document.token.clone());
+        let token = self.document_token().cloned();
         let dialog = if recording {
             FileDialog::new()
                 .title("Locate recording")
@@ -114,12 +217,7 @@ impl Desk {
                 .filter("Verlet workspace", ["toml"])
         };
         match cx.pick_file(dialog, move |app, result, cx| match result {
-            Ok(Some(path))
-                if same_tab(
-                    token.as_ref(),
-                    app.board().map(|a| &a.charts().document.token),
-                ) =>
-            {
+            Ok(Some(path)) if same_tab(token.as_ref(), app.document_token()) => {
                 app.load_dashboard(path, recording, cx)
             }
             Err(e) => app.dashboard.message = Some(e.to_string()),
@@ -136,7 +234,7 @@ impl Desk {
         }
         self.dashboard.open = true;
         self.dashboard.message = None;
-        let token = self.board().map(|a| a.charts().document.token.clone());
+        let token = self.document_token().cloned();
         enum Input {
             Workspace(Box<Loaded>, Option<PathBuf>),
             Recording(Box<Playback>),
@@ -146,19 +244,21 @@ impl Desk {
                 if recording {
                     Playback::open(&path).map(Box::new).map(Input::Recording)
                 } else {
-                    Loaded::open(path).map(|l| {
-                        let suggested = l.suggested_recording();
-                        Input::Workspace(Box::new(l), suggested)
-                    })
+                    let l = Loaded::open(path)?;
+                    let suggested = l.suggested_recording();
+                    Ok(Input::Workspace(Box::new(l), suggested))
                 }
             },
-            move |app, outcome, _| {
+            move |app, outcome, cx| {
                 app.opening = None;
-                let active = app.board().map(|a| &a.charts().document.token);
+                let active = app.document_token();
                 if !app.dashboard.open || !same_tab(token.as_ref(), active) {
                     return;
                 }
                 match outcome.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(Input::Workspace(l, _)) if l.file.sources[0].hardware.is_some() => {
+                        app.index_bench(*l, cx)
+                    }
                     Ok(Input::Recording(p)) => app.preview_source(Ok(Destination::Replay(*p))),
                     Ok(Input::Workspace(loaded, suggested)) => {
                         app.dashboard.suggested = suggested;
@@ -172,18 +272,16 @@ impl Desk {
     }
 
     pub fn save_dashboard_as(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(active) = self.board() else { return };
-        let token = active.charts().document.token.clone();
+        let Some(token) = self.document_token().cloned() else {
+            return;
+        };
         let dialog = FileDialog::new()
             .title("Save workspace as")
             .filter("Verlet workspace", ["toml"])
             .file_name("dashboard.verlet.toml");
         match cx.save_file(dialog, move |app, result, cx| match result {
             Ok(Some(mut path)) => {
-                if !app
-                    .board()
-                    .is_some_and(|a| Arc::ptr_eq(&token, &a.charts().document.token))
-                {
+                if !same_tab(Some(&token), app.document_token()) {
                     return;
                 }
                 if path.extension().is_none() {
@@ -210,30 +308,45 @@ impl Desk {
             self.dashboard.message = Some("Use a .toml file name".into());
             return;
         }
-        let Some(active) = self.board() else { return };
-        let doc = &active.charts().document;
-        let token = doc.token.clone();
-        let previous = doc.loaded.clone();
-        let snapshot = match active.snapshot(&path) {
-            Ok(s) => s,
-            Err(e) => {
-                self.dashboard.message = Some(e);
+        let Some(token) = self.document_token().cloned() else {
+            return;
+        };
+        let (snapshot, previous) = if let Some(b) = self.bench() {
+            if b.editing.is_some() {
+                self.dashboard.message = Some("Apply or cancel the signal edit first".into());
                 return;
             }
+            (b.snapshot(&path), Some(b.loaded.clone()))
+        } else if let Some(active) = self.board() {
+            let snapshot = match active.snapshot(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.dashboard.message = Some(e);
+                    return;
+                }
+            };
+            (snapshot, active.charts().document.loaded.clone())
+        } else {
+            return;
         };
         self.dashboard.message = None;
         self.dashboard.saving = Some(cx.spawn_blocking(
             move || snapshot.save(path, previous),
             move |app, outcome, _| {
                 app.dashboard.saving = None;
-                let Some(doc) = app.document_mut().filter(|d| Arc::ptr_eq(&token, &d.token)) else {
+                if !same_tab(Some(&token), app.document_token()) {
                     return;
-                };
+                }
                 match outcome.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok((snapshot, loaded)) => {
-                        doc.names = snapshot.names;
-                        doc.panels = snapshot.panels;
-                        doc.loaded = Some(loaded);
+                        if let Some(b) = app.bench_mut() {
+                            b.loaded = loaded;
+                            b.dirty = false;
+                        } else if let Some(doc) = app.document_mut() {
+                            doc.names = snapshot.names;
+                            doc.panels = snapshot.panels;
+                            doc.loaded = Some(loaded);
+                        }
                         app.dashboard.message = Some("Workspace saved".into());
                     }
                     Err(e) => app.dashboard.message = Some(e),

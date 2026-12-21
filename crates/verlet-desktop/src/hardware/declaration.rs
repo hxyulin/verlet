@@ -1,0 +1,244 @@
+//! Portable physical selections and their interpretation in one local image.
+use super::{Image, MemoryRead, Selector, SymbolId, SymbolQuery, Tag};
+use crate::workspace::Step;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::PathBuf;
+use verlet_core::elf::hex;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Memory {
+    Address { address: u64 },
+    Elf(Box<Symbol>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Symbol {
+    pub image: String,
+    #[serde(with = "symbol_id")]
+    pub symbol_id: SymbolId,
+    pub qualified: String,
+    pub linkage_hex: Option<String>,
+    #[serde(default)]
+    pub member: Vec<Step>,
+    pub declared_type: String,
+    pub previous_address: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub union_steps: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alternatives: Vec<Alternative>,
+}
+
+mod symbol_id {
+    use super::SymbolId;
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(id: &SymbolId, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(id)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SymbolId, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+// Supported stored tags are at most 32 bits. Use signed TOML integers for both signs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Alternative {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    except: Option<Vec<i64>>,
+}
+
+impl Symbol {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.qualified.is_empty()
+            || self.declared_type.is_empty()
+            || self.member.len() > 128
+            || self
+                .member
+                .iter()
+                .any(|s| matches!(s, Step::Field(f) if f.is_empty()))
+            || self.union_steps.iter().any(|&i| i >= self.member.len())
+            || self
+                .alternatives
+                .iter()
+                .any(|a| a.tag.is_some() == a.except.is_some())
+            || self.linkage_hex.as_ref().is_some_and(|s| {
+                s.is_empty()
+                    || !s.len().is_multiple_of(2)
+                    || !s.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err("Invalid ELF declaration".into());
+        }
+        Ok(())
+    }
+
+    pub fn same_interpretation(&self, other: &Self) -> bool {
+        self.qualified == other.qualified
+            && self.member == other.member
+            && self.declared_type == other.declared_type
+            && self.union_steps == other.union_steps
+            && self.alternatives == other.alternatives
+    }
+}
+
+#[derive(Clone)]
+pub struct Declaration {
+    pub read: MemoryRead,
+    pub memory: Memory,
+    pub details: Option<Details>,
+}
+
+#[derive(Clone)]
+pub struct Details {
+    pub path: PathBuf,
+    pub full: String,
+    display: String,
+    build_id: Option<String>,
+    fingerprint: String,
+}
+
+impl Declaration {
+    pub fn manual(read: MemoryRead) -> Self {
+        Self {
+            memory: Memory::Address {
+                address: read.address,
+            },
+            read,
+            details: None,
+        }
+    }
+
+    pub fn recording(&self) -> serde_json::Value {
+        let mut origin = match (&self.memory, &self.details) {
+            (Memory::Elf(s), Some(d)) => {
+                let mut v = json!({"source":"elf","explicit_type":false,"match":"unverified",
+                    "symbol_id":s.symbol_id.to_string(),"name":s.qualified,"member":s.member,
+                    "full_path":d.full,"display_path":d.display,"declared_type":s.declared_type,
+                    "artifact":{"sha256":d.fingerprint,"match":"unverified","build_id":d.build_id}});
+                if !s.union_steps.is_empty() {
+                    v["union_steps"] = json!(s.union_steps);
+                }
+                if !s.alternatives.is_empty() {
+                    v["alternatives"] = json!(s.alternatives);
+                }
+                v
+            }
+            _ => json!({"source":"manual","explicit_type":true,"declared_type":null}),
+        };
+        origin["address"] = json!(format!("{:#x}", self.read.address));
+        origin["type"] = json!(self.read.ty.to_string());
+        origin
+    }
+}
+
+impl Image {
+    pub fn declaration(
+        &self,
+        image: String,
+        id: SymbolId,
+        path: &[Selector],
+    ) -> Result<Declaration, String> {
+        let read = self
+            .index
+            .resolve_read(id, path, None, None)
+            .map_err(|e| e.to_string())?;
+        let info = self.index.inspect(id, path).map_err(|e| e.to_string())?;
+        let root = self
+            .index
+            .resolve(SymbolQuery::Id(id))
+            .map_err(|e| e.to_string())?;
+        let artifact = self.index.artifact();
+        let alternatives = info
+            .alternatives
+            .into_iter()
+            .map(|a| {
+                let (tag, except) = match a.tag {
+                    Tag::Is(n) => (Some(i64::try_from(n).map_err(|_| "Invalid tag")?), None),
+                    Tag::Except(v) => (
+                        None,
+                        Some(
+                            v.into_iter()
+                                .map(i64::try_from)
+                                .collect::<Result<_, _>>()
+                                .map_err(|_| "Invalid tag")?,
+                        ),
+                    ),
+                };
+                Ok::<_, String>(Alternative {
+                    name: a.name,
+                    tag,
+                    except,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Declaration {
+            memory: Memory::Elf(Box::new(Symbol {
+                image,
+                symbol_id: id,
+                qualified: root.names.display(),
+                linkage_hex: root.names.linkage.as_deref().map(hex),
+                member: path.iter().map(Step::from).collect(),
+                previous_address: read.address,
+                declared_type: info.ty.ok_or("Missing declared type")?.name,
+                union_steps: info.union_steps,
+                alternatives,
+            })),
+            read,
+            details: Some(Details {
+                path: self.path.clone(),
+                full: root.full_path(path),
+                display: info.display_path,
+                build_id: artifact.build_id.as_deref().map(hex),
+                fingerprint: artifact.fingerprint(),
+            }),
+        })
+    }
+
+    pub fn resolve(&self, saved: &Symbol) -> Result<Declaration, String> {
+        let index = &self.index;
+        let (root, same) = match index.resolve(SymbolQuery::Id(saved.symbol_id)) {
+            Ok(root) => (root, true),
+            Err(verlet_core::elf::Error::Stale) => (
+                index
+                    .resolve(SymbolQuery::Qualified(&saved.qualified))
+                    .map_err(|e| e.to_string())?,
+                false,
+            ),
+            Err(e) => return Err(e.to_string()),
+        };
+        if !same && let Some(raw) = &saved.linkage_hex {
+            let bytes = raw
+                .as_bytes()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| {
+                    u8::from_str_radix(std::str::from_utf8(b).map_err(|_| "Invalid linkage")?, 16)
+                        .map_err(|_| "Invalid linkage")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            match index.resolve(SymbolQuery::Linkage(&bytes)) {
+                Ok(other) if other.id == root.id => {}
+                Err(verlet_core::elf::Error::Unknown) => {}
+                _ => return Err("Conflicting linkage. Select a definition.".into()),
+            }
+        }
+        let path: Vec<_> = saved
+            .member
+            .iter()
+            .map(|s| match s {
+                Step::Field(f) => Selector::Field(f.clone()),
+                Step::Index(i) => Selector::Index(*i),
+            })
+            .collect();
+        self.declaration(saved.image.clone(), root.id, &path)
+    }
+}

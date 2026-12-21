@@ -1,7 +1,8 @@
 //! Offline signal selection and the lifetime of a desktop SWD session.
 use crate::{Desk, Tab, Workspace, model, tree};
 use rxui::{Context, FileDialog, Task};
-use serde_json::json;
+mod declaration;
+pub use declaration::{Declaration, Memory};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use verlet_core::{
     CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, Session, SessionId,
@@ -18,19 +19,32 @@ pub struct Field {
     pub read: MemoryRead,
     pub union: bool,
     pub search: String,
-    id: SymbolId,
-    path: Vec<Selector>,
+    pub id: SymbolId,
+    pub path: Vec<Selector>,
 }
 
 pub struct Image {
     pub path: PathBuf,
     pub fields: Vec<Field>,
-    index: ElfIndex,
+    index: Arc<ElfIndex>,
 }
 
 impl Image {
     fn open(path: PathBuf) -> Result<Self, String> {
-        let index = ElfIndex::open(&path).map_err(|e| e.to_string())?;
+        Self::indexed(path)?.browse()
+    }
+
+    pub fn indexed(path: PathBuf) -> Result<Self, String> {
+        let index = Arc::new(ElfIndex::open(&path).map_err(|e| e.to_string())?);
+        Ok(Self {
+            path,
+            index,
+            fields: vec![],
+        })
+    }
+
+    pub fn browse(&self) -> Result<Self, String> {
+        let index = self.index.clone();
         let mut rows = index.search_members(None, "").map_err(|e| e.to_string())?;
         rows.retain(|r| r.info.problem.is_none() && r.info.guards.is_empty());
         let labels = Member::labels(&rows);
@@ -63,48 +77,10 @@ impl Image {
             return Err("No readable scalar fields in this ELF".into());
         }
         Ok(Self {
-            path,
+            path: self.path.clone(),
             fields,
             index,
         })
-    }
-
-    fn origin(&self, field: &Field) -> Result<serde_json::Value, String> {
-        let info = self
-            .index
-            .inspect(field.id, &field.path)
-            .map_err(|e| e.to_string())?;
-        let a = self.index.artifact();
-        let root = self
-            .index
-            .resolve(SymbolQuery::Id(field.id))
-            .map_err(|e| e.to_string())?;
-        let steps: Vec<_> = field
-            .path
-            .iter()
-            .map(|s| match s {
-                Selector::Field(name) => json!({"field":name}),
-                Selector::Index(i) => json!({"index":i}),
-            })
-            .collect();
-        let mut origin = json!({"source":"elf","explicit_type":false,"match":"unverified",
-            "symbol_id":field.id.to_string(),"name":root.names.display(),"member":steps,"full_path":field.full,
-            "display_path":info.display_path,"declared_type":info.ty.map(|t| t.name),
-            "artifact":{"sha256":a.fingerprint(),"match":"unverified","build_id":a.build_id.as_deref().map(verlet_core::elf::hex)}});
-        if field.union {
-            origin["union_steps"] = json!(info.union_steps);
-        }
-        if !info.alternatives.is_empty() {
-            origin["alternatives"] = info
-                .alternatives
-                .iter()
-                .map(|a| match &a.tag {
-                    Tag::Is(tag) => json!({"name":a.name,"tag":tag}),
-                    Tag::Except(tags) => json!({"name":a.name,"except":tags}),
-                })
-                .collect();
-        }
-        Ok(origin)
     }
 }
 
@@ -114,10 +90,19 @@ pub struct Board {
     pub selector: ProbeSelector,
     pub mode: AttachMode,
     pub image: Option<Arc<Image>>,
-    pub origins: HashMap<CapabilityId, serde_json::Value>,
+    pub origins: HashMap<CapabilityId, Declaration>,
+    pub speed: SwdSpeed,
+}
+
+pub struct Restore {
+    pub token: Arc<()>,
+    pub ready: usize,
+    pub total: usize,
 }
 
 pub struct Setup {
+    pub restore: Option<Restore>,
+    pub rebind: Option<usize>,
     pub session: Option<SessionId>,
     pub probes: Vec<ProbeSelector>,
     pub selected: Option<usize>,
@@ -143,6 +128,8 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             session: None,
+            restore: None,
+            rebind: None,
             probes: vec![],
             selected: None,
             speed: SwdSpeed::Auto,
@@ -163,6 +150,15 @@ impl Default for Setup {
             picker: None,
         }
     }
+}
+
+pub fn parse_address(text: &str) -> Result<u64, String> {
+    let addr = text.trim();
+    match addr.strip_prefix("0x").or_else(|| addr.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => addr.parse(),
+    }
+    .map_err(|_| "Enter a RAM address in decimal or hexadecimal".into())
 }
 
 impl Setup {
@@ -186,24 +182,14 @@ impl Setup {
     }
 
     fn request(&self) -> Result<Request, String> {
-        let (read, mut origin) = if self.manual {
-            let addr = self.address.trim();
-            let address = match addr.strip_prefix("0x").or_else(|| addr.strip_prefix("0X")) {
-                Some(hex) => u64::from_str_radix(hex, 16),
-                None => addr.parse(),
-            }
-            .map_err(|_| "Enter a RAM address in decimal or hexadecimal")?;
-            (
-                MemoryRead::at(address, self.ty),
-                json!({"source":"manual","explicit_type":true,"declared_type":null}),
-            )
+        let origin = if self.manual {
+            let address = parse_address(&self.address)?;
+            Declaration::manual(MemoryRead::at(address, self.ty))
         } else {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
             let field = &image.fields[self.field.ok_or("Select a field")?];
-            (field.read.clone(), image.origin(field)?)
+            image.declaration("app".into(), field.id, &field.path)?
         };
-        origin["address"] = json!(format!("{:#x}", read.address));
-        origin["type"] = json!(read.ty.to_string());
         let rate = self
             .rate
             .trim()
@@ -217,7 +203,7 @@ impl Setup {
                 .trim()
                 .parse()
                 .map_err(|_| "Enter a signal ID without spaces or empty segments")?,
-            read,
+            read: origin.read.clone(),
             unit: (!self.unit.trim().is_empty())
                 .then(|| self.unit.trim().parse())
                 .transpose()
@@ -237,13 +223,13 @@ impl Setup {
             signal,
             origin,
             rate,
-            speed: self.speed,
             board: Board {
                 chip,
                 selector,
                 mode: self.mode,
                 image: self.image.clone(),
                 origins: HashMap::new(),
+                speed: self.speed,
             },
         })
     }
@@ -252,15 +238,14 @@ impl Setup {
 struct Request {
     signal: MemorySignal,
     rate: u32,
-    speed: SwdSpeed,
     board: Board,
-    origin: serde_json::Value,
+    origin: Declaration,
 }
 
 // Cancelling an RXUI task can discard its result after USB has opened.
-struct Pending {
-    runtime: Arc<Runtime>,
-    id: Option<SessionId>,
+pub(crate) struct Pending {
+    pub runtime: Arc<Runtime>,
+    pub id: Option<SessionId>,
 }
 
 impl Drop for Pending {
@@ -288,7 +273,7 @@ impl Request {
             .attach_probe(
                 self.layout()?,
                 self.board.selector.clone(),
-                self.speed,
+                self.board.speed,
                 self.board.mode,
             )
             .map_err(|e| e.to_string())?;
@@ -340,6 +325,27 @@ impl Desk {
             manual: board.image.is_none(),
             ..Default::default()
         });
+    }
+
+    pub fn browse_image(&mut self, image: Arc<Image>, cx: &mut Context<'_, Self>) {
+        let setup = self.setup.as_mut().expect("field picker");
+        setup.busy = Some(cx.spawn_blocking(
+            move || image.browse(),
+            |app, result, _| {
+                let Some(s) = app.setup.as_mut() else { return };
+                s.busy = None;
+                match result.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(image) => {
+                        s.image = Some(Arc::new(image));
+                        s.manual = false;
+                    }
+                    Err(e) => {
+                        s.error = Some(e);
+                        s.manual = true;
+                    }
+                }
+            },
+        ));
     }
 
     pub fn choose_elf(&mut self, cx: &mut Context<'_, Self>) {
@@ -394,6 +400,22 @@ impl Desk {
     }
 
     fn start_probe(&mut self, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        if let Some(i) = self.setup.as_ref().and_then(|s| s.rebind) {
+            let s = self.setup.as_ref().expect("rebind dialog");
+            let image = s.image.clone().ok_or("Missing ELF")?;
+            let field = s.field.ok_or("Select a field")?;
+            self.bench_mut().ok_or("Workspace closed")?.rebind(
+                i,
+                &image,
+                field,
+                image.fields[field].read.ty,
+            )?;
+            self.setup = None;
+            return Ok(());
+        }
+        if self.setup.as_ref().is_some_and(|s| s.restore.is_some()) {
+            return self.submit_bench(cx);
+        }
         if self.count() >= model::MAX_ROWS {
             return Err("Remove a watch before adding another".into());
         }
@@ -437,6 +459,7 @@ impl Desk {
         work.board = Some(Arc::new(request.board));
         let mut tab = Tab::from_workspace(work);
         tab.select(index);
+        self.dashboard.offline = None;
         self.media.selected = None;
         self.collapsed = false;
         self.current = self.tabs.len();
@@ -469,6 +492,21 @@ impl Desk {
         let updated = Arc::make_mut(&mut board);
         updated.origins.insert(id.clone(), request.origin);
         updated.image = request.board.image;
+        self.publish_board(sid, session, board);
+        let tab = &mut self.tabs[self.current];
+        let index = signal_index(&tab.work, id)?;
+        tab.search.clear();
+        tab.tree = tree(&tab.work.nodes, "");
+        tab.select(index);
+        tab.rate = request.rate.to_string();
+        tab.error = tab
+            .work
+            .watch(index, WatchOptions::new(request.rate), true, &self.pump)
+            .err();
+        Ok(())
+    }
+
+    pub fn publish_board(&mut self, sid: SessionId, session: Session, board: Arc<Board>) {
         // Discovery order is append-only. Existing raw indices stay valid in all views.
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.work.session = session.clone();
@@ -479,18 +517,6 @@ impl Desk {
                 tab.highlight(i);
             }
         }
-        let tab = &mut self.tabs[self.current];
-        let index = signal_index(&tab.work, id)?;
-        tab.search.clear();
-        tab.tree = tree(&tab.work.nodes, "");
-        tab.select(index);
-        tab.rate = request.rate.to_string();
-        // A full chart stack should leave the new declaration available to Watch.
-        tab.error = tab
-            .work
-            .watch(index, WatchOptions::new(request.rate), true, &self.pump)
-            .err();
-        Ok(())
     }
 }
 

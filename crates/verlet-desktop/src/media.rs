@@ -53,7 +53,7 @@ impl Job {
                         .work
                         .board
                         .as_ref()
-                        .and_then(|b| b.origins.get(&s.id).map(ToString::to_string)),
+                        .and_then(|b| b.origins.get(&s.id).map(|o| o.recording().to_string())),
                 }
             })
             .collect();
@@ -212,6 +212,7 @@ impl Desk {
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(file) => {
                         app.analysis = None;
+                        app.dashboard.offline = None;
                         app.media.selected = Some(app.media.files.len());
                         app.media.files.push(file);
                     }

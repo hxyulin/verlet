@@ -1,0 +1,78 @@
+# Offline example. Locate crates/verlet-core/tests/fixtures/elf/app.elf.
+version = 4
+name = "Gimbal"
+
+[sources.board.hardware]
+chip = "STM32H723VG"
+speed_khz = 4000
+
+[sources.board.hardware.images.app]
+
+[signals.left_current]
+source = "board"
+capability = "motor.left.current"
+select = []
+type = "f32"
+unit = "A"
+clock = "host"
+rate_hz = 100
+
+[signals.left_current.memory]
+kind = "elf"
+image = "app"
+symbol_id = "be280075762028682af9fbd052181771ce4feaabe91a7fffc9f85a40708b8bee-d3a"
+qualified = "app::control::GIMBAL"
+linkage_hex = "5f524e764e7443733234444f3242587671716c5f3361707037636f6e74726f6c3647494d42414c"
+member = [{ field = "motors" }, { index = 0 }, { field = "current" }]
+declared_type = "f32"
+previous_address = 0x24000004
+
+[signals.right_current]
+source = "board"
+capability = "motor.right.current"
+select = []
+type = "f32"
+unit = "A"
+clock = "host"
+rate_hz = 100
+
+[signals.right_current.memory]
+kind = "elf"
+image = "app"
+symbol_id = "be280075762028682af9fbd052181771ce4feaabe91a7fffc9f85a40708b8bee-d3a"
+qualified = "app::control::GIMBAL"
+linkage_hex = "5f524e764e7443733234444f3242587671716c5f3361707037636f6e74726f6c3647494d42414c"
+member = [{ field = "motors" }, { index = 1 }, { field = "current" }]
+declared_type = "f32"
+previous_address = 0x2400000c
+
+[derived.difference]
+expression = "right_current - left_current"
+driver = "right_current"
+
+[derived.difference.align.left_current]
+mode = "previous"
+max_age_us = 15000
+
+[time_groups.run]
+span_us = 2000000
+
+[[charts]]
+id = "currents"
+title = "Motor currents"
+time_group = "run"
+height = 2
+left = { unit = "A", range = "auto" }
+traces = [
+  { signal = "left_current", label = "Left", axis = "left", color = "teal" },
+  { signal = "right_current", label = "Right", axis = "left", color = "amber" },
+]
+
+[[charts]]
+id = "delta"
+title = "Current difference"
+time_group = "run"
+height = 1
+left = { unit = "A", range = "auto" }
+traces = [{ signal = "difference", label = "Difference", axis = "left", color = "purple" }]
+measurements = [{ signal = "difference", metrics = ["mean", "rms"] }]

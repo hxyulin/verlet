@@ -1,7 +1,12 @@
 //! Portable dashboard data and the tab-local mapping to runtime catalogs.
 mod actions;
+pub mod bench;
+pub use format::Step;
 mod binding;
+mod connect;
 mod format;
+#[cfg(test)]
+mod hardware_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -158,23 +163,35 @@ impl<'a> Active<'a> {
         let group = original
             .map_or("time", |f| f.time_groups.get_index(0).unwrap().0)
             .to_owned();
-        let mut origin = Origin::default();
+        let mut origin = Origin {
+            hardware: doc.loaded.as_ref().and_then(|l| l.hardware_for(path)),
+            ..Origin::default()
+        };
         let mut requests = IndexMap::new();
         match self {
             Self::Live(w) => {
                 origin.target = Some(w.session.target().id.to_string());
+                if let Some(board) = &w.board {
+                    origin.hardware =
+                        Some(bench::Hardware::for_board(board, origin.hardware.take()));
+                }
                 for row in &w.rows {
                     let signal = w.nodes[row.node].signal.as_ref().unwrap();
-                    requests.insert(
-                        SignalId::Raw(row.node),
-                        Request::new(
-                            &signal.id,
-                            &signal.descriptor,
-                            signal.selection.iter().cloned(),
-                            row.clock,
-                            &row.options,
-                        ),
+                    let mut request = Request::new(
+                        &signal.id,
+                        &signal.descriptor,
+                        signal.selection.iter().cloned(),
+                        row.clock,
+                        &row.options,
                     );
+                    if let (Some(board), Some(hw)) = (&w.board, &mut origin.hardware) {
+                        let declaration = board
+                            .origins
+                            .get(&signal.id)
+                            .ok_or("Missing physical declaration")?;
+                        request.memory = Some(hw.capture(declaration, path));
+                    }
+                    requests.insert(SignalId::Raw(row.node), request);
                 }
             }
             Self::Replay(p) => {
@@ -202,6 +219,9 @@ impl<'a> Active<'a> {
                     });
                     if plotted || watch_only || charts.dependencies().any(|(raw, _)| raw == id) {
                         let mut request = p.request(track);
+                        if let Some(prior) = prior.filter(|r| r.memory.is_some()) {
+                            request = prior.clone();
+                        }
                         if let Some(prior) = prior
                             && prior.binding.is_none()
                         {
@@ -286,8 +306,17 @@ impl<'a> Active<'a> {
         let span_us = doc
             .default_span
             .unwrap_or_else(|| original.map_or(initial, |f| f.time_groups[0].span_us));
+        if let Some(hw) = &mut origin.hardware {
+            hw.images.retain(|key, _| {
+                signals.values().any(
+                    |s| matches!(&s.memory,Some(crate::hardware::Memory::Elf(e)) if &e.image==key),
+                )
+            });
+        }
         let file = File {
-            version: if derived.is_empty() {
+            version: if origin.hardware.is_some() {
+                4
+            } else if derived.is_empty() {
                 1
             } else if derived.values().any(|d| d.driver.is_some()) {
                 3
@@ -350,6 +379,9 @@ impl Playback {
 
 impl Desk {
     pub fn board(&self) -> Option<Active<'_>> {
+        if self.dashboard.offline.is_some() {
+            return None;
+        }
         if let Some(i) = self.media.selected {
             Some(Active::Replay(&self.media.files[i]))
         } else {
@@ -357,6 +389,9 @@ impl Desk {
         }
     }
     pub fn document_mut(&mut self) -> Option<&mut Document> {
+        if self.dashboard.offline.is_some() {
+            return None;
+        }
         if let Some(i) = self.media.selected {
             Some(&mut self.media.files[i].charts.document)
         } else {

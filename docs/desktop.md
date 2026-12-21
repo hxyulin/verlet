@@ -28,6 +28,10 @@ cargo run -p verlet-desktop -- firmware.elf
    include later additions. Recordings preserve the address and type, plus
    the ELF fingerprint and physical path for selected fields.
 
+Choose **Workspace → Save as** to keep the chip, SWD clock request and
+physical signal definitions. Reopening a [hardware workspace](hardware-workspaces.md)
+lets you review a rebuild and connect several watches at once.
+
 The status bar shows the driver-reported SWD clock and counts missed
 samples across the tab's watch rows. Replacing a watch starts a fresh
 count. The [clock selector](probe-rs.md#swd-clock-and-polling-rate)
@@ -202,7 +206,7 @@ the focused trace. Try the
 [tracking example](multi-input-formulas.md#start-with-tracking-error).
 
 **Workspace → Save as** saves definitions, raw inputs and pins together.
-It uses [version 2](workspaces.md#version-2) for single timelines and
+For non-hardware sources it uses [version 2](workspaces.md#version-2) for single timelines and
 [version 3](workspaces.md#version-3) for mixed timelines.
 MCAP stores the raw observations.
 Open the workspace on the recording to recompute the curves. See the
@@ -283,9 +287,11 @@ See the [model view](model.md), the [chart controls](charts.md) and
 
 ## Design and future work
 
-The following layout includes planned offline tabs, a hierarchical symbol
-browser and a pointer editor. The current connection dialog searches a flat
+The following layout includes a planned hierarchical symbol browser
+and a pointer editor. The current connection dialog searches a flat
 list of typed fields. Opening a live session requires a first signal.
+See [hardware workspaces and the symbol browser](hardware-workspaces.md)
+for offline setup, rebuild review and the planned multi-signal picker.
 
 ## Window
 

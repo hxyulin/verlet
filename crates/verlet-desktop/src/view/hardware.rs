@@ -63,16 +63,24 @@ impl Setup {
         };
         let speeds = select_keyed(cx, "probe-speed")
             .accessibility_label("SWD clock in kHz")
-            .options(SPEEDS.into_iter().map(|k| {
-                choice(
-                    k as usize,
-                    if k == 0 {
-                        "Auto".to_owned()
-                    } else {
-                        format!("{k} kHz")
-                    },
-                )
-            }))
+            .options(
+                SPEEDS
+                    .into_iter()
+                    .chain(match self.speed {
+                        SwdSpeed::Khz(k) if !SPEEDS.contains(&k.get()) => Some(k.get()),
+                        _ => None,
+                    })
+                    .map(|k| {
+                        choice(
+                            k as usize,
+                            if k == 0 {
+                                "Auto".to_owned()
+                            } else {
+                                format!("{k} kHz")
+                            },
+                        )
+                    }),
+            )
             .selected(match self.speed {
                 SwdSpeed::Auto => 0,
                 SwdSpeed::Khz(k) => k.get() as usize,
@@ -106,13 +114,17 @@ impl Setup {
                 line()
                     .fill_width()
                     .child(small("Chip").width(50.))
-                    .child(grow(self.input(
-                        cx,
-                        "chip",
-                        "Exact chip, e.g. STM32H723VG",
-                        |s| &mut s.chip,
-                        &self.chip,
-                    )))
+                    .child(grow(if self.restore.is_some() {
+                        mono(self.chip.clone())
+                    } else {
+                        self.input(
+                            cx,
+                            "chip",
+                            "Exact chip, e.g. STM32H723VG",
+                            |s| &mut s.chip,
+                            &self.chip,
+                        )
+                    }))
                     .child(speeds.width(118.))
                     .child(
                         toggle("MEM-AP", self.mode == AttachMode::MemAp)
@@ -195,7 +207,9 @@ impl Setup {
                     .on_click(cx.listener(|app, _, cx| app.choose_elf(cx))),
             );
         }
-        body = body.child(source);
+        if self.rebind.is_none() {
+            body = body.child(source);
+        }
         if self.manual {
             body = body.child(
                 line()
@@ -291,6 +305,9 @@ impl Setup {
                 );
             }
         }
+        if self.rebind.is_some() {
+            return body;
+        }
         body.child(
             line()
                 .fill_width()
@@ -315,9 +332,16 @@ impl Setup {
 
     pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
         let adding = self.session.is_some();
+        let change_type = self
+            .field
+            .and_then(|i| self.image.as_ref()?.fields.get(i))
+            .map(|f| f.read.ty)
+            .filter(|ty| self.rebind.is_some() && *ty != self.ty);
         let mut content = column().fill_width().padding(14.).gap(10.).child(
             dialog_header()
-                .child(heading(if adding {
+                .child(heading(if self.rebind.is_some() {
+                    "Rebind signal"
+                } else if adding {
                     "Add signal"
                 } else {
                     "Connect probe"
@@ -332,10 +356,12 @@ impl Setup {
         if self.busy.is_some() || self.picker.is_some() {
             content = content.child(small("Opening…"));
         } else {
-            if !adding {
+            if !adding && self.rebind.is_none() {
                 content = content.child(self.connection(cx));
             }
-            content = content.child(self.fields(cx));
+            if self.restore.is_none() && (self.rebind.is_none() || self.image.is_some()) {
+                content = content.child(self.fields(cx));
+            }
             if let Some(error) = &self.error {
                 content = content.child(small(error.clone()).color(C::Danger).selectable(true));
             }
@@ -345,13 +371,23 @@ impl Setup {
                     .child(small("Firmware unverified").color(C::Warning))
                     .child(spacer())
                     .child(
-                        button(if adding {
-                            "Add & plot"
+                        button(if let Some(r) = &self.restore {
+                            format!("Connect {} of {}", r.ready, r.total)
+                        } else if let Some(ty) = change_type {
+                            format!("Change {} to {ty}", self.ty)
+                        } else if self.rebind.is_some() {
+                            "Use field".to_owned()
+                        } else if adding {
+                            "Add & plot".to_owned()
                         } else {
-                            "Connect & plot"
+                            "Connect & plot".to_owned()
                         })
                         .key("submit-probe")
-                        .disabled(self.selected.is_none() || (!self.manual && self.field.is_none()))
+                        .disabled(if self.rebind.is_some() {
+                            self.field.is_none()
+                        } else {
+                            self.selected.is_none() || (!self.manual && self.field.is_none())
+                        })
                         .on_click(cx.listener(|app, _, cx| app.submit_probe(cx))),
                     ),
             );

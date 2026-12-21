@@ -12,7 +12,7 @@ use probe_rs::config::Registry;
 use probe_rs::probe::{DebugProbeError, DebugProbeSelector, Probe, WireProtocol, list::Lister};
 use probe_rs_target::{ApAddress, CoreAccessOptions};
 
-use crate::owner::SessionOwner;
+use crate::owner::{Registration, SessionOwner};
 use crate::provider::{Driver, Plan};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
@@ -161,47 +161,56 @@ impl Session {
         self.probe.as_ref()?.speed_khz
     }
 
-    pub(crate) fn append_memory(&mut self, signal: MemorySignal, reuse: bool) -> Result<(), Error> {
+    pub(crate) fn append_memory(
+        &mut self,
+        signals: Vec<MemorySignal>,
+        reuse: bool,
+    ) -> Result<(), Error> {
         let catalog = self
             .probe
             .as_ref()
             .ok_or(Error::InvalidMetadata("expected a probe session"))?;
-        if let Some(old) = catalog.signals.iter().find(|s| s.id == signal.id) {
-            return if reuse && old == &signal {
-                Ok(())
-            } else {
-                Err(Error::DuplicateCapability(signal.id))
-            };
+        let mut registrations = Vec::new();
+        let mut additions = Vec::new();
+        for signal in signals {
+            if let Some(old) = catalog.signals.iter().find(|s| s.id == signal.id) {
+                if reuse && old == &signal {
+                    continue;
+                }
+                return Err(Error::DuplicateCapability(signal.id));
+            }
+            if catalog.signals.len() + additions.len() >= MAX_PROBE_SIGNALS {
+                return Err(Error::InvalidMetadata("probe signal limit reached"));
+            }
+            let read = &signal.read;
+            if !read.address.is_multiple_of(read.base_alignment())
+                || !catalog.ram.contains_word(read.address & !3)
+            {
+                return Err(Error::InvalidMetadata(
+                    "naturally aligned read in accessible RAM",
+                ));
+            }
+            let read = Arc::new(RamRead {
+                read: read.clone(),
+                ram: catalog.ram.clone(),
+                link: catalog
+                    .link
+                    .upgrade()
+                    .ok_or(Error::Source(SourceError::Disconnected))?,
+            });
+            registrations.push(
+                signal
+                    .clone()
+                    .registration(Plan::MemoryRead(Arc::clone(&read)), Plan::MemoryPoll(read))?,
+            );
+            additions.push(signal);
         }
-        if catalog.signals.len() >= MAX_PROBE_SIGNALS {
-            return Err(Error::InvalidMetadata("probe signal limit reached"));
+        if !additions.is_empty() {
+            SessionOwner::register_batch(self, registrations)?;
+            Arc::make_mut(self.probe.as_mut().expect("probe layout"))
+                .signals
+                .extend(additions);
         }
-        let link = catalog
-            .link
-            .upgrade()
-            .ok_or(Error::Source(SourceError::Disconnected))?;
-        let ram = catalog.ram.clone();
-        let read = &signal.read;
-        if !read.address.is_multiple_of(read.base_alignment())
-            || !ram.contains_word(read.address & !3)
-        {
-            return Err(Error::InvalidMetadata(
-                "naturally aligned read in accessible RAM",
-            ));
-        }
-        let read = Arc::new(RamRead {
-            read: signal.read.clone(),
-            ram,
-            link,
-        });
-        signal.clone().publish(
-            self,
-            Plan::MemoryRead(Arc::clone(&read)),
-            Plan::MemoryPoll(read),
-        )?;
-        Arc::make_mut(self.probe.as_mut().expect("probe layout"))
-            .signals
-            .push(signal);
         Ok(())
     }
 }
@@ -538,9 +547,7 @@ impl ProbeMemory {
             speed_khz: None,
             signals: Vec::new(),
         }));
-        for signal in signals {
-            owner.session.append_memory(signal, false)?;
-        }
+        owner.session.append_memory(signals, false)?;
         Ok(ProbeLayout {
             owner,
             chip: self.chip,
@@ -769,10 +776,10 @@ impl MemorySignal {
             clock: ClockSource::Host,
             sample: Arc::clone(&sample),
         };
-        self.publish(session, plan, Plan::Poll(sample))
+        SessionOwner::register_batch(session, vec![self.registration(plan, Plan::Poll(sample))?])
     }
 
-    fn publish(self, session: &mut Session, read_plan: Plan, poll_plan: Plan) -> Result<(), Error> {
+    fn registration(self, read_plan: Plan, poll_plan: Plan) -> Result<Registration, Error> {
         let mut descriptor = Descriptor::scalar(self.read.ty.into());
         descriptor.unit = self.unit;
         let read = Binding {
@@ -798,11 +805,10 @@ impl MemorySignal {
             };
             routes.push((poll, poll_plan));
         }
-        SessionOwner::register_into(
-            session,
-            Capability::new(self.id, vec![Role::Signal], operations),
+        Ok(Registration {
+            capability: Capability::new(self.id, vec![Role::Signal], operations),
             routes,
-        )
+        })
     }
 }
 

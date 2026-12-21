@@ -401,7 +401,7 @@ impl<'a> Board<'a> {
                         .key(format!("rebind-{}-{signal}", id.0))
                         .flex_shrink(0.)
                         .color(C::Warning)
-                        .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
+                        .on_click(cx.listener(|app, _, cx| app.review_workspace(cx))),
                     reason,
                 ));
                 continue;

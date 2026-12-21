@@ -280,7 +280,11 @@ impl Desk {
         &mut self.tabs[self.current]
     }
     fn count(&self) -> usize {
-        self.tabs.iter().map(|t| t.work.rows.len()).sum()
+        self.tabs
+            .iter()
+            .filter(|t| t.connected || t.work.board.is_none())
+            .map(|t| t.work.rows.len())
+            .sum()
     }
 
     fn watch(&mut self, index: Index, plot: bool) {
@@ -371,6 +375,7 @@ impl Desk {
                 match result {
                     Ok(tab) => {
                         app.analysis = None;
+                        app.dashboard.offline = None;
                         app.media.selected = None;
                         app.current = app.tabs.len();
                         app.tabs.push(tab);

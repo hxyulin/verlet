@@ -88,6 +88,7 @@ pub struct Origin {
     pub target: Option<String>,
     pub recording: Option<String>,
     pub start_ns: Option<u64>,
+    pub hardware: Option<bench::Hardware>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -109,6 +110,7 @@ pub struct Request {
     pub clock: String,
     pub rate_hz: u32,
     pub binding: Option<String>,
+    pub memory: Option<crate::hardware::Memory>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -137,6 +139,7 @@ impl Request {
     ) -> Self {
         Self {
             source: String::new(),
+            memory: None,
             capability: id.to_string(),
             select: selection.map(|s| Step::from(&s)).collect(),
             ty: desc.ty.to_string(),
@@ -186,7 +189,7 @@ impl Request {
             .map_err(|e| e.to_string())?;
         Ok(desc)
     }
-    fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         self.capability
             .parse::<CapabilityId>()
             .map_err(|e| e.to_string())?;
@@ -284,7 +287,7 @@ impl File {
         Plan::compile(&inputs, definitions)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.version, 1..=3) {
+        if !matches!(self.version, 1..=4) {
             return Err(format!("Unsupported workspace version {}", self.version));
         }
         if self.version == 1 && !self.derived.is_empty() {
@@ -303,6 +306,7 @@ impl File {
         if self.sources.len() != 1 || self.time_groups.len() != 1 {
             return Err("A workspace needs one source and one time group".into());
         }
+        bench::validate(self)?;
         if self.name.trim().is_empty()
             || self
                 .sources

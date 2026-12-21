@@ -45,7 +45,11 @@ impl Loaded {
     }
 
     pub fn suggested_recording(&self) -> Option<PathBuf> {
-        let hint = Path::new(self.file.sources[0].recording.as_ref()?);
+        self.suggested_path(self.file.sources[0].recording.as_ref()?)
+    }
+
+    pub fn suggested_path(&self, hint: &str) -> Option<PathBuf> {
+        let hint = Path::new(hint);
         if !hint
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
@@ -83,7 +87,9 @@ impl Snapshot {
         if text.len() as u64 > LIMIT {
             return Err("Workspace exceeds 2 MiB".into());
         }
-        let file = File::parse(&text)?;
+        let mut file = File::parse(&text)?;
+        // Preserve explicitly located files in this tab without writing absolute paths.
+        file.sources[0].hardware = self.file.sources[0].hardware.clone();
         let mut temp = NamedTempFile::new_in(directory(&path)).map_err(|e| e.to_string())?;
         temp.write_all(text.as_bytes())
             .and_then(|_| temp.flush())

@@ -4,6 +4,7 @@ pub(crate) use style::themes;
 mod charts;
 mod hardware;
 pub(crate) use charts::{Editor, Inspection};
+mod bench;
 mod playback;
 mod workspace;
 use crate::{
@@ -287,11 +288,32 @@ impl View for Desk {
             .variant(ButtonVariant::Quiet)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
+                app.dashboard.offline = None;
                 app.media.selected = None;
                 app.current = i;
                 app.refresh();
             }));
-            if self.media.selected.is_none() && i == self.current {
+            if self.dashboard.offline.is_none()
+                && self.media.selected.is_none()
+                && i == self.current
+            {
+                item = item.background(C::RowSelectedInactive).color(C::Text);
+            }
+            tabs = tabs.child(item);
+        }
+        for (i, b) in self.dashboard.benches.iter().enumerate() {
+            let mut item = quiet(format!(
+                "{}{}   ·   Offline",
+                b.loaded.file.name,
+                if b.dirty { " *" } else { "" }
+            ))
+            .key(format!("bench-{i}"))
+            .flex_shrink(0.)
+            .on_click(cx.listener(move |app, _, _| {
+                app.media.selected = None;
+                app.dashboard.offline = Some(i);
+            }));
+            if self.dashboard.offline == Some(i) {
                 item = item.background(C::RowSelectedInactive).color(C::Text);
             }
             tabs = tabs.child(item);
@@ -303,7 +325,10 @@ impl View for Desk {
             ))
             .key(format!("file-{i}"))
             .flex_shrink(0.)
-            .on_click(cx.listener(move |app, _, _| app.media.selected = Some(i)));
+            .on_click(cx.listener(move |app, _, _| {
+                app.dashboard.offline = None;
+                app.media.selected = Some(i)
+            }));
             if self.media.selected == Some(i) {
                 item = item.background(C::RowSelectedInactive).color(C::Text);
             }
@@ -314,8 +339,17 @@ impl View for Desk {
             .child(
                 quiet("Connect")
                     .key("open-probe")
-                    .disabled(self.opening.is_some())
+                    .disabled(
+                        self.opening.is_some()
+                            || self
+                                .bench()
+                                .is_some_and(|b| b.count() == 0 || b.editing.is_some()),
+                    )
                     .on_click(cx.listener(|app, _, cx| {
+                        if app.bench().is_some() {
+                            app.choose_bench_probe(cx);
+                            return;
+                        }
                         app.setup = Some(Default::default());
                         app.scan_probes(cx);
                     })),
@@ -380,6 +414,25 @@ impl View for Desk {
         if self.dashboard.open {
             root = root.child(self.workspace_dialog(cx));
         }
+        if let Some(b) = self.bench() {
+            top = top.child(
+                icon_button(Icon::X)
+                    .key("close-bench")
+                    .accessibility_label("Close offline workspace")
+                    .on_click(cx.listener(|app, _, _| {
+                        if let Some(i) = app.dashboard.offline.take() {
+                            app.dashboard.benches.remove(i);
+                            app.dashboard.offline = app
+                                .dashboard
+                                .benches
+                                .len()
+                                .checked_sub(1)
+                                .map(|last| i.min(last));
+                        }
+                    })),
+            );
+            return root.child(top).child(self.offline_view(b, cx));
+        }
         if let Some(i) = self.media.selected {
             let file = &self.media.files[i];
             top = top.child(
@@ -422,17 +475,26 @@ impl View for Desk {
             }
             top = top
                 .child(
-                    quiet("Disconnect")
-                        .key("disconnect")
-                        .disabled(!tab.connected || capturing)
-                        .on_click(cx.listener(move |app, _, _| {
-                            if shared {
-                                app.dashboard.open = true;
-                                app.dashboard.disconnect = Some(sid);
-                            } else {
-                                app.disconnect(sid);
-                            }
-                        })),
+                    if !tab.connected
+                        && tab.work.board.is_some()
+                        && tab.work.charts.document.loaded.is_some()
+                    {
+                        quiet("Reconnect…")
+                            .key("reconnect")
+                            .on_click(cx.listener(|app, _, cx| app.review_workspace(cx)))
+                    } else {
+                        quiet("Disconnect")
+                            .key("disconnect")
+                            .disabled(!tab.connected || capturing)
+                            .on_click(cx.listener(move |app, _, _| {
+                                if shared {
+                                    app.dashboard.open = true;
+                                    app.dashboard.disconnect = Some(sid);
+                                } else {
+                                    app.disconnect(sid);
+                                }
+                            }))
+                    },
                 )
                 .child(
                     icon_button(Icon::X)
@@ -627,9 +689,19 @@ impl Tab {
                             .child(heading("Signals"))
                             .child(spacer())
                             .child(if self.work.board.is_some() && self.connected {
-                                quiet("+ Add")
-                                    .key("add-memory")
-                                    .on_click(cx.listener(|app, _, _| app.add_signal()))
+                                quiet("+ Add").key("add-memory").on_click(cx.listener(
+                                    |app, _, cx| {
+                                        app.add_signal();
+                                        if let Some(image) = app
+                                            .setup
+                                            .as_ref()
+                                            .and_then(|s| s.image.clone())
+                                            .filter(|im| im.fields.is_empty())
+                                        {
+                                            app.browse_image(image, cx);
+                                        }
+                                    },
+                                ))
                             } else {
                                 row()
                             })
@@ -696,16 +768,15 @@ impl Tab {
             );
         }
         pane = pane.child(summary).child(name);
-        if let Some(json) = self
+        if let Some(origin) = self
             .work
             .board
             .as_ref()
             .and_then(|b| b.origins.get(&signal.id))
         {
-            if let Some(address) = json["address"].as_str() {
-                pane = pane.child(mono(address.to_owned()).selectable(true));
-            }
-            if let Some(full) = json["full_path"].as_str() {
+            pane = pane.child(mono(format!("{:#x}", origin.read.address)).selectable(true));
+            if let Some(details) = &origin.details {
+                let full = &details.full;
                 pane = pane.child(rxui::tooltip(
                     cx,
                     small(full.to_owned())

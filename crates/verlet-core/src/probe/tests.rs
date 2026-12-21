@@ -840,6 +840,20 @@ fn appending_to_a_managed_probe_keeps_old_readers_and_snapshots() {
         let seq = next(&mut watch);
         let mut extra = MemorySignal::from(signal(RAM + 4));
         extra.id = "new".parse().unwrap();
+        let mut bad = extra.clone();
+        bad.id = "bad".parse().unwrap();
+        bad.max_rate_hz = Some(0);
+        assert!(
+            runtime
+                .add_probe_signals(id, vec![extra.clone(), bad])
+                .is_err()
+        );
+        assert!(
+            runtime
+                .add_probe_signals(id, vec![extra.clone(), extra.clone()])
+                .is_err()
+        );
+        assert_eq!(runtime.client().open(id).unwrap().capabilities().count(), 1);
         let new = runtime.add_probe_signal(id, extra.clone()).unwrap();
         assert_eq!(new.id(), old.id());
         assert_eq!(new.read(&extra.id).unwrap().value, Value::F32(0.0));

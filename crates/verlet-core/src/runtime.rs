@@ -311,6 +311,22 @@ impl Runtime {
         id: SessionId,
         signal: crate::probe::MemorySignal,
     ) -> Result<Session, RuntimeError> {
+        self.add_probe_signals(id, vec![signal])
+    }
+
+    /// Publish a set of memory declarations in one catalog update.
+    /// Identical existing declarations are reused. Earlier session handles
+    /// keep their snapshots and running watches keep their routes.
+    ///
+    /// # Errors
+    /// Rejects closed or non-probe sessions and invalid, conflicting or
+    /// over-capacity updates without installing any of the new routes.
+    #[cfg(feature = "probe-rs")]
+    pub fn add_probe_signals(
+        &self,
+        id: SessionId,
+        signals: Vec<crate::probe::MemorySignal>,
+    ) -> Result<Session, RuntimeError> {
         let mut state = self.registry.lock().expect("runtime registry poisoned");
         if state.stopped {
             return Err(RuntimeError::Stopped);
@@ -327,7 +343,7 @@ impl Runtime {
             .check_open()
             .map_err(|_| RuntimeError::Closing(id))?;
         session
-            .append_memory(signal, true)
+            .append_memory(signals, true)
             .map_err(RuntimeError::Target)?;
         Ok(session.clone())
     }

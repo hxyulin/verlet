@@ -140,6 +140,31 @@ impl Desk {
                 );
             }
             content = content.child(appearance);
+            if let Some(b) = self.bench() {
+                let path = b.loaded.path.clone();
+                content = content
+                    .child(small(path.display().to_string()).text_overflow(TextOverflow::Ellipsis))
+                    .child(
+                        line()
+                            .child(button("Save").key("save-workspace").on_click(
+                                cx.listener(move |app, _, cx| app.save_dashboard(path.clone(), cx)),
+                            ))
+                            .child(
+                                quiet("Save as…")
+                                    .key("save-as")
+                                    .on_click(cx.listener(|app, _, cx| app.save_dashboard_as(cx))),
+                            )
+                            .child(quiet("Use recording…").key("bench-replay").on_click(
+                                cx.listener(|app, _, _| {
+                                    if let Some(b) = app.bench() {
+                                        let l = b.loaded.clone();
+                                        app.dashboard.suggested = l.suggested_recording();
+                                        app.dashboard.loaded = Some(l);
+                                    }
+                                }),
+                            )),
+                    );
+            }
             if let Some(board) = self.board() {
                 let doc = &board.charts().document;
                 let path = doc.loaded.as_ref().map(|l| l.path.clone());
@@ -180,10 +205,10 @@ impl Desk {
                         .child(
                             quiet("Rebind…")
                                 .disabled(
-                                    matches!(board, Active::Live(_))
+                                    matches!(board, Active::Live(w) if w.board.is_none())
                                         && !self.tabs[self.current].connected,
                                 )
-                                .on_click(cx.listener(|app, _, _| app.rebind_workspace())),
+                                .on_click(cx.listener(|app, _, cx| app.review_workspace(cx))),
                         );
                 }
                 let span = board.span().clamp(100_000, 10_000_000);

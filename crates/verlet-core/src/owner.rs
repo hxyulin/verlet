@@ -22,6 +22,11 @@ fn disconnected() -> Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SubscriptionId(u64);
 
+pub(crate) struct Registration {
+    pub capability: Capability,
+    pub routes: Vec<(Binding, Plan)>,
+}
+
 /// The only handle whose destruction closes the device.
 #[derive(Debug)]
 pub(crate) struct SessionOwner {
@@ -67,51 +72,60 @@ impl SessionOwner {
         capability: Capability,
         routes: Vec<(Binding, Plan)>,
     ) -> Result<(), Error> {
-        Self::register_into(&mut self.session, capability, routes)
+        Self::register_batch(&mut self.session, vec![Registration { capability, routes }])
     }
 
-    pub(crate) fn register_into(
+    // Validate the complete update before touching either the live plan table
+    // or the discovery snapshot. Route IDs remain stable for existing readers.
+    pub(crate) fn register_batch(
         session: &mut Session,
-        capability: Capability,
-        routes: Vec<(Binding, Plan)>,
+        batch: Vec<Registration>,
     ) -> Result<(), Error> {
-        capability.validate()?;
-        if session
-            .entries
-            .iter()
-            .any(|e| e.capability.id == capability.id)
-        {
-            return Err(Error::DuplicateCapability(capability.id));
-        }
-        for (i, (binding, plan)) in routes.iter().enumerate() {
-            binding.validate()?;
-            if !plan.matches(binding) || capability.signature(binding.operation).is_none() {
-                return Err(Error::InvalidMetadata("operation plan"));
-            }
-            if routes[..i]
+        for (i, Registration { capability, routes }) in batch.iter().enumerate() {
+            if session
+                .entries
                 .iter()
-                .any(|(b, _)| b.operation == binding.operation && b.id == binding.id)
+                .any(|e| e.capability.id == capability.id)
+                || batch[..i].iter().any(|r| r.capability.id == capability.id)
             {
-                return Err(Error::InvalidMetadata("duplicate binding"));
+                return Err(Error::DuplicateCapability(capability.id.clone()));
+            }
+            capability.validate()?;
+            for (i, (binding, plan)) in routes.iter().enumerate() {
+                binding.validate()?;
+                if !plan.matches(binding) || capability.signature(binding.operation).is_none() {
+                    return Err(Error::InvalidMetadata("operation plan"));
+                }
+                if routes[..i]
+                    .iter()
+                    .any(|(b, _)| b.operation == binding.operation && b.id == binding.id)
+                {
+                    return Err(Error::InvalidMetadata("duplicate binding"));
+                }
+            }
+            if capability
+                .operations
+                .iter()
+                .any(|s| !routes.iter().any(|(b, _)| b.operation == s.operation()))
+            {
+                return Err(Error::InvalidMetadata("missing operation plan"));
             }
         }
-        if capability
-            .operations
-            .iter()
-            .any(|s| !routes.iter().any(|(b, _)| b.operation == s.operation()))
-        {
-            return Err(Error::InvalidMetadata("missing operation plan"));
-        }
-        let (bindings, plans): (Vec<_>, Vec<_>) = routes.into_iter().unzip();
         let mut state = session.shared.lock();
         let live = state.live.as_mut().ok_or_else(disconnected)?;
-        let first_route = RouteId(live.plans.len());
-        live.plans.extend(plans);
-        Arc::make_mut(&mut session.entries).push(Arc::new(Entry {
-            capability,
-            bindings,
-            first_route,
-        }));
+        for Registration { capability, routes } in batch {
+            let first_route = RouteId(live.plans.len());
+            let mut bindings = Vec::with_capacity(routes.len());
+            for (binding, plan) in routes {
+                bindings.push(binding);
+                live.plans.push(plan);
+            }
+            Arc::make_mut(&mut session.entries).push(Arc::new(Entry {
+                capability,
+                bindings,
+                first_route,
+            }));
+        }
         Ok(())
     }
 

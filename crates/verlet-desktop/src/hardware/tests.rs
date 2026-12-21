@@ -35,9 +35,9 @@ fn selection_preserves_the_physical_path_and_an_unverified_identity() {
     s.choose(i);
     let req = s.request().unwrap();
     assert_eq!(req.signal.read, MemoryRead::at(0x2400000c, MemoryType::F32));
-    assert_eq!(req.speed, SwdSpeed::Auto);
+    assert_eq!(req.board.speed, SwdSpeed::Auto);
     assert_eq!(req.board.mode, AttachMode::MemAp);
-    let origin = req.origin;
+    let origin = req.origin.recording();
     assert_eq!(origin["artifact"]["match"], "unverified");
     assert_eq!(origin["member"][1]["index"], 1);
     assert_eq!(origin["artifact"]["sha256"].as_str().unwrap().len(), 64);
@@ -135,7 +135,7 @@ fn cancelled_setup_does_not_leave_a_published_session() {
         .attach_mock_probe(
             req.layout().unwrap(),
             req.board.selector.clone(),
-            req.speed,
+            req.board.speed,
             req.board.mode,
         )
         .unwrap();
@@ -179,7 +179,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
             .attach_mock_probe(
                 req.layout().unwrap(),
                 req.board.selector.clone(),
-                req.speed,
+                req.board.speed,
                 req.board.mode,
             )
             .unwrap();

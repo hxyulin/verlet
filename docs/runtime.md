@@ -64,7 +64,9 @@ The direct `ProbeTarget` API remains synchronous.
 under the same session ID. It returns a current session handle. New opens
 see the updated catalog, while existing handles keep their snapshots and
 readers. An identical declaration reuses its routes. Conflicting IDs fail.
-Removing a watch releases its reader. Up to 4,096 declarations remain
+For a workspace, use `Runtime::add_probe_signals(id, signals)` to validate
+the full set before publishing any new routes. A failed validation leaves
+the catalog unchanged. Removing a watch releases its reader. Up to 4,096 declarations remain
 available until detach, including signals with no active readers.
 
 ## Discovery and identity

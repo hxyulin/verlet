@@ -74,11 +74,11 @@ still use it, closing one tab releases only that tab's readers. Disconnecting a 
   stream, then a unique compatible parent. Surface duplicate candidates,
   changed rates and route differences for explicit selection. Never
   synthesize samples to meet the live request.
-- **Firmware.** Save the original symbol or manual memory declaration,
-  interpretation, member path, pointer steps and artifact identity when
-  these become available on desktop. A changed build requires a new
-  resolution and review. A cached address or matching display path cannot
-  establish identity.
+- **Firmware.** Versions 1–3 need an existing source with matching capabilities.
+  The [version 4 format](hardware-workspaces.md#what-survives-a-save)
+  adds ELF and manual memory declarations for offline setup. A changed
+  build requires fresh resolution and review. A cached address or matching
+  display path cannot establish identity.
 - **Partial matches.** Retain unresolved traces in place with a reason and
   **Rebind**. Show compatible plots normally. Never substitute zero, change units or select a device by
   discovery order. Unsupported versions leave the open document untouched.
@@ -105,7 +105,7 @@ new-run warning. The timestamp alone cannot establish file identity.
 
 ## Version 1
 
-Raw-only layouts use version 1. The desktop reads existing files and
+Raw-only layouts without hardware declarations use version 1. The desktop reads existing files and
 keeps writing version 1 until the tab contains a formula.
 
 ## Version 2
@@ -156,11 +156,19 @@ max_age_us = 15000
 
 A formula that combines timelines needs a driver. Omit the alignment
 entry for exact matching. A downstream formula such as `abs(error)`
-inherits the timeline and match decisions. The desktop writes version 3
+inherits the timeline and match decisions. A layout without hardware uses version 3
 while any definition needs alignment, even if it has no placement.
 Removing the last such definition restores the oldest compatible format.
 See [matching rules](multi-input-formulas.md#decide-a-match) and
 [validation](multi-input-formulas.md#workspace-version-3).
+
+## Version 4
+
+[Hardware workspaces](hardware-workspaces.md) add chip and ELF hints to
+the source and a typed memory declaration to each hardware request.
+Reopen the file to review the saved reads offline, connect a new probe,
+reuse a session or apply the layout to a recording. Formula and chart
+references survive a change of signal ID.
 
 ## Later phases
 

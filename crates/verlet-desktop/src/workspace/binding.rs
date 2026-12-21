@@ -152,7 +152,7 @@ impl Destination {
                 continue;
             }
             actual.source = s.source.clone();
-            if !manual {
+            if !manual || s.memory.is_some() {
                 actual = s.clone();
             }
             choices.push(Candidate {
@@ -181,20 +181,36 @@ impl Destination {
 
 impl Preview {
     pub fn new(loaded: Loaded, target: Destination) -> Result<Self, String> {
+        if loaded.file.sources[0].hardware.is_some() && matches!(target, Destination::Live(_)) {
+            return Err("Review the physical declarations before connecting".into());
+        }
+        Self::matching(loaded, target, &[])
+    }
+
+    pub(super) fn matching(
+        loaded: Loaded,
+        target: Destination,
+        skipped: &[Option<String>],
+    ) -> Result<Self, String> {
         let plan = loaded.file.plan(target.run(), |i, _| SignalId::Raw(i))?;
         let mut used = HashSet::new();
         let matches = loaded
             .file
             .signals
             .iter()
-            .map(|(name, s)| {
-                let choice = target.resolve(s).and_then(|c| {
-                    if used.insert(c.id) {
-                        Ok(c)
-                    } else {
-                        Err("Field already bound".into())
-                    }
-                });
+            .enumerate()
+            .map(|(i, (name, s))| {
+                let choice = if let Some(Some(reason)) = skipped.get(i) {
+                    Err(reason.clone())
+                } else {
+                    target.resolve(s).and_then(|c| {
+                        if used.insert(c.id) {
+                            Ok(c)
+                        } else {
+                            Err("Field already bound".into())
+                        }
+                    })
+                };
                 let affected = loaded
                     .file
                     .derived

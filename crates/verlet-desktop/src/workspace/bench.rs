@@ -346,7 +346,7 @@ impl Bench {
         &mut self,
         i: usize,
         image: &Image,
-        field: usize,
+        field: &crate::hardware::browser::Field,
         expected: MemoryType,
     ) -> Result<(), String> {
         let mut file = self.loaded.file.clone();
@@ -354,7 +354,7 @@ impl Bench {
         let Some(Memory::Elf(sym)) = &s.memory else {
             return Err("Select an ELF request".into());
         };
-        let field = &image.fields[field];
+
         let d = image.declaration(sym.image.clone(), field.id, &field.path)?;
         s.ty = expected.to_string();
         validate_read(self.ram.as_ref().ok_or("Chip unavailable")?, &d, s)?;

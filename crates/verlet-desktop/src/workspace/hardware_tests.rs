@@ -137,22 +137,13 @@ fn moved_or_conflicting_images_need_explicit_repair() {
     let image = Arc::new(Image::indexed(path).unwrap());
     b.replace("app", image.clone());
     assert_eq!(b.count(), 1);
-    let browse = image.browse().unwrap();
-    let flags = browse
-        .fields
-        .iter()
-        .position(|f| f.full.ends_with("motors[1].flags"))
-        .unwrap();
-    let current = browse
-        .fields
-        .iter()
-        .position(|f| f.full.ends_with("motors[1].current"))
-        .unwrap();
+    let flags = field(&image, "motors[1].flags");
+    let current = field(&image, "motors[1].current");
     assert!(
-        b.rebind(1, &browse, flags, verlet_core::MemoryType::F32)
+        b.rebind(1, &image, &flags, verlet_core::MemoryType::F32)
             .is_err()
     );
-    b.rebind(1, &browse, current, verlet_core::MemoryType::F32)
+    b.rebind(1, &image, &current, verlet_core::MemoryType::F32)
         .unwrap();
     assert_eq!(b.count(), 2);
     assert_eq!(
@@ -328,12 +319,9 @@ fn duplicate_roots_union_arms_and_changed_enum_tags_require_individual_review() 
     l.file.derived.clear();
     let base = l.file.signals[0].clone();
     l.file.signals.clear();
-    let image = Image::indexed(dir.path().join("app.elf"))
-        .unwrap()
-        .browse()
-        .unwrap();
+    let image = Image::indexed(dir.path().join("app.elf")).unwrap();
     for name in ["duplicate", "choice.gain"] {
-        let f = image.fields.iter().find(|f| f.full.contains(name)).unwrap();
+        let f = field(&image, name);
         let mut s = base.clone();
         s.ty = f.read.ty.to_string();
         s.memory = Some(
@@ -359,15 +347,8 @@ fn duplicate_roots_union_arms_and_changed_enum_tags_require_individual_review() 
         include_bytes!("../../../verlet-core/tests/fixtures/elf/enums/enums.elf"),
     )
     .unwrap();
-    let image = Image::indexed(dir.path().join("app.elf"))
-        .unwrap()
-        .browse()
-        .unwrap();
-    let f = image
-        .fields
-        .iter()
-        .find(|f| f.full == "commands::MODE")
-        .unwrap();
+    let image = Image::indexed(dir.path().join("app.elf")).unwrap();
+    let f = field(&image, "commands::MODE");
     let mut s = base;
     s.ty = f.read.ty.to_string();
     s.memory = Some(
@@ -467,4 +448,14 @@ fn native_controls_for_hardware_workspaces() {
     assert!(ui.click("cancel-workspace").unwrap());
     assert!(ui.click("close-bench").unwrap());
     assert!(ui.read(|d| d.bench().is_none() && d.tabs.is_empty()));
+}
+
+fn field(image: &Image, query: &str) -> crate::hardware::browser::Field {
+    image
+        .members(None, query)
+        .unwrap()
+        .rows
+        .into_iter()
+        .find_map(|n| n.field)
+        .unwrap()
 }

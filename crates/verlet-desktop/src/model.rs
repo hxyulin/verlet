@@ -280,6 +280,34 @@ impl Workspace {
         self.rows.retain(|r| r.node != node);
     }
 
+    // Batch additions hold these readers privately until every subscription succeeds.
+    pub fn stage_watch(
+        &self,
+        index: Index,
+        options: WatchOptions,
+        pump: &Pump,
+    ) -> Result<Row, String> {
+        let signal = self.nodes[index].signal.as_ref().ok_or("Select a scalar")?;
+        let watch = self
+            .session
+            .watch_with(&signal.id, &signal.selection, options.clone())
+            .map_err(|e| e.to_string())?;
+        let clock = watch.clock_source();
+        self.charts.validate_clock(SignalId::Raw(index), clock)?;
+        Ok(Row {
+            node: index,
+            options,
+            binding: watch.binding().id.clone(),
+            clock,
+            acquisition: watch.acquisition(),
+            live: Snapshot::new(Arc::default()),
+            frozen: None,
+            failure: None,
+            missing: 0,
+            buffer: Some(pump.subscribe(watch)?),
+        })
+    }
+
     pub fn watch(
         &mut self,
         index: Index,
@@ -287,7 +315,6 @@ impl Workspace {
         plot: bool,
         pump: &Pump,
     ) -> Result<(), String> {
-        let signal = self.nodes[index].signal.as_ref().ok_or("Select a scalar")?;
         if let Some(row) = self.row(index)
             && row.running()
             && row.options == options
@@ -299,12 +326,8 @@ impl Workspace {
         }
         // Resolve and attach before retiring the old reader. A failed edit
         // must leave the old schedule, history and UI selection intact.
-        let watch = self
-            .session
-            .watch_with(&signal.id, &signal.selection, options.clone())
-            .map_err(|e| e.to_string())?;
-        let clock = watch.clock_source();
-        self.charts.validate_clock(SignalId::Raw(index), clock)?;
+        let replacement = self.stage_watch(index, options, pump)?;
+        let clock = replacement.clock;
         // Recompile before replacing the old watch. A secondary cannot move
         // to another clock while a formula still joins it to this one.
         let updated = if self.row(index).is_some_and(|r| r.clock != clock)
@@ -325,18 +348,6 @@ impl Workspace {
             )?)
         } else {
             None
-        };
-        let replacement = Row {
-            node: index,
-            options,
-            binding: watch.binding().id.clone(),
-            clock,
-            acquisition: watch.acquisition(),
-            live: Snapshot::new(Arc::default()),
-            frozen: None,
-            failure: None,
-            missing: 0,
-            buffer: Some(pump.subscribe(watch)?),
         };
         if plot {
             self.charts.edit(Edit::Plot(self.source(&replacement)))?;

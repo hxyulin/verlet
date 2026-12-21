@@ -1,0 +1,430 @@
+//! Shared ELF tree for the live sidebar, a first connection and explicit rebinding.
+use super::{C, Desk, Ui, grow, heading, line, mono, panel, quiet, small, spacer, toggle};
+use crate::{
+    charts::ChartId,
+    hardware::{
+        Setup,
+        browser::{PAGE, Pick},
+    },
+};
+use rxui::{
+    ChoiceEvent, Element, FocusHandle, IntoElement, Key, KeyInput, KeyboardKey, PointerInput,
+    TextChangeEvent, TextOverflow, button, choice, column, select_keyed, text_input, virtual_list,
+};
+
+const HEIGHT: f32 = 26.;
+
+impl Setup {
+    pub(super) fn symbol_panel(&self, cx: Ui<'_, '_>, focus: FocusHandle) -> Element {
+        let mut pane = panel()
+            .padding(8.)
+            .gap(7.)
+            .background(C::Surface)
+            .child(
+                line()
+                    .fill_width()
+                    .child(
+                        quiet("Capabilities")
+                            .key("show-capabilities")
+                            .on_click(cx.listener(|app, _, _| app.active().show_symbols = false)),
+                    )
+                    .child(spacer())
+                    .child(quiet("Address").on_click(cx.listener(|app, _, _| {
+                        app.add_signal();
+                        app.setup.as_mut().unwrap().manual = true;
+                    }))),
+            )
+            .child(self.symbol_tree(cx, Some(focus)));
+        if let Some(e) = &self.error {
+            pane = pane.child(small(e.clone()).color(C::Danger));
+        }
+        pane.child(
+            button(format!("Review selection ({})", self.browser.picks.len()))
+                .key("review-symbols")
+                .disabled(self.browser.picks.is_empty())
+                .on_click(cx.listener(|app, _, _| {
+                    let tab = app.active();
+                    if let Some(mut s) = tab.symbols.take() {
+                        s.browser.charts = tab
+                            .work
+                            .charts
+                            .list()
+                            .iter()
+                            .map(|c| (c.id, c.name()))
+                            .collect();
+                        app.setup = Some(s);
+                    }
+                })),
+        )
+    }
+
+    pub(super) fn symbol_tree(&self, cx: Ui<'_, '_>, focus: Option<FocusHandle>) -> Element {
+        let b = &self.browser;
+        let page = &b.page;
+        let panel = focus.is_some();
+        let mut query = text_input(self.query.clone())
+            .placeholder("Find symbol or field")
+            .accessibility_label("Find symbol or field")
+            .on_submit(cx.listener(|app, _, cx| {
+                let scope = app.picker_mut().and_then(|s| s.browser.page.scope);
+                app.search_symbols(0, true, scope, cx);
+            }))
+            .on_change(cx.listener(|app, e: &TextChangeEvent, cx| {
+                if let Some(s) = app.picker_mut() {
+                    s.query = e.value.clone();
+                    let scope = s.browser.page.scope;
+                    let fields = s.browser.page.members;
+                    app.search_symbols(0, fields, scope, cx);
+                }
+            }))
+            .key("find-field")
+            .fill_width();
+        if let Some(focus) = focus {
+            query = query.focus_handle(focus);
+        }
+        let mut body = column().fill_width().min_height(0.).gap(4.).child(query);
+        let mut controls = line()
+            .fill_width()
+            .gap(3.)
+            .child(
+                toggle("Roots", !page.members)
+                    .key("roots")
+                    .on_click(cx.listener(|app, _, cx| app.search_symbols(0, false, None, cx))),
+            )
+            .child(
+                toggle("Fields", page.members && page.scope.is_none())
+                    .key("members")
+                    .on_click(cx.listener(|app, _, cx| app.search_symbols(0, true, None, cx))),
+            );
+        if let Some(id) = b.focused().map(|n| n.id).or(page.scope) {
+            controls = controls.child(
+                toggle("Branch", page.scope.is_some())
+                    .key("branch")
+                    .on_click(
+                        cx.listener(move |app, _, cx| app.search_symbols(0, true, Some(id), cx)),
+                    ),
+            );
+        }
+        body = body.child(controls);
+        let start = page.start;
+        if !page.members && (start > 0 || page.more) {
+            body = body.child(
+                line()
+                    .fill_width()
+                    .child(
+                        quiet("‹")
+                            .accessibility_label("Previous roots")
+                            .disabled(start == 0)
+                            .on_click(cx.listener(move |app, _, cx| {
+                                app.search_symbols(start.saturating_sub(PAGE), false, None, cx)
+                            })),
+                    )
+                    .child(small(format!(
+                        "{} – {}",
+                        start + 1,
+                        start + page.rows.iter().filter(|r| r.depth == 0).count()
+                    )))
+                    .child(
+                        quiet("›")
+                            .accessibility_label("Next roots")
+                            .disabled(!page.more)
+                            .on_click(cx.listener(move |app, _, cx| {
+                                app.search_symbols(start + PAGE, false, None, cx)
+                            })),
+                    ),
+            );
+        }
+        let rows = &page.rows;
+        let list = virtual_list(rows.len(), HEIGHT, &self.scroll, cx, |i| {
+            let n = &rows[i];
+            let checked = n.field.as_ref().is_some_and(|f| b.index(f).is_some());
+            let mark = if n.branch {
+                if n.expanded { "⌄" } else { "›" }
+            } else if checked {
+                "✓"
+            } else if n.field.is_some() {
+                "□"
+            } else {
+                "–"
+            };
+            let entry = line()
+                .fill_width()
+                .gap(4.)
+                .padding_left((n.depth.min(6) * 10) as f32)
+                .child(small(mark).width(13.).color(if checked {
+                    C::Success
+                } else {
+                    C::TextMuted
+                }))
+                .child(grow(
+                    mono(n.label.clone()).text_overflow(TextOverflow::Ellipsis),
+                ))
+                .child(
+                    small(n.ty.clone())
+                        .max_width(if panel { 50. } else { 108. })
+                        .text_overflow(TextOverflow::Ellipsis),
+                );
+            let mut row = button(entry)
+                .variant(rxui::ButtonVariant::Quiet)
+                .key(format!("field-{i}"))
+                .fill_width()
+                .height(HEIGHT - 1.)
+                .padding_x(4.)
+                .on_pointer_down_capture(cx.listener(|app, e: &PointerInput, _| {
+                    if let Some(s) = app.picker_mut() {
+                        s.browser.shift = e.modifiers.shift;
+                    }
+                }))
+                .on_click(cx.listener(move |app, _, _| {
+                    if let Some(s) = app.picker_mut() {
+                        let shift = std::mem::take(&mut s.browser.shift);
+                        s.click_symbol(i, shift)
+                    }
+                }));
+            if b.focus == Some(i) {
+                row = row.background(C::RowSelectedInactive);
+            }
+            rxui::tooltip(cx, row, n.detail.clone())
+        })
+        .fill_width()
+        .fill_height()
+        .into_element()
+        .focusable(true)
+        .key("symbol-tree")
+        .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
+            let Some(s) = app.picker_mut() else { return };
+            let b = &mut s.browser;
+            let len = b.page.rows.len();
+            if len == 0 {
+                return;
+            }
+            let i = b.focus.unwrap_or(0).min(len - 1);
+            match e.event.key {
+                KeyboardKey::ArrowDown => {
+                    b.focus = Some(if b.focus.is_none() {
+                        0
+                    } else {
+                        (i + 1).min(len - 1)
+                    })
+                }
+                KeyboardKey::ArrowUp => b.focus = Some(i.saturating_sub(1)),
+                KeyboardKey::ArrowLeft if !b.page.rows[i].expanded => {
+                    let depth = b.page.rows[i].depth;
+                    b.focus = Some(
+                        (0..i)
+                            .rev()
+                            .find(|&j| b.page.rows[j].depth < depth)
+                            .unwrap_or(i),
+                    );
+                }
+                KeyboardKey::ArrowRight if b.page.rows[i].expanded => {
+                    b.focus = Some((i + 1).min(len - 1))
+                }
+                KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight if b.page.rows[i].branch => {
+                    s.click_symbol(i, false)
+                }
+                KeyboardKey::Enter => b.focus = Some(i),
+                KeyboardKey::Space if !e.event.repeat => s.click_symbol(i, e.event.modifiers.shift),
+                _ => return,
+            }
+            let _ = s
+                .scroll
+                .reveal_span(cx, s.browser.focus.unwrap_or(0) as f32 * HEIGHT, HEIGHT);
+            e.prevent_default();
+            e.stop_propagation();
+        }));
+        let list = if b.search.is_some() {
+            small("Searching…")
+        } else if rows.is_empty() {
+            small(if page.members {
+                "No matching fields"
+            } else {
+                "No matching roots. Press Enter to search fields."
+            })
+        } else {
+            list
+        };
+        body = body.child(if panel { grow(list) } else { list.height(166.) });
+        if let Some(n) = b.focused() {
+            body = body.child(rxui::tooltip(
+                cx,
+                small(n.detail.clone())
+                    .selectable(true)
+                    .text_overflow(TextOverflow::Ellipsis),
+                n.detail.clone(),
+            ));
+            if let Some((start, count)) = n.range
+                && count > PAGE
+            {
+                let mut nav = line().fill_width().gap(4.);
+                for (label, pos) in [
+                    ("‹", start.saturating_sub(PAGE)),
+                    ("›", start.saturating_add(PAGE)),
+                ] {
+                    nav = nav.child(
+                        quiet(label)
+                            .disabled(pos == start || pos >= count)
+                            .on_click(
+                                cx.listener(move |app, _, cx| app.jump_symbol(Some(pos), cx)),
+                            ),
+                    );
+                }
+                body = body.child(
+                    nav.child(grow(
+                        text_input(b.jump.clone())
+                            .placeholder(format!("0…{}", count - 1))
+                            .accessibility_label("Jump to index")
+                            .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                                if let Some(s) = app.picker_mut() {
+                                    s.browser.jump = e.value.clone()
+                                }
+                            }))
+                            .on_submit(cx.listener(|app, _, cx| app.jump_symbol(None, cx)))
+                            .key("jump-index"),
+                    )),
+                );
+            }
+        }
+        if page.members {
+            body = body.child(small(if page.scope.is_some() {
+                "Root only · Arrays over 64 skipped"
+            } else {
+                "All roots · Arrays over 64 skipped"
+            }));
+        }
+        if panel { grow(body) } else { body }
+    }
+
+    pub(super) fn selection(&self, cx: Ui<'_, '_>) -> Element {
+        let b = &self.browser;
+        let count = b.picks.len();
+        let hidden = b
+            .picks
+            .iter()
+            .filter(|p| {
+                !b.page.rows.iter().any(|n| {
+                    n.field
+                        .as_ref()
+                        .is_some_and(|f| f.id == p.field.id && f.path == p.field.path)
+                })
+            })
+            .count();
+        let title = if hidden > 0 {
+            format!("{count} selected · {hidden} hidden")
+        } else {
+            format!("{count} selected")
+        };
+        let mut body = column().fill_width().gap(5.).child(
+            line()
+                .fill_width()
+                .child(heading(title))
+                .child(spacer())
+                .child(quiet("Clear").key("clear-fields").on_click(
+                    cx.listener(|app, _, _| app.setup.as_mut().unwrap().browser.picks.clear()),
+                )),
+        );
+        let mut list = column().fill_width().gap(5.).height(181.).scroll_y();
+        if count == 0 {
+            list = list.child(small("Check fields to watch or plot."));
+        }
+        for (i, p) in b.picks.iter().enumerate() {
+            let input = |label: &'static str, value: &str, get: fn(&mut Pick) -> &mut String| {
+                text_input(value.to_owned())
+                    .placeholder(label)
+                    .accessibility_label(label)
+                    .on_change(cx.listener(move |app, e: &TextChangeEvent, _| {
+                        let setup = app.setup.as_mut().unwrap();
+                        if let Some(p) = setup.browser.picks.get_mut(i) {
+                            *get(p) = e.value.clone();
+                        }
+                        setup.error = None;
+                    }))
+                    .key(format!("pick-{label}-{i}"))
+            };
+            let text = format!(
+                "{}{}  ·  {}   {:#x}",
+                if p.field.union { "Union · " } else { "" },
+                p.field.display,
+                p.field.read.ty,
+                p.field.read.address
+            );
+            list = list.child(
+                column()
+                    .fill_width()
+                    .flex_shrink(0.)
+                    .child(rxui::tooltip(
+                        cx,
+                        small(text).text_overflow(TextOverflow::Ellipsis),
+                        p.field.full.clone(),
+                    ))
+                    .child(
+                        line()
+                            .fill_width()
+                            .gap(3.)
+                            .child(grow(input("ID", &p.name, |p| &mut p.name)))
+                            .child(input("Unit", &p.unit, |p| &mut p.unit).width(65.))
+                            .child(input("Hz", &p.rate, |p| &mut p.rate).width(56.))
+                            .child(
+                                quiet("×")
+                                    .accessibility_label("Remove field")
+                                    .padding_x(4.)
+                                    .on_click(cx.listener(move |app, _, _| {
+                                        app.setup.as_mut().unwrap().browser.picks.remove(i);
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        let mut groups = std::collections::HashSet::new();
+        let charts = b
+            .picks
+            .iter()
+            .filter(|p| p.unit.trim().is_empty() || groups.insert(p.unit.trim()))
+            .count();
+        let target = select_keyed(cx, "chart-target")
+            .accessibility_label("Plot destination")
+            .option(choice(0usize, format!("New charts ({charts})")))
+            .options(b.charts.iter().map(|(id, name)| choice(id.0, name.clone())))
+            .selected(b.target.map_or(0, |id| id.0))
+            .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
+                if let Key::Integer(n) = e.key {
+                    app.setup.as_mut().unwrap().browser.target =
+                        (n > 0).then_some(ChartId(n as usize));
+                }
+            }));
+        body = body.child(list).child(
+            line()
+                .fill_width()
+                .child(small("Default Hz"))
+                .child(
+                    text_input(self.rate.clone())
+                        .accessibility_label("Default rate")
+                        .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                            app.setup.as_mut().unwrap().rate = e.value.clone()
+                        }))
+                        .key("poll-rate")
+                        .width(60.),
+                )
+                .child(grow(target.into_element())),
+        );
+        body
+    }
+}
+
+impl Desk {
+    fn jump_symbol(&mut self, position: Option<usize>, cx: &mut rxui::Context<'_, Self>) {
+        let Some(s) = self.picker_mut() else { return };
+        let Some(i) = s.browser.focus else { return };
+        let Some(pos) = position.or_else(|| s.browser.jump.parse().ok()) else {
+            s.error = Some("Enter an index".into());
+            return;
+        };
+        s.error = s
+            .browser
+            .expand(s.image.as_ref().unwrap(), i, Some(pos))
+            .err();
+        if s.error.is_none() {
+            let _ = s.scroll.reveal_span(cx, i as f32 * HEIGHT, 2. * HEIGHT);
+        }
+    }
+}

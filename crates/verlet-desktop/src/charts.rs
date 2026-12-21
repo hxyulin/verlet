@@ -358,6 +358,46 @@ impl Charts {
         }
     }
 
+    // Build all placements on a private layout so one selection is a single undo step.
+    fn with_plots(&self, sources: Vec<Source>, target: Option<ChartId>) -> Result<Self, String> {
+        let mut draft = Self {
+            layout: self.layout.clone(),
+            next_id: self.next_id,
+            ..Self::default()
+        };
+        let start = draft.list().len();
+        for source in sources {
+            let destination = target.or_else(|| {
+                draft.list()[start..]
+                    .iter()
+                    .find(|c| {
+                        source.unit.is_some()
+                            && c.clock == source.clock
+                            && c.traces[0].unit == source.unit
+                    })
+                    .map(|c| c.id)
+            });
+            draft.place(source, None, destination)?;
+        }
+        draft.layout.check_limits()?;
+        Ok(draft)
+    }
+
+    pub fn check_plots(&self, sources: Vec<Source>, target: Option<ChartId>) -> Result<(), String> {
+        self.with_plots(sources, target).map(|_| ())
+    }
+
+    pub fn plot_many(
+        &mut self,
+        sources: Vec<Source>,
+        target: Option<ChartId>,
+    ) -> Result<(), String> {
+        let draft = self.with_plots(sources, target)?;
+        self.next_id = draft.next_id;
+        let before = std::mem::replace(&mut self.layout, draft.layout);
+        self.finish_edit(before, Ok(()))
+    }
+
     pub fn edit(&mut self, edit: Edit) -> Result<(), String> {
         let before = self.layout.clone();
         let result = self.apply(edit);

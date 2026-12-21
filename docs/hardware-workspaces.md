@@ -146,37 +146,48 @@ readers and close any newly acquired, unused session. An already published
 append to a shared catalog remains available for retry. Ignore stale task
 completions. Use the existing scheduler for polling and batched RAM reads.
 
-## Planned symbol browser
+## Symbol browser
 
-The current field picker still adds one signal at a time. The following
-changes are planned for new selections and **Rebind**.
+Open an ELF at startup or in **Connect**. On a live probe tab, **Symbols**
+switches the left pane from the session's capabilities to the ELF. **Address**
+opens the manual reader. Browsing an ELF never reads device memory.
 
-Use the existing left pane for **Capabilities** and **Symbols**. Keep
-**Address** beside the search control. Capabilities reflect live operations.
-Symbols work offline. A selection opens details in the existing inspector.
+- **Roots** filters static definitions as you type. Expand a record, union
+  or array to see its immediate children. Roots and children appear in
+  pages of 64. On a large array enter the zero-based index and press Enter
+  to start a page there.
+- **Fields** or Enter in the search box runs a separate member search.
+  It matches compact paths, physical paths, linkage, demangled names and
+  enum alternatives without regard to case. **Branch** restricts the search
+  to the focused root. Use **Roots** to return to tree navigation.
+- Member search skips arrays longer than 64 elements. If a search exceeds
+  its [discovery budget](elf.md#compact-member-names), the previous list
+  stays available. Narrow the search to a root or expand it by hand.
+- Hover for the full path, source, type and address. An unavailable field
+  shows the reason. Read an enum's stored tag with `@tag`. A guarded
+  payload cannot be checked. Selecting a union arm chooses an interpretation.
+- Click a readable field or press Space to check it. Shift-click or
+  Shift-Space extends the selection across visible readable fields. Arrow
+  keys move the focus and expand or collapse branches. Enter on a tree row
+  inspects it. Expanding a record selects none of its children.
 
-- Show roots as soon as the index opens. Expand records on demand with
-  `inspect`. Page large arrays by index range and allow a jump to an exact
-  index. A file with no readable leaves still opens for inspection.
-- Search roots immediately. Run bounded member search separately, across
-  the file or under the selected root. Show scope and incomplete results
-  explicitly. Offer **Search this branch** on a limit. Keep tree navigation
-  available. Discard stale results after a query, image or tab change.
-- Show the shortest unambiguous path and scalar type. Search qualified,
-  demangled, linkage and physical names as well as compact paths. Reveal
-  full paths, wrapper steps, source, address and read restrictions on demand.
-  Preserve explicit union choices. Offer readable enum tags. Explain why a
-  guarded payload or bit field is inspect-only.
-- Arrow keys navigate, Enter inspects and Space toggles a focused leaf.
-  Shift selects a visible range of readable leaves. Never expand a whole
-  record into watches implicitly. Keep checked leaves across searches by
-  image fingerprint, root ID and physical steps. Show the total and let
-  users review or clear hidden selections. Clear checks on image replacement.
-- The footer offers **Watch** or **Plot 3**. Watch adds rows without traces.
-  Plot targets a new chart or a compatible existing axis. Group by unit and
-  clock, preview extra charts when needed and never invent units. Start at
-  50 Hz with a shared rate edit and per-row overrides. Reuse an existing
-  identical row for another placement. Flag ID conflicts before applying.
+Checks follow the exact image, root and physical selectors through filters.
+Changing the ELF clears them. **Rebind** accepts one leaf. For new watches,
+choose **Review selection** on a live tab or edit the selection directly in
+the connection dialog. Clear individual checks or the whole list there.
+Edit each ID and optional unit. A blank rate inherits **Default Hz** (50
+initially). The desktop accepts up to 32 watches across live tabs.
+
+**Watch** adds rows without plots. **Plot** adds traces to the selected
+chart or creates charts grouped by known unit. Each unknown unit gets its
+own new chart. On an existing chart the normal clock and axis rules apply.
+A repeated selection can place an existing reader on another chart.
+Undo removes the placements from one batch together. It keeps the watches.
+An ongoing capture retains its original stream list.
+
+Try the [paged fixture](../crates/verlet-core/tests/fixtures/elf/paged/paged.elf)
+offline. Expanding `history` and jumping to 4999 reaches its final element.
+A whole-file search for all fields exceeds the result budget. Selecting
+`heartbeat` and searching **Branch** returns just that field.
 
 Pointer chains and explicit reinterpretation remain CLI features.
-The desktop rejects declarations with unsupported steps.

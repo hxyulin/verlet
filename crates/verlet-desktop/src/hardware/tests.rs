@@ -19,31 +19,28 @@ fn setup() -> Setup {
 fn fixture() -> Arc<Image> {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-core/tests/fixtures/elf/app.elf");
-    Arc::new(Image::open(path).unwrap())
+    Arc::new(Image::indexed(path).unwrap())
 }
 
 #[test]
 fn selection_preserves_the_physical_path_and_an_unverified_identity() {
     let mut s = setup();
-    s.manual = false;
-    s.image = Some(fixture());
-    let fields = &s.image.as_ref().unwrap().fields;
-    let i = fields
-        .iter()
-        .position(|f| f.full.ends_with("GIMBAL.motors[1].current"))
-        .unwrap();
-    s.choose(i);
-    let req = s.request().unwrap();
-    assert_eq!(req.signal.read, MemoryRead::at(0x2400000c, MemoryType::F32));
+    s.install(fixture());
+    select(&mut s, "GIMBAL.motors[1].current");
+    let req = s.request(Action::Plot(None)).unwrap();
+    assert_eq!(
+        req.items[0].signal.read,
+        MemoryRead::at(0x2400000c, MemoryType::F32)
+    );
     assert_eq!(req.board.speed, SwdSpeed::Auto);
     assert_eq!(req.board.mode, AttachMode::MemAp);
-    let origin = req.origin.recording();
+    let origin = req.items[0].origin.recording();
     assert_eq!(origin["artifact"]["match"], "unverified");
     assert_eq!(origin["member"][1]["index"], 1);
     assert_eq!(origin["artifact"]["sha256"].as_str().unwrap().len(), 64);
     s.refresh(vec!["1234:5678:other".parse().unwrap()]);
     assert_eq!(s.selected, None);
-    assert!(s.request().is_err());
+    assert!(s.request(Action::Plot(None)).is_err());
 }
 
 #[test]
@@ -52,14 +49,17 @@ fn preflight_rejects_invalid_requests_offline() {
     s.name = "bench.temperature".into();
     s.address = "0x20000000".into();
     s.ty = MemoryType::I16;
-    let req = s.request().unwrap();
-    assert_eq!(req.signal.read, MemoryRead::at(0x20000000, MemoryType::I16));
+    let req = s.request(Action::Plot(None)).unwrap();
+    assert_eq!(
+        req.items[0].signal.read,
+        MemoryRead::at(0x20000000, MemoryType::I16)
+    );
     s.rate = "1001".into();
-    assert!(s.request().is_err());
+    assert!(s.request(Action::Plot(None)).is_err());
     s.rate = "50".into();
     for address in ["0x20000001", "0x08000000"] {
         s.address = address.into();
-        let err = s.request().unwrap().layout().unwrap_err();
+        let err = s.request(Action::Plot(None)).unwrap().layout().unwrap_err();
         assert!(err.contains("aligned"), "{err}");
     }
 }
@@ -71,22 +71,21 @@ fn native_controls_for_probe_preflight() {
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let image = fixture();
-    let f = image
-        .fields
-        .iter()
-        .position(|r| r.full.ends_with("GIMBAL.motors[1].current"))
-        .unwrap();
     let mut s = setup();
-    s.image = Some(image);
-    s.manual = false;
-    s.query = "motors[1].current".into();
+    s.install(image.clone());
+    s.browser
+        .reset_page(image.members(None, "motors[1].current").unwrap());
+    let f = 0;
     desk.setup = Some(s);
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
     assert!(ui.click(format!("field-{f}")).unwrap());
-    assert_eq!(ui.read(|d| d.setup.as_ref().unwrap().field), Some(f));
+    assert_eq!(
+        ui.read(|d| d.setup.as_ref().unwrap().browser.picks.len()),
+        1
+    );
     for key in ["chip", "find-field", "submit-probe", "cancel-probe"] {
         let b = ui.element(key).unwrap().unwrap().bounds;
         assert!(
@@ -129,7 +128,7 @@ fn cancelled_setup_does_not_leave_a_published_session() {
     s.selected = Some(0);
     s.address = "0x24000000".into();
     s.name = "test".into();
-    let req = s.request().unwrap();
+    let req = s.request(Action::Plot(None)).unwrap();
     let runtime = Arc::new(Runtime::new());
     let id = runtime
         .attach_mock_probe(
@@ -152,7 +151,7 @@ fn h723_desktop_session() {
     let probe = std::env::var("VERLET_H723_PROBE").unwrap().parse().unwrap();
     let mut s = Setup {
         chip: "STM32H723VG".into(),
-        image: Some(Arc::new(Image::open(elf.into()).unwrap())),
+        image: Some(Arc::new(Image::indexed(elf.into()).unwrap())),
         manual: false,
         ..Default::default()
     };
@@ -161,18 +160,9 @@ fn h723_desktop_session() {
 }
 
 fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
-    let field = |s: &Setup, query: &str| {
-        s.image
-            .as_ref()
-            .unwrap()
-            .fields
-            .iter()
-            .position(|f| f.search.contains(query))
-            .unwrap()
-    };
-    s.choose(field(&s, first));
+    select(&mut s, first);
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
-    let req = s.request().unwrap();
+    let req = s.request(Action::Plot(None)).unwrap();
     let (pending, session, req) = if simulated {
         let id = desk
             .runtime
@@ -187,7 +177,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     } else {
         req.connect(desk.runtime.clone()).unwrap()
     };
-    session.read(&req.signal.id).unwrap();
+    session.read(&req.items[0].signal.id).unwrap();
     let sid = session.id().unwrap();
     println!("Driver reports {} kHz", session.probe_speed_khz().unwrap());
     desk.accept_probe(pending, session, req).unwrap();
@@ -197,11 +187,10 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     assert_eq!(original.capabilities().count(), 1);
     desk.add_signal();
     let mut s = desk.setup.take().unwrap();
-    s.choose(field(&s, second));
-    let physical = s.image.as_ref().unwrap().fields[s.field.unwrap()]
-        .full
-        .to_lowercase();
-    desk.extend_probe(sid, s.request().unwrap()).unwrap();
+    select(&mut s, second);
+    let physical = s.browser.picks[0].field.full.to_lowercase();
+    desk.extend_probe(sid, s.request(Action::Plot(None)).unwrap())
+        .unwrap();
     until(&mut desk, |w| {
         w.rows.len() == 2 && w.rows[1].live.total >= 10
     });
@@ -235,4 +224,305 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     );
     desk.close();
     desk.runtime.shutdown().unwrap();
+}
+
+fn select(s: &mut Setup, query: &str) {
+    let results = s.image.as_ref().unwrap().members(None, query).unwrap();
+    let i = results
+        .rows
+        .iter()
+        .position(|n| n.field.is_some())
+        .unwrap_or_else(|| panic!("no readable {query}"));
+    s.browser.reset_page(results);
+    s.click_symbol(i, false);
+}
+
+#[test]
+fn roots_expand_only_the_requested_level_and_preserve_physical_selections() {
+    let mut s = setup();
+    let image = fixture();
+    s.install(image.clone());
+    assert!(s.browser.page.rows.iter().all(|r| r.path.is_empty()));
+    s.browser.reset_page(image.roots("gimbal", 0).unwrap());
+    let root = s
+        .browser
+        .page
+        .rows
+        .iter()
+        .position(|n| n.label == "GIMBAL")
+        .unwrap();
+    s.click_symbol(root, false);
+    assert!(s.browser.picks.is_empty());
+    let array = s
+        .browser
+        .page
+        .rows
+        .iter()
+        .position(|n| n.label == "motors")
+        .unwrap();
+    assert_eq!(s.browser.page.rows[array].range, Some((0, 2)));
+    assert!(s.browser.page.rows.iter().all(|n| n.depth <= 1));
+    s.browser.expand(&image, array, Some(1)).unwrap();
+    assert_eq!(
+        s.browser.page.rows[array + 1].path.last(),
+        Some(&Selector::Index(1))
+    );
+    assert!(s.browser.expand(&image, array, Some(2)).is_err());
+    s.click_symbol(array + 1, false);
+    let current = s
+        .browser
+        .page
+        .rows
+        .iter()
+        .position(|n| n.label == "current")
+        .unwrap();
+    s.click_symbol(current, false);
+    s.click_symbol(root, false);
+    assert_eq!(s.browser.picks[0].field.read.address, 0x2400000c);
+    let id = s.browser.page.rows[root].id;
+    s.browser
+        .reset_page(image.members(Some(id), "CURRENT").unwrap());
+    assert_eq!(s.browser.page.rows.len(), 2);
+    assert!(
+        s.browser
+            .page
+            .rows
+            .iter()
+            .any(|r| s.browser.index(r.field.as_ref().unwrap()).is_some())
+    );
+    s.click_symbol(0, false);
+    assert_eq!(s.browser.picks.len(), 2);
+    s.install(image);
+    assert!(s.browser.picks.is_empty());
+}
+
+#[test]
+fn checked_ranges_skip_unreadable_nodes_and_rebinding_chooses_one() {
+    let image = fixture();
+    let mut s = setup();
+    s.install(image.clone());
+    s.browser.reset_page(image.members(None, "GIMBAL").unwrap());
+    s.click_symbol(0, false);
+    s.click_symbol(3, true);
+    assert_eq!(s.browser.picks.len(), 4);
+    s.browser.reset_page(image.roots("GIMBAL", 0).unwrap());
+    s.click_symbol(0, false);
+    let pointer = s
+        .browser
+        .page
+        .rows
+        .iter()
+        .position(|n| n.label == "ptr")
+        .unwrap();
+    s.click_symbol(pointer, false);
+    assert!(s.browser.page.rows[pointer].detail.contains("unsupported"));
+    assert_eq!(s.browser.picks.len(), 4);
+    s.rebind = Some(0);
+    s.install(image.clone());
+    s.browser.reset_page(image.members(None, "GIMBAL").unwrap());
+    s.click_symbol(0, false);
+    s.click_symbol(3, true);
+    assert_eq!(s.browser.picks.len(), 1);
+    assert_eq!(s.browser.picks[0].field.read.address, 0x2400000c);
+}
+
+#[test]
+fn tags_are_readable_and_guarded_payloads_are_inspect_only() {
+    let image = Image::indexed(fixture().path.with_file_name("enums").join("enums.elf")).unwrap();
+    let page = image.members(None, "SETPOINT").unwrap();
+    assert!(
+        page.rows
+            .iter()
+            .any(|r| r.field.as_ref().is_some_and(|f| f.full.ends_with("@tag")))
+    );
+    assert!(
+        page.rows
+            .iter()
+            .any(|r| r.field.is_none() && r.detail.contains("inactive"))
+    );
+}
+
+fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
+    s.probes = vec![format!("1234:5678:{serial}").parse().unwrap()];
+    let req = s.request(action).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    let id = desk
+        .runtime
+        .attach_mock_probe(
+            req.layout().unwrap(),
+            req.board.selector.clone(),
+            req.board.speed,
+            req.board.mode,
+        )
+        .unwrap();
+    let (pending, session, req) = req.pending(desk.runtime.clone(), id).unwrap();
+    desk.accept_probe(pending, session, req).unwrap();
+    desk
+}
+
+fn currents() -> Setup {
+    let mut s = setup();
+    s.install(fixture());
+    select(&mut s, "motors[0].current");
+    select(&mut s, "motors[1].current");
+    for p in &mut s.browser.picks {
+        p.unit = "A".into();
+    }
+    s.browser.picks[1].name = "right.current".into();
+    s.browser.picks[1].rate = "100".into();
+    s
+}
+
+#[test]
+fn bulk_plot_groups_units_and_reuses_rows_without_interrupting_recording() {
+    let mut desk = attached(currents(), Action::Plot(None), "bulk");
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
+    let w = &desk.tabs[0].work;
+    let sid = w.id;
+    let first = w.rows[1].live.generation.clone();
+    assert_eq!(w.charts.list().len(), 1);
+    assert_eq!(w.charts.list()[0].traces.len(), 2);
+    assert_eq!(w.rows[1].options.rate_hz, 100);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bulk.mcap");
+    let mut job = Job::start(&desk.tabs[0], path.clone()).unwrap();
+    desk.add_signal();
+    let mut s = desk.setup.take().unwrap();
+    select(&mut s, "motors[1].current");
+    assert_eq!(s.browser.picks[0].name, "right.current");
+    select(&mut s, "motors[0].flags");
+    select(&mut s, "motors[1].flags");
+    let req = s.request(Action::Plot(None)).unwrap();
+    desk.extend_probe(sid, req).unwrap();
+    until(&mut desk, |w| {
+        w.rows.len() == 4 && w.rows[3].live.total >= 5
+    });
+    let w = &mut desk.tabs[0].work;
+    assert!(Arc::ptr_eq(&first, &w.rows[1].live.generation));
+    assert_eq!(w.charts.list().len(), 4);
+    w.charts.undo();
+    assert_eq!(w.charts.list().len(), 1);
+    job.stop();
+    job.join().unwrap();
+    assert_eq!(Playback::open(&path).unwrap().tracks.len(), 2);
+    desk.runtime.shutdown().unwrap();
+}
+
+#[test]
+fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
+    let mut desk = attached(currents(), Action::Watch, "watch-only");
+    let sid = desk.tabs[0].work.id;
+    assert_eq!(desk.tabs[0].work.rows.len(), 2);
+    assert!(desk.tabs[0].work.charts.list().is_empty());
+    desk.add_signal();
+    let mut s = desk.setup.take().unwrap();
+    select(&mut s, "motors[0].current");
+    desk.extend_probe(sid, s.request(Action::Plot(None)).unwrap())
+        .unwrap();
+    let chart = desk.tabs[0].work.charts.list()[0].id;
+    s.browser.picks.clear();
+    select(&mut s, "motors[0].flags");
+    select(&mut s, "motors[1].flags");
+    assert!(
+        desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
+            .is_err()
+    );
+    assert_eq!(desk.tabs[0].work.session.capabilities().count(), 2);
+    s.browser.picks.pop();
+    desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
+        .unwrap();
+    assert_eq!(desk.tabs[0].work.charts.list()[0].traces.len(), 2);
+    assert_eq!(desk.tabs[0].work.rows.len(), 3);
+    desk.runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_symbol_sidebar_and_bulk_review() {
+    use rxui::{KeyboardKey, TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let desk = attached(currents(), Action::Plot(None), "sidebar");
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    assert!(ui.click("add-memory").unwrap());
+    assert!(ui.click("find-field").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("motors".into()))
+        .unwrap();
+    assert!(ui.click("members").unwrap());
+    let start = std::time::Instant::now();
+    while ui.runtime().pending_tasks() > 0 {
+        ui.runtime().poll_tasks();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.page.rows.len()),
+        4
+    );
+    assert!(ui.click("field-0").unwrap());
+    let press = |ui: &mut TestUi<Desk>, key| {
+        ui.key(rxui::KeyEvent {
+            key,
+            physical_key: Default::default(),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        })
+        .unwrap()
+    };
+    press(&mut ui, KeyboardKey::ArrowDown);
+    press(&mut ui, KeyboardKey::Space);
+    assert_eq!(
+        ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks.len()),
+        2
+    );
+    assert!(ui.click("review-symbols").unwrap());
+    assert!(ui.click("watch-fields").unwrap());
+    assert!(ui.read(|d| d.setup.is_none()
+        && d.tabs[0].work.rows.len() == 3
+        && d.tabs[0].work.charts.list().len() == 1));
+}
+
+#[test]
+fn member_limit_leaves_paged_arrays_and_scoped_search_available() {
+    let image = Image::indexed(fixture().path.with_file_name("paged").join("paged.elf")).unwrap();
+    let mut browser = browser::Browser::default();
+    browser.reset_page(image.roots("", 0).unwrap());
+    assert_eq!(browser.page.rows.len(), 3);
+    assert!(matches!(image.members(None,""), Err(e) if e.contains("incomplete")));
+    let i = browser
+        .page
+        .rows
+        .iter()
+        .position(|r| r.label == "history")
+        .unwrap();
+    let root = browser
+        .page
+        .rows
+        .iter()
+        .find(|r| r.label == "heartbeat")
+        .unwrap()
+        .id;
+    assert_eq!(image.members(Some(root), "").unwrap().rows.len(), 1);
+    browser.expand(&image, i, None).unwrap();
+    assert_eq!(browser.page.rows.len(), 67);
+    assert!(browser.expand(&image, i, Some(5000)).is_err());
+    browser.expand(&image, i, Some(4999)).unwrap();
+    assert_eq!(browser.page.rows.len(), 4);
+    assert_eq!(
+        browser.page.rows[i + 1]
+            .field
+            .as_ref()
+            .unwrap()
+            .read
+            .address,
+        0x24000000 + 3 * 64 * 64 * 4 + 4999 * 4
+    );
 }

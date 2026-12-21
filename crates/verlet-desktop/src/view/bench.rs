@@ -168,14 +168,15 @@ impl Desk {
                     quiet("Rebind")
                         .key(format!("rebind-{i}"))
                         .disabled(busy)
-                        .on_click(cx.listener(move |app, _, cx| {
-                            app.setup = Some(Setup {
+                        .on_click(cx.listener(move |app, _, _| {
+                            let mut setup = Setup {
                                 rebind: Some(i),
                                 ty,
                                 manual: false,
                                 ..Setup::default()
-                            });
-                            app.browse_image(image.clone(), cx);
+                            };
+                            setup.install(image.clone());
+                            app.setup = Some(setup);
                         })),
                 );
             }

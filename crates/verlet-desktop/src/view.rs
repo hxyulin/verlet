@@ -3,6 +3,7 @@ use style::ink;
 pub(crate) use style::themes;
 mod charts;
 mod hardware;
+mod symbols;
 pub(crate) use charts::{Editor, Inspection};
 mod bench;
 mod playback;
@@ -513,11 +514,21 @@ impl View for Desk {
                 body = body.child(main);
             } else {
                 body = body.child(
-                    split_row(tab.browser(cx, self.search_focus.clone()), main)
-                        .position(self.sidebar)
-                        .min_first(212.)
-                        .min_second(668.)
-                        .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.sidebar = e.position)),
+                    split_row(
+                        if let Some(s) = &tab.symbols
+                            && tab.show_symbols
+                            && tab.connected
+                        {
+                            s.symbol_panel(cx, self.search_focus.clone())
+                        } else {
+                            tab.browser(cx, self.search_focus.clone())
+                        },
+                        main,
+                    )
+                    .position(self.sidebar)
+                    .min_first(212.)
+                    .min_second(668.)
+                    .on_resize(cx.listener(|app, e: &ResizeEvent, _| app.sidebar = e.position)),
                 );
             }
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
@@ -686,22 +697,26 @@ impl Tab {
                     .child(
                         line()
                             .fill_width()
-                            .child(heading("Signals"))
+                            .child(heading(if self.work.board.is_some() {
+                                "Capabilities"
+                            } else {
+                                "Signals"
+                            }))
                             .child(spacer())
                             .child(if self.work.board.is_some() && self.connected {
-                                quiet("+ Add").key("add-memory").on_click(cx.listener(
-                                    |app, _, cx| {
-                                        app.add_signal();
-                                        if let Some(image) = app
-                                            .setup
-                                            .as_ref()
-                                            .and_then(|s| s.image.clone())
-                                            .filter(|im| im.fields.is_empty())
-                                        {
-                                            app.browse_image(image, cx);
+                                quiet("Symbols").key("add-memory").padding_x(3.).on_click(
+                                    cx.listener(|app, _, _| {
+                                        app.active().show_symbols = true;
+                                        if app.active().symbols.is_some() {
+                                            return;
                                         }
-                                    },
-                                ))
+                                        app.add_signal();
+                                        if app.setup.as_ref().is_some_and(|s| s.image.is_some()) {
+                                            let setup = app.setup.take();
+                                            app.active().symbols = setup;
+                                        }
+                                    }),
+                                )
                             } else {
                                 row()
                             })

@@ -13,16 +13,19 @@ cargo run -p verlet-desktop -- firmware.elf
    `STM32H723VG`. The default [MEM-AP attachment](probe-rs.md) avoids
    initializing core debugging. **Debug** may halt cores and clear
    breakpoints. Verlet never switches modes on its own.
-3. Choose **Open ELF…** and search for a field or linker name. Check the
+3. Choose **Open ELF…**. Expand a root or press Enter in the search box
+   to [find fields](hardware-workspaces.md#symbol-browser). Check the
    physical member, type and address. Selecting a union arm chooses an
    interpretation of its bytes. Guarded enum payloads are unavailable.
    Alternatively, choose **Address** and enter a typed decimal or hex RAM
    address. Use the [CLI](guide.md#read-and-watch-a-board) for pointer chains.
-4. Edit the signal ID, optional unit and polling rate. Choose **Connect & plot**.
-   Verlet checks alignment and readable RAM before opening the probe.
+4. Check one or more leaves. Review their IDs, units and poll rates.
+   **Watch** adds table rows. **Plot** also places traces. For a manual
+   address use **Connect & plot**. Verlet checks the reads before attachment.
    **Firmware unverified** means the board has supplied no build identity.
    Use the ELF that produced the running image.
-5. Choose **+ Add** in the browser to plot another field or address.
+5. Choose **Symbols** on a live probe tab to add more fields or an address.
+   **Review selection** lists all checked fields, including filtered ones.
    Existing plots and recordings continue through the same connection.
    **Record** snapshots the current watches, so start a new recording to
    include later additions. Recordings preserve the address and type, plus
@@ -287,11 +290,10 @@ See the [model view](model.md), the [chart controls](charts.md) and
 
 ## Design and future work
 
-The following layout includes a planned hierarchical symbol browser
-and a pointer editor. The current connection dialog searches a flat
-list of typed fields. Opening a live session requires a first signal.
-See [hardware workspaces and the symbol browser](hardware-workspaces.md)
-for offline setup, rebuild review and the planned multi-signal picker.
+Opening a live session requires a first signal. See
+[hardware workspaces and the symbol browser](hardware-workspaces.md)
+for offline setup, rebuild review and bulk selection. The following
+layout also describes planned features such as a pointer editor.
 
 ## Window
 

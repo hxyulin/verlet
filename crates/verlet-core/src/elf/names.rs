@@ -190,9 +190,13 @@ impl Names {
     }
 
     pub(super) fn matches(&self, substring: &str) -> bool {
+        self.matches_with(|s| s.contains(substring))
+    }
+
+    fn matches_with(&self, matches: impl Fn(&str) -> bool) -> bool {
         self.qualified_names()
             .chain(self.alternative.as_deref())
-            .any(|s| s.contains(substring))
+            .any(&matches)
             || [
                 self.linkage.as_deref(),
                 self.debug_linkage.as_deref(),
@@ -200,6 +204,11 @@ impl Names {
             ]
             .into_iter()
             .flatten()
-            .any(|b| escaped(b).contains(substring))
+            .any(|b| matches(&escaped(b)))
+    }
+
+    /// Match a lowercase browser query against every spelling, including linkage.
+    pub fn matches_lowercase(&self, query: &str) -> bool {
+        self.matches_with(|s| s.to_lowercase().contains(query))
     }
 }

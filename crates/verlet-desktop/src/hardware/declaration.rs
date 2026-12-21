@@ -106,6 +106,15 @@ pub struct Details {
 }
 
 impl Declaration {
+    pub fn same_read(&self, other: &Self) -> bool {
+        self.read == other.read
+            && match (&self.memory, &other.memory) {
+                (Memory::Elf(a), Memory::Elf(b)) => {
+                    a.symbol_id == b.symbol_id && a.same_interpretation(b)
+                }
+                (a, b) => a == b,
+            }
+    }
     pub fn manual(read: MemoryRead) -> Self {
         Self {
             memory: Memory::Address {

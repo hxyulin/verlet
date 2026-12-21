@@ -1,9 +1,9 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
 use super::{C, Desk, Ui, dialog_header, grow, heading, line, mono, quiet, small, spacer, toggle};
-use crate::hardware::Setup;
+use crate::hardware::{Action, Setup};
 use rxui::{
-    ChoiceEvent, Element, IntoElement, Key, Overlay, TextAlign, TextChangeEvent, TextOverflow,
-    button, choice, column, modal, select_keyed, text_input,
+    ChoiceEvent, Element, IntoElement, Key, Overlay, TextChangeEvent, TextOverflow, button, choice,
+    column, modal, select_keyed, text_input,
 };
 use verlet_core::{
     MemoryType,
@@ -166,7 +166,7 @@ impl Setup {
                             s.manual = true;
                             s.name.clear();
                             s.unit.clear();
-                            s.field = None;
+
                             s.error = None;
                         })),
                 );
@@ -239,74 +239,17 @@ impl Setup {
                             .width(98.),
                     ),
             );
-        } else if let Some(image) = &self.image {
-            body = body.child(
-                self.input(
-                    cx,
-                    "find-field",
-                    "Find ELF field or linkage",
-                    |s| {
-                        s.scroll = rxui::ScrollHandle::new();
-                        &mut s.query
-                    },
-                    &self.query,
-                )
-                .fill_width(),
-            );
-            let q = self.query.to_lowercase();
-            let matches: Vec<_> = image
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.search.contains(&q))
-                .collect();
-            let list = rxui::virtual_list(matches.len(), 26., &self.scroll, cx, |row_index| {
-                let (i, f) = matches[row_index];
-                let row = line()
-                    .fill_width()
-                    .child(grow(
-                        small(f.label.clone())
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(C::Text),
-                    ))
-                    .child(mono(format!("{}   {:#010x}", f.read.ty, f.read.address)));
-                let entry = button(row)
-                    .key(format!("field-{i}"))
-                    .variant(rxui::ButtonVariant::Quiet)
-                    .fill_width()
-                    .height(25.)
-                    .flex_shrink(0.)
-                    .text_align(TextAlign::Left)
-                    .on_click(cx.listener(move |app, _, _| app.setup.as_mut().unwrap().choose(i)));
-                let entry = if self.field == Some(i) {
-                    entry.background(C::RowSelectedInactive)
-                } else {
-                    entry
-                };
-                rxui::tooltip(cx, entry, f.full.clone())
-            })
-            .fill_width()
-            .height(148.);
-            body = body.child(if matches.is_empty() {
-                small("No matching fields").height(148.)
+        } else if self.image.is_some() {
+            let tree = self.symbol_tree(cx, None);
+            return body.child(if self.rebind.is_some() {
+                tree
             } else {
-                list.into_element()
+                rxui::row()
+                    .gap(14.)
+                    .fill_width()
+                    .child(grow(tree))
+                    .child(self.selection(cx).width(370.))
             });
-            if let Some(i) = self.field {
-                let f = &image.fields[i];
-                let kind = if f.union { "Union arm · " } else { "" };
-                body = body.child(
-                    mono(format!(
-                        "{kind}{}   {}   {:#010x}",
-                        f.full, f.read.ty, f.read.address
-                    ))
-                    .selectable(true)
-                    .text_overflow(TextOverflow::Ellipsis),
-                );
-            }
-        }
-        if self.rebind.is_some() {
-            return body;
         }
         body.child(
             line()
@@ -333,16 +276,25 @@ impl Setup {
     pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
         let adding = self.session.is_some();
         let change_type = self
-            .field
-            .and_then(|i| self.image.as_ref()?.fields.get(i))
-            .map(|f| f.read.ty)
+            .browser
+            .picks
+            .first()
+            .map(|p| p.field.read.ty)
             .filter(|ty| self.rebind.is_some() && *ty != self.ty);
+        let n = self.browser.picks.len();
+        let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
+        let disabled = if self.rebind.is_some() {
+            n != 1
+        } else {
+            self.selected.is_none() || bulk && n == 0
+        };
+        let target = self.browser.target;
         let mut content = column().fill_width().padding(14.).gap(10.).child(
             dialog_header()
                 .child(heading(if self.rebind.is_some() {
                     "Rebind signal"
                 } else if adding {
-                    "Add signal"
+                    "Add signals"
                 } else {
                     "Connect probe"
                 }))
@@ -350,7 +302,7 @@ impl Setup {
                 .child(
                     quiet("Cancel")
                         .key("cancel-probe")
-                        .on_click(cx.listener(|app, _, _| app.setup = None)),
+                        .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
                 ),
         );
         if self.busy.is_some() || self.picker.is_some() {
@@ -370,31 +322,41 @@ impl Setup {
                     .fill_width()
                     .child(small("Firmware unverified").color(C::Warning))
                     .child(spacer())
+                    .child(if bulk {
+                        quiet(format!("Watch {n}"))
+                            .key("watch-fields")
+                            .disabled(disabled)
+                            .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::Watch, cx)))
+                    } else {
+                        rxui::row()
+                    })
                     .child(
                         button(if let Some(r) = &self.restore {
                             format!("Connect {} of {}", r.ready, r.total)
                         } else if let Some(ty) = change_type {
                             format!("Change {} to {ty}", self.ty)
                         } else if self.rebind.is_some() {
-                            "Use field".to_owned()
+                            "Use field".into()
+                        } else if bulk {
+                            format!("Plot {n}")
                         } else if adding {
-                            "Add & plot".to_owned()
+                            "Add & plot".into()
                         } else {
-                            "Connect & plot".to_owned()
+                            "Connect & plot".into()
                         })
                         .key("submit-probe")
-                        .disabled(if self.rebind.is_some() {
-                            self.field.is_none()
-                        } else {
-                            self.selected.is_none() || (!self.manual && self.field.is_none())
-                        })
-                        .on_click(cx.listener(|app, _, cx| app.submit_probe(cx))),
+                        .disabled(disabled)
+                        .on_click(
+                            cx.listener(move |app, _, cx| {
+                                app.submit_probe(Action::Plot(target), cx)
+                            }),
+                        ),
                     ),
             );
         }
         modal(content)
-            .width(614.)
+            .width(if bulk { 890. } else { 614. })
             .key("probe-setup")
-            .on_dismiss(cx.listener(|app, _, _| app.setup = None))
+            .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }
 }

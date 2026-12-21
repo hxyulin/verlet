@@ -7,80 +7,23 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use verlet_core::{
     CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, Session, SessionId,
     WatchOptions,
-    elf::{ElfIndex, Member, SymbolId, SymbolQuery, Tag},
+    elf::{ElfIndex, SymbolId, SymbolQuery, Tag},
     probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed},
 };
 
 pub const DEFAULT_POLL_HZ: u32 = 50;
 
-pub struct Field {
-    pub label: String,
-    pub full: String,
-    pub read: MemoryRead,
-    pub union: bool,
-    pub search: String,
-    pub id: SymbolId,
-    pub path: Vec<Selector>,
-}
-
+pub mod browser;
+use crate::charts::{ChartId, SignalId, Source};
 pub struct Image {
     pub path: PathBuf,
-    pub fields: Vec<Field>,
     index: Arc<ElfIndex>,
 }
 
 impl Image {
-    fn open(path: PathBuf) -> Result<Self, String> {
-        Self::indexed(path)?.browse()
-    }
-
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
         let index = Arc::new(ElfIndex::open(&path).map_err(|e| e.to_string())?);
-        Ok(Self {
-            path,
-            index,
-            fields: vec![],
-        })
-    }
-
-    pub fn browse(&self) -> Result<Self, String> {
-        let index = self.index.clone();
-        let mut rows = index.search_members(None, "").map_err(|e| e.to_string())?;
-        rows.retain(|r| r.info.problem.is_none() && r.info.guards.is_empty());
-        let labels = Member::labels(&rows);
-        let mut fields = Vec::new();
-        for (row, label) in rows.into_iter().zip(labels) {
-            let Ok(read) = index.resolve_read(row.root.id, &row.path, None, None) else {
-                continue;
-            };
-            let full = row.root.full_path(&row.path);
-            let linkage = row
-                .root
-                .names
-                .linkage
-                .as_deref()
-                .and_then(|s| std::str::from_utf8(s).ok())
-                .unwrap_or_default();
-            let search =
-                format!("{label} {} {full} {linkage}", row.info.display_path).to_lowercase();
-            fields.push(Field {
-                label,
-                full,
-                search,
-                read,
-                union: !row.info.union_steps.is_empty(),
-                id: row.root.id,
-                path: row.path,
-            });
-        }
-        if fields.is_empty() {
-            return Err("No readable scalar fields in this ELF".into());
-        }
-        Ok(Self {
-            path: self.path.clone(),
-            fields,
-            index,
-        })
+        Ok(Self { path, index })
     }
 }
 
@@ -113,7 +56,7 @@ pub struct Setup {
     pub manual: bool,
     pub query: String,
     pub scroll: rxui::ScrollHandle,
-    pub field: Option<usize>,
+    pub browser: browser::Browser,
     pub name: String,
     pub address: String,
     pub ty: MemoryType,
@@ -139,7 +82,7 @@ impl Default for Setup {
             manual: true,
             query: String::new(),
             scroll: rxui::ScrollHandle::new(),
-            field: None,
+            browser: browser::Browser::default(),
             name: String::new(),
             address: String::new(),
             ty: MemoryType::F32,
@@ -171,45 +114,43 @@ impl Setup {
         self.probes = probes;
     }
 
-    pub fn choose(&mut self, index: usize) {
-        let field = &self.image.as_ref().unwrap().fields[index];
-        if self.field != Some(index) {
-            self.unit.clear();
-        }
-        self.name = field.label.split_whitespace().collect::<Vec<_>>().join("_");
-        self.field = Some(index);
-        self.error = None;
-    }
-
-    fn request(&self) -> Result<Request, String> {
-        let origin = if self.manual {
-            let address = parse_address(&self.address)?;
-            Declaration::manual(MemoryRead::at(address, self.ty))
+    fn request(&self, action: Action) -> Result<Request, String> {
+        let mut items = Vec::new();
+        if self.manual {
+            let read = MemoryRead::at(parse_address(&self.address)?, self.ty);
+            items.push(Item::new(
+                Declaration::manual(read),
+                &self.name,
+                &self.unit,
+                &self.rate,
+            )?);
         } else {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
-            let field = &image.fields[self.field.ok_or("Select a field")?];
-            image.declaration("app".into(), field.id, &field.path)?
-        };
-        let rate = self
-            .rate
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=MAX_RATE_HZ).contains(r))
-            .ok_or_else(|| format!("Enter a poll rate from 1 to {MAX_RATE_HZ} Hz"))?;
-        let signal = MemorySignal {
-            id: self
-                .name
-                .trim()
-                .parse()
-                .map_err(|_| "Enter a signal ID without spaces or empty segments")?,
-            read: origin.read.clone(),
-            unit: (!self.unit.trim().is_empty())
-                .then(|| self.unit.trim().parse())
-                .transpose()
-                .map_err(|_| "Invalid unit")?,
-            max_rate_hz: Some(MAX_RATE_HZ),
-        };
+            for pick in &self.browser.picks {
+                let f = &pick.field;
+                let origin = image.declaration("app".into(), f.id, &f.path)?;
+                let rate = if pick.rate.trim().is_empty() {
+                    &self.rate
+                } else {
+                    &pick.rate
+                };
+                let item = Item::new(origin, &pick.name, &pick.unit, rate)
+                    .map_err(|e| format!("{} · {e}", pick.field.display))?;
+                if items
+                    .iter()
+                    .any(|other| conflict(&other.signal.id, &item.signal.id))
+                {
+                    return Err(format!(
+                        "Conflicting ID {}. Edit the selection.",
+                        item.signal.id
+                    ));
+                }
+                items.push(item);
+            }
+        }
+        if items.is_empty() {
+            return Err("Select at least one readable field".into());
+        }
         let selector = self
             .selected
             .and_then(|i| self.probes.get(i))
@@ -220,9 +161,8 @@ impl Setup {
             return Err("Enter the chip name from the probe-rs registry".into());
         }
         Ok(Request {
-            signal,
-            origin,
-            rate,
+            items,
+            action,
             board: Board {
                 chip,
                 selector,
@@ -235,11 +175,67 @@ impl Setup {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Action {
+    Watch,
+    Plot(Option<ChartId>),
+}
+
 struct Request {
-    signal: MemorySignal,
-    rate: u32,
+    items: Vec<Item>,
     board: Board,
+    action: Action,
+}
+
+struct Item {
+    signal: MemorySignal,
     origin: Declaration,
+    rate: u32,
+}
+
+pub fn conflict(a: &CapabilityId, b: &CapabilityId) -> bool {
+    a == b
+        || a.as_str()
+            .strip_prefix(b.as_str())
+            .is_some_and(|s| s.starts_with('.'))
+        || b.as_str()
+            .strip_prefix(a.as_str())
+            .is_some_and(|s| s.starts_with('.'))
+}
+
+impl Item {
+    fn new(origin: Declaration, name: &str, unit: &str, rate: &str) -> Result<Self, String> {
+        let rate = rate
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|r| (1..=MAX_RATE_HZ).contains(r))
+            .ok_or_else(|| format!("Enter a poll rate from 1 to {MAX_RATE_HZ} Hz"))?;
+        let signal = MemorySignal {
+            id: name
+                .trim()
+                .parse()
+                .map_err(|_| "Enter a signal ID without spaces or empty segments")?,
+            read: origin.read.clone(),
+            unit: (!unit.trim().is_empty())
+                .then(|| unit.trim().parse())
+                .transpose()
+                .map_err(|_| "Invalid unit")?,
+            max_rate_hz: Some(MAX_RATE_HZ),
+        };
+        Ok(Self {
+            signal,
+            origin,
+            rate,
+        })
+    }
+    fn source(&self, node: usize) -> Source {
+        Source {
+            id: SignalId::Raw(node),
+            clock: verlet_core::ClockSource::Host,
+            unit: self.signal.unit.clone(),
+        }
+    }
 }
 
 // Cancelling an RXUI task can discard its result after USB has opened.
@@ -257,14 +253,43 @@ impl Drop for Pending {
 }
 
 impl Request {
+    fn signals(&self) -> Vec<MemorySignal> {
+        self.items.iter().map(|item| item.signal.clone()).collect()
+    }
+
+    fn apply(&self, w: &mut Workspace, pump: &crate::reader::Pump) -> Result<(), String> {
+        let mut staged = Vec::new();
+        let mut sources = Vec::new();
+        for item in &self.items {
+            let i = signal_index(w, &item.signal.id)?;
+            if !w.row(i).is_some_and(model::Row::running) {
+                staged.push(w.stage_watch(i, WatchOptions::new(item.rate), pump)?);
+            }
+            sources.push(item.source(i));
+        }
+        if let Action::Plot(target) = self.action {
+            w.charts.plot_many(sources, target)?;
+        }
+        for row in staged {
+            if let Some(old) = w.rows.iter_mut().find(|r| r.node == row.node) {
+                *old = row
+            } else {
+                w.rows.push(row)
+            }
+        }
+        Ok(())
+    }
+
     fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
         let chip = &self.board.chip;
         let layout = ProbeMemory::new(chip)
-            .and_then(|m| m.layout(chip.parse()?, vec![self.signal.clone()]))
+            .and_then(|m| m.layout(chip.parse()?, self.signals()))
             .map_err(|e| e.to_string())?;
-        layout
-            .validate_request(&self.signal.id, &[], Some(WatchOptions::new(self.rate)))
-            .map_err(|e| e.to_string())?;
+        for item in &self.items {
+            layout
+                .validate_request(&item.signal.id, &[], Some(WatchOptions::new(item.rate)))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(layout)
     }
 
@@ -314,38 +339,65 @@ impl Desk {
 
     pub fn add_signal(&mut self) {
         let tab = self.active();
-        let board = tab.work.board.as_ref().unwrap();
-        self.setup = Some(Setup {
+        let board = tab.work.board.as_ref().expect("probe workspace");
+        let mut setup = Setup {
             session: Some(tab.work.id),
             chip: board.chip.clone(),
             mode: board.mode,
+            speed: board.speed,
             probes: vec![board.selector.clone()],
             selected: Some(0),
-            image: board.image.clone(),
-            manual: board.image.is_none(),
-            ..Default::default()
-        });
+            ..Setup::default()
+        };
+        setup.browser.charts = tab
+            .work
+            .charts
+            .list()
+            .iter()
+            .map(|c| (c.id, c.name()))
+            .collect();
+        if let Some(image) = &board.image {
+            setup.install(image.clone());
+            setup.browser.existing = tab
+                .work
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let signal = tab.work.nodes[row.node].signal.as_ref()?;
+                    let Memory::Elf(sym) = &board.origins.get(&signal.id)?.memory else {
+                        return None;
+                    };
+                    Some(browser::Existing {
+                        id: sym.symbol_id,
+                        path: sym.member.clone(),
+                        name: signal.id.to_string(),
+                        rate: row.options.rate_hz.to_string(),
+                        unit: signal
+                            .descriptor
+                            .unit
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect();
+        }
+        self.setup = Some(setup);
     }
 
-    pub fn browse_image(&mut self, image: Arc<Image>, cx: &mut Context<'_, Self>) {
-        let setup = self.setup.as_mut().expect("field picker");
-        setup.busy = Some(cx.spawn_blocking(
-            move || image.browse(),
-            |app, result, _| {
-                let Some(s) = app.setup.as_mut() else { return };
-                s.busy = None;
-                match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(image) => {
-                        s.image = Some(Arc::new(image));
-                        s.manual = false;
-                    }
-                    Err(e) => {
-                        s.error = Some(e);
-                        s.manual = true;
-                    }
-                }
-            },
-        ));
+    pub fn dismiss_picker(&mut self) {
+        if let Some(mut setup) = self.setup.take()
+            && let Some(sid) = setup.session
+            && let Some(tab) = self.tabs.get_mut(self.current)
+            && tab.work.id == sid
+            && tab.connected
+            && setup.image.is_some()
+            && !setup.manual
+        {
+            setup.error = None;
+            tab.symbols = Some(setup);
+            tab.show_symbols = true;
+        }
     }
 
     pub fn choose_elf(&mut self, cx: &mut Context<'_, Self>) {
@@ -370,17 +422,13 @@ impl Desk {
         let setup = self.setup.get_or_insert_with(Setup::default);
         setup.error = None;
         setup.busy = Some(cx.spawn_blocking(
-            move || Image::open(path),
+            move || Image::indexed(path),
             |app, result, _| {
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(image) => {
-                        s.image = Some(Arc::new(image));
-                        s.field = None;
-                        s.query.clear();
-                        s.scroll = rxui::ScrollHandle::new();
-                        s.manual = false;
+                        s.install(Arc::new(image));
                         s.name.clear();
                         s.unit.clear();
                     }
@@ -390,8 +438,8 @@ impl Desk {
         ));
     }
 
-    pub fn submit_probe(&mut self, cx: &mut Context<'_, Self>) {
-        let result = self.start_probe(cx);
+    pub fn submit_probe(&mut self, action: Action, cx: &mut Context<'_, Self>) {
+        let result = self.start_probe(action, cx);
         if let Err(error) = result
             && let Some(s) = &mut self.setup
         {
@@ -399,32 +447,36 @@ impl Desk {
         }
     }
 
-    fn start_probe(&mut self, cx: &mut Context<'_, Self>) -> Result<(), String> {
+    fn start_probe(&mut self, action: Action, cx: &mut Context<'_, Self>) -> Result<(), String> {
         if let Some(i) = self.setup.as_ref().and_then(|s| s.rebind) {
             let s = self.setup.as_ref().expect("rebind dialog");
             let image = s.image.clone().ok_or("Missing ELF")?;
-            let field = s.field.ok_or("Select a field")?;
-            self.bench_mut().ok_or("Workspace closed")?.rebind(
-                i,
-                &image,
-                field,
-                image.fields[field].read.ty,
-            )?;
+            let field = s
+                .browser
+                .picks
+                .first()
+                .ok_or("Select a field")?
+                .field
+                .clone();
+            self.bench_mut()
+                .ok_or("Workspace closed")?
+                .rebind(i, &image, &field, field.read.ty)?;
             self.setup = None;
             return Ok(());
         }
         if self.setup.as_ref().is_some_and(|s| s.restore.is_some()) {
             return self.submit_bench(cx);
         }
-        if self.count() >= model::MAX_ROWS {
-            return Err("Remove a watch before adding another".into());
-        }
+        let remaining = model::MAX_ROWS.saturating_sub(self.count());
         let setup = self.setup.as_mut().unwrap();
-        let request = setup.request()?;
+        let request = setup.request(action)?;
         if let Some(id) = setup.session {
             self.extend_probe(id, request)?;
             self.setup = None;
         } else {
+            if request.items.len() > remaining {
+                return Err(format!("Only {remaining} watches available"));
+            }
             let runtime = self.runtime.clone();
             setup.error = None;
             setup.busy = Some(cx.spawn_blocking(
@@ -452,13 +504,12 @@ impl Desk {
         mut request: Request,
     ) -> Result<(), String> {
         let mut work = Workspace::empty(session)?;
-        let id = request.signal.id;
-        let index = signal_index(&work, &id)?;
-        work.watch(index, WatchOptions::new(request.rate), true, &self.pump)?;
-        request.board.origins.insert(id, request.origin);
+        request.apply(&mut work, &self.pump)?;
+        for item in request.items {
+            request.board.origins.insert(item.signal.id, item.origin);
+        }
         work.board = Some(Arc::new(request.board));
-        let mut tab = Tab::from_workspace(work);
-        tab.select(index);
+        let tab = Tab::from_workspace(work);
         self.dashboard.offline = None;
         self.media.selected = None;
         self.collapsed = false;
@@ -474,35 +525,60 @@ impl Desk {
             return Err("Session closed".into());
         }
         let mut board = tab.work.board.clone().ok_or("Expected a probe")?;
-        let id = &request.signal.id;
-        for old in board.origins.keys() {
-            if old == id
-                || old.as_str().starts_with(&format!("{id}."))
-                || id.as_str().starts_with(&format!("{old}."))
-            {
-                return Err(format!(
-                    "Signal path conflicts with {old}. Choose a different ID."
-                ));
+        let mut count = 0;
+        let mut sources = Vec::new();
+        for (n, item) in request.items.iter().enumerate() {
+            let id = &item.signal.id;
+            let mut index = usize::MAX - n;
+            if let Some(old) = board.origins.get(id) {
+                if !old.same_read(&item.origin) {
+                    return Err(format!("{id} already identifies a different read"));
+                }
+                index = signal_index(&tab.work, id)?;
+                if let Some(row) = tab.work.row(index) {
+                    if row.running() && row.options.rate_hz != item.rate {
+                        return Err(format!(
+                            "{id} already watches at {} Hz",
+                            row.options.rate_hz
+                        ));
+                    }
+                } else {
+                    count += 1
+                }
+            } else {
+                if let Some(old) = board.origins.keys().find(|old| conflict(old, id)) {
+                    return Err(format!("{id} conflicts with {old}"));
+                }
+                count += 1;
             }
+            sources.push(item.source(index));
+        }
+        if count + self.count() > model::MAX_ROWS {
+            return Err("Remove watches or select fewer fields".into());
+        }
+        if let Action::Plot(target) = request.action {
+            tab.work.charts.check_plots(sources, target)?;
         }
         let session = self
             .runtime
-            .add_probe_signal(sid, request.signal.clone())
+            .add_probe_signals(sid, request.signals())
             .map_err(|e| e.to_string())?;
         let updated = Arc::make_mut(&mut board);
-        updated.origins.insert(id.clone(), request.origin);
-        updated.image = request.board.image;
+        for item in &request.items {
+            updated
+                .origins
+                .insert(item.signal.id.clone(), item.origin.clone());
+        }
+        if request.board.image.is_some() {
+            updated.image = request.board.image.clone();
+        }
         self.publish_board(sid, session, board);
         let tab = &mut self.tabs[self.current];
-        let index = signal_index(&tab.work, id)?;
+        request.apply(&mut tab.work, &self.pump)?;
+        let index = signal_index(&tab.work, &request.items[0].signal.id)?;
         tab.search.clear();
         tab.tree = tree(&tab.work.nodes, "");
         tab.select(index);
-        tab.rate = request.rate.to_string();
-        tab.error = tab
-            .work
-            .watch(index, WatchOptions::new(request.rate), true, &self.pump)
-            .err();
         Ok(())
     }
 

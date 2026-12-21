@@ -121,6 +121,8 @@ fn tree(nodes: &[Node], query: &str) -> TreeState {
 }
 
 struct Tab {
+    symbols: Option<hardware::Setup>,
+    show_symbols: bool,
     work: Workspace,
     connected: bool,
     tree: TreeState,
@@ -141,6 +143,8 @@ impl Tab {
     }
     fn from_workspace(work: Workspace) -> Self {
         let mut tab = Self {
+            symbols: None,
+            show_symbols: false,
             tree: tree(&work.nodes, ""),
             work,
             connected: true,

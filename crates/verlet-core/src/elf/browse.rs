@@ -102,6 +102,27 @@ impl ElfIndex {
         within: Option<SymbolId>,
         query: &str,
     ) -> Result<Vec<Member<'_>>, Error> {
+        self.search_with(within, query, false)
+    }
+
+    /// Case-insensitive member search for interactive filtering.
+    ///
+    /// # Errors
+    /// Uses the same traversal limits and identity checks as [`Self::search_members`].
+    pub fn filter_members(
+        &self,
+        within: Option<SymbolId>,
+        query: &str,
+    ) -> Result<Vec<Member<'_>>, Error> {
+        self.search_with(within, &query.to_lowercase(), true)
+    }
+
+    fn search_with(
+        &self,
+        within: Option<SymbolId>,
+        query: &str,
+        fold: bool,
+    ) -> Result<Vec<Member<'_>>, Error> {
         let roots = match within {
             Some(id) => std::slice::from_ref(self.resolve(SymbolQuery::Id(id))?),
             None => &self.roots,
@@ -109,6 +130,7 @@ impl ElfIndex {
         let mut search = Search {
             index: self,
             query,
+            fold,
             rows: Vec::new(),
             remaining: 65_536,
             bytes: 32 << 20,
@@ -118,7 +140,12 @@ impl ElfIndex {
                 search.visit(
                     root,
                     &mut Vec::new(),
-                    query.is_empty() || root.names.matches(query),
+                    query.is_empty()
+                        || if fold {
+                            root.names.matches_lowercase(query)
+                        } else {
+                            root.names.matches(query)
+                        },
                 )?;
             }
         }
@@ -129,6 +156,7 @@ impl ElfIndex {
 struct Search<'a, 'q> {
     index: &'a ElfIndex,
     query: &'q str,
+    fold: bool,
     rows: Vec<Member<'a>>,
     remaining: usize,
     bytes: usize,
@@ -180,14 +208,18 @@ impl<'a> Search<'a, '_> {
                 && !matches!(info.problem, Some(Problem::OutsideStorage)) =>
             {
                 let full = root.full_path(path);
+                let matches = |s: &str| {
+                    if self.fold {
+                        s.to_lowercase().contains(self.query)
+                    } else {
+                        s.contains(self.query)
+                    }
+                };
                 if root_match
-                    || info.display_path.contains(self.query)
-                    || full.contains(self.query)
-                    || scoped(root, &info.display_path).contains(self.query)
-                    || info
-                        .alternatives
-                        .iter()
-                        .any(|a| a.name.contains(self.query))
+                    || matches(&info.display_path)
+                    || matches(&full)
+                    || matches(&scoped(root, &info.display_path))
+                    || info.alternatives.iter().any(|a| matches(&a.name))
                 {
                     if self.rows.len() >= 10_000 {
                         return Err(Error::Limit);

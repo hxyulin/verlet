@@ -513,6 +513,14 @@ impl ElfIndex {
         self.describe(id, &[], false)
     }
 
+    /// Summarize a physical path without expanding its children.
+    ///
+    /// # Errors
+    /// Returns the same path and identity errors as [`Self::inspect`].
+    pub fn member_summary(&self, id: SymbolId, path: &[Selector]) -> Result<Inspection, Error> {
+        self.describe(id, path, false)
+    }
+
     /// Inspect a physical path and its immediate children, even for non-readable types.
     pub fn inspect(&self, id: SymbolId, path: &[Selector]) -> Result<Inspection, Error> {
         self.describe(id, path, true)

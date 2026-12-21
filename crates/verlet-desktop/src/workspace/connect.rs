@@ -24,12 +24,6 @@ pub(super) struct Batch {
     board: Arc<Board>,
 }
 
-fn conflicts(a: &str, b: &str) -> bool {
-    a == b
-        || a.strip_prefix(b).is_some_and(|s| s.starts_with('.'))
-        || b.strip_prefix(a).is_some_and(|s| s.starts_with('.'))
-}
-
 impl Bench {
     pub(super) fn batch(&self, mut board: Board, remaining: usize) -> Result<Batch, String> {
         if self.editing.is_some() {
@@ -65,23 +59,16 @@ impl Bench {
                 .map_err(|e| e.to_string())?;
             if selected
                 .iter()
-                .any(|old: &verlet_core::CapabilityId| conflicts(old.as_str(), id.as_str()))
+                .any(|old: &verlet_core::CapabilityId| crate::hardware::conflict(old, &id))
                 || board
                     .origins
                     .keys()
-                    .any(|old| old != &id && conflicts(old.as_str(), id.as_str()))
+                    .any(|old| old != &id && crate::hardware::conflict(old, &id))
             {
                 return Err(format!("Conflicting signal path {id}. Choose another ID."));
             }
             if let Some(old) = board.origins.get(&id) {
-                if old.read != d.read
-                    || match (&old.memory, &d.memory) {
-                        (crate::hardware::Memory::Elf(a), crate::hardware::Memory::Elf(b)) => {
-                            a.symbol_id != b.symbol_id || !a.same_interpretation(b)
-                        }
-                        (a, b) => a != b,
-                    }
-                {
+                if !old.same_read(d) {
                     return Err(format!(
                         "{id} already reads another location or definition. Choose another ID or reconnect."
                     ));

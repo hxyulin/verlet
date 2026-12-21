@@ -49,6 +49,23 @@ Each sample or gap preserves the original `sequence` and `time_us`.
 A final `failure` record reports a recorded source error. Successfully
 replaying that diagnostic still counts as successful playback.
 
+## Replay a joint motion with missing samples
+
+The [joints example](../crates/verlet-recording/examples/joints.rs) records six
+seconds of simulated motion at 50 Hz. Use a new output path for each run.
+
+```sh
+cargo run -p verlet-recording --example joints -- joints.mcap
+cargo run -p verlet-desktop -- joints.mcap
+```
+
+Each `rig.pose` sample contains a mode code and two joint angles in degrees.
+The rig starts at rest (0), extends (1) from 1 to 3 seconds, holds (2) at
+90° yaw and −45° pitch, then returns (3). At 2 seconds on the target clock
+the angles are 45° and −22.5°. A dropout hides all three fields from 3.8
+seconds until the first new sample at 4.2 seconds. The recording cannot
+tell you exactly when the return began.
+
 ## Rust API
 
 The [recording crate](../crates/verlet-recording/src/lib.rs) depends on

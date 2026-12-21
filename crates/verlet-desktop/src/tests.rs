@@ -47,7 +47,9 @@ fn finish(ui: &mut TestUi<Desk>) {
 fn native_controls_and_charts() {
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
-    until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() > 100));
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| r.live.events.len() > 100)
+    });
     let node = desk.active().work.rows[0].node;
     let current = desk.active().work.rows[1].node;
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
@@ -260,7 +262,9 @@ fn shared_parent_survives_removing_both_desktop_rows() {
         .unwrap()
         .watch_with(&id, &[], WatchOptions::new(100).binding(stream))
         .unwrap();
-    until(&mut desk, |w| w.rows.iter().all(|r| r.live.0.len() >= 4));
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| r.live.events.len() >= 4)
+    });
     let w = &mut desk.active().work;
     let first = w.charts.list()[0].id;
     let second = w.charts.list()[1].id;
@@ -275,7 +279,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
         .unwrap();
     w.charts.undo();
     assert_eq!(w.rows.len(), 2);
-    assert!(Arc::ptr_eq(&before.0, &w.rows[1].live.0));
+    assert!(Arc::ptr_eq(&before.events, &w.rows[1].live.events));
     until(&mut desk, |w| w.rows[1].live.latest() > before.latest());
     let rows = &mut desk.active().work.rows;
     let time = rows[1]
@@ -285,7 +289,7 @@ fn shared_parent_survives_removing_both_desktop_rows() {
         .min(rows[0].live.latest().unwrap());
     for (i, row) in rows.iter().enumerate() {
         assert!(
-            matches!(plot::nearest(history::Events::Raw(&row.live.0),time),Some(history::Event::Sample(s)) if s.time_us==time && s.value.integer()==Some(i128::from(time+i as u64)))
+            matches!(plot::nearest(history::Events::Raw(&row.live.events),time),Some(history::Event::Sample(s)) if s.time_us==time && s.value.integer()==Some(i128::from(time+i as u64)))
         );
     }
     rows.clear();
@@ -318,7 +322,7 @@ fn frozen_plot_keeps_its_snapshot_while_latest_advances() {
     let snapshot = w.rows[0].visible().clone();
     until(&mut desk, |w| w.rows[0].live.latest() > snapshot.latest());
     let w = &mut desk.active().work;
-    assert!(Arc::ptr_eq(&w.rows[0].visible().0, &snapshot.0));
+    assert!(Arc::ptr_eq(&w.rows[0].visible().events, &snapshot.events));
     w.follow();
     assert!(w.rows[0].visible().latest() > snapshot.latest());
     w.rows[0].stop();
@@ -347,7 +351,7 @@ fn failed_rate_change_keeps_reader_and_a_valid_change_replaces_it() {
     let row = &tab.work.rows[0];
     assert_eq!(row.binding.as_str(), "mock");
     assert_eq!(row.clock, ClockSource::Host);
-    assert!(tab.work.charts.visible(charts::SignalId::Raw(idx)) && row.live.0.is_empty());
+    assert!(tab.work.charts.visible(charts::SignalId::Raw(idx)) && row.live.events.is_empty());
     until(&mut desk, |w| w.rows[0].live.latest().is_some());
 }
 
@@ -376,7 +380,7 @@ fn search_preserves_selectors_and_exact_counter_values() {
     desk.watch(idx, true);
     until(&mut desk, |w| w.row(idx).unwrap().live.latest().is_some());
     let row = desk.active().work.row(idx).unwrap();
-    let Some(WatchEvent::Sample(s)) = row.live.0.last() else {
+    let Some(WatchEvent::Sample(s)) = row.live.events.last() else {
         panic!("counter sample")
     };
     assert_eq!(
@@ -402,7 +406,7 @@ fn disconnect_drains_one_tab_and_leaves_the_other_running() {
             .work
             .rows
             .iter()
-            .all(|r| r.failure.is_some() && !r.live.0.is_empty())
+            .all(|r| r.failure.is_some() && !r.live.events.is_empty())
     );
     desk.close();
     until(&mut desk, |w| w.rows[0].live.latest().is_some());
@@ -451,17 +455,23 @@ fn playback_projects_record_fields_and_seeks_on_a_separate_clock() {
     assert_eq!(p.tracks[1].name, "motor.state.current");
     let (window, _) = p.window(ClockSource::Target, 0);
     let data = p.history(&p.tracks[1], window);
-    assert!(matches!(&data.0[0],WatchEvent::Sample(s) if s.value==Value::F32(1.5)));
+    assert!(matches!(&data.events[0],WatchEvent::Sample(s) if s.value==Value::F32(1.5)));
     let first = p.charts.list()[0].id;
     p.charts
         .edit(charts::Edit::Place(p.source(1), Some(first)))
         .unwrap();
-    assert!(Arc::ptr_eq(&data.0, &p.history(&p.tracks[1], window).0));
+    assert!(Arc::ptr_eq(
+        &data.events,
+        &p.history(&p.tracks[1], window).events
+    ));
     let shifted = plot::Window {
         start: window.start + 1,
         ..window
     };
-    assert!(!Arc::ptr_eq(&data.0, &p.history(&p.tracks[1], shifted).0));
+    assert!(!Arc::ptr_eq(
+        &data.events,
+        &p.history(&p.tracks[1], shifted).events
+    ));
     let now = Instant::now();
     p.seek(0);
     p.step(crate::media::Step::Next, now);
@@ -601,7 +611,7 @@ fn native_controls_for_analysis() {
     w.span = 1_000_000;
     let row = &mut w.rows[0];
     let node = row.node;
-    row.live = model::Snapshot(
+    row.live = model::Snapshot::new(
         (0..1000)
             .map(|i| {
                 let phase = std::f64::consts::TAU * i as f64 / 100.;
@@ -685,7 +695,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
         events.push(speed.poll().unwrap().expect("scheduled telemetry"));
         target.advance_us(10_000).unwrap();
     }
-    let live = model::Snapshot(events.into());
+    let live = model::Snapshot::new(events.into());
     let fixture: toml::Table =
         toml::from_str(include_str!("../../../docs/examples/analysis.verlet.toml")).unwrap();
     let formulas: Vec<_> = fixture["derived"]
@@ -696,7 +706,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
         .collect();
     let program = Program::compile(&[("speed", speed.descriptor())], &formulas).unwrap();
     let reference = program
-        .evaluate("speed", &live.0, 0..32, &["ripple"])
+        .evaluate("speed", &live.events, 0..32, &["ripple"])
         .unwrap();
     assert_eq!(reference["ripple"][9].value, Err(Break::WarmingUp));
     assert!(matches!(reference["ripple"][10].value,Ok(Number::Float(x)) if (x-0.18).abs()<1e-5));
@@ -723,6 +733,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
             .propose(
                 &inputs,
                 charts::Definition {
+                    sampling: None,
                     id: ripple,
                     key: key.into(),
                     expression: expression.into(),
@@ -744,7 +755,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
             },
         );
         let replay = program
-            .evaluate("speed", &data.0, at..at + 1, &["ripple"])
+            .evaluate("speed", &data.events, at..at + 1, &["ripple"])
             .unwrap();
         assert_eq!(replay["ripple"][0], reference["ripple"][at]);
         let start = Instant::now();
@@ -771,7 +782,7 @@ fn native_controls_for_shared_transforms() {
     use charts::SignalId;
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
-    until(&mut desk, |w| w.rows[0].live.0.len() >= 36);
+    until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
     let raw = desk.active().work.rows[0].node;
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.runtime()
@@ -881,7 +892,7 @@ fn native_controls_for_formula_edits() {
     use rxui::TextInputEvent::{Insert, SelectAll};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
-    until(&mut desk, |w| w.rows[0].live.0.len() >= 36);
+    until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.runtime()
         .configure_tasks(
@@ -958,3 +969,5 @@ fn native_controls_for_formula_edits() {
     assert!(ui.click("confirm-watch-action").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.charts.definitions().count() == 0));
 }
+
+mod aligned;

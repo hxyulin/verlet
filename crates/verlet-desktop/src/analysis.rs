@@ -62,7 +62,11 @@ pub fn analyze(events: Events<'_>, start: u64, fields: &[String; 3]) -> Analysis
     let mut base = None;
     let mut digital = false;
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-    for event in events.iter() {
+    for (index, event) in events.iter().enumerate() {
+        if index > 0 && events.break_before(index) {
+            problem = Some("A formula input was interrupted.");
+            previous = None;
+        }
         let Event::Sample(sample) = event else {
             problem = Some(match event {
                 Event::WarmingUp { .. } => "The interval includes warm-up samples.",

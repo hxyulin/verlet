@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ use std::{
 use verlet_core::{
     ClockSource, Descriptor, GapReason, Sample, Selector, SessionId, Type, WatchEvent, WatchOptions,
 };
+use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
 
 pub struct Job {
@@ -237,6 +238,7 @@ pub enum Step {
 }
 
 pub struct Playback {
+    pub run: Run,
     pub name: String,
     pub path: PathBuf,
     pub recording: Arc<Recording>,
@@ -260,15 +262,23 @@ impl Playback {
         for (index, event) in recording.seek(0).iter().enumerate() {
             by_stream[event.stream].push(index);
         }
-        Self::from_recording(path, Arc::new(recording), by_stream.into())
+        static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
+        let run = Run::Recording(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
+        Self::from_recording(path, run, Arc::new(recording), by_stream.into())
     }
 
     pub fn another_view(&self) -> Result<Self, String> {
-        Self::from_recording(&self.path, self.recording.clone(), self.by_stream.clone())
+        Self::from_recording(
+            &self.path,
+            self.run,
+            self.recording.clone(),
+            self.by_stream.clone(),
+        )
     }
 
     fn from_recording(
         path: &Path,
+        run: Run,
         recording: Arc<Recording>,
         by_stream: Arc<[Vec<usize>]>,
     ) -> Result<Self, String> {
@@ -295,6 +305,7 @@ impl Playback {
         let span = end.clamp(100_000, 5_000_000);
         let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
         let mut playback = Self {
+            run,
             path: path.to_owned(),
             name: path
                 .file_name()
@@ -470,22 +481,24 @@ impl Playback {
         // warm up nested windows and deltas on the worker after a seek.
         let stop = (end + 1).min(indices.len()).min(start + LIMIT);
         let first = stop.saturating_sub(LIMIT);
-        crate::charts::Frame::Replay {
-            window,
-            projection: Projection {
-                recording: self.recording.clone(),
-                by_stream: self.by_stream.clone(),
-                stream: track.stream,
-                selection: track.selection.clone(),
-                range: first..stop,
-                visible: start.saturating_sub(first + 1)..stop - first,
+        crate::charts::Frame::Replay(Projection {
+            domain: Domain {
+                run: self.run,
+                clock: self.recording.streams()[track.stream].clock,
             },
-        }
+            recording: self.recording.clone(),
+            by_stream: self.by_stream.clone(),
+            stream: track.stream,
+            selection: track.selection.clone(),
+            range: first..stop,
+            visible: start.saturating_sub(first + 1)..stop - first,
+        })
     }
 }
 
 #[derive(Clone)]
 pub struct Projection {
+    pub domain: Domain,
     recording: Arc<Recording>,
     by_stream: Arc<[Vec<usize>]>,
     stream: usize,
@@ -494,19 +507,41 @@ pub struct Projection {
     visible: std::ops::Range<usize>,
 }
 
+impl PartialEq for Projection {
+    fn eq(&self, other: &Self) -> bool {
+        self.domain == other.domain
+            && self.stream == other.stream
+            && self.selection == other.selection
+            && self.range == other.range
+            && self.visible == other.visible
+    }
+}
+
 impl Projection {
     pub fn read(&self) -> (Snapshot, std::ops::Range<usize>) {
-        let indices = &self.by_stream[self.stream][self.range.clone()];
-        (
-            project(&self.recording, indices, &self.selection),
-            self.visible.clone(),
-        )
+        let indices = &self.by_stream[self.stream];
+        let all = self.recording.seek(0);
+        let timestamp = |i: usize| time(&all[indices[i]].observation);
+        let mut data = project(
+            &self.recording,
+            &indices[self.range.clone()],
+            &self.selection,
+        );
+        data.before_us = self.range.start.checked_sub(1).map(timestamp);
+        data.end = if self.range.end < indices.len() {
+            End::Next(timestamp(self.range.end))
+        } else if let Some((code, message)) = &self.recording.streams()[self.stream].failure {
+            End::Failed(format!("{code}: {message}").into())
+        } else {
+            End::Drained
+        };
+        (data, self.visible.clone())
     }
 }
 
 fn project(recording: &Recording, indices: &[usize], selection: &[Selector]) -> Snapshot {
     let all = recording.seek(0);
-    Snapshot(
+    Snapshot::new(
         indices
             .iter()
             .map(|&i| {

@@ -171,7 +171,7 @@ work, probe reads, protocol fields or MCAP channel types.
 
 The [chart layout](../crates/verlet-desktop/src/charts.rs) distinguishes
 raw, derived and unresolved signals. Only a raw ID indexes a watch or
-recording track. Each input has an immutable set of named calculations.
+recording track. Each layout shares one immutable calculation plan.
 The layout and definitions change in one undo step. Rejected edits leave
 the previous graph and traces intact. Undo holds no readers or samples.
 
@@ -223,9 +223,9 @@ workspace alongside it to reproduce the calculations.
 ## Next passes
 
 The [multi-input evaluator](multi-input-formulas.md) supports exact matches
-and bounded previous values. The next steps are integrating live and replay
-snapshots, the editor and workspace version 3 for mixed timelines. The current reader accepts
-versions 1 and 2.
+and bounded previous values in live, frozen and replay snapshots. Choosing
+a driver and alignment policy in the editor and storing them in workspace
+version 3 are next. The current reader accepts versions 1 and 2.
 
 Other planned transforms include `rms(current, 250ms)` and
 `derivative(speed)`. The derivative uses successive differences divided

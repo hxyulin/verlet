@@ -2,18 +2,18 @@
 use crate::model::Snapshot;
 use std::{fmt, sync::Arc};
 use verlet_core::{GapReason, Value, WatchEvent};
-use verlet_desktop::derived::{Break, Number, Observation};
+use verlet_desktop::derived::{AlignedSeries, Break, End, Match, Miss, Number, Observation};
 
 #[derive(Clone)]
 pub enum History {
     Raw(Snapshot),
-    Derived(Arc<[Observation]>),
+    Derived(Arc<AlignedSeries>),
 }
 
 impl PartialEq for History {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Raw(a), Self::Raw(b)) => Arc::ptr_eq(&a.0, &b.0),
+            (Self::Raw(a), Self::Raw(b)) => Arc::ptr_eq(&a.events, &b.events),
             (Self::Derived(a), Self::Derived(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -21,10 +21,29 @@ impl PartialEq for History {
 }
 
 impl History {
+    pub fn waiting(&self) -> Option<String> {
+        let Self::Derived(series) = self else {
+            return None;
+        };
+        if series.pending == 0 {
+            return None;
+        }
+        let first = series.observations.len();
+        let input = series
+            .matches
+            .iter()
+            .find(|m| matches!(m.positions.get(first), Some(Match::Pending)))?;
+        let mut label = format!("Waiting for {}", input.input);
+        if let Some(last) = series.observations.last() {
+            label.push_str(&format!(" · through {} µs", last.time_us));
+        }
+        Some(label)
+    }
+
     pub fn events(&self) -> Events<'_> {
         match self {
-            Self::Raw(s) => Events::Raw(&s.0),
-            Self::Derived(s) => Events::Derived(s),
+            Self::Raw(s) => Events::Raw(&s.events),
+            Self::Derived(s) => Events::Derived(&s.observations, &s.break_before),
         }
     }
 }
@@ -182,9 +201,22 @@ impl<'a> From<&'a Observation> for Event<'a> {
                 count: *count,
                 reason,
             },
-            Err(Break::Alignment { .. }) => Self::Invalid {
+            Err(Break::Alignment { reason, .. }) => Self::Invalid {
                 time_us,
-                reason: "Input unavailable",
+                reason: match &**reason {
+                    Miss::NoMatch => "No matching sample",
+                    Miss::Stale { .. } => "Stale input",
+                    Miss::Ambiguous => "Ambiguous timestamp",
+                    Miss::Incomplete => "Incomplete history",
+                    Miss::Ended(End::Stopped) => "Input stopped",
+                    Miss::Ended(End::Failed(_)) => "Input failed",
+                    Miss::Ended(_) => "Input ended",
+                    Miss::Invalid {
+                        cause: Break::Gap { .. },
+                        ..
+                    } => "Input gap",
+                    Miss::Invalid { .. } => "Invalid input",
+                },
             },
             Err(Break::WarmingUp) => Self::WarmingUp { time_us },
             Err(Break::NonFinite) => Self::Invalid {
@@ -202,20 +234,24 @@ impl<'a> From<&'a Observation> for Event<'a> {
 #[derive(Clone, Copy)]
 pub enum Events<'a> {
     Raw(&'a [WatchEvent]),
-    Derived(&'a [Observation]),
+    Derived(&'a [Observation], &'a [bool]),
 }
 
 impl<'a> Events<'a> {
+    pub fn break_before(self, i: usize) -> bool {
+        matches!(self, Self::Derived(_, cuts) if cuts[i])
+    }
+
     pub fn len(self) -> usize {
         match self {
             Self::Raw(v) => v.len(),
-            Self::Derived(v) => v.len(),
+            Self::Derived(v, _) => v.len(),
         }
     }
     pub fn get(self, i: usize) -> Option<Event<'a>> {
         match self {
             Self::Raw(v) => v.get(i).map(Event::from),
-            Self::Derived(v) => v.get(i).map(Event::from),
+            Self::Derived(v, _) => v.get(i).map(Event::from),
         }
     }
     pub fn iter(self) -> impl DoubleEndedIterator<Item = Event<'a>> {
@@ -224,13 +260,13 @@ impl<'a> Events<'a> {
     pub fn partition(self, predicate: impl Fn(u64) -> bool) -> usize {
         match self {
             Self::Raw(v) => v.partition_point(|e| predicate(crate::reader::time(e))),
-            Self::Derived(v) => v.partition_point(|o| predicate(o.time_us)),
+            Self::Derived(v, _) => v.partition_point(|o| predicate(o.time_us)),
         }
     }
     pub fn slice(self, range: std::ops::Range<usize>) -> Self {
         match self {
             Self::Raw(v) => Self::Raw(&v[range]),
-            Self::Derived(v) => Self::Derived(&v[range]),
+            Self::Derived(v, cuts) => Self::Derived(&v[range.clone()], &cuts[range]),
         }
     }
 }
@@ -246,17 +282,20 @@ mod tests {
     };
 
     fn derived(values: impl IntoIterator<Item = Result<Number, Break>>) -> History {
-        History::Derived(
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(i, value)| Observation {
-                    sequence: i as u64,
-                    time_us: i as u64 * 1000,
-                    value,
-                })
-                .collect(),
-        )
+        let observations: Arc<[_]> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| Observation {
+                sequence: i as u64,
+                time_us: i as u64 * 1000,
+                value,
+            })
+            .collect();
+        History::Derived(Arc::new(AlignedSeries {
+            break_before: vec![false; observations.len()].into(),
+            observations,
+            ..Default::default()
+        }))
     }
 
     #[test]

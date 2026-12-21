@@ -3,9 +3,10 @@ use super::{Chart, ChartId, Charts, Side, SignalId, Source};
 use indexmap::IndexMap;
 use std::sync::Arc;
 use verlet_core::{ClockSource, Descriptor};
-use verlet_desktop::derived::Program;
+use verlet_desktop::derived::{Alignment, Domain, Formula, Program, Run};
 
 pub struct Input {
+    pub run: Option<Run>,
     pub id: SignalId,
     pub descriptor: Descriptor,
     pub clock: ClockSource,
@@ -14,12 +15,20 @@ pub struct Input {
 pub type Inputs = IndexMap<String, Input>;
 
 #[derive(Clone, Debug)]
+pub struct Sampling {
+    pub driver: String,
+    pub align: Vec<(String, Alignment)>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Definition {
+    pub sampling: Option<Sampling>,
     pub id: SignalId,
     pub key: String,
     pub expression: String,
 }
 
+#[derive(Clone, Debug)]
 pub struct Plan {
     pub program: Arc<Program>,
     definitions: Vec<Definition>,
@@ -28,15 +37,56 @@ pub struct Plan {
 
 impl Plan {
     pub fn compile(inputs: &Inputs, definitions: Vec<Definition>) -> Result<Self, String> {
-        let raw: Vec<_> = inputs
-            .iter()
-            .map(|(k, v)| (k.as_str(), &v.descriptor))
-            .collect();
-        let formulas: Vec<_> = definitions
-            .iter()
-            .map(|d| (d.key.as_str(), d.expression.as_str()))
-            .collect();
-        let program = Arc::new(Program::compile(&raw, &formulas).map_err(|e| e.to_string())?);
+        let program = if definitions.iter().any(|d| d.sampling.is_some()) {
+            let raw = inputs
+                .iter()
+                .map(|(key, input)| {
+                    let run = input.run.ok_or("Alignment requires a bound source")?;
+                    Ok((
+                        key.as_str(),
+                        &input.descriptor,
+                        Domain {
+                            run,
+                            clock: input.clock,
+                        },
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let policies: Vec<Vec<_>> = definitions
+                .iter()
+                .map(|d| {
+                    d.sampling
+                        .iter()
+                        .flat_map(|s| &s.align)
+                        .map(|(key, policy)| (key.as_str(), *policy))
+                        .collect()
+                })
+                .collect();
+            let formulas: Vec<_> = definitions
+                .iter()
+                .zip(&policies)
+                .map(|(d, policies)| {
+                    let f = Formula::new(&d.key, &d.expression);
+                    match &d.sampling {
+                        Some(s) => f.on(&s.driver, policies),
+                        None => f,
+                    }
+                })
+                .collect();
+            Program::compile_aligned(&raw, &formulas)
+        } else {
+            // A v2 document can be validated before a session or file is open.
+            let raw: Vec<_> = inputs
+                .iter()
+                .map(|(k, v)| (k.as_str(), &v.descriptor))
+                .collect();
+            let formulas: Vec<_> = definitions
+                .iter()
+                .map(|d| (d.key.as_str(), d.expression.as_str()))
+                .collect();
+            Program::compile(&raw, &formulas)
+        };
+        let program = Arc::new(program.map_err(|e| e.to_string())?);
         let mut sources: IndexMap<_, _> = inputs
             .iter()
             .map(|(key, input)| {
@@ -98,57 +148,58 @@ impl Plan {
         Ok(())
     }
 
-    fn groups(self) -> Vec<Arc<Group>> {
-        let mut groups = IndexMap::new();
-        for d in self.definitions {
-            let input = &self.program.output(&d.key).unwrap().driver;
-            let raw = self.sources[input].id;
-            groups
-                .entry(raw)
-                .or_insert_with(|| Group {
-                    raw,
-                    input: input.clone(),
-                    program: self.program.clone(),
-                    outputs: vec![],
-                })
-                .outputs
-                .push(d);
+    pub(super) fn inputs_for(&self, key: &str) -> impl Iterator<Item = (&str, SignalId)> {
+        self.program
+            .output(key)
+            .unwrap()
+            .inputs
+            .iter()
+            .map(|name| (name.as_str(), self.sources[name].id))
+    }
+
+    // Keep only the sources referenced by this graph in the undo history.
+    fn into_layout(mut self) -> Option<Arc<Self>> {
+        if self.definitions.is_empty() {
+            return None;
         }
-        groups.into_values().map(Arc::new).collect()
+        let mut used = std::collections::HashSet::new();
+        for d in &self.definitions {
+            used.insert(d.id);
+            used.extend(self.inputs_for(&d.key).map(|(_, id)| id));
+        }
+        self.sources.retain(|_, s| used.contains(&s.id));
+        Some(Arc::new(self))
+    }
+
+    pub(super) fn without(&self, raw: SignalId, removed: &mut Vec<SignalId>) -> Option<Arc<Self>> {
+        let mut next = self.clone();
+        next.definitions.retain(|d| {
+            if self.inputs_for(&d.key).any(|(_, id)| id == raw) {
+                removed.push(d.id);
+                false
+            } else {
+                true
+            }
+        });
+        next.into_layout()
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Group {
-    pub raw: SignalId,
-    pub input: String,
-    pub outputs: Vec<Definition>,
-    pub program: Arc<Program>,
-}
-
-impl Group {
-    pub fn ids(&self) -> impl Iterator<Item = SignalId> + '_ {
-        self.outputs.iter().map(|d| d.id)
-    }
-}
-impl PartialEq for Group {
+impl PartialEq for Plan {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
+        Arc::ptr_eq(&self.program, &other.program)
+            && self
+                .definitions
+                .iter()
+                .map(|d| d.id)
+                .eq(other.definitions.iter().map(|d| d.id))
     }
 }
-impl Eq for Group {}
+impl Eq for Plan {}
 
 impl Charts {
-    fn group(&self, id: SignalId) -> Option<&Group> {
-        self.layout
-            .groups
-            .iter()
-            .find(|g| g.ids().any(|i| i == id))
-            .map(AsRef::as_ref)
-    }
-
     pub fn definitions(&self) -> impl Iterator<Item = &Definition> {
-        self.layout.groups.iter().flat_map(|g| &g.outputs)
+        self.layout.plan.iter().flat_map(|plan| &plan.definitions)
     }
 
     pub fn derived_ids(&self) -> impl Iterator<Item = SignalId> + '_ {
@@ -161,29 +212,57 @@ impl Charts {
             .map(|d| d.key.as_str())
     }
 
-    pub fn drivers(&self) -> impl Iterator<Item = (SignalId, &str)> {
-        self.layout.groups.iter().map(|g| (g.raw, g.input.as_str()))
+    pub fn dependencies(&self) -> impl Iterator<Item = (SignalId, &str)> {
+        let mut seen = std::collections::HashSet::new();
+        self.layout
+            .plan
+            .iter()
+            .flat_map(|plan| {
+                plan.definitions
+                    .iter()
+                    .flat_map(|d| plan.inputs_for(&d.key))
+            })
+            .filter_map(move |(key, id)| seen.insert(id).then_some((id, key)))
+    }
+
+    pub fn depends_on(&self, id: SignalId, raw: SignalId) -> bool {
+        id == raw
+            || self.derived_name(id).is_some_and(|key| {
+                self.layout
+                    .plan
+                    .as_ref()
+                    .unwrap()
+                    .inputs_for(key)
+                    .any(|(_, input)| input == raw)
+            })
     }
 
     pub fn driver(&self, id: SignalId) -> Option<usize> {
-        id.raw().or_else(|| self.group(id)?.raw.raw())
+        id.raw().or_else(|| {
+            let plan = self.layout.plan.as_ref()?;
+            let output = plan.program.output(self.derived_name(id)?)?;
+            plan.sources[&output.driver].id.raw()
+        })
     }
 
     pub fn missing(&self, id: SignalId) -> Option<(&str, &str)> {
-        let raw = self.group(id).map_or(id, |g| g.raw);
-        let (key, why) = self.document.missing.get(&raw)?;
+        let missing = &self.document.missing;
+        let (key, why) = match self.derived_name(id) {
+            Some(key) => self
+                .layout
+                .plan
+                .as_ref()?
+                .inputs_for(key)
+                .find_map(|(_, raw)| missing.get(&raw))?,
+            None => missing.get(&id)?,
+        };
         Some((key, why))
     }
 
     pub fn source_for(&self, id: SignalId, mut raw: Source) -> Source {
-        if let Some(group) = self.group(id) {
+        if let Some(key) = self.derived_name(id) {
             raw.id = id;
-            raw.unit = group
-                .program
-                .output(self.derived_name(id).unwrap())
-                .unwrap()
-                .unit
-                .clone();
+            raw.unit = self.layout.plan.as_ref().unwrap().sources[key].unit.clone();
         }
         raw
     }
@@ -194,21 +273,27 @@ impl Charts {
 
     pub fn restore_plan(&mut self, plan: Plan) {
         self.next_derived = plan.definitions.len();
-        self.layout.groups = plan.groups();
+        self.replace_plan(plan);
+    }
+
+    pub fn replace_plan(&mut self, plan: Plan) {
+        self.invalidate();
+        self.layout.plan = plan.into_layout();
     }
 
     // List transitive uses, including dependents that have no placement.
     pub fn uses(&self, id: SignalId) -> Vec<String> {
-        let Some(group) = self.group(id) else {
+        let Some(key) = self.derived_name(id) else {
             return vec![];
         };
-        let mut keys = vec![self.derived_name(id).unwrap()];
+        let plan = self.layout.plan.as_ref().unwrap();
+        let mut keys = vec![key];
         let mut affected = vec![id];
         loop {
             let n = keys.len();
-            for d in &group.outputs {
+            for d in self.definitions() {
                 if !affected.contains(&d.id)
-                    && group
+                    && plan
                         .program
                         .output(&d.key)
                         .unwrap()
@@ -252,7 +337,7 @@ impl Charts {
         let definitions = self.definitions().filter(|d| d.id != id).cloned().collect();
         let plan = Plan::compile(inputs, definitions)?;
         let before = self.layout.clone();
-        self.layout.groups = plan.groups();
+        self.layout.plan = plan.into_layout();
         self.finish_edit(before, Ok(()))
     }
 
@@ -270,7 +355,7 @@ impl Charts {
                 plan.update_chart(chart)?;
             }
         }
-        candidate.groups = plan.groups();
+        candidate.plan = plan.into_layout();
         let before = std::mem::replace(&mut self.layout, candidate);
         let result = if new {
             self.place(source, None, to)

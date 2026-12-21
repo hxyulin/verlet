@@ -206,6 +206,7 @@ impl File {
             inputs.insert(
                 key.clone(),
                 Input {
+                    run: None,
                     id: binding(i, key),
                     descriptor: s.descriptor()?,
                     clock: s.domain()?,
@@ -217,6 +218,7 @@ impl File {
             .iter()
             .enumerate()
             .map(|(i, (key, d))| Definition {
+                sampling: None,
                 id: SignalId::Derived(i),
                 key: key.clone(),
                 expression: d.expression.clone(),

@@ -96,6 +96,7 @@ impl Desk {
         self.open_formula(
             inputs,
             Definition {
+                sampling: None,
                 id: board.charts().next_formula(),
                 key,
                 expression,
@@ -225,11 +226,12 @@ impl Editor {
         let driver = meta.driver.clone();
         let input = &self.inputs[&driver];
         let program = plan.program.clone();
+        let batch = plan.preview_batch(&key, |i| board.frame(i));
         self.plan = Some(plan);
         let Some(raw) = input.id.raw() else {
             return Err(format!("{driver} unavailable. Rebind to preview."));
         };
-        let frame = board.frame(raw);
+        let batch = batch?;
         let window = match board {
             Board::Live(w) => {
                 let end = w
@@ -243,11 +245,7 @@ impl Editor {
         let generation = self.generation.clone();
         self.task = Some(cx.spawn_blocking(
             move || {
-                let (data, range) = frame.read();
-                let values = program
-                    .evaluate(&driver, &data.0, range, &[&key])
-                    .map_err(|e| e.to_string())?;
-                let result = History::Derived(values[&key].clone());
+                let (data, result) = batch.preview(&program, &driver)?;
                 let events = visible(&result, window);
                 let valid = events
                     .iter()

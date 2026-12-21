@@ -168,7 +168,7 @@ pub struct Matches {
 }
 
 /// Decided output prefix and alignment evidence for a requested expression.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AlignedSeries {
     /// Driver positions with final decisions. Includes gaps and calculation errors.
     pub observations: Arc<[Observation]>,

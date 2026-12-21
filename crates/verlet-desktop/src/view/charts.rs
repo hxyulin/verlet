@@ -148,9 +148,7 @@ impl<'a> Board<'a> {
 
     fn frame(self, raw: usize) -> crate::charts::Frame {
         match self {
-            Self::Live(w) => {
-                crate::charts::Frame::Live(w.row(raw).expect("watched driver").visible().clone())
-            }
+            Self::Live(w) => w.calculation(raw),
             Self::Replay(p, pos) => p.calculation(raw, pos),
         }
     }
@@ -370,6 +368,13 @@ impl<'a> Board<'a> {
             }
             if shown {
                 let data = self.history(signal, window);
+                if let Some(waiting) = data.waiting() {
+                    entry = entry.child(small(waiting));
+                }
+                let incomplete = self.charts().incomplete(signal);
+                if incomplete > 0 {
+                    entry = entry.child(small(format!("{incomplete} incomplete")));
+                }
                 let events = visible(&data, window);
                 let event = match (hover, self) {
                     (Some(x), _) => nearest(data.events(), window.at(x)),

@@ -23,6 +23,8 @@ pub fn time(event: &WatchEvent) -> u64 {
 #[derive(Default)]
 pub struct History {
     pub events: VecDeque<WatchEvent>,
+    pub before_us: Option<u64>,
+    pub total: u64,
     pub end: Option<Result<(), Error>>,
 }
 
@@ -31,9 +33,10 @@ impl History {
         let earliest = time(&event).saturating_sub(WINDOW_US);
         while self.events.len() >= LIMIT || self.events.front().is_some_and(|e| time(e) < earliest)
         {
-            self.events.pop_front();
+            self.before_us = self.events.pop_front().as_ref().map(time);
         }
         self.events.push_back(event);
+        self.total += 1;
     }
 }
 
@@ -166,9 +169,11 @@ mod tests {
         }
         assert_eq!(history.events.len(), LIMIT);
         assert_eq!(history.events[0], event(1));
+        assert_eq!(history.before_us, Some(0));
         history.push(event(WINDOW_US + LIMIT as u64));
         assert_eq!(history.events.len(), 2);
         assert_eq!(history.events[0], event(LIMIT as u64));
+        assert_eq!(history.before_us, Some(LIMIT as u64 - 1));
     }
 
     #[test]

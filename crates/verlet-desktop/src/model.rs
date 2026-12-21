@@ -8,6 +8,7 @@ use verlet_core::{
     Acquisition, Availability, BindingId, CapabilityId, ClockSource, Descriptor, Operation,
     Selector, Session, SessionId, Type, WatchEvent, WatchOptions,
 };
+use verlet_desktop::derived::{Domain, End, Run};
 
 pub const MAX_ROWS: usize = 32;
 
@@ -103,12 +104,38 @@ fn add(nodes: &mut Vec<Node>, parent: Option<Index>, name: String) -> Index {
     nodes.len() - 1
 }
 
-#[derive(Default, Clone)]
-pub struct Snapshot(pub Arc<[WatchEvent]>);
+#[derive(Clone)]
+pub struct Snapshot {
+    pub events: Arc<[WatchEvent]>,
+    pub before_us: Option<u64>,
+    pub end: End,
+    // Count observations (including gaps) within this reader generation.
+    pub total: u64,
+    pub generation: Arc<()>,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &other.generation)
+            && Arc::ptr_eq(&self.events, &other.events)
+            && self.before_us == other.before_us
+            && self.end == other.end
+    }
+}
 
 impl Snapshot {
+    pub fn new(events: Arc<[WatchEvent]>) -> Self {
+        Self {
+            total: events.len() as u64,
+            events,
+            before_us: None,
+            end: End::Live,
+            generation: Arc::new(()),
+        }
+    }
+
     pub fn latest(&self) -> Option<u64> {
-        self.0.last().map(time)
+        self.events.last().map(time)
     }
 }
 
@@ -135,11 +162,17 @@ impl Row {
     pub fn refresh(&mut self) {
         let Some(buffer) = &self.buffer else { return };
         let history = buffer.lock().expect("desktop history poisoned");
-        if history.events.back() != self.live.0.last() {
-            self.live = Snapshot(history.events.iter().cloned().collect());
+        if history.total != self.live.total {
+            self.live.events = history.events.iter().cloned().collect();
+            self.live.before_us = history.before_us;
+            self.live.total = history.total;
         }
         if let Some(end) = &history.end {
             self.failure = end.as_ref().err().map(ToString::to_string);
+            self.live.end = match &self.failure {
+                Some(reason) => End::Failed(reason.as_str().into()),
+                None => End::Drained,
+            };
             drop(history);
             self.buffer = None;
         }
@@ -147,7 +180,9 @@ impl Row {
 
     pub fn stop(&mut self) {
         self.refresh();
-        self.buffer = None;
+        if self.buffer.take().is_some() {
+            self.live.end = End::Stopped;
+        }
     }
 }
 
@@ -256,13 +291,34 @@ impl Workspace {
             .map_err(|e| e.to_string())?;
         let clock = watch.clock_source();
         self.charts.validate_clock(SignalId::Raw(index), clock)?;
+        // Recompile before replacing the old watch. A secondary cannot move
+        // to another clock while a formula still joins it to this one.
+        let updated = if self.row(index).is_some_and(|r| r.clock != clock)
+            && self
+                .charts
+                .dependencies()
+                .any(|(id, _)| id.raw() == Some(index))
+        {
+            let mut inputs = crate::workspace::Active::Live(self).inputs();
+            inputs
+                .values_mut()
+                .find(|i| i.id == SignalId::Raw(index))
+                .unwrap()
+                .clock = clock;
+            Some(crate::charts::Plan::compile(
+                &inputs,
+                self.charts.definitions().cloned().collect(),
+            )?)
+        } else {
+            None
+        };
         let replacement = Row {
             node: index,
             options,
             binding: watch.binding().id.clone(),
             clock,
             acquisition: watch.acquisition(),
-            live: Snapshot::default(),
+            live: Snapshot::new(Arc::default()),
             frozen: None,
             failure: None,
             buffer: Some(pump.subscribe(watch)?),
@@ -273,6 +329,9 @@ impl Workspace {
         if let Some(row) = self.rows.iter_mut().find(|r| r.node == index) {
             if row.clock != clock {
                 self.charts.rebind(SignalId::Raw(index), clock);
+                if let Some(plan) = updated {
+                    self.charts.replace_plan(plan);
+                }
             }
             *row = replacement;
         } else {
@@ -307,14 +366,28 @@ impl Workspace {
         self.pan(clock, end, end.saturating_sub(span).saturating_sub(start));
     }
 
+    pub fn calculation(&self, raw: Index) -> crate::charts::Frame {
+        let row = self.row(raw).expect("watched input");
+        crate::charts::Frame::Live(
+            Domain {
+                run: Run::Live(self.id),
+                clock: row.clock,
+            },
+            row.visible().clone(),
+        )
+    }
+
     pub fn freeze(&mut self) {
         if !self.frozen {
             for row in &mut self.rows {
-                row.frozen = Some(
-                    self.charts
-                        .display_input(row.node)
-                        .unwrap_or_else(|| row.live.clone()),
-                );
+                let mut snapshot = self
+                    .charts
+                    .display_input(row.node)
+                    .unwrap_or_else(|| row.live.clone());
+                if snapshot.end == End::Live {
+                    snapshot.end = End::Frozen;
+                }
+                row.frozen = Some(snapshot);
             }
             self.charts.invalidate();
             self.frozen = true;

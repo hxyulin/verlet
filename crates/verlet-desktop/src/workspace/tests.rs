@@ -416,6 +416,7 @@ fn saved_formulas_keep_unplotted_drivers_unused_definitions_and_pins_on_replay()
         .propose(
             &inputs,
             Definition {
+                sampling: None,
                 id: charts.next_formula(),
                 key: "wheel delta".into(),
                 expression: "delta(speed)".into(),
@@ -499,6 +500,7 @@ fn shared_edits_are_atomic_and_undoable_and_referenced_definitions_cannot_be_del
     assert!(uses.contains(&"Speed residual".to_string()));
     assert!(charts.delete_formula(&inputs, smooth).is_err());
     let draft = |expression: &str| Definition {
+        sampling: None,
         id: smooth,
         key: "smooth".into(),
         expression: expression.into(),
@@ -540,6 +542,7 @@ fn first_save_and_undo_choose_the_oldest_compatible_format() {
         .propose(
             &inputs,
             Definition {
+                sampling: None,
                 id: charts.next_formula(),
                 key: "smooth".into(),
                 expression: "moving_mean(speed, 75ms)".into(),
@@ -579,6 +582,7 @@ fn quoted_keys_and_independent_inputs_survive_changes_to_the_watch_list() {
             .propose(
                 &inputs,
                 Definition {
+                    sampling: None,
                     id,
                     key: key.into(),
                     expression: expression.into(),

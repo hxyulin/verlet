@@ -4,6 +4,8 @@ mod calculations;
 mod formulas;
 use crate::measure::{Metric, Selection};
 pub use calculations::Frame;
+#[cfg(test)]
+pub use formulas::Sampling;
 pub use formulas::{Definition, Input, Inputs, Plan};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
@@ -163,7 +165,7 @@ pub enum Menu {
 struct Layout {
     charts: Vec<Chart>,
     maximized: Option<ChartId>,
-    groups: Vec<std::sync::Arc<formulas::Group>>,
+    plan: Option<std::sync::Arc<Plan>>,
 }
 
 #[derive(Default)]
@@ -210,7 +212,7 @@ impl Charts {
         let layout = Layout {
             charts,
             maximized: None,
-            groups: Vec::new(),
+            plan: None,
         };
         layout.check_limits()?;
         Ok(Self {
@@ -266,7 +268,7 @@ impl Charts {
             if self.layout == layout {
                 continue;
             }
-            if self.layout.groups != layout.groups {
+            if self.layout.plan != layout.plan {
                 self.selection = None;
                 self.invalidate();
             }
@@ -285,13 +287,12 @@ impl Charts {
         self.selection = None;
         self.invalidate();
         for layout in self.history.iter_mut().chain([&mut self.layout]) {
-            let removed = layout
-                .groups
-                .iter()
-                .filter(|g| g.raw == id)
-                .flat_map(|g| g.ids())
-                .collect::<Vec<_>>();
-            layout.groups.retain(|g| g.raw != id);
+            let mut removed = Vec::new();
+            if let Some(plan) = &layout.plan
+                && plan.sources.values().any(|s| s.id == id)
+            {
+                layout.plan = plan.without(id, &mut removed);
+            }
             for c in &mut layout.charts {
                 for &derived in &removed {
                     c.remove(derived);
@@ -357,7 +358,7 @@ impl Charts {
             self.layout = before;
             return Err(error.into());
         }
-        if before.groups != self.layout.groups {
+        if before.plan != self.layout.plan {
             self.invalidate();
             self.selection = None;
         }

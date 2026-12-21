@@ -282,7 +282,11 @@ impl CustomElement for Plot {
                 });
                 run.clear();
             };
-            for event in visible(&series.data, window).iter() {
+            let events = visible(&series.data, window);
+            for (index, event) in events.iter().enumerate() {
+                if events.break_before(index) {
+                    draw_run(&mut state.run, lines);
+                }
                 let x = window.x(event.time());
                 if let Some(v) = event.sample().and_then(|s| s.value.number(axis.base)) {
                     state.run.push(Point {
@@ -529,7 +533,7 @@ mod tests {
     #[test]
     fn overlays_share_a_counter_origin_and_keep_other_scales_independent() {
         let series = |side, values: Vec<Value>| Series {
-            data: History::Raw(Snapshot(
+            data: History::Raw(Snapshot::new(
                 values
                     .into_iter()
                     .enumerate()

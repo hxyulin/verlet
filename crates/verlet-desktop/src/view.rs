@@ -90,7 +90,7 @@ fn status(row: &Row) -> String {
     if !row.running() {
         return "Stopped".into();
     }
-    match row.live.0.last() {
+    match row.live.events.last() {
         None => "Waiting".into(),
         Some(WatchEvent::Gap { reason, count, .. }) => format!("Gap ×{count} · {reason}"),
         Some(_) => "Live".into(),
@@ -115,14 +115,17 @@ impl Desk {
         let affected: Vec<_> = match action {
             WatchAction::Record => work
                 .charts
-                .drivers()
+                .dependencies()
                 .filter(|(id, _)| !id.raw().and_then(|i| work.row(i)).is_some_and(Row::running))
                 .map(|(_, key)| key.to_owned())
                 .collect(),
             WatchAction::Stop(i) | WatchAction::Remove(i) => work
                 .charts
                 .definitions()
-                .filter(|d| work.charts.driver(d.id) == Some(i))
+                .filter(|d| {
+                    work.charts
+                        .depends_on(d.id, crate::charts::SignalId::Raw(i))
+                })
                 .map(|d| d.key.clone())
                 .collect(),
         };
@@ -662,7 +665,7 @@ impl Tab {
             let visible = self.work.charts.visible(SignalId::Raw(idx));
             let node = &self.work.nodes[idx];
             let desc = &node.signal.as_ref().expect("watched scalar").descriptor;
-            let value = match r.live.0.last() {
+            let value = match r.live.events.last() {
                 Some(WatchEvent::Sample(s)) => match &desc.unit {
                     Some(unit) => format!("{} {unit}", s.value),
                     None => s.value.to_string(),
@@ -713,7 +716,7 @@ impl Tab {
                         C::Danger
                     } else if !r.running() {
                         C::TextMuted
-                    } else if matches!(r.live.0.last(), Some(WatchEvent::Gap { .. })) {
+                    } else if matches!(r.live.events.last(), Some(WatchEvent::Gap { .. })) {
                         C::Warning
                     } else {
                         C::Success

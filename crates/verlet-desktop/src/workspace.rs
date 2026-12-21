@@ -66,14 +66,18 @@ impl<'a> Active<'a> {
     }
 
     // Allocate readable keys before the first save. A committed expression
-    // retains its driver's key even if the watch list later changes order.
+    // retains its input keys even if the watch list later changes order.
     pub fn inputs(self) -> Inputs {
         let charts = self.charts();
         let doc = &charts.document;
         let mut inputs = Inputs::new();
+        let run = Some(match self {
+            Self::Live(w) => verlet_desktop::derived::Run::Live(w.id),
+            Self::Replay(p) => p.run,
+        });
         let mut names = doc.names.clone();
         names.retain(|_, name| !charts.definitions().any(|d| &d.key == name));
-        names.extend(charts.drivers().map(|(id, key)| (id, key.to_owned())));
+        names.extend(charts.dependencies().map(|(id, key)| (id, key.to_owned())));
         let mut reserved: std::collections::HashSet<_> = names
             .values()
             .cloned()
@@ -101,6 +105,7 @@ impl<'a> Active<'a> {
             inputs.insert(
                 key,
                 Input {
+                    run,
                     id,
                     descriptor: descriptor.clone(),
                     clock,
@@ -131,6 +136,7 @@ impl<'a> Active<'a> {
                 inputs.insert(
                     key.clone(),
                     Input {
+                        run,
                         id,
                         descriptor: s.descriptor().expect("validated request"),
                         clock: s.domain().expect("validated clock"),
@@ -144,6 +150,9 @@ impl<'a> Active<'a> {
     fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
         let charts = self.charts();
         let doc = &charts.document;
+        if charts.definitions().any(|d| d.sampling.is_some()) {
+            return Err("Workspace version 2 cannot store multi-input formulas".into());
+        }
         let original = doc.loaded.as_ref().map(|l| &l.file);
         let source = original
             .map_or("main", |f| f.sources.get_index(0).unwrap().0)
@@ -193,7 +202,7 @@ impl<'a> Active<'a> {
                                     .any(|t| &t.signal == name)
                         })
                     });
-                    if plotted || watch_only || charts.drivers().any(|(raw, _)| raw == id) {
+                    if plotted || watch_only || charts.dependencies().any(|(raw, _)| raw == id) {
                         let mut request = p.request(track);
                         if let Some(prior) = prior
                             && prior.binding.is_none()

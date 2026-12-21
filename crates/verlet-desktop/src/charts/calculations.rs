@@ -1,21 +1,16 @@
 //! Chart evaluation jobs share the immutable plans in the tab's undo history.
-use super::{Charts, SignalId, formulas::Group};
-use crate::{history::History, model::Snapshot, plot::Window};
+use super::{Charts, Plan, SignalId};
+use crate::{history::History, model::Snapshot};
+use indexmap::IndexMap;
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
     thread,
 };
+use verlet_desktop::derived::{self, Domain, Program};
 impl Charts {
     pub fn invalidate(&mut self) {
-        let cache = self.cache.get_mut();
-        cache.ready.clear();
-        cache.live.clear();
-        cache.error = None;
-        cache.sent.clear();
-        if cache.running {
-            cache.discard = true;
-        }
+        self.cache.get_mut().clear_results();
     }
 
     pub fn display_input(&self, raw: usize) -> Option<Snapshot> {
@@ -30,76 +25,61 @@ impl Charts {
         self.cache.borrow().error.clone()
     }
 
-    // Called once per frame. While a calculation is running, incoming updates
-    // replace the source snapshot naturally. Never enqueue a backlog of frames.
+    pub fn incomplete(&self, id: SignalId) -> u64 {
+        self.cache
+            .borrow()
+            .incomplete
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    // At most one batch in flight. Publish all its raw and derived data together,
+    // then catch up directly to the latest histories without queuing UI frames.
     pub fn prepare(&self, mut source: impl FnMut(usize) -> Frame) -> bool {
         let mut cache = self.cache.borrow_mut();
-        if let Some(worker) = cache.worker.as_ref()
-            && cache.running
-        {
-            match worker.results.try_recv() {
-                Ok(results) => {
+        let finished = if cache.running {
+            match cache.worker.as_ref().unwrap().results.try_recv() {
+                Ok(result) => {
                     cache.running = false;
-                    if cache.discard {
-                        cache.discard = false;
-                    } else {
-                        cache.live = cache
-                            .sent
-                            .iter()
-                            .filter_map(|job| match &job.frame {
-                                Frame::Live(s) => Some((job.group.raw.raw()?, s.clone())),
-                                Frame::Replay { .. } => None,
-                            })
-                            .collect();
-                        match results {
-                            Ok(values) => {
-                                cache.ready = values;
-                                cache.error = None;
-                            }
-                            Err(message) => {
-                                cache.ready.clear();
-                                cache.error = Some(message);
-                            }
-                        }
-                    }
+                    Some(result)
                 }
                 Err(mpsc::TryRecvError::Empty) => return true,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    cache.running = false;
-                    cache.worker = None;
+                    *cache = Cache::default();
                     cache.error = Some("Calculation worker stopped".into());
                     return false;
                 }
             }
+        } else {
+            None
+        };
+        let Some(plan) = &self.layout.plan else {
+            return false;
+        };
+        let mut batch = Batch::default();
+        for d in self
+            .definitions()
+            .filter(|d| self.visible(d.id) && self.missing(d.id).is_none())
+        {
+            batch
+                .add(plan, &d.key, &mut source)
+                .expect("resolved inputs");
         }
-        let jobs: Vec<_> = self
-            .layout
-            .groups
-            .iter()
-            .filter_map(|group| {
-                let outputs: Vec<_> = group
-                    .outputs
-                    .iter()
-                    .filter(|d| self.visible(d.id))
-                    .map(|d| d.id)
-                    .collect();
-                if outputs.is_empty() {
-                    return None;
-                }
-                Some(Job {
-                    group: group.clone(),
-                    frame: source(group.raw.raw()?),
-                    outputs,
-                })
-            })
-            .collect();
-        if jobs.is_empty() {
-            if cache.worker.is_some() {
-                *cache = Cache::default();
-            }
+        if batch.outputs.is_empty() {
+            *cache = Cache::default();
             return false;
         }
-        if jobs == cache.sent {
+        // New samples can arrive faster than we render. Publish a coherent
+        // older batch only while it still refers to the same bindings.
+        if let Some(sent) = &cache.sent {
+            if sent.replaced_by(&batch) {
+                cache.clear_results();
+            } else if let Some(result) = finished {
+                cache.publish(self, result);
+            }
+        }
+        if cache.sent.as_ref() == Some(&batch) {
             return false;
         }
         if cache.worker.is_none() {
@@ -111,112 +91,219 @@ impl Charts {
                 }
             }
         }
+        let program = plan.program.clone();
         if cache
             .worker
             .as_ref()
-            .expect("started")
+            .unwrap()
             .requests
-            .send(jobs.clone())
+            .send((program, batch.clone()))
             .is_err()
         {
             cache.error = Some("Calculation worker stopped".into());
             cache.worker = None;
             return false;
         }
-        cache.sent = jobs;
+        cache.sent = Some(batch);
         cache.running = true;
         true
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Frame {
-    Live(Snapshot),
-    Replay {
-        window: Window,
-        projection: crate::media::Projection,
-    },
+    Live(Domain, Snapshot),
+    Replay(crate::media::Projection),
 }
 
 impl Frame {
-    pub fn read(self) -> (Snapshot, std::ops::Range<usize>) {
+    fn read(&self) -> (Domain, Snapshot, std::ops::Range<usize>) {
         match self {
-            Self::Live(data) => {
-                let len = data.0.len();
-                (data, 0..len)
+            Self::Live(domain, data) => (*domain, data.clone(), 0..data.events.len()),
+            Self::Replay(projection) => {
+                let (data, range) = projection.read();
+                (projection.domain, data, range)
             }
-            Self::Replay { projection, .. } => projection.read(),
         }
     }
 }
 
-impl PartialEq for Frame {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Live(a), Self::Live(b)) => Arc::ptr_eq(&a.0, &b.0),
-            (Self::Replay { window: a, .. }, Self::Replay { window: b, .. }) => a == b,
-            _ => false,
-        }
-    }
+#[derive(Clone, Default, PartialEq)]
+pub struct Batch {
+    inputs: IndexMap<String, (usize, Frame)>,
+    outputs: IndexMap<String, SignalId>,
 }
 
-#[derive(Clone, PartialEq)]
-struct Job {
-    group: Arc<Group>,
-    frame: Frame,
-    outputs: Vec<SignalId>,
+impl Plan {
+    pub fn preview_batch(
+        &self,
+        key: &str,
+        mut source: impl FnMut(usize) -> Frame,
+    ) -> Result<Batch, String> {
+        let mut batch = Batch::default();
+        batch.add(self, key, &mut source)?;
+        Ok(batch)
+    }
 }
 
 type Results = Result<HashMap<SignalId, History>, String>;
+type Samples = IndexMap<String, (Domain, Snapshot, std::ops::Range<usize>)>;
 
-fn calculate(jobs: Vec<Job>) -> Results {
-    let mut results = HashMap::new();
-    for job in jobs {
-        let (data, visible) = job.frame.read();
-        let selected: Vec<_> = job
-            .group
-            .outputs
-            .iter()
-            .filter(|d| job.outputs.contains(&d.id))
-            .collect();
-        let keys: Vec<_> = selected.iter().map(|d| d.key.as_str()).collect();
-        let values = job
-            .group
-            .program
-            .evaluate(&job.group.input, &data.0, visible, &keys)
-            .map_err(|e| e.to_string())?;
-        for d in selected {
-            results.insert(d.id, History::Derived(values[&d.key].clone()));
-        }
+impl Batch {
+    fn replaced_by(&self, current: &Self) -> bool {
+        self.inputs.iter().any(|(key, (id, old))| {
+            let Some((next, new)) = current.inputs.get(key) else {
+                return false;
+            };
+            id != next
+                || match (old, new) {
+                    (Frame::Live(a, x), Frame::Live(b, y)) => {
+                        a != b || !Arc::ptr_eq(&x.generation, &y.generation)
+                    }
+                    (Frame::Replay(x), Frame::Replay(y)) => x.domain != y.domain,
+                    _ => true,
+                }
+        })
     }
-    Ok(results)
+
+    fn add(
+        &mut self,
+        plan: &Plan,
+        key: &str,
+        source: &mut impl FnMut(usize) -> Frame,
+    ) -> Result<(), String> {
+        for (name, id) in plan.inputs_for(key) {
+            let raw = id
+                .raw()
+                .ok_or_else(|| format!("{name} unavailable. Rebind to preview."))?;
+            self.inputs
+                .entry(name.to_owned())
+                .or_insert_with(|| (raw, source(raw)));
+        }
+        self.outputs.insert(key.to_owned(), plan.sources[key].id);
+        Ok(())
+    }
+
+    // Projection and evaluation both run on the worker, including for previews.
+    fn read(&self) -> Samples {
+        self.inputs
+            .iter()
+            .map(|(key, (_, frame))| (key.clone(), frame.read()))
+            .collect()
+    }
+
+    fn calculate(&self, program: &Program, data: &Samples) -> Results {
+        let snapshots: Vec<_> = data
+            .iter()
+            .map(|(key, (domain, snapshot, visible))| {
+                (
+                    key.as_str(),
+                    derived::Snapshot {
+                        domain: *domain,
+                        events: &snapshot.events,
+                        visible: visible.clone(),
+                        before_us: snapshot.before_us,
+                        end: snapshot.end.clone(),
+                    },
+                )
+            })
+            .collect();
+        let keys: Vec<_> = self.outputs.keys().map(String::as_str).collect();
+        let values = program
+            .evaluate_batch(&snapshots, &keys)
+            .map_err(|e| e.to_string())?;
+        Ok(values
+            .into_iter()
+            .map(|(key, series)| (self.outputs[&key], History::Derived(Arc::new(series))))
+            .collect())
+    }
+
+    pub fn preview(&self, program: &Program, driver: &str) -> Result<(Snapshot, History), String> {
+        let data = self.read();
+        let result = self.calculate(program, &data)?;
+        Ok((data[driver].1.clone(), result.into_values().next().unwrap()))
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
     ready: HashMap<SignalId, History>,
     live: HashMap<usize, Snapshot>,
-    discard: bool,
-    sent: Vec<Job>,
+    incomplete: HashMap<SignalId, u64>,
+    sent: Option<Batch>,
     running: bool,
     worker: Option<Worker>,
     error: Option<String>,
 }
 
+impl Cache {
+    fn clear_results(&mut self) {
+        self.ready.clear();
+        self.live.clear();
+        self.error = None;
+        self.sent = None;
+        self.incomplete.clear();
+    }
+
+    fn publish(&mut self, charts: &Charts, result: Results) {
+        let batch = self.sent.as_ref().unwrap();
+        let live: HashMap<_, _> = batch
+            .inputs
+            .values()
+            .filter_map(|(raw, frame)| match frame {
+                Frame::Live(_, s) => Some((*raw, s.clone())),
+                Frame::Replay(_) => None,
+            })
+            .collect();
+        // A gap can span many sequence numbers. Count evicted *positions*
+        // using the reader's observation offset, never the source sequence.
+        for (&id, history) in &self.ready {
+            let History::Derived(series) = history else {
+                continue;
+            };
+            if series.pending == 0 {
+                continue;
+            }
+            let Some(driver) = charts.driver(id) else {
+                continue;
+            };
+            if let (Some(old), Some(new)) = (self.live.get(&driver), live.get(&driver))
+                && Arc::ptr_eq(&old.generation, &new.generation)
+            {
+                let first = new.total - new.events.len() as u64;
+                let pending = series.pending as u64;
+                let lost = first.saturating_sub(old.total - pending).min(pending);
+                *self.incomplete.entry(id).or_default() += lost;
+            }
+        }
+        self.live = live;
+        match result {
+            Ok(values) => {
+                self.ready = values;
+                self.error = None;
+            }
+            Err(message) => {
+                self.ready.clear();
+                self.error = Some(message);
+            }
+        }
+    }
+}
+
 struct Worker {
-    requests: mpsc::Sender<Vec<Job>>,
+    requests: mpsc::Sender<(Arc<Program>, Batch)>,
     results: mpsc::Receiver<Results>,
 }
 
 impl Worker {
     fn new() -> std::io::Result<Self> {
-        let (requests, rx) = mpsc::channel();
+        let (requests, rx) = mpsc::channel::<(Arc<Program>, Batch)>();
         let (tx, results) = mpsc::channel();
         thread::Builder::new()
             .name("verlet-formulas".into())
             .spawn(move || {
-                while let Ok(jobs) = rx.recv() {
-                    if tx.send(calculate(jobs)).is_err() {
+                while let Ok((program, batch)) = rx.recv() {
+                    if tx.send(batch.calculate(&program, &batch.read())).is_err() {
                         break;
                     }
                 }
@@ -235,8 +322,15 @@ mod tests {
     use std::time::{Duration, Instant};
     use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
 
+    use verlet_desktop::derived::Run;
+
+    const DOMAIN: Domain = Domain {
+        run: Run::Recording(1),
+        clock: ClockSource::Target,
+    };
+
     fn history(start: u64) -> Snapshot {
-        Snapshot(
+        Snapshot::new(
             (0..20)
                 .map(|i| {
                     WatchEvent::Sample(Sample {
@@ -258,6 +352,7 @@ mod tests {
         let inputs = Inputs::from([(
             "x".into(),
             Input {
+                run: Some(Run::Recording(1)),
                 id: SignalId::Raw(0),
                 descriptor: desc.clone(),
                 clock: ClockSource::Target,
@@ -267,6 +362,7 @@ mod tests {
         let plan = charts.propose(
             &inputs,
             Definition {
+                sampling: None,
                 id,
                 key: id.to_string(),
                 expression: expr.into(),
@@ -288,7 +384,7 @@ mod tests {
 
     fn settle(charts: &Charts, data: &Snapshot) {
         let start = Instant::now();
-        while charts.prepare(|_| Frame::Live(data.clone())) {
+        while charts.prepare(|_| Frame::Live(DOMAIN, data.clone())) {
             assert!(start.elapsed() < Duration::from_secs(3));
             thread::yield_now();
         }
@@ -359,11 +455,12 @@ mod tests {
         let (mut charts, desc) = book();
         let id = derive(&mut charts, &desc, "-x", None).unwrap();
         let old = history(1);
-        assert!(charts.prepare(|_| Frame::Live(old.clone())));
-        charts.invalidate();
+        assert!(charts.prepare(|_| Frame::Live(DOMAIN, old.clone())));
+        // A fresh reader identity also protects a caller that did not
+        // explicitly invalidate before the worker finished.
         let current = history(1000);
         let start = Instant::now();
-        while charts.prepare(|_| Frame::Live(current.clone())) {
+        while charts.prepare(|_| Frame::Live(DOMAIN, current.clone())) {
             assert!(charts.calculated(id).is_none());
             assert!(start.elapsed() < Duration::from_secs(3));
             thread::yield_now();
@@ -373,6 +470,9 @@ mod tests {
             Stats::calculate(&data, [0, 190_000]).read(Metric::Max),
             "-1000"
         );
-        assert!(Arc::ptr_eq(&charts.display_input(0).unwrap().0, &current.0));
+        assert!(Arc::ptr_eq(
+            &charts.display_input(0).unwrap().events,
+            &current.events
+        ));
     }
 }

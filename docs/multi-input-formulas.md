@@ -1,9 +1,10 @@
 # Multi-input formulas
 
-The [Rust evaluator](../crates/verlet-desktop/src/derived.rs) supports
-multi-input formulas. The chart editor and workspace reader still accept
-[single-timeline formulas](derived-signals.md) through version 2. The
-workflow and version 3 file format below describe the next integration.
+The [Rust evaluator](../crates/verlet-desktop/src/derived.rs) and desktop
+chart model support multi-input formulas in live, frozen and replay views.
+The editor and workspace versions 1 and 2 still limit formula authoring to
+[single timelines](derived-signals.md). The workflow and version 3 file
+format below describe the next integration.
 Alignment runs on the host and needs no extra probe reads or MCAP fields.
 
 ## Evaluate a batch in Rust
@@ -34,10 +35,12 @@ when matching, regardless of the visible range.
   snapshot, including its warm-up prefix. The corresponding age is in
   microseconds. An aligned transform can still fail on a matched sample.
 
-Run the [alignment tests](../crates/verlet-desktop/tests/alignment.rs) with
+Run the [alignment tests](../crates/verlet-desktop/tests/alignment.rs) and
+the [desktop tests](../crates/verlet-desktop/src/tests/aligned.rs) with
 
 ```sh
 cargo test -p verlet-desktop --test alignment
+cargo test -p verlet-desktop --bin verlet-desktop tests::aligned
 ```
 
 ## Start with tracking error
@@ -176,12 +179,19 @@ match replay. The [recorder](recording.md#capture) has independent readers.
 Different start positions, overruns or missing channels can legitimately
 change the available history.
 
-The existing live snapshot holds only events. Track the latest observed
-timestamp, end state and the timestamp immediately before the retained
-prefix as well. If that predecessor equals the first retained time,
-the first group is incomplete. Do not hold it. On replay inspect the
-adjacent index entries for the same evidence. A group at the upper
-edge also needs a strictly later timestamp or a known end.
+Each live reader has a fresh identity. Its snapshot carries the retained
+events, end state, observation count and timestamp immediately before the
+retained prefix. If that predecessor equals the first retained time,
+the first timestamp group is incomplete. Replay checks the adjacent index
+entries for the same evidence. A group at the upper edge also needs a
+strictly later timestamp or a known end.
+
+The chart worker reads each required raw key once per batch, including
+hidden inputs. It publishes the raw snapshots and derived results together.
+An edit, seek or reader replacement invalidates work in flight. A terminal
+state change schedules evaluation even if the event buffer is unchanged.
+Plots, measurements and spectrum analysis honor breaks between valid
+points when a secondary input lost observations.
 
 ## Where transforms run
 
@@ -253,17 +263,13 @@ or silently drop an override during edits.
    The [matcher](../crates/verlet-desktop/src/derived/alignment.rs) walks
    both histories in source order and shares one position map per driver,
    secondary and policy. The single-input API remains available.
-2. **Snapshots and charts.** Extend [reader history](../crates/verlet-desktop/src/reader.rs)
-   with binding generation, terminal state and boundary timestamps.
-   Carry progress changes even when the last sample is unchanged.
-   Give the [worker](../crates/verlet-desktop/src/charts/calculations.rs)
-   all required snapshots in one batch. Invalidate on any dependency
-   change. Discard results from a replaced binding, edit or seek. Compare
-   delayed live delivery, freeze, stop, restart and backward MCAP seeks.
+2. **Snapshots and charts.** The [reader](../crates/verlet-desktop/src/reader.rs)
+   and [worker](../crates/verlet-desktop/src/charts/calculations.rs) track
+   all dependencies. Tests compare delayed live delivery, freeze, stop,
+   restart, failure and backward MCAP seeks.
 3. **Editor and persistence.** Use the same alignment plan for preview,
-   plots, cursor details, pins and analysis. Replace driver-only checks
-   with dependency checks for watch removal, capture warnings, undo and
-   rebinding. Round-trip the example, including hidden inputs. Verify that
+   plots, cursor details, pins and analysis. Round-trip the example,
+   including hidden inputs. Verify that
    a failed edit leaves the working graph intact and that existing v1 and
    v2 layouts retain their behavior.
 

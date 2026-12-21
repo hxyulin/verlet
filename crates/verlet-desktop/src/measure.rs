@@ -167,7 +167,8 @@ impl Stats {
         }
         stats.min = low;
         stats.max = high;
-        stats.partial = stats.missing != 0
+        stats.partial = (1..selected.len()).any(|i| selected.break_before(i))
+            || stats.missing != 0
             || stats.warming != 0
             || stats.invalid != 0
             || stats.ends.iter().any(Option::is_none);
@@ -482,7 +483,7 @@ mod tests {
     use super::*;
     use verlet_core::{GapReason, Sample, Value, WatchEvent};
     fn raw(data: std::sync::Arc<[WatchEvent]>) -> History {
-        History::Raw(crate::model::Snapshot(data))
+        History::Raw(crate::model::Snapshot::new(data))
     }
 
     fn sample(us: u64, value: Value) -> WatchEvent {

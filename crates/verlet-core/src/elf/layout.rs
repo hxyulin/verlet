@@ -2,6 +2,7 @@ use super::{
     ElfIndex, Error, Language, MAX_DEPTH, Problem, Symbol, SymbolId, SymbolQuery,
     dwarf::{DebugInfo, Key, Node},
     escaped,
+    tags::{Alternative, Guard, TAG, Tag, unguarded},
 };
 use crate::{MemoryRead, MemoryType, Selector};
 use gimli as g;
@@ -12,14 +13,20 @@ pub enum Encoding {
     Signed,
     Unsigned,
     Bool,
+    /// Named integer tags without payloads.
+    Enum {
+        signed: bool,
+    },
     Pointer,
     Record,
     Union,
+    /// A record whose stored tag selects one of several payloads.
+    Variants,
     Array,
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TypeInfo {
     pub name: String,
     pub encoding: Encoding,
@@ -33,12 +40,12 @@ impl TypeInfo {
     pub fn memory_type(&self) -> Option<MemoryType> {
         Some(match (self.encoding, self.size?) {
             (Encoding::Float, 4) => MemoryType::F32,
-            (Encoding::Signed, 1) => MemoryType::I8,
-            (Encoding::Signed, 2) => MemoryType::I16,
-            (Encoding::Signed, 4) => MemoryType::I32,
-            (Encoding::Unsigned, 1) => MemoryType::U8,
-            (Encoding::Unsigned, 2) => MemoryType::U16,
-            (Encoding::Unsigned, 4) => MemoryType::U32,
+            (Encoding::Signed | Encoding::Enum { signed: true }, 1) => MemoryType::I8,
+            (Encoding::Signed | Encoding::Enum { signed: true }, 2) => MemoryType::I16,
+            (Encoding::Signed | Encoding::Enum { signed: true }, 4) => MemoryType::I32,
+            (Encoding::Unsigned | Encoding::Enum { signed: false }, 1) => MemoryType::U8,
+            (Encoding::Unsigned | Encoding::Enum { signed: false }, 2) => MemoryType::U16,
+            (Encoding::Unsigned | Encoding::Enum { signed: false }, 4) => MemoryType::U32,
             (Encoding::Bool, 1) => MemoryType::Bool,
             _ => return None,
         })
@@ -74,6 +81,11 @@ pub struct Inspection {
     pub fields: Vec<FieldInfo>,
     /// Zero-based selector positions that explicitly chose a union member.
     pub union_steps: Vec<usize>,
+    /// Tags of the selected enum, or of the variants chosen by a selected [`TAG`].
+    /// A summary omits the variants of a data-carrying enum.
+    pub alternatives: Vec<Alternative>,
+    /// Conditions for the selected bytes to hold a live payload, outermost first.
+    pub guards: Vec<Guard>,
     /// The reason an ARM memory read is unavailable, before chip RAM checks.
     pub problem: Option<Problem>,
 }
@@ -132,6 +144,16 @@ struct Selection {
     key: Key,
     ty: TypeInfo,
     union_steps: Vec<usize>,
+    alternatives: Result<Vec<Alternative>, Problem>,
+    /// Tag offsets are relative to the root and become addresses later.
+    guards: Vec<(u64, Guard)>,
+}
+
+/// One checked field step, before its extent is known.
+struct Step<'a> {
+    field: &'a Node,
+    variant: Option<(Alternative, u64, TypeInfo)>,
+    alternatives: Option<Vec<Alternative>>,
 }
 
 fn append_step(text: &mut String, step: &Selector) {
@@ -156,7 +178,7 @@ impl Symbol {
 }
 
 impl DebugInfo {
-    fn underlying(&self, mut key: Key) -> Result<&Node, Problem> {
+    pub(super) fn underlying(&self, mut key: Key) -> Result<&Node, Problem> {
         for _ in 0..MAX_DEPTH {
             let node = self.nodes.get(&key).ok_or(Problem::Untyped)?;
             if node.unsupported {
@@ -179,7 +201,7 @@ impl DebugInfo {
         self.describe(key, 0)
     }
 
-    fn describe(&self, key: Key, depth: usize) -> Result<TypeInfo, Problem> {
+    pub(super) fn describe(&self, key: Key, depth: usize) -> Result<TypeInfo, Problem> {
         if depth >= MAX_DEPTH {
             return Err(Problem::Conflict);
         }
@@ -196,6 +218,22 @@ impl DebugInfo {
                 Some(g::DW_ATE_boolean) => Encoding::Bool,
                 _ => Encoding::Other,
             },
+            g::DW_TAG_enumeration_type => {
+                let tag = self.describe(node.ty.ok_or(Problem::Untyped)?, depth + 1)?;
+                if size.is_some() && size != tag.size {
+                    return Err(Problem::Conflict);
+                }
+                size = tag.size;
+                name.get_or_insert_with(|| "enum".into());
+                match tag.encoding {
+                    Encoding::Signed => Encoding::Enum { signed: true },
+                    Encoding::Unsigned | Encoding::Bool => Encoding::Enum { signed: false },
+                    _ => Encoding::Other,
+                }
+            }
+            g::DW_TAG_structure_type | g::DW_TAG_class_type if node.variant_part.is_some() => {
+                Encoding::Variants
+            }
             g::DW_TAG_structure_type | g::DW_TAG_class_type => Encoding::Record,
             g::DW_TAG_union_type => Encoding::Union,
             g::DW_TAG_pointer_type => Encoding::Pointer,
@@ -326,6 +364,62 @@ impl DebugInfo {
         }
     }
 
+    fn field(&self, node: &Node, name: &str) -> Result<Step<'_>, Problem> {
+        let variants = node
+            .variant_part
+            .map(|_| self.variants(node, 0))
+            .transpose()?;
+        let mut found = node
+            .children
+            .iter()
+            .map(|key| &self.nodes[key])
+            .filter(|field| field.name.as_deref() == Some(name.as_bytes()))
+            .map(|field| Step {
+                field,
+                variant: None,
+                alternatives: None,
+            })
+            .collect::<Vec<_>>();
+        if let Some(variants) = variants {
+            if name == TAG
+                && let Some((field, _)) = variants.tag
+            {
+                found.push(Step {
+                    field,
+                    variant: None,
+                    alternatives: Some(variants.alternatives()),
+                });
+            }
+            for arm in &variants.arms {
+                if arm.member.name.as_deref() != Some(name.as_bytes()) {
+                    continue;
+                }
+                let variant = match &variants.tag {
+                    // A sole variant is always active.
+                    Some((tag, ty)) if arm.alternative.tag != Tag::Except(Vec::new()) => Some((
+                        arm.alternative.clone(),
+                        tag.offset.ok_or(Problem::UnsupportedType)?,
+                        ty.clone(),
+                    )),
+                    _ => None,
+                };
+                found.push(Step {
+                    field: arm.member,
+                    variant,
+                    alternatives: None,
+                });
+            }
+        }
+        if found.len() > 1 {
+            return Err(Problem::Conflict);
+        }
+        let step = found.pop().ok_or(Problem::InvalidMember)?;
+        if step.field.unsupported {
+            return Err(Problem::UnsupportedType);
+        }
+        Ok(step)
+    }
+
     fn walk(&self, mut key: Key, path: &[Selector]) -> Result<Selection, Problem> {
         if path.len() > MAX_DEPTH {
             return Err(Problem::InvalidMember);
@@ -334,28 +428,38 @@ impl DebugInfo {
         let mut ty = self.layout(key)?;
         let mut union_steps = Vec::new();
         let mut display_member = String::new();
+        let mut guards = Vec::new();
+        let mut tags = None;
         for (position, step) in path.iter().enumerate() {
             let node = self.underlying(key)?;
+            tags = None;
             let (next, relative) = match step {
                 Selector::Field(name)
-                    if matches!(ty.encoding, Encoding::Record | Encoding::Union) =>
+                    if matches!(
+                        ty.encoding,
+                        Encoding::Record | Encoding::Union | Encoding::Variants
+                    ) =>
                 {
                     if ty.encoding == Encoding::Union {
                         union_steps.push(position);
                     }
-                    let mut found = node
-                        .children
-                        .iter()
-                        .map(|k| &self.nodes[k])
-                        .filter(|field| field.name.as_deref() == Some(name.as_bytes()));
-                    let field = found.next().ok_or(Problem::InvalidMember)?;
-                    if found.next().is_some() {
-                        return Err(Problem::Conflict);
+                    let found = self.field(node, name)?;
+                    tags = found.alternatives;
+                    if let Some((variant, tag_offset, ty)) = found.variant {
+                        guards.push((
+                            offset.checked_add(tag_offset).ok_or(Problem::Overflow)?,
+                            Guard {
+                                step: position,
+                                variant,
+                                address: None,
+                                ty,
+                            },
+                        ));
                     }
-                    if field.unsupported {
-                        return Err(Problem::UnsupportedType);
-                    }
-                    (field.ty, field.offset.ok_or(Problem::UnsupportedType)?)
+                    (
+                        found.field.ty,
+                        found.field.offset.ok_or(Problem::UnsupportedType)?,
+                    )
                 }
                 Selector::Index(i) if ty.encoding == Encoding::Array => {
                     let index = *i as u64;
@@ -387,12 +491,18 @@ impl DebugInfo {
             }
             ty = child;
         }
+        let alternatives = match tags {
+            Some(tags) => Ok(tags),
+            None => self.alternatives(key, &ty),
+        };
         Ok(Selection {
             display_member,
             offset,
             key,
             ty,
             union_steps,
+            alternatives,
+            guards,
         })
     }
 }
@@ -420,6 +530,8 @@ impl ElfIndex {
             key,
             ty,
             union_steps,
+            alternatives,
+            guards,
         } = match layout {
             Ok(walk) => walk,
             Err(p) if path.is_empty() => {
@@ -429,6 +541,8 @@ impl ElfIndex {
                     ty: None,
                     fields: vec![],
                     union_steps: Vec::new(),
+                    alternatives: Vec::new(),
+                    guards: Vec::new(),
                     problem: Some(root.problem.unwrap_or(p)),
                 });
             }
@@ -438,14 +552,47 @@ impl ElfIndex {
             .address
             .map(|a| a.checked_add(offset).ok_or(Problem::Overflow))
             .transpose()?;
+        let (alternatives, tag_problem) = match alternatives {
+            // A summary leaves variants to inspection, along with their tag type.
+            Ok(_) if !expand && ty.encoding == Encoding::Variants => (Vec::new(), None),
+            Ok(alternatives) => (alternatives, None),
+            Err(p) => (Vec::new(), Some(p)),
+        };
+        let guards = guards
+            .into_iter()
+            .map(|(offset, guard)| {
+                let address = root
+                    .address
+                    .map(|a| a.checked_add(offset).ok_or(Problem::Overflow))
+                    .transpose()?;
+                Ok(Guard { address, ..guard })
+            })
+            .collect::<Result<Vec<_>, Problem>>()?;
         let mut fields = Vec::new();
-        if expand && matches!(ty.encoding, Encoding::Record | Encoding::Union) {
-            let children = &self.debug.underlying(key)?.children;
-            if children.len() > 4096 {
+        if expand
+            && matches!(
+                ty.encoding,
+                Encoding::Record | Encoding::Union | Encoding::Variants
+            )
+        {
+            let node = self.debug.underlying(key)?;
+            if node.children.len() > 4096 {
                 return Err(Error::Limit);
             }
-            for child in children {
-                let field = &self.debug.nodes[child];
+            let mut members: Vec<_> = node.children.iter().map(|k| &self.debug.nodes[k]).collect();
+            if ty.encoding == Encoding::Variants
+                && let Ok(variants) = self.debug.variants(node, 0)
+            {
+                if let Some((tag, ty)) = variants.tag {
+                    fields.push(FieldInfo {
+                        name: TAG.into(),
+                        offset: tag.offset,
+                        ty: Some(ty),
+                    });
+                }
+                members.extend(variants.arms.iter().map(|arm| arm.member));
+            }
+            for field in members {
                 fields.push(FieldInfo {
                     name: field.name.as_deref().map(escaped).unwrap_or_default(),
                     offset: field.offset,
@@ -456,12 +603,14 @@ impl ElfIndex {
                 });
             }
         }
-        let problem = root.problem.or_else(|| {
+        let problem = root.problem.or(tag_problem).or_else(|| {
             if matches!(
                 ty.encoding,
-                Encoding::Record | Encoding::Union | Encoding::Array
+                Encoding::Record | Encoding::Union | Encoding::Variants | Encoding::Array
             ) {
                 Some(Problem::MemberRequired)
+            } else if !guards.is_empty() {
+                Some(Problem::GuardedPayload)
             } else {
                 let Some(ty) = ty.memory_type() else {
                     return Some(Problem::UnsupportedType);
@@ -483,6 +632,8 @@ impl ElfIndex {
             ty: Some(ty),
             fields,
             union_steps,
+            alternatives,
+            guards,
             problem,
         })
     }
@@ -494,6 +645,7 @@ impl ElfIndex {
     /// # Errors
     /// Rejects mismatched builds, invalid storage and invalid member paths.
     /// Without an explicit type the selected leaf must be directly readable.
+    /// An explicit type cannot select a variant payload guarded by a tag.
     pub fn resolve_read(
         &self,
         id: SymbolId,
@@ -507,6 +659,7 @@ impl ElfIndex {
         };
         self.artifact.check_image()?;
         let info = self.describe(id, path, false)?;
+        unguarded(&info.guards)?;
         match info.problem {
             None
             | Some(
@@ -540,7 +693,11 @@ impl ElfIndex {
         let ty = info.ty.ok_or(Problem::UnsupportedType)?;
         if !matches!(
             ty.encoding,
-            Encoding::Float | Encoding::Signed | Encoding::Unsigned | Encoding::Bool
+            Encoding::Float
+                | Encoding::Signed
+                | Encoding::Unsigned
+                | Encoding::Bool
+                | Encoding::Enum { .. }
         ) || ty.size.is_none_or(|s| s == 0)
         {
             return Err(Problem::UnsupportedType.into());

@@ -1,6 +1,6 @@
 //! Offline browsing keeps the physical selectors alongside each display path.
 use super::{
-    ElfIndex, Encoding, Error, Inspection, MAX_DEPTH, Problem, Symbol, SymbolId, SymbolQuery,
+    ElfIndex, Encoding, Error, Inspection, MAX_DEPTH, Problem, Symbol, SymbolId, SymbolQuery, TAG,
 };
 use crate::{Selector, short_labels};
 use std::collections::HashMap;
@@ -47,7 +47,15 @@ impl Member<'_> {
             .collect();
         let mut labels: Vec<_> = short_labels(&paths)
             .into_iter()
-            .map(str::to_owned)
+            .zip(&paths)
+            .map(|(label, path)| {
+                // A bare tag step says nothing about the enum that owns it.
+                let owner = path.strip_suffix(&format!(".{TAG}"));
+                match owner.and_then(|o| o.rsplit('.').next()) {
+                    Some(owner) if label == TAG => format!("{owner}.{TAG}"),
+                    _ => label.to_owned(),
+                }
+            })
             .collect();
         for group in collisions(&labels) {
             let names: Vec<_> = group
@@ -83,6 +91,8 @@ impl ElfIndex {
     /// Pass a root ID to restrict the walk. Arrays above 64 elements, pointer
     /// targets and unsupported layouts are left for explicit inspection. Union
     /// alternatives are listed as candidates without claiming that any is active.
+    /// Variant payloads carry their [`super::Guard`]s and cannot be bound. The query
+    /// also matches names of enum tags and variants.
     ///
     /// # Errors
     /// Returns an error for a stale or unknown root, or if traversal or output
@@ -143,7 +153,7 @@ impl<'a> Search<'a, '_> {
         };
         let Some(ty) = &info.ty else { return Ok(()) };
         match ty.encoding {
-            Encoding::Record | Encoding::Union => {
+            Encoding::Record | Encoding::Union | Encoding::Variants => {
                 for field in info.fields {
                     if field.offset.is_none()
                         || field.ty.is_none()
@@ -174,13 +184,24 @@ impl<'a> Search<'a, '_> {
                     || info.display_path.contains(self.query)
                     || full.contains(self.query)
                     || scoped(root, &info.display_path).contains(self.query)
+                    || info
+                        .alternatives
+                        .iter()
+                        .any(|a| a.name.contains(self.query))
                 {
                     if self.rows.len() >= 10_000 {
                         return Err(Error::Limit);
                     }
                     self.bytes = self
                         .bytes
-                        .checked_sub(full.len() + info.display_path.len() + ty.name.len())
+                        .checked_sub(
+                            info.alternatives
+                                .iter()
+                                .chain(info.guards.iter().map(|g| &g.variant))
+                                .map(|a| a.name.len())
+                                .chain([full.len(), info.display_path.len(), ty.name.len()])
+                                .sum(),
+                        )
                         .ok_or(Error::Limit)?;
                     self.rows.push(Member {
                         root,

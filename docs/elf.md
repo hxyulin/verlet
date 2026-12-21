@@ -89,7 +89,8 @@ offset zero that occupies the whole record, allowing a zero-sized
 multi-field tuples stay visible. These rules affect labels only.
 
 Member search walks statics with known storage and lists scalar candidates.
-It shows union alternatives with `union_steps`. A displayed `StaticCell`
+It shows union alternatives with `union_steps`. The query also matches the
+names of [enum tags and variants](#enums-and-options). A displayed `StaticCell`
 payload may still be uninitialized. Search never follows pointers. It skips
 arrays larger than 64 elements. Use exact `--member` inspection for these
 arrays, unsupported layouts or explicit memory interpretations. Restrict
@@ -210,7 +211,7 @@ The Rust API separates lookup, inspection and resolution.
 | --- | --- |
 | `ElfIndex::open(path)` | An owned, immutable index with searchable roots and artifact identity |
 | `index.resolve(SymbolQuery)` | One definition with a typed `SymbolId`, names, layout reference and origin |
-| `index.inspect(id, selectors)` | Type, address, direct children and any obstacle to an SWD read |
+| `index.inspect(id, selectors)` | Type, address, direct children, enum alternatives, payload guards and any obstacle to an SWD read |
 | `index.search_members(root_id, query)` | Scalar candidates with exact selectors and compact paths. Pass `None` for all roots |
 | `Member::labels(&rows)` | Short labels in result order |
 | `index.resolve_leaf(id, selectors)` | A fixed address, exact scalar encoding, storage extent and evidence for the selection, or a diagnostic |
@@ -232,7 +233,8 @@ qualifiers. For records use the declared constant member offsets. For fixed
 arrays require known bounds and stride. Check every step against its enclosing
 extent and check the final address for overflow. Unsupported siblings do not
 invalidate a provable leaf. Never assume Rust declaration order, unwrap a
-wrapper by name, follow a pointer implicitly or guess a union or enum variant.
+wrapper by name, follow a pointer implicitly or guess a union member. Select an
+enum variant only through the tag values that the compiler recorded.
 
 In the checked-in Rust fixture, `GIMBAL` starts at `0x24000000`. Each motor
 occupies eight bytes. Its current starts four bytes into the record, so
@@ -262,11 +264,83 @@ union. These are zero-based positions in `member`. Both examples above
 report `[0]`. A read returns the bits under that interpretation even if
 the firmware currently uses a different member.
 
+### Enums and options
+
+A fieldless C, C++ or Rust enum is a scalar with the width and sign of its
+declared integer type. Inspection lists each name and exact tag.
+
+A Rust enum with payloads has a stored tag and one or more variants. Its
+members are `@tag` and the variant names. `@tag` cannot collide with a source
+identifier and needs no shell quoting. `Option<T>` follows the same rules.
+
+```sh
+ENUMS=crates/verlet-core/tests/fixtures/elf/enums/enums.elf
+verlet --elf "$ENUMS" symbols --members Velocity
+verlet --elf "$ENUMS" symbols --symbol commands::MODE
+verlet --elf "$ENUMS" symbols --symbol commands::SETPOINT --member @tag --json
+verlet --elf "$ENUMS" symbols --symbol commands::AXIS --member command.Velocity.target
+```
+
+| Static | Stored tag | Alternatives |
+| --- | --- | --- |
+| `SETPOINT: Option<f32>` | `u32` beside the payload | `0` is `None`, `1` is `Some` |
+| `PENDING: Option<Mode>` | `u8` shared with the payload | `255` is `None`, any other tag is `Some` |
+| `TICKET: Option<NonZeroU32>` | `u32` shared with the payload | `0` is `None`, any other tag is `Some` |
+
+These numbers come from the fixture's DWARF. The compiler can choose others in
+the next build. Verlet reads them from each image and never derives them from
+the type name.
+
+**A tag is a plain scalar read.** Select `@tag` or a fieldless enum with
+`read` or `watch`. Samples carry the raw integer. The `origin` metadata lists
+the `alternatives` that name it, in the stream header and in MCAP recordings.
+An explicit `--as` omits them. A tag without a matching alternative is unknown
+to this build and keeps its value. One C tag can have several names.
+
+**`None` is a sample.** Reading the `@tag` of an empty `SETPOINT` returns `0`.
+A gap means that Verlet has no observation. Neither replaces the other.
+
+**A payload is visible but guarded.** Inspection and search report its address,
+type and the tag condition for each enclosing variant, with the status
+`guarded_payload`. Verlet refuses to read or watch it, including with `--as`,
+`--offset` or `--deref`. One memory read cannot prove that the tag still
+selected those bytes, so a value could belong to another variant. A path
+through an enum's only possible variant has no guard and binds as usual.
+To view raw enum storage, select the enum itself and supply `--as`.
+
+| JSON field | Content |
+| --- | --- |
+| `type.encoding` | `enum` for a scalar with a `signed` flag, `variants` for an enum with payloads |
+| `alternatives` | Each `name` with one `tag`, or `except` with the tags that belong to the other variants |
+| `guards` | One entry per guarded step, outermost first, with the variant's name and condition, the `step` in `member`, and the tag's `address` and `type` |
+
+Tags stored in 64 bits use decimal strings. Narrower tags use numbers. An
+`except` list is the compiler's default case. It also covers bit patterns that
+the source language never produces, so `Some` is no proof of a valid payload.
+
+The Rust API returns `alternatives` and `guards` from `ElfIndex::inspect`.
+`Inspection::matching(stored)` names a tag and yields nothing if it is unknown.
+`elf::TAG` holds the `@tag` spelling.
+
+Verlet reports `unsupported_type` or `conflicting_evidence` and lists no
+alternatives in these cases.
+
+- The enum describes several variants without a stored tag. Rust does this if
+  all but one variant are impossible, as in `Result<f32, Never>`.
+- A variant uses a list of tag ranges, a tag wider than 64 bits or a
+  nested variant part.
+- Two variants claim one tag, a tag does not fit its type, or a shortened
+  signed tag has no known sign rule for its language.
+- The enum has more than 4,096 alternatives.
+
+A 64-bit tag can be inspected but not sampled. A forward-declared C++ enum
+without a recorded underlying type is `untyped`. Enum bit fields are unsupported.
+
 ### Live binding
 
 A live binding requires a linked little-endian ARM32 executable.
-Verlet infers `f32`, signed and unsigned 8-, 16- and 32-bit integers and
-single-byte booleans. A `u64` needs a separate multiword sampling policy.
+Verlet infers `f32`, signed and unsigned 8-, 16- and 32-bit integers,
+single-byte booleans and [enum tags](#enums-and-options) of those widths. A `u64` needs a separate multiword sampling policy.
 
 An explicit type reinterprets the bytes. It never converts the value.
 For example, `--symbol choice --member bits --as f32` reads the float
@@ -312,8 +386,8 @@ Name similarity cannot merge capabilities or override runtime permissions.
 For `symbols --json`, return an object containing `artifact`, `symbols` and
 `diagnostics`. Each result includes its ID, raw linkage, demangled name, source
 location when known, exact type, address as a hex string, size and resolution
-status. Records, unions and arrays awaiting a selection report
-`member_required`. Distinguish `untyped`, `dynamic_location`, `conflicting_evidence`,
+status. Records, unions, enums with payloads and arrays awaiting a selection
+report `member_required`. Distinguish `untyped`, `dynamic_location`, `conflicting_evidence`,
 `unsupported_type` and `outside_ram`. Without a chip, report RAM as unchecked.
 
 For ELF-derived reads and watches, include optional `origin` metadata on the
@@ -333,6 +407,9 @@ C, C++ and Rust. Tests read the checked-in image. To rebuild it, run
 `thumbv7em-none-eabihf` target installed. The Rust source exports one
 legacy spelling explicitly so generation works on stable Rust.
 
+The [enum fixture](../crates/verlet-core/tests/fixtures/elf/enums) builds
+separately with the same tools and its own `generate.sh`.
+
 The [linked fixture](../crates/verlet-core/tests/fixtures/elf/linked) uses
 Arm GNU Toolchain 15.3. Run `sh generate.sh` there to regenerate it.
 The linker emits an expected RWX warning because the test deliberately
@@ -347,8 +424,8 @@ The index accepts at most 256 MiB each for the file and decompressed
 DWARF sections, one million debug entries and one million ELF symbols.
 It limits reference and selector depth to 128 and an expanded record to
 4,096 children. A fixed array needs one zero-based subrange per array type.
-Bit fields, enum variants and dynamic locations cannot supply an inferred
-live scalar. Pointer traversal requires explicit steps. The index does not evaluate location lists or load split debug files.
+Bit fields, guarded enum payloads and dynamic locations cannot supply an
+inferred live scalar. Pointer traversal requires explicit steps. The index does not evaluate location lists or load split debug files.
 
 Physical validation remains open. Compare a known word with the manual
 route from the same firmware build and run the

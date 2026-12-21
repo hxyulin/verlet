@@ -565,3 +565,70 @@ fn member_browse_labels_preserve_the_exact_query_and_layout() {
     ]);
     error(err, 2, "invalid_arguments");
 }
+
+const ENUMS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../verlet-core/tests/fixtures/elf/enums/enums.elf"
+);
+
+#[test]
+fn enum_tags_and_guarded_payloads_are_visible_offline() {
+    let exact = success(run(&[
+        "--elf",
+        ENUMS,
+        "symbols",
+        "--symbol",
+        "commands::AXIS",
+        "--member",
+        "command",
+        "--json",
+    ]));
+    let row = &exact["symbols"][0];
+    assert_eq!(row["type"]["encoding"], "variants");
+    assert_eq!(row["status"], "member_required");
+    assert_eq!(row["fields"][0]["name"], "@tag");
+    assert_eq!(row["alternatives"][1], json!({"name":"Velocity","tag":1}));
+    let payload = success(run(&[
+        "--elf",
+        ENUMS,
+        "symbols",
+        "--members",
+        "command.Velocity.target",
+        "--json",
+    ]));
+    let row = &payload["symbols"][0];
+    assert_eq!(row["status"], "guarded_payload");
+    let guard = &row["guards"][0];
+    assert_eq!(guard["name"], "Velocity");
+    assert_eq!(guard["tag"], 1);
+    assert_eq!(guard["step"], 1);
+    assert_eq!(guard["type"]["name"], "u32");
+    assert_eq!(payload["diagnostics"], json!([]));
+    // Tags of 64 bits follow the u64 value convention.
+    let serial = success(run(&["--elf", ENUMS, "symbols", "drive::serial", "--json"]));
+    assert_eq!(
+        serial["symbols"][0]["alternatives"][1],
+        json!({"name":"Last","tag":"18446744073709551615"})
+    );
+    let output = run(&["--elf", ENUMS, "symbols", "--members", "Velocity"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("{0 Idle, 1 Velocity, 2 Position, 3 Torque}"));
+    assert!(text.contains("(active if commands::AXIS.command.@tag is 1)"));
+    error(
+        run(&[
+            "--elf",
+            ENUMS,
+            "--chip",
+            "STM32H723VG",
+            "watch",
+            "x",
+            "--symbol",
+            "commands::SETPOINT",
+            "--member",
+            "Some.__0",
+            "--jsonl",
+        ]),
+        1,
+        "guarded_payload",
+    );
+}

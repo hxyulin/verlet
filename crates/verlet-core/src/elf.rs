@@ -24,6 +24,7 @@ mod dwarf;
 mod layout;
 mod names;
 mod storage;
+mod tags;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,7 @@ pub use browse::Member;
 use dwarf::{DebugInfo, Key};
 pub use layout::{Encoding, FieldInfo, Inspection, ResolvedLeaf, TypeInfo};
 pub use names::{Language, Names, escaped};
+pub use tags::{Alternative, Guard, TAG, Tag};
 
 const MAX_FILE: u64 = 256 << 20;
 const MAX_ENTRIES: usize = 1_000_000;
@@ -53,6 +55,8 @@ pub enum Problem {
     OutsideRam,
     MemberRequired,
     InvalidMember,
+    /// The selected bytes are valid only for some values of a stored tag.
+    GuardedPayload,
     Overflow,
 }
 
@@ -69,6 +73,7 @@ impl Problem {
             Self::OutsideRam => "outside_ram",
             Self::MemberRequired => "member_required",
             Self::InvalidMember => "invalid_member",
+            Self::GuardedPayload => "guarded_payload",
             Self::Overflow => "address_overflow",
         }
     }
@@ -127,6 +132,9 @@ impl fmt::Display for Error {
             Self::Binding(Problem::MemberRequired) => {
                 f.write_str("select a field or index with --member")
             }
+            Self::Binding(Problem::GuardedPayload) => f.write_str(
+                "payload may be inactive, a read cannot check its tag. Select the variant's @tag instead",
+            ),
             Self::Binding(p) => write!(f, "cannot resolve memory signal ({})", p.code()),
         }
     }

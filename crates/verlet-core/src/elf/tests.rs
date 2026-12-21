@@ -640,3 +640,196 @@ fn browsing_keeps_indices_and_disambiguates_definitions_without_binding_by_label
     assert_eq!(choice.len(), 2);
     assert!(choice.iter().all(|r| r.info.union_steps == [0]));
 }
+
+const ENUMS: &[u8] = include_bytes!("../../tests/fixtures/elf/enums/enums.elf");
+
+fn path(text: &str) -> Vec<crate::Selector> {
+    text.split('.').map(field).collect()
+}
+
+fn names(info: &Inspection, stored: i128) -> Vec<&str> {
+    info.matching(stored).map(|a| a.name.as_str()).collect()
+}
+
+#[test]
+fn fieldless_enums_read_as_their_exact_tag_type() {
+    use crate::MemoryType;
+    let i = ElfIndex::from_bytes(ENUMS).unwrap();
+    for (name, ty, stored, expected) in [
+        ("mode", MemoryType::U8, 200, &["MODE_FAULT"][..]),
+        ("mode", MemoryType::U8, 1, &["MODE_RUN", "MODE_ACTIVE"]),
+        ("fault", MemoryType::I8, -2, &["FAULT_BUS"]),
+        ("wide", MemoryType::I32, -1, &["WIDE_LOW"]),
+        ("drive::state", MemoryType::I16, -300, &["Stop"]),
+        ("drive::limit", MemoryType::U8, 1, &["Hit"]),
+        ("commands::MODE", MemoryType::U8, 7, &["Fault"]),
+        ("commands::DIRECTION", MemoryType::I8, -1, &["Reverse"]),
+        // Unknown tags keep their value and gain no name.
+        ("commands::MODE", MemoryType::U8, 4, &[]),
+        ("mode", MemoryType::U8, 255, &[]),
+    ] {
+        let root = id(&i, name);
+        assert_eq!(i.resolve_read(root, &[], None, None).unwrap().ty, ty);
+        assert_eq!(names(&i.inspect(root, &[]).unwrap(), stored), expected);
+    }
+    // 64-bit tags are listed exactly but exceed a single scalar read.
+    let serial = i.inspect(id(&i, "drive::serial"), &[]).unwrap();
+    assert_eq!(names(&serial, u64::MAX.into()), ["Last"]);
+    assert_eq!(serial.problem, Some(Problem::UnsupportedType));
+    assert!(
+        i.resolve_leaf(id(&i, "packed_mode"), &[field("mode")])
+            .is_err()
+    );
+}
+
+#[test]
+fn variant_tags_bind_and_payloads_stay_behind_every_guard() {
+    use crate::MemoryType;
+    let i = ElfIndex::from_bytes(ENUMS).unwrap();
+    let setpoint = id(&i, "commands::SETPOINT");
+    let tag = i.inspect(setpoint, &path(TAG)).unwrap();
+    assert_eq!(names(&tag, 0), ["None"]);
+    assert_eq!(names(&tag, 1), ["Some"]);
+    assert!(names(&tag, 2).is_empty());
+    let read = i.resolve_read(setpoint, &path(TAG), None, None).unwrap();
+    assert_eq!(
+        (Some(read.address), read.ty),
+        (tag.address, MemoryType::U32)
+    );
+    let some = path("Some.__0");
+    let payload = i.inspect(setpoint, &some).unwrap();
+    assert_eq!(payload.problem, Some(Problem::GuardedPayload));
+    assert_eq!(payload.address, tag.address.map(|a| a + 4));
+    assert_eq!(payload.guards[0].address, tag.address);
+    assert_eq!(payload.guards[0].step, 0);
+    assert_eq!(payload.guards[0].variant.tag, Tag::Is(1));
+    for as_type in [None, Some(MemoryType::F32)] {
+        let error = i.resolve_read(setpoint, &some, None, as_type).unwrap_err();
+        assert_eq!(error.code(), "guarded_payload");
+    }
+    // The enum itself remains available as an explicit view of raw memory.
+    assert!(
+        i.resolve_read(setpoint, &[], None, Some(MemoryType::U32))
+            .is_ok()
+    );
+
+    let axis = id(&i, "commands::AXIS");
+    let torque = i
+        .inspect(axis, &path("command.Torque.__0.Some.__0"))
+        .unwrap();
+    let steps: Vec<_> = torque.guards.iter().map(|g| g.step).collect();
+    assert_eq!(steps, [1, 3]);
+    let inner = i.inspect(axis, &path("command.Torque.__0.@tag")).unwrap();
+    assert_eq!(inner.guards.len(), 1);
+    assert_eq!(torque.guards[1].address, inner.address);
+    assert_eq!(inner.problem, Some(Problem::GuardedPayload));
+    let target = [field("targets"), Index(1), field(TAG)];
+    assert_eq!(names(&i.inspect(axis, &target).unwrap(), 0), ["None"]);
+    i.resolve_leaf(axis, &target).unwrap();
+}
+
+#[test]
+fn niche_and_signed_tags_follow_the_debug_description() {
+    let i = ElfIndex::from_bytes(ENUMS).unwrap();
+    for (name, none) in [
+        ("commands::TICKET", 0),
+        ("commands::SOURCE", 0),
+        ("commands::PENDING", 255),
+    ] {
+        let root = id(&i, name);
+        let info = i.inspect(root, &path(TAG)).unwrap();
+        assert_eq!(names(&info, none), ["None"]);
+        // The payload owns every other bit pattern.
+        assert_eq!(names(&info, 3), ["Some"]);
+        i.resolve_leaf(root, &path(TAG)).unwrap();
+        assert!(i.resolve_leaf(root, &path("Some.__0")).is_err());
+    }
+    // A niche payload is the tag's own storage, with its own names.
+    let pending = i
+        .inspect(id(&i, "commands::PENDING"), &path("Some.__0"))
+        .unwrap();
+    assert_eq!(pending.address, pending.guards[0].address);
+    assert_eq!(names(&pending, 7), ["Fault"]);
+    let offset = i.inspect(id(&i, "commands::OFFSET"), &path(TAG)).unwrap();
+    assert_eq!(names(&offset, -2), ["Below"]);
+    assert_eq!(names(&offset, 300), ["Above"]);
+    // Two levels can use separate values of one stored tag.
+    let tried = i
+        .inspect(id(&i, "commands::TRIED"), &path("Some.__0.@tag"))
+        .unwrap();
+    assert_eq!(tried.address, tried.guards[0].address);
+    // A sole variant needs no tag.
+    let only = id(&i, "commands::ONLY");
+    i.resolve_leaf(only, &path("One.__0")).unwrap();
+    assert!(i.inspect(only, &path(TAG)).is_err());
+    // Without a stored tag, two described variants leave the active one unproven.
+    let unset = id(&i, "commands::UNSET");
+    assert_eq!(
+        i.inspect(unset, &[]).unwrap().problem,
+        Some(Problem::UnsupportedType)
+    );
+    assert!(i.resolve_leaf(unset, &path("Ok.__0")).is_err());
+}
+
+#[test]
+fn inconsistent_variant_evidence_is_refused() {
+    let check = |change: &dyn Fn(&mut DebugInfo, Key), expected| {
+        let mut i = ElfIndex::from_bytes(ENUMS).unwrap();
+        let root = id(&i, "commands::SETPOINT");
+        let ty = i.resolve(SymbolQuery::Id(root)).unwrap().ty.unwrap();
+        let part = i.debug.nodes[&ty].variant_part.unwrap();
+        change(&mut i.debug, part);
+        assert_eq!(i.inspect(root, &[]).unwrap().problem, Some(expected));
+        assert!(i.resolve_leaf(root, &path(TAG)).is_err());
+        assert!(i.search_members(Some(root), "").unwrap().is_empty());
+    };
+    let first = |debug: &DebugInfo, part: Key| debug.nodes[&part].children[0];
+    // Two variants claim one tag.
+    check(
+        &|debug, part| {
+            let arm = first(debug, part);
+            debug.nodes.get_mut(&arm).unwrap().constant = Some(dwarf::Constant::Unsigned(1));
+        },
+        Problem::Conflict,
+    );
+    // The tag lies outside the enum.
+    check(
+        &|debug, part| {
+            let tag = debug.nodes[&part].discriminant.unwrap();
+            debug.nodes.get_mut(&tag).unwrap().offset = Some(8);
+        },
+        Problem::Conflict,
+    );
+    // An unread range of tags also makes the default variant unreliable.
+    check(
+        &|debug, part| {
+            let arm = first(debug, part);
+            debug.nodes.get_mut(&arm).unwrap().unsupported = true;
+        },
+        Problem::UnsupportedType,
+    );
+    check(
+        &|debug, part| debug.nodes.get_mut(&part).unwrap().discriminant = None,
+        Problem::UnsupportedType,
+    );
+}
+
+#[test]
+fn member_search_finds_tags_by_alternative_name() {
+    let i = ElfIndex::from_bytes(ENUMS).unwrap();
+    let rows = i.search_members(None, "Velocity").unwrap();
+    let displays: Vec<_> = rows.iter().map(|r| r.info.display_path.as_str()).collect();
+    assert_eq!(
+        displays,
+        [
+            "AXIS.command.@tag",
+            "AXIS.command.Velocity.target",
+            "AXIS.command.Velocity.limit"
+        ]
+    );
+    assert_eq!(rows[0].info.problem, None);
+    assert_eq!(Member::labels(&rows)[0], "command.@tag");
+    let rows = i.search_members(None, "FAULT_BUS").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].info.display_path, "fault");
+}

@@ -10,6 +10,15 @@ use super::{
 type Reader<'a> = g::EndianSlice<'a, g::RunTimeEndian>;
 pub(super) type Key = usize;
 
+/// An integer constant before its declared type settles sign and width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Constant {
+    Signed(i64),
+    Unsigned(u64),
+    /// Fixed-size form and its width in bytes.
+    Fixed(u64, u32),
+}
+
 #[derive(Debug)]
 pub(super) struct Node {
     pub tag: g::DwTag,
@@ -21,6 +30,10 @@ pub(super) struct Node {
     pub offset: Option<u64>,
     pub stride: Option<u64>,
     pub count: Option<u64>,
+    /// Enumerator value or variant tag.
+    pub constant: Option<Constant>,
+    pub variant_part: Option<Key>,
+    pub discriminant: Option<Key>,
     pub unsupported: bool,
     parent: Option<Key>,
     pub(super) language: Option<Language>,
@@ -122,6 +135,9 @@ impl Node {
             children: Vec::new(),
             offset: None,
             count: None,
+            constant: None,
+            variant_part: None,
+            discriminant: None,
             linkage: None,
             file: None,
             line: None,
@@ -189,6 +205,33 @@ impl Node {
                     } else {
                         number(g::DW_AT_upper_bound).and_then(|v| v.checked_add(1))
                     };
+                }
+            }
+            g::DW_TAG_enumerator | g::DW_TAG_variant => {
+                let name = if tag == g::DW_TAG_variant {
+                    // Tag ranges have no single value to report.
+                    node.unsupported |= attr(g::DW_AT_discr_list).is_some();
+                    g::DW_AT_discr_value
+                } else {
+                    g::DW_AT_const_value
+                };
+                if let Some(value) = attr(name) {
+                    node.constant = match value {
+                        A::Data1(v) => Some(Constant::Fixed(v.into(), 1)),
+                        A::Data2(v) => Some(Constant::Fixed(v.into(), 2)),
+                        A::Data4(v) => Some(Constant::Fixed(v.into(), 4)),
+                        A::Data8(v) => Some(Constant::Fixed(v, 8)),
+                        A::Udata(v) => Some(Constant::Unsigned(v)),
+                        A::Sdata(v) => Some(Constant::Signed(v)),
+                        _ => None,
+                    };
+                    node.unsupported |= node.constant.is_none();
+                }
+            }
+            g::DW_TAG_variant_part => {
+                if let Some(value) = attr(g::DW_AT_discr) {
+                    node.discriminant = reference(unit, value);
+                    node.unsupported |= node.discriminant.is_none();
                 }
             }
             g::DW_TAG_pointer_type => {
@@ -275,6 +318,8 @@ impl DebugInfo {
                         | g::DW_TAG_array_type
                         | g::DW_TAG_subrange_type
                         | g::DW_TAG_variant_part
+                        | g::DW_TAG_variant
+                        | g::DW_TAG_enumerator
                 ) {
                     continue;
                 }
@@ -293,9 +338,14 @@ impl DebugInfo {
                         node.offset = Some(0);
                     }
                     match tag {
+                        // The stored tag is not one of the variants beside it.
+                        g::DW_TAG_member if parent.tag == g::DW_TAG_variant_part => {}
                         g::DW_TAG_member if !node.declaration => parent.children.push(id),
                         g::DW_TAG_subrange_type => parent.children.push(id),
-                        g::DW_TAG_variant_part => parent.unsupported = true,
+                        g::DW_TAG_enumerator | g::DW_TAG_variant => parent.children.push(id),
+                        g::DW_TAG_variant_part => {
+                            parent.unsupported |= parent.variant_part.replace(id).is_some();
+                        }
                         _ => {}
                     }
                 }
@@ -477,15 +527,22 @@ impl DebugInfo {
                 || a.offset != b.offset
                 || a.stride != b.stride
                 || a.count != b.count
+                || a.constant != b.constant
                 || a.children.len() != b.children.len()
                 || seen.len() + stack.len() + a.children.len() > 4096
             {
                 return false;
             }
-            match (a.ty, b.ty) {
-                (Some(x), Some(y)) => stack.push((x, y)),
-                (None, None) => {}
-                _ => return false,
+            for pair in [
+                (a.ty, b.ty),
+                (a.variant_part, b.variant_part),
+                (a.discriminant, b.discriminant),
+            ] {
+                match pair {
+                    (Some(x), Some(y)) => stack.push((x, y)),
+                    (None, None) => {}
+                    _ => return false,
+                }
             }
             stack.extend(a.children.iter().copied().zip(b.children.iter().copied()));
         }

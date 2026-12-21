@@ -11,7 +11,8 @@ use std::{
 use verlet_core::{
     MemoryRead, MemoryType, Selector, Unit,
     elf::{
-        Artifact, ElfIndex, Member, Problem, Symbol, SymbolId, SymbolQuery, TypeInfo, escaped, hex,
+        Alternative, Artifact, ElfIndex, Encoding, Guard, Member, Problem, Symbol, SymbolId,
+        SymbolQuery, TAG, Tag, TypeInfo, escaped, hex,
     },
     probe::{MemorySignal, ProbeMemory},
 };
@@ -57,13 +58,85 @@ fn artifact(a: &Artifact) -> Json {
 }
 
 fn type_json(ty: &TypeInfo) -> Json {
-    json!({
+    let mut row = json!({
         "name": ty.name,
         "encoding": format!("{:?}", ty.encoding).to_lowercase(),
         "size": ty.size,
         "count": ty.count,
         "stride": ty.stride,
-    })
+    });
+    if let Encoding::Enum { signed } = ty.encoding {
+        row["encoding"] = json!("enum");
+        row["signed"] = json!(signed);
+    }
+    row
+}
+
+/// Follow the value convention. Tags stored in 64 bits become decimal strings.
+fn tag_json(value: i128, size: Option<u64>) -> Json {
+    match i64::try_from(value) {
+        Ok(value) if size.is_some_and(|s| s <= 4) => json!(value),
+        _ => json!(value.to_string()),
+    }
+}
+
+fn alternative_json(alternative: &Alternative, size: Option<u64>) -> Json {
+    match &alternative.tag {
+        Tag::Is(value) => json!({"name": alternative.name, "tag": tag_json(*value, size)}),
+        Tag::Except(values) => {
+            let values: Vec<_> = values.iter().map(|&v| tag_json(v, size)).collect();
+            json!({"name": alternative.name, "except": values})
+        }
+    }
+}
+
+fn alternatives_json(alternatives: &[Alternative], size: Option<u64>) -> Json {
+    alternatives
+        .iter()
+        .map(|a| alternative_json(a, size))
+        .collect()
+}
+
+fn guard_json(guard: &Guard) -> Json {
+    let mut row = alternative_json(&guard.variant, guard.ty.size);
+    row["step"] = json!(guard.step);
+    row["address"] = json!(guard.address.map(|a| format!("{a:#x}")));
+    row["type"] = type_json(&guard.ty);
+    row
+}
+
+/// Name a few tags inline. Exact inspection and JSON list every tag.
+fn alternatives_text(alternatives: &[Alternative]) -> String {
+    let mut text: Vec<_> = alternatives
+        .iter()
+        .take(6)
+        .map(|a| match &a.tag {
+            Tag::Is(value) => format!("{value} {}", a.name),
+            Tag::Except(_) => format!("other {}", a.name),
+        })
+        .collect();
+    if alternatives.len() > text.len() {
+        text.push(format!("{} more", alternatives.len() - text.len()));
+    }
+    text.join(", ")
+}
+
+fn guard_text(root: &Symbol, path: &[Selector], guards: &[Guard]) -> String {
+    let conditions: Vec<_> = guards
+        .iter()
+        .map(|guard| {
+            let owner = root.full_path(&path[..guard.step]);
+            let test = match &guard.variant.tag {
+                Tag::Is(value) => format!("is {value}"),
+                Tag::Except(values) => {
+                    let values: Vec<_> = values.iter().map(i128::to_string).collect();
+                    format!("is not {}", values.join(" or "))
+                }
+            };
+            format!("{owner}.{TAG} {test}")
+        })
+        .collect();
+    conditions.join(" and ")
 }
 
 pub(super) type Origins = std::collections::HashMap<verlet_core::CapabilityId, Origin>;
@@ -84,6 +157,8 @@ struct ElfOrigin {
     display_path: String,
     path: Vec<Selector>,
     union_steps: Vec<usize>,
+    alternatives: Vec<Alternative>,
+    tag_size: Option<u64>,
 }
 
 impl Origin {
@@ -124,6 +199,9 @@ impl Origin {
             if !elf.union_steps.is_empty() {
                 origin["union_steps"] = json!(elf.union_steps);
             }
+            if !elf.alternatives.is_empty() {
+                origin["alternatives"] = alternatives_json(&elf.alternatives, elf.tag_size);
+            }
         }
         origin
     }
@@ -151,6 +229,9 @@ impl Origin {
             write!(out, " (firmware unverified)")?;
             if !elf.union_steps.is_empty() {
                 write!(out, "\n  Explicit union member, active member unknown")?;
+            }
+            if !elf.alternatives.is_empty() {
+                write!(out, "\n  {{{}}}", alternatives_text(&elf.alternatives))?;
             }
         }
         writeln!(out)
@@ -241,6 +322,13 @@ impl ElfArgs {
             return Err(verlet_core::elf::Error::from(Problem::Unaligned).into());
         }
         let info = index.inspect(root.id, member)?;
+        // Tag names describe the declared storage, not an explicit view of it.
+        let alternatives = if view.is_empty() {
+            info.alternatives
+        } else {
+            Vec::new()
+        };
+        let tag_size = info.ty.as_ref().and_then(|ty| ty.size);
         Ok(Origin {
             read,
             offset: view.offset,
@@ -254,6 +342,8 @@ impl ElfArgs {
                 display_path: info.display_path,
                 path: member.to_vec(),
                 union_steps: info.union_steps,
+                alternatives,
+                tag_size,
             }),
         })
     }
@@ -342,6 +432,19 @@ impl ElfArgs {
                 .or_else(|| (ram == "outside_ram").then_some(Problem::OutsideRam));
             let status = problem.map_or("resolved", Problem::code);
             let names = &root.names;
+            // A variant record can be wider than the tag that selects its payload.
+            let tag_size = if info
+                .ty
+                .as_ref()
+                .is_some_and(|t| t.encoding == Encoding::Variants)
+            {
+                info.fields
+                    .iter()
+                    .find(|f| f.name == TAG)
+                    .and_then(|f| f.ty.as_ref()?.size)
+            } else {
+                info.ty.as_ref().and_then(|ty| ty.size)
+            };
             let address = info.address.map(|v| format!("{v:#x}"));
             if json {
                 let scopes: Vec<_> = names.scopes.iter().map(|s| escaped(s)).collect();
@@ -391,7 +494,15 @@ impl ElfArgs {
                 if !info.union_steps.is_empty() {
                     row["union_steps"] = json!(info.union_steps);
                 }
-                if problem.is_some() && problem != Some(Problem::MemberRequired) {
+                if !info.alternatives.is_empty() {
+                    row["alternatives"] = alternatives_json(&info.alternatives, tag_size);
+                }
+                if !info.guards.is_empty() {
+                    row["guards"] = info.guards.iter().map(guard_json).collect();
+                }
+                if problem.is_some_and(|p| {
+                    !matches!(p, Problem::MemberRequired | Problem::GuardedPayload)
+                }) {
                     let mut diagnostic = json!({"id":root.id.to_string(),"code":status});
                     if members {
                         diagnostic["member"] = output::selection_json(member);
@@ -409,14 +520,21 @@ impl ElfArgs {
                     } else {
                         &label
                     };
-                    let union = if info.union_steps.is_empty() {
-                        ""
-                    } else {
-                        "  (union arm, active member unknown)"
-                    };
+                    let mut note = String::new();
+                    if !info.union_steps.is_empty() {
+                        note.push_str("  (union arm, active member unknown)");
+                    }
+                    if !info.guards.is_empty() {
+                        let guards = guard_text(root, member, &info.guards);
+                        note.push_str(&format!("  (active if {guards})"));
+                    }
+                    if !info.alternatives.is_empty() {
+                        let tags = alternatives_text(&info.alternatives);
+                        note.push_str(&format!("  {{{tags}}}"));
+                    }
                     writeln!(
                         out,
-                        "{path}  {ty}  {}  {status}  (RAM {ram}){union}",
+                        "{path}  {ty}  {}  {status}  (RAM {ram}){note}",
                         address.as_deref().unwrap_or("?")
                     )?;
                     continue;
@@ -444,6 +562,13 @@ impl ElfArgs {
                 } else if !info.union_steps.is_empty() {
                     writeln!(out, "  Union arm, active member unknown")?;
                 }
+                if !info.guards.is_empty() {
+                    let guards = guard_text(root, member, &info.guards);
+                    writeln!(out, "  Active if {guards}")?;
+                }
+                if members && !info.alternatives.is_empty() {
+                    writeln!(out, "  {{{}}}", alternatives_text(&info.alternatives))?;
+                }
                 write!(out, "  {}", root.id)?;
                 if let Some(file) = &root.file {
                     write!(out, "  {file}")?;
@@ -464,6 +589,14 @@ impl ElfArgs {
                             field.name,
                             field.ty.as_ref().map_or("?", |ty| &ty.name)
                         )?;
+                    }
+                    for alternative in &info.alternatives {
+                        match &alternative.tag {
+                            Tag::Is(value) => write!(out, "  tag {value}")?,
+                            Tag::Except(values) if values.is_empty() => write!(out, "  always")?,
+                            Tag::Except(_) => write!(out, "  any other tag")?,
+                        }
+                        writeln!(out, "  {}", alternative.name)?;
                     }
                 }
             }
@@ -581,5 +714,80 @@ mod tests {
             assert_eq!(observation["origin"]["symbol_id"], symbol_id.to_string());
         }
         runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn enum_origins_name_tags_and_payload_reads_stop_before_the_probe() {
+        let bind = |symbol: &str, member: &[&str], view: View| {
+            let cli = Cli::try_parse_from(
+                [
+                    "verlet",
+                    "--elf",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../verlet-core/tests/fixtures/elf/enums/enums.elf"
+                    ),
+                    "--symbol",
+                    symbol,
+                    "read",
+                    "x",
+                ]
+                .into_iter()
+                .chain(member.iter().copied()),
+            )
+            .unwrap();
+            cli.hardware
+                .elf
+                .bind(
+                    &cli.command,
+                    &ProbeMemory::new("STM32H723VG").unwrap(),
+                    &view,
+                )
+                .map(|(signal, origin)| {
+                    let mut text = Vec::new();
+                    origin.write(&mut text).unwrap();
+                    (signal, origin.json(), String::from_utf8(text).unwrap())
+                })
+        };
+        let (signal, origin, text) =
+            bind("commands::PENDING", &["--member", "@tag"], View::default()).unwrap();
+        assert_eq!(signal.read.ty, MemoryType::U8);
+        assert_eq!(
+            origin["alternatives"],
+            json!([{"name":"None","tag":255},{"name":"Some","except":[255]}])
+        );
+        assert!(text.contains("{255 None, other Some}"));
+        let (signal, origin, _) = bind("commands::DIRECTION", &[], View::default()).unwrap();
+        assert_eq!(signal.read.ty, MemoryType::I8);
+        assert_eq!(
+            origin["alternatives"][0],
+            json!({"name":"Reverse","tag":-1})
+        );
+        // An explicit type is a view of the bytes, so tag names no longer apply.
+        let (_, origin, _) = bind(
+            "commands::MODE",
+            &[],
+            View {
+                as_type: Some(MemoryType::I8),
+                ..View::default()
+            },
+        )
+        .unwrap();
+        assert!(origin.get("alternatives").is_none());
+        for (member, as_type, offset) in [
+            ("Some.__0", None, None),
+            ("Some.__0", Some(MemoryType::U32), None),
+            ("Some", Some(MemoryType::F32), Some(4)),
+        ] {
+            let view = View {
+                as_type,
+                offset,
+                ..View::default()
+            };
+            let error = bind("commands::SETPOINT", &["--member", member], view)
+                .err()
+                .unwrap();
+            assert_eq!(error.code(), "guarded_payload");
+        }
     }
 }

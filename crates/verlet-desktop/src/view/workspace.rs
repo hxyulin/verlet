@@ -118,6 +118,28 @@ impl Desk {
                 ));
             }
         } else {
+            let mut appearance = line()
+                .fill_width()
+                .child(small("Appearance"))
+                .child(spacer());
+            use rxui::ThemeMode;
+            for (mode, title) in [
+                (ThemeMode::System, "System"),
+                (ThemeMode::Light, "Light"),
+                (ThemeMode::Dark, "Dark"),
+            ] {
+                appearance = appearance.child(
+                    super::toggle(title, self.appearance == mode)
+                        .key(format!("appearance-{title}"))
+                        .on_click(
+                            cx.listener(move |app, _, cx| match cx.set_theme_mode(mode) {
+                                Ok(()) => app.appearance = mode,
+                                Err(error) => app.dashboard.message = Some(error.to_string()),
+                            }),
+                        ),
+                );
+            }
+            content = content.child(appearance);
             if let Some(board) = self.board() {
                 let doc = &board.charts().document;
                 let path = doc.loaded.as_ref().map(|l| l.path.clone());

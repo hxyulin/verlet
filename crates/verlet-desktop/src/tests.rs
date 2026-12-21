@@ -60,8 +60,13 @@ fn native_controls_and_charts() {
         )
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
+    let themes = crate::view::themes();
+    ui.parts().1.set_theme(themes.dark).unwrap();
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
+    ui.parts().1.set_theme(themes.light).unwrap();
+    assert!(ui.click("formula-1").unwrap());
+    assert!(ui.click("cancel-formula").unwrap());
     assert!(ui.click("measure").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
     assert!(ui.click("handle-A").unwrap());
@@ -535,8 +540,13 @@ fn native_controls_for_offline_replay() {
         )
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
+    let themes = crate::view::themes();
+    ui.parts().1.set_theme(themes.dark).unwrap();
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
+    ui.parts().1.set_theme(themes.light).unwrap();
+    assert!(ui.click("formula-1").unwrap());
+    assert!(ui.click("cancel-formula").unwrap());
     assert!(ui.element("record").unwrap().is_none());
     ui.click("next").unwrap();
     ui.click("loop-in").unwrap();
@@ -924,6 +934,10 @@ fn native_controls_for_formula_edits() {
     assert!(ui.click("edit-formula").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
+    assert!(ui.element("formula-search").unwrap().is_none());
+    assert!(ui.click("formula-inputs").unwrap());
+    assert!(ui.element("formula-search").unwrap().is_some());
+    assert!(ui.click("formula-inputs").unwrap());
     assert!(ui.click("formula-expression").unwrap());
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("smooth + speed".into())).unwrap();

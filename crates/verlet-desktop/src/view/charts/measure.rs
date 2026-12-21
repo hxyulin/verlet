@@ -263,7 +263,13 @@ impl<'a> Board<'a> {
                 );
             }
             if stats.partial {
-                bar = bar.child(small("partial").color(C::Warning));
+                bar = bar
+                    .child(
+                        rxui::icon(rxui::Icon::TRIANGLE_ALERT)
+                            .size(14., 14.)
+                            .color(C::Warning),
+                    )
+                    .child(small("Partial").color(C::Warning));
             }
             any = true;
         }

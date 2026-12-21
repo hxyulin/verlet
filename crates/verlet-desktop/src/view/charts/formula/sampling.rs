@@ -1,5 +1,5 @@
 //! Keep incomplete age edits out of the compiled graph.
-use super::{Ui, line, mono, quiet, small, spacer};
+use super::{C, Ui, grow, line, mono, small};
 use crate::{charts::Sampling, view::toggle};
 use indexmap::IndexMap;
 use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input};
@@ -90,67 +90,83 @@ impl Controls {
             || self.modes.keys().any(|k| !self.timelines.contains(k))
     }
 
-    pub fn view(&self, cx: Ui<'_, '_>) -> Option<Element> {
+    pub fn view(&self, cx: Ui<'_, '_>, choices: &[(String, String)]) -> Option<Element> {
         if self.timelines.len() < 2 && self.driver.is_none() {
             return None;
         }
-        let mut choices = line()
-            .gap(2.)
-            .scroll_x()
-            .height(30.)
-            .min_width(0.)
-            .flex_grow(1.);
+        let mut header = line()
+            .fill_width()
+            .gap(5.)
+            .child(small("Input").width(115.))
+            .child(grow(small("Source")))
+            .child(small("Alignment").width(140.))
+            .child(small("Max age").width(84.));
+        if self.driver.is_some() {
+            header = header.child(rxui::tooltip(
+                cx,
+                rxui::icon_button(rxui::Icon::ROTATE_CCW)
+                    .key("reset-alignment")
+                    .accessibility_label("Reset alignment")
+                    .on_click(cx.listener(|app, _, cx| {
+                        app.change_formula(|e| e.sampling = Self::default(), cx)
+                    })),
+                "Reset alignment",
+            ));
+        } else {
+            header = header.child(rxui::row().width(28.));
+        }
+        let mut policies = column().fill_width().max_height(110.).scroll_y();
+        let stale = self.stale();
         for name in &self.timelines {
             let key = name.clone();
-            let selected = self.driver.as_ref() == Some(name);
-            choices = choices.child(
-                toggle(name, selected)
-                    .key(format!("driver-{name}"))
-                    .flex_shrink(0.)
-                    .on_click(cx.listener(move |app, _, cx| {
-                        app.change_formula(
-                            |e| {
-                                e.sampling.driver = Some(key.clone());
-                                e.sampling.modes.shift_remove(&key);
-                            },
-                            cx,
-                        )
-                    })),
-            );
-        }
-        let mut header = line().fill_width().child(small("Sample at")).child(choices);
-        if self.driver.is_some() {
-            header = header.child(quiet("Reset alignment").key("reset-alignment").on_click(
-                cx.listener(|app, _, cx| app.change_formula(|e| e.sampling = Self::default(), cx)),
-            ));
-        }
-        let mut body = column()
-            .key("alignment-controls")
-            .fill_width()
-            .gap(4.)
-            .child(header);
-        let Some(driver) = &self.driver else {
-            return Some(body);
-        };
-        if self.stale() {
-            return Some(body);
-        }
-        let mut policies = column().fill_width().max_height(88.).scroll_y().gap(3.);
-        for name in self.timelines.iter().filter(|key| *key != driver) {
+            let driver = self.driver.as_ref() == Some(name);
+            let source = choices
+                .iter()
+                .find(|(k, _)| k == name)
+                .map_or("—", |(_, path)| path.as_str());
             let previous = match self.modes.get(name) {
                 Some(Mode::Previous(age)) => Some(age),
                 _ => None,
             };
             let mut row = line()
-                .gap(4.)
+                .gap(5.)
                 .fill_width()
-                .height(32.)
+                .height(36.)
                 .flex_shrink(0.)
-                .child(mono(name).width(118.).text_overflow(TextOverflow::Ellipsis));
+                .border_top(1.)
+                .border_color(C::Divider)
+                .child(mono(name).width(115.).text_overflow(TextOverflow::Ellipsis))
+                .child(grow(small(source).text_overflow(TextOverflow::Ellipsis)));
+            let driver_button = if driver || stale || self.driver.is_none() {
+                toggle(if driver { "Driver" } else { "Use as driver" }, driver)
+            } else {
+                rxui::icon_button(crate::view::style::CLOCK.clone())
+            }
+            .key(format!("driver-{name}"))
+            .accessibility_label(format!("Sample at {name}"))
+            .on_click(cx.listener(move |app, _, cx| {
+                app.change_formula(
+                    |e| {
+                        e.sampling.driver = Some(key.clone());
+                        e.sampling.modes.shift_remove(&key);
+                    },
+                    cx,
+                )
+            }));
+            if driver || stale || self.driver.is_none() {
+                policies = policies.child(
+                    row.child(line().width(140.).child(driver_button))
+                        .child(rxui::row().width(84.))
+                        .child(rxui::row().width(28.)),
+                );
+                continue;
+            }
+            // Keep a direct way to change the driver after alignment is configured.
+            let mut modes = line().gap(2.).width(140.);
             for (label, hold) in [("Exact", false), ("Previous", true)] {
                 let key = name.clone();
                 let selected = previous.is_some() == hold;
-                row = row.child(
+                modes = modes.child(
                     toggle(label, selected)
                         .key(format!("{}-{name}", label.to_lowercase()))
                         .on_click(cx.listener(move |app, _, cx| {
@@ -172,9 +188,10 @@ impl Controls {
                         })),
                 );
             }
+            row = row.child(modes);
             if let Some(age) = previous {
                 let key = name.clone();
-                row = row.child(spacer()).child(small("Max age")).child(
+                row = row.child(
                     text_input(age.clone())
                         .width(84.)
                         .key(format!("age-{name}"))
@@ -190,11 +207,22 @@ impl Controls {
                             )
                         })),
                 );
+            } else {
+                row = row.child(small("—").width(84.));
             }
-            policies = policies.child(row);
+            policies = policies.child(row.child(rxui::tooltip(
+                cx,
+                driver_button,
+                format!("Use {name} as driver"),
+            )));
         }
-        body = body.child(policies);
-        Some(body)
+        Some(
+            column()
+                .key("alignment-controls")
+                .fill_width()
+                .child(header)
+                .child(policies),
+        )
     }
 }
 

@@ -175,8 +175,8 @@ Start with a single input timeline. Overlay `moving_mean(speed, 100ms)` as
 feed multiple charts and formulas. The [example](examples/analysis.verlet.toml)
 shows how [workspace version 2](workspaces.md#version-2) stores the definitions.
 
-For [independent inputs](multi-input-formulas.md), **Sample at** chooses
-the time axis. A pending tail contributes no points to the plot, pins,
+For [independent inputs](multi-input-formulas.md), **Use as driver**
+selects the input that sets the sample times. A pending tail contributes no points to the plot, pins,
 cursor statistics or spectrum. [Workspace version 3](workspaces.md#version-3)
 keeps the driver and matching policies.
 

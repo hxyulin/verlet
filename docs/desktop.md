@@ -10,6 +10,11 @@ The native window starts with the same [demo target](../crates/verlet-core/src/d
 as the CLI. It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
+**Workspace → Appearance** switches all tabs between **System**, **Light**
+and **Dark**. Verlet starts in **System** each time and follows the OS
+appearance and high contrast settings. Workspace files keep their trace
+colors across themes.
+
 - Use Cmd/Ctrl+F to search the open browser. Try `config.kp` and **Read once**,
   or `sim.counter` and **Plot** to see an exact 64-bit counter.
 - Select a watch name to edit its binding and rate. Choose **Apply**.
@@ -17,6 +22,9 @@ as the CLI. It opens no USB devices. The two plots show fields from one
   A successful edit starts fresh history for that watch and returns to live view.
   Split the signal out of any overlays before switching clocks. A clock
   change clears chart undo history for that tab.
+- The time window menu shows the current span. Choose 1, 2, 5 or 10 seconds.
+  Each watch shows a trend over that span. Trends stay live while the chart
+  is frozen. Amber marks gaps and red marks failed watches.
 - Hover to compare samples. Scroll over a trace to zoom or drag to pan.
   Both actions freeze the view. **Live** resumes following the source.
   Space toggles freeze when a plot has focus.
@@ -117,14 +125,17 @@ their undo history. Creating a transform does not start a watch.
 
 ### Write and edit a formula
 
+Choose **ƒx** on a chart to add a formula there. **Inputs** opens or
+closes the signal list without changing the draft.
+
 1. In the demo, use **Transform → Mean · 100 ms** on the speed trace.
    Leave the name as `smooth` and choose **Add trace**.
 2. Choose **+ Chart → Formula**. Enter `ripple` as the name. Select
    `speed` from the list, type ` - ` and select `smooth`. The picker
    appends each reference and returns focus to the expression.
-3. Check the inferred type, unit and clock. The preview overlays the
-   input and the draft over a snapshot of the current window. Choose
-   **Add chart** to plot the residual.
+3. Check the inferred type, unit and clock. The preview shows the driver
+   above the draft. The two plots share a time window and scale their
+   values independently. Choose **Add chart** to plot the residual.
 4. Click the mean trace and choose **Edit formula**. Change `100ms`
    to `250ms`. Review the affected formulas and charts. **Apply** updates
    them together. **Duplicate** creates a separately named variant.
@@ -133,7 +144,8 @@ The formula name is a stable key. Rename a trace to change its legend.
 To delete an unused definition, choose **+ Chart → Edit** beside its
 name. Remove its placements and dependent references first.
 
-When an expression combines timelines, choose the driver under **Sample at**.
+When an expression combines timelines, choose **Use as driver** on the
+input that sets the sample times. Click another row’s clock to switch drivers.
 Each other input starts on **Exact**. For a value that holds between updates,
 select **Previous** and enter a maximum age such as `15ms`. Check the
 match counts and oldest held value in the preview. In **Measure → More**,

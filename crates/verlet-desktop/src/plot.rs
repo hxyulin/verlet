@@ -1,6 +1,6 @@
 use crate::{
     charts::Side,
-    history::{Event, Events, History, Scalar},
+    history::{Event, Events, History, Sample, Scalar},
 };
 use rxui::{
     CustomElement, CustomPrepare, ElementInfo, UiError,
@@ -147,7 +147,7 @@ impl PartialEq for Series {
 struct Paths {
     series: Vec<Series>,
     window: Window,
-    grid: Color,
+    grid: Option<Color>,
     warning: Color,
 }
 
@@ -184,11 +184,49 @@ pub fn visible(data: &History, window: Window) -> Events<'_> {
     events.slice(first..end)
 }
 
+/// Use the same time span for all watch rows, ending at each reader's
+/// latest event. These values keep advancing when the chart is frozen.
+pub fn trend(
+    snapshot: &crate::model::Snapshot,
+    span: u64,
+    ink: Color,
+    warning: Color,
+) -> rxui::Element {
+    let Some(last) = snapshot.events.last() else {
+        return rxui::row();
+    };
+    let window = Window::new(crate::reader::time(last), span.max(1), 0);
+    let series = Series {
+        data: History::Raw(snapshot.clone()),
+        ink,
+        side: Side::Left,
+        step: matches!(
+            Event::from(last).sample().map(|s| s.value),
+            Some(Scalar::Bool(_))
+        ),
+    };
+    let plot = Plot::new(vec![series], window, None, warning, None);
+    rxui::custom(plot)
+        .height(18.)
+        .clip()
+        .accessibility_hidden(true)
+}
+
 impl Plot {
+    pub fn endpoints(&self) -> impl Iterator<Item = (Sample, Color)> {
+        self.paths.series.iter().filter_map(|s| {
+            let end = visible(&s.data, self.paths.window)
+                .iter()
+                .next_back()?
+                .finite()?;
+            Some((end, s.ink))
+        })
+    }
+
     pub fn new(
         series: Vec<Series>,
         window: Window,
-        grid: Color,
+        grid: impl Into<Option<Color>>,
         warning: Color,
         cursor: Option<f64>,
     ) -> Self {
@@ -206,7 +244,7 @@ impl Plot {
             paths: Paths {
                 series,
                 window,
-                grid,
+                grid: grid.into(),
                 warning,
             },
             cursor,
@@ -247,16 +285,23 @@ impl CustomElement for Plot {
         state.prepared = Some((self.paths.clone(), bounds));
         let lines = &mut state.lines;
         lines.clear();
-        for i in 0..=4 {
-            let x = b.x + i as f32 * b.width / 4.;
-            let y = b.y + i as f32 * b.height / 4.;
-            lines.push(LineDraw::new(
-                [x, b.y],
-                [x, b.y + b.height],
-                self.paths.grid,
-            ));
-            lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], self.paths.grid));
-        }
+        let width = if let Some(grid) = self.paths.grid {
+            for i in 0..=4 {
+                let x = b.x + i as f32 * b.width / 4.;
+                let y = b.y + i as f32 * b.height / 4.;
+                lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], grid));
+                lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], grid));
+            }
+            if self.left.base == 0 && self.left.low < 0. && self.left.high > 0. {
+                let y = b.y + b.height * (self.left.high / (self.left.high - self.left.low)) as f32;
+                let mut zero = element.color;
+                zero[3] = if zero[0] > 0.5 { 0.06 } else { 0.20 };
+                lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], zero));
+            }
+            1.8
+        } else {
+            1.2
+        };
         let window = self.paths.window;
         for series in &self.paths.series {
             let axis = match series.side {
@@ -270,12 +315,12 @@ impl CustomElement for Plot {
                     let mut start = prev.unwrap_or(end);
                     if series.step {
                         let corner = [end[0], start[1]];
-                        lines.push(LineDraw::new(start, corner, series.ink).width(1.7));
+                        lines.push(LineDraw::new(start, corner, series.ink).width(width));
                         start = corner;
                     }
                     lines.push(
                         LineDraw::new(start, end, series.ink)
-                            .width(1.8)
+                            .width(width)
                             .cap(LineCap::Round),
                     );
                     prev = Some(end);
@@ -321,8 +366,8 @@ impl CustomElement for Plot {
         let contains = |t| t >= window.start && t <= window.at(1.);
         if let Some(g) = &self.guides {
             let [a, d] = g.at.map(|t| x_at(t.clamp(window.start, window.at(1.))));
-            let mut fill = g.colors[0];
-            fill[3] = 0.11;
+            let mut fill = element.color;
+            fill[3] = if fill[0] > 0.5 { 0.035 } else { 0.085 };
             if a != d {
                 paint.draw_shape(ShapeDraw::rect(
                     Rect::new(a.min(d), b.y, (a - d).abs(), b.height),
@@ -380,6 +425,13 @@ impl CustomElement for Plot {
                 }
             } else if let Some(f) = self.cursor {
                 dot(i, window.at(f), 3.)?;
+            } else if self.paths.grid.is_some()
+                && let Some(sample) = visible(&self.paths.series[i].data, window)
+                    .iter()
+                    .next_back()
+                    .and_then(Event::finite)
+            {
+                dot(i, sample.time_us, 3.)?;
             }
         }
         if let Some(g) = &self.guides {
@@ -571,6 +623,17 @@ mod tests {
             [0.; 4],
             [0.; 4],
             None,
+        );
+        // Only mark the final visible event. Never fall back past a NaN.
+        assert_eq!(
+            plot.endpoints()
+                .map(|(sample, _)| sample.value)
+                .collect::<Vec<_>>(),
+            [
+                Scalar::Integer(i128::from(origin) + 1),
+                Scalar::Integer(i128::from(origin) + 8),
+                Scalar::Single(-100.),
+            ]
         );
         assert_eq!(plot.left.base, i128::from(origin));
         assert_eq!((plot.left.low, plot.left.high), (-3., 9.));

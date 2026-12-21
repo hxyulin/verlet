@@ -30,13 +30,7 @@ impl Playback {
         if playing {
             cx.request_animation_frame();
         }
-        let toolbar = line()
-            .padding_x(16.)
-            .fill_width()
-            .height(36.)
-            .flex_shrink(0.)
-            .child(heading("Replay"))
-            .child(spacer());
+        let toolbar = line().gap(4.).child(heading("Replay"));
         let lanes = Board::Replay(self, pos).view(cx, toolbar);
         let body = if collapsed {
             lanes

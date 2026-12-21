@@ -46,7 +46,7 @@ time_group = "motor_time"
 height = 2
 left = { unit = "rad/s", range = "auto" }
 traces = [
-  { signal = "error", label = "Error", axis = "left", color = "blue" },
-  { signal = "filtered_error", label = "Mean · 100 ms", axis = "left", color = "amber" },
+  { signal = "error", label = "Error", axis = "left", color = "teal" },
+  { signal = "filtered_error", label = "Mean · 100 ms", axis = "left", color = "purple" },
 ]
 measurements = [{ signal = "error", metrics = ["mean", "rms"] }]

@@ -134,6 +134,7 @@ impl Tab {
 }
 
 struct Desk {
+    appearance: rxui::ThemeMode,
     watch_warning: Option<view::WatchWarning>,
     formula: Option<view::Editor>,
     analysis: Option<view::Inspection>,
@@ -159,6 +160,7 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
+            appearance: rxui::ThemeMode::System,
             runtime,
             pump,
             tabs,
@@ -171,8 +173,8 @@ impl Desk {
             opening: None,
             error: None,
             search_focus: FocusHandle::new(),
-            sidebar: SplitPosition::Pixels(232.),
-            console: SplitPosition::Fraction(0.82),
+            sidebar: SplitPosition::Pixels(226.),
+            console: SplitPosition::Fraction(0.79),
             collapsed: false,
         })
     }
@@ -330,6 +332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
     let target = model.clone();
     let app = Application::new()
+        .themes(view::themes())
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {
                 entity.update(cx, |desk, _| desk.refresh());

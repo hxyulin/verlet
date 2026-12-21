@@ -1,3 +1,6 @@
+mod style;
+use style::ink;
+pub(crate) use style::themes;
 mod charts;
 pub(crate) use charts::{Editor, Inspection};
 mod playback;
@@ -11,8 +14,8 @@ use crate::{
 use rxui::{
     ButtonVariant, ChoiceEvent, Element, FontFamily, FontWeight, Icon, IntoElement, Key, KeyInput,
     KeyboardKey, ResizeEvent, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
-    TreeProposal, View, ViewContext, button, choice, column, icon, icon_button, label, rgb8, row,
-    segmented, select_keyed, split_column, split_row,
+    TreeProposal, View, ViewContext, button, choice, column, icon, icon_button, label, row,
+    select_keyed, split_column, split_row,
     taffy::prelude::{AlignItems, JustifyContent},
     text_input, virtual_list, virtual_tree,
 };
@@ -37,6 +40,7 @@ fn heading(text: impl Into<String>) -> Element {
 }
 fn mono(text: impl Into<String>) -> Element {
     label(text)
+        .font_weight(FontWeight::MEDIUM)
         .font_family(FontFamily::Monospace)
         .font_size(12.)
 }
@@ -64,7 +68,10 @@ fn dialog_header() -> Element {
 fn toggle(text: impl Into<String>, selected: bool) -> Element {
     let button = quiet(text).height(25.).padding_x(9.);
     if selected {
-        button.background(C::RowSelected).color(C::Focus)
+        button
+            .background(C::RowSelected)
+            .color(C::Text)
+            .font_weight(FontWeight::SEMIBOLD)
     } else {
         button
     }
@@ -77,27 +84,43 @@ fn dot(color: impl Into<rxui::StyleColor>) -> Element {
         .background(color)
         .flex_shrink(0.)
 }
-fn ink(i: Index, cx: Ui<'_, '_>) -> Color {
-    let dark = cx.theme().color(C::Background)[1] < 0.3;
-    let palette = if dark {
-        [
-            (112, 166, 255),
-            (49, 211, 183),
-            (238, 173, 77),
-            (190, 147, 255),
-            (255, 125, 165),
-        ]
+fn rule() -> Element {
+    row().width(1.).height(16.).background(C::Divider)
+}
+
+fn watch_icon(r: &Row) -> Element {
+    let (mark, color) = if r.failure.is_some() {
+        (Icon::CIRCLE_X, C::Danger)
+    } else if !r.running() {
+        (Icon::SQUARE, C::TextMuted)
+    } else if matches!(r.live.events.last(), Some(WatchEvent::Gap { .. })) {
+        (Icon::TRIANGLE_ALERT, C::Warning)
     } else {
-        [
-            (40, 95, 222),
-            (0, 138, 114),
-            (190, 106, 15),
-            (127, 75, 209),
-            (193, 44, 105),
-        ]
+        (style::SIGNAL.clone(), C::TextMuted)
     };
-    let (r, g, b) = palette[i % palette.len()];
-    rgb8(r, g, b)
+    icon(mark).color(color).size(14., 14.)
+}
+
+fn state_cell(r: &Row) -> Element {
+    let cell = line().width(76.).gap(5.);
+    if r.failure.is_some() {
+        cell.child(watch_icon(r))
+            .child(small("Failed").color(C::Danger))
+    } else if !r.running() {
+        cell.child(watch_icon(r)).child(small("Stopped"))
+    } else {
+        match r.live.events.last() {
+            Some(WatchEvent::Gap { count, .. }) => cell.child(watch_icon(r)).child(grow(
+                small(format!("Gap ×{count}"))
+                    .color(C::Warning)
+                    .text_overflow(TextOverflow::Ellipsis),
+            )),
+            Some(_) => cell
+                .child(dot(C::Success))
+                .child(small("Live").color(C::Text)),
+            None => cell.child(small("Waiting")),
+        }
+    }
 }
 
 fn status(row: &Row) -> String {
@@ -217,26 +240,32 @@ impl WatchWarning {
     }
 }
 
+fn browser_button(cx: Ui<'_, '_>) -> Element {
+    icon_button(Icon::PANEL_LEFT)
+        .accessibility_label("Toggle browser")
+        .key("toggle-browser")
+        .on_click(cx.listener(|app, _, _| app.collapsed = !app.collapsed))
+}
+
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
         let mut top = line()
             .fill_width()
-            .height(40.)
-            .padding_x(10.)
+            .height(48.)
+            .padding_x(14.)
             .background(C::Surface)
             .border_bottom(1.)
             .border_color(C::Divider)
-            .child(
-                icon_button(Icon::PANEL_LEFT)
-                    .accessibility_label("Toggle browser")
-                    .on_click(cx.listener(|app, _, _| app.collapsed = !app.collapsed)),
-            )
+            .child(icon(style::MARK.clone()).size(25., 25.))
             .child(label("Verlet").font_weight(FontWeight::BOLD).font_size(17.))
-            .child(row().width(1.).height(22.).background(C::Divider));
+            .child(label("/").color(C::Border).font_size(19.));
+        if self.collapsed || self.media.selected.is_some() {
+            top = top.child(browser_button(cx));
+        }
         let mut tabs = grow(line().scroll_x());
         for (i, tab) in self.tabs.iter().enumerate() {
             let title = format!(
-                "{}   /   {}",
+                "{}   ·   {}",
                 tab.work
                     .charts
                     .document
@@ -251,7 +280,7 @@ impl View for Desk {
                     } else {
                         C::TextMuted
                     }))
-                    .child(label(title).font_size(12.)),
+                    .child(label(title).font_size(13.).font_weight(FontWeight::MEDIUM)),
             )
             .key(format!("live-{i}"))
             .variant(ButtonVariant::Quiet)
@@ -262,7 +291,7 @@ impl View for Desk {
                 app.refresh();
             }));
             if self.media.selected.is_none() && i == self.current {
-                item = item.background(C::RowSelected);
+                item = item.background(C::RowSelectedInactive).color(C::Text);
             }
             tabs = tabs.child(item);
         }
@@ -275,7 +304,7 @@ impl View for Desk {
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| app.media.selected = Some(i)));
             if self.media.selected == Some(i) {
-                item = item.background(C::RowSelected);
+                item = item.background(C::RowSelectedInactive).color(C::Text);
             }
             tabs = tabs.child(item);
         }
@@ -283,6 +312,7 @@ impl View for Desk {
             .child(tabs)
             .child(
                 quiet("Workspace")
+                    .leading_icon(Icon::SETTINGS)
                     .key("workspace")
                     .disabled(self.opening.is_some())
                     .on_click(cx.listener(|app, _, _| app.dashboard.open = true)),
@@ -293,6 +323,7 @@ impl View for Desk {
                 } else {
                     "Open MCAP"
                 })
+                .leading_icon(Icon::FOLDER_OPEN)
                 .key("open-file")
                 .disabled(self.opening.is_some())
                 .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
@@ -300,7 +331,8 @@ impl View for Desk {
         #[cfg(any(feature = "mock", test))]
         {
             top = top.child(
-                button(line().child(icon(Icon::PLUS)).child(label("Demo")))
+                quiet("Demo")
+                    .leading_icon(Icon::PLUS)
                     .key("new")
                     .disabled(self.opening.is_some())
                     .on_click(cx.listener(|app, _, cx| app.open(cx))),
@@ -361,12 +393,17 @@ impl View for Desk {
             let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
             if self.media.job.is_none() {
                 top = top.child(
-                    button(line().child(dot(C::Danger)).child(label("Record")))
-                        .key("record")
-                        .disabled(!tab.connected || !tab.work.rows.iter().any(Row::running))
-                        .on_click(cx.listener(|app, _, cx| {
-                            app.request_watch_action(WatchAction::Record, cx)
-                        })),
+                    button(
+                        line()
+                            .gap(6.)
+                            .child(row().size(10., 10.).radius(5.).border(1.5, C::Text))
+                            .child(label("Record")),
+                    )
+                    .key("record")
+                    .disabled(!tab.connected || !tab.work.rows.iter().any(Row::running))
+                    .on_click(
+                        cx.listener(|app, _, cx| app.request_watch_action(WatchAction::Record, cx)),
+                    ),
                 );
             }
             top = top
@@ -408,10 +445,11 @@ impl View for Desk {
                 );
             }
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
+            let target = tab.work.session.target().id.as_str();
             let state = if tab.connected {
-                "Mock"
+                target.to_owned()
             } else {
-                "Disconnected"
+                format!("{target} · Disconnected")
             };
             let mut bottom = line()
                 .height(26.)
@@ -421,7 +459,37 @@ impl View for Desk {
                 .border_top(1.)
                 .border_color(C::Divider)
                 .child(small(state))
-                .child(small(format!("·   {active} active")));
+                .child(rule())
+                .child(small(format!("{active} active")));
+            let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
+            let gaps = tab
+                .work
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.running() && matches!(r.live.events.last(), Some(WatchEvent::Gap { .. }))
+                })
+                .count();
+            if gaps > 0 {
+                bottom = bottom
+                    .child(icon(Icon::TRIANGLE_ALERT).size(13., 13.).color(C::Warning))
+                    .child(
+                        small(format!(
+                            "{gaps} {}",
+                            if gaps == 1 {
+                                "watch with gaps"
+                            } else {
+                                "watches with gaps"
+                            }
+                        ))
+                        .color(C::Warning),
+                    );
+            }
+            if failed > 0 {
+                bottom = bottom
+                    .child(icon(Icon::CIRCLE_X).size(13., 13.).color(C::Danger))
+                    .child(small(format!("{failed} failed")).color(C::Danger));
+            }
             if let Some(error) = self.error.as_ref().or(tab.error.as_ref()) {
                 bottom = bottom.child(grow(label(error.clone()).font_size(12.).color(C::Danger)));
             } else if let Some(job) = self.media.job.as_ref().filter(|j| j.session == sid) {
@@ -434,11 +502,17 @@ impl View for Desk {
                     small(message.clone()).text_overflow(TextOverflow::Ellipsis),
                 ));
             } else {
-                bottom = bottom.child(spacer()).child(small(if tab.work.frozen {
-                    "View frozen   ·   Latest values continue updating"
+                bottom = bottom.child(spacer());
+                if tab.work.frozen {
+                    bottom = bottom
+                        .child(icon(Icon::PAUSE).size(13., 13.).color(C::Focus))
+                        .child(small("Frozen").color(C::Focus))
+                        .child(small("Latest values continue updating"));
                 } else {
-                    "Scroll to zoom   ·   Drag to pan   ·   Space to freeze"
-                }));
+                    bottom = bottom.child(small(
+                        "Scroll to zoom   ·   Drag to pan   ·   Space to freeze",
+                    ));
+                }
             }
             root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
                 if app.watch_warning.is_none() && app.formula.is_none() && app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
@@ -469,7 +543,7 @@ impl View for Desk {
 
 impl Tab {
     fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
-        let height = 21.;
+        let height = 24.;
         let change = cx.listener(move |app, proposal: &TreeProposal, cx| {
             let tab = app.active();
             if proposal
@@ -490,20 +564,27 @@ impl Tab {
             cx,
             change,
             |_, node, _| {
-                let mut content = line();
-                if let Key::Integer(i) = node.key
-                    && let Some(r) = self.work.row(i as usize)
-                {
-                    content = content.child(dot(if r.running() {
-                        ink(i as usize, cx)
-                    } else {
-                        cx.theme().color(C::TextMuted)
-                    }));
+                let Key::Integer(i) = node.key else {
+                    return small(node.label.clone());
+                };
+                let index = i as usize;
+                let name = label(node.label.clone())
+                    .font_size(13.)
+                    .text_overflow(TextOverflow::Ellipsis);
+                let Some(signal) = &self.work.nodes[index].signal else {
+                    return line()
+                        .gap(5.)
+                        .child(icon(Icon::FOLDER).size(14., 14.).color(C::TextMuted))
+                        .child(grow(name.font_weight(FontWeight::SEMIBOLD)));
+                };
+                let mut item = line().fill_width().gap(6.).padding_right(19.);
+                if let Some(r) = self.work.row(index) {
+                    item = item.child(watch_icon(r));
                 }
-                content.child(
-                    label(node.label.clone())
-                        .font_size(13.)
-                        .text_overflow(TextOverflow::Ellipsis),
+                item.child(grow(name)).child(
+                    mono(signal.descriptor.ty.to_string())
+                        .font_size(11.)
+                        .color(C::TextMuted),
                 )
             },
         )
@@ -523,11 +604,17 @@ impl Tab {
                     .padding(10.)
                     .gap(6.)
                     .fill_width()
-                    .child(heading("Capabilities"))
+                    .child(
+                        line()
+                            .fill_width()
+                            .child(heading("Signals"))
+                            .child(spacer())
+                            .child(browser_button(cx)),
+                    )
                     .child(
                         text_input(self.search.clone())
                             .key("search")
-                            .placeholder("Search signals")
+                            .placeholder("Find signal")
                             .accessibility_label("Search signals")
                             .focus_handle(focus)
                             .fill_width()
@@ -545,35 +632,46 @@ impl Tab {
     fn inspector(&self, cx: Ui<'_, '_>) -> Element {
         let mut pane = column()
             .fill_width()
-            .gap(5.)
-            .padding(10.)
+            .gap(8.)
+            .padding(12.)
             .border_top(1.)
             .border_color(C::Divider);
         let Some(index) = self.selected else {
             return pane.child(small("Select a signal to inspect it."));
         };
         let node = &self.work.nodes[index];
-        pane = pane.child(heading(node.path.clone()).selectable(true));
+        let name = heading(node.path.clone()).selectable(true);
         let Some(signal) = &node.signal else {
-            return pane.child(small("Expand to select a field."));
+            return pane.child(name).child(small("Expand to select a field."));
         };
         let unit = signal
             .descriptor
             .unit
             .as_ref()
-            .map(|u| format!("  ·  {u}"))
+            .map(|u| format!(" · {u}"))
             .unwrap_or_default();
         let meta = format!("{}{unit}", signal.descriptor.ty);
-        let mut summary = line().child(mono(meta)).child(spacer());
+        let mut summary = line()
+            .fill_width()
+            .gap(4.)
+            .child(
+                small("Inspector")
+                    .font_size(11.)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(spacer())
+            .child(mono(meta).font_size(11.).color(C::TextMuted));
         if signal.readable {
             summary = summary.child(
                 quiet("Read once")
+                    .padding_x(1.)
+                    .font_size(11.)
                     .key("read")
                     .disabled(!self.connected || self.read_task.is_some())
                     .on_click(cx.listener(move |app, _, cx| app.read(index, cx))),
             );
         }
-        pane = pane.child(summary);
+        pane = pane.child(summary).child(name);
         if let Some(limits) = signal.descriptor.limits {
             pane = pane.child(small(match limits {
                 Limits::F32(min, max) => format!("Range   {min} to {max}"),
@@ -640,7 +738,12 @@ impl Tab {
                 row.acquisition, row.clock
             )));
             if let Some(error) = &row.failure {
-                pane = pane.child(small(error.clone()).color(C::Danger));
+                pane = pane.child(
+                    line()
+                        .gap(4.)
+                        .child(watch_icon(row))
+                        .child(grow(small(error.clone()).color(C::Danger))),
+                );
             }
         }
         let action = match self.work.row(index) {
@@ -658,7 +761,7 @@ impl Tab {
                         .on_click(cx.listener(move |app, _, _| app.watch(index, false))),
                 )
                 .child(
-                    grow(button("Plot"))
+                    grow(button("Plot").leading_icon(style::CHART.clone()))
                         .key("plot")
                         .variant(ButtonVariant::Primary)
                         .disabled(!self.connected)
@@ -671,23 +774,34 @@ impl Tab {
 impl Tab {
     fn table(&self, cx: Ui<'_, '_>) -> Element {
         let header = line()
+            .gap(6.)
             .fill_width()
-            .height(26.)
+            .height(34.)
             .padding_left(10.)
             .padding_right(22.)
             .child(heading("Watches"))
-            .child(small(self.work.rows.len().to_string()))
+            .child(
+                small(self.work.rows.len().to_string())
+                    .padding_x(5.)
+                    .background(C::RowSelectedInactive)
+                    .radius(4.),
+            )
             .child(spacer())
+            .child(rxui::tooltip(
+                cx,
+                small("Trend").width_percent(0.08).max_width(84.),
+                "Latest samples over the plot time span. Each watch has its own scale.",
+            ))
             .child(
                 small("Latest")
-                    .width(174.)
+                    .width(153.)
                     .padding_right(8.)
                     .text_align(TextAlign::Right),
             )
             .child(small("Type").width(32.))
             .child(small("Binding").width(63.))
             .child(small("Rate").width(51.))
-            .child(small("State").width(52.))
+            .child(small("State").width(76.))
             .child(row().width(74.));
         let table = virtual_list(self.work.rows.len(), 28., &self.table, cx, |i| {
             let r = &self.work.rows[i];
@@ -703,40 +817,58 @@ impl Tab {
                 _ => "—".into(),
             };
             let mut item = line()
+                .gap(6.)
                 .fill_width()
                 .padding_x(10.)
                 .key(idx)
                 .border_top(1.)
                 .border_color(C::Divider);
             if self.selected == Some(idx) {
-                item = item.background(C::RowSelectedInactive);
+                item = item.background(C::RowSelectedInactive).radius(4.);
             }
             item.child(grow(
-                line().gap(4.).child(dot(ink(idx, cx))).child(
-                    grow(
-                        quiet(node.path.clone())
-                            .padding_x(2.)
-                            .height(24.)
-                            .color(C::Text),
+                line()
+                    .gap(5.)
+                    .child(
+                        icon(style::SIGNAL.clone())
+                            .size(14., 14.)
+                            .color(C::TextMuted),
                     )
-                    .key(format!("inspect-{idx}"))
-                    .text_align(TextAlign::Left)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .on_click(cx.listener(move |app, _, _| {
-                        app.collapsed = false;
-                        let tab = app.active();
-                        if !tab.search.is_empty() {
-                            tab.filter(String::new());
-                        }
-                        tab.tree
-                            .set_expanded((0..tab.work.nodes.len()).map(Key::from));
-                        tab.select(idx);
-                    })),
-                ),
+                    .child(
+                        grow(
+                            quiet(node.path.clone())
+                                .padding_x(2.)
+                                .height(24.)
+                                .color(C::Text),
+                        )
+                        .key(format!("inspect-{idx}"))
+                        .text_align(TextAlign::Left)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .on_click(cx.listener(move |app, _, _| {
+                            app.collapsed = false;
+                            let tab = app.active();
+                            if !tab.search.is_empty() {
+                                tab.filter(String::new());
+                            }
+                            tab.tree
+                                .set_expanded((0..tab.work.nodes.len()).map(Key::from));
+                            tab.select(idx);
+                        })),
+                    ),
             ))
             .child(
+                crate::plot::trend(
+                    &r.live,
+                    self.work.span,
+                    cx.theme().color(C::TextMuted),
+                    cx.theme().color(C::Warning),
+                )
+                .width_percent(0.08)
+                .max_width(84.),
+            )
+            .child(
                 mono(value)
-                    .width(174.)
+                    .width(153.)
                     .padding_right(8.)
                     .text_align(TextAlign::Right)
                     .selectable(true),
@@ -744,20 +876,11 @@ impl Tab {
             .child(small(desc.ty.to_string()).width(32.))
             .child(small(r.binding.to_string()).width(63.))
             .child(small(format!("{} Hz", r.options.rate_hz)).width(51.))
-            .child(
-                small(status(r))
-                    .width(52.)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .color(if r.failure.is_some() {
-                        C::Danger
-                    } else if !r.running() {
-                        C::TextMuted
-                    } else if matches!(r.live.events.last(), Some(WatchEvent::Gap { .. })) {
-                        C::Warning
-                    } else {
-                        C::Success
-                    }),
-            )
+            .child(rxui::tooltip(
+                cx,
+                state_cell(r).key(format!("state-{idx}")),
+                r.failure.clone().unwrap_or_else(|| status(r)),
+            ))
             .child(
                 line()
                     .width(74.)
@@ -818,27 +941,29 @@ impl Tab {
 
     fn plots(&self, cx: Ui<'_, '_>) -> Element {
         let work = &self.work;
+        let presets = [1_000_000u64, 2_000_000, 5_000_000, 10_000_000];
+        let mut range = select_keyed(cx, "time-window")
+            .accessibility_label("Time window")
+            .options(presets.map(|span| choice(span, format!("{} s", span / 1_000_000))));
+        if !presets.contains(&work.span) {
+            range = range.option(choice(
+                work.span,
+                crate::view::charts::span_label(work.span),
+            ));
+        }
         let toolbar = line()
-            .padding_x(12.)
-            .fill_width()
-            .height(36.)
+            .gap(3.)
             .flex_shrink(0.)
-            .child(heading(if work.frozen { "Frozen" } else { "Plots" }))
-            .child(spacer())
-            .child(
-                segmented()
-                    .accessibility_label("Time window")
-                    .options([1u64, 2, 5, 10].map(|s| choice(s * 1_000_000, format!("{s} s"))))
-                    .selected(work.span)
-                    .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
-                        if let Key::Integer(span) = e.key {
-                            let w = &mut app.active().work;
-                            w.span = span as u64;
-                            w.host_offset = 0;
-                            w.target_offset = 0;
-                        }
-                    })),
-            )
+            .child(range.width(96.).selected(work.span).on_change(cx.listener(
+                |app, e: &ChoiceEvent, _| {
+                    if let Key::Integer(span) = e.key {
+                        let w = &mut app.active().work;
+                        w.span = span as u64;
+                        w.host_offset = 0;
+                        w.target_offset = 0;
+                    }
+                },
+            )))
             .child(
                 button(
                     line()
@@ -846,12 +971,12 @@ impl Tab {
                         .child(icon(if work.frozen { Icon::PLAY } else { Icon::PAUSE }))
                         .child(label(if work.frozen { "Live" } else { "Freeze" })),
                 )
-                .width(86.)
+                .padding_x(7.)
                 .key("freeze")
                 .variant(if work.frozen {
                     ButtonVariant::Primary
                 } else {
-                    ButtonVariant::Default
+                    ButtonVariant::Quiet
                 })
                 .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze())),
             );

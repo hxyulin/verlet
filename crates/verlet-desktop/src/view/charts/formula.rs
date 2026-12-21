@@ -5,13 +5,14 @@ use super::{
     Board, C, ChartId, Desk, Event, History, Plot, Series, Side, SignalId, Ui, Window, grow,
     heading, ink, line, mono, quiet, small, spacer, visible,
 };
+use crate::view::style;
 use crate::{
     charts::{Definition, Inputs, Plan},
     workspace::Active,
 };
 use rxui::{
-    ButtonVariant, Context, IntoElement, Overlay, Task, TextChangeEvent, TextOverflow, column,
-    custom, modal, text_input,
+    ButtonVariant, Context, Element, Icon, IntoElement, Overlay, Task, TextChangeEvent,
+    TextOverflow, column, custom, icon, icon_button, modal, text_input,
 };
 use std::sync::Arc;
 use verlet_core::{ScalarType, Type};
@@ -76,6 +77,7 @@ pub(crate) struct Editor {
     inputs: Inputs,
     choices: Vec<(String, String)>,
     query: String,
+    picking: bool,
     focus: rxui::FocusHandle,
     insertion: usize,
     draft: Definition,
@@ -183,6 +185,7 @@ impl Desk {
             inputs,
             choices,
             query: String::new(),
+            picking: draft.expression.is_empty(),
             focus: rxui::FocusHandle::new(),
             insertion: 0,
             editing: draft.id != charts.next_formula(),
@@ -343,16 +346,28 @@ impl Editor {
             "New formula"
         };
         let mut header = crate::view::dialog_header()
+            .child(icon(style::FORMULA.clone()).size(19., 19.))
             .child(heading(title).font_size(16.))
             .child(spacer());
         if self.editing {
             header = header.child(
                 quiet("Duplicate")
+                    .leading_icon(Icon::COPY)
                     .key("duplicate-formula")
                     .on_click(cx.listener(|app, _, cx| app.duplicate_formula(cx))),
             );
         }
-        let mut body = column().fill_width().padding(14.).gap(10.).child(header);
+        header = header.child(
+            icon_button(Icon::X)
+                .accessibility_label("Close formula")
+                .on_click(cx.listener(|app, _, _| app.formula = None)),
+        );
+        let mut body = column()
+            .fill_width()
+            .padding_x(14.)
+            .padding_y(6.)
+            .gap(10.)
+            .child(header);
         let name = if self.editing {
             mono(self.draft.key.clone())
                 .color(C::Focus)
@@ -370,11 +385,12 @@ impl Editor {
         body = body.child(
             line()
                 .fill_width()
-                .child(name.width(144.))
+                .child(name.width(126.))
                 .child(mono("="))
                 .child(grow(
                     text_input(self.draft.expression.clone())
                         .font_family(rxui::FontFamily::Monospace)
+                        .font_size(14.)
                         .key("formula-expression")
                         .focus_handle(self.focus.clone())
                         .text_editing_identity(rxui::TextEditingIdentity::new(self.insertion, 0))
@@ -382,8 +398,90 @@ impl Editor {
                         .on_change(cx.listener(|app, e: &TextChangeEvent, cx| {
                             app.change_formula(|d| d.draft.expression = e.value.clone(), cx)
                         })),
-                )),
+                ))
+                .child(
+                    crate::view::toggle("Inputs", self.picking)
+                        .leading_icon(Icon::PLUS)
+                        .key("formula-inputs")
+                        .on_click(cx.listener(|app, _, _| {
+                            if let Some(d) = &mut app.formula {
+                                d.picking = !d.picking;
+                                d.relayout.set(true);
+                            }
+                        })),
+                ),
         );
+        let mut main = line().fill_width().height(326.).gap(14.);
+        if self.picking {
+            main = main
+                .child(self.picker(cx))
+                .child(rxui::row().width(1.).fill_height().background(C::Divider));
+        }
+        let mut right = grow(column().key("formula-content").fill_height().gap(8.));
+        if let Some(controls) = self.sampling.view(cx, &self.choices) {
+            right = right.child(controls);
+        }
+        body = body.child(main.child(right.child(self.preview_area(cx))));
+        let mut actions = line()
+            .key("formula-actions")
+            .fill_width()
+            .border_top(1.)
+            .border_color(C::Divider)
+            .height(48.);
+        if !self.uses.is_empty() {
+            let uses = format!("Used by {}", self.uses.join(", "));
+            actions = actions.child(rxui::tooltip(
+                cx,
+                grow(small(&uses).text_overflow(TextOverflow::Ellipsis)).key("formula-uses"),
+                uses,
+            ));
+        } else {
+            if self.editing {
+                actions = actions.child(
+                    quiet("Delete")
+                        .key("delete-formula")
+                        .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Delete))),
+                );
+            }
+            actions = actions.child(spacer());
+        }
+        actions = actions.child(
+            quiet("Cancel")
+                .key("cancel-formula")
+                .on_click(cx.listener(|app, _, _| app.formula = None)),
+        );
+        if self.to.is_some() {
+            actions = actions.child(
+                quiet("New chart")
+                    .key("formula-separate")
+                    .disabled(self.plan.is_none())
+                    .on_click(cx.listener(|app, _, _| {
+                        app.apply_formula(Action::Separate);
+                    })),
+            );
+        }
+        let action = if self.editing {
+            "Apply"
+        } else if self.to.is_some() {
+            "Add trace"
+        } else {
+            "Add chart"
+        };
+        actions = actions.child(
+            quiet(action)
+                .width(86.)
+                .key("apply-formula")
+                .variant(ButtonVariant::Primary)
+                .disabled(self.plan.is_none())
+                .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Apply))),
+        );
+        modal(body.child(actions))
+            .width(if self.picking { 912. } else { 750. })
+            .key("formula-editor")
+            .on_dismiss(cx.listener(|app, _, _| app.formula = None))
+    }
+
+    fn picker(&self, cx: Ui<'_, '_>) -> Element {
         let query = self.query.to_lowercase();
         let mut list = grow(column().fill_width().scroll_y());
         for (key, path) in self
@@ -422,8 +520,8 @@ impl Editor {
                 })),
             );
         }
-        let inputs = column()
-            .width(246.)
+        column()
+            .width(218.)
             .fill_height()
             .gap(4.)
             .child(
@@ -437,17 +535,14 @@ impl Editor {
                         }
                     })),
             )
-            .child(list);
-        let mut right = grow(column().fill_height().gap(8.));
-        if let Some(controls) = self.sampling.view(cx) {
-            right = right.child(controls);
-        }
+            .child(list)
+    }
+
+    fn preview_area(&self, cx: Ui<'_, '_>) -> Element {
         let mut area = grow(column())
             .key("preview-area")
             .fill_width()
-            .padding(10.)
-            .background(C::Background)
-            .radius(5.)
+            .padding_y(4.)
             .gap(6.);
         if let Some(plan) = &self.plan {
             let meta = plan.program.output(&self.draft.key).unwrap();
@@ -462,48 +557,94 @@ impl Editor {
                 .map_or("unit unknown".to_owned(), ToString::to_string);
             let mut info = line()
                 .fill_width()
+                .child(heading("Preview"))
                 .child(small(format!(
                     "{kind}  ·  {unit}  ·  {} clock",
                     input.clock
                 )))
                 .child(spacer());
             if let Some(p) = &self.preview {
-                let same = meta.unit.is_some() && input.descriptor.unit == meta.unit;
-                let series = vec![
-                    Series {
-                        data: p.raw.clone(),
-                        ink: ink(0, cx),
-                        side: Side::Left,
-                        step: false,
-                    },
-                    Series {
-                        data: p.result.clone(),
-                        ink: ink(1, cx),
-                        side: if same { Side::Left } else { Side::Right },
-                        step: false,
-                    },
-                ];
-                info = info
-                    .child(
-                        small(meta.driver.clone())
-                            .max_width(128.)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(ink(0, cx)),
-                    )
-                    .child(
-                        small(format!("{} · {}", self.draft.key, p.status))
-                            .max_width(248.)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .color(ink(1, cx)),
+                info = info.child(small(format!(
+                    "{:.3} – {:.3} s",
+                    p.window.start as f64 / 1e6,
+                    p.window.at(1.) as f64 / 1e6
+                )));
+                let input_unit = input
+                    .descriptor
+                    .unit
+                    .as_ref()
+                    .map_or_else(|| "?".to_owned(), ToString::to_string);
+                let mut plots = grow(
+                    column()
+                        .fill_width()
+                        .padding(8.)
+                        .gap(4.)
+                        .background(C::Background)
+                        .border(1., C::Divider)
+                        .radius(7.),
+                )
+                .key("formula-preview");
+                // Both lanes share the exact source window, but have independent ranges.
+                for (name, data, color, units) in [
+                    (&meta.driver, &p.raw, ink(1, cx), input_unit),
+                    (&self.draft.key, &p.result, ink(3, cx), unit),
+                ] {
+                    let plot = Plot::new(
+                        vec![Series {
+                            data: data.clone(),
+                            ink: color,
+                            side: Side::Left,
+                            step: false,
+                        }],
+                        p.window,
+                        cx.theme().color(C::Divider),
+                        cx.theme().color(C::Warning),
+                        None,
                     );
-                let plot = Plot::new(
-                    series,
-                    p.window,
-                    cx.theme().color(C::Divider),
-                    cx.theme().color(C::Warning),
-                    None,
-                );
-                area = area.child(info);
+                    let axis = plot.left;
+                    let mut title = column()
+                        .width(110.)
+                        .gap(2.)
+                        .child(
+                            mono(name)
+                                .color(color)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        )
+                        .child(
+                            small(units)
+                                .font_size(11.)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        );
+                    if axis.base != 0 {
+                        title = title.child(
+                            small(format!("Δ from {}", axis.base))
+                                .font_size(11.)
+                                .text_overflow(TextOverflow::Ellipsis),
+                        );
+                    }
+                    plots = plots.child(
+                        grow(line().fill_width())
+                            .child(title)
+                            .child(grow(custom(plot)).fill_height().clip())
+                            .child(
+                                column()
+                                    .width(72.)
+                                    .fill_height()
+                                    .justify_content(
+                                        rxui::taffy::prelude::JustifyContent::SPACE_BETWEEN,
+                                    )
+                                    .children([axis.high, axis.low].map(|v| {
+                                        mono(super::tick(v))
+                                            .color(C::TextMuted)
+                                            .text_align(rxui::TextAlign::Right)
+                                    })),
+                            ),
+                    );
+                }
+                area = area
+                    .child(info)
+                    .child(plots)
+                    .child(small(&p.status).color(C::Text));
                 if !p.alignment.is_empty() {
                     let mut summary = column()
                         .key("alignment-summary")
@@ -515,11 +656,6 @@ impl Editor {
                     }
                     area = area.child(summary);
                 }
-                area = area.child(
-                    grow(custom(plot).key("formula-preview"))
-                        .fill_width()
-                        .clip(),
-                );
             } else {
                 area = area.child(info);
                 if self.task.is_some() {
@@ -537,70 +673,11 @@ impl Editor {
                     .child(small(error.clone()).color(C::Danger)),
             );
         }
-        body = body.child(
-            line()
-                .fill_width()
-                .height(272.)
-                .gap(14.)
-                .child(inputs)
-                .child(rxui::row().width(1.).fill_height().background(C::Border))
-                .child(right.child(area)),
-        );
-        if !self.uses.is_empty() {
-            body = body.child(
-                column()
-                    .fill_width()
-                    .max_height(48.)
-                    .scroll_y()
-                    .child(small(format!("Used by {}", self.uses.join(", ")))),
-            );
+        if self.draft.expression.trim().is_empty() {
+            area = area.child(small(
+                "Choose an input or enter an expression to preview it.",
+            ));
         }
-        let mut actions = line()
-            .key("formula-actions")
-            .fill_width()
-            .border_top(1.)
-            .border_color(C::Border)
-            .height(42.);
-        if self.editing {
-            actions = actions.child(
-                quiet("Delete")
-                    .key("delete-formula")
-                    .disabled(!self.uses.is_empty())
-                    .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Delete))),
-            );
-        }
-        actions = actions.child(spacer()).child(
-            quiet("Cancel")
-                .key("cancel-formula")
-                .on_click(cx.listener(|app, _, _| app.formula = None)),
-        );
-        if self.to.is_some() {
-            actions = actions.child(
-                quiet("New chart")
-                    .key("formula-separate")
-                    .disabled(self.plan.is_none())
-                    .on_click(cx.listener(|app, _, _| {
-                        app.apply_formula(Action::Separate);
-                    })),
-            );
-        }
-        let action = if self.editing {
-            "Apply"
-        } else if self.to.is_some() {
-            "Add trace"
-        } else {
-            "Add chart"
-        };
-        actions = actions.child(
-            quiet(action)
-                .key("apply-formula")
-                .variant(ButtonVariant::Primary)
-                .disabled(self.plan.is_none())
-                .on_click(cx.listener(|app, _, _| app.apply_formula(Action::Apply))),
-        );
-        modal(body.child(actions))
-            .width(816.)
-            .key("formula-editor")
-            .on_dismiss(cx.listener(|app, _, _| app.formula = None))
+        area
     }
 }

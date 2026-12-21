@@ -5,7 +5,9 @@ pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;
 mod menus;
-use super::{C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, status};
+use super::{
+    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style,
+};
 use crate::{
     Desk,
     charts::{Chart, ChartId, Charts, Edit, Menu, Side, SignalId, Trace},
@@ -19,7 +21,7 @@ use crate::{
 pub(crate) use formula::Editor;
 use rxui::{
     AnchorHandle, ButtonVariant, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey,
-    PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, custom,
+    PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, custom, icon,
     icon_button, row, taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
@@ -163,6 +165,8 @@ impl<'a> Board<'a> {
         let toolbar = toolbar
             .child(
                 quiet(if measuring { "Done" } else { "Measure" })
+                    .leading_icon(style::MEASURE.clone())
+                    .padding_x(5.)
                     .key("measure")
                     .disabled(!measuring && book.list().is_empty())
                     .on_click(cx.listener(move |app, _, _| {
@@ -189,7 +193,7 @@ impl<'a> Board<'a> {
                 cx,
                 &anchor,
                 Menu::Add(None),
-                quiet("+ Chart").key("add-chart"),
+                quiet("+ Chart").padding_x(5.).key("add-chart"),
             ));
         let mut stack = grow(
             column()
@@ -206,6 +210,22 @@ impl<'a> Board<'a> {
                 .child(heading("No charts"))
                 .child(small("Choose + Chart or plot a signal from the browser."));
         }
+        // A stack has one shared time control. A single chart can host it directly.
+        let (mut inline, mut root) = if self.shown().count() == 1 && matches!(self, Self::Live(_)) {
+            (Some(toolbar), panel())
+        } else {
+            (
+                None,
+                panel().child(
+                    line()
+                        .fill_width()
+                        .height(38.)
+                        .padding_x(12.)
+                        .child(spacer())
+                        .child(toolbar),
+                ),
+            )
+        };
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
         let mut target = None;
@@ -215,9 +235,9 @@ impl<'a> Board<'a> {
                 ClockSource::Target => &mut target,
             };
             let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
-            stack = stack.child(self.chart(cx, c, view, right, &anchor));
+            stack = stack.child(self.chart(cx, c, view, right, &anchor, inline.take()));
         }
-        let mut root = panel().child(toolbar);
+
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
             root = root.child(small(error.clone()).padding_x(16.).color(C::Danger));
         }
@@ -241,6 +261,7 @@ impl<'a> Board<'a> {
         view: Viewport,
         right: bool,
         anchor: &AnchorHandle,
+        toolbar: Option<Element>,
     ) -> Element {
         let id = c.id;
         let clock = c.clock;
@@ -258,8 +279,21 @@ impl<'a> Board<'a> {
                 .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
         });
         let dual = c.axis(Side::Right).is_some();
-        let mut legend = grow(line().height(28.).gap(12.).scroll_x());
+        let mut legend = grow(line().height(28.).gap(8.).scroll_x());
         let mut series = Vec::new();
+        let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
+        let mut readout = hover
+            .filter(|_| self.charts().selection.is_none() && compact)
+            .map(|x| {
+                column()
+                    .gap(4.)
+                    .padding(8.)
+                    .radius(7.)
+                    .background(C::Raised)
+                    .border(1., C::Border)
+                    .elevation(rxui::Elevation::Popover)
+                    .child(small(format!("{} µs", window.at(x))))
+            });
         for t in &c.traces {
             let signal = t.signal;
             if let Some((driver, reason)) = self.charts().missing(signal) {
@@ -346,7 +380,14 @@ impl<'a> Board<'a> {
                 && let Some(r) = w.row(self.driver(signal))
                 && !r.running()
             {
-                note = Some(status(r));
+                note = Some((
+                    status(r),
+                    if r.failure.is_some() {
+                        C::Danger
+                    } else {
+                        C::TextMuted
+                    },
+                ));
             }
             if shown {
                 let data = self.history(signal, window);
@@ -376,20 +417,20 @@ impl<'a> Board<'a> {
                     }
                     Some(Event::Gap { count, reason, .. }) => {
                         detail.push_str(&format!(" · {reason}"));
-                        Some(format!("Gap ×{count}"))
+                        Some((format!("Gap ×{count}"), C::Warning))
                     }
-                    Some(Event::WarmingUp { .. }) => Some("Warming up".into()),
+                    Some(Event::WarmingUp { .. }) => Some(("Warming up".into(), C::TextMuted)),
                     Some(Event::Invalid { reason, .. }) => {
                         detail.push_str(&format!(" · {reason}"));
-                        Some("Invalid".into())
+                        Some(("Invalid".into(), C::Warning))
                     }
-                    None if waiting.is_some() => Some("Waiting".into()),
+                    None if waiting.is_some() => Some(("Waiting".into(), C::TextMuted)),
                     None if matches!(signal, SignalId::Derived(_))
                         && self.charts().calculated(signal).is_none() =>
                     {
-                        Some("Calculating…".into())
+                        Some(("Calculating…".into(), C::TextMuted))
                     }
-                    None => Some("—".into()),
+                    None => Some(("—".into(), C::TextMuted)),
                 };
                 note = note.or(state);
                 if let Some(waiting) = waiting {
@@ -397,13 +438,29 @@ impl<'a> Board<'a> {
                 }
                 if incomplete > 0 {
                     detail.push_str(&format!(" · {incomplete} incomplete"));
-                    note.get_or_insert_with(|| format!("{incomplete} incomplete"));
+                    note.get_or_insert_with(|| (format!("{incomplete} incomplete"), C::Warning));
                 }
                 entry = entry.child(rxui::tooltip(cx, name_button, detail));
                 if hover.is_some()
                     && let Some(Event::Sample(v)) = event
                 {
-                    entry = entry.child(mono(crate::measure::compact(v.value)).color(color));
+                    let value = mono(crate::measure::compact(v.value)).color(color);
+                    if let Some(panel) = readout.take() {
+                        readout = Some(
+                            panel.child(
+                                line()
+                                    .child(
+                                        small(name)
+                                            .color(color)
+                                            .max_width(100.)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    )
+                                    .child(value),
+                            ),
+                        );
+                    } else {
+                        entry = entry.child(value);
+                    }
                 }
                 series.push(Series {
                     data,
@@ -414,8 +471,8 @@ impl<'a> Board<'a> {
             } else {
                 entry = entry.child(rxui::tooltip(cx, name_button, format!("{detail} · Hidden")));
             }
-            if let Some(note) = note {
-                entry = entry.child(small(note).color(C::Warning));
+            if let Some((note, tone)) = note {
+                entry = entry.child(small(note).color(tone));
             }
             if dual {
                 entry = entry.child(small(match t.side {
@@ -434,19 +491,17 @@ impl<'a> Board<'a> {
         );
         plot.guides = self.guides(c, view, &plot, cx);
         let (left_axis, right_axis) = (plot.left, plot.right);
-        let mut header = line()
-            .fill_width()
-            .height(28.)
+        let mut title = line()
+            .gap(7.)
+            .height(36.)
+            .flex_basis(if dual { 426. } else { 350. })
+            .flex_grow(1.)
             .child(
                 heading(c.name())
+                    .font_size(17.)
                     .max_width(148.)
                     .text_overflow(TextOverflow::Ellipsis),
-            )
-            .child(row().width(1.).height(14.).background(C::Divider))
-            .child(legend);
-        if let Some(x) = hover {
-            header = header.child(mono(format!("{} µs", window.at(x))));
-        }
+            );
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, left_axis), (Side::Right, right_axis)] {
             if let Some(trace) = c.axis(side) {
@@ -454,7 +509,7 @@ impl<'a> Board<'a> {
                     Side::Left => "L",
                     Side::Right => "R",
                 };
-                header = header.child(
+                title = title.child(
                     small(if dual {
                         format!("{side}  {}", unit(trace))
                     } else {
@@ -468,20 +523,37 @@ impl<'a> Board<'a> {
                 }
             }
         }
+        let title = title.child(rule()).child(legend);
+        let mut actions = line().gap(4.).height(36.);
+        if let Some(toolbar) = toolbar {
+            actions = actions.child(toolbar).child(rule());
+        }
         if self.charts().maximized() == Some(id) {
-            header =
-                header
+            actions =
+                actions
                     .child(quiet("Restore").on_click(
                         cx.listener(move |app, _, _| app.edit_chart(Edit::Maximize(id))),
                     ));
         }
-        header = header
-            .child(self.trigger(
+        actions = actions
+            .child(rxui::tooltip(
                 cx,
-                anchor,
-                Menu::Add(Some(id)),
-                quiet("+ Trace").key(format!("add-trace-{}", id.0)),
+                icon_button(style::FORMULA.clone())
+                    .key(format!("formula-{}", id.0))
+                    .accessibility_label("Add formula")
+                    .on_click(cx.listener(move |app, _, cx| app.new_formula(Some(id), None, cx))),
+                "Add formula",
             ))
+            .child(
+                self.trigger(
+                    cx,
+                    anchor,
+                    Menu::Add(Some(id)),
+                    quiet("+ Trace")
+                        .padding_x(4.)
+                        .key(format!("add-trace-{}", id.0)),
+                ),
+            )
             .child(
                 self.trigger(
                     cx,
@@ -492,6 +564,14 @@ impl<'a> Board<'a> {
                         .accessibility_label("Chart actions"),
                 ),
             );
+        let header = line()
+            .fill_width()
+            .padding_y(3.)
+            .gap(2.)
+            .layout(|style| style.flex_wrap = rxui::taffy::prelude::FlexWrap::Wrap)
+            .child(title)
+            .child(actions);
+        let values = (!right).then(|| endpoint_labels(&plot));
         let graph = grow(custom(plot))
             .fill_height()
             .clip()
@@ -504,29 +584,47 @@ impl<'a> Board<'a> {
             .iter()
             .find(|t| c.visible(t) && self.charts().missing(t.signal).is_none())
             .map(|t| (c.id, t.signal));
+        let mut canvas = grow(row().fill_height().clip())
+            .child(self.interact(cx, graph, clock, view, hover, primary));
+        if let (Some(x), Some(panel)) = (hover, readout) {
+            // Leave the crosshair unobstructed and pass drags/wheel events to the plot.
+            let layer = row()
+                .absolute()
+                .inset(0.)
+                .pointer_events(rxui::PointerEvents::None)
+                .align_items(rxui::taffy::prelude::AlignItems::FLEX_START);
+            let panel = panel.margin(12.);
+            canvas = canvas.child(if x < 0.5 {
+                layer.child(row().width_percent(x as f32)).child(panel)
+            } else {
+                layer
+                    .justify_content(JustifyContent::FLEX_END)
+                    .child(panel)
+                    .child(row().width_percent(1. - x as f32))
+            });
+        }
         let mut body = grow(line().fill_width())
             .child(labels(active(Side::Left), left_axis, TextAlign::Right))
-            .child(self.interact(cx, graph, clock, view, hover, primary));
-        if right {
-            body = body.child(labels(active(Side::Right), right_axis, TextAlign::Left));
-        }
+            .child(canvas);
+        body = body.child(
+            values.unwrap_or_else(|| labels(active(Side::Right), right_axis, TextAlign::Left)),
+        );
         let ticks = line()
             .fill_width()
             .padding_left(76.)
-            .padding_right(if right { 76. } else { 0. })
+            .padding_right(76.)
             .justify_content(JustifyContent::SPACE_BETWEEN)
             .children((0..=4).map(|i| {
                 let us = window.at(i as f64 / 4.);
                 mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
             }));
         let pins = self.pins(c, view, cx);
-        let extra =
-            if pins.is_some() { 24. } else { 0. } + if offsets.is_empty() { 0. } else { 18. };
+        let extra = if offsets.is_empty() { 0. } else { 18. };
         let mut chart = column()
             .fill_width()
             .flex_grow(f32::from(c.height))
             .flex_basis(0.)
-            .min_height(132. + extra + 44. * f32::from(c.height - 1))
+            .min_height(176. + extra + 44. * f32::from(c.height - 1))
             .gap(3.)
             .key(id.0)
             .child(header);
@@ -538,11 +636,30 @@ impl<'a> Board<'a> {
             );
         }
         let chart = chart.child(body).child(ticks);
+        let mut footer = line()
+            .height(30.)
+            .fill_width()
+            .border_top(1.)
+            .border_color(C::Divider);
         if let Some(pins) = pins {
-            chart.child(pins)
+            footer = footer
+                .child(icon(style::PIN.clone()).size(14., 14.).color(C::TextMuted))
+                .child(grow(pins));
         } else {
-            chart
+            footer = footer.child(spacer());
         }
+        if !compact && let Some(x) = hover {
+            footer = footer.child(mono(format!("{} µs", window.at(x))));
+        }
+        chart.child(
+            footer
+                .child(
+                    icon(style::CLOCK.clone())
+                        .size(14., 14.)
+                        .color(C::TextMuted),
+                )
+                .child(small(format!("{clock} clock"))),
+        )
     }
 
     fn interact(
@@ -606,7 +723,7 @@ impl<'a> Board<'a> {
                 }
             }))
             .on_hover(cx.listener(|app, e: &HoverEvent, _| {
-                if !e.hovered && (app.media.selected.is_some() || !app.active().work.frozen) {
+                if !e.hovered {
                     app.charts().cursor = None;
                 }
             }))
@@ -661,6 +778,14 @@ impl<'a> Board<'a> {
     }
 }
 
+pub(super) fn span_label(us: u64) -> String {
+    if us >= 1_000_000 {
+        format!("{:.3} s", us as f64 / 1_000_000.)
+    } else {
+        format!("{} ms", us as f64 / 1000.)
+    }
+}
+
 fn fraction(e: &PointerInput) -> f64 {
     f64::from((e.local_position[0] / e.bounds.width.max(1.)).clamp(0., 1.))
 }
@@ -669,6 +794,41 @@ fn unit(t: &Trace) -> String {
     t.unit
         .as_ref()
         .map_or_else(|| "?".into(), ToString::to_string)
+}
+
+/// Only a single-axis chart has a free right margin. Suppress colliding
+/// readings instead of shifting them away from their trace.
+fn endpoint_labels(plot: &Plot) -> Element {
+    let axis = plot.left;
+    let mut column = column().width(68.).fill_height().clip();
+    let mut positions: Vec<f32> = Vec::new();
+    for (sample, ink) in plot.endpoints() {
+        let Some(value) = sample.value.number(axis.base) else {
+            continue;
+        };
+        // Boolean endpoints sit on the frame. Keep the label inside the plot.
+        let y = (((axis.high - value) / (axis.high - axis.low)) as f32).clamp(0.06, 0.94);
+        if positions.iter().any(|p| (p - y).abs() < 0.1) {
+            continue;
+        }
+        positions.push(y);
+        column = column.child(
+            rxui::column()
+                .absolute()
+                .inset(0.)
+                .height_percent(y)
+                .justify_content(JustifyContent::FLEX_END)
+                .child(
+                    mono(tick(value))
+                        .color(ink)
+                        .text_align(TextAlign::Right)
+                        .flex_shrink(0.)
+                        .height(16.)
+                        .margin_y(-8.),
+                ),
+        );
+    }
+    column
 }
 
 fn labels(active: bool, axis: Axis, align: TextAlign) -> Element {

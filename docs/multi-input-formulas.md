@@ -54,7 +54,7 @@ cargo run -p verlet-desktop --features mock -- docs/examples/tracking.verlet.tom
 ```
 
 1. Choose **+ Chart → Formula**, name a new result `comparison` and
-   enter `command - measured`. Under **Sample at**, select `measured`.
+   enter `command - measured`. Choose **Use as driver** for `measured`.
    The driver stays the same if you reverse the subtraction.
 2. Check **Exact** in the preview. A phase offset can leave no matching
    timestamps even when both signals update regularly.

@@ -28,6 +28,36 @@ The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.
 
+## Recorded writes
+
+A capture also records each write that its session dispatches while it runs.
+This covers every handle of the session and both ordinary and
+[checked](parameter-tuning.md#what-can-be-edited) writes. It covers no other
+session and no write sent before the capture subscribed. A write that was in
+flight at that moment counts as earlier. An attempt that sends nothing, such
+as a conflict or an unchanged value, leaves no record.
+
+Each record holds the capability, write binding, descriptor and the complete
+value that was sent. The outcome is `acknowledged`, `rejected` or `unknown`.
+`unknown` means no definitive reply arrived, so the value may be active.
+A checked write adds the two reads it made itself: the fresh value that
+matched the baseline and the readback, or the readback's failure code. The
+recorder makes no read of its own. An ordinary write has no reads.
+
+`dispatched_us` and `received_us` are host times. They mark when the session
+handed the value to the write binding and when the reply returned. Both use
+the session clock that schedules polls. With a probe that is the clock of
+host-timestamped streams. A mock has one simulated clock. `received_us` is
+absent if the session closed first. A write binding has no target clock, so
+the file never states when the target applied a value. Do not place a write
+on a control tick from these times. Only a target that reports its own
+application time could support that, and no current binding does.
+
+The session keeps its newest 256 writes for readers. A recorder that falls
+further behind records one `missed_writes` entry with the exact count, then
+the writes that remain. Sequence numbers count the writes of one session
+from zero and stay contiguous within a file, including the missed range.
+
 ## Playback
 
 ```sh
@@ -48,6 +78,22 @@ Each sample or gap preserves the original `sequence` and `time_us`.
 `elapsed_us` is the recorder offset. All three are decimal strings.
 A final `failure` record reports a recorded source error. Successfully
 replaying that diagnostic still counts as successful playback.
+
+Replay prints [recorded writes](#recorded-writes) in file order, between the
+stream events the recorder received around them. File order is receipt
+order. Compare `dispatched_us` with source timestamps on the same clock to
+order a write against samples. `--count` counts stream events only.
+
+```json
+{"kind":"write","sequence":"0","elapsed_us":"20412","capability":"motor.config","binding":"mock","type":1,"types":["f32",{"fields":[{"name":"kp","type":0},{"name":"ki","type":0}],"record":"MotorConfig"}],"value":{"ki":10.0,"kp":1.8},"dispatched_us":"20000","received_us":"20000","outcome":"acknowledged","checked":{"before":{"clock":"target","time_us":"20000","value":{"ki":10.0,"kp":0.5}},"readback":{"clock":"target","time_us":"20000","value":{"ki":10.0,"kp":1.8}}}}
+{"kind":"missed_writes","sequence":"1","count":"10","elapsed_us":"20980"}
+```
+
+`type` indexes the record's own `types` table, in the form of a stream's
+schema. `rejected` and `unknown` writes add a `reason`. A failed readback replaces
+`readback` with `readback_failure`, holding a `code` and `message`.
+`received_us` is `null` when absent. Replay only prints these records. The
+command takes no target options and has no session, so it cannot send one.
 
 ## Replay a joint motion with missing samples
 
@@ -99,6 +145,12 @@ fn record_motor(session: &Session, file: &Path) -> Result<Recording, Error> {
 interactive capture. `seek` returns the slice starting at the first event
 at or after a host offset in microseconds. It never synthesizes a value.
 
+`Recording::changes` returns the recorded writes and loss reports as plain
+data. Each has the recorder offset, its journal sequence and `position`, the
+number of stream events written before it. The crate has no function that
+applies one. `Session::write_journal` in the core gives any other client the
+same bounded view of a live session's writes.
+
 ## File contract
 
 The MCAP profile is `verlet.v1`. Each subscription gets a channel and the
@@ -119,6 +171,23 @@ The writer uses Zstandard chunks with indexes and checksums.
    capture and records the diagnostic on the affected channel. The CLI
    reports failure after finalizing the file.
 
+Session events use one more channel, `/verlet/events`, with the
+`verlet.v1.Event` message from the same schema file. The recorder creates
+the channel with the first event. A capture without writes has only stream
+channels, as before. The events channel has no start or finish frame. Its
+metadata names the target.
+
+The reader validates every known event as strictly as a stream frame. It
+rejects an unknown outcome, a break in the sequence, a receipt before
+dispatch, a value that fails its descriptor and a readback that contradicts
+the outcome. An event body that this version does not know is skipped and
+counted. `replay` reports the count as an `unrecognized` record. This
+allowance applies to the events channel alone. An unknown schema or topic
+anywhere else still fails the whole file.
+
+Builds before the events channel reject a file that contains one, with
+`invalid Verlet protobuf`. They still read a file without writes.
+
 MCAP log time starts at Unix time and advances with a monotonic host clock.
 It marks when the recorder consumes an event. Scheduling and disk stalls
 can delay receipt. Publish time equals log time because the source clock has
@@ -133,6 +202,10 @@ playback. A capture supports 1,024 streams, 2 million events, 128 MiB of
 uncompressed declaration and event payloads, and 4 MiB per frame. Decoded
 objects and indexes take additional memory. At 1 kHz on two channels, the
 event limit allows about 16 minutes 40 seconds without gaps.
+
+Recorded writes count against the same event, byte and frame limits. If a
+write is the event that does not fit, the first stream carries the
+`recording_limit` diagnostic.
 
 When an event would exceed a limit, the recorder finishes the playable
 prefix and reports `recording_limit`. Invalid declarations fail before

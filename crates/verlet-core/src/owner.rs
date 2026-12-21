@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use crate::journal::Journal;
 use crate::provider::{Driver, Plan, RouteId, Snapshot, StreamHandle};
 use crate::session::Entry;
 use crate::subscription::{HISTORY_CAPACITY, HistoryEntry, Record, Schedule, Subscription, Timing};
@@ -46,6 +47,7 @@ impl SessionOwner {
             subscriptions: BTreeMap::new(),
             next_subscription: 0,
             history_capacity: HISTORY_CAPACITY,
+            journal: Journal::default(),
         };
         Self {
             session: Session {
@@ -242,6 +244,8 @@ struct SessionState {
     subscriptions: BTreeMap<SubscriptionId, Active>,
     next_subscription: u64,
     history_capacity: usize,
+    /// Outlives the connection so readers can drain it after a close.
+    journal: Journal,
 }
 
 enum MockStep {
@@ -489,16 +493,36 @@ impl Shared {
         Ok(WriteGuard { shared: self, id })
     }
 
-    pub fn write(&self, guard: &WriteGuard<'_>, route: RouteId, value: Value) -> Result<(), Error> {
-        let (plan, now) = {
-            let state = self.lock();
+    /// An error means nothing was sent. The reply carries the handler's own failure.
+    /// The guard proves that the caller reserved the capability.
+    pub fn write(
+        &self,
+        _guard: &WriteGuard<'_>,
+        route: RouteId,
+        value: Value,
+    ) -> Result<Sent, Error> {
+        let (write, dispatched_us, ticket) = {
+            let mut state = self.lock();
             let live = state.live()?;
-            (live.plans[route.0].clone(), live.driver.now())
+            let Plan::Write(write) = live.plans[route.0].clone() else {
+                return Err(Error::InvalidMetadata("write plan"));
+            };
+            (write, live.driver.now(), state.journal.dispatch())
         };
-        let Plan::Write(write) = plan else {
-            return Err(Error::InvalidMetadata("write plan"));
-        };
-        self.finish_call(guard.id, Operation::Write, write((now, value)))
+        let journal = ticket.map(|ticket| (ticket, value.clone()));
+        let reply = write((dispatched_us, value));
+        let received_us = self.lock().live.as_ref().map(|live| live.driver.now());
+        self.settle(&reply);
+        Ok(Sent {
+            journal,
+            dispatched_us,
+            received_us,
+            reply,
+        })
+    }
+
+    pub fn journal<T>(&self, update: impl FnOnce(&mut Journal) -> T) -> T {
+        update(&mut self.lock().journal)
     }
 
     pub fn invoke(&self, id: &CapabilityId, route: RouteId, value: Value) -> Result<Value, Error> {
@@ -518,7 +542,16 @@ impl Shared {
         operation: Operation,
         result: Result<T, CallError>,
     ) -> Result<T, Error> {
-        match &result {
+        self.settle(&result);
+        result.map_err(|cause| Error::Call {
+            id: id.clone(),
+            operation,
+            cause,
+        })
+    }
+
+    fn settle<T>(&self, result: &Result<T, CallError>) {
+        match result {
             Err(CallError::Disconnected) => self.disconnect(),
             Err(CallError::Rejected(_)) => {}
             _ => {
@@ -527,11 +560,6 @@ impl Shared {
                 }
             }
         }
-        result.map_err(|cause| Error::Call {
-            id: id.clone(),
-            operation,
-            cause,
-        })
     }
 
     pub fn stream_producer(&self, watch: &Watch) -> Result<Producer, Error> {
@@ -798,6 +826,25 @@ impl Shared {
 pub(crate) struct WriteGuard<'a> {
     shared: &'a Shared,
     id: &'a CapabilityId,
+}
+
+/// A write that reached its handler.
+pub(crate) struct Sent {
+    /// The dispatch ticket and a copy of the value, while a journal reader is attached.
+    pub journal: Option<(u64, Value)>,
+    pub dispatched_us: u64,
+    pub received_us: Option<u64>,
+    pub reply: Result<(), CallError>,
+}
+
+impl Sent {
+    pub fn result(self, id: &CapabilityId) -> Result<(), Error> {
+        self.reply.map_err(|cause| Error::Call {
+            id: id.clone(),
+            operation: Operation::Write,
+            cause,
+        })
+    }
 }
 
 impl Drop for WriteGuard<'_> {

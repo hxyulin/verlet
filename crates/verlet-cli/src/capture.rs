@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use verlet_core::{CapabilityId, Session};
-use verlet_recording::{Capture, Recording, Request};
+use verlet_recording::{Capture, Change, Recording, Request};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Record {
@@ -95,6 +95,15 @@ pub(super) struct Replay {
 }
 
 impl Replay {
+    fn change(&self, out: &mut impl Write, change: &Change) -> Result<(), CliError> {
+        if self.jsonl {
+            writeln!(out, "{}", output::change_json(change))?;
+        } else {
+            output::write_change(out, change)?;
+        }
+        Ok(out.flush()?)
+    }
+
     pub(super) fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
         if !(0.01..=100.).contains(&self.speed) {
             return Err(CliError::Arguments("speed must be between 0.01 and 100"));
@@ -125,18 +134,39 @@ impl Replay {
         }
         out.flush()?;
         let start = Instant::now();
-        for (i, e) in recording.seek(from).iter().enumerate() {
-            if interrupted() || self.count.is_some_and(|n| i as u64 >= n.get()) {
-                return Ok(());
-            }
+        // Returns false once interrupted.
+        let wait = |elapsed_us: u64| {
             if !self.instant {
-                let due = Duration::from_micros(e.elapsed_us - from).div_f64(self.speed);
+                let due = Duration::from_micros(elapsed_us - from).div_f64(self.speed);
                 while let Some(delay) = due.checked_sub(start.elapsed()) {
                     if interrupted() {
-                        return Ok(());
+                        return false;
                     }
                     std::thread::sleep(delay.min(Duration::from_millis(50)));
                 }
+            }
+            !interrupted()
+        };
+        let events = recording.seek(from);
+        let first = recording.seek(0).len() - events.len();
+        // Recorded writes print in file order. Replay has no session to send them to.
+        let mut changes = recording
+            .changes()
+            .iter()
+            .filter(|c| c.elapsed_us >= from)
+            .peekable();
+        for (i, e) in events.iter().enumerate() {
+            if self.count.is_some_and(|n| i as u64 >= n.get()) {
+                return Ok(());
+            }
+            while let Some(c) = changes.next_if(|c| c.position <= first + i) {
+                if !wait(c.elapsed_us) {
+                    return Ok(());
+                }
+                self.change(out, c)?;
+            }
+            if !wait(e.elapsed_us) {
+                return Ok(());
             }
             if self.jsonl {
                 let mut row = output::event_json(&e.observation);
@@ -152,6 +182,27 @@ impl Replay {
                 )?;
             }
             out.flush()?;
+        }
+        for c in changes {
+            if !wait(c.elapsed_us) {
+                return Ok(());
+            }
+            self.change(out, c)?;
+        }
+        if recording.unrecognized() > 0 {
+            if self.jsonl {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"kind":"unrecognized","count":recording.unrecognized().to_string()})
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "{} unrecognized events skipped",
+                    recording.unrecognized()
+                )?;
+            }
         }
         for (i, s) in recording.streams().iter().enumerate() {
             if let Some((code, message)) = &s.failure {

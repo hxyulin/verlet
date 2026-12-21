@@ -5,9 +5,10 @@ use std::io::{self, Write};
 
 use serde_json::{Value as Json, json};
 use verlet_core::{
-    Availability, Binding, Capability, Descriptor, Length, Limits, Reading, Schema, Selector,
-    Signature, Target, TargetId, Type, Value, Watch, WatchEvent,
+    Availability, Binding, Capability, Descriptor, Length, Limits, Observed, Reading, Schema,
+    Selector, Signature, Target, TargetId, Type, Value, Watch, WatchEvent,
 };
+use verlet_recording::{Change, ChangeKind, Outcome};
 
 /// Each capture describes one schema and stream.
 const SCHEMA_ID: u32 = 1;
@@ -450,6 +451,93 @@ pub(crate) fn write_event(
             ..
         } => writeln!(out, "{time_us} us  gap ({count} missing)  {reason}"),
     }
+}
+
+fn observed_json(read: &Observed) -> Json {
+    json!({
+        "clock": read.clock.to_string(),
+        "time_us": read.time_us.to_string(),
+        "value": value_json(&read.value),
+    })
+}
+
+/// A recorded write or loss report. The record is data and names no way to send it.
+pub(crate) fn change_json(change: &Change) -> Json {
+    let mut row = match &change.kind {
+        ChangeKind::Missed { count } => json!({
+            "kind": "missed_writes",
+            "count": count.to_string(),
+        }),
+        ChangeKind::Write(w) => {
+            let (outcome, reason) = match &w.outcome {
+                Outcome::Acknowledged => ("acknowledged", None),
+                Outcome::Rejected(reason) => ("rejected", Some(reason)),
+                Outcome::Unknown(reason) => ("unknown", Some(reason)),
+            };
+            // Each record carries its own type table. A write has no stream header.
+            let mut schema = Schema::default();
+            schema.include(&w.descriptor.ty);
+            let mut row = value_ref(&schema, &w.descriptor);
+            row["kind"] = json!("write");
+            row["types"] = types_json(&schema);
+            row["capability"] = json!(w.id.as_str());
+            row["binding"] = json!(w.binding.as_str());
+            row["value"] = value_json(&w.value);
+            row["dispatched_us"] = json!(w.dispatched_us.to_string());
+            row["received_us"] = json!(w.received_us.map(|t| t.to_string()));
+            row["outcome"] = json!(outcome);
+            if let Some(reason) = reason {
+                row["reason"] = json!(reason);
+            }
+            if let Some(checked) = &w.checked {
+                let mut reads = json!({ "before": observed_json(&checked.before) });
+                match &checked.readback {
+                    Some(Ok(read)) => reads["readback"] = observed_json(read),
+                    Some(Err((code, message))) => {
+                        reads["readback_failure"] = json!({"code": code, "message": message});
+                    }
+                    None => {}
+                }
+                row["checked"] = reads;
+            }
+            row
+        }
+    };
+    row["sequence"] = json!(change.sequence.to_string());
+    row["elapsed_us"] = json!(change.elapsed_us.to_string());
+    row
+}
+
+pub(crate) fn write_change(out: &mut impl Write, change: &Change) -> io::Result<()> {
+    let w = match &change.kind {
+        ChangeKind::Missed { count } => return writeln!(out, "{count} writes missed"),
+        ChangeKind::Write(w) => w,
+    };
+    write!(
+        out,
+        "write {} = {} · sent {} us",
+        w.id,
+        show_value(&w.value, &w.descriptor),
+        w.dispatched_us
+    )?;
+    if let Some(received) = w.received_us {
+        write!(out, " · reply {received} us")?;
+    }
+    match &w.outcome {
+        Outcome::Acknowledged => write!(out, " · acknowledged")?,
+        Outcome::Rejected(reason) => write!(out, " · rejected: {reason}")?,
+        Outcome::Unknown(reason) => write!(out, " · outcome unknown: {reason}")?,
+    }
+    if let Some(checked) = &w.checked {
+        let show = |read: &Observed| show_value(&read.value, &checked.descriptor);
+        write!(out, " · was {}", show(&checked.before))?;
+        match &checked.readback {
+            Some(Ok(read)) => write!(out, " · read back {}", show(read))?,
+            Some(Err((_, message))) => write!(out, " · readback failed: {message}")?,
+            None => {}
+        }
+    }
+    writeln!(out)
 }
 
 /// Encodes a value without losing bits or producing invalid JSON numbers.

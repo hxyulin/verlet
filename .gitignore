@@ -2,3 +2,4 @@
 *.mcap
 .DS_Store
 Thumbs.db
+!crates/verlet-recording/tests/fixtures/*.mcap

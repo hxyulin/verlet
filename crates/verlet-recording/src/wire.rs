@@ -1,13 +1,17 @@
-use crate::{Error, Stream};
+use crate::{
+    Error, Stream,
+    change::{ChangeKind, Checked, Outcome, RecordedWrite},
+};
 use verlet_core::{
-    Acquisition, Capability, Catalog, ClockSource, Descriptor, Field, GapReason, Length, Limits,
-    Sample, ScalarType, Selector, Signature, Source, TargetId, Type, Value, Watch, WatchEvent,
+    Acquisition, CallError, Capability, Catalog, ClockSource, Descriptor, Field, GapReason, Length,
+    Limits, Observed, Sample, ScalarType, Selector, Signature, Source, TargetId, Type, Value,
+    Watch, WatchEvent, WriteEvent,
 };
 
-mod pb {
+pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/verlet.v1.rs"));
 }
-pub use pb::{Finish, Frame, frame::Body};
+pub use pb::{Event, Finish, Frame, event::Body as Note, frame::Body};
 use pb::{
     descriptor::{Length as Size, Limits as Range},
     selector::Step,
@@ -154,11 +158,7 @@ pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
             "stream" => Acquisition::Stream,
             _ => return Err(BAD),
         },
-        clock: match d.clock.as_str() {
-            "host" => ClockSource::Host,
-            "target" => ClockSource::Target,
-            _ => return Err(BAD),
-        },
+        clock: clock(&d.clock)?,
         source: match d.source.as_str() {
             "mock" => Source::Mock,
             "memory" => Source::Memory,
@@ -169,6 +169,14 @@ pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
         origin_json: d.origin_json,
         failure: None,
     })
+}
+
+fn clock(name: &str) -> Result<ClockSource, Error> {
+    match name {
+        "host" => Ok(ClockSource::Host),
+        "target" => Ok(ClockSource::Target),
+        _ => Err(BAD),
+    }
 }
 
 fn encode(v: &Value, d: &Descriptor) -> pb::Value {
@@ -295,6 +303,121 @@ pub fn event(body: Body, d: &Descriptor, sequence: u64, time_us: u64) -> Result<
         },
         _ => return Err(BAD),
     })
+}
+
+fn reading(r: &Observed, d: &Descriptor) -> pb::Reading {
+    pb::Reading {
+        clock: r.clock.to_string(),
+        time_us: r.time_us,
+        value: Some(encode(&r.value, d)),
+    }
+}
+
+fn observed(r: pb::Reading, d: &Descriptor) -> Result<Observed, Error> {
+    Ok(Observed {
+        clock: clock(&r.clock)?,
+        time_us: r.time_us,
+        value: decode(r.value.ok_or(BAD)?, d)?,
+    })
+}
+
+pub fn journal(event: &WriteEvent) -> Event {
+    let body = match event {
+        WriteEvent::Missed { sequence, count } => Note::Missed(pb::MissedWrites {
+            sequence: *sequence,
+            count: *count,
+        }),
+        WriteEvent::Write(w) => {
+            let (outcome, reason) = match &w.reply {
+                Ok(()) => ("acknowledged", String::new()),
+                Err(CallError::Rejected(reason)) => ("rejected", reason.clone()),
+                Err(CallError::Failed(reason)) => ("unknown", reason.clone()),
+                Err(CallError::Disconnected) => ("unknown", "target disconnected".into()),
+            };
+            Note::Write(Box::new(pb::Write {
+                sequence: w.sequence,
+                capability: w.id.to_string(),
+                binding: w.binding.to_string(),
+                input: Some(describe(&w.descriptor)),
+                value: Some(encode(&w.value, &w.descriptor)),
+                dispatched_us: w.dispatched_us,
+                received_us: w.received_us,
+                outcome: outcome.into(),
+                reason,
+                checked: w.checked.as_ref().map(|c| pb::Checked {
+                    output: Some(describe(&c.descriptor)),
+                    before: Some(reading(&c.before, &c.descriptor)),
+                    readback: match &c.readback {
+                        Some(Ok(r)) => Some(reading(r, &c.descriptor)),
+                        _ => None,
+                    },
+                    readback_failure: match &c.readback {
+                        Some(Err(e)) => Some(pb::Failure {
+                            code: e.code().into(),
+                            message: e.to_string(),
+                        }),
+                        _ => None,
+                    },
+                }),
+            }))
+        }
+    };
+    Event { body: Some(body) }
+}
+
+/// The first journal sequence, how many sequences the entry covers and its content.
+pub fn change(body: Note) -> Result<(u64, u64, ChangeKind), Error> {
+    let w = match body {
+        Note::Missed(m) if m.count > 0 => {
+            return Ok((m.sequence, m.count, ChangeKind::Missed { count: m.count }));
+        }
+        Note::Missed(_) => return Err(BAD),
+        Note::Write(w) => *w,
+    };
+    let input = descriptor(w.input.ok_or(BAD)?)?;
+    let value = decode(w.value.ok_or(BAD)?, &input)?;
+    let outcome = match (w.outcome.as_str(), w.reason) {
+        ("acknowledged", reason) if reason.is_empty() => Outcome::Acknowledged,
+        ("rejected", reason) => Outcome::Rejected(reason),
+        ("unknown", reason) => Outcome::Unknown(reason),
+        _ => return Err(BAD),
+    };
+    if !input.accepts_input(&value) || w.received_us.is_some_and(|t| t < w.dispatched_us) {
+        return Err(BAD);
+    }
+    let checked = w
+        .checked
+        .map(|c| {
+            let output = descriptor(c.output.ok_or(BAD)?)?;
+            let before = observed(c.before.ok_or(BAD)?, &output)?;
+            let readback = match (c.readback, c.readback_failure) {
+                (Some(r), None) => Some(Ok(observed(r, &output)?)),
+                (None, Some(f)) if !f.code.is_empty() => Some(Err((f.code, f.message))),
+                (None, None) => None,
+                _ => return Err(BAD),
+            };
+            // Only an acknowledged write is read back.
+            if readback.is_some() != (outcome == Outcome::Acknowledged) {
+                return Err(BAD);
+            }
+            Ok(Checked {
+                descriptor: output,
+                before,
+                readback,
+            })
+        })
+        .transpose()?;
+    let write = RecordedWrite {
+        id: w.capability.parse().map_err(|_| BAD)?,
+        binding: w.binding.parse().map_err(|_| BAD)?,
+        descriptor: input,
+        value,
+        dispatched_us: w.dispatched_us,
+        received_us: w.received_us,
+        outcome,
+        checked,
+    };
+    Ok((w.sequence, 1, ChangeKind::Write(Box::new(write))))
 }
 
 #[cfg(test)]

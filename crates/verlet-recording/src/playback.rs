@@ -1,5 +1,5 @@
 use crate::{
-    Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
+    Change, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
     wire::{self, Body, Frame},
 };
 use prost::Message;
@@ -54,6 +54,8 @@ pub struct Event {
 pub struct Recording {
     streams: Vec<Stream>,
     events: Vec<Event>,
+    changes: Vec<Change>,
+    unrecognized: u64,
     start_ns: u64,
     duration_us: u64,
 }
@@ -83,6 +85,10 @@ impl Recording {
         let mut channels = HashMap::new();
         let mut streams = Vec::new();
         let mut events = Vec::new();
+        let mut changes = Vec::new();
+        let mut unrecognized = 0;
+        // The one events channel and the journal sequence its next entry must carry.
+        let mut journal: Option<(u16, Option<u64>)> = None;
         let mut start = None;
         let mut last = 0;
         let mut bytes = 0;
@@ -96,13 +102,52 @@ impl Recording {
             if m.data.len() > MAX_FRAME {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
+            let schema = m.channel.schema.as_ref();
+            if m.channel.topic == EVENT_TOPIC || schema.is_some_and(|s| s.name == EVENT_SCHEMA) {
+                let (channel, next) = journal.get_or_insert((m.channel.id, None));
+                if m.channel.topic != EVENT_TOPIC
+                    || m.channel.message_encoding != "protobuf"
+                    || !schema.is_some_and(|s| s.name == EVENT_SCHEMA && s.encoding == "protobuf")
+                    || *channel != m.channel.id
+                {
+                    return Err(Error::Invalid("unsupported MCAP schema"));
+                }
+                bytes += m.data.len();
+                if bytes > MAX_BYTES || events.len() + changes.len() >= MAX_EVENTS {
+                    return Err(Error::Invalid("capture exceeds playback budget"));
+                }
+                let event = wire::Event::decode(m.data.as_ref())
+                    .map_err(|_| Error::Invalid("invalid Verlet protobuf"))?;
+                // Only this channel may carry a body from a later version.
+                let Some(body) = event.body else {
+                    unrecognized += 1;
+                    continue;
+                };
+                let (sequence, span, kind) = wire::change(body)?;
+                if next.is_some_and(|n| n != sequence) {
+                    return Err(Error::Invalid("inconsistent write sequence"));
+                }
+                *next = Some(
+                    sequence
+                        .checked_add(span)
+                        .ok_or(Error::Invalid("sequence overflow"))?,
+                );
+                changes.push(Change {
+                    elapsed_us,
+                    position: events.len(),
+                    sequence,
+                    kind,
+                });
+                continue;
+            }
             let frame = Frame::decode(m.data.as_ref())
                 .map_err(|_| Error::Invalid("invalid Verlet protobuf"))?;
             let body = frame.body.ok_or(Error::Invalid("empty Verlet frame"))?;
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len() >= MAX_EVENTS && !matches!(body, Body::Start(_)))
+                    || (events.len() + changes.len() >= MAX_EVENTS
+                        && !matches!(body, Body::Start(_)))
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
                 }
@@ -172,6 +217,8 @@ impl Recording {
         Ok(Self {
             streams,
             events,
+            changes,
+            unrecognized,
             start_ns,
             duration_us: (last - start_ns) / 1000,
         })
@@ -192,5 +239,244 @@ impl Recording {
     /// Observations from the first event at or after a host offset.
     pub fn seek(&self, elapsed_us: u64) -> &[Event] {
         &self.events[self.events.partition_point(|e| e.elapsed_us < elapsed_us)..]
+    }
+    /// Recorded writes and loss reports, in recorder receipt order. They are
+    /// data only. Nothing in this crate can send one to a target.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+    /// Entries on the events channel that this version does not know.
+    pub fn unrecognized(&self) -> u64 {
+        self.unrecognized
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Capture, ChangeKind, Request, wire::Note};
+    use std::{borrow::Cow, io::BufWriter, sync::Arc};
+    use verlet_core::{
+        Capability, CheckedWrite, Descriptor, MockHandlers, MockTarget, Operation, ScalarType,
+        Signature, Value, WatchOptions,
+    };
+
+    /// One sample, a checked write of 1 that the target rejects, then an ordinary write of 2.
+    fn recorded(path: &Path) {
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        let level = Descriptor::scalar(ScalarType::U64);
+        let id: CapabilityId = "level".parse().unwrap();
+        let accept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = accept.clone();
+        target
+            .add_capability(
+                Capability::new(
+                    id.clone(),
+                    vec![],
+                    vec![
+                        Signature::Read(level.clone()),
+                        Signature::Write(level.clone()),
+                        Signature::Subscribe(level),
+                    ],
+                ),
+                &[Operation::Read, Operation::Write, Operation::Subscribe],
+                MockHandlers::default()
+                    .sample(|_| Ok(Value::U64(0)))
+                    .write(move |_| {
+                        if gate.load(std::sync::atomic::Ordering::SeqCst) {
+                            Ok(())
+                        } else {
+                            Err(verlet_core::CallError::Rejected("locked".into()))
+                        }
+                    }),
+            )
+            .unwrap();
+        let session = target.open().unwrap();
+        let request = Request {
+            id: id.clone(),
+            selection: vec![],
+            options: WatchOptions::new(100),
+            origin_json: None,
+        };
+        let capture = Capture::subscribe(&session, [request]).unwrap();
+        assert!(
+            session
+                .write_checked(&id, &Value::U64(0), Value::U64(1))
+                .is_err()
+        );
+        accept.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.write(&id, Value::U64(2)).unwrap();
+        assert_eq!(
+            session.write_checked(&id, &Value::U64(0), Value::U64(3)),
+            Ok(CheckedWrite::Applied {
+                readback: Ok(Value::U64(0))
+            })
+        );
+        target.sample_due();
+        capture
+            .write(path, std::num::NonZeroU64::new(1), || false)
+            .unwrap();
+    }
+
+    /// Copies a recording. `edit` replaces each message of the events channel
+    /// with any number of payloads and may move it to another channel.
+    fn rewrite(
+        source: &Path,
+        edit: impl Fn(usize, &mut mcap::Message<'static>) -> Vec<Vec<u8>>,
+    ) -> Result<Recording, Error> {
+        let path = source.with_extension("edited.mcap");
+        let _ = std::fs::remove_file(&path);
+        let mut writer = mcap::WriteOptions::new()
+            .profile("verlet.v1")
+            .create(BufWriter::new(File::create_new(&path).unwrap()))
+            .unwrap();
+        let mut index = 0;
+        for message in mcap::io::MessageReader::new(BufReader::new(File::open(source).unwrap())) {
+            let mut message = message.unwrap();
+            if message.channel.topic != EVENT_TOPIC {
+                writer.write(&message).unwrap();
+                continue;
+            }
+            for data in edit(index, &mut message) {
+                message.data = Cow::Owned(data);
+                writer.write(&message).unwrap();
+            }
+            index += 1;
+        }
+        writer.finish().unwrap();
+        drop(writer);
+        Recording::open(&path)
+    }
+
+    /// Changes one field of the recorded write at `index`.
+    fn with_write(
+        source: &Path,
+        index: usize,
+        change: impl Fn(&mut crate::wire::Event),
+    ) -> Result<Recording, Error> {
+        rewrite(source, |i, m| {
+            let mut event = wire::Event::decode(m.data.as_ref()).unwrap();
+            if i == index {
+                change(&mut event);
+            }
+            vec![event.encode_to_vec()]
+        })
+    }
+
+    fn write(event: &mut wire::Event) -> &mut crate::wire::pb::Write {
+        match event.body.as_mut() {
+            Some(Note::Write(w)) => w,
+            _ => panic!("expected a write"),
+        }
+    }
+
+    #[test]
+    fn known_events_stay_strict_and_only_unknown_bodies_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mcap");
+        recorded(&path);
+        let intact = rewrite(&path, |_, m| vec![m.data.to_vec()]).unwrap();
+        assert_eq!(intact.changes().len(), 3);
+        assert_eq!(intact.unrecognized(), 0);
+
+        // A body from a later version is counted and skipped. Field 15 is unassigned.
+        let later = rewrite(&path, |i, m| {
+            let mut all = vec![m.data.to_vec()];
+            if i == 0 {
+                all.push(vec![0x7a, 0x01, 0x00]);
+            }
+            all
+        })
+        .unwrap();
+        assert_eq!((later.changes().len(), later.unrecognized()), (3, 1));
+        assert!(matches!(later.changes()[2].kind, ChangeKind::Write(_)));
+
+        type Edit = fn(&mut wire::Event);
+        let invalid: [(usize, Edit); 13] = [
+            (1, |e| write(e).outcome = "applied".into()),
+            (1, |e| write(e).reason = "why".into()),
+            (1, |e| write(e).sequence += 1),
+            (1, |e| write(e).capability = "not an id".into()),
+            (1, |e| write(e).input = None),
+            (1, |e| write(e).value = None),
+            (1, |e| write(e).received_us = Some(0)),
+            (1, |e| write(e).dispatched_us = u64::MAX),
+            // A rejected write has no readback. An acknowledged one needs it.
+            (0, |e| {
+                let checked = write(e).checked.as_mut().unwrap();
+                checked.readback = checked.before.clone();
+            }),
+            (2, |e| write(e).checked.as_mut().unwrap().readback = None),
+            (2, |e| {
+                let checked = write(e).checked.as_mut().unwrap();
+                checked.readback_failure = Some(Default::default());
+            }),
+            (2, |e| {
+                write(e)
+                    .checked
+                    .as_mut()
+                    .unwrap()
+                    .before
+                    .as_mut()
+                    .unwrap()
+                    .clock = "tai".into()
+            }),
+            (2, |e| write(e).checked.as_mut().unwrap().output = None),
+        ];
+        // Advance the clock so that a zero receipt precedes dispatch.
+        for (case, (index, edit)) in invalid.into_iter().enumerate() {
+            let result = with_write(&path, index, |e| {
+                write(e).dispatched_us += 5;
+                if let Some(t) = &mut write(e).received_us {
+                    *t += 5;
+                }
+                edit(e)
+            });
+            assert!(result.is_err(), "case {case}");
+        }
+        let empty_loss = with_write(&path, 1, |e| {
+            e.body = Some(Note::Missed(Default::default()));
+        });
+        assert!(empty_loss.is_err());
+
+        // A dropped entry breaks the sequence. Corrupt bytes are not an unknown body.
+        assert!(matches!(
+            rewrite(&path, |i, m| if i == 1 {
+                vec![]
+            } else {
+                vec![m.data.to_vec()]
+            }),
+            Err(Error::Invalid("inconsistent write sequence"))
+        ));
+        assert!(rewrite(&path, |_, _| vec![vec![0xff]]).is_err());
+
+        // The events schema and topic only go together, on one channel.
+        let moved = |topic: &'static str, schema: &'static str, id: u16| {
+            rewrite(&path, move |i, m| {
+                if i == 1 {
+                    let mut channel = (*m.channel).clone();
+                    let mut kind = (**channel.schema.as_ref().unwrap()).clone();
+                    if kind.name != schema {
+                        kind.name = schema.into();
+                        kind.id += 1;
+                    }
+                    channel.schema = Some(Arc::new(kind));
+                    channel.topic = topic.into();
+                    channel.id += id;
+                    m.channel = Arc::new(channel);
+                }
+                vec![m.data.to_vec()]
+            })
+        };
+        for (topic, schema, id) in [
+            ("/verlet/other", EVENT_SCHEMA, 1),
+            (EVENT_TOPIC, SCHEMA, 1),
+            (EVENT_TOPIC, "verlet.v2.Event", 1),
+            (EVENT_TOPIC, EVENT_SCHEMA, 1),
+            ("/verlet/other", "vendor.Custom", 1),
+        ] {
+            assert!(moved(topic, schema, id).is_err(), "{topic} {schema}");
+        }
+        assert!(moved(EVENT_TOPIC, EVENT_SCHEMA, 0).is_ok());
     }
 }

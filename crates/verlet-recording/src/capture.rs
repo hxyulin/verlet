@@ -1,5 +1,5 @@
 use crate::{
-    DESCRIPTOR, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
+    DESCRIPTOR, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
     wire::{self, Body, Finish, Frame},
 };
 use prost::Message;
@@ -10,7 +10,9 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use verlet_core::{CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions};
+use verlet_core::{
+    CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions, WriteJournal,
+};
 
 /// One subscription to acquire independently of any plots.
 #[derive(Clone, Debug)]
@@ -39,10 +41,68 @@ pub struct Stats {
 /// A set of validated, independent readers for one session.
 pub struct Capture {
     channels: Vec<(Watch, Body)>,
+    target: String,
+    journal: WriteJournal,
+}
+
+/// What may still be written before the file outgrows the player.
+struct Budget {
+    bytes: usize,
+    events: usize,
+}
+
+impl Budget {
+    fn take(&mut self, len: usize) -> bool {
+        if len > MAX_FRAME || len > self.bytes || self.events == 0 {
+            return false;
+        }
+        self.bytes -= len;
+        self.events -= 1;
+        true
+    }
+}
+
+/// The session's writes, on a channel that exists only once one arrives.
+struct Changes {
+    journal: WriteJournal,
+    target: String,
+    channel: Option<u16>,
+}
+
+impl Changes {
+    /// Writes every waiting entry. Returns false when one did not fit.
+    fn drain(
+        &mut self,
+        writer: &mut mcap::Writer<BufWriter<File>>,
+        budget: &mut Budget,
+        now: impl Fn() -> u64,
+    ) -> Result<bool, Error> {
+        while let Some(event) = self.journal.poll() {
+            let event = wire::journal(&event);
+            if !budget.take(event.encoded_len()) {
+                return Ok(false);
+            }
+            let channel = match self.channel {
+                Some(id) => id,
+                None => {
+                    let schema = writer.add_schema(EVENT_SCHEMA, "protobuf", DESCRIPTOR)?;
+                    *self.channel.insert(writer.add_channel(
+                        schema,
+                        EVENT_TOPIC,
+                        "protobuf",
+                        &[("target".into(), self.target.clone())].into(),
+                    )?)
+                }
+            };
+            write(writer, channel, now(), &event)?;
+        }
+        Ok(true)
+    }
 }
 
 impl Capture {
     /// Subscribe before creating the file. A failed request releases all earlier readers.
+    /// Writes that any handle of this session dispatches from here on are recorded too.
     ///
     /// # Errors
     /// Rejects empty or invalid watch sets.
@@ -62,7 +122,11 @@ impl Capture {
         if channels.is_empty() {
             return Err(Error::Invalid("capture requires 1 to 1024 watches"));
         }
-        Ok(Self { channels })
+        Ok(Self {
+            channels,
+            target: session.target().id.to_string(),
+            journal: session.write_journal(),
+        })
     }
 
     /// Record until stopped or each stream reaches its optional event count.
@@ -87,22 +151,24 @@ impl Capture {
         stop: impl Fn() -> bool,
         event_budget: usize,
     ) -> Result<Stats, Error> {
-        let mut remaining = MAX_BYTES;
-        let mut events = 0;
+        let mut budget = Budget {
+            bytes: MAX_BYTES,
+            events: event_budget,
+        };
         for (_, body) in &self.channels {
             let header = Frame {
                 body: Some(body.clone()),
                 ..Default::default()
             };
             if header.encoded_len() > MAX_FRAME
-                || header.encoded_len() > remaining
+                || header.encoded_len() > budget.bytes
                 || Frame::decode(header.encode_to_vec().as_slice()).is_err()
             {
                 return Err(Error::Invalid(
                     "stream declaration exceeds recording limits",
                 ));
             }
-            remaining -= header.encoded_len();
+            budget.bytes -= header.encoded_len();
         }
         let file = File::create_new(path)?;
         let mut writer = mcap::WriteOptions::new()
@@ -138,13 +204,19 @@ impl Capture {
                 &mut writer,
                 id,
                 start,
-                Frame {
+                &Frame {
                     body: Some(body),
                     ..Default::default()
                 },
             )?;
             readers.push((id, Some(watch), 0u64));
         }
+        let mut changes = Changes {
+            journal: self.journal,
+            target: self.target,
+            channel: None,
+        };
+        let now = || start.saturating_add(clock.elapsed().as_nanos() as u64);
         let mut failure = None;
         // One event per watch per turn avoids starving quieter sources. The core
         // reports any overrun while compression or disk writes stall this reader.
@@ -153,27 +225,24 @@ impl Capture {
             for (id, slot, count) in &mut readers {
                 let Some(watch) = slot else { continue };
                 let received = watch.recv_timeout(Duration::ZERO);
-                let log = start.saturating_add(clock.elapsed().as_nanos() as u64);
+                let log = now();
                 match received {
                     Ok(Receive::TimedOut) => continue,
                     Ok(Receive::Closed) => *slot = None,
                     Ok(Receive::Event(event)) => {
                         idle = false;
                         let frame = wire::frame(&event, watch.descriptor());
-                        let len = frame.encoded_len();
-                        if len > MAX_FRAME || len > remaining || events >= event_budget {
+                        if !budget.take(frame.encoded_len()) {
                             failure = Some((*id, Error::Limit));
                             break 'capture;
                         }
-                        events += 1;
-                        remaining -= len;
                         match &event {
                             WatchEvent::Sample(_) => stats.samples += 1,
                             WatchEvent::Gap { count, .. } => {
                                 stats.missing = stats.missing.saturating_add(*count)
                             }
                         }
-                        write(&mut writer, *id, log, frame)?;
+                        write(&mut writer, *id, log, &frame)?;
                         *count += 1;
                         if limit.is_some_and(|n| *count == n.get()) {
                             *slot = None;
@@ -188,9 +257,18 @@ impl Capture {
             if failure.is_some() {
                 break;
             }
+            if !changes.drain(&mut writer, &mut budget, now)? {
+                // The limit ends the whole capture. Report it on the first stream.
+                failure = Some((readers[0].0, Error::Limit));
+                break;
+            }
             if idle {
                 std::thread::sleep(Duration::from_millis(1));
             }
+        }
+        // Keep writes that completed since the last turn, or before a stop on the first.
+        if failure.is_none() && !changes.drain(&mut writer, &mut budget, now)? {
+            failure = Some((readers[0].0, Error::Limit));
         }
         for (id, _, _) in readers {
             let mut end = Finish::default();
@@ -207,8 +285,8 @@ impl Capture {
             write(
                 &mut writer,
                 id,
-                start.saturating_add(clock.elapsed().as_nanos() as u64),
-                Frame {
+                now(),
+                &Frame {
                     body: Some(Body::Finish(end)),
                     ..Default::default()
                 },
@@ -227,7 +305,7 @@ fn write(
     writer: &mut mcap::Writer<BufWriter<File>>,
     channel_id: u16,
     log_time: u64,
-    frame: Frame,
+    frame: &impl Message,
 ) -> Result<(), Error> {
     if frame.encoded_len() > MAX_FRAME {
         return Err(Error::Invalid("observation exceeds 4 MiB"));
@@ -277,5 +355,81 @@ mod tests {
             recording.streams()[0].failure.as_ref().unwrap().0,
             "recording_limit"
         );
+    }
+
+    #[test]
+    fn writes_count_against_the_event_and_frame_limits() {
+        use verlet_core::{
+            Capability, Descriptor, Length, MockHandlers, MockTarget, Operation, ScalarType,
+            Signature, Value,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        let level = Descriptor::scalar(ScalarType::U64);
+        let blob = Descriptor::array(level.clone(), Length::AtMost(400_000));
+        for (id, input) in [("level", level.clone()), ("blob", blob)] {
+            target
+                .add_capability(
+                    Capability::new(id.parse().unwrap(), vec![], vec![Signature::Write(input)]),
+                    &[Operation::Write],
+                    MockHandlers::default().write(|_| Ok(())),
+                )
+                .unwrap();
+        }
+        target
+            .add_capability(
+                Capability::new(
+                    "ticks".parse().unwrap(),
+                    vec![],
+                    vec![Signature::Subscribe(level)],
+                ),
+                &[Operation::Subscribe],
+                MockHandlers::default().sample(|us| Ok(Value::U64(us))),
+            )
+            .unwrap();
+        let session = target.open().unwrap();
+        let subscribe = || {
+            let ticks = Request {
+                id: "ticks".parse().unwrap(),
+                selection: vec![],
+                options: WatchOptions::new(100),
+                origin_json: None,
+            };
+            Capture::subscribe(&session, [ticks]).unwrap()
+        };
+        let limited = |path: &Path| {
+            let recording = crate::Recording::open(path).unwrap();
+            assert_eq!(
+                recording.streams()[0].failure.as_ref().unwrap().0,
+                "recording_limit"
+            );
+            (recording.seek(0).len(), recording.changes().len())
+        };
+
+        // One sample and two writes use up three events. The third write ends the capture.
+        let path = dir.path().join("events.mcap");
+        let capture = subscribe();
+        for n in 0..4 {
+            session
+                .write(&"level".parse().unwrap(), Value::U64(n))
+                .unwrap();
+        }
+        target.sample_due();
+        assert!(matches!(
+            capture.write_bounded(&path, None, || false, 3),
+            Err(Error::Limit)
+        ));
+        assert_eq!(limited(&path), (1, 2));
+
+        // A value that encodes past 4 MiB cannot become a frame.
+        let path = dir.path().join("frame.mcap");
+        let capture = subscribe();
+        let huge = Value::Array(vec![Value::U64(u64::MAX); 400_000]);
+        session.write(&"blob".parse().unwrap(), huge).unwrap();
+        assert!(matches!(
+            capture.write_bounded(&path, None, || true, MAX_EVENTS),
+            Err(Error::Limit)
+        ));
+        assert_eq!(limited(&path), (0, 0));
     }
 }

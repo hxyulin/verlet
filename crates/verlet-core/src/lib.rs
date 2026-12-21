@@ -46,6 +46,7 @@ pub mod demo;
 pub mod elf;
 mod error;
 mod id;
+mod journal;
 mod memory;
 mod mock;
 mod owner;
@@ -67,6 +68,7 @@ pub use capability::{
 pub use catalog::{Catalog, Signature};
 pub use error::{CallError, Error, GapReason, SourceError};
 pub use id::{BindingId, CapabilityId, TargetId};
+pub use journal::{CheckedEvidence, Observed, WriteEvent, WriteJournal, WriteObservation};
 pub use memory::{MemoryRead, MemoryType};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
 pub use presentation::short_labels;

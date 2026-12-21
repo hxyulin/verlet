@@ -4,7 +4,8 @@ use std::time::Duration;
 #[cfg(test)]
 mod checked_tests;
 
-use crate::owner::{Attachment, Shared, SubscriptionId};
+use crate::journal::{CheckedEvidence, Observed, WriteJournal, WriteObservation};
+use crate::owner::{Attachment, Sent, Shared, SubscriptionId};
 use crate::provider::RouteId;
 use crate::subscription::{HistoryEntry, Record, Timing};
 use crate::{
@@ -280,12 +281,51 @@ impl Session {
     /// Access and input errors occur before dispatch. [`Error::Call`] preserves
     /// the handler's rejection or uncertainty about the write's outcome.
     pub fn write(&self, id: &CapabilityId, value: Value) -> Result<(), Error> {
-        let route = self.write_route(id, &value)?;
+        let (route, binding, input) = self.write_route(id, &value)?;
         let guard = self.shared.reserve_write(id)?;
-        self.shared.write(&guard, route, value)
+        let mut sent = self.shared.write(&guard, route, value)?;
+        self.publish(&mut sent, id, binding, input, || None);
+        sent.result(id)
     }
 
-    fn write_route(&self, id: &CapabilityId, value: &Value) -> Result<RouteId, Error> {
+    /// Opens a reader of the writes this session dispatches from now on.
+    ///
+    /// All handles of the session share one bounded journal. See [`WriteJournal`].
+    pub fn write_journal(&self) -> WriteJournal {
+        WriteJournal::open(self.shared.clone())
+    }
+
+    /// Journals a dispatched write if a reader was attached when it left.
+    fn publish(
+        &self,
+        sent: &mut Sent,
+        id: &CapabilityId,
+        binding: &Binding,
+        input: &Descriptor,
+        checked: impl FnOnce() -> Option<CheckedEvidence>,
+    ) {
+        let Some((ticket, value)) = sent.journal.take() else {
+            return;
+        };
+        let write = WriteObservation {
+            sequence: 0,
+            id: id.clone(),
+            binding: binding.id.clone(),
+            descriptor: input.clone(),
+            value,
+            dispatched_us: sent.dispatched_us,
+            received_us: sent.received_us,
+            reply: sent.reply.clone(),
+            checked: checked(),
+        };
+        self.shared.journal(|j| j.publish(ticket, write));
+    }
+
+    fn write_route(
+        &self,
+        id: &CapabilityId,
+        value: &Value,
+    ) -> Result<(RouteId, &Binding, &Descriptor), Error> {
         let (entry, binding) = self.resolve(id, Operation::Write)?;
         self.shared.check_open()?;
         let Some(Signature::Write(input)) = entry.capability.signature(Operation::Write) else {
@@ -294,7 +334,7 @@ impl Session {
         if !input.accepts_input(value) {
             return Err(Error::TypeMismatch(id.clone()));
         }
-        Ok(entry.route(binding))
+        Ok((entry.route(binding), binding, input))
     }
 
     /// Replace an entire value only if the fresh observation still matches.
@@ -323,31 +363,49 @@ impl Session {
         value: Value,
         authorized: impl FnOnce() -> bool,
     ) -> Result<CheckedWrite, Error> {
-        let route = self.write_route(id, &value)?;
+        let (route, binding, input) = self.write_route(id, &value)?;
         let (entry, _) = self.resolve(id, Operation::Read)?;
         let read = entry.output(Operation::Read)?;
-        let input = entry
-            .capability
-            .signature(Operation::Write)
-            .and_then(Signature::input)
-            .ok_or(Error::InvalidMetadata("write descriptor"))?;
         if !read.compatible_with(input) || !read.accepts(expected) {
             return Err(Error::TypeMismatch(id.clone()));
         }
         let guard = self.shared.reserve_write(id)?;
-        let current = self.read_fresh(id)?.value;
-        if !current.identical(expected) {
-            return Ok(CheckedWrite::Conflict(current));
+        let before = self.read_fresh(id)?;
+        if !before.value.identical(expected) {
+            return Ok(CheckedWrite::Conflict(before.value));
         }
-        if current.identical(&value) {
+        if before.value.identical(&value) {
             return Ok(CheckedWrite::Unchanged);
         }
         if !authorized() {
             return Err(Error::WriteCancelled(id.clone()));
         }
-        self.shared.write(&guard, route, value)?;
+        let mut sent = self.shared.write(&guard, route, value)?;
+        // The journal reuses these two reads. It never adds one.
+        let readback = sent.reply.is_ok().then(|| self.read_fresh(id));
+        self.publish(&mut sent, id, binding, input, || {
+            Some(CheckedEvidence {
+                descriptor: read.clone(),
+                before: Observed {
+                    clock: before.clock,
+                    time_us: before.time_us,
+                    value: before.value,
+                },
+                readback: readback.as_ref().map(|r| match r {
+                    Ok(r) => Ok(Observed {
+                        clock: r.clock,
+                        time_us: r.time_us,
+                        value: r.value.clone(),
+                    }),
+                    Err(e) => Err(e.clone()),
+                }),
+            })
+        });
+        sent.result(id)?;
         Ok(CheckedWrite::Applied {
-            readback: self.read_fresh(id).map(|r| r.value),
+            readback: readback
+                .expect("an acknowledged write is read back")
+                .map(|r| r.value),
         })
     }
 

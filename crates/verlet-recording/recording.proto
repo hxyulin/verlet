@@ -72,3 +72,48 @@ message Gap {
   uint64 length = 5;
 }
 message Finish { string code = 1; string message = 2; }
+
+// Optional session events share one channel, /verlet/events. The recorder
+// creates it with the first event. A reader skips a body it does not know.
+message Event {
+  oneof body {
+    Write write = 1;
+    MissedWrites missed = 2;
+  }
+}
+
+// One write that reached a target handler during the capture. Both times are
+// host times on the session clock. Field 10 is reserved for an application
+// time confirmed by the target. No current binding reports one.
+message Write {
+  uint64 sequence = 1;
+  string capability = 2;
+  string binding = 3;
+  Descriptor input = 4;
+  Value value = 5;
+  uint64 dispatched_us = 6;
+  optional uint64 received_us = 7;
+  // acknowledged, rejected or unknown.
+  string outcome = 8;
+  string reason = 9;
+  reserved 10;
+  Checked checked = 11;
+}
+
+// Reads that a checked write made itself. An acknowledged write has exactly
+// one of readback or readback_failure. Other outcomes have neither.
+message Checked {
+  Descriptor output = 1;
+  Reading before = 2;
+  Reading readback = 3;
+  Failure readback_failure = 4;
+}
+message Reading {
+  string clock = 1;
+  uint64 time_us = 2;
+  Value value = 3;
+}
+message Failure { string code = 1; string message = 2; }
+
+// The session discarded this many writes before the recorder took them.
+message MissedWrites { uint64 sequence = 1; uint64 count = 2; }

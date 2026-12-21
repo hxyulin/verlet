@@ -3,7 +3,7 @@ use rxui::{TestUi, drawing::GraphicsContext};
 use std::time::{Duration, Instant};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 
-fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
+pub(crate) fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
     ui.key(rxui::KeyEvent {
         key,
         physical_key: Default::default(),
@@ -21,7 +21,7 @@ pub(crate) fn demo_desk() -> Desk {
     Desk::new(runtime, pump, Some(session)).unwrap()
 }
 
-fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
+pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     let start = Instant::now();
     loop {
         desk.refresh();

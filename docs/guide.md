@@ -39,6 +39,9 @@ To [find oscillations](desktop.md#analyze-a-trace), choose **10 s**,
 let the plot fill, then click the speed trace name and choose **Analyze**.
 The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.
 
+To [inspect a mode change](states.md), watch `drive.status.mode`, then
+choose **States** and step between the changes with the arrows.
+
 Choose **Workspace → Save as** to reuse a layout on a live session or an
 MCAP recording. Try the [motor workspace](examples/motor.verlet.toml).
 
@@ -322,7 +325,7 @@ connection across processes will require a longer-lived host.
 
 - [Architecture and platform priorities](architecture.md)
 - [MCAP recording and playback](recording.md)
-- [Desktop application design](desktop.md)
+- [Desktop application design](desktop.md) and [state history](states.md)
 - [Persistent workspaces](workspaces.md) and [chart interactions](charts.md)
 - [Derived signals and transforms](derived-signals.md) and [multi-input formulas](multi-input-formulas.md)
 - [Host session runtime](runtime.md)

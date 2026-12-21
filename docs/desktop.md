@@ -7,7 +7,7 @@ cargo run -p verlet-desktop --features mock
 ```
 
 The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
-as the CLI. It opens no USB devices. The two plots show fields from one
+as the CLI and adds `drive.status` for the [States view](states.md). It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
 
 **Workspace → Appearance** switches all tabs between **System**, **Light**
@@ -103,6 +103,13 @@ also creates a watch if needed. Removing the last placement keeps that
 watch. Removing a watch removes its traces from all charts and undo history.
 Each tab holds up to 32 charts, 64 placements, 32 visible signals and
 64 undo steps. Save raw layouts before closing the tab.
+
+## Inspect states
+
+Choose **States** above the charts to see bools and integer codes as value
+strips, step between their changes and check sample intervals and gaps.
+Charts and strips share the selected time on each source clock. See
+[state history](states.md).
 
 ## Transform a trace
 

@@ -5,12 +5,13 @@ pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;
 mod menus;
+mod states;
 use super::{
-    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style,
+    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style, toggle,
 };
 use crate::{
     Desk,
-    charts::{Chart, ChartId, Charts, Edit, Menu, Side, SignalId, Trace},
+    charts::{Chart, ChartId, Charts, Edit, Menu, Page, Side, SignalId, Trace},
     history::{Event, History},
     measure::Focus,
     media::Playback,
@@ -79,13 +80,7 @@ impl<'a> Board<'a> {
     fn viewport(self, clock: ClockSource) -> Viewport {
         match self {
             Self::Live(w) => {
-                let end = w
-                    .rows
-                    .iter()
-                    .filter(|r| r.clock == clock && r.running())
-                    .filter_map(|r| r.visible().latest())
-                    .max()
-                    .unwrap_or_default();
+                let end = w.latest(clock).unwrap_or_default();
                 Viewport {
                     window: Window::new(end, w.span, w.offset(clock)),
                     end,
@@ -103,6 +98,46 @@ impl<'a> Board<'a> {
                 }
             }
         }
+    }
+
+    /// The instant that linked views of this tab share on one source clock.
+    /// Hover wins, then a pinned time or the active A/B cursor, then the
+    /// playhead or the latest observation. Never compare it across clocks.
+    pub(super) fn selected_time(self, clock: ClockSource) -> Option<u64> {
+        self.hovered(clock).or_else(|| self.settled_time(clock))
+    }
+
+    fn hovered(self, clock: ClockSource) -> Option<u64> {
+        let (_, x, isolated) = self.charts().cursor.filter(|(c, _, _)| *c == clock)?;
+        let mut view = self.viewport(clock);
+        if let Some(id) = isolated {
+            let chart = self.charts().list().iter().find(|c| c.id == id)?;
+            view = self.chart_view(chart, view);
+        }
+        (view.isolated == isolated).then(|| view.window.at(x))
+    }
+
+    fn pinned(self, clock: ClockSource) -> Option<u64> {
+        self.charts()
+            .pinned
+            .filter(|(c, _)| *c == clock)
+            .map(|(_, us)| us)
+    }
+
+    /// The selection without the pointer, for keyboard and button steps.
+    fn settled_time(self, clock: ClockSource) -> Option<u64> {
+        self.pinned(clock)
+            .or_else(|| {
+                self.charts()
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.focus.clock == clock)
+                    .map(|s| s.at[s.active])
+            })
+            .or_else(|| match self {
+                Self::Live(w) => w.latest(clock),
+                Self::Replay(p, pos) => p.window(clock, pos).1,
+            })
     }
 
     fn driver(self, id: SignalId) -> usize {
@@ -180,8 +215,16 @@ impl<'a> Board<'a> {
         }
     }
 
-    pub(super) fn view(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
+    pub(super) fn view(
+        self,
+        cx: Ui<'_, '_>,
+        toolbar: Element,
+        changes: &rxui::ScrollHandle,
+    ) -> Element {
         let book = self.charts();
+        if book.page == Page::States {
+            return self.states(cx, toolbar, changes);
+        }
         if self.prepare() {
             cx.request_animation_frame();
         }
@@ -235,22 +278,7 @@ impl<'a> Board<'a> {
                 .child(heading("No charts"))
                 .child(small("Choose + Chart or plot a signal from the browser."));
         }
-        // A stack has one shared time control. A single chart can host it directly.
-        let (mut inline, mut root) = if self.shown().count() == 1 && matches!(self, Self::Live(_)) {
-            (Some(toolbar), panel())
-        } else {
-            (
-                None,
-                panel().child(
-                    line()
-                        .fill_width()
-                        .height(38.)
-                        .padding_x(12.)
-                        .child(spacer())
-                        .child(toolbar),
-                ),
-            )
-        };
+        let mut root = panel().child(self.pages(cx, toolbar));
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
         let mut target = None;
@@ -260,7 +288,7 @@ impl<'a> Board<'a> {
                 ClockSource::Target => &mut target,
             };
             let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
-            stack = stack.child(self.chart(cx, c, view, right, &anchor, inline.take()));
+            stack = stack.child(self.chart(cx, c, view, right, &anchor));
         }
 
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
@@ -286,7 +314,6 @@ impl<'a> Board<'a> {
         view: Viewport,
         right: bool,
         anchor: &AnchorHandle,
-        toolbar: Option<Element>,
     ) -> Element {
         let id = c.id;
         let clock = c.clock;
@@ -296,13 +323,17 @@ impl<'a> Board<'a> {
             .cursor
             .filter(|(domain, _, isolated)| *domain == clock && *isolated == view.isolated)
             .map(|(_, x, _)| x);
-        let cursor = hover.or_else(|| {
-            if self.linked(c, view).is_some() {
-                return None;
-            }
-            view.playhead
-                .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
-        });
+        let pinned = self.pinned(clock).filter(|&us| window.contains(us));
+        let inspected = hover.map(|x| window.at(x)).or(pinned);
+        let cursor = hover
+            .or(pinned.map(|us| (us - window.start) as f64 / window.span as f64))
+            .or_else(|| {
+                if self.linked(c, view).is_some() {
+                    return None;
+                }
+                view.playhead
+                    .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
+            });
         let dual = c.axis(Side::Right).is_some();
         let mut legend = grow(line().height(28.).gap(8.).scroll_x());
         let mut series = Vec::new();
@@ -413,8 +444,8 @@ impl<'a> Board<'a> {
             if shown {
                 let data = self.history(signal, window);
                 let events = visible(&data, window);
-                let event = match (hover, self) {
-                    (Some(x), _) => nearest(data.events(), window.at(x)),
+                let event = match (inspected, self) {
+                    (Some(us), _) => nearest(data.events(), us),
                     (_, Self::Live(_)) => events.iter().next_back(),
                     (_, Self::Replay(..)) => view.playhead.and_then(|us| {
                         events
@@ -462,7 +493,7 @@ impl<'a> Board<'a> {
                     note.get_or_insert_with(|| (format!("{incomplete} incomplete"), C::Warning));
                 }
                 entry = entry.child(rxui::tooltip(cx, name_button, detail));
-                if hover.is_some()
+                if inspected.is_some()
                     && let Some(Event::Sample(v)) = event
                 {
                     let value = mono(crate::measure::compact(v.value)).color(color);
@@ -546,9 +577,6 @@ impl<'a> Board<'a> {
         }
         let title = title.child(rule()).child(legend);
         let mut actions = line().gap(4.).height(36.);
-        if let Some(toolbar) = toolbar {
-            actions = actions.child(toolbar).child(rule());
-        }
         if self.charts().maximized() == Some(id) {
             actions =
                 actions
@@ -630,15 +658,7 @@ impl<'a> Board<'a> {
         body = body.child(
             values.unwrap_or_else(|| labels(active(Side::Right), right_axis, TextAlign::Left)),
         );
-        let ticks = line()
-            .fill_width()
-            .padding_left(76.)
-            .padding_right(76.)
-            .justify_content(JustifyContent::SPACE_BETWEEN)
-            .children((0..=4).map(|i| {
-                let us = window.at(i as f64 / 4.);
-                mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
-            }));
+        let ticks = ticks(window).padding_left(76.).padding_right(76.);
         let pins = self.pins(c, view, cx);
         let extra = if offsets.is_empty() { 0. } else { 18. };
         let mut chart = column()
@@ -703,6 +723,7 @@ impl<'a> Board<'a> {
                     match e.event.key {
                         KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight => {
                             s.step(e.event.key == KeyboardKey::ArrowRight);
+                            app.charts().pinned = None;
                             e.prevent_default();
                             return;
                         }
@@ -788,6 +809,7 @@ impl<'a> Board<'a> {
                     let tolerance =
                         (view.window.span as f64 * 8. / f64::from(e.bounds.width.max(1.))) as u64;
                     s.press(us, tolerance);
+                    app.charts().pinned = None;
                 } else if app.media.selected.is_none() {
                     let w = &mut app.active().work;
                     w.dragging = Some(w.offset(clock));
@@ -797,6 +819,16 @@ impl<'a> Board<'a> {
             .on_pointer_up(cx.listener(|app, _, _| app.end_drag()))
             .on_pointer_cancel(cx.listener(|app, _, _| app.end_drag()))
     }
+}
+
+fn ticks(window: Window) -> Element {
+    line()
+        .fill_width()
+        .justify_content(JustifyContent::SPACE_BETWEEN)
+        .children((0..=4).map(|i| {
+            let us = window.at(i as f64 / 4.);
+            mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
+        }))
 }
 
 pub(super) fn span_label(us: u64) -> String {

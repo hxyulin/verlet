@@ -7,6 +7,7 @@ mod media;
 mod model;
 mod plot;
 mod reader;
+mod states;
 mod view;
 mod workspace;
 
@@ -19,9 +20,69 @@ use rxui::{
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions};
 
+/// Mode 2 becomes 3 while no frame arrives.
+#[cfg(any(feature = "mock", test))]
+fn demo_mode(us: u64) -> Option<u8> {
+    match us % 4_000_000 {
+        500_000..1_000_000 => Some(1),
+        1_000_000..2_970_000 => Some(2),
+        2_970_000..3_030_000 => None,
+        3_030_000..3_500_000 => Some(3),
+        _ => Some(0),
+    }
+}
+
+/// The shared demo plus discrete signals for the States view. Both fields use
+/// the motor telemetry clock. A loss every four seconds hides one mode change.
+#[cfg(any(feature = "mock", test))]
+fn demo_target() -> Result<verlet_core::MockTarget, verlet_core::Error> {
+    use verlet_core::{
+        Binding, Capability, ClockSource, Descriptor, Field, MockHandlers, Operation, Role,
+        ScalarType, Signature, SourceError, Value,
+    };
+    let mut target = verlet_core::demo::target()?;
+    let status = Descriptor::record(
+        "DriveStatus",
+        vec![
+            Field::new("mode", Descriptor::scalar(ScalarType::U8)),
+            Field::new("enabled", Descriptor::scalar(ScalarType::Bool)),
+        ],
+    );
+    let telemetry: BindingId = "telemetry".parse()?;
+    target.add_capability(
+        Capability::new(
+            "drive.status".parse()?,
+            vec![Role::Signal],
+            vec![
+                Signature::Read(status.clone()),
+                Signature::Subscribe(status),
+            ],
+        ),
+        &[Operation::Read, Operation::Subscribe],
+        MockHandlers::default()
+            .sample(|us| {
+                let mode = demo_mode(us).ok_or_else(|| SourceError::Gap("frame lost".into()))?;
+                Ok(Value::Record(
+                    [
+                        ("mode".into(), Value::U8(mode)),
+                        ("enabled".into(), Value::Bool(matches!(mode, 1 | 2))),
+                    ]
+                    .into(),
+                ))
+            })
+            .subscriptions([Binding::stream(
+                telemetry.clone(),
+                1000,
+                ClockSource::Target,
+            )])
+            .scheduled_stream(telemetry),
+    )?;
+    Ok(target)
+}
+
 #[cfg(any(feature = "mock", test))]
 fn open_demo(runtime: &Runtime) -> Result<Session, String> {
-    let target = verlet_core::demo::target().map_err(|e| e.to_string())?;
+    let target = demo_target().map_err(|e| e.to_string())?;
     let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
     runtime.client().open(id).map_err(|e| e.to_string())
 }
@@ -147,6 +208,7 @@ struct Desk {
     opening: Option<Task>,
     error: Option<String>,
     search_focus: FocusHandle,
+    changes: ScrollHandle,
     sidebar: SplitPosition,
     console: SplitPosition,
     collapsed: bool,
@@ -173,6 +235,7 @@ impl Desk {
             opening: None,
             error: None,
             search_focus: FocusHandle::new(),
+            changes: ScrollHandle::new(),
             sidebar: SplitPosition::Pixels(226.),
             console: SplitPosition::Fraction(0.79),
             collapsed: false,

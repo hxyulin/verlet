@@ -23,6 +23,7 @@ impl Playback {
         collapsed: bool,
         sidebar: SplitPosition,
         error: Option<&str>,
+        changes: &rxui::ScrollHandle,
     ) -> Element {
         let now = Instant::now();
         let pos = self.position(now);
@@ -31,7 +32,7 @@ impl Playback {
             cx.request_animation_frame();
         }
         let toolbar = line().gap(4.).child(heading("Replay"));
-        let lanes = Board::Replay(self, pos).view(cx, toolbar);
+        let lanes = Board::Replay(self, pos).view(cx, toolbar, changes);
         let body = if collapsed {
             lanes
         } else {

@@ -5,6 +5,7 @@ use crate::{
     model::Snapshot,
     plot::Window,
     reader::{LIMIT, time},
+    states::Timeline,
 };
 use rxui::{Context, FileDialog, Task};
 use std::{
@@ -261,6 +262,18 @@ impl Track {
     }
 }
 
+/// Most observations read by one search for a state change.
+const SEARCH: usize = 50_000;
+
+#[derive(Debug, PartialEq)]
+pub enum Search {
+    /// First sample of the new value.
+    Found(u64),
+    /// No change up to here. Continue from this source time.
+    Partial(u64),
+    End,
+}
+
 pub enum Step {
     Previous,
     Next,
@@ -432,6 +445,7 @@ impl Playback {
         self.charts.invalidate();
         self.charts.selection = None;
         self.charts.cursor = None;
+        self.charts.pinned = None;
         self.anchor = us.min(self.recording.duration_us());
         self.started = None;
     }
@@ -531,6 +545,43 @@ impl Playback {
         let indices = &indices
             [start.saturating_sub(pad)..(end + pad).min(indices.len()).min(start + LIMIT + pad)];
         project(&self.recording, indices, &track.selection)
+    }
+
+    /// Find a state change beyond the visible window.
+    pub fn find_change(&self, i: usize, from: u64, forward: bool) -> Search {
+        let track = &self.tracks[i];
+        let all = self.recording.seek(0);
+        let indices = &self.by_stream[track.stream];
+        let at = |i: usize| time(&all[indices[i]].observation);
+        // Overlap one observation. A change needs its preceding sample.
+        let (start, end) = if forward {
+            let next = indices.partition_point(|&i| time(&all[i].observation) <= from);
+            let end = (next + SEARCH).min(indices.len());
+            (next.saturating_sub(1), end)
+        } else {
+            let end = indices.partition_point(|&i| time(&all[i].observation) < from);
+            (end.saturating_sub(SEARCH), end)
+        };
+        let data = project(&self.recording, &indices[start..end], &track.selection);
+        if let Some(us) = Timeline::new(&data.events).change(from, forward) {
+            Search::Found(us)
+        } else if forward && end < indices.len() {
+            Search::Partial(at(end - 1))
+        } else if !forward && start > 0 {
+            Search::Partial(at(start + 1))
+        } else {
+            Search::End
+        }
+    }
+
+    /// Pause where the recorder received an observation at this source time.
+    pub fn seek_source(&mut self, i: usize, us: u64) {
+        let all = self.recording.seek(0);
+        let indices = &self.by_stream[self.tracks[i].stream];
+        let next = indices.partition_point(|&j| time(&all[j].observation) < us);
+        if let Some(&j) = indices.get(next).or(indices.last()) {
+            self.seek(all[j].elapsed_us);
+        }
     }
 
     pub fn calculation(&self, i: usize, pos: u64) -> crate::charts::Frame {

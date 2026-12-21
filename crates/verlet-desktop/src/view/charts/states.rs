@@ -1,0 +1,605 @@
+//! Discrete signals on the same source windows and selected time as the charts.
+use super::{
+    Board, C, Desk, Page, SignalId, Ui, Viewport, fraction, grow, heading, ink, line, mono, panel,
+    quiet, small, spacer, ticks, toggle,
+};
+use crate::{
+    measure::decimal,
+    media::Search,
+    model::MAX_ROWS,
+    plot::{Ribbon, Window},
+    states::{Input, Kind, Reading, Timeline, is_state},
+};
+use rxui::{
+    ButtonVariant, Context, Element, Icon, IntoElement, KeyInput, KeyboardKey, PointerInput,
+    ScrollHandle, TextAlign, TextOverflow, button, column, custom, icon_button, row,
+    taffy::prelude::JustifyContent, virtual_list,
+};
+use std::{sync::Arc, time::Instant};
+use verlet_core::ClockSource;
+
+const ROW: f32 = 24.;
+
+/// Exact to the microsecond.
+fn duration(us: u64) -> String {
+    match us {
+        0..1_000 => format!("{us} µs"),
+        1_000..1_000_000 => format!("{} ms", decimal(us as f64 / 1e3)),
+        _ => format!("{} s", decimal(us as f64 / 1e6)),
+    }
+}
+
+fn instant(us: Option<u64>) -> String {
+    us.map_or_else(|| "—".into(), |us| format!("{us} µs"))
+}
+
+impl Desk {
+    fn turn_page(&mut self, page: Page) {
+        let charts = self.charts();
+        charts.page = page;
+        charts.cursor = None;
+        charts.menu = None;
+        charts.states.keep(&[]);
+        // Formula inputs only advance on the chart page. Drop the snapshot so
+        // that freezing here captures the current histories.
+        charts.invalidate();
+    }
+
+    /// Hold one instant. Seeking a recording also moves its playhead there.
+    fn pin(&mut self, raw: usize, clock: ClockSource, us: u64, seek: bool) {
+        if self.media.selected.is_some() {
+            let p = self.playback();
+            let now = Instant::now();
+            if seek {
+                p.seek_source(raw, us);
+            } else if p.playing(now) {
+                p.seek(p.position(now));
+            }
+        } else {
+            self.active().work.reveal(clock, us);
+        }
+        let charts = self.charts();
+        charts.cursor = None;
+        charts.pinned = Some((clock, us));
+        charts.states.focus = Some(SignalId::Raw(raw));
+        charts.states.note = None;
+    }
+
+    fn step_change(&mut self, raw: usize, forward: bool, cx: &mut Context<'_, Self>) {
+        let board = self.chart_board();
+        let clock = board.state_clock(raw);
+        let from = board.settled_time(clock).unwrap_or_default();
+        let found = match board {
+            Board::Live(_) => board
+                .timeline(raw)
+                .change(from, forward)
+                .map_or(Search::End, Search::Found),
+            Board::Replay(p, _) => p.find_change(raw, from, forward),
+        };
+        let note = match found {
+            Search::Found(us) => {
+                self.pin(raw, clock, us, true);
+                None
+            }
+            Search::Partial(us) => {
+                self.pin(raw, clock, us, true);
+                Some("No change in 50,000 observations. Step again to continue.")
+            }
+            Search::End if forward => Some("No later change"),
+            Search::End => Some("No earlier change"),
+        };
+        let states = &mut self.charts().states;
+        states.focus = Some(SignalId::Raw(raw));
+        states.note = note.map(Into::into);
+        self.show_pinned(raw, cx);
+    }
+
+    fn show_pinned(&mut self, raw: usize, cx: &mut Context<'_, Self>) {
+        let board = self.chart_board();
+        let timeline = board.timeline(raw);
+        let pinned = board.pinned(board.state_clock(raw));
+        let Some(index) = timeline.marks().rev().position(|s| Some(s.at) == pinned) else {
+            return;
+        };
+        // The list is absent until the first frame of this page.
+        let _ = self
+            .changes
+            .scroll_to(cx, [0., index.saturating_sub(2) as f32 * ROW]);
+    }
+}
+
+impl<'a> Board<'a> {
+    /// Shared top row. A page switch must not move between one and more charts.
+    pub(super) fn pages(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
+        let current = self.charts().page;
+        let page = |name: &str, page: Page| {
+            toggle(name, current == page)
+                .key(format!("page-{}", name.to_lowercase()))
+                .on_click(cx.listener(move |app, _, _| app.turn_page(page)))
+        };
+        line()
+            .fill_width()
+            .height(38.)
+            .padding_x(12.)
+            .flex_shrink(0.)
+            .child(
+                line()
+                    .gap(2.)
+                    .child(page("Charts", Page::Charts))
+                    .child(page("States", Page::States)),
+            )
+            .child(spacer())
+            .child(toolbar)
+    }
+
+    fn state_clock(self, raw: usize) -> ClockSource {
+        match self {
+            Self::Live(w) => w.row(raw).expect("watched state").clock,
+            Self::Replay(p, _) => p.source(raw).clock,
+        }
+    }
+
+    fn state_rate(self, raw: usize) -> u32 {
+        match self {
+            Self::Live(w) => w.row(raw).expect("watched state").options.rate_hz,
+            Self::Replay(p, _) => p.recording.streams()[p.tracks[raw].stream].rate_hz,
+        }
+    }
+
+    /// Live tabs list their watches. A recording lists up to 32 fields that
+    /// match the browser search, and the total that match.
+    pub(super) fn state_signals(self) -> (Vec<usize>, usize) {
+        let mut signals: Vec<_> = match self {
+            Self::Live(w) => w
+                .rows
+                .iter()
+                .map(|r| r.node)
+                .filter(|&i| {
+                    let signal = w.nodes[i].signal.as_ref();
+                    signal.is_some_and(|s| is_state(&s.descriptor))
+                })
+                .collect(),
+            Self::Replay(p, _) => {
+                let query = p.search.to_lowercase();
+                p.tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| is_state(&t.descriptor) && t.matches(&query))
+                    .map(|(i, _)| i)
+                    .collect()
+            }
+        };
+        let total = signals.len();
+        signals.truncate(MAX_ROWS);
+        (signals, total)
+    }
+
+    /// Everything retained for a live watch, or the visible window of a
+    /// recording with one neighboring observation on each side.
+    pub(super) fn timeline(self, raw: usize) -> Arc<Timeline> {
+        let states = &self.charts().states;
+        match self {
+            Self::Live(w) => {
+                let data = w.row(raw).expect("watched state").visible();
+                states.timeline(raw, Input::Live(data.clone()), || data.events.clone())
+            }
+            Self::Replay(p, _) => {
+                let window = self.viewport(self.state_clock(raw)).window;
+                states.timeline(raw, Input::Replay(window), || {
+                    p.measure_history(&p.tracks[raw], window).events
+                })
+            }
+        }
+    }
+
+    pub(super) fn states(
+        self,
+        cx: Ui<'_, '_>,
+        toolbar: Element,
+        changes: &ScrollHandle,
+    ) -> Element {
+        let root = panel().child(self.pages(cx, toolbar));
+        let (signals, total) = self.state_signals();
+        let states = &self.charts().states;
+        states.keep(&signals);
+        let Some(&first) = signals.first() else {
+            return root.child(
+                grow(column().fill_width().gap(6.))
+                    .justify_content(JustifyContent::CENTER)
+                    .align_items(rxui::taffy::prelude::AlignItems::CENTER)
+                    .child(heading("No states"))
+                    .child(small(match self {
+                        Self::Live(_) => "Watch a bool, or an integer without a unit.",
+                        Self::Replay(..) => "No matching bools, or integers without a unit.",
+                    })),
+            );
+        };
+        let focus = states
+            .focus
+            .and_then(SignalId::raw)
+            .filter(|raw| signals.contains(raw))
+            .unwrap_or(first);
+        let mut rows = column()
+            .key("state-rows")
+            .fill_width()
+            .min_height(96.)
+            .flex_shrink(1.)
+            .padding_x(12.)
+            .gap(3.)
+            .scroll_y();
+        for clock in [ClockSource::Target, ClockSource::Host] {
+            let mut group = signals
+                .iter()
+                .copied()
+                .filter(|&raw| self.state_clock(raw) == clock)
+                .peekable();
+            if group.peek().is_none() {
+                continue;
+            }
+            let view = self.viewport(clock);
+            let selected = self.selected_time(clock);
+            let mut title = line()
+                .fill_width()
+                .height(26.)
+                .flex_shrink(0.)
+                .child(small(format!("{clock} clock")))
+                .child(mono(instant(selected)).key(format!("selected-{clock}")));
+            if self.pinned(clock).is_some() {
+                title = title.child(
+                    quiet("Unpin")
+                        .key(format!("unpin-{clock}"))
+                        .height(22.)
+                        .on_click(cx.listener(|app, _, _| app.charts().pinned = None)),
+                );
+            }
+            rows = rows.child(title);
+            for raw in group {
+                rows = rows.child(self.state_row(cx, raw, clock, view, selected, raw == focus));
+            }
+            rows = rows.child(
+                ticks(view.window)
+                    .padding_left(250.)
+                    .height(18.)
+                    .flex_shrink(0.),
+            );
+        }
+        if total > signals.len() {
+            rows = rows.child(small(format!(
+                "{} of {total} states. Search to narrow the list.",
+                signals.len()
+            )));
+        }
+        root.child(rows)
+            .child(self.state_detail(cx, focus, changes))
+    }
+
+    fn state_row(
+        self,
+        cx: Ui<'_, '_>,
+        raw: usize,
+        clock: ClockSource,
+        view: Viewport,
+        selected: Option<u64>,
+        focused: bool,
+    ) -> Element {
+        let id = SignalId::Raw(raw);
+        let timeline = self.timeline(raw);
+        let name = quiet(self.label(id))
+            .key(format!("state-name-{raw}"))
+            .width(144.)
+            .height(ROW)
+            .padding_x(5.)
+            .color(C::Text)
+            .text_align(TextAlign::Left)
+            .text_overflow(TextOverflow::Ellipsis)
+            .on_click(cx.listener(move |app, _, _| {
+                let states = &mut app.charts().states;
+                states.focus = Some(id);
+                states.note = None;
+            }));
+        let name = if focused {
+            name.background(C::RowSelectedInactive)
+        } else {
+            name
+        };
+        let (text, color, detail) = match selected.and_then(|us| timeline.at(us)) {
+            Some(Reading::Held(v)) => (v.to_string(), C::Text, String::new()),
+            Some(Reading::Between(a, b)) => (
+                format!("{a} → {b}"),
+                C::TextMuted,
+                "Changed between these samples".into(),
+            ),
+            Some(Reading::Gap) => ("Gap".into(), C::Warning, "No sample here".into()),
+            Some(Reading::Last(v, us)) => (
+                v.to_string(),
+                C::TextMuted,
+                format!("Last sample at {us} µs"),
+            ),
+            None => ("—".into(), C::TextMuted, String::new()),
+        };
+        let value = mono(text)
+            .key(format!("state-value-{raw}"))
+            .width(90.)
+            .color(color)
+            .text_align(TextAlign::Right)
+            .text_overflow(TextOverflow::Ellipsis);
+        let value = if detail.is_empty() {
+            value
+        } else {
+            rxui::tooltip(cx, value, detail)
+        };
+        line()
+            .fill_width()
+            .height(ROW + 4.)
+            .flex_shrink(0.)
+            .child(rxui::tooltip(cx, name, self.detail(id)))
+            .child(value)
+            .child(self.ribbon(cx, raw, clock, view, timeline))
+    }
+
+    fn ribbon(
+        self,
+        cx: Ui<'_, '_>,
+        raw: usize,
+        clock: ClockSource,
+        view: Viewport,
+        timeline: Arc<Timeline>,
+    ) -> Element {
+        let window = view.window;
+        let text = cx.theme().color(C::Text);
+        let mut marks = vec![];
+        if let Some(s) = &self.charts().selection
+            && s.focus.clock == clock
+        {
+            marks.extend([(s.at[0], ink(0, cx)), (s.at[1], ink(2, cx))]);
+        }
+        let hover = self
+            .charts()
+            .cursor
+            .filter(|(c, _, isolated)| *c == clock && isolated.is_none())
+            .map(|(_, x, _)| x);
+        marks.extend(
+            hover
+                .map(|x| window.at(x))
+                .or_else(|| self.pinned(clock))
+                .or_else(|| view.playhead.filter(|_| marks.is_empty()))
+                .map(|us| (us, text)),
+        );
+        let labels = labels(&timeline, window);
+        let graph = grow(custom(Ribbon {
+            timeline,
+            window,
+            inks: std::array::from_fn(|i| ink(i, cx)),
+            warning: cx.theme().color(C::Warning),
+            marks,
+        }))
+        .fill_height()
+        .clip()
+        .focusable(true)
+        .key(format!("state-ribbon-{raw}"))
+        .accessibility_label(format!("{} over time", self.label(SignalId::Raw(raw))));
+        // Zoom, pan, hover and A/B drags follow the chart handlers. A click
+        // without a drag pins the time, and arrows step between changes.
+        let graph = self
+            .interact(cx, graph, clock, view, hover, None)
+            .on_key_down_capture(cx.listener(move |app, e: &KeyInput, cx| {
+                match e.event.key {
+                    KeyboardKey::ArrowLeft => app.step_change(raw, false, cx),
+                    KeyboardKey::ArrowRight => app.step_change(raw, true, cx),
+                    KeyboardKey::Escape => app.charts().pinned = None,
+                    _ => return,
+                }
+                e.prevent_default();
+                e.stop_propagation();
+            }))
+            .on_pointer_up(cx.listener(move |app, e: &PointerInput, _| {
+                app.end_drag();
+                let moved = e.drag_delta().is_some_and(|d| d[0].abs() > 2.);
+                let measuring = app
+                    .charts()
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.focus.clock == clock);
+                if !moved && !measuring {
+                    app.pin(raw, clock, window.at(fraction(e)), false);
+                }
+            }));
+        let overlay = |left: f64| {
+            row()
+                .absolute()
+                .inset(0.)
+                .pointer_events(rxui::PointerEvents::None)
+                .child(row().width_percent(left as f32).flex_shrink(0.))
+        };
+        grow(row().fill_height().clip())
+            .child(graph)
+            .children(labels.into_iter().map(|(left, width, text)| {
+                overlay(left).child(
+                    line()
+                        .width_percent(width as f32)
+                        .flex_shrink(0.)
+                        .fill_height()
+                        .padding_left(5.)
+                        .clip()
+                        .child(mono(text).font_size(11.)),
+                )
+            }))
+    }
+
+    fn state_detail(self, cx: Ui<'_, '_>, raw: usize, changes: &ScrollHandle) -> Element {
+        let timeline = self.timeline(raw);
+        let states = &self.charts().states;
+        let clock = self.state_clock(raw);
+        let mut header = line()
+            .fill_width()
+            .height(34.)
+            .padding_x(12.)
+            .flex_shrink(0.)
+            .child(
+                heading(self.label(SignalId::Raw(raw)))
+                    .max_width(150.)
+                    .text_overflow(TextOverflow::Ellipsis),
+            )
+            .child(small(format!("{} Hz requested", self.state_rate(raw))));
+        if let Some(c) = timeline.cadence {
+            header = header.child(rxui::tooltip(
+                cx,
+                small(format!("Interval {}", duration(c.median))).key("state-interval"),
+                format!(
+                    "Median of adjacent samples. Shortest {}",
+                    duration(c.shortest)
+                ),
+            ));
+            if c.longest > c.shortest {
+                header = header.child(
+                    quiet(format!("Longest {}", duration(c.longest)))
+                        .key("longest-interval")
+                        .height(ROW)
+                        .padding_x(4.)
+                        .on_click(cx.listener(move |app, _, _| {
+                            app.pin(raw, clock, c.longest_at, true);
+                        })),
+                );
+            }
+        }
+        if timeline.gaps > 0 {
+            header = header.child(
+                small(format!(
+                    "{} missing in {} {}",
+                    timeline.missing,
+                    timeline.gaps,
+                    if timeline.gaps == 1 { "gap" } else { "gaps" }
+                ))
+                .key("state-gaps")
+                .color(C::Warning),
+            );
+        }
+        header = header.child(spacer());
+        if let Some(note) = &states.note {
+            header = header.child(small(note.clone()).text_overflow(TextOverflow::Ellipsis));
+        }
+        for (icon, key, label, forward) in [
+            (
+                Icon::CHEVRON_LEFT,
+                "previous-change",
+                "Previous change",
+                false,
+            ),
+            (Icon::CHEVRON_RIGHT, "next-change", "Next change", true),
+        ] {
+            header = header.child(rxui::tooltip(
+                cx,
+                icon_button(icon)
+                    .key(key)
+                    .accessibility_label(label)
+                    .size(ROW, ROW)
+                    .on_click(cx.listener(move |app, _, cx| app.step_change(raw, forward, cx))),
+                label,
+            ));
+        }
+        let columns = line()
+            .fill_width()
+            .height(ROW)
+            .flex_shrink(0.)
+            .padding_x(12.)
+            .child(small("Change").width(150.))
+            .child(small("Last before").width(150.))
+            .child(small("First after").width(150.))
+            .child(small("Held for"));
+        let pinned = self.pinned(clock);
+        // Newest first keeps the current state in view while live data arrives.
+        let count = timeline.marks().len();
+        let list = virtual_list(count, ROW, changes, cx, |i| {
+            let mark = count - 1 - i;
+            let span = timeline.marks().nth(mark).expect("listed change");
+            let at = span.at;
+            let [before, after] = timeline.bounds(mark);
+            let (title, tone, held) = match &span.kind {
+                Kind::Gap { count, reason } => {
+                    (format!("Gap ×{count}"), C::Warning, reason.clone())
+                }
+                Kind::Change { from, to } => (
+                    format!("{from} → {to}"),
+                    C::Text,
+                    match timeline.dwell(mark) {
+                        Some((least, Some(most))) if least == most => duration(least),
+                        Some((least, Some(most))) => {
+                            format!("{} to {}", duration(least), duration(most))
+                        }
+                        Some((least, None)) => format!("at least {}", duration(least)),
+                        None => String::new(),
+                    },
+                ),
+                Kind::Held(_) => unreachable!("only changes and gaps are marked"),
+            };
+            let cell = |text: String| {
+                mono(text)
+                    .width(150.)
+                    .flex_shrink(0.)
+                    .text_overflow(TextOverflow::Ellipsis)
+            };
+            let item = button(
+                line()
+                    .fill_width()
+                    .child(cell(title).color(tone))
+                    .child(cell(instant(before)))
+                    .child(cell(instant(after)))
+                    .child(grow(
+                        mono(held)
+                            .color(C::TextMuted)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )),
+            )
+            .variant(ButtonVariant::Quiet)
+            .key(format!("mark-{at}"))
+            .fill_width()
+            .height(ROW)
+            .padding_x(12.)
+            .on_click(cx.listener(move |app, _, cx| {
+                app.pin(raw, clock, at, true);
+                if app.media.selected.is_some() {
+                    app.show_pinned(raw, cx);
+                }
+            }));
+            if pinned == Some(at) {
+                item.background(C::RowSelectedInactive)
+            } else {
+                item
+            }
+        });
+        let mut detail = grow(column().fill_width())
+            .min_height(140.)
+            .border_top(1.)
+            .border_color(C::Divider)
+            .child(header)
+            .child(columns);
+        if count == 0 {
+            detail = detail.child(small("No changes or gaps").padding(12.));
+        }
+        detail.child(list.into_element())
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Values wide enough to print, as start and width fractions of the window.
+fn labels(timeline: &Timeline, window: Window) -> Vec<(f64, f64, String)> {
+    let x = |us: u64| us.saturating_sub(window.start) as f64 / window.span as f64;
+    timeline
+        .visible(window)
+        .iter()
+        .filter_map(|span| {
+            let Kind::Held(value) = span.kind else {
+                return None;
+            };
+            let (left, right) = (x(span.start), x(span.end).min(1.));
+            // Bound the text layout work even for a value that changes often.
+            if right - left < 0.04 {
+                return None;
+            }
+            let text = value.to_string();
+            (right - left > 0.03 + 0.015 * text.len() as f64).then_some((left, right - left, text))
+        })
+        .collect()
+}

@@ -31,6 +31,7 @@ impl Desk {
         }
         let charts = self.charts();
         charts.cursor = None;
+        charts.pinned = None;
         charts.error = None;
         charts.menu = None;
         charts.selection = Some(selection);
@@ -341,12 +342,14 @@ impl<'a> Board<'a> {
                             {
                                 s.active = i;
                                 s.step(e.event.key == KeyboardKey::ArrowRight);
+                                app.charts().pinned = None;
                                 e.prevent_default();
                             }
                         }))
                         .on_click(cx.listener(move |app, _, _| {
                             if let Some(s) = &mut app.charts().selection {
                                 s.active = i;
+                                app.charts().pinned = None;
                             }
                         })),
                 )

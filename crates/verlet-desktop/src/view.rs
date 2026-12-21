@@ -385,6 +385,7 @@ impl View for Desk {
                 self.collapsed,
                 self.sidebar,
                 self.error.as_deref(),
+                &self.changes,
             )));
         }
         if let Some(tab) = self.tabs.get(self.current) {
@@ -427,7 +428,7 @@ impl View for Desk {
                         .accessibility_label("Close workspace")
                         .on_click(cx.listener(|app, _, _| app.close())),
                 );
-            let main = split_column(tab.plots(cx), tab.table(cx))
+            let main = split_column(tab.plots(cx, &self.changes), tab.table(cx))
                 .position(self.console)
                 .min_first(230.)
                 .min_second(84.)
@@ -942,7 +943,7 @@ impl Tab {
         panel.child(table)
     }
 
-    fn plots(&self, cx: Ui<'_, '_>) -> Element {
+    fn plots(&self, cx: Ui<'_, '_>, changes: &rxui::ScrollHandle) -> Element {
         let work = &self.work;
         let presets = [1_000_000u64, 2_000_000, 5_000_000, 10_000_000];
         let mut range = select_keyed(cx, "time-window")
@@ -983,6 +984,6 @@ impl Tab {
                 })
                 .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze())),
             );
-        charts::Board::Live(work).view(cx, toolbar)
+        charts::Board::Live(work).view(cx, toolbar, changes)
     }
 }

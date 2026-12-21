@@ -376,6 +376,33 @@ impl Workspace {
         self.pan(clock, end, end.saturating_sub(span).saturating_sub(start));
     }
 
+    /// The latest observation on one clock. Running watches define it while
+    /// any remain, so a stopped watch scrolls out with its original times.
+    pub fn latest(&self, clock: ClockSource) -> Option<u64> {
+        let end = |running: bool| {
+            self.rows
+                .iter()
+                .filter(|r| r.clock == clock && (r.running() || !running))
+                .filter_map(|r| r.visible().latest())
+                .max()
+        };
+        end(true).or_else(|| end(false))
+    }
+
+    /// Hold the current histories and pan until the instant is in view.
+    pub fn reveal(&mut self, clock: ClockSource, us: u64) {
+        self.freeze();
+        let end = self.latest(clock).unwrap_or_default();
+        if !Window::new(end, self.span, self.offset(clock)).contains(us) {
+            let start = us.saturating_sub(self.span / 2);
+            self.pan(
+                clock,
+                end,
+                end.saturating_sub(self.span).saturating_sub(start),
+            );
+        }
+    }
+
     pub fn calculation(&self, raw: Index) -> crate::charts::Frame {
         let row = self.row(raw).expect("watched input");
         crate::charts::Frame::Live(
@@ -413,6 +440,7 @@ impl Workspace {
         self.host_offset = 0;
         self.target_offset = 0;
         self.charts.cursor = None;
+        self.charts.pinned = None;
         self.charts.selection = None;
         self.dragging = None;
     }

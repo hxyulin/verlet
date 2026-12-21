@@ -166,6 +166,14 @@ struct Layout {
     plan: Option<std::sync::Arc<Plan>>,
 }
 
+/// Main area of a tab. Workspace files do not store it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Charts,
+    States,
+}
+
 #[derive(Default)]
 pub struct Charts {
     layout: Layout,
@@ -176,6 +184,10 @@ pub struct Charts {
     pub document: crate::workspace::Document,
     pub selection: Option<Selection>,
     pub cursor: Option<(ClockSource, f64, Option<ChartId>)>,
+    /// A source time held until the tab follows live data, plays or seeks.
+    pub pinned: Option<(ClockSource, u64)>,
+    pub page: Page,
+    pub states: crate::states::States,
     pub menu: Option<Menu>,
     pub input: String,
     pub error: Option<String>,

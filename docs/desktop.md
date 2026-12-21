@@ -115,6 +115,36 @@ paused. **Live** resumes following. Playing or seeking a recording clears
 the selection. Zoom preserves the source timestamps. To select another
 part of a recording after zooming out, Shift-drag a new interval.
 
+## Analyze a trace
+
+Click a trace name and choose **Analyze** for the visible window. To use a
+shorter interval, Shift-drag across a plot, click the trace name to focus it,
+then choose **Analyze** beside A and B. Analysis freezes the live view or
+pauses replay. **Close** keeps the interval and leaves the view paused.
+
+**Frequency** marks rising crossings in orange. The estimate needs four
+crossings in one continuous segment. Try the demo speed trace with ten
+seconds of history. The expected period is two seconds.
+
+- Leave **Level** blank to use the midpoint of the minimum and maximum.
+  **Hysteresis** sets the distance on each side of the level that the
+  signal must reach. It defaults to 5% of the observed range per side.
+- Increase **Min. separation** to ignore crossings too close together.
+  Choose **Apply** to recalculate or **Reset** to restore the defaults.
+- Check the markers against the waveform. Noise or a strong harmonic can
+  add crossings. The estimate disappears when any period differs from
+  the median by more than 15%.
+
+**Spectrum** shows power density relative to the strongest nonzero-frequency
+peak. Hover to read the frequency and power density of a bin. **Fit peaks**
+expands the low-frequency end to show the listed peaks. **Full range**
+restores all bins. A possible fundamental needs supporting harmonics.
+
+Use **Select interval** or **Adjust A–B** to isolate a clean section if
+there are gaps or irregular sample times. Select at least 16 samples.
+A longer interval gives finer frequency spacing. See the
+[analysis rules](charts.md#find-oscillations) for the timing checks.
+
 ## Save and reopen a layout
 
 Choose **Workspace → Save as** to create a `.verlet.toml` file. To keep
@@ -125,8 +155,8 @@ choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields.
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
-The [chart design](charts.md) covers planned drag gestures, scale controls,
-frequency analysis and derived signals.
+The [chart design](charts.md) covers planned drag gestures, scale controls
+and derived signals.
 
 ## Planned firmware and probe workflow
 

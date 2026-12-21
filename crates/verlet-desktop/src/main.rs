@@ -1,4 +1,5 @@
 //! Native read-only desktop client. No hardware is opened by the demo.
+mod analysis;
 mod charts;
 mod measure;
 mod media;
@@ -132,6 +133,7 @@ impl Tab {
 }
 
 struct Desk {
+    analysis: Option<view::Inspection>,
     media: media::Media,
     dashboard: workspace::Manager,
     tabs: Vec<Tab>,
@@ -157,6 +159,7 @@ impl Desk {
             runtime,
             pump,
             tabs,
+            analysis: None,
             media: media::Media::default(),
             dashboard: workspace::Manager::default(),
             current: 0,
@@ -272,6 +275,7 @@ impl Desk {
                         });
                 match result {
                     Ok(tab) => {
+                        app.analysis = None;
                         app.media.selected = None;
                         app.current = app.tabs.len();
                         app.tabs.push(tab);

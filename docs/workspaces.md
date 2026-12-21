@@ -41,9 +41,9 @@ signals. Live watches also count against the app-wide 32-row limit.
 A missing binding means automatic selection. Live saves include watch-table
 rows even when hidden, stopped or absent from all charts. Review them before
 applying, since matched rows start fresh watches. Transient solo, maximize,
-zoom, cursor, selection, frozen history, session IDs and open handles stay
-out of the file. Choose **Use … as default view** before saving to change
-the initial span.
+zoom, cursor, selection, analysis settings and results, frozen history,
+session IDs and open handles stay out of the file. Choose **Use … as default
+view** before saving to change the initial span.
 
 Each chart can pin `min`, `max`, `mean`, `peak_to_peak`, `rms`, `std_dev`,
 `midrange` and `count`. For example, place this line inside a chart that
@@ -109,5 +109,5 @@ new-run warning. The timestamp alone cannot establish file identity.
 
 Keep geometry, recent paths, pane sizes and crash recovery local. Save
 annotations and loop ranges only against an identified run and clock.
-Add [frequency analysis](charts.md#find-oscillations) and derived signals.
+Add derived signals.
 Keep comparison across runs as a separate step.

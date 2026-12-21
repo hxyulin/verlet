@@ -1,4 +1,5 @@
 mod charts;
+pub(crate) use charts::Inspection;
 mod playback;
 mod workspace;
 use crate::{
@@ -202,6 +203,9 @@ impl View for Desk {
             );
         }
         let mut root = panel().background(C::Background);
+        if let Some(analysis) = &self.analysis {
+            root = root.child(analysis.dialog(cx));
+        }
         if self.dashboard.open {
             root = root.child(self.workspace_dialog(cx));
         }
@@ -309,7 +313,7 @@ impl View for Desk {
                 }));
             }
             root=root.child(top).child(body).child(bottom).on_key_down_capture(cx.listener(|app,e:&KeyInput,cx|{
-                if !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
+                if app.analysis.is_none() && !app.dashboard.open && e.event.modifiers.primary() && matches!(&e.event.key,KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f")) && !app.collapsed {
                     let _=app.search_focus.focus(cx);
                     e.prevent_default();
                     e.stop_propagation();

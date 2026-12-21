@@ -1,5 +1,7 @@
 //! Shared chart stack. Only the adapters below know how to acquire a window
 //! from a live watch or an indexed recording.
+mod analysis;
+pub(crate) use analysis::Inspection;
 mod measure;
 mod menus;
 use super::{C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, status};
@@ -21,6 +23,14 @@ use std::time::Instant;
 use verlet_core::{ClockSource, ScalarType, Type, WatchEvent};
 
 impl Desk {
+    fn chart_board(&self) -> Board<'_> {
+        use crate::workspace::Active;
+        match self.board().expect("active chart") {
+            Active::Live(w) => Board::Live(w),
+            Active::Replay(p) => Board::Replay(p, p.position(Instant::now())),
+        }
+    }
+
     fn charts(&mut self) -> &mut Charts {
         if self.media.selected.is_some() {
             &mut self.playback().charts

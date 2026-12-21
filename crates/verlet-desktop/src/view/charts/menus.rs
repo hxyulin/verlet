@@ -239,6 +239,12 @@ impl Board<'_> {
                         cx.listener(move |app, _, _| app.start_measure(Some((id, signal)), None)),
                     ),
             )
+            .child(
+                quiet("Analyze")
+                    .key("analyze-trace")
+                    .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
+                    .on_click(cx.listener(move |app, _, cx| app.analyze(Some((id, signal)), cx))),
+            )
             .child(colors)
             .child(action(
                 cx,

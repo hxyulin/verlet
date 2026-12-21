@@ -120,27 +120,45 @@ the interval.
 
 ### Find oscillations
 
-This section describes planned analysis beyond the cursor reciprocal.
+[Analyze](desktop.md#analyze-a-trace) runs on a snapshot of the focused
+trace between the inclusive cursors, or the visible window without cursors.
+The [analysis worker](../crates/verlet-desktop/src/analysis.rs) uses the
+original events before drawing reduces them to pixels. Closing the dialog
+or replacing a calculation discards its pending result.
 
-**Analyze → Frequency** uses the focused trace and A–B, or the visible
-interval if no cursors are set. Start with repeating rising crossings at
-an adjustable level with hysteresis and minimum separation. Mark accepted
-crossings. Show cycle count, median period, spread and estimated frequency.
-Require at least three complete cycles in a contiguous segment. If estimates
-disagree substantially, report unstable timing and keep the markers visible.
-A single step, constant signal or isolated spike must not produce a confident
-frequency readout.
+**Frequency** arms below the lower hysteresis limit, records the rising
+crossing of the level and confirms it at the upper limit. Numeric crossings
+use linear interpolation. Boolean edges use the first high timestamp.
+Minimum separation applies between accepted crossings.
 
-Add a spectrum as a separate view with Hz on X. For a uniformly sampled
-segment, remove the mean, apply a Hann window and compute a one-sided
-[periodogram](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.periodogram.html).
-Show sample cadence, bin spacing, strongest peaks and their prominence.
-Use recorded timestamps to check uniformity. Do not substitute the requested
-rate. Label the strongest peak separately from the fundamental. With gaps,
-excess jitter or insufficient data, explain why the spectrum is unavailable.
-Offer selection of a clean segment first. Defer explicit resampling and
-[uneven-sampling analysis](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.lombscargle.html).
-Test on known tones, harmonics, noise, irregular timestamps and dropped frames.
+Missing or invalid events, skipped sequence numbers and non-increasing
+timestamps break runs. Show the run with the most accepted crossings.
+Require three complete cycles. Report the reciprocal of the median period
+only when every period is within 15% of it. Keep the markers and period
+range visible for unstable timing.
+
+**Spectrum** requires at least 16 finite samples in a single uninterrupted
+run. Divide the elapsed source time by the number of intervals to get the
+sample period. Both the individual intervals and the deviation from the
+uniform grid must stay within 2% of a period or 1 µs, whichever is larger.
+Verlet does not resample the trace.
+
+The worker removes the mean, applies a periodic Hann window and computes
+a one-sided [periodogram](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.periodogram.html).
+Divide squared FFT magnitudes by the sample rate and sum of squared window
+weights. Double all bins except DC and the even-length Nyquist bin.
+Bin spacing is the measured rate divided by the sample count.
+
+The display spans 80 dB below the strongest non-DC peak. List up to five
+local peaks in that range. Prominence measures the drop to the higher of
+the two surrounding valleys, stopping at a higher peak or the boundary.
+The last bin uses the left valley. The readout caps at 120 dB.
+
+A possible fundamental is the lowest listed peak that pairs with a second
+through sixth harmonic within one bin. The pair must include the strongest
+peak. Each needs at least 3 dB prominence, 32 times the median non-DC
+density and at least 0.1% of the strongest peak's density. Unrelated tones
+can also meet this test. A lone peak leaves the fundamental unconfirmed.
 
 ## Equations, transforms and scripts
 
@@ -218,4 +236,4 @@ and retained memory with 32 watched fields and a concurrent recorder.
    clipped traces, unequal rates and a gap between A and B.
 3. **Computation.** Check formulas against known inputs, replay after a
    backward seek and verify a failed edit leaves valid results untouched.
-   Then add automatic crossing detection and spectrum inspection.
+   Test crossings and spectra on known tones, noise, jitter and gaps.

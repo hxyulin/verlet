@@ -33,6 +33,15 @@ fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
+fn finish(ui: &mut TestUi<Desk>) {
+    let start = Instant::now();
+    while ui.runtime().pending_tasks() > 0 {
+        ui.runtime().poll_tasks();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_and_charts() {
@@ -166,14 +175,6 @@ fn native_controls_and_charts() {
         .unwrap();
     assert!(ui.element("watch").unwrap().is_none());
     ui.click("read").unwrap();
-    let finish = |ui: &mut TestUi<Desk>| {
-        let start = Instant::now();
-        while ui.runtime().pending_tasks() > 0 {
-            ui.runtime().poll_tasks();
-            assert!(start.elapsed() < Duration::from_secs(2));
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
     ui.click("new").unwrap();
@@ -512,6 +513,12 @@ fn native_controls_for_offline_replay() {
     desk.media.files.push(media::Playback::open(&path).unwrap());
     desk.media.selected = Some(0);
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
@@ -544,6 +551,11 @@ fn native_controls_for_offline_replay() {
     assert!(ui.read(|d| !d.media.files[0].playing(Instant::now())
         && d.media.files[0].charts.selection.is_some()));
     ui.render().unwrap();
+    assert!(ui.click("analyze-range").unwrap());
+    finish(&mut ui);
+    assert!(ui.click("Spectrum").unwrap());
+    assert!(ui.click("choose-range").unwrap());
+    assert!(ui.read(|d| d.media.files[0].charts.selection.is_some() && d.analysis.is_none()));
     ui.click("next").unwrap();
     assert!(ui.read(|d| d.media.files[0].charts.selection.is_none()));
     ui.click("close-file").unwrap();
@@ -578,4 +590,68 @@ fn changing_clocks_requires_splitting_the_overlay_first() {
     assert_eq!(w.charts.list()[0].clock, ClockSource::Host);
     assert!(!w.charts.can_undo());
     assert!(w.charts.list()[0].placement(&current).is_err());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_for_analysis() {
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    let w = &mut desk.active().work;
+    w.span = 1_000_000;
+    let row = &mut w.rows[0];
+    let node = row.node;
+    row.live = model::Snapshot(
+        (0..1000)
+            .map(|i| {
+                let phase = std::f64::consts::TAU * i as f64 / 100.;
+                let y = 10. + phase.sin() + 0.25 * (2. * phase).sin() + 0.1 * (3. * phase).sin();
+                WatchEvent::Sample(verlet_core::Sample {
+                    time_us: 1000 * i,
+                    sequence: i,
+                    value: Value::F32(y as f32),
+                })
+            })
+            .collect(),
+    );
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    assert!(ui.click(format!("trace-1-{node}")).unwrap());
+    assert!(ui.click("analyze-trace").unwrap());
+    finish(&mut ui);
+    assert!(ui.read(|d| d.tabs[0].work.frozen));
+    ui.render().unwrap();
+    assert!(ui.element("estimate").unwrap().is_some());
+    assert!(ui.click("Spectrum").unwrap());
+    assert!(ui.click("fit-peaks").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click("fit-peaks").unwrap());
+    assert!(ui.element("spectrum-plot").unwrap().is_some());
+    assert!(ui.click("Frequency").unwrap());
+    assert!(ui.click("setting-0").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("15".into()))
+        .unwrap();
+    assert!(ui.click("apply-settings").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("estimate").unwrap().is_none());
+    assert!(ui.click("reset-settings").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("estimate").unwrap().is_some());
+    assert!(ui.click("close-analysis").unwrap());
+    assert!(ui.click("measure").unwrap());
+    let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
+    assert!(ui.click("analyze-range").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("estimate").unwrap().is_some());
+    assert!(ui.click("close-analysis").unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
+        before
+    );
 }

@@ -330,6 +330,10 @@ impl Selection {
         })
     }
 
+    pub fn focused(&self) -> &Snapshot {
+        &self.inputs[&self.focus.signal]
+    }
+
     pub fn reference(&self) -> Option<Value> {
         let raw = self.level.trim();
         if let Ok(n) = raw.parse() {

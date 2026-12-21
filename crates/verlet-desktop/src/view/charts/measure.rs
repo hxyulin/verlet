@@ -10,7 +10,7 @@ use rxui::{
     ButtonVariant, Element, IntoElement, KeyInput, KeyboardKey, Overlay, TextChangeEvent,
     TextOverflow, column, modal, text_input,
 };
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 use verlet_core::Sample;
 
 impl Desk {
@@ -19,13 +19,7 @@ impl Desk {
         target: Option<(ChartId, SignalId)>,
         press: Option<u64>,
     ) {
-        let now = Instant::now();
-        let board = if let Some(i) = self.media.selected {
-            let p = &self.media.files[i];
-            Board::Replay(p, p.position(now))
-        } else {
-            Board::Live(&self.tabs[self.current].work)
-        };
+        let board = self.chart_board();
         let Some(selection) = board.start(target, press) else {
             self.charts().error = Some("No finite samples in this window".into());
             return;
@@ -291,7 +285,7 @@ impl<'a> Board<'a> {
         any.then_some(bar)
     }
 
-    fn title(self, t: &Trace) -> String {
+    pub(super) fn title(self, t: &Trace) -> String {
         let name = if t.label.is_empty() {
             self.name(t.signal)
         } else {
@@ -350,16 +344,24 @@ impl<'a> Board<'a> {
                 )
                 .child(mono(format!("{} µs", s.at[i])));
         }
-        controls = controls.child(spacer()).child(
-            quiet("More…")
-                .key("measure-more")
-                .height(24.)
-                .on_click(cx.listener(|app, _, _| {
-                    if let Some(s) = &mut app.charts().selection {
-                        s.more = true;
-                    }
-                })),
-        );
+        controls = controls
+            .child(spacer())
+            .child(
+                quiet("Analyze")
+                    .key("analyze-range")
+                    .height(24.)
+                    .on_click(cx.listener(|app, _, cx| app.analyze(None, cx))),
+            )
+            .child(
+                quiet("More…")
+                    .key("measure-more")
+                    .height(24.)
+                    .on_click(cx.listener(|app, _, _| {
+                        if let Some(s) = &mut app.charts().selection {
+                            s.more = true;
+                        }
+                    })),
+            );
         let mut metrics = line()
             .height(27.)
             .gap(7.)

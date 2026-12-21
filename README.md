@@ -20,6 +20,9 @@ keeps updating. Choose **Live** to follow incoming samples again.
 
 Shift-drag across a plot to [measure an interval](docs/desktop.md#measure-a-time-interval).
 Choose **More** to compare traces and pin statistics below the charts.
+To [find oscillations](docs/desktop.md#analyze-a-trace), choose **10 s**,
+let the plot fill, then click the speed trace name and choose **Analyze**.
+The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.
 
 Choose **Workspace → Save as** to reuse a layout on a live session or an
 MCAP recording. Try the [motor workspace](docs/examples/motor.verlet.toml).

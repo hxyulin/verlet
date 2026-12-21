@@ -185,7 +185,15 @@ pub struct Guides {
 }
 
 #[derive(PartialEq)]
+pub struct Crossings {
+    pub level: f64,
+    pub offsets: Arc<[f64]>,
+    pub color: Color,
+}
+
+#[derive(PartialEq)]
 pub struct Plot {
+    pub crossings: Option<Crossings>,
     paths: Paths,
     pub left: Axis,
     pub right: Axis,
@@ -226,6 +234,7 @@ impl Plot {
             },
             cursor,
             guides: None,
+            crossings: None,
         }
     }
 }
@@ -338,6 +347,22 @@ impl CustomElement for Plot {
             }
         }
         paint.draw_lines(&state.lines)?;
+        if let Some(m) = &self.crossings {
+            let f = (self.left.high - m.level) / (self.left.high - self.left.low);
+            if (0.0..=1.0).contains(&f) {
+                let y = b.y + f as f32 * b.height;
+                let mut wash = m.color;
+                wash[3] = 0.55;
+                paint.draw_line(LineDraw::new([b.x, y], [b.x + b.width, y], wash))?;
+                for &offset in m.offsets.iter() {
+                    let x = b.x + (offset / window.span as f64) as f32 * b.width;
+                    paint.draw_shape(ShapeDraw::ellipse(
+                        Rect::new(x - 3., y - 3., 6., 6.),
+                        m.color,
+                    ))?;
+                }
+            }
+        }
         let mut dot = |index: usize, us: u64, r: f32| -> Result<(), UiError> {
             let s = &self.paths.series[index];
             let axis = if s.side == Side::Left {
@@ -410,6 +435,67 @@ impl CustomElement for Plot {
             let x = b.x + fraction as f32 * b.width;
             paint.draw_lines(&[LineDraw::new([x, b.y], [x, b.y + b.height], element.color)])?;
         }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq)]
+pub struct SpectrumPlot {
+    pub power: Arc<[f64]>,
+    pub peak: usize,
+    pub last: usize,
+    pub cursor: usize,
+    pub ink: Color,
+    pub grid: Color,
+    pub marker: Color,
+}
+
+impl CustomElement for SpectrumPlot {
+    type State = ();
+
+    fn measure_eq(&self, _: &Self) -> bool {
+        true
+    }
+
+    fn paint(
+        &self,
+        _: &(),
+        element: &ElementInfo<'_>,
+        paint: &mut PaintSession<'_, '_>,
+    ) -> Result<(), UiError> {
+        let b = element.content_bounds;
+        let mut lines = Vec::new();
+        for i in 0..=4 {
+            let x = b.x + b.width * i as f32 / 4.;
+            let y = b.y + b.height * i as f32 / 4.;
+            lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.grid));
+            lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], self.grid));
+        }
+        let top = self.power[self.peak];
+        let points: Vec<_> = self.power[..=self.last]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Point {
+                x: i as f32 / self.last as f32,
+                y: ((p / top).log10() / -8.).clamp(0., 1.) as f32,
+            })
+            .collect();
+        let position = |p: Point| [b.x + p.x * b.width, b.y + p.y * b.height];
+        let mut prev = None;
+        reduce(&points, b.width, |p| {
+            let end = position(p);
+            if let Some(start) = prev {
+                lines.push(LineDraw::new(start, end, self.ink).width(1.6));
+            }
+            prev = Some(end);
+        });
+        let [x, y] = position(points[self.cursor]);
+        lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.marker));
+        paint.draw_lines(&lines)?;
+        paint.draw_shape(ShapeDraw::ellipse(
+            Rect::new(x - 4., y - 4., 8., 8.),
+            self.marker,
+        ))?;
         Ok(())
     }
 }

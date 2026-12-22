@@ -134,7 +134,7 @@ portable values. The session owner checks a boot and a revision. The
 desktop owns comparisons and sequential Apply and Restore. The CLI and
 MCP use [short-lived plans](parameter-sets.md#cli-and-mcp) on a shared tab.
 
-The [firmware exchange](firmware-sdk.md#accept-a-write-on-the-control-tick)
+The [firmware exchange](firmware-sdk.md#carry-requests-over-your-own-transport)
 already queues checked scalar parameter writes inside firmware. A host
 transport still needs build and catalog negotiation, per-connection handles
 for exposed operations, and bounded request and reply sizes. Reject a stale

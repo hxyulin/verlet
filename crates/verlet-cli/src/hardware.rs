@@ -150,10 +150,17 @@ fn memory(text: &str) -> Result<MemorySignal, &'static str> {
 fn sdk_capabilities(
     cli: &Cli,
     catalog: bool,
+    check: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     let hw = &cli.hardware;
+    if check && hw.chip.is_none() {
+        // Without a memory map every binding stays `unknown`.
+        return Err(CliError::Arguments(
+            "capabilities --check on an ELF needs --chip to check each address",
+        ));
+    }
     let index = hw.elf.open()?;
     let firmware = index.firmware()?;
     let target = cli.target.clone().unwrap_or("board".parse()?);
@@ -177,6 +184,9 @@ fn sdk_capabilities(
             out,
             "Only operations marked ‘via swd’ have a probe binding."
         )?;
+    }
+    if check {
+        super::check(&entries)?;
     }
     Ok(())
 }
@@ -224,8 +234,13 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 "SDK signals cannot be edited or mixed with manual layouts or views",
             ));
         }
-        if let Command::Capabilities { catalog, json } = cli.command {
-            return sdk_capabilities(cli, catalog, json, out);
+        if let Command::Capabilities {
+            catalog,
+            check,
+            json,
+        } = cli.command
+        {
+            return sdk_capabilities(cli, catalog, check, json, out);
         }
     }
     if matches!(cli.command, Command::WriteRam { .. }) && !hw.view.is_empty() {
@@ -379,12 +394,19 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             }
             return Ok(());
         }
-        Command::Capabilities { catalog, json } => {
+        Command::Capabilities {
+            catalog,
+            check,
+            json,
+        } => {
             let entries = layout
                 .discovery()
                 .map(|(cap, bindings)| (cap, if *catalog { &[][..] } else { bindings }))
                 .collect::<Vec<_>>();
             capabilities(out, &layout.target().id, &entries, *json)?;
+            if *check {
+                super::check(&entries)?;
+            }
             return Ok(());
         }
         Command::Read {

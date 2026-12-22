@@ -10,7 +10,10 @@ use verlet_core::{
     CallError, Capability, CapabilityId, CheckedWrite, Descriptor, MockHandlers, MockTarget,
     Operation, Role, ScalarType, Session, Signature, Value, WriteEvent,
 };
-use verlet_firmware::{Client, Control, Exchange, Parameter, Reader, Reply, Request};
+use verlet_firmware::{
+    Parameter, Reader,
+    exchange::{Client, Control, Exchange, Reply, Request},
+};
 
 /// The transport and control halves, called from the mock's write handler.
 struct Firmware {

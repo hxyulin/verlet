@@ -84,6 +84,9 @@ enum Command {
         /// Inspect all declarations, including operations omitted at runtime
         #[arg(long)]
         catalog: bool,
+        /// Require a nonempty catalog and an available binding for each operation
+        #[arg(long, conflicts_with = "catalog")]
+        check: bool,
         /// Print a JSON array
         #[arg(long)]
         json: bool,
@@ -271,7 +274,40 @@ enum CliError {
     Stopped(String),
     AmbiguousTarget(TargetId),
     Arguments(&'static str),
+    /// Declared operations that `capabilities --check` found unusable.
+    Check(Vec<Unusable>),
     Io(io::Error),
+}
+
+fn check_message(rows: &[Unusable]) -> &'static str {
+    if rows.is_empty() {
+        "no capabilities found. For SDK firmware, check that the linker kept the .verlet section"
+    } else {
+        "declared operations without an available binding"
+    }
+}
+const UNBOUND_ADVICE: &str = "An unbound operation is declared in the catalog only. In SDK firmware, \
+    declare it with signals!, watch! or swd_parameters!, add it to a mirror, or remove it.";
+
+/// One declared operation without an available binding.
+#[derive(Debug)]
+struct Unusable {
+    id: CapabilityId,
+    operation: verlet_core::Operation,
+    /// None means no binding was declared.
+    binding: Option<verlet_core::Availability>,
+}
+
+impl Unusable {
+    fn status(&self) -> String {
+        self.binding
+            .as_ref()
+            .map_or_else(|| "unbound".into(), ToString::to_string)
+    }
+
+    fn reason(&self) -> Option<&str> {
+        self.binding.as_ref()?.reason()
+    }
 }
 
 impl CliError {
@@ -288,6 +324,7 @@ impl CliError {
             Self::Stopped(_) => "unknown_session",
             Self::AmbiguousTarget(_) => "ambiguous_target",
             Self::Arguments(_) => "invalid_arguments",
+            Self::Check(_) => "check_failed",
             Self::Io(_) => "io_error",
         }
     }
@@ -306,6 +343,19 @@ impl fmt::Display for CliError {
             Self::Stopped(reason) => f.write_str(reason),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
+            Self::Check(rows) => {
+                f.write_str(check_message(rows))?;
+                for row in rows {
+                    write!(f, "\n  {} {}: {}", row.id, row.operation, row.status())?;
+                    if let Some(reason) = row.reason() {
+                        write!(f, ", {reason}")?;
+                    }
+                }
+                if rows.iter().any(|row| row.binding.is_none()) {
+                    write!(f, "\n{UNBOUND_ADVICE}")?;
+                }
+                Ok(())
+            }
             Self::Io(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -570,6 +620,26 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
                             "candidates": rows,
                         })
                     );
+                } else if let CliError::Check(rows) = &error {
+                    let message = check_message(rows);
+                    let rows: Vec<_> = rows
+                        .iter()
+                        .map(|row| {
+                            let mut entry = json!({
+                                "id": row.id.as_str(), "operation": row.operation.to_string(),
+                                "status": row.status(),
+                            });
+                            if let Some(reason) = row.reason() {
+                                entry["reason"] = json!(reason);
+                            }
+                            entry
+                        })
+                        .collect();
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        json!({"code": error.code(), "message": message, "operations": rows})
+                    );
                 } else {
                     print_json_error(stderr, error.code(), &error.to_string());
                 }
@@ -597,6 +667,7 @@ fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliErr
     if let Command::Capabilities {
         catalog: true,
         json,
+        ..
     } = cli.command
     {
         if let Some(id) = &cli.target
@@ -629,6 +700,35 @@ fn capabilities(
         writeln!(out, "{}", output::capabilities_json(entries))
     } else {
         output::write_capabilities(out, target, entries)
+    }
+}
+
+/// Requires an available binding for every declared operation. Call after
+/// printing, so the listing is the same with and without `--check`.
+fn check(entries: &[(&Capability, &[Binding])]) -> Result<(), CliError> {
+    let mut rows = Vec::new();
+    for &(capability, bindings) in entries {
+        for signature in &capability.operations {
+            let operation = signature.operation();
+            let mut routes = bindings.iter().filter(|b| b.operation == operation);
+            let first = routes.next();
+            if !first
+                .into_iter()
+                .chain(routes)
+                .any(|b| b.status == verlet_core::Availability::Available)
+            {
+                rows.push(Unusable {
+                    id: capability.id.clone(),
+                    operation,
+                    binding: first.map(|b| b.status.clone()),
+                });
+            }
+        }
+    }
+    if !entries.is_empty() && rows.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::Check(rows))
     }
 }
 
@@ -696,14 +796,13 @@ fn run_live(
                 output::write_targets(out, &targets.collect::<Vec<_>>())?;
             }
         }
-        Command::Capabilities { json, .. } => {
+        Command::Capabilities { json, check, .. } => {
             let session = open()?;
-            capabilities(
-                out,
-                &session.target().id,
-                &session.discovery().collect::<Vec<_>>(),
-                *json,
-            )?;
+            let entries = session.discovery().collect::<Vec<_>>();
+            capabilities(out, &session.target().id, &entries, *json)?;
+            if *check {
+                self::check(&entries)?;
+            }
         }
         Command::Read {
             id,
@@ -958,6 +1057,65 @@ mod tests {
             "0"
         );
         runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn check_accepts_any_available_route_and_reports_the_first_reason() {
+        use verlet_core::{Availability, ClockSource, Signature};
+        let f32 = || Descriptor::scalar(ScalarType::F32);
+        let capability = Capability::new(
+            "motor.speed".parse().unwrap(),
+            vec![],
+            vec![
+                Signature::Read(f32()),
+                Signature::Subscribe(f32()),
+                Signature::Write(f32()),
+            ],
+        );
+        let route = |id: &str, operation, status| Binding {
+            operation,
+            status,
+            subscription: None,
+            ..Binding::poll(id.parse().unwrap(), 10, ClockSource::Host)
+        };
+        let blocked = || Availability::Blocked("probe is busy".into());
+        // A second, available route covers a blocked first one.
+        let bindings = [
+            route("swd", Operation::Read, blocked()),
+            route("rtt", Operation::Read, Availability::Available),
+            route("swd", Operation::Subscribe, Availability::Unknown),
+            route("swd", Operation::Write, blocked()),
+            route(
+                "rtt",
+                Operation::Write,
+                Availability::Unsupported("no handler".into()),
+            ),
+        ];
+        let Err(CliError::Check(rows)) = check(&[(&capability, &bindings)]) else {
+            panic!("expected a failed check")
+        };
+        let rows: Vec<_> = rows.into_iter().map(|r| (r.operation, r.binding)).collect();
+        assert_eq!(
+            rows,
+            [
+                (Operation::Subscribe, Some(Availability::Unknown)),
+                (Operation::Write, Some(blocked())),
+            ]
+        );
+        assert!(check(&[(&capability, &bindings[1..2])]).is_err());
+        let all = [
+            route("rtt", Operation::Read, Availability::Available),
+            route("rtt", Operation::Subscribe, Availability::Available),
+            route("rtt", Operation::Write, Availability::Available),
+        ];
+        assert!(check(&[(&capability, &all)]).is_ok());
+
+        let mut err = Vec::new();
+        let status = finish(check(&[(&capability, &[])]), false, &mut err);
+        assert_eq!(status, ExitCode::FAILURE);
+        let text = String::from_utf8(err).unwrap();
+        assert!(text.starts_with("error: declared operations without an available binding\n"));
+        assert!(text.contains("  motor.speed write: unbound\n") && text.contains("signals!"));
     }
 
     #[test]

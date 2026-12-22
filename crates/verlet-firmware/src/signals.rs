@@ -45,6 +45,25 @@ macro_rules! watch {
 /// }
 /// ```
 ///
+/// The ID names a symbol, so it takes ASCII letters, digits, `_`, `-` and
+/// `.` only.
+///
+/// ```compile_fail
+/// static TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// verlet_firmware::signals! { "loop/ticks": u32 = TICKS; }
+/// ```
+///
+/// One ID cannot extend another with a dot.
+///
+/// ```compile_fail
+/// use core::sync::atomic::AtomicU32;
+/// static TICKS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+/// verlet_firmware::signals! {
+///     "loop": u32 = TICKS[0];
+///     "loop.ticks": u32 = TICKS[1];
+/// }
+/// ```
+///
 /// ```compile_fail
 /// verlet_firmware::signals! { "bad.index": f32 = MOTOR.speed[1 + 2]; }
 /// ```
@@ -55,7 +74,9 @@ macro_rules! watch {
 #[macro_export]
 macro_rules! signals {
     ($($id:literal: $ty:ident = $root:ident $([$first:literal])* $(.$field:ident $([$index:literal])*)*
-        $(, unit = $unit:literal)?;)+) => {$(
+        $(, unit = $unit:literal)?;)+) => {
+        const _: () = $crate::__private::check_ids(&[$($id),+]);
+    $(
         const _: () = {
             $crate::__private::Declaration {
                 id: $id,
@@ -82,7 +103,8 @@ macro_rules! signals {
             #[unsafe(export_name = concat!("verlet-declaration.", $id))]
             static DECLARATION: [u8; TEXT.len()] = $crate::__private::bytes(TEXT);
         };
-    )+};
+    )+
+    };
 }
 
 #[doc(hidden)]

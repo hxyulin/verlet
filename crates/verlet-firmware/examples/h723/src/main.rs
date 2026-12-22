@@ -6,29 +6,10 @@ use cortex_m::peripheral::SCB;
 use cortex_m_rt::entry;
 use panic_halt as _;
 use stm32_metapac::{DBGMCU, PWR, RCC, TIM2};
-use verlet_firmware::Mirror;
+use verlet_firmware::{Mirror, capabilities, signals, swd_parameters, watch};
 
-verlet_firmware::capabilities! {
-    "bench.heartbeat": u32 {
-        roles: [signal], operations: [read, subscribe],
-        mirror: static HEARTBEAT [read, subscribe],
-    }
-    "bench.max_gap_us": u32 {
-        roles: [signal], unit: "us", operations: [read, subscribe],
-        mirror: static MAX_GAP_US [read, subscribe],
-    }
-    "bench.missed": u32 {
-        roles: [signal], operations: [read, subscribe],
-        mirror: static MISSED [read, subscribe],
-    }
-    "bench.wave": f32 {
-        roles: [signal], operations: [read, subscribe],
-        mirror: static WAVE [read, subscribe],
-    }
-    "bench.state": u8 {
-        roles: [signal], operations: [read, subscribe],
-        mirror: static STATE [read, subscribe],
-    }
+// The long form: one slot published before the loop, bound to `read` only.
+capabilities! {
     "bench.signed": i16 {
         roles: [signal], operations: [read],
         mirror: static SIGNED [read],
@@ -41,6 +22,60 @@ verlet_firmware::capabilities! {
         roles: [signal], operations: [read],
         mirror: static DCACHE [read],
     }
+}
+
+// Existing storage, named without a copy. Both words sit in cached AXI SRAM,
+// so a probe sees `bench.cached` only when the cache happens to write it back.
+signals! {
+    "bench.cached": u32 = CACHED.value;
+    "bench.cleaned": u32 = CLEANED.value;
+}
+
+// One gain a probe can replace on a tick. The slot and mailbox sit in DTCM.
+#[cfg(not(feature = "identity"))]
+swd_parameters! {
+    static PORT;
+    fn start(gain: f32);
+    GAIN: "bench.gain": f32 = gain, range = 0.0..=2.0;
+}
+
+// The same gain behind a boot check. See `boot_id`.
+#[cfg(feature = "identity")]
+swd_parameters! {
+    static PORT, IDENTITY;
+    fn start(boot_id: u64, gain: f32);
+    GAIN: "bench.gain": f32 = gain, range = 0.0..=2.0;
+}
+
+/// Two words from the hardware generator, or zero if it delivers none in
+/// time. Zero publishes the gain and rejects every write.
+#[cfg(feature = "identity")]
+fn boot_id() -> u64 {
+    use stm32_metapac::RNG;
+    const TRIES: u32 = 1_000_000;
+    // After reset the generator takes its kernel clock from HSI48.
+    RCC.cr().modify(|w| w.set_hsi48on(true));
+    if !(0..TRIES).any(|_| RCC.cr().read().hsi48rdy()) {
+        return 0;
+    }
+    RCC.ahb2enr().modify(|w| w.set_rngen(true));
+    let _ = RCC.ahb2enr().read();
+    RNG.cr().modify(|w| w.set_rngen(true));
+    let mut words = [0u32; 2];
+    for word in &mut words {
+        let mut tries = 0;
+        *word = loop {
+            let status = RNG.sr().read();
+            if status.seis() || status.ceis() || tries == TRIES {
+                return 0;
+            }
+            if status.drdy() {
+                break RNG.dr().read();
+            }
+            tries += 1;
+        };
+    }
+    u64::from(words[0]) | u64::from(words[1]) << 32
 }
 
 #[repr(C, align(32))]
@@ -89,6 +124,12 @@ fn main() -> ! {
     TIM2.egr().write(|w| w.set_ug(true));
     TIM2.cr1().modify(|w| w.set_cen(true));
 
+    let mut gain = 1.0;
+    #[cfg(not(feature = "identity"))]
+    let mut control = start(gain);
+    #[cfg(feature = "identity")]
+    let mut control = start(boot_id(), gain);
+
     const PERIOD_US: u32 = 1_000;
     let mut previous = TIM2.cnt().read();
     let mut scheduled = previous;
@@ -108,12 +149,16 @@ fn main() -> ! {
         previous = now;
 
         heartbeat = heartbeat.wrapping_add(1);
+        // Decide at most one request before this update uses the gain.
+        control.service(heartbeat, |_, value| gain = value);
         let phase = heartbeat % 2_000;
-        STATE.publish((phase / 500) as u8);
-        WAVE.publish(1.0 - phase.abs_diff(1_000) as f32 / 500.0);
-        MAX_GAP_US.publish(max_gap);
-        MISSED.publish(missed);
-        HEARTBEAT.publish(heartbeat);
+        // The short form: each line owns one slot, bound to read and subscribe.
+        watch!("bench.state": u8 = (phase / 500) as u8);
+        let wave = watch!("bench.wave": f32 = 1.0 - phase.abs_diff(1_000) as f32 / 500.0);
+        watch!("bench.scaled": f32 = gain * wave);
+        watch!("bench.max_gap_us": u32 = max_gap, unit = "us");
+        watch!("bench.missed": u32 = missed);
+        watch!("bench.heartbeat": u32 = heartbeat);
         CACHED.value.publish(heartbeat);
         CLEANED.value.publish(heartbeat);
         core.SCB.clean_dcache_by_ref(&CLEANED);

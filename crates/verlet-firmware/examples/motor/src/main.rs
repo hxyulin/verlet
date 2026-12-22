@@ -4,7 +4,8 @@
 
 use core::panic::PanicInfo;
 
-// Described in the ELF and never published. These add nothing to the image.
+// Catalog-only: described in the ELF and never bound to storage. These add
+// nothing to the image, and a host cannot read them.
 #[cfg(feature = "declarations")]
 verlet_firmware::capabilities! {
     "motor.current": f32 {
@@ -80,7 +81,10 @@ pub extern "C" fn control_step(target: f32, speed: f32, kp: f32) -> f32 {
 /// state away. `build.rs` keeps them linked.
 #[cfg(feature = "parameters")]
 pub mod tuning {
-    use verlet_firmware::{Client, Control, Exchange, Parameter, Reader, Reply, Request, State};
+    use verlet_firmware::{
+        Parameter, Reader, State,
+        exchange::{Client, Control, Exchange, Reply, Request},
+    };
 
     /// Up to four requests wait for the control tick or for the transport.
     pub type Requests = Exchange<4>;
@@ -150,7 +154,6 @@ pub mod tuning {
 pub mod swd {
     #[cfg(feature = "identity")]
     use verlet_firmware::swd::BootControl as Control;
-    use verlet_firmware::swd::Bounds;
     #[cfg(not(feature = "identity"))]
     use verlet_firmware::swd::Control;
 
@@ -158,8 +161,8 @@ pub mod swd {
     verlet_firmware::swd_parameters! {
         static PORT, IDENTITY;
         fn start(boot_id: u64, gain: f32);
-        GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
-        SIGN: "motor.sign" => 1.0, Bounds::Either(-1.0, 1.0);
+        GAIN: "motor.gain": f32 = gain, range = 0.0..=2.0;
+        SIGN: "motor.sign": f32 = 1.0, either = [-1.0, 1.0];
     }
 
     #[cfg(feature = "identity")]
@@ -172,8 +175,8 @@ pub mod swd {
     verlet_firmware::swd_parameters! {
         static PORT;
         fn start(gain: f32);
-        GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
-        SIGN: "motor.sign" => 1.0, Bounds::Either(-1.0, 1.0);
+        GAIN: "motor.gain": f32 = gain, range = 0.0..=2.0;
+        SIGN: "motor.sign": f32 = 1.0, either = [-1.0, 1.0];
     }
 
     #[cfg(not(feature = "identity"))]

@@ -110,7 +110,9 @@ For [SDK declarations](firmware-sdk.md#find-signals-from-the-host), run
 `cargo run -- --elf "$ELF" capabilities --json`. Supply `--chip` to check the
 RAM map. [Direct fields and expression mirrors](signal-declarations.md) share
 the same `read`, `watch` and `record` commands. A direct field that the linker
-removed appears as unsupported. Inspect the binding reason in the JSON output.
+removed appears as unsupported. Inspect the binding reason in the JSON output,
+or add `--check` to [fail a CI job](firmware-sdk.md#check-an-image-in-ci) on
+any declared operation without an available binding.
 Use [write](parameter-tuning.md#edit-an-sdk-parameter) for an SDK parameter
 with a firmware handler. For explicit debugger writes, see [Edit a scalar in RAM](parameter-tuning.md#edit-a-scalar-in-ram).
 
@@ -396,7 +398,7 @@ ELF options, `record` and writes do not take `--session` yet.
 - [Devices, bindings and capability discovery](capabilities.md)
 - [Operation failures and sample gaps](failures.md)
 - [Rust firmware declarations, scalar mirrors and parameters](firmware-sdk.md)
-- [Apply a checked firmware write on the control tick](firmware-sdk.md#accept-a-write-on-the-control-tick)
+- [Apply a checked firmware write on the control tick](firmware-sdk.md#carry-requests-over-your-own-transport)
 - [Proposed firmware declarations in Rust and C](firmware.md)
 - [Firmware resource limits and Fleet H7 targets](firmware.md#firmware-resource-limits)
 - [Types, values and recordings](types.md)

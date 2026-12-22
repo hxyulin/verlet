@@ -362,7 +362,7 @@ The transport is a driver and a provider under the session owner in
 connection kind, and USB or serial join SWD there. The daemon is what lets
 one open port serve several clients.
 
-The firmware [exchange](firmware-sdk.md#accept-a-write-on-the-control-tick)
+The firmware [exchange](firmware-sdk.md#carry-requests-over-your-own-transport)
 returns a revision and a tick. When the host connects to it, the journal
 gains a target application time. The wire carries journal entries as
 `verlet.v1.Event`, so new fields reach clients and files together.

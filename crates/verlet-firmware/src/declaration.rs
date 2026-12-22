@@ -137,13 +137,15 @@ const fn check_names(names: &[&str], allowed: &[&str], message: &str) {
     }
 }
 
+/// The ID becomes part of a symbol and a section name. Keep it to bytes
+/// that every linker script, shell and host path accepts unquoted.
 const fn check_id(id: &[u8]) {
     let mut start = true;
     let mut i = 0;
     while i < id.len() {
         assert!(
-            id[i].is_ascii_graphic() && id[i] != b'"' && id[i] != b'\\',
-            "a capability ID uses printable ASCII without spaces, quotes or backslashes"
+            id[i].is_ascii_alphanumeric() || matches!(id[i], b'_' | b'-' | b'.'),
+            "a capability ID uses ASCII letters, digits, `_`, `-` and `.` only"
         );
         assert!(
             !(start && id[i] == b'.'),
@@ -153,6 +155,48 @@ const fn check_id(id: &[u8]) {
         i += 1;
     }
     assert!(!start, "a capability ID has an empty segment");
+}
+
+/// Checks the IDs of one macro call against each other. The host repeats
+/// this for the whole image, where separate calls meet.
+pub const fn check_ids(ids: &[&str]) {
+    let mut i = 0;
+    while i < ids.len() {
+        let mut j = 0;
+        while j < ids.len() {
+            let (a, b) = (ids[i].as_bytes(), ids[j].as_bytes());
+            if i != j && a.len() <= b.len() {
+                let mut n = 0;
+                while n < a.len() && a[n] == b[n] {
+                    n += 1;
+                }
+                assert!(
+                    n < a.len() || a.len() != b.len(),
+                    "a capability ID is declared twice"
+                );
+                assert!(
+                    n < a.len() || b[n] != b'.',
+                    "a capability ID extends another with a dot: declare `motor.kp` or `motor`, not both"
+                );
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+/// The inclusive range of an `swd_parameters!` row.
+pub const fn range(range: core::ops::RangeInclusive<f32>) -> crate::swd::Bounds {
+    crate::swd::Bounds::Range(*range.start(), *range.end())
+}
+
+/// A row states its bounds once.
+pub const fn bounds(rules: &[crate::swd::Bounds]) -> crate::swd::Bounds {
+    assert!(
+        rules.len() == 1,
+        "write one of `range = min..=max` or `either = [a, b]`"
+    );
+    rules[0]
 }
 
 const fn check_unit(unit: &[u8]) {
@@ -190,6 +234,11 @@ const fn check_unit(unit: &[u8]) {
 
 /// Declares scalar capabilities, each with an optional RAM mirror.
 ///
+/// Prefer [`signals!`](crate::signals), [`watch!`](crate::watch) and
+/// [`swd_parameters!`](crate::swd_parameters), which bind every operation
+/// they declare. Use this form to publish one slot from several places, or
+/// to expose fewer operations than `read` and `subscribe`.
+///
 /// ```
 /// verlet_firmware::capabilities! {
 ///     "motor.kp": f32 {
@@ -206,11 +255,14 @@ const fn check_unit(unit: &[u8]) {
 /// - `roles` takes `signal`, `parameter` or both, and can be empty.
 /// - `unit` is optional.
 /// - `operations` lists what the capability means to support: `read`,
-///   `subscribe` and `write`.
+///   `subscribe` and `write`. This is catalog metadata. Declaring an
+///   operation binds nothing, so the host lists it and cannot use it.
 /// - `mirror` names a [`Mirror`](crate::Mirror) static and the operations it
-///   exposes. Declaring an operation exposes nothing by itself. A mirror
-///   never exposes `write`. The slot stays in the image even if no code
-///   publishes to it.
+///   binds. A mirror never binds `write`. The slot stays in the image even
+///   if no code publishes to it.
+///
+/// `motor.kp` above is readable. Its `write` stays catalog-only, and
+/// `verlet capabilities --check` reports it as unbound.
 ///
 /// The build rejects a mirror that exposes an undeclared operation.
 ///
@@ -237,7 +289,9 @@ macro_rules! capabilities {
                 [$exposed:ident $(, $more_exposed:ident)* $(,)?])?
             $(,)?
         }
-    )*) => {$(
+    )*) => {
+        const _: () = $crate::__private::check_ids(&[$($id),*]);
+    $(
         const _: () = {
             $crate::__private::Declaration {
                 id: $id,
@@ -276,7 +330,8 @@ macro_rules! capabilities {
             #[cfg_attr(target_os = "none", unsafe(export_name = concat!("verlet.", $id)))]
             $vis static $name: $crate::Mirror<$ty> = $crate::Mirror::new();
         )?
-    )*};
+    )*
+    };
 }
 
 #[doc(hidden)]
@@ -328,6 +383,35 @@ mod tests {
         .check();
     }
 
+    #[test]
+    fn ids_keep_every_safe_symbol_byte_and_unrelated_neighbours() {
+        Declaration {
+            id: "Motor-1.kp_2",
+            ..GAIN
+        }
+        .check();
+        check_ids(&["motor.kp", "motor.kd", "motor.kp2", "motor-kp", "motors"]);
+        check_ids(&[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "extends another with a dot")]
+    fn a_leaf_cannot_also_be_a_group() {
+        check_ids(&["motor.kp.max", "motor.kd", "motor.kp"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "declared twice")]
+    fn one_call_cannot_repeat_an_id() {
+        check_ids(&["motor.kp", "motor.kp"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "write one of")]
+    fn a_row_needs_exactly_one_rule() {
+        bounds(&[]);
+    }
+
     macro_rules! rejects {
         ($($name:ident: $message:literal, $($field:ident: $value:expr),+;)*) => {$(
             #[test]
@@ -342,8 +426,11 @@ mod tests {
         empty_id: "empty segment", id: "";
         empty_segment: "empty segment", id: "motor..kp";
         trailing_dot: "empty segment", id: "motor.";
-        spaced_id: "printable ASCII", id: "motor kp";
-        quoted_id: "printable ASCII", id: "motor\"kp";
+        spaced_id: "letters, digits", id: "motor kp";
+        quoted_id: "letters, digits", id: "motor\"kp";
+        slashed_id: "letters, digits", id: "motor/kp";
+        globbed_id: "letters, digits", id: "motor.*";
+        unicode_id: "letters, digits", id: "motor.kp°";
         aliased_type: "not an alias", ty: ["Gain", "f32"];
         padded_unit: "surrounding spaces", unit: Some(" A");
         nbsp_unit: "surrounding spaces", unit: Some("\u{a0}A");

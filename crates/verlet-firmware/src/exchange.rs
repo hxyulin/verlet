@@ -1,3 +1,8 @@
+//! A request queue between a transport of your own and the control tick.
+//!
+//! Use [`swd_parameters!`](crate::swd_parameters) when a debug probe is the
+//! transport. This module is for firmware that carries requests itself, over
+//! USB or CAN for example. The host has no binding for it.
 use core::{
     fmt,
     sync::atomic::{
@@ -135,7 +140,7 @@ impl core::error::Error for SubmitError {}
 /// Fresh storage is all zeros, so a static one sits in `.bss`.
 ///
 /// ```
-/// use verlet_firmware::{Exchange, Parameter, Request};
+/// use verlet_firmware::{Parameter, exchange::{Exchange, Request}};
 ///
 /// let mut kp = Parameter::new(0.5_f32).limits(0.0, 100.0);
 /// let mut exchange = Exchange::<4>::new();
@@ -159,7 +164,7 @@ impl core::error::Error for SubmitError {}
 /// its parameter.
 ///
 /// ```compile_fail
-/// use verlet_firmware::{Exchange, Parameter};
+/// use verlet_firmware::{Parameter, exchange::Exchange};
 ///
 /// let mut kp = Parameter::new(0.5_f32);
 /// let (writer, _) = kp.split();
@@ -171,7 +176,7 @@ impl core::error::Error for SubmitError {}
 /// One exchange has one client and one control handle at a time.
 ///
 /// ```compile_fail
-/// let mut exchange = verlet_firmware::Exchange::<1>::new();
+/// let mut exchange = verlet_firmware::exchange::Exchange::<1>::new();
 /// let first = exchange.split([]);
 /// let second = exchange.split([]);
 /// drop(first);

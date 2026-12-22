@@ -316,7 +316,7 @@ their outcomes. CLI replay shows those records without applying them. The host
 records dispatch and reply times. Only a target can confirm the control tick
 that used the new value.
 
-The [firmware SDK](firmware-sdk.md#accept-a-write-on-the-control-tick)
+The [firmware SDK](firmware-sdk.md#carry-requests-over-your-own-transport)
 can validate one scalar write per control tick and return a revision and
 tick. The SWD worker verifies the revision. The host journal records the
 reply and readback without a target timestamp. A debugger RAM edit bypasses

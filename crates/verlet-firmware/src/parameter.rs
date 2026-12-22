@@ -61,7 +61,7 @@ pub(crate) trait Apply: Sync {
 
 /// A scalar setting that one control context replaces and any context reads.
 ///
-/// The value changes only when a [`Control`](crate::Control) handle accepts a
+/// The value changes only when a [`Control`](crate::exchange::Control) handle accepts a
 /// request, so it stays fixed for the whole of a control step. Every accepted
 /// write advances the revision by one.
 ///
@@ -171,8 +171,8 @@ impl<T: Scalar> Apply for Parameter<T> {
 
 /// The only handle that can change a [`Parameter`].
 ///
-/// It has no methods. Give it to [`Exchange::split`](crate::Exchange::split),
-/// whose [`Control`](crate::Control) handle then owns the parameter's writes.
+/// It has no methods. Give it to [`Exchange::split`](crate::exchange::Exchange::split),
+/// whose [`Control`](crate::exchange::Control) handle then owns the parameter's writes.
 /// It cannot be copied, so two control handles never share a parameter.
 pub struct Writer<'a>(&'a dyn Apply);
 
@@ -204,7 +204,7 @@ impl<T: Scalar> Reader<'_, T> {
     /// Returns the active value with one relaxed load.
     ///
     /// The value is whole. In the control context it also stays the same from
-    /// one [`Control::service`](crate::Control::service) call to the next.
+    /// one [`Control::service`](crate::exchange::Control::service) call to the next.
     #[inline]
     pub fn get(&self) -> T {
         decode(self.0.state.word(VALUE))

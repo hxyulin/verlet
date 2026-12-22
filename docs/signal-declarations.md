@@ -10,12 +10,12 @@ either macro.
 | Inspect a variable while debugging | **Symbols** in the desktop or `--symbol` in the CLI | None added |
 | Give existing storage a stable ID and unit | `signals!` | ELF metadata only |
 | Observe an intermediate result at a particular line | `watch!` | One scalar slot and one atomic store per evaluation |
-| Publish to one slot from several places | Existing `capabilities!` and `Mirror::publish` | One slot and a store per publication |
+| Publish to one slot from several places | [`capabilities!`](firmware-sdk.md#the-long-form) and `Mirror::publish` | One slot and a store per publication |
 
 Both macros declare a signal with `read` and `subscribe` exposed over probe memory.
 The host polls the latest value. Neither macro enables writes, runtime discovery,
 USB traffic or a target task. Parameter bounds, revisions and the SWD mailbox
-stay on the [parameter path](firmware-sdk.md#parameters).
+stay on the [parameter path](firmware-sdk.md#write-over-swd).
 
 ## Give an existing field a name
 
@@ -44,7 +44,8 @@ The macro rejects calls, arithmetic, dereferences, dynamic indices and casts. Us
 mirror for conversions, conditional values and enum payloads in this version.
 The interactive browser retains its explicit union and guarded variant selection.
 
-The SDK checks syntax, IDs, units, scalar names and duplicate exports.
+The SDK checks syntax, [IDs](firmware-sdk.md#ids-and-scalar-types), units,
+scalar names and duplicate exports.
 The macro treats the path as selectors because the private fields inside
 `StaticCell` are inaccessible to application code. The host checks the path
 and leaf type **after linking**. A field typo can survive compilation.
@@ -140,12 +141,13 @@ independent of whitespace and the browser's display formatting.
    one build was `val.value.value.value.watch.drive_current[0].__0`. Recompute
    it for each ELF. Never serialize a target address in the declaration.
 
-Malformed metadata, duplicate IDs and conflicting SDK storage invalidate the
-catalog. A well-formed direct declaration with missing debug info, an optimized
+Malformed metadata, duplicate IDs, an ID that extends another with a dot and
+conflicting SDK storage invalidate the catalog. A well-formed direct declaration with missing debug info, an optimized
 out root, an unknown field or a changed leaf type stays visible with an
 unavailable binding and a specific reason. Never fall back to a previous
-address or silently allocate a mirror. CI should require both operations to
-resolve for every expected ID in `verlet --elf "$ELF" --chip "$CHIP" capabilities --json`.
+address or silently allocate a mirror. In CI, run
+[`verlet --elf "$ELF" --chip "$CHIP" capabilities --check`](firmware-sdk.md#check-an-image-in-ci).
+It exits nonzero and names each operation that did not resolve.
 
 ## Use both sources together
 
@@ -161,7 +163,7 @@ mirror and two checked parameters. The CLI and desktop use one shared
 probe connection for all three kinds of storage. Only a separately validated
 mailbox can add an SDK write operation.
 
-Choose **Load SDK signals** in the desktop. The inspector shows the source,
+Choose **Load N SDK signals** in the desktop. The inspector shows the source,
 address and physical path. Recordings label the origin with `sdk_source`
 (`direct` or `mirror`). When reopening a workspace, Verlet checks the SDK
 ID and flags a changed source, unit or interpretation for review. A raw ELF

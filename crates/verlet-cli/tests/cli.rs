@@ -294,6 +294,21 @@ fn catalog_and_runtime_agree_on_shapes_but_have_different_operations() {
 }
 
 #[test]
+fn check_passes_a_runtime_session_and_refuses_the_unbound_catalog() {
+    // The demo binds every operation it advertises at runtime.
+    for format in [&[][..], &["--json"]] {
+        let plain = success(&[&["capabilities"], format].concat());
+        let checked = success(&[&["capabilities", "--check"], format].concat());
+        assert_eq!(plain, checked);
+    }
+    let output = run(&["capabilities", "--catalog", "--check", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = parse(std::str::from_utf8(&output.stderr).unwrap());
+    assert_eq!(error["code"], "invalid_arguments");
+}
+
+#[test]
 fn structured_reads_and_streams_have_resolvable_field_types() {
     let read = parse(&success(&["read", "motor.state", "--json"]));
     assert_eq!(read["value"]["speed"], 8.0);

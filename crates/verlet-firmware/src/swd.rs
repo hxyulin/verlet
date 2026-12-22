@@ -1,8 +1,10 @@
 //! A single-producer SWD mailbox for checked f32 replacements.
 //!
-//! One probe owns the request words. Only the control tick consumes them.
-//! Put both the mailbox and the slots in probe-visible, non-cacheable RAM.
-//! The transport uses the same parameter decision as [`crate::Exchange`].
+//! Declare the mailbox and its parameters with
+//! [`swd_parameters!`](crate::swd_parameters). One probe owns the request
+//! words. Only the control tick consumes them. Put both the mailbox and the
+//! slots in probe-visible, non-cacheable RAM. A request passes the same
+//! checks as one sent through an [`Exchange`](crate::exchange::Exchange).
 use crate::Mirror;
 #[cfg(target_has_atomic = "32")]
 use crate::Reject;
@@ -11,6 +13,7 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 /// Word offsets shared by the probe client and the target.
+#[doc(hidden)]
 pub mod wire {
     pub const SYMBOL: &str = "verlet.swd-v1";
     pub const MAGIC: u32 = u32::from_le_bytes(*b"VSW1");
@@ -53,7 +56,8 @@ pub mod wire {
     }
 }
 
-/// The probe reads these three words in order. It never writes a slot.
+/// One parameter's active value, as [`swd_parameters!`](crate::swd_parameters)
+/// declares it. The probe reads its three words and never writes them.
 #[repr(C)]
 pub struct Slot {
     active: Mirror<f32>,
@@ -72,6 +76,7 @@ impl Slot {
     }
 
     /// Read the slot as a simulated probe on the host.
+    #[doc(hidden)]
     #[cfg(not(target_os = "none"))]
     pub fn simulated_words(&self) -> [u32; 3] {
         [
@@ -87,13 +92,14 @@ impl Slot {
     }
 }
 
-/// One aligned request and its reply. The probe publishes SUBMIT last and
-/// may reuse the request words only once ACK has caught up.
+/// One aligned request and its reply. The probe publishes its submit number
+/// last and reuses the request words only after firmware acknowledges it.
 #[repr(transparent)]
 pub struct Mailbox([AtomicU32; wire::WORDS]);
 
 impl Mailbox {
     /// Access the wire words for host tests without a physical probe.
+    #[doc(hidden)]
     #[cfg(not(target_os = "none"))]
     pub fn simulated_words(&self) -> &[AtomicU32; wire::WORDS] {
         &self.0
@@ -137,6 +143,7 @@ pub struct BootMailbox([AtomicU32; wire::WORDS_V2]);
 
 impl BootMailbox {
     /// Expose the request and reply to a simulated host probe.
+    #[doc(hidden)]
     #[cfg(not(target_os = "none"))]
     pub fn simulated_words(&self) -> &[AtomicU32; wire::WORDS_V2] {
         &self.0
@@ -159,6 +166,7 @@ impl Identity {
     }
 
     /// Read the published identity as a simulated probe.
+    #[doc(hidden)]
     #[cfg(not(target_os = "none"))]
     pub fn simulated_words(&self) -> [u32; wire::IDENTITY_WORDS] {
         core::array::from_fn(|i| self.0[i].load(core::sync::atomic::Ordering::Acquire))
@@ -323,7 +331,8 @@ fn service(
     words[ACK].store(id, Release);
 }
 
-/// A static input constraint published in the ELF and enforced on the tick.
+/// The rule of one `swd_parameters!` row, as the macro passes it around.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Bounds {
     /// Both endpoints are inclusive.
@@ -348,69 +357,127 @@ impl Bounds {
     }
 }
 
-/// Declare one SWD mailbox and its read, subscribe and checked-write f32 slots.
-/// On a target with 32-bit CAS, use a generated initializer to share constant
-/// bounds between the ELF and firmware. Initial values may come from its arguments.
-/// For runtime-only rules, omit the initializer and bind the slots manually.
-/// Initialize .data and .bss before enabling the probe client.
+/// Declare one SWD mailbox and its `f32` parameters. Each parameter binds
+/// read, subscribe and a checked write.
+///
+/// A row follows [`signals!`](crate::signals): slot name, ID, type, initial
+/// value, then one rule and an optional unit. `range` includes both ends.
+/// `either` allows exactly two values, for a sign that never passes through
+/// zero. Rules are constant expressions. The macro writes them into the ELF
+/// and checks each request against them on the tick.
 ///
 /// ```
-/// use verlet_firmware::{swd::Bounds, swd_parameters};
-/// swd_parameters! {
+/// verlet_firmware::swd_parameters! {
 ///     static PORT;
 ///     fn start(gain: f32);
-///     KP: "motor.kp" => gain, Bounds::Range(0.0, 2.0);
+///     KP: "motor.kp": f32 = gain, range = 0.0..=2.0, unit = "A/(rad/s)";
+///     SIGN: "motor.sign": f32 = 1.0, either = [-1.0, 1.0];
 /// }
 /// let mut gain = 1.0;
 /// let mut control = start(gain);
+/// // At the start of each control tick, before using the gain:
 /// control.service(1, |_, value| gain = value);
 /// assert_eq!(gain, KP.get());
 /// ```
 ///
-/// To require a fresh boot ID, add the identity static and take the boot
-/// ID as the first argument. Pass zero if no fresh ID is available. On
-/// bare metal link with `-Tverlet.x -Tverlet-identity.x --build-id=sha1`.
-/// The main script must define `FLASH` and `.rodata`.
+/// The macro generates the named function. Call it once, after startup has
+/// initialized `.data` and `.bss`. Its arguments supply initial values from
+/// the running controller. It returns the handle whose `service` the control
+/// tick calls. The callback receives the row's index and the accepted value.
+/// Install that value in the controller field before returning. The macro
+/// needs a target with 32-bit compare-and-swap.
+///
+/// To reject requests from before a reset, name an identity static after
+/// the mailbox and take the boot ID as the first argument. Pass a fresh
+/// nonzero ID for each boot, or zero to publish values and reject every
+/// write. On bare metal link with
+/// `-Tverlet.x -Tverlet-identity.x --build-id=sha1`. The main script must
+/// define `FLASH` and `.rodata`.
 ///
 /// ```
-/// use verlet_firmware::{swd::Bounds, swd_parameters};
-/// swd_parameters! {
+/// verlet_firmware::swd_parameters! {
 ///     static PORT, IDENTITY;
 ///     fn start(boot_id: u64);
-///     KP: "motor.kp" => 1.0, Bounds::Range(0.0, 2.0);
+///     KP: "motor.kp": f32 = 1.0, range = 0.0..=2.0;
 /// }
 /// let mut control = start(0); // Observation only.
 /// control.service(1, |_, _| unreachable!());
+/// ```
+///
+/// A row states one rule.
+///
+/// ```compile_fail
+/// verlet_firmware::swd_parameters! {
+///     static PORT;
+///     fn start();
+///     KP: "motor.kp": f32 = 1.0;
+/// }
+/// ```
+///
+/// For a rule that only exists at run time, omit the function, the value
+/// and the rule. Then pass each slot with a [`Parameter`](crate::Parameter)
+/// to [`Control::new`]. The ELF carries no limits for such a row, and the
+/// tick still enforces the parameter's own.
+///
+/// ```
+/// use verlet_firmware::{Parameter, swd::Control};
+///
+/// verlet_firmware::swd_parameters! {
+///     static PORT;
+///     STEP: "motor.step": f32, unit = "rad";
+/// }
+/// let whole = Parameter::new(1.0).check(|step| step % 1.0 == 0.0);
+/// let mut control = Control::new(&PORT, [(&STEP, whole)]);
+/// control.service(1, |_, _| unreachable!());
+/// assert_eq!(STEP.get(), 1.0);
 /// ```
 #[macro_export]
 macro_rules! swd_parameters {
     ($vis:vis static $mailbox:ident, $identity:ident;
         $init_vis:vis fn $init:ident($boot:ident: u64 $(, $arg:ident: $ty:ty)* $(,)?);
-        $($slot:ident: $id:literal $(, $unit:literal)? => $value:expr, $bounds:expr;)+
+        $($slot:ident: $id:literal: f32 = $value:expr
+            $(, range = $range:expr)? $(, either = [$a:expr, $b:expr])?
+            $(, unit = $unit:literal)?;)+
     ) => {
         #[cfg_attr(target_os = "none", unsafe(export_name = "verlet.identity-v1"))]
         $vis static $identity: $crate::swd::Identity = $crate::swd::Identity::empty();
-        $crate::swd_parameters!(@declare 3, "verlet.swd-v2", BootMailbox;
-            $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
+        $crate::swd_parameters!(@declare 3, "verlet.swd-v2", BootMailbox; $vis static $mailbox;
+            $($slot: $id [$($unit)?] $crate::swd_parameters!(@rule $($range)?; $($a, $b)?);)+);
         $init_vis fn $init($boot: u64, $($arg: $ty),*) -> $crate::swd::BootControl<
             'static, { [$(stringify!($slot)),+].len() }
         > {
-            $crate::swd::BootControl::new(&$mailbox, &$identity, $boot,
-                [$($crate::swd_parameters!(@entry $slot, $value, $bounds)),+])
+            $crate::swd::BootControl::new(&$mailbox, &$identity, $boot, [$($crate::swd_parameters!(
+                @entry $slot, $value, $crate::swd_parameters!(@rule $($range)?; $($a, $b)?)
+            )),+])
         }
     };
     ($vis:vis static $mailbox:ident;
         $init_vis:vis fn $init:ident($($arg:ident: $ty:ty),* $(,)?);
-        $($slot:ident: $id:literal $(, $unit:literal)? => $value:expr, $bounds:expr;)+
+        $($slot:ident: $id:literal: f32 = $value:expr
+            $(, range = $range:expr)? $(, either = [$a:expr, $b:expr])?
+            $(, unit = $unit:literal)?;)+
     ) => {
-        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox;
-            $vis static $mailbox; $($slot: $id $(, $unit)? => $bounds;)+);
+        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox; $vis static $mailbox;
+            $($slot: $id [$($unit)?] $crate::swd_parameters!(@rule $($range)?; $($a, $b)?);)+);
         $init_vis fn $init($($arg: $ty),*) -> $crate::swd::Control<
             'static, { [$(stringify!($slot)),+].len() }
         > {
-            $crate::swd::Control::new(&$mailbox,
-                [$($crate::swd_parameters!(@entry $slot, $value, $bounds)),+])
+            $crate::swd::Control::new(&$mailbox, [$($crate::swd_parameters!(
+                @entry $slot, $value, $crate::swd_parameters!(@rule $($range)?; $($a, $b)?)
+            )),+])
         }
+    };
+    ($vis:vis static $mailbox:ident;
+        $($slot:ident: $id:literal: f32 $(, unit = $unit:literal)?;)+
+    ) => {
+        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox; $vis static $mailbox;
+            $($slot: $id [$($unit)?];)+);
+    };
+    (@rule $($range:expr)?; $($a:expr, $b:expr)?) => {
+        $crate::__private::bounds(&[
+            $($crate::__private::range($range),)?
+            $($crate::swd::Bounds::Either($a, $b),)?
+        ])
     };
     (@entry $slot:ident, $value:expr, $bounds:expr) => {{
         const RULE: $crate::swd::Bounds = $bounds;
@@ -423,14 +490,11 @@ macro_rules! swd_parameters {
         };
         (&$slot, checked)
     }};
-    ($vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)?;)+) => {
-        $crate::swd_parameters!(@declare 2, "verlet.swd-v1", Mailbox;
-            $vis static $mailbox; $($slot: $id $(, $unit)?;)+);
-    };
-    (@declare $version:literal, $symbol:literal, $kind:ident;
-        $vis:vis static $mailbox:ident; $($slot:ident: $id:literal $(, $unit:literal)? $(=> $bounds:expr)?;)+) => {
+    (@declare $version:literal, $symbol:literal, $kind:ident; $vis:vis static $mailbox:ident;
+        $($slot:ident: $id:literal [$($unit:literal)?] $($bounds:expr)?;)+) => {
         #[cfg_attr(target_os = "none", unsafe(export_name = $symbol))]
         $vis static $mailbox: $crate::swd::$kind = $crate::swd::$kind::empty();
+        const _: () = $crate::__private::check_ids(&[$($id),+]);
         $(
             #[cfg_attr(target_os = "none", unsafe(export_name = concat!("verlet.", $id)))]
             $vis static $slot: $crate::swd::Slot = $crate::swd::Slot::new($id);
@@ -475,7 +539,7 @@ mod tests {
         crate::swd_parameters! {
             static PORT, IDENTITY;
             fn start(boot_id: u64, gain: f32);
-            GAIN: "motor.gain" => gain, Bounds::Range(0.0, 2.0);
+            GAIN: "motor.gain": f32 = gain, range = 0.0..=2.0;
         }
         assert_eq!(IDENTITY.simulated_words(), [0; IDENTITY_WORDS]);
         let mut control = start(0x1234_5678_1122_3344, 1.5);
@@ -491,6 +555,108 @@ mod tests {
         assert_eq!(IDENTITY.simulated_words(), initial);
         control.service(42, |_, _| unreachable!());
         assert_eq!(IDENTITY.simulated_words()[1], 1);
+    }
+
+    fn request(words: &[AtomicU32], id: &str, before: f32, after: f32) {
+        let next = words[ACK].load(Acquire) + 1;
+        words[KEY].store(key(id), Relaxed);
+        words[EXPECT].store(before.to_bits(), Relaxed);
+        words[REVISION].store(0, Relaxed);
+        words[VALUE].store(after.to_bits(), Relaxed);
+        words[SUBMIT].store(next, Release);
+    }
+
+    #[test]
+    fn short_rows_enforce_their_rule_and_install_through_the_callback() {
+        crate::swd_parameters! {
+            static PORT;
+            fn start(gain: f32);
+            GAIN: "short.gain": f32 = gain, range = 0.0..=2.0, unit = "A/(rad/s)";
+            SIGN: "short.sign": f32 = 1.0, either = [-1.0, 1.0];
+        }
+        let mut control = start(0.5);
+        assert_eq!((GAIN.get(), SIGN.get()), (0.5, 1.0));
+        let words = PORT.simulated_words();
+        assert_eq!(words[READY].load(Acquire), MAGIC);
+        let mut installed = [None; 2];
+        for (tick, id, before, after, expected) in [
+            (1, "short.gain", 0.5, 2.0, Ok(())),
+            (2, "short.gain", 2.0, 2.5, Err(Reject::OutOfRange)),
+            (3, "short.gain", 0.5, 1.0, Err(Reject::Stale)),
+            (4, "short.sign", 1.0, 0.0, Err(Reject::Refused)),
+            (5, "short.sign", 1.0, -1.0, Ok(())),
+            (6, "short.missing", 1.0, 1.0, Err(Reject::UnknownHandle)),
+        ] {
+            request(words, id, before, after);
+            control.service(tick, |index, value| installed[index] = Some(value));
+            assert_eq!(words[ACK].load(Acquire), tick);
+            assert_eq!(outcome(words[STATUS].load(Relaxed)), Some(expected), "{id}");
+        }
+        assert_eq!(installed, [Some(2.0), Some(-1.0)]);
+        assert_eq!((GAIN.get(), SIGN.get()), (2.0, -1.0));
+        // An idle tick changes nothing and calls nothing.
+        control.service(7, |_, _| unreachable!());
+        assert_eq!(words[TICK].load(Relaxed), 6);
+    }
+
+    #[test]
+    fn rules_are_constant_expressions_shared_with_a_boot_checked_port() {
+        use core::ops::RangeInclusive;
+        struct Tuning {
+            kp: f32,
+            sign: f32,
+        }
+        const DEFAULT: Tuning = Tuning { kp: 1.5, sign: 1.0 };
+        const fn gain(value: f32) -> RangeInclusive<f32> {
+            0.0..=2.0 * value
+        }
+        crate::swd_parameters! {
+            pub(crate) static PORT, IDENTITY;
+            pub(crate) fn start(boot_id: u64, tuning: &Tuning);
+            KP: "boot.kp": f32 = tuning.kp, range = gain(DEFAULT.kp), unit = "N·m/rad";
+            SIGN: "boot.sign": f32 = tuning.sign, either = [-DEFAULT.sign, DEFAULT.sign];
+        }
+        const BOOT: u64 = 0x1122_3344_5566_7788;
+        let mut tuning = Tuning { kp: 1.0, sign: 1.0 };
+        let mut control = start(BOOT, &tuning);
+        let words = PORT.simulated_words();
+        words[BOOT_LO].store(BOOT as u32, Relaxed);
+        words[BOOT_HI].store((BOOT >> 32) as u32, Relaxed);
+        for (tick, id, before, after, expected) in [
+            (1, "boot.kp", 1.0, 3.0, Ok(())),
+            (2, "boot.kp", 3.0, 3.5, Err(Reject::OutOfRange)),
+            (3, "boot.sign", 1.0, -1.0, Ok(())),
+        ] {
+            request(words, id, before, after);
+            control.service(tick, |index, value| match index {
+                0 => tuning.kp = value,
+                _ => tuning.sign = value,
+            });
+            assert_eq!(outcome(words[STATUS].load(Relaxed)), Some(expected), "{id}");
+        }
+        assert_eq!((tuning.kp, tuning.sign), (3.0, -1.0));
+        assert_eq!(IDENTITY.simulated_words()[1], 3);
+    }
+
+    #[test]
+    fn a_row_without_a_rule_takes_its_checks_from_the_parameter() {
+        crate::swd_parameters! {
+            static PORT;
+            STEP: "manual.step": f32, unit = "rad";
+            PLAIN: "manual.plain": f32;
+        }
+        let whole = crate::Parameter::new(1.0).check(|step| step % 1.0 == 0.0);
+        let mut control = Control::new(
+            &PORT,
+            [(&STEP, whole), (&PLAIN, crate::Parameter::new(0.0))],
+        );
+        let words = PORT.simulated_words();
+        for (tick, after, expected) in [(1, 2.5, Err(Reject::Refused)), (2, 2.0, Ok(()))] {
+            request(words, "manual.step", 1.0, after);
+            control.service(tick, |index, _| assert_eq!(index, 0));
+            assert_eq!(outcome(words[STATUS].load(Relaxed)), Some(expected));
+        }
+        assert_eq!((STEP.get(), PLAIN.get()), (2.0, 0.0));
     }
 
     #[test]

@@ -1,52 +1,219 @@
-# Declare and publish signals from Rust firmware
+# Declare signals and parameters from Rust firmware
 
-`verlet-firmware` is a `no_std` crate with no dependencies. It describes scalar
-capabilities in the ELF and publishes chosen values through RAM, where a debug
-probe can read them. It also holds [writable parameters](#accept-a-write-on-the-control-tick)
-and the slots that carry a write request to the control tick and its reply
-back. For a single debug probe, use the [SWD mailbox](#write-over-swd).
-The crate assumes no chip, board or runtime.
+`verlet-firmware` is a `no_std` crate with no dependencies. It gives values
+in firmware stable IDs, types and units. A debug probe reads them through
+the matching ELF. The crate assumes no chip, board or runtime.
 
-Use [`signals!` for an existing field or `watch!` for an expression](signal-declarations.md).
-Both expose read and subscribe. For one-off live inspection use [Symbols](elf.md)
-with the matching ELF, even if the firmware has no SDK dependency.
-The [full proposal](firmware.md) also covers records, procedures and runtime connections.
+Start with three macros. Each one binds every operation it declares, so the
+host can use what it lists.
 
-## Declare a capability
+| You have | Use | Host operations | Work on the target |
+| --- | --- | --- | --- |
+| A field the firmware already stores | [`signals!`](#name-an-existing-field) | read, subscribe | None. ELF metadata only |
+| A value at one line of code | [`watch!`](#capture-an-expression) | read, subscribe | One scalar slot and one atomic store |
+| An `f32` the control tick lets a probe replace | [`swd_parameters!`](#write-over-swd) | read, subscribe, write | One mailbox, 12 bytes per parameter, two atomic loads per idle tick |
 
 ```rust
-verlet_firmware::capabilities! {
-    // Described in the ELF only.
-    "motor.current": f32 {
-        roles: [signal],
-        unit: "A",
-        operations: [read, subscribe],
-    }
-    // Also published through RAM.
-    "motor.speed": f32 {
-        roles: [signal],
-        unit: "rad/s",
-        operations: [read, subscribe],
-        mirror: static SPEED [read, subscribe],
-    }
+use core::sync::atomic::{AtomicU32, Ordering};
+
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+verlet_firmware::signals! {
+    "loop.ticks": u32 = TICKS;
 }
 
-fn control_step(speed: f32) {
-    SPEED.publish(speed);
+verlet_firmware::swd_parameters! {
+    static PORT;
+    fn start(initial: f32);
+    KP: "motor.kp": f32 = initial, range = 0.0..=2.0, unit = "A/(rad/s)";
+}
+
+fn control_task(target: f32, measured: impl Fn() -> f32) -> ! {
+    let mut kp = 0.5;
+    let mut control = start(kp);
+    loop {
+        let tick = TICKS.fetch_add(1, Ordering::Relaxed);
+        control.service(tick, |_, value| kp = value);
+        let error = verlet_firmware::watch!(
+            "motor.error": f32 = target - measured(), unit = "rad/s"
+        );
+        drive(kp * error);
+    }
 }
 ```
 
-`operations` lists what the capability means to support. The list after a
-mirror's name selects the operations that mirror exposes. Declaring an
-operation exposes nothing. `motor.current` has no live route until some
-other binding provides one.
+All three rows share one shape: an ID, a scalar type, `=` and a source,
+then options such as `unit = "rad/s"`.
 
-The type is `bool`, `f32` or an 8-, 16- or 32-bit integer. The host cannot
-infer a 64-bit value from one transfer, so the crate leaves those out.
+For one-off live inspection use [Symbols](elf.md) with the matching ELF,
+even if the firmware has no SDK dependency. [`capabilities!`](#the-long-form)
+is the longer form for a slot published from several places.
+[`exchange`](#carry-requests-over-your-own-transport) carries checked
+writes over a transport of your own. The [full proposal](firmware.md) also
+covers records, procedures and runtime connections.
 
-The compiler rejects a malformed ID or unit, an aliased type, an unknown role or
-operation, and a mirror that exposes `write` or an undeclared operation.
-A bare-metal image that declares one ID twice does not build.
+## IDs and scalar types
+
+An ID uses ASCII letters, digits, `_`, `-` and `.`. Dots separate segments,
+and no segment is empty. The ID becomes part of a symbol name
+(`verlet.<id>`) and a section name, so other bytes fail the build.
+
+One ID cannot extend another with a dot. An image that declares `motor`
+cannot also declare `motor.kp`. Rename the first to `motor.state`, for
+example. Each macro call checks its own rows at compile time. The host
+checks the whole image and rejects the SDK catalog on a conflict, naming
+both IDs. A bare-metal image that declares one ID twice does not link.
+IDs from other providers keep the [general rules](capabilities.md).
+
+A value is `bool`, `f32`, or an 8-, 16- or 32-bit integer, written by its
+built-in name. The host reads one value in one aligned transfer of at most
+32 bits. The crate has no `u64`, `i64`, `f64`, `usize`, enum, array or
+record values. Declare array elements one by one. An `swd_parameters!` row
+is `f32` only.
+
+The compiler rejects a malformed ID or unit, an aliased type, an unknown
+role or operation, and a mirror that binds `write` or an undeclared
+operation.
+
+## Name an existing field
+
+```rust
+static CHASSIS: StaticCell<Chassis> = StaticCell::new();
+
+verlet_firmware::signals! {
+    "drive.fl.command": f32 = CHASSIS.watch.drive_current[0], unit = "A";
+}
+```
+
+The right side selects storage. The macro never evaluates it, adds no RAM
+and runs no code on the tick. The host resolves the path in the linked ELF,
+so a field typo survives compilation. See
+[direct signals](signal-declarations.md#give-an-existing-field-a-name) for
+the path rules and what a direct read guarantees.
+
+## Capture an expression
+
+```rust
+let limited = verlet_firmware::watch!(
+    "drive.fl.limited": f32 = requested.clamp(-limit, limit), unit = "A"
+);
+```
+
+`watch!` evaluates the expression once, stores it to a slot owned by that
+line and returns the value. See
+[automatic instrumentation](signal-declarations.md#capture-an-expression)
+for loops, generics and skipped branches.
+
+## Write over SWD
+
+`swd_parameters!` declares one mailbox and its `f32` parameters. Use one
+mailbox per firmware image and one probe owner. The target needs 32-bit
+compare-and-swap. Place the mailbox and slots in non-cacheable,
+probe-visible RAM. Startup must initialize both `.data` and `.bss`.
+
+```rust
+verlet_firmware::swd_parameters! {
+    static PORT;
+    fn start(initial: f32);
+    KP: "motor.kp": f32 = initial, range = 0.0..=2.0, unit = "A/(rad/s)";
+    SIGN: "motor.sign": f32 = 1.0, either = [-1.0, 1.0];
+}
+
+let mut kp = 1.0;
+let mut sign = 1.0;
+let mut control = start(kp);
+// At the start of each tick, before using the values:
+control.service(tick, |index, value| match index {
+    0 => kp = value,
+    _ => sign = value,
+});
+```
+
+A row names its slot static, then follows the `signals!` shape: ID, `f32`,
+`=`, the initial value, one rule and an optional unit.
+
+- `range = min..=max` includes both ends.
+- `either = [a, b]` allows exactly those two values. Use it for a sign that
+  must never pass through zero.
+
+A row states exactly one rule. Rules are constant expressions and must be
+finite. The macro writes the rule into the ELF and checks every request
+against it on the tick, so the host editor and firmware never disagree.
+
+The macro generates the function you name. Call it once. Its arguments
+supply initial values from the running controller. It returns the handle
+whose `service` the control tick calls.
+
+The callback receives the row's index and the accepted value. Install that
+value in the corresponding controller field before returning. Firmware
+acknowledges the request only after the callback returns, so the reply's
+tick is the first tick that uses the value. Keep that field under the
+control task's sole ownership. A raw debugger store to the field would
+leave the SDK's view stale.
+
+For a rule that exists only at run time, omit the function, the value and
+the rule: `STEP: "motor.step": f32, unit = "rad";`. Pass the slot and a
+`Parameter` to `swd::Control::new`. The ELF then carries no limits for the
+host editor. The target still runs the parameter's checks.
+
+### Reject writes from before a reset
+
+Name an identity static after the mailbox and take the boot ID first. This
+selects the v2 mailbox with [build matching and reset detection](firmware-identity.md).
+
+```rust
+verlet_firmware::swd_parameters! {
+    static PORT, IDENTITY;
+    fn start(boot_id: u64, initial: f32);
+    KP: "motor.kp": f32 = initial, range = 0.0..=2.0;
+}
+
+let mut kp = 1.0;
+let mut control = start(boot_id, kp);
+// Run every control tick, including idle ticks.
+control.service(tick, |_, value| kp = value);
+```
+
+Link with `-Tverlet.x -Tverlet-identity.x --build-id=sha1` after the board
+linker script. The identity script places the GNU note in `FLASH` after
+`.rodata`. Keep the note in the binary you flash. Supply a fresh nonzero
+boot ID on every start, or zero to publish values read-only.
+
+The SDK copies the build ID into a 36-byte RAM block and advances a
+heartbeat on each service call. The 44-byte mailbox includes the expected
+boot ID. Firmware rejects a stale boot before installing the value. The
+slots and bounds have the same layout as v1.
+
+### How a write travels
+
+Without an identity static the image uses the v1 mailbox. It has no boot ID
+and no proof of the running image. Recheck the image and values after a
+reset.
+
+The host uses [checked writes](parameter-tuning.md#edit-an-sdk-parameter).
+The SWD mailbox holds one outstanding request. It uses the same validation
+as an [`Exchange`](#carry-requests-over-your-own-transport) without a second
+queue.
+
+1. The probe checks the ready marker and requires equal submit and reply
+   numbers. It reads the active value, revision and ID selector from the slot.
+2. The probe writes the selector, expected value bits, revision and new value
+   to the mailbox. It flushes a new nonzero submit number last.
+3. On the next tick, firmware checks the selector, exact old bits, revision,
+   finite value, limits and optional predicate. On success it calls the
+   installer and publishes the new active value and revision. It returns a
+   status and tick, then acknowledges the submit number last.
+4. The worker checks the reply and reads the mirror back after acceptance.
+   An idle tick costs two atomic loads. A pending edit scans at most the
+   number of declared slots. The mailbox takes 36 bytes and each published
+   slot takes 12 bytes, plus the controller's parameter state and code.
+
+A host waits up to 100 ms for the acknowledgement between probe transfers.
+That wait occupies the probe worker and may delay watches. A timeout leaves
+the outcome unknown. No request is retried or overwritten. A paused board
+can still apply it when it resumes. Nothing is stored across a reset.
+The revision protects the interval from submission to the tick. A value that
+changed and returned to its original bits before submission looks unchanged.
 
 ## Link the declarations
 
@@ -74,7 +241,8 @@ memory the cache does not cover. See [scalar mirrors on Cortex-M7](probe-rs.md#s
 ## Find signals from the host
 
 Inspect the catalog without a probe. The motor example declares five
-capabilities. Three publish values into RAM.
+capabilities with the long form. Three publish values into RAM and two are
+catalog-only.
 
 ```sh
 ELF=crates/verlet-firmware/tests/fixtures/motor.elf
@@ -83,7 +251,7 @@ cargo run -- --elf "$ELF" --chip STM32H723VG capabilities
 ```
 
 `--catalog` lists every signature without bindings. Omit it to see which
-operations have a mirror. Without a chip, their RAM status is `unknown`.
+operations have a binding. Without a chip, their RAM status is `unknown`.
 A chip checks addresses against its memory map. Neither proves that the
 board runs this build.
 
@@ -97,7 +265,7 @@ cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" read motor.kp --json
 cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" watch motor.speed --rate 50 --count 10 --jsonl
 ```
 
-In the desktop connection dialog choose **Load SDK signals**. The live
+In the desktop connection dialog choose **Load N SDK signals**. The live
 catalog starts with only the published operations and no active watches.
 `motor.kp` appears read-only in **Parameters**. Its declaration includes
 `write`, but the mirror publishes only `read`. The speed mirror also allows
@@ -108,6 +276,107 @@ Rust callers use `ElfIndex::firmware()` for the complete catalog,
 and `FirmwareCapability::probe_entry()` for the live subset. Pass entries to
 `ProbeMemory::layout_entries`. The [raw symbol browser](elf.md) remains
 available for inspecting storage separately, including on legacy images.
+
+## Check an image in CI
+
+A declaration can compile and still be unusable. A `signals!` path can name
+a field the release build removed, a slot can land outside readable RAM,
+and a long-form declaration can stay catalog-only. Run the check on the
+release ELF.
+
+```sh
+verlet --elf "$ELF" --chip "$CHIP" capabilities --check
+```
+
+The command prints the usual listing, or the usual JSON with `--json`. It
+exits 0 when the catalog contains at least one capability and every declared
+operation has an `available` binding. Otherwise it exits 1 and reports the
+problem on standard error. An empty catalog can mean the linker dropped
+`.verlet`. Omit `--check` to list a legacy image with no SDK declarations.
+
+```text
+error: declared operations without an available binding
+  motor.current read: unbound
+  motor.kp write: unbound
+  motor.count read: unsupported, motor::COUNTERS: no matching symbol
+An unbound operation is declared in the catalog only. In SDK firmware, declare it with signals!, watch! or swd_parameters!, add it to a mirror, or remove it.
+```
+
+| Status | Cause | Fix |
+| --- | --- | --- |
+| `unbound` | The operation is catalog-only | Declare it with one of the three macros, add it to a mirror, or remove it |
+| `unsupported` | A `signals!` path did not resolve in this ELF | Fix the path, keep full DWARF, or check that the build still stores the field |
+| `blocked` | The address is outside the chip's readable RAM | Move the storage, or correct `--chip` |
+
+With `--json` the same rows arrive as one object on standard error:
+`{"code":"check_failed","message":…,"operations":[{"id":…,"operation":…,"status":…,"reason":…}]}`.
+An ELF needs `--chip`, because an address stays `unknown` without a memory
+map. `--check` excludes `--catalog`. Malformed metadata, an unsafe ID or a
+dotted prefix conflict fails the command before any listing, with or
+without the flag.
+
+The check reads the ELF only. It cannot show that a board runs this build
+or that a field's bytes are current.
+
+## The long form
+
+`capabilities!` writes each field out. `watch!` expands to it. Use it to
+publish one slot from several places, or to bind fewer operations than
+`read` and `subscribe`.
+
+```rust
+verlet_firmware::capabilities! {
+    // Bound: firmware publishes it through RAM.
+    "motor.speed": f32 {
+        roles: [signal],
+        unit: "rad/s",
+        operations: [read, subscribe],
+        mirror: static SPEED [read, subscribe],
+    }
+    // Readable. Its write is catalog-only.
+    "motor.kp": f32 {
+        roles: [parameter],
+        operations: [read, write],
+        mirror: static KP [read],
+    }
+    // Catalog-only: described in the ELF, with no storage.
+    "motor.current": f32 {
+        roles: [signal],
+        unit: "A",
+        operations: [read, subscribe],
+    }
+}
+
+fn control_step(speed: f32, kp: f32) {
+    SPEED.publish(speed);
+    KP.publish(kp);
+}
+```
+
+`operations` lists what the capability means to support. That list is
+catalog metadata and binds nothing. The list after a mirror's name selects
+the operations the mirror binds. A mirror never binds `write`.
+
+Publish the gain that the control loop used, after applying it. Changing a
+mirror from a debugger changes the display and leaves the controller alone.
+
+### Catalog-only declarations
+
+An operation without a binding is catalog-only. `motor.current` above and
+the `write` of `motor.kp` are examples.
+
+- `verlet capabilities --catalog` lists them with every other signature.
+- `verlet capabilities` lists them without a `via` route. A capability with
+  some bound operations marks the rest `(unbound)`.
+- `read`, `watch`, `record` and `write` fail for them, and the desktop
+  offers no live control. `motor.kp` appears read-only in **Parameters**.
+- [`verlet capabilities --check`](#check-an-image-in-ci) reports each one
+  and exits nonzero.
+
+Use one to reserve an ID and unit before the firmware provides the value.
+An image that keeps one on purpose cannot pass `--check` as a whole. Check
+that image from the JSON listing instead, by requiring an `available`
+binding for the IDs you expect. The flag has no allow list.
 
 ## What it costs
 
@@ -148,31 +417,18 @@ their own numbers.
 
 Interrupts and threads can publish to the same mirror without a lock.
 
-## Parameters
+## Carry requests over your own transport
 
-Mirror the active value of a parameter to show it to clients.
-
-```rust
-verlet_firmware::capabilities! {
-    "motor.kp": f32 {
-        roles: [parameter],
-        operations: [read, write],
-        mirror: static KP [read],
-    }
-}
-```
-
-Publish the gain that the control loop used, after applying it. Changing the
-slot from a debugger changes the display and leaves the controller alone.
-
-### Accept a write on the control tick
+The `exchange` module is for firmware that receives requests itself, over
+USB or CAN for example. The host has no binding for it. With a debug probe
+as the transport, use [`swd_parameters!`](#write-over-swd).
 
 A `Parameter` holds a scalar that the control loop reads and a request can
 replace. An `Exchange` carries each request from a transport context to the
 control tick and its reply back.
 
 ```rust
-use verlet_firmware::{Exchange, Parameter, Request};
+use verlet_firmware::{Parameter, exchange::{Exchange, Request}};
 
 // Startup.
 let mut kp = Parameter::new(0.5_f32).limits(0.0, 100.0);
@@ -209,7 +465,7 @@ bypass this queue. SDK mirrors remain read-only.
 Both `split` calls take `&mut`, and the borrow lasts as long as the handles.
 The compiler therefore rejects a second writer for a parameter and a second
 client or control handle for an exchange. A `Writer` cannot be copied and
-moves into one `Control`, so two control handles never change one parameter.
+moves into one `exchange::Control`, so two control handles never change one parameter.
 A `Reader` can be copied to any context.
 
 Each call to `Exchange::split` starts an empty queue. A handle index can
@@ -335,96 +591,6 @@ Not measured:
 The decision is called through a table, so a parameter of a type already in
 use adds no code. A second `f32` parameter adds 36 bytes of RAM and 8 bytes
 to its `Control`.
-
-## Write over SWD
-
-Use the v2 mailbox for [build matching and reset detection](firmware-identity.md).
-Link with `-Tverlet.x -Tverlet-identity.x --build-id=sha1` after the board
-linker script. The identity script places the GNU note in `FLASH` after
-`.rodata`. Keep the note in the binary you flash. Supply a fresh nonzero
-boot ID on every start, or zero to publish values read-only.
-
-```rust
-use verlet_firmware::{swd::Bounds, swd_parameters};
-
-swd_parameters! {
-    static PORT, IDENTITY;
-    fn start(boot_id: u64, initial: f32);
-    KP: "motor.kp" => initial, Bounds::Range(0.0, 2.0);
-}
-
-let mut kp = 1.0;
-let mut control = start(boot_id, kp);
-// Run every control tick, including idle ticks.
-control.service(tick, |_, value| kp = value);
-```
-
-The SDK copies the build ID into a 36-byte RAM block and advances a
-heartbeat on each service call. The 44-byte mailbox includes the expected
-boot ID. Firmware rejects a stale boot before installing the value. The
-slots and bounds have the same layout as v1.
-
-### Legacy v1 mailbox
-
-Use one mailbox per firmware image and one probe owner. This path accepts
-`f32` parameters on targets with 32-bit compare-and-swap. Place the mailbox
-and slots in non-cacheable, probe-visible RAM. Startup must initialize both
-`.data` and `.bss`. Link the declarations and retain DWARF as for mirrors.
-
-```rust
-use verlet_firmware::{swd::Bounds, swd_parameters};
-
-swd_parameters! {
-    static PORT;
-    fn start(initial: f32);
-    KP: "motor.kp" => initial, Bounds::Range(0.0, 2.0);
-}
-
-let mut kp = 1.0;
-let mut control = start(kp);
-// At the start of each tick, before using kp:
-control.service(tick, |_, value| kp = value);
-```
-
-Call the generated initializer once. Initial values can come from the running
-controller. Bounds are constant expressions. The macro uses the same expression
-to generate the firmware check and the write descriptor in the ELF.
-`Bounds::Range` includes both endpoints. Use `Bounds::Either(-1.0, 1.0)` for
-a sign that must never pass through zero. Both values must be finite.
-
-For a runtime-only check, omit the initializer and declare the slot as
-`KP: "motor.kp";`. Pass the slot and a `Parameter` to `swd::Control::new`.
-This form leaves host limits unspecified. The target still runs its checks.
-
-The callback receives the entry index and accepted value. Install that value
-in the corresponding controller field before returning. Keep that field under
-the control task's sole ownership. A raw debugger store to the underlying
-field would leave the SDK's view stale.
-
-The host uses [checked writes](parameter-tuning.md#edit-an-sdk-parameter).
-The SWD mailbox holds one outstanding request. It uses the same validation
-as `Exchange` without a second queue.
-
-1. The probe checks the ready marker and requires equal submit and reply
-   numbers. It reads the active value, revision and ID selector from the slot.
-2. The probe writes the selector, expected value bits, revision and new value
-   to the mailbox. It flushes a new nonzero submit number last.
-3. On the next tick, firmware checks the selector, exact old bits, revision,
-   finite value, limits and optional predicate. On success it calls the
-   installer and publishes the new active value and revision. It returns a
-   status and tick, then acknowledges the submit number last.
-4. The worker checks the reply and reads the mirror back after acceptance.
-   An idle tick costs two atomic loads. A pending edit scans at most the
-   number of declared slots. The mailbox takes 36 bytes and each published
-   slot takes 12 bytes, plus the controller's parameter state and code.
-
-A host waits up to 100 ms for the acknowledgement between probe transfers.
-That wait occupies the probe worker and may delay watches. A timeout leaves
-the outcome unknown. No request is retried or overwritten. A paused board
-can still apply it when it resumes. There is no boot ID, persistent storage
-or proof of the running image. Recheck the image and values after a reset.
-The revision protects the interval from submission to the tick. A value that
-changed and returned to its original bits before submission looks unchanged.
 
 ## Coherent snapshots
 

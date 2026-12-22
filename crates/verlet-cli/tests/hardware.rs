@@ -840,3 +840,128 @@ fn missing_direct_storage_is_reported_without_hiding_other_signals() {
     assert_eq!(entries[1]["bindings"][0]["status"], "available");
     assert_eq!(entries[2]["bindings"][2]["operation"], "write");
 }
+
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../verlet-firmware/tests/fixtures"
+);
+
+fn sdk(image: &str, args: &[&str]) -> Output {
+    let mut command = vec!["--elf", image, "--chip", "STM32H723VG", "capabilities"];
+    command.extend(args);
+    run(&command)
+}
+
+/// A failed check still prints the listing, then one JSON report.
+fn check_report(output: Output) -> Value {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["code"], "check_failed", "{report}");
+    assert!(report["message"].is_string());
+    report
+}
+
+#[test]
+fn check_passes_a_fully_bound_image_and_keeps_both_listings() {
+    let image = format!("{FIXTURES}/signals.elf");
+    for format in [&[][..], &["--json"]] {
+        let plain = sdk(&image, format);
+        let checked = sdk(&image, &[format, &["--check"]].concat());
+        assert!(checked.status.success(), "{checked:?}");
+        assert!(checked.stderr.is_empty());
+        assert!(!plain.stdout.is_empty());
+        assert_eq!(plain.stdout, checked.stdout);
+    }
+}
+
+#[test]
+fn check_catches_a_missing_sdk_section_without_changing_legacy_discovery() {
+    let image = format!("{FIXTURES}/baseline.elf");
+    let plain = sdk(&image, &["--json"]);
+    assert!(plain.status.success());
+    let checked = sdk(&image, &["--check", "--json"]);
+    assert_eq!(checked.stdout, plain.stdout);
+    let report = check_report(checked);
+    assert_eq!(report["operations"], json!([]));
+    assert!(report["message"].as_str().unwrap().contains(".verlet"));
+}
+
+#[test]
+fn check_names_each_catalog_only_operation_after_the_usual_listing() {
+    let image = format!("{FIXTURES}/motor.elf");
+    let plain = sdk(&image, &[]);
+    assert!(plain.status.success() && plain.stderr.is_empty());
+    let checked = sdk(&image, &["--check"]);
+    assert_eq!(checked.status.code(), Some(1));
+    assert_eq!(plain.stdout, checked.stdout);
+    let text = String::from_utf8(checked.stderr).unwrap();
+    for row in [
+        "motor.current read: unbound",
+        "motor.current subscribe: unbound",
+        "motor.kp write: unbound",
+        "motor.temperature read: unbound",
+        "signals!, watch! or swd_parameters!",
+    ] {
+        assert!(text.contains(row), "{text}");
+    }
+    // The mirrored operations of the same image pass.
+    assert!(!text.contains("motor.speed") && !text.contains("motor.kp read"));
+
+    let plain = sdk(&image, &["--json"]);
+    let checked = sdk(&image, &["--json", "--check"]);
+    assert_eq!(plain.stdout, checked.stdout);
+    let report = check_report(checked);
+    assert_eq!(
+        report["operations"],
+        json!([
+            {"id":"motor.current","operation":"read","status":"unbound"},
+            {"id":"motor.current","operation":"subscribe","status":"unbound"},
+            {"id":"motor.kp","operation":"write","status":"unbound"},
+            {"id":"motor.temperature","operation":"read","status":"unbound"},
+        ])
+    );
+}
+
+#[test]
+fn check_reports_why_a_direct_signal_did_not_resolve() {
+    // The same image after its static was renamed: the row stays well formed.
+    let mut image = std::fs::read(format!("{FIXTURES}/signals.elf")).unwrap();
+    let old = br#""root":"motor::COUNTERS""#;
+    let at = image.windows(old.len()).position(|w| w == old).unwrap();
+    image[at..at + old.len()].copy_from_slice(br#""root":"motor::COUNTERZ""#);
+    let path = std::env::temp_dir().join(format!("verlet-check-{}.elf", std::process::id()));
+    std::fs::write(&path, image).unwrap();
+    let checked = sdk(path.to_str().unwrap(), &["--json", "--check"]);
+    std::fs::remove_file(&path).unwrap();
+    let listing: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(listing[0]["bindings"][0]["status"], "unsupported");
+    let report = check_report(checked);
+    let rows = report["operations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{report}");
+    for (row, operation) in rows.iter().zip(["read", "subscribe"]) {
+        assert_eq!(row["id"], "motor.count");
+        assert_eq!(row["operation"], operation);
+        assert_eq!(row["status"], "unsupported");
+        assert!(row["reason"].as_str().unwrap().contains("motor::COUNTERZ"));
+    }
+}
+
+#[test]
+fn check_needs_a_memory_map_and_bindings_to_inspect() {
+    let image = format!("{FIXTURES}/signals.elf");
+    error(
+        run(&["--elf", &image, "capabilities", "--check", "--json"]),
+        2,
+        "invalid_arguments",
+    );
+    error(
+        sdk(&image, &["--check", "--catalog", "--json"]),
+        2,
+        "invalid_arguments",
+    );
+    // A manual layout binds what it declares.
+    let plain = layout(&["capabilities", "--json"]);
+    let checked = layout(&["capabilities", "--json", "--check"]);
+    assert!(checked.status.success() && checked.stderr.is_empty());
+    assert_eq!(plain.stdout, checked.stdout);
+}

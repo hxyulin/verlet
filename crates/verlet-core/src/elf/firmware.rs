@@ -344,6 +344,23 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
     }
     validate_storage(index, &entries)?;
     entries.sort_unstable_by(|a, b| a.declaration.id.as_str().cmp(b.declaration.id.as_str()));
+    // A leaf cannot also be a group. Separate macro calls meet only here.
+    for (i, entry) in entries.iter().enumerate() {
+        let id = entry.declaration.id.as_str();
+        // `-` sorts between an ID and its dotted children, so scan the run
+        // that shares the prefix.
+        if let Some(child) = entries[i + 1..]
+            .iter()
+            .map(|e| e.declaration.id.as_str())
+            .take_while(|other| other.starts_with(id))
+            .find(|other| other.as_bytes()[id.len()] == b'.')
+        {
+            return Err(Error::Invalid(format!(
+                "SDK capability ID {id} is also a prefix of {child}: rename one, \
+                 for example to {id}.value"
+            )));
+        }
+    }
     Ok(entries)
 }
 
@@ -412,12 +429,16 @@ impl Row {
                 self.v
             )));
         }
+        // The SDK exports `verlet.<id>` and places `.bss.verlet.<id>`. General
+        // capability IDs from other providers keep their wider alphabet.
         if !self
             .id
             .bytes()
-            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         {
-            return Err(Error::Malformed("invalid SDK capability ID"));
+            return Err(Error::Malformed(
+                "an SDK capability ID uses ASCII letters, digits, `_`, `-` and `.` only",
+            ));
         }
         let id = self.id.parse().map_err(Error::Plan)?;
         let ty: MemoryType = self.ty.parse().map_err(Error::Plan)?;
@@ -776,6 +797,59 @@ mod tests {
         ] {
             assert!(parse(&index, &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sdk_ids_are_safe_symbol_names_and_never_both_leaf_and_group() {
+        let index = ElfIndex::from_bytes(MOTOR).unwrap();
+        let row = |id: &str| {
+            format!(
+                r#"{{"v":1,"id":"{id}","type":"f32","roles":["signal"],"operations":["read"]}}"#
+            )
+        };
+        let catalog = |ids: &[&str]| {
+            let text = ids.iter().map(|id| row(id)).collect::<Vec<_>>().join("\n");
+            parse(&index, &text).map(|rows| rows.len())
+        };
+        assert_eq!(
+            catalog(&[
+                "Motor-1.kp_2",
+                "motor.kp",
+                "motor.kp2",
+                "motor.kp-max",
+                "motors"
+            ])
+            .unwrap(),
+            5
+        );
+        for id in [
+            "motor/kp", "motor*", "motor[0]", "motor,kp", "motor:kp", "°C",
+        ] {
+            let error = catalog(&[id]).unwrap_err().to_string();
+            assert!(
+                error.contains("line 1") && error.contains("letters, digits"),
+                "{error}"
+            );
+        }
+        for id in ["motor..kp", ".motor", "motor."] {
+            assert!(catalog(&[id]).is_err(), "{id}");
+        }
+        // The sibling `motor-x` sorts between the two conflicting IDs.
+        for ids in [
+            &["motor", "motor.kp"][..],
+            &["motor.kp", "motor-x", "motor"],
+            &["a.b.c", "a.b"],
+        ] {
+            let error = catalog(ids).unwrap_err().to_string();
+            assert!(error.contains("is also a prefix of"), "{error}");
+        }
+        let error = catalog(&["motor.kp", "motor"]).unwrap_err().to_string();
+        assert!(
+            error.contains("ID motor is also a prefix of motor.kp"),
+            "{error}"
+        );
+        // Other providers keep the general alphabet.
+        assert!("adc/0:raw".parse::<crate::CapabilityId>().is_ok());
     }
 
     #[test]

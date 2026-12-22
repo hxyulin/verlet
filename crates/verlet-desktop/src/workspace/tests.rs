@@ -41,11 +41,69 @@ fn schema_rejects_unimplemented_features_and_invalid_references() {
             "height = 1\nmeasurements = [{signal = \"speed\", metrics = [\"fft\"]}]",
         ),
         ("version = 1", "version = 1\nrun = true"),
+        ("color = \"amber\"", "color = \"orange\""),
+        ("color = \"amber\"", "color = \"#ff88\""),
+        ("color = \"amber\"", "color = \"rgb(255, 136, 256)\""),
     ] {
         assert!(File::parse(&EXAMPLE.replace(from, to)).is_err(), "{to}");
     }
     let mixed = EXAMPLE.replacen("clock = \"target\"", "clock = \"host\"", 1);
     assert!(File::parse(&mixed).unwrap_err().contains("mixed clock"));
+}
+
+#[test]
+fn trace_colors_load_from_any_form_and_save_as_names_or_hex() {
+    use crate::charts::TraceColor;
+    let error = File::parse(&EXAMPLE.replace("\"amber\"", "\"#ff88zz\"")).unwrap_err();
+    assert_eq!(
+        error,
+        "charts[0] (response).traces[1]: color \"#ff88zz\": Hex colors need 3 or 6 digits"
+    );
+    let text = EXAMPLE
+        .replace("\"blue\"", "\"hsl(210, 50%, 40%)\"")
+        .replace("\"amber\"", "\"RGB(255 136 0)\"")
+        .replace("\"teal\"", "\"#F80\"");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("colors.verlet.toml");
+    fs::write(&path, text).unwrap();
+    let mut desk = demo_desk();
+    desk.dashboard.loaded = Some(Loaded::open(path).unwrap());
+    desk.preview_active();
+    desk.apply_workspace();
+    assert_eq!(desk.dashboard.message, None);
+    let colors = |desk: &mut Desk| -> Vec<TraceColor> {
+        let charts = desk.active().work.charts.list();
+        charts
+            .iter()
+            .flat_map(|c| c.traces.iter().map(|t| t.color))
+            .collect()
+    };
+    let orange = TraceColor::rgb([255, 136, 0]);
+    let expected = vec![TraceColor::rgb([0x33, 0x66, 0x99]), orange, orange];
+    assert_eq!(colors(&mut desk), expected);
+    let first = desk.active().work.charts.list()[0].id;
+    let speed = desk.active().work.charts.list()[0].traces[0].signal;
+    desk.active()
+        .work
+        .charts
+        .edit(Edit::Color(first, speed, TraceColor::palette(4)))
+        .unwrap();
+    let path = dir.path().join("saved.verlet.toml");
+    let out = desk.board().unwrap().snapshot(&path).unwrap();
+    out.save(path.clone(), None).unwrap();
+    let saved = Loaded::open(path).unwrap();
+    let written: Vec<_> = saved
+        .file
+        .charts
+        .iter()
+        .flat_map(|c| c.traces.iter().map(|t| t.color.as_str()))
+        .collect();
+    assert_eq!(written, ["pink", "#ff8800", "#ff8800"]);
+    assert_eq!(saved.file.version, 1);
+    desk.dashboard.loaded = Some(saved);
+    desk.preview_active();
+    desk.apply_workspace();
+    assert_eq!(colors(&mut desk), [TraceColor::palette(4), orange, orange]);
 }
 
 #[test]

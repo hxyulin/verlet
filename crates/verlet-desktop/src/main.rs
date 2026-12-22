@@ -235,6 +235,7 @@ struct Desk {
     // RXUI uses None for an explicit theme, here High contrast.
     appearance: Option<rxui::ThemeMode>,
     watch_warning: Option<view::WatchWarning>,
+    review: Option<view::Review>,
     formula: Option<view::Editor>,
     analysis: Option<view::Inspection>,
     media: media::Media,
@@ -276,6 +277,7 @@ impl Desk {
             tabs,
             analysis: None,
             watch_warning: None,
+            review: None,
             formula: None,
             media: media::Media::default(),
             dashboard: workspace::Manager::default(),

@@ -11,7 +11,7 @@ use std::{
 use verlet_core::WatchOptions;
 use verlet_desktop::derived::Alignment;
 use verlet_inspect::{
-    Applied, Code, Command, Error, ShareId, Signal, Signals,
+    Applied, ChartEdit, Code, Command, Destination, Error, ShareId, Signal, Signals,
     snapshot::{Time, ViewId},
 };
 
@@ -23,13 +23,19 @@ fn chart_missing() -> Error {
     Error::new(Code::ChartUnavailable, "Unknown chart in this tab")
 }
 
+fn lookup(active: Active<'_>, inputs: &Inputs, key: &str) -> Option<SignalId> {
+    inputs.get(key).map(|i| i.id).or_else(|| {
+        active
+            .charts()
+            .definitions()
+            .find(|d| d.key == key)
+            .map(|d| d.id)
+    })
+}
+
 fn resolve(active: Active<'_>, inputs: &Inputs, key: &str) -> Result<SignalId, Error> {
-    let charts = active.charts();
-    inputs
-        .get(key)
-        .map(|i| i.id)
-        .or_else(|| charts.definitions().find(|d| d.key == key).map(|d| d.id))
-        .filter(|&id| charts.missing(id).is_none())
+    lookup(active, inputs, key)
+        .filter(|&id| active.charts().missing(id).is_none())
         .ok_or_else(|| Error::new(Code::TraceUnavailable, "Unknown or unavailable signal key"))
 }
 
@@ -100,6 +106,59 @@ fn formula_plan(
         sampling,
     };
     charts.propose(inputs, draft).map_err(invalid)
+}
+
+/// Resolve the key against this view, then use the same edits and undo stack as the UI.
+fn chart_edit(active: Active<'_>, id: ChartId, change: &ChartEdit) -> Result<Option<Edit>, Error> {
+    use ChartEdit as C;
+    let chart = active
+        .charts()
+        .list()
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(chart_missing)?;
+    let trace = |key: &str| {
+        // Missing inputs still have a layout. The user may rename or remove them.
+        lookup(active, &active.inputs(), key)
+            .filter(|&signal| chart.traces.iter().any(|t| t.signal == signal))
+            .ok_or_else(|| Error::new(Code::TraceUnavailable, "Trace is not on this chart"))
+    };
+    Ok(Some(match change {
+        C::Rename { label, key } => {
+            if label.chars().count() > 80 || label.chars().any(char::is_control) {
+                return Err(invalid("Use at most 80 characters on one line"));
+            }
+            Edit::Rename(id, key.as_deref().map(trace).transpose()?, label.clone())
+        }
+        C::Color { key, color } => Edit::Color(id, trace(key)?, color.parse().map_err(invalid)?),
+        C::Show { key } | C::Hide { key } => {
+            Edit::Visibility(id, trace(key)?, matches!(change, C::Show { .. }))
+        }
+        C::Solo { key } => {
+            let desired = key.as_deref().map(trace).transpose()?;
+            match (desired, chart.solo) {
+                (Some(signal), current) if current != desired => Edit::Solo(id, signal),
+                (None, Some(signal)) => Edit::Solo(id, signal),
+                _ => return Ok(None),
+            }
+        }
+        C::Copy { key, target } | C::Move { key, target } => {
+            let signal = trace(key)?;
+            let target = target.map(ChartId);
+            if matches!(change, C::Move { .. }) {
+                Edit::Move(id, signal, target)
+            } else {
+                Edit::Copy(id, signal, target)
+            }
+        }
+        C::Remove { key } => Edit::Remove(id, trace(key)?),
+        C::Duplicate {} => Edit::Duplicate(id),
+        C::Up {} => Edit::Reorder(id, -1),
+        C::Down {} => Edit::Reorder(id, 1),
+        C::Resize { height } if (1..=4).contains(height) => Edit::Resize(id, *height),
+        C::Resize { .. } => return Err(invalid("Use a height from 1 to 4")),
+        C::Close {} => Edit::Close(id),
+    }))
 }
 
 impl Desk {
@@ -177,7 +236,9 @@ impl Desk {
     }
 
     pub(crate) fn control_dialog_open(&self) -> bool {
-        self.dashboard.open
+        self.review.is_some()
+            || self.media.save_dialog.is_some()
+            || self.dashboard.open
             || self.experiment.show
             || self.offline_sets.show
             || self.opening.is_some()
@@ -193,13 +254,14 @@ impl Desk {
         share_id: ShareId,
         command: Command,
     ) -> Result<Applied, Error> {
-        if self.control_dialog_open() {
+        if self.control_dialog_open() || self.board().is_some_and(|a| a.charts().menu.is_some()) {
             return Err(Error::new(
                 Code::Busy,
                 "Finish the open desktop dialog first",
             ));
         }
         let mut result = Applied {
+            awaiting_confirmation: matches!(command, Command::Prepare { .. }),
             share_id,
             command,
             chart_id: None,
@@ -219,6 +281,65 @@ impl Desk {
         let charts = active.charts();
         match &result.command {
             Command::Select {} => unreachable!(),
+            Command::Prepare { proposal } => {
+                self.review = Some(self.review_proposal(id, proposal)?);
+            }
+            Command::Show { destination } => {
+                use crate::docking::Panel;
+                let panel = match destination {
+                    Destination::Browser => Panel::Browser,
+                    Destination::Watches if matches!(active, Active::Replay(_)) => {
+                        return Err(invalid("Replay has no watch panel"));
+                    }
+                    Destination::Watches => Panel::Watches,
+                    Destination::Charts | Destination::States | Destination::Model => {
+                        self.turn_page(match destination {
+                            Destination::States => Page::States,
+                            Destination::Model => Page::Model,
+                            _ => Page::Charts,
+                        });
+                        Panel::Analysis
+                    }
+                };
+                self.charts().document.dock.show(panel);
+            }
+            Command::Seek { position_us } => {
+                let Active::Replay(p) = active else {
+                    return Err(invalid("Only replay tabs can seek"));
+                };
+                if position_us.0 > p.recording.duration_us() {
+                    return Err(invalid("Position exceeds recording duration"));
+                }
+                self.playback().seek(position_us.0);
+            }
+            Command::Undo {} => {
+                if !charts.can_undo() {
+                    return Err(invalid("No chart edit to undo"));
+                }
+                self.charts().undo();
+                self.show_chart_page();
+            }
+            Command::Edit { chart_id, edit } => {
+                if let Some(change) = chart_edit(active, ChartId(*chart_id), edit)? {
+                    self.charts().edit(change).map_err(invalid)?;
+                }
+                result.chart_id = match edit {
+                    ChartEdit::Duplicate {}
+                    | ChartEdit::Move { target: None, .. }
+                    | ChartEdit::Copy { target: None, .. } => {
+                        self.charts().list().last().map(|chart| chart.id.0)
+                    }
+                    ChartEdit::Move { target, .. } | ChartEdit::Copy { target, .. } => *target,
+                    ChartEdit::Close {} => None,
+                    _ => self
+                        .charts()
+                        .list()
+                        .iter()
+                        .any(|c| c.id.0 == *chart_id)
+                        .then_some(*chart_id),
+                };
+                self.show_chart_page();
+            }
             Command::Freeze {} | Command::Resume {} => {
                 let freeze = matches!(result.command, Command::Freeze {});
                 if self.media.selected.is_some() {
@@ -377,7 +498,7 @@ impl Desk {
         Ok(key)
     }
 
-    fn show_chart_page(&mut self) {
+    pub(in crate::view) fn show_chart_page(&mut self) {
         self.charts()
             .document
             .dock
@@ -425,6 +546,176 @@ mod tests {
         media::Playback,
         tests::{demo_desk, sample_file},
     };
+
+    #[test]
+    fn edits_use_native_undo_and_snapshot_colors_and_leave_readers_intact() {
+        let mut desk = demo_desk();
+        let id = desk.selected_view_id().unwrap();
+        let share = "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap();
+        let before = desk.desktop_snapshot(id).unwrap();
+        let chart = &before.charts[0];
+        let old = &chart.traces[0];
+        let key = old.key.clone();
+        let edit = |edit| Command::Edit {
+            chart_id: chart.id,
+            edit,
+        };
+        let color = |s: &str| {
+            edit(ChartEdit::Color {
+                key: key.clone(),
+                color: s.into(),
+            })
+        };
+        desk.control(id, share, color("hsl(32,100%,50%)")).unwrap();
+        assert!(desk.control(id, share, color("invalid")).is_err());
+        assert!(
+            desk.control(id, share, edit(ChartEdit::Resize { height: 5 }))
+                .is_err()
+        );
+        assert_eq!(
+            desk.desktop_snapshot(id).unwrap().charts[0].traces[0].color,
+            "#ff8800"
+        );
+        desk.control(id, share, Command::Undo {}).unwrap();
+        assert_eq!(
+            desk.desktop_snapshot(id).unwrap().charts[0].traces[0].color,
+            old.color
+        );
+        let hide = edit(ChartEdit::Hide { key: key.clone() });
+        for _ in 0..2 {
+            desk.control(id, share, hide.clone()).unwrap();
+            assert!(!desk.desktop_snapshot(id).unwrap().charts[0].traces[0].visible);
+        }
+        desk.control(id, share, Command::Undo {}).unwrap();
+        assert!(desk.desktop_snapshot(id).unwrap().charts[0].traces[0].visible);
+        let duplicated = desk
+            .control(id, share, edit(ChartEdit::Duplicate {}))
+            .unwrap()
+            .chart_id
+            .unwrap();
+        assert_ne!(duplicated, chart.id);
+        desk.control(
+            id,
+            share,
+            Command::Edit {
+                chart_id: duplicated,
+                edit: ChartEdit::Close {},
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            desk.desktop_snapshot(id).unwrap().charts.len(),
+            before.charts.len()
+        );
+        assert!(
+            desk.active()
+                .work
+                .rows
+                .iter()
+                .all(crate::model::Row::running)
+        );
+        desk.control(
+            id,
+            share,
+            Command::Show {
+                destination: Destination::States,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            desk.desktop_snapshot(id).unwrap().page,
+            verlet_inspect::snapshot::Page::States
+        );
+        assert!(
+            desk.control(
+                id,
+                share,
+                Command::Seek {
+                    position_us: Time(0)
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn preparing_does_no_io_and_clients_cannot_accept_or_replace_the_prompt() {
+        use verlet_inspect::Proposal;
+        let mut desk = demo_desk();
+        let id = desk.selected_view_id().unwrap();
+        let share = "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap();
+        for name in ["", "/tmp/run", "..", "file.mcap", "a\\b", " name", "a\nb"] {
+            let proposal = Proposal::Record { name: name.into() };
+            assert!(
+                desk.control(id, share, Command::Prepare { proposal })
+                    .is_err()
+            );
+            assert!(desk.review.is_none());
+        }
+        for proposal in [
+            Proposal::Record {
+                name: "step response".into(),
+            },
+            Proposal::SaveWorkspace {
+                name: "bench".into(),
+            },
+            Proposal::UpdateWatch {
+                key: "speed".into(),
+                rate_hz: 50,
+                binding: None,
+            },
+            Proposal::Trigger {
+                key: "speed".into(),
+                level: Some("-2".into()),
+                hysteresis: None,
+                falling: true,
+                before_ms: 150,
+                after_ms: 400,
+            },
+            Proposal::StopWatch {
+                key: "speed".into(),
+            },
+            Proposal::RemoveWatch {
+                key: "speed".into(),
+            },
+        ] {
+            let cmd = Command::Prepare {
+                proposal: proposal.clone(),
+            };
+            assert!(
+                desk.control(id, share, cmd.clone())
+                    .unwrap()
+                    .awaiting_confirmation
+            );
+            assert_eq!(desk.control(id, share, cmd).unwrap_err().code, Code::Busy);
+            assert_eq!(
+                desk.control(id, share, Command::Select {})
+                    .unwrap_err()
+                    .code,
+                Code::Busy
+            );
+            assert_eq!(desk.desktop_snapshot(id).unwrap().pending, Some(proposal));
+            assert!(desk.media.job.is_none() && desk.dashboard.saving.is_none());
+            assert!(desk.active().work.trigger.status().is_none());
+            assert_eq!(desk.active().work.rows[0].options.rate_hz, 100);
+            assert_eq!(desk.active().work.rows.len(), 2);
+            assert!(
+                desk.active()
+                    .work
+                    .rows
+                    .iter()
+                    .all(crate::model::Row::running)
+            );
+            desk.review = None;
+        }
+        assert!(serde_json::from_str::<Command>(r#"{"action":"confirm"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"action":"prepare","proposal":{"kind":"record","name":"test","confirm":true}}"#
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn replay_controls_keep_source_times_and_refuse_live_watches() {
@@ -480,6 +771,27 @@ mod tests {
         desk.control(id, share, Command::Resume {}).unwrap();
         assert!(desk.playback().charts.selection.is_none());
         desk.control(id, share, Command::Freeze {}).unwrap();
+        assert!(!desk.playback().playing(Instant::now()));
+        let end = desk.playback().recording.duration_us();
+        desk.control(
+            id,
+            share,
+            Command::Seek {
+                position_us: Time(end),
+            },
+        )
+        .unwrap();
+        assert!(
+            desk.control(
+                id,
+                share,
+                Command::Seek {
+                    position_us: Time(end + 1)
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(desk.playback().position(Instant::now()), end);
         assert!(!desk.playback().playing(Instant::now()));
         let plotted = desk
             .control(

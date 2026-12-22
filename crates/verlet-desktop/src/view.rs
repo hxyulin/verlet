@@ -1,6 +1,8 @@
+mod review;
+pub(crate) use review::Review;
 mod style;
-use style::ink;
 pub(crate) use style::themes;
+use style::{ink, trace_ink};
 mod charts;
 mod hardware;
 mod symbols;
@@ -288,7 +290,7 @@ fn status(row: &Row) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum WatchAction {
     Stop(Index),
     Remove(Index),
@@ -301,9 +303,9 @@ pub(crate) struct WatchWarning {
 }
 
 impl Desk {
-    fn request_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
-        let work = &self.active().work;
-        let affected: Vec<_> = match action {
+    fn affected_formulas(&self, action: WatchAction) -> Vec<String> {
+        let work = &self.tabs[self.current].work;
+        match action {
             WatchAction::Record => work
                 .charts
                 .dependencies()
@@ -319,7 +321,11 @@ impl Desk {
                 })
                 .map(|d| d.key.clone())
                 .collect(),
-        };
+        }
+    }
+
+    fn request_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
+        let affected = self.affected_formulas(action);
         if affected.is_empty() {
             self.run_watch_action(action, cx);
         } else {
@@ -329,7 +335,7 @@ impl Desk {
 
     fn run_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
         match action {
-            WatchAction::Record => self.save_dialog(cx),
+            WatchAction::Record => self.save_dialog("capture.mcap", cx),
             WatchAction::Remove(i) => self.active().work.remove(i),
             WatchAction::Stop(i) => {
                 if let Some(row) = self.active().work.rows.iter_mut().find(|r| r.node == i) {
@@ -736,6 +742,9 @@ impl View for Desk {
         }
         if let Some(setup) = &self.setup {
             root = root.child(setup.dialog(cx));
+        }
+        if let Some(review) = &self.review {
+            root = root.child(review.dialog(cx));
         }
         if let Some(warning) = &self.watch_warning {
             root = root.child(warning.dialog(cx));

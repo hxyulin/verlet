@@ -1,11 +1,11 @@
 use super::{CliError, Client, ShareId, Time};
 use std::{collections::BTreeMap, io::Write};
-use verlet_inspect::Command;
+use verlet_inspect::{ChartEdit, Command, Destination, Proposal};
 
 #[derive(Debug, clap::Args)]
 pub struct Tab {
     pub(super) share: ShareId,
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub(super) json: bool,
 }
 
@@ -13,6 +13,37 @@ pub struct Tab {
 pub enum Controls {
     /// Select an open tab in the desktop
     Select(Tab),
+    /// Show a panel or analysis page
+    Show {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(value_enum)]
+        destination: Destination,
+    },
+    /// Pause replay at a file-relative position in microseconds
+    Seek {
+        #[command(flatten)]
+        tab: Tab,
+        position_us: u64,
+    },
+    /// Make one undoable chart or trace edit
+    Edit {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        chart: usize,
+        #[command(subcommand)]
+        edit: ChartEdit,
+    },
+    /// Undo the last chart edit, including edits made at the desktop
+    Undo(Tab),
+    /// Prefill a request for the desktop user to review. File names omit the extension.
+    Prepare {
+        #[command(flatten)]
+        tab: Tab,
+        #[command(subcommand)]
+        proposal: Proposal,
+    },
     /// Maximize one chart, or omit --chart to show the whole stack
     Focus {
         #[command(flatten)]
@@ -94,6 +125,32 @@ impl Controls {
         let (tab, cmd) = match self {
             Self::Select(t) => (t, Command::Select {}),
             Self::Focus { tab, chart } => (tab, Command::Focus { chart_id: *chart }),
+            Self::Show { tab, destination } => (
+                tab,
+                Command::Show {
+                    destination: *destination,
+                },
+            ),
+            Self::Seek { tab, position_us } => (
+                tab,
+                Command::Seek {
+                    position_us: Time(*position_us),
+                },
+            ),
+            Self::Edit { tab, chart, edit } => (
+                tab,
+                Command::Edit {
+                    chart_id: *chart,
+                    edit: edit.clone(),
+                },
+            ),
+            Self::Undo(tab) => (tab, Command::Undo {}),
+            Self::Prepare { tab, proposal } => (
+                tab,
+                Command::Prepare {
+                    proposal: proposal.clone(),
+                },
+            ),
             Self::Freeze(t) => (t, Command::Freeze {}),
             Self::Resume(t) => (t, Command::Resume {}),
             Self::Cursors {
@@ -163,6 +220,11 @@ impl Controls {
             writeln!(out, "{}", serde_json::json!(result))?;
         } else {
             let label = match self {
+                Self::Show { .. } => "Panel shown",
+                Self::Seek { .. } => "Replay positioned and paused",
+                Self::Edit { .. } => "Edited",
+                Self::Undo(_) => "Undid chart edit",
+                Self::Prepare { .. } => "Awaiting confirmation in Verlet",
                 Self::Select(_) => "Selected tab",
                 Self::Focus { chart: None, .. } => "Showing all charts",
                 Self::Focus { .. } => "Focused",

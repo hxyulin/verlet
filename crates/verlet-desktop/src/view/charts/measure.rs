@@ -1,6 +1,6 @@
 use super::{
     Board, C, Chart, ChartId, Desk, Edit, Side, SignalId, Trace, Ui, Viewport, grow, heading, ink,
-    line, mono, quiet, small, spacer, unit,
+    line, mono, quiet, small, spacer, trace_ink, unit,
 };
 use crate::history::{History, Sample};
 use crate::{
@@ -208,7 +208,7 @@ impl<'a> Board<'a> {
                     if let Some(y) = value.number(axis.base) {
                         guides.levels.push((
                             ((axis.high - y) / (axis.high - axis.low)) as f32,
-                            ink(t.color, cx),
+                            trace_ink(t.color, cx),
                         ));
                     }
                 }
@@ -259,7 +259,7 @@ impl<'a> Board<'a> {
                     Stats::calculate(&data, [view.window.start, view.window.at(1.)])
                 });
             let name = self.trace_label(t);
-            bar = bar.child(small(name).color(ink(t.color, cx)).flex_shrink(0.));
+            bar = bar.child(small(name).color(trace_ink(t.color, cx)).flex_shrink(0.));
             for &metric in &t.pins {
                 let id = c.id;
                 let signal = t.signal;
@@ -296,7 +296,7 @@ impl<'a> Board<'a> {
                 };
                 bar = bar.child(
                     quiet(format!("{}  {value}  ×", note.name))
-                        .color(ink(t.color, cx))
+                        .color(trace_ink(t.color, cx))
                         .height(23.)
                         .flex_shrink(0.)
                         .key(format!("note-{}-{index}", c.id.0))
@@ -332,7 +332,7 @@ impl<'a> Board<'a> {
         let dt = i128::from(b) - i128::from(a);
         let mut controls = line().gap(5.).fill_width().child(grow(
             small(self.title(t))
-                .color(ink(t.color, cx))
+                .color(trace_ink(t.color, cx))
                 .text_overflow(TextOverflow::Ellipsis),
         ));
         for (i, label) in ["A", "B"].into_iter().enumerate() {
@@ -560,7 +560,7 @@ impl<'a> Board<'a> {
                                 .fill_width()
                                 .child(
                                     heading(self.title(t))
-                                        .color(ink(t.color, cx))
+                                        .color(trace_ink(t.color, cx))
                                         .max_width(360.)
                                         .text_overflow(TextOverflow::Ellipsis),
                                 )

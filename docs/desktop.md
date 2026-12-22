@@ -202,7 +202,9 @@ Use [MCAP](#record-and-replay) for full histories.
 
 For repeated inspection, enable **Workspace → Share all tabs locally**.
 Programs running as your user can select tabs, pause views, add watches,
-edit charts and apply live parameter changes. They can read every current
+edit charts and apply live parameter changes. [Prepared actions](desktop-ipc.md#prepare-an-action-for-review)
+ask you to confirm changes to existing watches, triggers, recordings and
+workspace files. You choose the destination for each file. Clients can read every current
 and future tab, including [captured chart history](desktop-ipc.md#query-captured-history),
 diagnostics and latest watch values. Turn the switch off to stop access.
 Sharing starts off each time you launch Verlet. See the [CLI and MCP setup](desktop-ipc.md).
@@ -302,6 +304,8 @@ just the overlay. Use the curved arrow to undo a chart edit.
 - Click a colored line to hide just that trace. Click the name to rename,
   recolor, solo, move, copy or remove it. Solo again restores the previous
   visibility. **Move** to **New chart** splits a trace out of an overlay.
+- Choose a theme swatch or type a [trace color](workspaces.md#trace-colors)
+  in hex, RGB or HSL. Check the preview and press Enter to apply it.
 - On a running raw trace, choose **Trigger…** from the name menu. Set a
   rising or falling edge and the time to keep on each side, then choose
   **Arm**. The tab [freezes on the crossing](charts.md#capture-on-a-trigger)

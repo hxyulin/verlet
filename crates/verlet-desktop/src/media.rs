@@ -135,25 +135,31 @@ impl Drop for Job {
 pub struct Media {
     pub job: Option<Job>,
     pub monitor: Option<Task>,
+    pub save_dialog: Option<rxui::DialogTask>,
     pub files: Vec<Playback>,
     pub selected: Option<usize>,
     pub saved: Option<String>,
 }
 
 impl Desk {
-    pub fn save_dialog(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn save_dialog(&mut self, name: &str, cx: &mut Context<'_, Self>) {
         let token = self.active().work.charts.document.token.clone();
         self.error = None;
         let dialog = FileDialog::new()
             .title("Record active watches")
             .filter("MCAP", ["mcap"])
-            .file_name("capture.mcap");
-        match cx.save_file(dialog, move |app, result, cx| match result {
-            Ok(Some(path)) => app.start_capture(token, path, cx),
-            Err(e) => app.error = Some(e.to_string()),
-            _ => {}
+            .file_name(name.to_owned());
+        // Keep shared commands from changing the recording inputs while the
+        // user is choosing the destination.
+        match cx.save_file(dialog, move |app, result, cx| {
+            app.media.save_dialog = None;
+            match result {
+                Ok(Some(path)) => app.start_capture(token, path, cx),
+                Err(e) => app.error = Some(e.to_string()),
+                _ => {}
+            }
         }) {
-            Ok(t) => t.detach(),
+            Ok(t) => self.media.save_dialog = Some(t),
             Err(e) => self.error = Some(e.to_string()),
         }
     }

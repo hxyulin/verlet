@@ -347,13 +347,17 @@ impl Desk {
     }
 
     pub fn save_dashboard_as(&mut self, cx: &mut Context<'_, Self>) {
+        self.suggest_dashboard_name("dashboard.verlet.toml", cx);
+    }
+
+    pub fn suggest_dashboard_name(&mut self, name: &str, cx: &mut Context<'_, Self>) {
         let Some(token) = self.document_token().cloned() else {
             return;
         };
         let dialog = FileDialog::new()
             .title("Save workspace as")
             .filter("Verlet workspace", ["toml"])
-            .file_name("dashboard.verlet.toml");
+            .file_name(name.to_owned());
         match cx.save_file(dialog, move |app, result, cx| match result {
             Ok(Some(mut path)) => {
                 if !same_tab(Some(&token), app.document_token()) {

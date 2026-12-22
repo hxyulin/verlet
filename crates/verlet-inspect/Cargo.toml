@@ -9,6 +9,7 @@ publish.workspace = true
 description = "Local inspection, analysis and control of a shared Verlet desktop"
 
 [dependencies]
+clap = { workspace = true, optional = true }
 verlet-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -105,6 +105,7 @@ impl Desk {
                 windows,
                 snapshot: api::Snapshot {
                     schema: api::Schema::V1,
+                    pending: None,
                     firmware: None,
                     view_id: id,
                     selected,
@@ -157,6 +158,18 @@ impl Desk {
                 Board::Live(w),
                 api::Source::Live {
                     connected: tab.is_some_and(|t| t.connected),
+                    recording: self.media.job.as_ref().is_some_and(|j| j.session == w.id),
+                    trigger: match w.trigger.status() {
+                        Some(crate::acquire::Status::Armed) => Some(api::TriggerStatus::Armed),
+                        Some(crate::acquire::Status::Collecting(_)) => {
+                            Some(api::TriggerStatus::Collecting)
+                        }
+                        None => w
+                            .trigger
+                            .capture
+                            .as_ref()
+                            .map(|_| api::TriggerStatus::Captured),
+                    },
                     frozen: w.frozen,
                     watches: watches(w, &keys)?,
                 },
@@ -167,6 +180,7 @@ impl Desk {
                     Board::Replay(p, position_us),
                     api::Source::Replay {
                         position_us,
+                        duration_us: p.recording.duration_us(),
                         playing: p.playing(now),
                         speed: p.speed,
                     },
@@ -194,6 +208,11 @@ impl Desk {
                 schema: api::Schema::V1,
                 view_id: id,
                 selected,
+                pending: self
+                    .review
+                    .as_ref()
+                    .filter(|r| r.view == id)
+                    .map(|r| r.proposal.clone()),
                 captured_unix_us,
                 firmware: tab
                     .and_then(|t| t.work.session.firmware_status())
@@ -305,6 +324,7 @@ impl Board<'_> {
             && book.page == Page::Charts
             && book.maximized().is_none_or(|id| id == c.id);
         Ok(api::Chart {
+            height: c.height,
             id: c.id.0,
             title: c.name(),
             visible: shown,
@@ -327,6 +347,7 @@ impl Board<'_> {
                         self.trace_label(t)
                     };
                     Ok(api::Trace {
+                        color: t.color.to_string(),
                         key: key.clone(),
                         path: (missing.is_none() && t.signal.raw().is_some())
                             .then(|| self.name(t.signal).to_owned()),

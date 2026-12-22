@@ -299,10 +299,7 @@ impl Preview {
                     signal: s.id,
                     unit: s.unit.clone(),
                     side: t.axis,
-                    color: COLORS
-                        .iter()
-                        .position(|c| *c == t.color)
-                        .ok_or("Unknown color")?,
+                    color: t.color.parse()?,
                     label: t.label.clone(),
                     hidden: !t.visible,
                     pins: panel

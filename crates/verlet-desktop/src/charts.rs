@@ -1,9 +1,11 @@
 //! Raw signals address the immutable discovery tree or file catalog.
 //! Derived IDs belong to this tab. Undo holds no readers or samples.
 mod calculations;
+mod color;
 mod formulas;
 use crate::measure::{Metric, Selection};
 pub use calculations::Frame;
+pub(crate) use color::{Kind as ColorKind, NAMES as COLOR_NAMES, TraceColor};
 pub use formulas::{Definition, Input, Inputs, Plan, Sampling};
 use std::collections::{HashSet, VecDeque};
 use verlet_core::{ClockSource, Unit};
@@ -23,9 +25,9 @@ impl SignalId {
             None
         }
     }
-    fn color(self) -> usize {
+    fn color(self) -> TraceColor {
         match self {
-            Self::Raw(i) | Self::Derived(i) | Self::Missing(i) => i % 5,
+            Self::Raw(i) | Self::Derived(i) | Self::Missing(i) => TraceColor::palette(i),
         }
     }
 }
@@ -62,7 +64,7 @@ pub struct Trace {
     pub signal: SignalId,
     pub unit: Option<Unit>,
     pub side: Side,
-    pub color: usize,
+    pub color: TraceColor,
     pub label: String,
     pub hidden: bool,
     pub pins: Vec<Metric>,
@@ -191,6 +193,8 @@ pub struct Charts {
     pub states: crate::states::States,
     pub menu: Option<Menu>,
     pub input: String,
+    /// Draft text of the open trace menu's color field.
+    pub color_input: String,
     pub error: Option<String>,
     pub rig: crate::rig::Rig,
 }
@@ -204,8 +208,9 @@ pub enum Edit {
     Move(ChartId, SignalId, Option<ChartId>),
     Copy(ChartId, SignalId, Option<ChartId>),
     Toggle(ChartId, SignalId),
+    Visibility(ChartId, SignalId, bool),
     Solo(ChartId, SignalId),
-    Color(ChartId, SignalId, usize),
+    Color(ChartId, SignalId, TraceColor),
     Pin(ChartId, SignalId, Metric),
     Remove(ChartId, SignalId),
     Duplicate(ChartId),
@@ -436,10 +441,13 @@ impl Charts {
             let chart = self.layout.chart(to)?;
             let side = chart.placement(&source)?;
             let mut trace = Trace::new(source, original, side);
-            trace.color = (0..5)
-                .map(|i| (trace.color + i) % 5)
-                .find(|&i| chart.traces.iter().all(|t| t.color != i))
-                .unwrap_or(trace.color);
+            // A custom color is an explicit choice. Only palette entries step aside.
+            if let ColorKind::Palette(first) = trace.color.kind() {
+                trace.color = (0..COLOR_NAMES.len())
+                    .map(|i| TraceColor::palette(first + i))
+                    .find(|color| chart.traces.iter().all(|t| t.color != *color))
+                    .unwrap_or(trace.color);
+            }
             chart.solo = None;
             chart.traces.push(trace);
             if self.layout.maximized.is_some() {
@@ -501,6 +509,10 @@ impl Charts {
                 if matches!(edit, Move(..)) {
                     self.layout.chart(from)?.remove(id);
                 }
+            }
+            Visibility(c, id, visible) => {
+                layout.chart(c)?.solo = None;
+                layout.trace(c, id)?.hidden = !visible;
             }
             Toggle(c, id) => {
                 let chart = layout.chart(c)?;

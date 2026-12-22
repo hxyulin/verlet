@@ -1,5 +1,6 @@
 //! Window chrome is neutral. Status and plot colors carry the signal.
 use super::{C, Color, Ui};
+use crate::charts::{ColorKind, TraceColor};
 use rxui::{Icon, Theme, ThemeSet, rgb8};
 use std::sync::LazyLock;
 
@@ -93,7 +94,7 @@ fn paper() -> Theme {
         .shadows(|s| s.control = None)
 }
 
-// The order follows workspace::format::COLORS. Keep the hue of saved traces.
+// The order follows charts::COLOR_NAMES. Keep the hue of saved traces.
 pub(super) fn ink(i: usize, cx: Ui<'_, '_>) -> Color {
     let palette = if cx.theme().color(C::Background)[1] < 0.3 {
         [
@@ -114,6 +115,21 @@ pub(super) fn ink(i: usize, cx: Ui<'_, '_>) -> Color {
     };
     let (r, g, b) = palette[i % palette.len()];
     rgb8(r, g, b)
+}
+
+/// Palette entries follow the appearance. A custom color stays as saved.
+pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
+    match color.kind() {
+        ColorKind::Palette(i) => ink(i, cx),
+        ColorKind::Rgb([r, g, b]) => rgb8(r, g, b),
+    }
+}
+
+/// WCAG contrast ratio of two opaque linear colors, from 1 to 21.
+pub(super) fn contrast(a: Color, b: Color) -> f32 {
+    let luminance = |[r, g, b, _]: Color| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn glyph(path: &str) -> Icon {
@@ -158,4 +174,15 @@ fn system_appearance_keeps_neutral_controls_and_respects_increased_contrast() {
         set.resolve(ThemeMode::System, &preferences),
         Theme::high_contrast()
     );
+}
+
+#[test]
+fn contrast_follows_wcag_for_linear_colors() {
+    let (black, white) = (rgb8(0, 0, 0), rgb8(255, 255, 255));
+    assert!((contrast(black, white) - 21.).abs() < 1e-4);
+    assert_eq!(contrast(white, black), contrast(black, white));
+    assert_eq!(contrast(white, white), 1.);
+    // #777 on white sits just under the 4.5 text threshold.
+    let gray = contrast(rgb8(0x77, 0x77, 0x77), white);
+    assert!((4.4..4.5).contains(&gray), "{gray}");
 }

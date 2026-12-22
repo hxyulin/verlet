@@ -1,12 +1,10 @@
 //! The versioned, portable subset. No session, tree or stream indices cross this boundary.
 use super::*;
-use crate::charts::Sampling;
+use crate::charts::{Sampling, TraceColor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, ScalarType, Selector, Unit};
 use verlet_desktop::derived::Alignment;
-
-pub const COLORS: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -240,6 +238,7 @@ pub struct Placement {
     #[serde(default)]
     pub label: String,
     pub axis: Side,
+    /// A palette name or a CSS color. Saving writes the name or `#rrggbb`.
     pub color: String,
     #[serde(default = "yes")]
     pub visible: bool,
@@ -354,8 +353,11 @@ impl File {
                     .sources
                     .get(&t.signal)
                     .ok_or_else(|| format!("{at}: unknown signal {}", t.signal))?;
-                if !seen.insert(&t.signal) || !COLORS.contains(&t.color.as_str()) {
-                    return Err(format!("{at}: duplicate signal or unknown color"));
+                if !seen.insert(&t.signal) {
+                    return Err(format!("{at}: duplicate signal"));
+                }
+                if let Err(error) = t.color.parse::<TraceColor>() {
+                    return Err(format!("{at}: color {:?}: {error}", t.color));
                 }
                 if clock.replace(s.clock).is_some_and(|prev| prev != s.clock) {
                     return Err(format!("{at}: mixed clock domains"));

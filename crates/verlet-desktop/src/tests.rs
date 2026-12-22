@@ -1344,3 +1344,124 @@ fn native_open_and_compare_recorded_trials_offline() {
     assert!(ui.click("experiment-details").unwrap());
     assert!(ui.element("experiment-evidence").unwrap().is_some());
 }
+
+#[test]
+fn custom_trace_colors_survive_moves_while_palette_colors_step_aside() {
+    use charts::{Edit, TraceColor};
+    let mut desk = demo_desk();
+    let w = &mut desk.active().work;
+    let first = w.charts.list()[0].id;
+    let speed = w.charts.list()[0].traces[0].signal;
+    let current = w.source(&w.rows[1]);
+    w.charts
+        .edit(Edit::Place(current.clone(), Some(first)))
+        .unwrap();
+    // Each move leaves and re-enters the overlay, so placement picks the color again.
+    let round_trip = |charts: &mut charts::Charts, color: TraceColor| {
+        for signal in [speed, current.id] {
+            charts.edit(Edit::Color(first, signal, color)).unwrap();
+        }
+        charts.edit(Edit::Move(first, current.id, None)).unwrap();
+        let split = charts.list().last().unwrap();
+        assert_eq!(split.traces[0].color, color);
+        let split = split.id;
+        charts
+            .edit(Edit::Move(split, current.id, Some(first)))
+            .unwrap();
+        charts.list()[0].traces[1].color
+    };
+    let custom: TraceColor = "hsl(210, 50%, 40%)".parse().unwrap();
+    assert_eq!(round_trip(&mut w.charts, custom), custom);
+    let blue = TraceColor::palette(0);
+    assert_eq!(round_trip(&mut w.charts, blue), TraceColor::palette(1));
+    w.charts.edit(Edit::Duplicate(first)).unwrap();
+    w.charts.edit(Edit::Color(first, speed, custom)).unwrap();
+    assert_eq!(w.charts.list().last().unwrap().traces[0].color, blue);
+    w.charts.undo();
+    assert_eq!(w.charts.list()[0].traces[0].color, blue);
+    assert!(
+        w.charts
+            .edit(Edit::Color(
+                first,
+                charts::SignalId::Raw(usize::MAX),
+                custom
+            ))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_trace_color_editor_validates_previews_and_applies() {
+    use charts::TraceColor;
+    use rxui::TextInputEvent::{Insert, SelectAll, Submit};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let desk = demo_desk();
+    let raw = desk.tabs[0].work.rows[0].node;
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    let color = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].color;
+    let checked = |ui: &mut TestUi<Desk>, name: &str| {
+        ui.semantics(format!("color-{name}"))
+            .unwrap()
+            .unwrap()
+            .checked
+    };
+    let before = ui.read(color);
+    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
+        before.to_string()
+    );
+    assert_eq!(
+        checked(&mut ui, &before.to_string()),
+        Some(rxui::Checked::True)
+    );
+    let note = |ui: &mut TestUi<Desk>| {
+        let note = ui.element("trace-color-note").unwrap().unwrap();
+        note.text.unwrap_or_default().to_owned()
+    };
+    assert_eq!(note(&mut ui), "");
+    let rows_below = ui.element("solo").unwrap().unwrap().bounds;
+    assert!(ui.click("trace-color").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("#12".into())).unwrap();
+    assert_eq!(note(&mut ui), "Hex colors need 3 or 6 digits");
+    let field = ui.semantics("trace-color").unwrap().unwrap();
+    assert_eq!(field.description, Some("Hex colors need 3 or 6 digits"));
+    assert_eq!(ui.element("solo").unwrap().unwrap().bounds, rows_below);
+    frame(&mut ui, "trace-color-rejected", [960, 660]);
+    ui.text_input(Submit).unwrap();
+    ui.click("set-trace-color").unwrap();
+    assert_eq!(ui.read(color), before);
+    assert!(ui.click("trace-color").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("hsl(210, 50%, 40%)".into())).unwrap();
+    assert_eq!(note(&mut ui), "#336699");
+    frame(&mut ui, "trace-color-custom", [960, 660]);
+    ui.text_input(Submit).unwrap();
+    let custom = TraceColor::rgb([0x33, 0x66, 0x99]);
+    assert_eq!(ui.read(color), custom);
+    assert!(ui.element("trace-color").unwrap().is_none());
+    ui.render().unwrap();
+    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert_eq!(
+        ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
+        "#336699"
+    );
+    assert_eq!(
+        checked(&mut ui, &before.to_string()),
+        Some(rxui::Checked::False)
+    );
+    assert!(ui.click("trace-color").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("rgb(255 136 0)".into())).unwrap();
+    assert_eq!(note(&mut ui), "#ff8800");
+    assert!(ui.click("set-trace-color").unwrap());
+    assert_eq!(ui.read(color), TraceColor::rgb([255, 136, 0]));
+    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert!(ui.click("color-pink").unwrap());
+    assert_eq!(ui.read(color), TraceColor::palette(4));
+    ui.render().unwrap();
+}

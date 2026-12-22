@@ -344,6 +344,7 @@ mod tests {
 
     fn chart() -> Chart {
         Chart {
+            height: 1,
             id: 3,
             title: "Controller".into(),
             visible: true,

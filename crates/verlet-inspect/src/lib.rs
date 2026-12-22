@@ -26,7 +26,8 @@ pub use history::{
     MAX_LIMIT,
 };
 pub use operations::{
-    AnalysisQuery, Applied, Command, Frequency, Peak, Report, Signal, Signals, Spectrum, Statistics,
+    AnalysisQuery, Applied, ChartEdit, Command, Destination, Frequency, Peak, Proposal, Report,
+    Signal, Signals, Spectrum, Statistics,
 };
 pub use parameters::{
     Attempt, Change, EditId, Outcome, Parameter, ParameterAction, ParameterField, ParameterReply,

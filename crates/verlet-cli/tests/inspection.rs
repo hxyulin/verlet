@@ -25,6 +25,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     server.sync_views([view_id]);
     let share_id = server.share_id(view_id).unwrap();
     let chart = Chart {
+        height: 1,
         id: 7,
         title: "Motor".into(),
         visible: true,
@@ -200,6 +201,10 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                         }
                         Query::Control { share_id, command } => {
                             Output::Applied(verlet_inspect::Applied {
+                                awaiting_confirmation: matches!(
+                                    command,
+                                    verlet_inspect::Command::Prepare { .. }
+                                ),
                                 share_id,
                                 command,
                                 chart_id: Some(7),
@@ -234,6 +239,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                             history_unavailable: None,
                             omitted: vec![],
                             snapshot: Snapshot {
+                                pending: None,
                                 schema: Schema::V1,
                                 firmware: None,
                                 view_id,
@@ -329,6 +335,61 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     let applied: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(applied["command"]["previous"]["b"], "500");
     assert_eq!(applied["command"]["action"], "formula");
+    let mut controls = Vec::new();
+    for (action, args, fields) in [
+        (
+            "edit",
+            vec!["--chart", "7", "color", "speed", "#f80"],
+            json!({"chart_id":7,"edit":{"kind":"color","key":"speed","color":"#f80"}}),
+        ),
+        ("show", vec!["states"], json!({"destination":"states"})),
+        ("seek", vec!["1500000"], json!({"position_us":"1500000"})),
+        ("undo", vec![], json!({})),
+        (
+            "prepare",
+            vec!["record", "bench"],
+            json!({"proposal":{"kind":"record","name":"bench"}}),
+        ),
+        (
+            "prepare",
+            vec!["update-watch", "speed", "50"],
+            json!({"proposal":{"kind":"update_watch","key":"speed","rate_hz":50}}),
+        ),
+        (
+            "prepare",
+            vec![
+                "trigger",
+                "speed",
+                "--level",
+                "-2",
+                "--before-ms",
+                "150",
+                "--after-ms",
+                "400",
+            ],
+            json!({"proposal":{"kind":"trigger","key":"speed","level":"-2","before_ms":150,"after_ms":400}}),
+        ),
+        (
+            "prepare",
+            vec!["remove-watch", "speed"],
+            json!({"proposal":{"kind":"remove_watch","key":"speed"}}),
+        ),
+    ] {
+        let cli = Command::new(BIN)
+            .args(["desktop", action, &share_id.to_string()])
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        let result: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(result["awaiting_confirmation"], action == "prepare");
+        controls.push((action, fields, result));
+    }
     let analyze = [
         "desktop",
         "analyze",
@@ -504,7 +565,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         }
         let tools = rpc("tools/list", json!({}));
         let tools = tools["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 27);
         for t in tools {
             let read = matches!(
                 t["name"].as_str().unwrap(),
@@ -568,6 +629,15 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             json!({"name":"desktop_formula","arguments":{"share_id":share_id,"key":"error","expression":"a - b","driver":"a","previous":{"b":"500"},"chart_id":7}}),
         );
         assert_eq!(formula["structuredContent"], applied);
+        for (action, fields, result) in &controls {
+            let mut fields = fields.clone();
+            fields["share_id"] = json!(share_id);
+            let reply = rpc(
+                "tools/call",
+                json!({"name":format!("desktop_{action}"),"arguments":fields}),
+            );
+            assert_eq!(&reply["structuredContent"], result);
+        }
         let page = rpc(
             "tools/call",
             json!({"name":"desktop_list_signals","arguments":{"share_id":share_id}}),

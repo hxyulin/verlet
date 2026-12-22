@@ -68,6 +68,17 @@ async fn serve(adapter: impl ServerHandler) -> io::Result<()> {
     Ok(())
 }
 
+/// Nested tagged options keep irrelevant fields out of individual operations.
+fn variants(groups: &[(&[&str], Value, &[&str])]) -> Value {
+    let choices = groups.iter().map(|(kinds, fields, required)| {
+        let mut properties = fields.clone();
+        properties["kind"] = json!({"type":"string", "enum":kinds});
+        let required: Vec<_> = std::iter::once("kind").chain(required.iter().copied()).collect();
+        json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+    }).collect::<Vec<_>>();
+    json!({"type":"object","oneOf":choices})
+}
+
 fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
     Tool::new(
         name,
@@ -127,6 +138,53 @@ impl ServerHandler for Adapter {
                 json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
             )
         };
+        let edit = variants(&[
+            (
+                &["rename"],
+                json!({"key":text,"label":{"type":"string","maxLength":80}}),
+                &["label"],
+            ),
+            (
+                &["color"],
+                json!({"key":text,"color":text}),
+                &["key", "color"],
+            ),
+            (&["hide", "show", "remove"], json!({"key":text}), &["key"]),
+            (&["solo"], json!({"key":text}), &[]),
+            (
+                &["move", "copy"],
+                json!({"key":text,"target":chart}),
+                &["key"],
+            ),
+            (&["duplicate", "up", "down", "close"], json!({}), &[]),
+            (
+                &["resize"],
+                json!({"height":{"type":"integer","minimum":1,"maximum":4}}),
+                &["height"],
+            ),
+        ]);
+        let proposal = variants(&[
+            (
+                &["record", "save_workspace"],
+                json!({"name":{"type":"string","minLength":1,"maxLength":80}}),
+                &["name"],
+            ),
+            (
+                &["update_watch"],
+                json!({"key":text,"rate_hz":{"type":"integer","minimum":1,"maximum":1000},"binding":text}),
+                &["key", "rate_hz"],
+            ),
+            (
+                &["trigger"],
+                json!({"key":text,"level":text,"hysteresis":text,"falling":{"type":"boolean"},"before_ms":{"type":"integer","minimum":0},"after_ms":{"type":"integer","minimum":0}}),
+                &["key", "before_ms", "after_ms"],
+            ),
+            (
+                &["stop_watch", "remove_watch"],
+                json!({"key":text}),
+                &["key"],
+            ),
+        ]);
         let interval = json!({"capture_id":uuid, "chart_id":chart, "key":text, "start_us":time, "end_us":time});
         let mut history = interval.clone();
         history["limit"] = json!({"type":"integer","minimum":1,"maximum":verlet_inspect::MAX_LIMIT,"default":verlet_inspect::DEFAULT_LIMIT});
@@ -224,6 +282,36 @@ impl ServerHandler for Adapter {
                 &[],
             ),
             scoped(
+                "desktop_show",
+                "Show a panel or analysis page in the selected tab. Watches requires a live tab.",
+                json!({"destination":{"type":"string","enum":["browser","watches","charts","states","model"]}}),
+                &["destination"],
+            ),
+            scoped(
+                "desktop_seek",
+                "Seek and pause replay. Use a file-relative position in microseconds, within duration_us.",
+                json!({"position_us":time}),
+                &["position_us"],
+            ),
+            scoped(
+                "desktop_edit",
+                "Make one undoable chart edit. Use a snapshot trace key. Rename without key for the title. Colors accept palette names, hex, rgb() and hsl(). Solo without key clears solo. Move or copy without a target creates a chart. Removing a trace leaves the watch running.",
+                json!({"chart_id":chart,"edit":edit}),
+                &["chart_id", "edit"],
+            ),
+            scoped(
+                "desktop_undo",
+                "Undo the last chart edit on this tab, including edits made by the user.",
+                json!({}),
+                &[],
+            ),
+            scoped(
+                "desktop_prepare",
+                "Ask the desktop user to review a recording, workspace save, watch change or trigger. For a trigger give a numeric level as text, omit level and hysteresis on booleans. Defaults to rising. Suggest a file name without path or extension. Success means awaiting confirmation only. Never retry automatically.",
+                json!({"proposal":proposal}),
+                &["proposal"],
+            ),
+            scoped(
                 "desktop_focus",
                 "Maximize a chart in the selected tab. Omit chart_id to show all charts.",
                 json!({"chart_id":chart}),
@@ -306,8 +394,10 @@ impl ServerHandler for Adapter {
                 args.insert("share_id".into(), share);
                 "parameter"
             }
-            name @ ("desktop_select" | "desktop_focus" | "desktop_freeze" | "desktop_resume"
-            | "desktop_cursors" | "desktop_watch" | "desktop_plot" | "desktop_formula") => {
+            name @ ("desktop_select" | "desktop_show" | "desktop_seek" | "desktop_edit"
+            | "desktop_undo" | "desktop_prepare" | "desktop_focus" | "desktop_freeze"
+            | "desktop_resume" | "desktop_cursors" | "desktop_watch" | "desktop_plot"
+            | "desktop_formula") => {
                 let share = args.remove("share_id").ok_or_else(invalid)?;
                 if args
                     .insert("action".into(), json!(&name["desktop_".len()..]))

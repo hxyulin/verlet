@@ -13,7 +13,8 @@ mod snapshot;
 mod states;
 mod trigger;
 use super::{
-    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style, toggle,
+    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style,
+    toggle, trace_ink,
 };
 use crate::{
     Desk,
@@ -471,7 +472,7 @@ impl<'a> Board<'a> {
             }
             let shown = c.visible(t);
             let name = self.trace_label(t);
-            let color = ink(t.color, cx);
+            let color = trace_ink(t.color, cx);
             let name_button = quiet(name)
                 .key(format!("trace-{}-{}", id.0, signal))
                 .padding_x(2.)

@@ -1,9 +1,10 @@
 use super::{
     Board, C, ChartId, Desk, History, Plot, Series, Side, SignalId, Ui, Window, fraction, grow,
-    heading, ink, labels, line, mono, quiet, small, spacer, tick, unit, visible,
+    heading, ink, labels, line, mono, quiet, small, spacer, tick, trace_ink, unit, visible,
 };
 use crate::{
     analysis::{Analysis, Spectrum, Timing, analyze},
+    charts::TraceColor,
     measure::decimal,
     plot::{Crossings, SpectrumPlot},
 };
@@ -18,7 +19,7 @@ pub(crate) struct Inspection {
     target: (ChartId, SignalId),
     title: String,
     unit: String,
-    color: usize,
+    color: TraceColor,
     data: History,
     window: Window,
     selected: bool,
@@ -125,7 +126,7 @@ impl Inspection {
     pub(crate) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
         let mut header = crate::view::dialog_header().child(grow(
             heading(self.title.clone())
-                .color(ink(self.color, cx))
+                .color(trace_ink(self.color, cx))
                 .text_overflow(TextOverflow::Ellipsis),
         ));
         for (spectrum, label) in [(false, "Frequency"), (true, "Spectrum")] {
@@ -260,7 +261,7 @@ impl Inspection {
         let mut plot = Plot::new(
             vec![Series {
                 data: self.data.clone(),
-                ink: ink(self.color, cx),
+                ink: trace_ink(self.color, cx),
                 side: Side::Left,
                 step: t.digital,
             }],
@@ -359,7 +360,7 @@ impl Inspection {
             peak: first,
             cursor,
             last,
-            ink: ink(self.color, cx),
+            ink: trace_ink(self.color, cx),
             grid: cx.theme().color(C::Divider),
             marker: ink(2, cx),
         })

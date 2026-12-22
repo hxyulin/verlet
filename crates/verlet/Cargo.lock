@@ -2409,6 +2409,7 @@ version = "0.1.0-alpha"
 name = "verlet-inspect"
 version = "0.1.0-alpha"
 dependencies = [
+ "clap",
  "rustix",
  "serde",
  "serde_json",

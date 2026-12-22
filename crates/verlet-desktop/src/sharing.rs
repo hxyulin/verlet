@@ -19,6 +19,7 @@ impl Desk {
                 .map_err(|e| format!("Cannot share the desktop. {e}"))?;
             self.inspection = Some(server);
         } else {
+            self.review = None;
             self.stop_parameter_sharing();
         }
         Ok(())
@@ -408,6 +409,47 @@ mod tests {
                     assert_eq!(edited.charts[0].traces.len(), 2);
                     assert_eq!(edited.formulas.len(), 1);
                     assert_eq!(edited.formulas[0].key, "magnitude");
+                    let change = Command::Edit {
+                        chart_id: edited.charts[0].id,
+                        edit: verlet_inspect::ChartEdit::Color {
+                            key: "magnitude".into(),
+                            color: "rgb(255 136 0)".into(),
+                        },
+                    };
+                    Client.control(other, change).await.unwrap();
+                    let proposal = verlet_inspect::Proposal::Record {
+                        name: "wheel".into(),
+                    };
+                    let prepared = Client
+                        .control(
+                            other,
+                            Command::Prepare {
+                                proposal: proposal.clone(),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    assert!(prepared.awaiting_confirmation);
+                    let inspected = Client
+                        .snapshot(other, plot.chart_id)
+                        .await
+                        .unwrap()
+                        .snapshot;
+                    assert_eq!(inspected.pending, Some(proposal));
+                    let trace = inspected.charts[0]
+                        .traces
+                        .iter()
+                        .find(|t| t.key == "magnitude")
+                        .unwrap();
+                    assert_eq!(trace.color, "#ff8800");
+                    assert_eq!(
+                        Client
+                            .control(other, Command::Undo {})
+                            .await
+                            .unwrap_err()
+                            .code,
+                        Code::Busy
+                    );
                     assert_eq!(
                         Client.snapshot(share, Some(99999)).await.unwrap_err().code,
                         Code::ChartUnavailable
@@ -420,6 +462,8 @@ mod tests {
             }
         }
         task.join().unwrap();
+        assert!(desk.review.take().is_some());
+        assert!(desk.media.job.is_none());
         assert_eq!(desk.tabs[0].work.rows.len(), rows);
         desk.current = 0;
         desk.close();
@@ -428,8 +472,19 @@ mod tests {
         assert_eq!(server.share_id(id), None);
         assert_eq!(server.share_id(second), Some(other));
         check_tuning(&mut desk, &rx);
+        let id = desk.selected_view_id().unwrap();
+        desk.review = Some(
+            desk.review_proposal(
+                id,
+                &verlet_inspect::Proposal::SaveWorkspace {
+                    name: "example".into(),
+                },
+            )
+            .unwrap(),
+        );
         desk.toggle_sharing().unwrap();
         assert!(desk.inspection.is_none());
+        assert!(desk.review.is_none());
         desk.toggle_sharing().unwrap();
         desk.sync_shared_views();
         assert_ne!(

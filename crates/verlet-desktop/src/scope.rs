@@ -81,7 +81,7 @@ impl Workspace {
             .is_some_and(|s| matches!(s.descriptor.ty, Type::Scalar(ScalarType::Bool)))
     }
 
-    fn plan(&self, draft: &Draft) -> Result<(Edge, Span), String> {
+    pub(crate) fn plan(&self, draft: &Draft) -> Result<(Edge, Span), String> {
         let row = self
             .row(draft.node)
             .filter(|r| r.running())

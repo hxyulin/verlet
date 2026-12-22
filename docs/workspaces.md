@@ -43,7 +43,7 @@ signals. Live watches also count against the app-wide 32-row limit.
 | `signals` | Source name, capability ID, ordered field or index selectors, scalar type, optional unit, clock, rate in Hz and optional binding. |
 | `time_groups` | Default span in microseconds from 100,000 through 10,000,000. Host and target clocks stay separate. |
 | `charts` | ID, title, time group, height from 1 to 4, left and optional right axes with automatic ranges, and ordered traces. |
-| `traces` | Signal name, optional label, left or right axis, color and initial visibility. Colors are blue, teal, amber, purple and pink. |
+| `traces` | Signal name, optional label, left or right axis, [color](#trace-colors) and initial visibility. |
 | `measurements` | Optional chart entries with a trace's signal name and the unique metrics pinned to that trace. |
 | `extensions` | Optional application-specific TOML data. The desktop reads its panel layouts here and preserves other entries. |
 
@@ -63,7 +63,33 @@ measurements = [{ signal = "speed", metrics = ["min", "max", "mean"] }]
 ```
 
 The parser rejects unsupported versions, duplicate IDs, dangling references,
-incompatible units, mixed clocks on a chart and unknown fields.
+incompatible units, mixed clocks on a chart, invalid colors and unknown fields.
+
+### Trace colors
+
+A trace color is a palette name or a fixed color.
+
+| Form | Example | Drawn as |
+| --- | --- | --- |
+| Palette name | `blue`, `teal`, `amber`, `purple`, `pink` | The theme's shade, lighter on dark backgrounds. |
+| Hex | `#f80`, `#ff8800` | The same sRGB color in every appearance. |
+| `rgb()` | `rgb(255, 136, 0)`, `rgb(100% 53% 0%)` | As hex. Each channel is 0 to 255 or 0% to 100%. |
+| `hsl()` | `hsl(32, 100%, 50%)`, `hsl(32deg 100% 50%)` | As hex. Hue is in degrees and wraps at 360. |
+
+Names and functions ignore case. Commas and spaces both separate values.
+The parser rejects alpha values, such as `#ff880080` or `rgba(…)`, and CSS
+names outside the palette. Saving writes a palette name or lowercase
+`#rrggbb`, so `hsl(32, 100%, 50%)` becomes `#ff8800`.
+
+```toml
+traces = [{ signal = "speed", axis = "left", color = "#ff8800" }]
+```
+
+In the desktop, open a trace's name menu to choose a palette swatch or type
+any of these forms. The field previews the color, names what is wrong with
+rejected text and warns when the color has under 3:1 contrast with the
+current background. Fixed colors keep the workspace version. Builds without
+this feature reject them.
 
 ## Binding a workspace
 

@@ -52,6 +52,9 @@ pub struct Snapshot {
     pub formulas: Vec<Formula>,
     pub selection: Option<Selection>,
     pub chart_error: Option<String>,
+    /// Awaiting a decision on this desktop. No remote confirmation operation exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<crate::Proposal>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +91,11 @@ pub enum Page {
 pub enum Source {
     Live {
         connected: bool,
+        /// A desktop recording job is running or finishing for this session.
+        #[serde(default)]
+        recording: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<TriggerStatus>,
         frozen: bool,
         watches: Vec<Watch>,
     },
@@ -95,6 +103,8 @@ pub enum Source {
         /// File-relative receipt time. Each chart has its own source playhead.
         #[serde(with = "decimal")]
         position_us: u64,
+        #[serde(default, with = "decimal")]
+        duration_us: u64,
         playing: bool,
         speed: f64,
     },
@@ -104,6 +114,14 @@ pub enum Source {
         ready: usize,
         total: usize,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerStatus {
+    Armed,
+    Collecting,
+    Captured,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +162,8 @@ impl From<verlet_core::ClockSource> for Clock {
 pub struct Chart {
     pub id: usize,
     pub title: String,
+    #[serde(default)]
+    pub height: u8,
     pub visible: bool,
     pub clock: Clock,
     #[serde(with = "decimal")]
@@ -168,6 +188,9 @@ pub enum Axis {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
+    /// Theme palette name or canonical custom color.
+    #[serde(default)]
+    pub color: String,
     pub key: String,
     pub label: String,
     pub path: Option<String>,

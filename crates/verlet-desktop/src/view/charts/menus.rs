@@ -1,5 +1,8 @@
-use super::{Board, Chart, Edit, Menu, Side, SignalId, Ui, grow, ink, line, quiet, small, spacer};
-use crate::charts::Source;
+use super::{
+    Board, C, Chart, Edit, Menu, Side, SignalId, Ui, grow, line, quiet, small, spacer, style,
+    trace_ink,
+};
+use crate::charts::{COLOR_NAMES, Source, TraceColor};
 use rxui::{
     AnchorHandle, ButtonVariant, Element, IntoElement, Overlay, PopoverPlacement, TextAlign,
     TextChangeEvent, TextOverflow, button, column, label, popover, row, text_input,
@@ -23,14 +26,19 @@ impl Board<'_> {
         button.on_click(cx.listener(move |app, _, _| {
             let charts = app.charts();
             let selected = |id| charts.list().iter().find(|c| c.id == id);
-            charts.input = match menu {
-                Menu::Add(_) | Menu::Transform(..) => String::new(),
-                Menu::Chart(id) => selected(id).map(|c| c.title.clone()).unwrap_or_default(),
+            let (input, color) = match menu {
+                Menu::Add(_) | Menu::Transform(..) => Default::default(),
+                Menu::Chart(id) => (
+                    selected(id).map(|c| c.title.clone()).unwrap_or_default(),
+                    String::new(),
+                ),
                 Menu::Trace(id, signal) => selected(id)
                     .and_then(|c| c.traces.iter().find(|t| t.signal == signal))
-                    .map(|t| t.label.clone())
+                    .map(|t| (t.label.clone(), t.color.to_string()))
                     .unwrap_or_default(),
             };
+            charts.input = input;
+            charts.color_input = color;
             charts.menu = Some(menu);
         }))
     }
@@ -356,25 +364,108 @@ impl Board<'_> {
         )
     }
 
-    fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
+    /// Palette swatches, then one field for any other color.
+    fn color_editor(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
         let id = c.id;
-        let source = self.source(signal);
-        let mut colors = line()
+        let current = c
+            .traces
+            .iter()
+            .find(|t| t.signal == signal)
+            .map(|t| t.color);
+        let mut swatches = line()
             .gap(2.)
             .fill_width()
             .child(small("Color"))
             .child(spacer());
-        for color in 0..5 {
-            colors =
-                colors.child(
-                    button(row().size(16., 6.).radius(2.).background(ink(color, cx)))
-                        .variant(ButtonVariant::Quiet)
-                        .accessibility_label(format!("Trace color {}", color + 1))
-                        .on_click(cx.listener(move |app, _, _| {
-                            app.edit_chart(Edit::Color(id, signal, color))
-                        })),
-                );
+        for (index, name) in COLOR_NAMES.iter().enumerate() {
+            let color = TraceColor::palette(index);
+            let chosen = current == Some(color);
+            let mut swatch = button(
+                row()
+                    .size(16., 6.)
+                    .radius(2.)
+                    .background(trace_ink(color, cx)),
+            )
+            .key(format!("color-{name}"))
+            .variant(ButtonVariant::Quiet)
+            .accessibility_label(format!("Trace color {name}"))
+            .accessibility_checked(chosen)
+            .on_click(cx.listener(move |app, _, _| app.edit_chart(Edit::Color(id, signal, color))));
+            if chosen {
+                swatch = swatch.background(C::RowSelected);
+            }
+            swatches = swatches.child(swatch);
         }
+        let draft = self.charts().color_input.clone();
+        let parsed = draft.parse::<TraceColor>();
+        // The plot draws a custom color as typed, so it can vanish into the background.
+        let (note, tone) = match parsed {
+            Err(error) => (error.to_owned(), C::Danger),
+            Ok(color)
+                if style::contrast(trace_ink(color, cx), cx.theme().color(C::Background)) < 3. =>
+            {
+                ("Low contrast with this appearance".into(), C::Warning)
+            }
+            // Show what a save writes when it differs from the typed text.
+            Ok(color) => (
+                Some(color.to_string())
+                    .filter(|saved| saved != draft.trim())
+                    .unwrap_or_default(),
+                C::TextMuted,
+            ),
+        };
+        let apply = move |app: &mut crate::Desk| {
+            if let Ok(color) = app.charts().color_input.parse() {
+                app.edit_chart(Edit::Color(id, signal, color));
+            }
+        };
+        let field =
+            text_input(draft)
+                .key("trace-color")
+                .accessibility_label("Trace color as a name, hex, rgb() or hsl()")
+                .accessibility_description(note.clone())
+                .accessibility_invalid(parsed.is_err())
+                .placeholder("#rrggbb, rgb() or hsl()")
+                .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                    app.charts().color_input = e.value.clone()
+                }))
+                .on_submit(cx.listener(move |app, _, _| apply(app)));
+        let mut preview = row()
+            .key("trace-color-preview")
+            .size(16., 16.)
+            .radius(3.)
+            .border(1., C::Border)
+            .flex_shrink(0.);
+        if let Ok(color) = parsed {
+            preview = preview.background(trace_ink(color, cx));
+        }
+        let editor = line().fill_width().child(preview).child(grow(field)).child(
+            quiet("Set")
+                .key("set-trace-color")
+                .width(48.)
+                .accessibility_label("Set trace color")
+                .disabled(parsed.is_err())
+                .on_click(cx.listener(move |app, _, _| apply(app))),
+        );
+        // The preview and note keep their place, so typing never moves the rows below.
+        column()
+            .fill_width()
+            .gap(3.)
+            .child(swatches)
+            .child(editor)
+            .child(
+                small(note)
+                    .key("trace-color-note")
+                    .height(16.)
+                    .color(tone)
+                    .text_overflow(TextOverflow::Ellipsis),
+            )
+    }
+
+    fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
+        let id = c.id;
+        let source = self.source(signal);
+        let colors = self.color_editor(cx, c, signal);
         let mut content = column()
             .fill_width()
             .gap(3.)

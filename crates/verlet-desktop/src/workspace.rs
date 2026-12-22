@@ -18,7 +18,7 @@ use crate::{
 };
 pub use actions::Manager;
 pub use binding::{Destination, Preview};
-use format::{Axis, COLORS, File, Origin, Panel, Placement, Request, TimeGroup};
+use format::{Axis, File, Origin, Panel, Placement, Request, TimeGroup};
 use indexmap::IndexMap;
 use std::{
     collections::HashMap,
@@ -280,7 +280,7 @@ impl<'a> Active<'a> {
                     signal,
                     label: t.label.clone(),
                     axis: t.side,
-                    color: COLORS[t.color].into(),
+                    color: t.color.to_string(),
                     visible: !t.hidden,
                 });
             }

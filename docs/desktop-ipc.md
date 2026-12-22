@@ -3,8 +3,10 @@
 The CLI and MCP adapter can inspect charts, measure a captured interval,
 navigate tabs and edit a running Verlet desktop. The desktop owns the probe
 and applies changes through the same model as the native controls.
-Clients cannot make the desktop open files, attach a probe, specify new memory addresses,
-enable writes or save workspaces. They can apply an existing
+Clients cannot open files, attach a probe, specify new memory addresses
+or enable writes. A client can suggest a name for a workspace or recording.
+You choose the file and confirm the save on the desktop.
+Clients can apply an existing
 [debug-ram parameter](parameter-tuning.md#edit-a-scalar-in-ram) directly
 to its selected address. Check `write_binding` before applying an edit.
 
@@ -13,7 +15,7 @@ to its selected address. Check `write_binding` before applying an edit.
 Sharing starts off. Turn on **Workspace → Share all tabs locally** once.
 The toolbar shows **Workspace · Sharing**. This covers every live, replay
 and offline tab in this desktop instance, including tabs you open later.
-There are no per-request prompts.
+Direct controls run immediately. [Prepared actions](#prepare-an-action-for-review) wait for you.
 
 **Any local application running as your user can read and control the desktop.**
 This includes formulas, visible chart history, diagnostics and latest
@@ -26,7 +28,7 @@ to its provider. For a one-time export you can review first, use
 Turn the same switch off to stop inspection and invalidate all captures.
 Closing a tab retires its `share_id` and leaves sharing on, even if no tabs
 remain. Reopening a tab or switching sharing off and on gives it a new ID.
-Stopping sharing leaves applied edits and running watches in place.
+Stopping sharing discards pending requests and leaves applied edits and running watches in place.
 
 ## Inspect from a shell
 
@@ -88,8 +90,7 @@ verlet desktop snapshot <share-id> --chart 1 --json
 - **Plot** and **formula** create a chart unless you pass `--chart` to add an
   overlay. Use exact keys from the snapshot or signal list. Formula keys must
   be new. The desktop checks types, units, clocks and available axes before
-  applying the edit. Use the desktop's Undo for chart edits and Save to
-  keep them. Undoing a plot leaves its watch running.
+  applying the edit. Use `undo` to revert a chart edit and Save to keep it. Undoing a plot leaves its watch running.
 - **Focus** maximizes a chart. Omit `--chart` to restore the stack.
   **Freeze** pauses the display while live acquisition continues. **Resume**
   follows the live edge or starts playback.
@@ -115,6 +116,67 @@ verlet desktop formula <share-id> --key residual --expression 'measured - comman
 
 A timeout or disconnect can lose the reply to an applied edit. Inspect the
 tab before retrying. The client never retries a command automatically.
+
+### Edit a chart
+
+Take a snapshot first. Use its chart ID and trace key. Labels can change.
+
+```sh
+verlet desktop edit <share-id> --chart 1 rename "Wheel speed"
+verlet desktop edit <share-id> --chart 1 rename "Measured" --key speed
+verlet desktop edit <share-id> --chart 1 color speed '#f80'
+verlet desktop edit <share-id> --chart 1 resize 2
+verlet desktop edit <share-id> --chart 1 copy speed
+verlet desktop undo <share-id>
+verlet desktop show <share-id> states
+```
+
+Palette names follow the theme. For a fixed orange, `#f80`, `#ff8800`,
+`rgb(255 136 0)` and `hsl(32, 100%, 50%)` produce the same `color`
+in the snapshot. Quote colors in the shell.
+
+- `show` and `hide` take a trace key and clear solo mode. `solo` without
+  a key restores visibility settings. `remove` takes a trace off this
+  chart and leaves the watch running.
+- `move` and `copy` take a key and an optional destination chart ID.
+  Omit the destination to start a chart.
+- `duplicate`, `up`, `down` and `close` act on the chart. `resize` accepts
+  heights 1 through 4. API and desktop edits share undo history.
+- Top-level `show` accepts `browser`, `watches` (live only), `charts`,
+  `states` or `model`. On replay, `verlet desktop seek <share-id> 1500000`
+  pauses 1.5 seconds into the file. Use `source.duration_us` as the upper
+  bound. Chart cursors use the trace's own clock.
+
+### Prepare an action for review
+
+Only the desktop user can accept or cancel a proposal. Try one command
+at a time on the selected live tab.
+
+```sh
+verlet desktop prepare <share-id> record "Wheel step"
+verlet desktop prepare <share-id> save-workspace "Wheel bench"
+verlet desktop prepare <share-id> update-watch speed 50 --binding telemetry
+verlet desktop prepare <share-id> trigger speed --level 10 --hysteresis 0.5 --before-ms 200 --after-ms 800
+verlet desktop prepare <share-id> stop-watch speed
+verlet desktop prepare <share-id> remove-watch speed
+```
+
+With `--json`, a reply with `awaiting_confirmation: true`
+means the desktop displayed a request. The snapshot includes `pending` while
+it waits. Further view changes return `busy`. There is no confirm command.
+After dismissal, check `source.watches`, `source.recording`, `source.trigger`
+or the workspace again. Dismissal alone does not establish success.
+
+- Suggest a file name of up to 80 bytes using letters, numbers, spaces,
+  hyphens and underscores. Verlet adds the extension. The user confirms
+  the destination in the native file picker. Save also works on replay.
+- Updating a watch replaces history and can restart a stopped watch.
+  Omit `--binding` to keep the current binding.
+- A trigger defaults to a rising edge. Use `--falling` for a falling edge.
+  Omit level and hysteresis for a boolean. Clear any existing trigger or
+  capture before preparing a new one.
+- Stopping a watch keeps its history. Removing it also deletes dependent
+  formulas. Review the affected names before confirming.
 
 ## Connect an assistant
 
@@ -148,6 +210,11 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_parameter_set_status` | `share_id`, `attempt_id` | Check progress or read the final report |
 | `desktop_cancel_parameter_set` | `share_id`, `attempt_id` | Stop unsent writes |
 | `desktop_select` | `share_id` | Select a tab |
+| `desktop_show` | `share_id`, `destination` | Reveal a panel or analysis page |
+| `desktop_seek` | `share_id`, `position_us` | Pause at a file-relative position |
+| `desktop_edit` | `share_id`, `chart_id`, `edit` | Make one undoable chart edit |
+| `desktop_undo` | `share_id` | Undo the last chart edit |
+| `desktop_prepare` | `share_id`, `proposal` | Request desktop confirmation |
 | `desktop_focus` | `share_id`, optional `chart_id` | Maximize a chart or show all charts |
 | `desktop_freeze`, `desktop_resume` | `share_id` | Pause or resume the selected view |
 | `desktop_cursors` | `share_id`, `chart_id`, `key`, `a_us`, `b_us` | Set measurement cursors |
@@ -155,7 +222,11 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_plot` | `share_id`, `key`, optional `chart_id` | Create a chart or add an overlay |
 | `desktop_formula` | `share_id`, `key`, `expression`, optional `chart_id`, `driver`, `previous` | Define and plot a formula |
 
-MCP times and ages are decimal strings. For example, pass
+Use `"edit":{"kind":"color","key":"speed","color":"#f80"}` for a trace
+or `"proposal":{"kind":"record","name":"Wheel step"}` to suggest a
+recording. Use snake case for multiword operations such as `update_watch`.
+Trigger durations `before_ms` and `after_ms` are integer milliseconds.
+MCP microsecond times and ages are decimal strings. For example, pass
 `"previous": {"command":"5000"}`. Both `desktop_apply_parameter`
 and `desktop_apply_parameter_set` can change the target. Both advertise
 potentially destructive operations. [Set previews and restores](parameter-sets.md#cli-and-mcp)

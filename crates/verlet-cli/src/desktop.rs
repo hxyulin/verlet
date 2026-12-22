@@ -295,10 +295,18 @@ impl Action {
                 match s.source {
                     Source::Live {
                         connected,
+                        recording,
+                        trigger,
                         frozen,
                         watches,
                     } => {
-                        writeln!(out, "Live  connected={connected}  frozen={frozen}")?;
+                        writeln!(
+                            out,
+                            "Live  connected={connected}  frozen={frozen}  recording={recording}"
+                        )?;
+                        if let Some(trigger) = trigger {
+                            writeln!(out, "Trigger  {trigger:?}")?;
+                        }
                         for w in watches {
                             writeln!(
                                 out,
@@ -312,12 +320,23 @@ impl Action {
                     }
                     Source::Replay {
                         position_us,
+                        duration_us,
                         playing,
                         speed,
-                    } => writeln!(out, "Replay  {position_us} µs  playing={playing}  {speed}×")?,
+                    } => writeln!(
+                        out,
+                        "Replay  {position_us}/{duration_us} µs  playing={playing}  {speed}×"
+                    )?,
                     Source::Offline {
                         chip, ready, total, ..
                     } => writeln!(out, "Offline  {chip}  {ready}/{total} ready")?,
+                }
+                if let Some(proposal) = s.pending {
+                    writeln!(
+                        out,
+                        "Awaiting desktop confirmation  {}",
+                        serde_json::json!(proposal)
+                    )?;
                 }
                 for c in s.charts {
                     writeln!(
@@ -332,7 +351,7 @@ impl Action {
                             None if !t.visible || !c.visible => "hidden".into(),
                             None => "pending".into(),
                         };
-                        writeln!(out, "  {}  {}  {value}", t.key, t.label)?;
+                        writeln!(out, "  {}  {}  {}  {value}", t.key, t.label, t.color)?;
                     }
                 }
                 for f in s.formulas {

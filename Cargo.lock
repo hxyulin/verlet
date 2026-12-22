@@ -4741,7 +4741,6 @@ dependencies = [
  "critical-section",
  "indexmap",
  "pollster 0.4.0",
- "rustfft",
  "rxui",
  "serde",
  "serde_json",
@@ -4835,6 +4834,7 @@ version = "0.1.0-alpha"
 dependencies = [
  "indexmap",
  "pollster 0.4.0",
+ "rustfft",
  "rxui",
  "serde",
  "serde_json",
@@ -4848,6 +4848,7 @@ dependencies = [
 name = "verlet-web"
 version = "0.1.0-alpha"
 dependencies = [
+ "pollster 0.4.0",
  "prost",
  "rxui",
  "verlet-core",

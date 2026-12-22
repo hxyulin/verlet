@@ -11,12 +11,13 @@ use crate::{
     states::{Input, Kind, Reading, Timeline, is_state},
 };
 use rxui::{
-    ButtonVariant, Context, Element, Icon, IntoElement, KeyInput, KeyboardKey, PointerInput,
-    ScrollHandle, TextAlign, TextOverflow, button, column, custom, icon_button, row,
-    taffy::prelude::JustifyContent, virtual_list,
+    Context, Element, Icon, IntoElement, KeyInput, KeyboardKey, PointerInput, ScrollHandle,
+    TextAlign, TextOverflow, column, custom, icon_button, row, taffy::prelude::JustifyContent,
+    virtual_list,
 };
 use std::{sync::Arc, time::Instant};
 use verlet_core::ClockSource;
+use verlet_ui::style::row_button;
 
 const ROW: f32 = 24.;
 
@@ -262,14 +263,12 @@ impl<'a> Board<'a> {
     ) -> Element {
         let id = SignalId::Raw(raw);
         let timeline = self.timeline(raw);
-        let name = quiet(self.label(id))
+        let name = verlet_ui::style::name_button(self.label(id))
             .key(format!("state-name-{raw}"))
             .width(144.)
             .height(ROW)
             .padding_x(5.)
             .color(C::Text)
-            .text_align(TextAlign::Left)
-            .text_overflow(TextOverflow::Ellipsis)
             .on_click(cx.listener(move |app, _, _| {
                 let states = &mut app.charts().states;
                 states.focus = Some(id);
@@ -519,7 +518,8 @@ impl<'a> Board<'a> {
                     .flex_shrink(0.)
                     .text_overflow(TextOverflow::Ellipsis)
             };
-            let item = button(
+            let item = row_button(
+                ROW,
                 line()
                     .fill_width()
                     .child(cell(title).color(tone))
@@ -531,10 +531,8 @@ impl<'a> Board<'a> {
                             .text_overflow(TextOverflow::Ellipsis),
                     )),
             )
-            .variant(ButtonVariant::Quiet)
             .key(format!("mark-{at}"))
             .fill_width()
-            .height(ROW)
             .padding_x(12.)
             .on_click(cx.listener(move |app, _, cx| {
                 app.pin(raw, clock, at, true);

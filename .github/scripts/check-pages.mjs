@@ -33,8 +33,16 @@ for (const path of ["index.html", "app/index.html"]) {
   }
 }
 
-const { initSync, Live, Replay } = await import(pathToFileURL(resolve(root, "app/verlet_web.js")));
+const { initSync, Live, Replay, App, start, mount } = await import(pathToFileURL(resolve(root, "app/verlet_web.js")));
 initSync({ module: read("app/verlet_web_bg.wasm") });
+// The replay page mounts one view on one canvas. The live client mounts its chart.
+assert.equal(read("app/index.html").toString().match(/<canvas\b[^>]*\bid="app"/g)?.length, 1);
+assert.match(read("app/viewer.js").toString(), /\bwasm\.start\(page\b/);
+assert.equal(typeof start, "function");
+assert.equal(typeof mount, "function");
+for (const method of ["open", "open_example", "example", "opening", "fail", "resize", "set_dark"]) {
+  assert.equal(typeof App.prototype[method], "function", method);
+}
 // The CLI embeds this same module. Check the browser's first binary message.
 const live = new Live();
 live.connect();

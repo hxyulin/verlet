@@ -1,14 +1,22 @@
-//! Read-only views of Verlet data in the browser. [`Replay`] plays a local
-//! recording and opens no connection. [`Live`] follows one signal of a
-//! session that `verlet serve` relays. Both draw through the chart workspace
-//! that the desktop's charts are built from. A recording with a task trace
-//! also draws the desktop's task timeline.
+//! Read-only views of Verlet data in the browser. [`Workspace`] is the
+//! replay page: one view that plays local recordings through the shared
+//! chart board and task timeline, and opens no connection. [`Replay`]
+//! decodes the recording and reads one field for a page without WebGPU.
+//! [`Live`] follows one signal of a session that `verlet serve` relays.
 
+#[cfg(target_arch = "wasm32")]
+mod app;
 #[cfg(target_arch = "wasm32")]
 mod chart;
 mod live;
+mod workspace;
+
+// Use the same face in the WebGPU hosts and the offscreen replay test.
+#[cfg(any(target_arch = "wasm32", test))]
+const FONT: &[u8] = include_bytes!("../fonts/SourceSans3-Regular.otf");
 
 pub use live::Live;
+pub use workspace::{MAX_TABS, PEAK_US, Panel, Panels, Request, Workspace};
 
 use std::{rc::Rc, sync::Arc};
 use verlet_core::{Descriptor, Selector, Type, Value, WatchEvent};
@@ -238,9 +246,9 @@ fn label(track: &Track) -> String {
     label
 }
 
-/// A local recording and the field that the page's own controls read. The
-/// chart workspace shows more signals from the same tracks. The page's time
-/// is recorder elapsed time, including when two streams use different device
+/// A local recording and the one field that a page without WebGPU reads.
+/// The [`Workspace`] shows more signals from the same tracks. Time is
+/// recorder elapsed time, including when two streams use different device
 /// clocks. A file can hold signals, a task trace or both.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Replay {
@@ -430,8 +438,8 @@ mod tests {
         assert_eq!(replay.readout(replay.duration_us()), "8.2");
     }
 
-    const TASKS: &[u8] = include_bytes!("../../../docs/examples/tasks.mcap");
-    const MIXED: &[u8] = include_bytes!("../../../docs/examples/tasks-and-watches.mcap");
+    const TASKS: &[u8] = include_bytes!("../fixtures/tasks.mcap");
+    const MIXED: &[u8] = include_bytes!("../fixtures/tasks-and-watches.mcap");
 
     #[test]
     fn a_trace_only_file_replays_its_tasks_without_signals() {

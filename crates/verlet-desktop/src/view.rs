@@ -1366,32 +1366,25 @@ impl Tab {
                     )
                     .child(rxui::tooltip(
                         cx,
-                        grow(
-                            quiet(signal.label.clone())
-                                .padding_x(2.)
-                                .height(24.)
-                                .color(C::Text),
-                        )
-                        .key(format!("inspect-{idx}"))
-                        .accessibility_label(format!("Inspect {}", node.path))
-                        .accessibility_description(format!(
-                            "{} · {} · {} Hz",
-                            desc.ty, r.binding, r.options.rate_hz
-                        ))
-                        .text_align(TextAlign::Left)
-                        .text_overflow(TextOverflow::Ellipsis)
-                        .on_click(cx.listener(move |app, _, _| {
-                            app.change_panels(|dock| dock.show(Panel::Browser));
-                            let tab = app.active();
-                            tab.show_symbols = false;
-                            tab.parameters.show = false;
-                            if !tab.search.is_empty() {
-                                tab.filter(String::new());
-                            }
-                            tab.tree
-                                .set_expanded((0..tab.work.nodes.len()).map(Key::from));
-                            tab.select(idx);
-                        })),
+                        grow(style::name_button(signal.label.clone()).color(C::Text))
+                            .key(format!("inspect-{idx}"))
+                            .accessibility_label(format!("Inspect {}", node.path))
+                            .accessibility_description(format!(
+                                "{} · {} · {} Hz",
+                                desc.ty, r.binding, r.options.rate_hz
+                            ))
+                            .on_click(cx.listener(move |app, _, _| {
+                                app.change_panels(|dock| dock.show(Panel::Browser));
+                                let tab = app.active();
+                                tab.show_symbols = false;
+                                tab.parameters.show = false;
+                                if !tab.search.is_empty() {
+                                    tab.filter(String::new());
+                                }
+                                tab.tree
+                                    .set_expanded((0..tab.work.nodes.len()).map(Key::from));
+                                tab.select(idx);
+                            })),
                         // Type, binding and rate rarely change. The inspector edits them.
                         format!(
                             "{}\n{} · {} · {} Hz · {}",

@@ -43,6 +43,18 @@ impl Track {
     }
 }
 
+/// The path of a stream with the selection that its recorder made.
+pub fn stream_name(stream: &verlet_recording::Stream) -> String {
+    let mut name = stream.path.clone();
+    for step in &stream.selection {
+        if matches!(step, Selector::Field(_)) {
+            name.push('.');
+        }
+        name.push_str(&step.to_string());
+    }
+    name
+}
+
 /// A recording with one [`Track`] per scalar field.
 pub struct Tracks {
     pub recording: Arc<Recording>,
@@ -68,13 +80,7 @@ impl Tracks {
         let mut tracks = vec![];
         let mut budget = 4096;
         for (index, s) in recording.streams().iter().enumerate() {
-            let mut name = s.path.clone();
-            for step in &s.selection {
-                if matches!(step, Selector::Field(_)) {
-                    name.push('.');
-                }
-                name.push_str(&step.to_string());
-            }
+            let name = stream_name(s);
             flatten(
                 &mut tracks,
                 index,

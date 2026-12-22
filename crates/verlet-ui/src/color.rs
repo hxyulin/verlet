@@ -2,7 +2,7 @@
 use std::{fmt, str::FromStr};
 
 /// Palette names in swatch order. Workspace files store these.
-pub(crate) const NAMES: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
+pub const NAMES: [&str; 5] = ["blue", "teal", "amber", "purple", "pink"];
 
 const FORMS: &str = "Use a palette name, #rgb, #rrggbb, rgb(r, g, b) or hsl(h, s%, l%)";
 const HEX: &str = "Hex colors need 3 or 6 digits";
@@ -12,10 +12,10 @@ const HSL: &str = "hsl() needs a hue, then saturation and lightness from 0% to 1
 
 /// Parses names and CSS forms. Displays the name or lowercase `#rrggbb`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TraceColor(Kind);
+pub struct TraceColor(Kind);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// An index into [`NAMES`]. The shade follows the appearance.
     Palette(usize),
     /// sRGB bytes, the same in every appearance.
@@ -24,16 +24,24 @@ pub(crate) enum Kind {
 
 impl TraceColor {
     /// The palette entry at `index`, wrapping past the last name.
-    pub(crate) const fn palette(index: usize) -> Self {
+    pub const fn palette(index: usize) -> Self {
         Self(Kind::Palette(index % NAMES.len()))
     }
 
-    pub(crate) const fn rgb(rgb: [u8; 3]) -> Self {
+    pub const fn rgb(rgb: [u8; 3]) -> Self {
         Self(Kind::Rgb(rgb))
     }
 
-    pub(crate) const fn kind(self) -> Kind {
+    pub const fn kind(self) -> Kind {
         self.0
+    }
+
+    /// Palette entries follow the appearance. A custom color stays as saved.
+    pub fn ink(self, theme: &rxui::Theme) -> crate::plot::Color {
+        match self.0 {
+            Kind::Palette(i) => crate::style::ink(i, theme),
+            Kind::Rgb([r, g, b]) => rxui::rgb8(r, g, b),
+        }
     }
 }
 

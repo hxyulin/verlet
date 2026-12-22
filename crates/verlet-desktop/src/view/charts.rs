@@ -28,9 +28,9 @@ use crate::{
 };
 pub(crate) use formula::Editor;
 use rxui::{
-    AnchorHandle, ButtonVariant, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey,
-    PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, icon,
-    icon_button, row, taffy::prelude::JustifyContent,
+    AnchorHandle, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey, PointerButton,
+    PointerInput, TextOverflow, WheelInput, column, icon, icon_button,
+    taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
@@ -464,14 +464,10 @@ impl<'a> Board<'a> {
             let shown = c.visible(t);
             let name = self.trace_label(t);
             let color = trace_ink(t.color, cx);
-            let name_button = quiet(name)
+            let name_button = style::name_button(name)
                 .key(format!("trace-{}-{}", id.0, signal))
-                .padding_x(2.)
                 .max_width(196.)
-                .color(if shown { C::Text } else { C::TextDisabled })
-                .height(24.)
-                .text_align(TextAlign::Left)
-                .text_overflow(TextOverflow::Ellipsis);
+                .color(if shown { C::Text } else { C::TextDisabled });
             let name_button = if let Some(selection) = &self.charts().selection
                 && shown
             {
@@ -502,21 +498,15 @@ impl<'a> Board<'a> {
                 self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
             };
             let mut entry = line().gap(2.).height(24.).flex_shrink(0.).child(
-                button(
-                    line()
-                        .size(22., 24.)
-                        .justify_content(JustifyContent::CENTER)
-                        .child(row().size(16., 3.).radius(1.5).background(if shown {
-                            color
-                        } else {
-                            cx.theme().color(C::TextMuted)
-                        })),
+                style::swatch(
+                    22.,
+                    if shown {
+                        color
+                    } else {
+                        cx.theme().color(C::TextMuted)
+                    },
                 )
                 .key(format!("swatch-{}-{}", id.0, signal))
-                .variant(ButtonVariant::Quiet)
-                .width(22.)
-                .padding(0.)
-                .height(24.)
                 .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
                 .on_click(cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal)))),
             );

@@ -6,48 +6,131 @@ or go straight to the [viewer](https://hxyulin.github.io/verlet/app/).
 For a live signal, use [`verlet serve`](serve.md) on the machine with the
 probe. This guide covers offline replay.
 
-Open a Verlet MCAP and press **Play** to advance in recorder time. The
-**Signal** menu chooses the field for the readout. The slider shows its last
-observation at or before the playhead. Pause and use the arrow keys on the
-slider to move one microsecond at a time.
+The viewer fills the window and draws on one WebGPU canvas. One
+[RXUI](https://crates.io/crates/rxui) view holds the start screen, the
+header, the docked panes, the transport and the status line. The HTML around
+the canvas supplies the file chooser and loads the WebAssembly module.
 
-The page reads the chosen file in memory. It opens no probe or daemon
+Choose **Open MCAP** or drop a file on the window. The start screen also
+opens three examples:
+
+| Example | Contents | Direct link |
+| --- | --- | --- |
+| **PI gain step** | Signals | [`#example`](https://hxyulin.github.io/verlet/app/#example) |
+| **Task trace** | Tasks | [`#tasks`](https://hxyulin.github.io/verlet/app/#tasks) |
+| **Tasks and signals** | Both | [`#mixed`](https://hxyulin.github.io/verlet/app/#mixed) |
+
+The viewer reads the chosen file in memory. It opens no probe or daemon
 connection and sends no recording data to a server. The only requests load
-the viewer assets and, when you choose **Try example**, a bundled recording.
-The [PI demo](https://hxyulin.github.io/verlet/app/#example) opens at the
-11.53 rad/s peak marked on the homepage.
+the viewer assets and, for **PI gain step**, a bundled recording. That
+example opens at the 11.53 rad/s peak marked on the homepage. The other two
+examples ship inside the WebAssembly module.
 
-## Compare signals with WebGPU
+Each recording opens in its own tab in the header, up to eight. Click a
+tab to switch and use the cross on the active tab to close it. A file that
+does not decode leaves the open recordings in place and reports the reason
+in the header. The status line at the bottom counts the streams, events
+and task records of the active tab.
 
-The RXUI chart starts with the first two signals. Click a signal to show or
-hide it. Choose a field from **Signal** to add one outside the first 256.
-Up to eight can be visible at once. Hide one to make room for another.
-The viewer groups signals by clock and unit.
+## Layout
 
-Scroll over the chart to zoom. Move the pointer to compare nearby samples.
-Choose **Measure** or Shift-drag to place A and B. Drag either cursor to
-adjust the interval. With the chart focused, the left and right arrow keys
-step between samples and Escape clears the measurement. A and B snap to the
-first visible signal on that clock.
+The window follows the [desktop replay view](desktop.md):
+
+| Pane | Contents |
+| --- | --- |
+| **Browser** | The signal tree with its search field, and the inspector of the selected signal |
+| **Analysis** | The charts |
+| **Watches** | Values at the playhead or measurement cursor for signals added to charts |
+| **Tasks** | The [task timeline](task-timeline.md#shared-view) |
+
+A recording gets only the panes it has data for. Drag a divider to resize
+a pane. Drag a tab onto another pane to stack or split them. The button
+beside the Verlet name hides and shows the browser. A window narrower than
+720 px or shorter than 520 px stacks all panes as tabs of one group.
+
+The layout lasts until the tab closes. The browser saves no workspace.
+
+## Play
+
+**Play** advances in recorder time at 0.01× to 2×. Drag the slider to
+seek. Playback continues from the new position. **Previous** and **Next**
+step the playhead to the neighboring recorded event. The bar shows the
+playhead and the duration in seconds.
+
+Every control takes the keyboard focus with Tab. The slider moves with the
+arrow keys, Page Up, Page Down, Home and End. With no control focused,
+Space plays or pauses, the left and right arrows move the playhead by 1%
+of the recording, and Home and End jump to its ends.
+
+## Browse signals
+
+The browser lists each stream with its fields below it. Type in **Search
+signals** to filter by name. Select a signal to see its type, unit, rate,
+target and clock in the inspector, with its value at the playhead.
+**Plot** adds the signal to the charts and **Hide** removes it from view.
+**Measure** starts a measurement on it.
+
+The watch table includes each signal added to a chart, even when hidden.
+Click the swatch in a row to show or hide the trace. During a measurement the table reads at
+the active cursor and adds the change between A and B and the mean.
+
+## Compare signals
+
+The charts work like the [desktop charts](charts.md). The first two
+signals open plotted. Signals with one unit share a chart.
+
+- **+ Chart** and **+ Trace** search the recording and place a signal. A
+  signal joins the axis that already has its unit. A different or unknown
+  unit takes the right axis. A chart whose two axes are in use rejects a
+  third unit.
+- Click a trace in a chart's legend to rename, measure or analyze it, set
+  its color, solo it, move or copy it to another chart, or remove it.
+  Click its swatch to hide it.
+- The chart menu renames, maximizes, duplicates, reorders, resizes and
+  removes a chart.
+- The arrow in the toolbar undoes the last chart edit, up to 64 steps.
+
+Scroll over a chart to zoom. Move the pointer to compare nearby samples.
+Choose **Measure** or Shift-drag to place A and B. Playback pauses. Drag
+either cursor to adjust the interval. With the chart focused, the left and
+right arrow keys step between samples and Escape ends the measurement.
+The strip above the charts shows the interval and the statistics of the
+measured trace. **More…** lists every trace on that clock, pins a metric
+beside a legend entry, names a marker at a cursor and adds a reference
+line.
+
+**Frequency…** in the strip analyzes the measured interval. **Frequency &
+spectrum…** in a trace menu analyzes the visible window. Both open the
+[oscillation analysis](charts.md#find-oscillations): cycle timing from
+level crossings, and the spectrum with its peaks.
 
 Playback uses recorder time to place each chart window. The chart measures
 intervals on the signal's original clock. Two devices can report different
 times for samples that the recorder received together.
 
+The browser replay has no formulas, triggers, compared runs or state
+pages. Use the [desktop app](desktop.md) for those.
+
 ## Inspect tasks
 
 A recording with a [task trace](recording.md#task-traces) adds the
-[task timeline](task-timeline.md#shared-view) below the chart. A file with
-only a trace shows the timeline alone. The footer lists the number of
-tasks and trace records, the target and the lost events.
+**Tasks** pane. A file with only a trace shows the timeline alone.
 
 The white line follows the playhead: the newest task event that the
 recorder had written by that position. Scroll to zoom, drag to pan and
 Shift-drag to measure. Click a task for its statistics.
 
-The timeline is the same RXUI widget as in the desktop and needs WebGPU.
-Without it, the page says so and still replays the signals. The browser
-has no live task trace.
+The timeline is the same RXUI widget as in the desktop. The browser has no
+live task trace.
+
+## Without WebGPU
+
+When the canvas cannot start, the page falls back to plain HTML. It opens
+a file or a bundled example, lists the fields in a **Signal** menu and draws
+the chosen field over the whole recording on a 2D canvas. **Play** and the
+slider move a cursor, and the readout shows the last observation at or
+before it. A task-only file shows its summary. Comparison, measurement
+and the task timeline need WebGPU.
 
 ## Build
 
@@ -78,9 +161,16 @@ python3 -m http.server --bind 127.0.0.1 --directory target/pages 8000
 The script creates `target/pages` for static hosting and `target/web-dist`
 for the [local CLI gateway](serve.md#packaging).
 
-Visit [localhost](http://127.0.0.1:8000/). Choose **Replay example** or
-open a [file recorded by Verlet](recording.md). RXUI draws the chart using
-WebGPU. The Canvas 2D fallback draws one field over the full recording.
+Visit [localhost](http://127.0.0.1:8000/). Choose an example or
+open a [file recorded by Verlet](recording.md).
+
+The viewer's layout and input run without a browser. These tests render
+the whole view offscreen and drive it with pointer and key events. They
+need a graphics adapter and system fonts.
+
+```sh
+cargo test --locked -p verlet-web -p verlet-ui -- --ignored native_controls
+```
 
 ## GitHub Pages
 
@@ -102,10 +192,15 @@ URLs or pairing tokens.
 ## What the desktop and browser share
 
 Both hosts compile [verlet-ui](../crates/verlet-ui/src/lib.rs) for plot
-drawing, sample history, measurements and the task timeline. The desktop owns docking, saved
-workspaces, formula editing and local daemon connections. The browser
-opens files as bytes. Its WebGPU canvas uses the shared chart for replay
-and for the single live signal selected in `verlet serve`.
+drawing, sample history, the chart layout and its axis rule, trace colors,
+measurements, the frequency analysis, the task timeline and the theme.
+The desktop owns saved workspaces, formula editing, triggers and local
+daemon connections, and draws its own chart board over the shared layout.
+The browser opens files as bytes. The replay page mounts the shared
+[chart board](../crates/verlet-ui/src/board.rs) and timeline inside
+[one view](../crates/verlet-web/src/workspace.rs) and follows the system's
+light or dark scheme. The live page of `verlet serve` mounts the single
+chart viewer for its one signal.
 
 For a remote bench today, open the [gateway link](serve.md#external-access).
 The gateway serves its own client and checks the WebSocket origin. A future
@@ -120,4 +215,6 @@ that session. The bench would still own the probe.
   its decoded recording limits. Replay visits up to 4,096 schema nodes
   across all streams. Decoding runs on the page thread and large files
   can pause interaction. For longer sessions use the [desktop app](desktop.md).
+- The canvas exposes no accessibility tree. A screen reader announces one
+  label for the whole viewer.
 - The viewer ignores the recorded write journal.

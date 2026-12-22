@@ -27,9 +27,8 @@ impl Tab {
             let expanded = p.expanded == Some(index);
             let count = (0..r.draft.len()).filter(|&i| r.dirty(i)).count();
             let mut title = line().fill_width().gap(3.).child(grow(
-                quiet(info.path.clone())
+                style::name_button(info.path.clone())
                     .key(format!("param-{index}"))
-                    .padding_x(1.)
                     .accessibility_label(format!("Parameter {}", info.id))
                     .on_click(cx.listener(move |app, _, cx| {
                         if expanded {

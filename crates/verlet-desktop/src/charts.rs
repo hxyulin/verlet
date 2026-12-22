@@ -1,152 +1,18 @@
 //! Raw signals address the immutable discovery tree or file catalog.
 //! Derived IDs belong to this tab. Undo holds no readers or samples.
 mod calculations;
-mod color;
 mod formulas;
-use crate::measure::{Metric, Selection};
+use crate::measure::Selection;
 pub use calculations::Frame;
-pub(crate) use color::{Kind as ColorKind, NAMES as COLOR_NAMES, TraceColor};
 pub use formulas::{Definition, Input, Inputs, Plan, Sampling};
-use std::collections::{HashSet, VecDeque};
-use verlet_core::{ClockSource, Unit};
+use std::collections::VecDeque;
+use verlet_core::ClockSource;
+pub(crate) use verlet_ui::color::{NAMES as COLOR_NAMES, TraceColor};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SignalId {
-    Raw(usize),
-    Derived(usize),
-    Missing(usize),
-}
-
-impl SignalId {
-    pub fn raw(self) -> Option<usize> {
-        if let Self::Raw(i) = self {
-            Some(i)
-        } else {
-            None
-        }
-    }
-    fn color(self) -> TraceColor {
-        match self {
-            Self::Raw(i) | Self::Derived(i) | Self::Missing(i) => TraceColor::palette(i),
-        }
-    }
-}
-
-impl std::fmt::Display for SignalId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Raw(i) => i.fmt(f),
-            Self::Derived(i) => write!(f, "d{i}"),
-            Self::Missing(i) => write!(f, "m{i}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChartId(pub usize);
-
-pub use verlet_ui::Side;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    pub id: SignalId,
-    pub clock: ClockSource,
-    pub unit: Option<Unit>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Trace {
-    pub signal: SignalId,
-    pub unit: Option<Unit>,
-    pub side: Side,
-    pub color: TraceColor,
-    pub label: String,
-    pub hidden: bool,
-    pub pins: Vec<Metric>,
-}
-
-impl Trace {
-    fn new(source: Source, original: Option<Trace>, side: Side) -> Self {
-        let (color, label, pins) = original
-            .map(|t| (t.color, t.label, t.pins))
-            .unwrap_or_else(|| (source.id.color(), String::new(), vec![]));
-        Self {
-            signal: source.id,
-            unit: source.unit,
-            side,
-            color,
-            label,
-            hidden: false,
-            pins,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chart {
-    pub id: ChartId,
-    pub title: String,
-    pub clock: ClockSource,
-    pub traces: Vec<Trace>,
-    pub solo: Option<SignalId>,
-    pub height: u8,
-}
-
-impl Chart {
-    pub fn name(&self) -> String {
-        if self.title.is_empty() {
-            format!("Chart {}", self.id.0)
-        } else {
-            self.title.clone()
-        }
-    }
-
-    fn shows(&self, id: SignalId) -> bool {
-        self.traces
-            .iter()
-            .any(|t| t.signal == id && self.visible(t))
-    }
-
-    pub fn visible(&self, trace: &Trace) -> bool {
-        self.solo.map_or(!trace.hidden, |id| id == trace.signal)
-    }
-
-    pub fn axis(&self, side: Side) -> Option<&Trace> {
-        self.traces.iter().find(|t| t.side == side)
-    }
-
-    pub fn placement(&self, source: &Source) -> Result<Side, &'static str> {
-        if self.clock != source.clock {
-            return Err("Different clock");
-        }
-        if self.traces.iter().any(|t| t.signal == source.id) {
-            return Err("Already here");
-        }
-        // An unspecified unit is never evidence of compatibility. Give it
-        // its own labeled axis, chosen explicitly in the placement menu.
-        if source.unit.is_some()
-            && let Some(t) = self.traces.iter().find(|t| t.unit == source.unit)
-        {
-            return Ok(t.side);
-        }
-        if self.axis(Side::Right).is_none() {
-            return Ok(Side::Right);
-        }
-        Err("Both axes in use")
-    }
-
-    fn remove(&mut self, id: SignalId) {
-        self.traces.retain(|t| t.signal != id);
-        if self.solo == Some(id) {
-            self.solo = None;
-        }
-        if self.axis(Side::Left).is_none() {
-            for t in &mut self.traces {
-                t.side = Side::Left;
-            }
-        }
-    }
-}
+pub use verlet_ui::{
+    Side,
+    layout::{Chart, ChartId, Edit, SignalId, Source, Trace},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
@@ -156,12 +22,7 @@ pub enum Menu {
     Transform(ChartId, SignalId),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Layout {
-    charts: Vec<Chart>,
-    maximized: Option<ChartId>,
-    plan: Option<std::sync::Arc<Plan>>,
-}
+type Layout = verlet_ui::layout::Layout<Option<std::sync::Arc<Plan>>>;
 
 /// Main area of a tab. Workspace files do not store it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,27 +55,6 @@ pub struct Charts {
     pub rig: crate::rig::Rig,
 }
 
-#[derive(Clone)]
-pub enum Edit {
-    Plot(Source),
-    Rename(ChartId, Option<SignalId>, String),
-    ToggleSignal(Source),
-    Place(Source, Option<ChartId>),
-    Move(ChartId, SignalId, Option<ChartId>),
-    Copy(ChartId, SignalId, Option<ChartId>),
-    Toggle(ChartId, SignalId),
-    Visibility(ChartId, SignalId, bool),
-    Solo(ChartId, SignalId),
-    Color(ChartId, SignalId, TraceColor),
-    Pin(ChartId, SignalId, Metric),
-    Remove(ChartId, SignalId),
-    Duplicate(ChartId),
-    Reorder(ChartId, isize),
-    Resize(ChartId, u8),
-    Maximize(ChartId),
-    Close(ChartId),
-}
-
 impl Charts {
     pub fn restore(
         charts: Vec<Chart>,
@@ -244,16 +84,7 @@ impl Charts {
     }
 
     fn add(&mut self, source: Source, original: Option<Trace>) {
-        self.next_id += 1;
-        self.layout.maximized = None;
-        self.layout.charts.push(Chart {
-            id: ChartId(self.next_id),
-            title: String::new(),
-            clock: source.clock,
-            height: 1,
-            solo: None,
-            traces: vec![Trace::new(source, original, Side::Left)],
-        });
+        self.layout.add(&mut self.next_id, source, original);
     }
 
     pub fn list(&self) -> &[Chart] {
@@ -432,173 +263,11 @@ impl Charts {
         original: Option<Trace>,
         to: Option<ChartId>,
     ) -> Result<(), &'static str> {
-        if let Some(to) = to {
-            let chart = self.layout.chart(to)?;
-            let side = chart.placement(&source)?;
-            let mut trace = Trace::new(source, original, side);
-            // A custom color is an explicit choice. Only palette entries step aside.
-            if let ColorKind::Palette(first) = trace.color.kind() {
-                trace.color = (0..COLOR_NAMES.len())
-                    .map(|i| TraceColor::palette(first + i))
-                    .find(|color| chart.traces.iter().all(|t| t.color != *color))
-                    .unwrap_or(trace.color);
-            }
-            chart.solo = None;
-            chart.traces.push(trace);
-            if self.layout.maximized.is_some() {
-                self.layout.maximized = Some(to);
-            }
-        } else {
-            self.add(source, original);
-        }
-        Ok(())
+        self.layout.place(&mut self.next_id, source, original, to)
     }
 
     fn apply(&mut self, edit: Edit) -> Result<(), &'static str> {
-        use Edit::*;
-        let layout = &mut self.layout;
-        match edit {
-            Rename(c, signal, name) => {
-                let name = name.trim().chars().take(80).collect();
-                if let Some(id) = signal {
-                    layout.trace(c, id)?.label = name;
-                } else {
-                    layout.chart(c)?.title = name;
-                }
-            }
-            Plot(ref s) | ToggleSignal(ref s) => {
-                if matches!(edit, Plot(_)) && self.visible(s.id) {
-                    if !self
-                        .list()
-                        .iter()
-                        .any(|c| Some(c.id) == self.maximized() && c.shows(s.id))
-                    {
-                        self.layout.maximized = None;
-                    }
-                    return Ok(());
-                }
-                let hide = matches!(edit, ToggleSignal(_)) && self.visible(s.id);
-                let mut found = false;
-                for c in &mut self.layout.charts {
-                    if let Some(t) = c.traces.iter_mut().find(|t| t.signal == s.id) {
-                        found = true;
-                        c.solo = None;
-                        t.hidden = hide;
-                    }
-                }
-                if !found {
-                    self.add(s.clone(), None);
-                } else if !hide {
-                    self.layout.maximized = None;
-                }
-            }
-            Place(source, to) => self.place(source, None, to)?,
-            Move(from, id, to) | Copy(from, id, to) => {
-                let trace = layout.trace(from, id)?.clone();
-                let source = Source {
-                    id,
-                    clock: layout.chart(from)?.clock,
-                    unit: trace.unit.clone(),
-                };
-                self.place(source, Some(trace), to)?;
-                if matches!(edit, Move(..)) {
-                    self.layout.chart(from)?.remove(id);
-                }
-            }
-            Visibility(c, id, visible) => {
-                layout.chart(c)?.solo = None;
-                layout.trace(c, id)?.hidden = !visible;
-            }
-            Toggle(c, id) => {
-                let chart = layout.chart(c)?;
-                let visible = chart.solo;
-                chart.solo = None;
-                let t = layout.trace(c, id)?;
-                t.hidden = visible.map_or(!t.hidden, |solo| solo == id);
-            }
-            Solo(c, id) => {
-                layout.trace(c, id)?;
-                let chart = layout.chart(c)?;
-                chart.solo = (chart.solo != Some(id)).then_some(id);
-            }
-            Pin(c, id, metric) => {
-                let pins = &mut layout.trace(c, id)?.pins;
-                if pins.contains(&metric) {
-                    pins.retain(|m| *m != metric);
-                } else {
-                    pins.push(metric);
-                }
-            }
-            Color(c, id, color) => layout.trace(c, id)?.color = color,
-            Remove(c, id) => layout.chart(c)?.remove(id),
-            Duplicate(id) => {
-                let mut copy = layout.chart(id)?.clone();
-                self.next_id += 1;
-                copy.id = ChartId(self.next_id);
-                layout.maximized = None;
-                layout.charts.push(copy);
-            }
-            Reorder(id, delta) => {
-                let i = layout
-                    .charts
-                    .iter()
-                    .position(|c| c.id == id)
-                    .ok_or("Chart removed")?;
-                let j = i.saturating_add_signed(delta).min(layout.charts.len() - 1);
-                layout.charts.swap(i, j);
-            }
-            Resize(id, height) => layout.chart(id)?.height = height.clamp(1, 4),
-            Maximize(id) => {
-                layout.chart(id)?;
-                layout.maximized = (layout.maximized != Some(id)).then_some(id);
-            }
-            Close(id) => layout.charts.retain(|c| c.id != id),
-        }
-        self.layout.prune();
-        Ok(())
-    }
-}
-
-impl Layout {
-    fn chart(&mut self, id: ChartId) -> Result<&mut Chart, &'static str> {
-        self.charts
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("Chart removed")
-    }
-
-    fn trace(&mut self, chart: ChartId, id: SignalId) -> Result<&mut Trace, &'static str> {
-        self.chart(chart)?
-            .traces
-            .iter_mut()
-            .find(|t| t.signal == id)
-            .ok_or("Trace removed")
-    }
-
-    fn prune(&mut self) {
-        self.charts.retain(|c| !c.traces.is_empty());
-        if !self.charts.iter().any(|c| Some(c.id) == self.maximized) {
-            self.maximized = None;
-        }
-    }
-
-    fn check_limits(&self) -> Result<(), &'static str> {
-        if self.charts.len() > 32 || self.charts.iter().map(|c| c.traces.len()).sum::<usize>() > 64
-        {
-            return Err("Remove a chart or trace first (32 charts, 64 traces per tab)");
-        }
-        let mut visible = HashSet::new();
-        for c in &self.charts {
-            for t in &c.traces {
-                if c.visible(t) {
-                    visible.insert(t.signal);
-                }
-            }
-        }
-        if visible.len() > crate::model::MAX_ROWS {
-            return Err("Hide a signal first (32 visible signals per tab)");
-        }
-        Ok(())
+        self.layout.apply(&mut self.next_id, edit)
     }
 }
 

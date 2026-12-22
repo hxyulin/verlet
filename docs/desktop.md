@@ -260,10 +260,10 @@ task waited and ran. It needs firmware built with
 ### In a recording
 
 Open an MCAP that holds a [task trace](recording.md#task-traces). Try
-[tasks.mcap](examples/tasks.mcap).
+[tasks.mcap](../crates/verlet-web/fixtures/tasks.mcap).
 
 ```sh
-cargo run -p verlet-desktop -- docs/examples/tasks.mcap
+cargo run -p verlet-desktop -- crates/verlet-web/fixtures/tasks.mcap
 ```
 
 - A file with only a trace shows the timeline and the transport.

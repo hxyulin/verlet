@@ -1,9 +1,40 @@
 //! Window chrome is neutral. Status and plot colors carry the signal.
 use crate::plot::Color;
 use rxui::{
-    ButtonVariant, Element, FontFamily, FontWeight, Theme, ThemeColor as C, ThemeSet, button,
-    column, label, rgb8, row, taffy::prelude::AlignItems,
+    ButtonVariant, Element, FontFamily, FontWeight, Icon, IntoElement, TextAlign, TextOverflow,
+    Theme, ThemeColor as C, ThemeSet, button, column, label, rgb8, row,
+    taffy::prelude::{AlignItems, JustifyContent},
 };
+use std::sync::LazyLock;
+
+fn glyph(path: &str) -> Icon {
+    Icon::from_svg_path([24., 24.], path).expect("valid built-in icon")
+}
+
+pub static SIGNAL: LazyLock<Icon> = LazyLock::new(|| glyph("M2 12h5l3-9 4 18 3-9h5"));
+pub static MEASURE: LazyLock<Icon> =
+    LazyLock::new(|| glyph("M5 19 19 5m-14 8-3 3 6 6 3-3M13 5l3-3 6 6-3 3M11 9l4 4"));
+pub static CHART: LazyLock<Icon> = LazyLock::new(|| glyph("M3 3v17h18M7 14l4-5 4 3 6-8"));
+pub static PIN: LazyLock<Icon> =
+    LazyLock::new(|| glyph("M14 3l7 7m-1-1-6 7v4L4 10h4l7-6M3 21l6-6"));
+pub static CLOCK: LazyLock<Icon> =
+    LazyLock::new(|| glyph("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2"));
+
+/// WCAG contrast ratio of two opaque linear colors, from 1 to 21.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let luminance = |[r, g, b, _]: Color| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A filled circle that marks a row.
+pub fn dot(color: impl Into<rxui::StyleColor>) -> Element {
+    row()
+        .size(8., 8.)
+        .radius(4.)
+        .background(color)
+        .flex_shrink(0.)
+}
 
 /// A count followed by a noun with a regular plural.
 pub fn count(n: u64, noun: &str) -> String {
@@ -40,10 +71,62 @@ pub fn panel() -> Element {
         .min_width(0.)
         .clip()
 }
-pub fn quiet(text: impl Into<String>) -> Element {
+/// A single-line action. RXUI centers the measured caption in the available
+/// height. Leave that height to the font, even in a shorter toolbar.
+pub fn compact_button(text: impl Into<String>) -> Element {
     button(text.into())
-        .variant(ButtonVariant::Quiet)
+        .height(26.)
+        .padding_y(0.)
         .font_size(12.)
+        .text_align(TextAlign::Center)
+        .text_overflow(TextOverflow::Ellipsis)
+}
+
+pub fn quiet(text: impl Into<String>) -> Element {
+    compact_button(text).variant(ButtonVariant::Quiet)
+}
+
+/// Keep names aligned to the start of a column even when the column grows.
+pub fn name_button(text: impl Into<String>) -> Element {
+    quiet(text)
+        .height(24.)
+        .padding_x(2.)
+        .text_align(TextAlign::Left)
+}
+
+/// A and B have narrow, equal hit targets. Reserve the full width for the glyph.
+pub fn cursor_button(label: &str, color: Color, active: bool) -> Element {
+    compact_button(label)
+        .key(format!("handle-{label}"))
+        .variant(if active {
+            ButtonVariant::Default
+        } else {
+            ButtonVariant::Quiet
+        })
+        .accessibility_checked(active)
+        .color(color)
+        .size(30., 24.)
+        .padding_x(0.)
+        .flex_shrink(0.)
+}
+
+/// A clickable row with custom content. RXUI lays its children out in a
+/// column, so center the whole block vertically and let it use the full width.
+pub fn row_button(height: f32, content: Element) -> Element {
+    button(content)
+        .variant(ButtonVariant::Quiet)
+        .height(height)
+        .padding_y(0.)
+        .justify_content(JustifyContent::CENTER)
+}
+
+/// The trace visibility button in chart legends and watch rows.
+pub fn swatch(width: f32, color: Color) -> Element {
+    row_button(24., row().size(16., 3.).radius(1.5).background(color))
+        .width(width)
+        .padding_x(0.)
+        .align_items(AlignItems::CENTER)
+        .flex_shrink(0.)
 }
 pub fn toggle(text: impl Into<String>, selected: bool) -> Element {
     let button = quiet(text)

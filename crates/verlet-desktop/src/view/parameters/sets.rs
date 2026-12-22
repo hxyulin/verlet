@@ -333,13 +333,9 @@ impl Sets {
             }
             head = head.child(rxui::tooltip(
                 cx,
-                grow(quiet(row.id))
+                grow(style::name_button(row.id))
                     .key(format!("set-row-{i}"))
-                    .padding_x(2.)
-                    .height(24.)
                     .color(C::Text)
-                    .text_align(TextAlign::Left)
-                    .text_overflow(TextOverflow::Ellipsis)
                     .accessibility_label(format!("{} {status}", row.id))
                     .accessibility_expanded(expanded)
                     .on_click(cx.listener({

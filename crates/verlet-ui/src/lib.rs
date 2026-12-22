@@ -1,9 +1,13 @@
 //! Views and calculations that the desktop and the browser both mount. Nothing
 //! here opens a probe, a daemon connection, a file or a dialog.
 
+pub mod analysis;
+pub mod board;
 pub mod chart;
+pub mod color;
 pub mod derived;
 pub mod history;
+pub mod layout;
 pub mod measure;
 pub mod plot;
 mod snapshot;

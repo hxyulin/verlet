@@ -1,7 +1,7 @@
 //! Window chrome is neutral. Status and plot colors carry the signal.
 use super::{Color, Ui};
-use crate::charts::{ColorKind, TraceColor};
-use rxui::{Icon, rgb8};
+use crate::charts::TraceColor;
+use rxui::Icon;
 use std::sync::LazyLock;
 pub(crate) use verlet_ui::style::themes;
 
@@ -12,18 +12,12 @@ pub(super) fn ink(i: usize, cx: Ui<'_, '_>) -> Color {
 
 /// Palette entries follow the appearance. A custom color stays as saved.
 pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
-    match color.kind() {
-        ColorKind::Palette(i) => ink(i, cx),
-        ColorKind::Rgb([r, g, b]) => rgb8(r, g, b),
-    }
+    color.ink(&cx.theme())
 }
 
-/// WCAG contrast ratio of two opaque linear colors, from 1 to 21.
-pub(super) fn contrast(a: Color, b: Color) -> f32 {
-    let luminance = |[r, g, b, _]: Color| 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
+pub(super) use verlet_ui::style::{
+    CHART, CLOCK, MEASURE, PIN, SIGNAL, contrast, name_button, swatch,
+};
 
 fn glyph(path: &str) -> Icon {
     Icon::from_svg_path([24., 24.], path).expect("valid built-in icon")
@@ -31,19 +25,11 @@ fn glyph(path: &str) -> Icon {
 
 pub(super) static MARK: LazyLock<Icon> =
     LazyLock::new(|| glyph("M0 6H3L8 16 16 2H19L8 22Z M13 19 22 3H24L15 21Z").fill());
-pub(super) static SIGNAL: LazyLock<Icon> = LazyLock::new(|| glyph("M2 12h5l3-9 4 18 3-9h5"));
 pub(super) static FORMULA: LazyLock<Icon> =
     LazyLock::new(|| glyph("M4 21q4 1 5-8l1-5q1-7 6-5M5 10h9m0 4 7 7m0-7-7 7"));
-pub(super) static MEASURE: LazyLock<Icon> =
-    LazyLock::new(|| glyph("M5 19 19 5m-14 8-3 3 6 6 3-3M13 5l3-3 6 6-3 3M11 9l4 4"));
-pub(super) static CHART: LazyLock<Icon> = LazyLock::new(|| glyph("M3 3v17h18M7 14l4-5 4 3 6-8"));
-pub(super) static PIN: LazyLock<Icon> =
-    LazyLock::new(|| glyph("M14 3l7 7m-1-1-6 7v4L4 10h4l7-6M3 21l6-6"));
-pub(super) static CLOCK: LazyLock<Icon> =
-    LazyLock::new(|| glyph("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2"));
 
 #[cfg(test)]
-use rxui::{Theme, ThemeColor as C};
+use rxui::{Theme, ThemeColor as C, rgb8};
 
 #[test]
 fn system_appearance_keeps_neutral_controls_and_respects_increased_contrast() {

@@ -4,7 +4,7 @@ use std::{collections::VecDeque, path::PathBuf};
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/examples")
+        .join("../verlet-web/fixtures")
         .join(name)
 }
 

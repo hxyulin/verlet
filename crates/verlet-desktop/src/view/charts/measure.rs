@@ -12,6 +12,7 @@ use rxui::{
     TextOverflow, column, modal, text_input,
 };
 use std::collections::HashMap;
+use verlet_ui::style::{cursor_button, row_button};
 
 impl Desk {
     pub(super) fn start_measure(
@@ -338,16 +339,7 @@ impl<'a> Board<'a> {
         for (i, label) in ["A", "B"].into_iter().enumerate() {
             controls = controls
                 .child(
-                    quiet(label)
-                        .key(format!("handle-{label}"))
-                        .variant(if s.active == i {
-                            ButtonVariant::Default
-                        } else {
-                            ButtonVariant::Quiet
-                        })
-                        .color(ink(i * 2, cx))
-                        .height(24.)
-                        .width(30.)
+                    cursor_button(label, ink(i * 2, cx), s.active == i)
                         .on_key_down(cx.listener(move |app, e: &KeyInput, _| {
                             if let Some(s) = &mut app.charts().selection
                                 && matches!(
@@ -508,7 +500,8 @@ impl<'a> Board<'a> {
                     let pinned = t.pins.contains(&metric);
                     let value = summary.read(metric);
                     let label = metric.label();
-                    let cell = rxui::button(
+                    let cell = row_button(
+                        45.,
                         column()
                             .fill_width()
                             .gap(3.)
@@ -520,12 +513,9 @@ impl<'a> Board<'a> {
                         "{} {label} {value}",
                         if pinned { "Unpin" } else { "Pin" }
                     ))
-                    .variant(ButtonVariant::Quiet)
                     .background(if pinned { C::RowSelected } else { C::Surface })
                     .radius(4.)
                     .padding_x(6.)
-                    .padding_y(4.)
-                    .height(45.)
                     .min_width(93.)
                     .flex_grow(1.)
                     .flex_shrink(0.)

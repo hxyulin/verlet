@@ -8,12 +8,12 @@ use super::{
 use crate::{
     chart,
     plot::{Color, Window},
-    style::{count, grow, heading, ink, line, mono, panel, small, spacer, toggle},
+    style::{count, grow, heading, ink, line, mono, panel, row_button, small, spacer, toggle},
 };
 use rxui::{
-    ButtonVariant, Element, FontWeight, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener,
-    PointerButton, PointerInput, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
-    ViewContext, WheelInput, button, column, custom, row,
+    Element, FontWeight, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener, PointerButton,
+    PointerInput, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C, ViewContext,
+    WheelInput, column, custom, row,
     taffy::prelude::{AlignItems, JustifyContent},
     text_input,
 };
@@ -37,6 +37,9 @@ const SHARE: f32 = 52.;
 const MAX_ROWS: usize = 256;
 /// Most losses labelled above the strips.
 const MAX_LOSS_LABELS: usize = 6;
+/// Height of the toolbar, the ruler, the statistics of a selected task and
+/// the readout around the rows.
+const CHROME: f32 = 116.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
@@ -319,6 +322,13 @@ impl Panel {
             .collect()
     }
 
+    /// The height that shows every listed row without scrolling.
+    pub fn height(&self) -> f32 {
+        let groups = self.lanes.as_ref().map_or(0, |lanes| lanes.groups.len());
+        let rows = self.rows().len().min(MAX_ROWS);
+        CHROME + groups as f32 * (HEIGHT + 4.) + rows as f32 * HEIGHT
+    }
+
     /// What the cursor points at: the task, the kind of span, its start,
     /// its duration and whether both ends were observed.
     pub fn readout(&self) -> Option<String> {
@@ -412,6 +422,7 @@ struct Host<'a, 'b, V: 'static> {
     drawn: Option<Option<u64>>,
     playhead: Option<u64>,
     window: Window,
+    width: f32,
 }
 
 impl<V: 'static> Host<'_, '_, V> {
@@ -448,6 +459,7 @@ impl Panel {
             drawn: None,
             playhead: self.playhead,
             window: self.window,
+            width: f32::INFINITY,
         })
     }
 
@@ -459,12 +471,24 @@ impl Panel {
         get: Get<V>,
         playhead: Option<u64>,
     ) -> Element {
+        self.view_at_width(cx, get, playhead, f32::INFINITY)
+    }
+
+    /// Fit the ruler labels to a known panel width in logical pixels.
+    pub fn view_at_width<V: 'static>(
+        &self,
+        cx: &ViewContext<'_, V>,
+        get: Get<V>,
+        playhead: Option<u64>,
+        width: f32,
+    ) -> Element {
         self.draw(Host {
             cx,
             get,
             drawn: Some(playhead),
             playhead,
             window: self.clamped(playhead),
+            width,
         })
     }
 
@@ -547,7 +571,7 @@ impl Panel {
         }
         let mut root = root
             .child(self.toolbar(&host))
-            .child(ruler(lanes, host.window))
+            .child(ruler(lanes, host.window, host.width))
             .child(list);
         let metrics = self.metrics();
         if let Some(row) = self.selected().filter(|_| !metrics.is_empty()) {
@@ -592,6 +616,7 @@ impl Panel {
         let measuring = self.measure.is_some();
         line()
             .fill_width()
+            .scroll_x()
             .flex_shrink(0.)
             .padding_x(12.)
             .padding_y(6.)
@@ -600,7 +625,11 @@ impl Panel {
                     .key("task-filter")
                     .accessibility_label("Filter tasks by name")
                     .placeholder("Filter tasks")
-                    .width(LABEL + SHARE)
+                    .width(if host.width < 600. {
+                        110.
+                    } else {
+                        LABEL + SHARE
+                    })
                     .flex_shrink(0.)
                     .on_change(host.on(|p, e: &TextChangeEvent| p.set_filter(e.value.clone()))),
             )
@@ -682,18 +711,17 @@ impl Panel {
         let row = &lanes.rows[index];
         let selected = self.selected.as_ref() == Some(&row.key());
         let label = row.label();
-        let mut name = button(
+        let mut name = row_button(
+            HEIGHT,
             small(label.clone())
+                .key(format!("task-name-{index}"))
                 .color(color)
                 .text_overflow(TextOverflow::Ellipsis),
         )
-        .variant(ButtonVariant::Quiet)
         .key(format!("task-row-{index}"))
         .width(LABEL)
-        .height(HEIGHT)
         .padding_x(4.)
         .flex_shrink(0.)
-        .justify_content(JustifyContent::FLEX_START)
         .accessibility_label(format!("Task {label}"))
         .accessibility_selected(selected)
         .on_click(host.on(move |p, _| p.select(index)));
@@ -817,18 +845,30 @@ impl Panel {
     }
 }
 
-/// Five target times above the strips, with the count of each loss.
-fn ruler(lanes: &Lanes, window: Window) -> Element {
+/// Keep the ends visible as the space for intermediate ticks shrinks.
+fn ruler(lanes: &Lanes, window: Window, width: f32) -> Element {
+    let room = width - LABEL - SHARE - 32.;
+    let divisions = if room >= 460. {
+        4
+    } else if room >= 280. {
+        2
+    } else {
+        1
+    };
     let ticks = grow(row().height(16.))
         .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=4).map(|i| mono(seconds(window.at(i as f64 / 4.))).color(C::TextMuted)));
+        .children((0..=divisions).map(|i| {
+            mono(seconds(window.at(f64::from(i) / f64::from(divisions))))
+                .color(C::TextMuted)
+                .text_overflow(TextOverflow::Ellipsis)
+        }));
     let end = window.start.saturating_add(window.span);
     let mut scale = grow(row().height(16.)).child(ticks);
     for loss in lanes
         .losses
         .iter()
         .filter(|l| l.end_us >= window.start && l.start_us <= end)
-        .take(MAX_LOSS_LABELS)
+        .take(if room >= 460. { MAX_LOSS_LABELS } else { 0 })
     {
         let x = window.x(loss.start_us.max(window.start)).min(1.);
         scale = scale.child(
@@ -1137,6 +1177,10 @@ mod tests {
         assert!(ui.element("task-metrics").unwrap().is_none());
         let strip = ui.element("task-strip-0").unwrap().unwrap().bounds;
         assert_eq!(strip.height, HEIGHT);
+        let name = ui.element("task-name-0").unwrap().unwrap().bounds;
+        let button_bounds = ui.element("task-row-0").unwrap().unwrap().bounds;
+        assert!(name.x - button_bounds.x <= 6.);
+        assert!((name.y + name.height / 2. - (strip.y + strip.height / 2.)).abs() <= 0.5);
         let at = |x: f32| [strip.x + strip.width * x, strip.y + strip.height / 2.];
         let none = Modifiers::default();
         let moved = |ui: &mut TestUi<Host>, x: f32, modifiers| {

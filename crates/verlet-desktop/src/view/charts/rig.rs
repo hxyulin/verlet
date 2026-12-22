@@ -9,14 +9,15 @@ use crate::{
     view::dot,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, ChooseEvent, ComboItem, Element, FontWeight, Icon, IntoElement,
-    Key, KeyInput, KeyboardKey, PointerButton, PointerInput, QueryEvent, TextAlign,
-    TextChangeEvent, TextOverflow, WheelInput, button, choice, column, combobox_keyed, custom,
-    icon_button, label, rgb8, row, segmented, text_input, tooltip,
+    ChoiceEvent, ChooseEvent, ComboItem, Element, FontWeight, Icon, IntoElement, Key, KeyInput,
+    KeyboardKey, PointerButton, PointerInput, QueryEvent, TextAlign, TextChangeEvent, TextOverflow,
+    WheelInput, choice, column, combobox_keyed, custom, icon_button, label, rgb8, row, segmented,
+    text_input, tooltip,
 };
 use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor};
 use verlet_desktop::derived::End;
+use verlet_ui::style::row_button;
 
 struct Pose {
     clock: Option<ClockSource>,
@@ -272,7 +273,8 @@ impl<'a> Board<'a> {
                 )
                 .child(spacer())
                 .child(small(format!("{} axis", joint.axis_name)));
-            let mut card = button(
+            let mut card = row_button(
+                72.,
                 column()
                     .fill_width()
                     .gap(3.)
@@ -280,9 +282,7 @@ impl<'a> Board<'a> {
                     .children(Role::ALL.map(|role| reading(role, &readings[role as usize]))),
             )
             .key(format!("joint-{i}"))
-            .variant(ButtonVariant::Quiet)
             .fill_width()
-            .height(72.)
             .padding_x(8.)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {

@@ -8,6 +8,7 @@ use rxui::{
     TextChangeEvent, TextOverflow, button, column, label, popover, row, text_input,
 };
 use verlet_core::{ScalarType, Type};
+use verlet_ui::style::row_button;
 
 impl Board<'_> {
     pub(super) fn trigger(
@@ -167,16 +168,20 @@ impl Board<'_> {
             choices = choices.child(choice(
                 rxui::tooltip(
                     cx,
-                    button(
+                    row_button(
+                        48.,
                         line()
                             .fill_width()
-                            .child(grow(column().gap(2.).child(name).child(small(info))))
+                            .child(grow(
+                                column()
+                                    .gap(2.)
+                                    .child(name)
+                                    .child(small(info).text_overflow(TextOverflow::Ellipsis)),
+                            ))
                             .child(small(target.unwrap_or_else(|s| s))),
                     )
                     .key(format!("place-{}", id))
-                    .variant(ButtonVariant::Quiet)
                     .fill_width()
-                    .height(48.)
                     .flex_shrink(0.)
                     .disabled(target.is_err())
                     .on_click(cx.listener(move |app, _, _| app.edit_chart(edit.clone()))),

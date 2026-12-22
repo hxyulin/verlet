@@ -10,17 +10,18 @@ use crate::{
     tracks::Tracks,
 };
 use rxui::{
-    Element, HoverEvent, IntoElement, KeyInput, KeyboardKey, PointerButton, PointerInput,
-    TextOverflow, ThemeColor as C, View, ViewContext, WheelInput, column, row,
+    Element, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener, PointerButton, PointerInput,
+    TextChangeEvent, TextOverflow, ThemeColor as C, View, ViewContext, WheelInput, column, row,
     taffy::prelude::{FlexWrap, JustifyContent},
+    text_input,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use verlet_core::{ClockSource, ScalarType, Type};
 
 /// Most traces shown at once. The palette repeats after five.
 pub const MAX_SHOWN: usize = 8;
-/// Most signals listed as toggles.
-const MAX_LISTED: usize = 256;
+/// Keep the number of controls built on every playback frame bounded.
+const PAGE_SIZE: usize = 32;
 const MIN_SPAN: u64 = 10_000;
 const MAX_SPAN: u64 = 9_999_000;
 
@@ -37,10 +38,14 @@ pub struct Feed {
 
 struct Replay {
     tracks: Rc<Tracks>,
+    filter: String,
+    matches: Vec<usize>,
+    page: usize,
     /// Track indices in the order they were added. The position picks the ink.
     shown: Vec<usize>,
-    /// Recorder elapsed time of the playhead.
-    position: u64,
+    /// Recorder elapsed time of the playhead. A host that plays the
+    /// recording sets it while it draws each frame.
+    position: Cell<u64>,
     span: u64,
 }
 
@@ -109,9 +114,12 @@ impl Viewer {
         self.hover = None;
         self.measure = None;
         self.content = Content::Replay(Replay {
+            matches: (0..tracks.tracks.len()).collect(),
+            filter: String::new(),
+            page: 0,
             tracks,
             shown,
-            position: 0,
+            position: Cell::new(0),
             span,
         });
     }
@@ -126,8 +134,12 @@ impl Viewer {
 
     /// Move the playhead to a recorder elapsed time.
     pub fn seek(&mut self, us: u64) {
-        if let Content::Replay(r) = &mut self.content {
-            r.position = us.min(r.tracks.recording.duration_us());
+        self.place(us);
+    }
+
+    fn place(&self, us: u64) {
+        if let Content::Replay(r) = &self.content {
+            r.position.set(us.min(r.tracks.recording.duration_us()));
         }
     }
 
@@ -215,7 +227,7 @@ impl Viewer {
                     let track = &r.tracks.tracks[index];
                     let clock = r.tracks.clock(track);
                     let unit = unit(&track.descriptor);
-                    let (window, playhead) = r.tracks.window(clock, r.position, r.span);
+                    let (window, playhead) = r.tracks.window(clock, r.position.get(), r.span);
                     let trace = Trace {
                         label: track.label.clone(),
                         data: History::Raw(r.tracks.history(track, window)),
@@ -406,17 +418,113 @@ fn reading<'h>(data: &'h History, group: &Group, at: Option<u64>) -> Option<Even
     }
 }
 
-type Ui<'a, 'b> = &'a ViewContext<'b, Viewer>;
+/// Finds the workspace in the view that mounts it. `None` drops the event,
+/// for a listener that outlives its workspace.
+pub type Get<V> = fn(&mut V) -> Option<&mut Viewer>;
+
+/// The host view while one frame is built.
+struct Host<'a, 'b, V: 'static> {
+    cx: &'a ViewContext<'b, V>,
+    get: Get<V>,
+}
+
+impl<V: 'static> Host<'_, '_, V> {
+    fn on<E: 'static>(&self, act: impl Fn(&mut Viewer, &E) + 'static) -> Listener<E> {
+        let get = self.get;
+        self.cx.listener(move |host: &mut V, event: &E, _| {
+            if let Some(viewer) = get(host) {
+                act(viewer, event);
+            }
+        })
+    }
+}
+
+type Ui<'a, 'b, 'c, V> = &'a Host<'b, 'c, V>;
 
 impl Viewer {
-    fn signals(&self, cx: Ui<'_, '_>, replay: &Replay) -> Element {
-        let theme = cx.theme();
+    /// The workspace as an element of the host view `V`, with the playhead
+    /// that [`seek`](Self::seek) set.
+    pub fn view<V: 'static>(&self, cx: &ViewContext<'_, V>, get: Get<V>) -> Element {
+        self.draw(&Host { cx, get })
+    }
+
+    /// The workspace with a playhead that the host computes on each frame,
+    /// such as the position of a recording that is playing. Listeners read
+    /// the recording at this playhead.
+    pub fn view_at<V: 'static>(
+        &self,
+        cx: &ViewContext<'_, V>,
+        get: Get<V>,
+        position: u64,
+    ) -> Element {
+        self.place(position);
+        self.draw(&Host { cx, get })
+    }
+
+    fn filter_signals(&mut self, filter: String) {
+        if let Content::Replay(r) = &mut self.content {
+            let query = filter.trim().to_lowercase();
+            r.matches = r
+                .tracks
+                .tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, track)| track.matches(&query).then_some(i))
+                .collect();
+            r.filter = filter;
+            r.page = 0;
+        }
+    }
+
+    fn signal_page(&mut self, page: usize) {
+        if let Content::Replay(r) = &mut self.content {
+            r.page = page.min(r.matches.len().saturating_sub(1) / PAGE_SIZE);
+        }
+    }
+
+    fn signals<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, replay: &Replay) -> Element {
+        let theme = cx.cx.theme();
         let tracks = &replay.tracks.tracks;
         let mut list = line()
             .gap(4.)
             .layout(|style| style.flex_wrap = FlexWrap::Wrap);
-        let listed = |i: usize| i < MAX_LISTED || replay.shown.contains(&i);
-        for (i, track) in tracks.iter().enumerate().filter(|(i, _)| listed(*i)) {
+        if tracks.len() > PAGE_SIZE {
+            list = list.child(
+                text_input(replay.filter.clone())
+                    .key("signal-filter")
+                    .accessibility_label("Filter signals by name")
+                    .placeholder("Filter signals")
+                    .width(158.)
+                    .on_change(
+                        cx.on(|app, e: &TextChangeEvent| app.filter_signals(e.value.clone())),
+                    ),
+            );
+            let pages = replay.matches.len().div_ceil(PAGE_SIZE);
+            let page = replay.page;
+            if pages == 0 {
+                list = list.child(small("No matching signals"));
+            } else if pages > 1 {
+                list = list
+                    .child(
+                        toggle("Previous", false)
+                            .key("signals-prev")
+                            .disabled(page == 0)
+                            .on_click(cx.on(move |app, _| app.signal_page(page.saturating_sub(1)))),
+                    )
+                    .child(small(format!("{} / {pages}", page + 1)))
+                    .child(
+                        toggle("Next", false)
+                            .key("signals-next")
+                            .disabled(page + 1 == pages)
+                            .on_click(cx.on(move |app, _| app.signal_page(page + 1))),
+                    );
+            }
+        }
+        for &i in replay.matches[replay.page * PAGE_SIZE..]
+            .iter()
+            .take(PAGE_SIZE)
+        {
+            let track = &tracks[i];
             let position = replay.shown.iter().position(|&t| t == i);
             let mut chip = toggle(track.label.clone(), position.is_some())
                 .key(format!("signal-{i}"))
@@ -428,20 +536,16 @@ impl Viewer {
                     track.name
                 ))
                 .disabled(position.is_none() && replay.shown.len() >= MAX_SHOWN)
-                .on_click(cx.listener(move |app, _, _| app.toggle(i)));
+                .on_click(cx.on(move |app, _| app.toggle(i)));
             if let Some(position) = position {
                 chip = chip.color(ink(position, &theme));
             }
             list = list.child(chip);
         }
-        let hidden = tracks.len() - (0..tracks.len()).filter(|&i| listed(i)).count();
-        if hidden > 0 {
-            list = list.child(small(format!("{hidden} more not listed")));
-        }
         grow(list)
     }
 
-    fn toolbar(&self, cx: Ui<'_, '_>) -> Element {
+    fn toolbar<V: 'static>(&self, cx: Ui<'_, '_, '_, V>) -> Element {
         let measuring = self.measure.is_some();
         let mut bar = line()
             .fill_width()
@@ -461,12 +565,12 @@ impl Viewer {
             toggle(if measuring { "Done" } else { "Measure" }, measuring)
                 .key("measure")
                 .flex_shrink(0.)
-                .on_click(cx.listener(|app, _, _| app.toggle_measure())),
+                .on_click(cx.on(|app, _| app.toggle_measure())),
         )
     }
 
-    fn strip(&self, cx: Ui<'_, '_>, m: Measure) -> Element {
-        let theme = cx.theme();
+    fn strip<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, m: Measure) -> Element {
+        let theme = cx.cx.theme();
         let inks: Vec<_> = self
             .groups()
             .into_iter()
@@ -515,8 +619,8 @@ impl Viewer {
         strip
     }
 
-    fn chart(&self, cx: Ui<'_, '_>, index: usize, group: &Group) -> Element {
-        let theme = cx.theme();
+    fn chart<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, index: usize, group: &Group) -> Element {
+        let theme = cx.cx.theme();
         let (clock, window) = (group.clock, group.window);
         let measuring = self.measures(clock);
         let hover = self.hover.filter(|(c, _)| *c == clock).map(|(_, x)| x);
@@ -603,7 +707,7 @@ impl Viewer {
                 .accessibility_role(rxui::SemanticRole::Image)
                 .accessibility_label(format!("{title} over time"))
                 .accessibility_description(description)
-                .on_key_down(cx.listener(|app, e: &KeyInput, _| match e.event.key {
+                .on_key_down(cx.on(|app, e: &KeyInput| match e.event.key {
                     KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight if app.measure.is_some() => {
                         app.step(e.event.key == KeyboardKey::ArrowRight);
                         e.prevent_default();
@@ -614,23 +718,23 @@ impl Viewer {
                     }
                     _ => {}
                 }))
-                .on_pointer_move(cx.listener(move |app, e: &PointerInput, _| {
+                .on_pointer_move(cx.on(move |app, e: &PointerInput| {
                     let x = chart::fraction(e);
                     app.hover = Some((clock, x));
                     app.drag_to(clock, window.at(x));
                 }))
-                .on_hover(cx.listener(|app, e: &HoverEvent, _| {
+                .on_hover(cx.on(|app, e: &HoverEvent| {
                     if !e.hovered {
                         app.hover = None;
                     }
                 }))
-                .on_wheel(cx.listener(|app, e: &WheelInput, _| {
+                .on_wheel(cx.on(|app, e: &WheelInput| {
                     if e.delta[1] != 0. && matches!(app.content, Content::Replay(_)) {
                         app.zoom((f64::from(e.delta[1]) * 0.005).exp());
                         e.prevent_default();
                     }
                 }))
-                .on_pointer_down(cx.listener(move |app, e: &PointerInput, _| {
+                .on_pointer_down(cx.on(move |app, e: &PointerInput| {
                     if e.button != Some(PointerButton::Primary) {
                         return;
                     }
@@ -643,8 +747,8 @@ impl Viewer {
                         app.press(clock, us);
                     }
                 }))
-                .on_pointer_up(cx.listener(|app, _, _| app.release()))
-                .on_pointer_cancel(cx.listener(|app, _, _| app.release()))
+                .on_pointer_up(cx.on(|app, _| app.release()))
+                .on_pointer_cancel(cx.on(|app, _| app.release()))
         });
         let header = line()
             .fill_width()
@@ -671,7 +775,12 @@ impl Viewer {
 
 impl View for Viewer {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
-        let cx = &*cx;
+        Viewer::view(self, &*cx, |viewer| Some(viewer))
+    }
+}
+
+impl Viewer {
+    fn draw<V: 'static>(&self, cx: Ui<'_, '_, '_, V>) -> Element {
         let groups = self.groups();
         let mut root = panel().background(C::Background);
         if !matches!(self.content, Content::Empty) {
@@ -719,6 +828,33 @@ mod tests {
         let mut viewer = Viewer::default();
         viewer.open(Rc::new(recording()));
         viewer
+    }
+
+    #[test]
+    fn filtering_reaches_late_signals_and_preserves_the_selection() {
+        let mut tracks = recording();
+        while tracks.tracks.len() < 260 {
+            tracks
+                .tracks
+                .extend(Tracks::new(tracks.recording.clone()).unwrap().tracks);
+        }
+        tracks.tracks[259].name = "Late.encoder".into();
+        let mut viewer = Viewer::default();
+        viewer.open(Rc::new(tracks));
+        viewer.signal_page(8);
+        let Content::Replay(r) = &viewer.content else {
+            unreachable!()
+        };
+        assert!(r.matches[r.page * PAGE_SIZE..].contains(&259));
+        viewer.filter_signals(" ENCODER ".into());
+        let Content::Replay(r) = &viewer.content else {
+            unreachable!()
+        };
+        assert_eq!(r.page, 0);
+        assert_eq!(r.matches, [259]);
+        viewer.toggle(259);
+        viewer.filter_signals(String::new());
+        assert_eq!(viewer.shown(), [0, 1, 259]);
     }
 
     fn at(viewer: &Viewer, event: usize) -> u64 {

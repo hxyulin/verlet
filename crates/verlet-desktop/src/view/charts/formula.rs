@@ -17,6 +17,7 @@ use rxui::{
 use std::sync::Arc;
 use verlet_core::{ScalarType, Type};
 use verlet_desktop::derived::Kind;
+use verlet_ui::style::row_button;
 
 pub(super) fn reference(key: &str) -> String {
     if key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -495,7 +496,8 @@ impl Editor {
         {
             let token = reference(key);
             list = list.child(
-                rxui::button(
+                row_button(
+                    42.,
                     column()
                         .fill_width()
                         .gap(2.)
@@ -506,12 +508,9 @@ impl Editor {
                         )
                         .child(small(path.clone()).text_overflow(TextOverflow::Ellipsis)),
                 )
-                .variant(ButtonVariant::Quiet)
                 .key(format!("insert-{key}"))
                 .fill_width()
-                .height(42.)
                 .padding_x(6.)
-                .padding_y(3.)
                 .flex_shrink(0.)
                 .on_click(cx.listener(move |app, _, cx| {
                     app.change_formula(|d| d.draft.expression.push_str(&token), cx);

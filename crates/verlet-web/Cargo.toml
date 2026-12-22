@@ -17,11 +17,15 @@ verlet-recording.workspace = true
 verlet-ui.workspace = true
 verlet-wire.workspace = true
 prost.workspace = true
+rxui = { workspace = true, features = ["rendering"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rxui = { workspace = true, features = ["web"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+
+[dev-dependencies]
+pollster = "0.4"
 
 [lints]
 workspace = true

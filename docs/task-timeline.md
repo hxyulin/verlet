@@ -227,9 +227,9 @@ The second command renders the timeline off screen and drives pan, zoom,
 selection and measurement through RXUI input. It needs a GPU and system
 fonts. Set `VERLET_UI_DUMP` to a path to keep the frame as raw RGBA.
 
-[tasks.mcap](examples/tasks.mcap) holds one second of four tasks on two
+[tasks.mcap](../crates/verlet-web/fixtures/tasks.mcap) holds one second of four tasks on two
 executors, with deadline misses, a restarting task, a task with no label
-and one loss of 27 events. [tasks-and-watches.mcap](examples/tasks-and-watches.mcap)
+and one loss of 27 events. [tasks-and-watches.mcap](../crates/verlet-web/fixtures/tasks-and-watches.mcap)
 adds a 50 Hz watch of one signal.
 
 ### Not implemented

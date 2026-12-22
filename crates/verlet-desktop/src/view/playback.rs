@@ -12,7 +12,7 @@ use rxui::{
     TextOverflow, button, choice, column, label, segmented, slider, text_input,
 };
 use std::time::Instant;
-use verlet_ui::style::count;
+use verlet_ui::style::{compact_button, count, row_button};
 
 fn seconds(us: u64) -> String {
     format!("{}.{:03}", us / 1_000_000, (us / 1000) % 1000)
@@ -116,7 +116,8 @@ impl Playback {
         {
             let s = &self.recording.streams()[t.stream];
             let visible = self.charts.visible(SignalId::Raw(i));
-            let mut row = button(
+            let mut row = row_button(
+                40.,
                 line()
                     .child(dot(if visible {
                         ink(i, cx)
@@ -131,16 +132,17 @@ impl Playback {
                                     .font_size(13.)
                                     .text_overflow(TextOverflow::Ellipsis),
                             )
-                            .child(small(format!(
-                                "{}   ·   {} Hz   ·   {}",
-                                t.descriptor.ty, s.rate_hz, s.binding
-                            ))),
+                            .child(
+                                small(format!(
+                                    "{}   ·   {} Hz   ·   {}",
+                                    t.descriptor.ty, s.rate_hz, s.binding
+                                ))
+                                .text_overflow(TextOverflow::Ellipsis),
+                            ),
                     )),
             )
-            .variant(ButtonVariant::Quiet)
             .key(format!("track-{i}"))
             .fill_width()
-            .height(40.)
             .flex_shrink(0.)
             .on_click(cx.listener(move |app, _, _| {
                 let source = app.playback().source(i);
@@ -191,7 +193,7 @@ impl Playback {
                     })),
             )
             .child(
-                button(if playing { "Pause" } else { "Play" })
+                compact_button(if playing { "Pause" } else { "Play" })
                     .key("play")
                     .width(76.)
                     .variant(ButtonVariant::Primary)

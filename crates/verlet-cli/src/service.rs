@@ -69,7 +69,7 @@ fn running() -> Result<Option<Client>, CliError> {
     Ok(Client::connect(&Endpoint::from_env())?)
 }
 
-fn open(id: SessionId) -> Result<verlet_daemon::Session, CliError> {
+pub(super) fn open(id: SessionId) -> Result<verlet_daemon::Session, CliError> {
     match running()? {
         Some(client) => Ok(client.open(id)?),
         None => Err(running_without(id)),
@@ -128,6 +128,43 @@ pub(super) fn detach(id: SessionId, json: bool, out: &mut impl Write) -> Result<
             "{}",
             json!({"session": id.to_string(), "detached": true})
         )?;
+    }
+    Ok(())
+}
+
+pub(super) fn capabilities(
+    id: SessionId,
+    check: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let session = open(id)?;
+    let entries: Vec<_> = session.discovery().collect();
+    super::capabilities(out, &session.target().id, &entries, json)?;
+    if check {
+        super::check(&entries)?;
+    }
+    Ok(())
+}
+
+pub(super) fn add_signals(
+    id: SessionId,
+    signals: &[verlet_core::probe::MemorySignal],
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    open(id)?.add_probe_signals(signals)?;
+    if json {
+        let ids = signals.iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
+        writeln!(
+            out,
+            "{}",
+            json!({"session": id.to_string(), "signals": ids})
+        )?;
+    } else {
+        for s in signals {
+            writeln!(out, "{}", s.id)?;
+        }
     }
     Ok(())
 }

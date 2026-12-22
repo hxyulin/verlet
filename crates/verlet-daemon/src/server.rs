@@ -17,6 +17,9 @@ use verlet_recording::wire;
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
+mod operations;
+pub(super) const MAX_RESOURCES: usize = 256;
+
 /// Catalog snapshots one connection may hold.
 pub(super) const MAX_HANDLES: usize = 64;
 /// Watches one connection may hold.
@@ -80,6 +83,7 @@ struct Attachment {
 #[derive(Default)]
 struct State {
     sessions: BTreeMap<u64, Attachment>,
+    jobs: crate::jobs::Jobs,
     next_session: u64,
     next_connection: u64,
     connections: usize,
@@ -237,7 +241,14 @@ impl Server {
 
     /// Refuse new work, close every attachment and join the acquisition workers.
     pub fn shutdown(&self) {
-        self.shared.lock().stopped = true;
+        let writers = {
+            let mut state = self.shared.lock();
+            state.stopped = true;
+            state.jobs.stopping(None)
+        };
+        for writer in writers {
+            let _ = writer.status(true);
+        }
         let _ = self.shared.runtime.shutdown();
     }
 }
@@ -285,7 +296,10 @@ impl Shared {
             return true;
         }
         let state = self.lock();
-        state.connections == 0 && state.sessions.is_empty() && state.attaching == 0
+        state.connections == 0
+            && state.sessions.is_empty()
+            && state.attaching == 0
+            && !state.jobs.active()
     }
 
     /// Publish an attachment unless its administrator has already gone.
@@ -338,6 +352,12 @@ impl Shared {
         match target {
             pb::attach::Target::Mock(mock) => {
                 #[cfg(feature = "mock")]
+                if mock.name == "pi-demo" {
+                    return Ok(self
+                        .runtime
+                        .attach_mock(verlet_core::demo::tuning_target()?)?);
+                }
+                #[cfg(feature = "mock")]
                 if mock.name == "demo" {
                     return Ok(self.runtime.attach_mock(verlet_core::demo::target()?)?);
                 }
@@ -368,6 +388,8 @@ fn unknown(id: SessionId) -> Error {
 
 #[derive(Default)]
 struct ConnState {
+    resources: BTreeMap<u64, operations::Resource>,
+    next_resource: u64,
     handles: BTreeMap<u64, verlet_core::Session>,
     next_handle: u64,
     watches: BTreeMap<u64, ActiveWatch>,
@@ -420,6 +442,9 @@ impl Drop for Guard {
             orphans
         };
         for id in orphans {
+            // Never wait for disk I/O on the connection task. The idle check
+            // and shutdown both account for writers still flushing an MCAP.
+            conn.shared.lock().jobs.stopping(Some(id));
             let _ = conn.shared.runtime.detach(id);
         }
     }
@@ -477,7 +502,12 @@ where
                     let control = control.clone();
                     // A dropped handle has no caller to retry a busy reply.
                     // Finish releases in wire order before accepting more opens.
-                    if matches!(body, request::Body::Close(_) | request::Body::Unwatch(_)) {
+                    if matches!(
+                        body,
+                        request::Body::Close(_)
+                            | request::Body::Unwatch(_)
+                            | request::Body::Release(_)
+                    ) {
                         run_request(id, control, move |out| conn.handle(id, body, out)).await;
                         continue;
                     }
@@ -672,19 +702,69 @@ impl Conn {
                 drop(closed);
                 Ok(reply::Body::Done(pb::Done {}))
             }
+            B::StartRecording(r) => self.session(r.handle).and_then(|session| {
+                let job = {
+                    let mut state = self.shared.lock();
+                    let core = session.id().expect("managed session");
+                    if state.stopped || !state.sessions.values().any(|a| a.core == core) {
+                        return Err(Error::new("disconnected", "session is closing"));
+                    }
+                    state.jobs.start(session, r)?
+                };
+                job.status(false).map(reply::Body::Recording)
+            }),
+            B::Recordings(r) => self.session(r.handle).and_then(|session| {
+                let core = session.id().expect("managed session");
+                let jobs = if let Some(id) = r.job {
+                    let job = self.shared.lock().jobs.find(core, &id)?;
+                    vec![job.status(false)?]
+                } else {
+                    self.shared.lock().jobs.list(core)
+                };
+                Ok(reply::Body::Recordings(pb::RecordingList { jobs }))
+            }),
+            B::StopRecording(r) => self.session(r.handle).and_then(|session| {
+                let core = session.id().expect("managed session");
+                let job = self.shared.lock().jobs.find(core, &r.job)?;
+                job.status(true).map(reply::Body::Recording)
+            }),
+            B::AddProbeSignals(a) => self.session(a.handle).and_then(|session| {
+                let id = session
+                    .id()
+                    .ok_or_else(|| Error::invalid("expected a managed session"))?;
+                let signals = convert::parse_signals(a.signals)?;
+                self.shared.runtime.add_probe_signals(id, signals)?;
+                Ok(reply::Body::Done(pb::Done {}))
+            }),
             B::Diagnostics(c) => self.session(c.handle).and_then(|session| {
                 let stats = session
                     .probe_diagnostics()
                     .ok_or_else(|| Error::invalid("diagnostics require a live SWD session"))?;
                 Ok(reply::Body::Diagnostics(convert::diagnostics(stats)))
             }),
-            B::Catalog(c) => self.session(c.handle).map(|session| {
-                reply::Body::Catalog(pb::Catalog {
-                    capabilities: session
-                        .discovery()
-                        .map(|(cap, bindings)| convert::capability(cap, bindings))
-                        .collect(),
-                })
+            B::Catalog(c) => self.session(c.handle).and_then(|session| {
+                // A snapshot can span many add-signals requests. Leave room for
+                // the envelope, request ID, continuation and length prefixes.
+                let mut remaining = frame::MAX_MESSAGE - 64;
+                let offset = c.offset.unwrap_or(0) as usize;
+                let mut page = pb::Catalog::default();
+                for (cap, bindings) in session.discovery().skip(offset) {
+                    let row = convert::capability(cap, bindings);
+                    let bytes = prost::encoding::message::encoded_len(1, &row);
+                    if bytes > remaining {
+                        if page.capabilities.is_empty() || c.offset.is_none() {
+                            return Err(Error::new(
+                                "catalog_too_large",
+                                "catalog does not fit a single reply",
+                            ));
+                        }
+                        page.next = Some((offset + page.capabilities.len()) as u32);
+                        break;
+                    }
+                    remaining -= bytes;
+                    page.capabilities.push(row);
+                }
+                Ok(reply::Body::Catalog(page))
             }),
             B::Read(r) => self.session(r.handle).and_then(|session| {
                 let selection = wire::selection(r.selection)
@@ -708,6 +788,18 @@ impl Conn {
                         .collect(),
                 }))
             }),
+            B::Write(call) => self.write(call),
+            B::Invoke(call) => self.invoke(call),
+            B::Replace(edit) => self.replace(edit),
+            B::Parameter(read) => self.read_parameter(read),
+            B::Permit(_) => self.issue_permit(),
+            B::Journal(open) => self.open_journal(open.handle),
+            B::PollJournal(resource) => self.poll_journal(resource.id),
+            B::Release(resource) => {
+                let released = self.lock().resources.remove(&resource.id);
+                drop(released);
+                Ok(reply::Body::Done(pb::Done {}))
+            }
             B::Unwatch(u) => {
                 let stopped = self.lock().watches.remove(&u.watch);
                 drop(stopped);
@@ -825,6 +917,10 @@ impl Conn {
             }
             state.sessions.remove(&number).expect("present").core
         };
+        let writers = self.shared.lock().jobs.stopping(Some(core));
+        for writer in writers {
+            let _ = writer.status(true);
+        }
         // The runtime may already have retired a session that lost its device.
         let _ = self.shared.runtime.detach(core);
         Ok(())

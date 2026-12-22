@@ -89,6 +89,8 @@ pub mod probe;
 mod provider;
 mod runtime;
 mod schema;
+#[cfg(any(feature = "elf", feature = "probe-rs"))]
+mod sdk_storage;
 mod session;
 mod subscription;
 mod target;

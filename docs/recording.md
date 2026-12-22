@@ -28,6 +28,52 @@ The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.
 
+## Record a shared session
+
+With `--session`, `record` starts a background job on the daemon. It returns
+once the daemon creates the file and writes the stream declarations. The
+command can exit while the daemon continues capturing. A second terminal can
+inspect or stop the same job.
+
+```sh
+# With the mock feature enabled
+session=$(verlet --mock attach)
+verlet record motor.state --select speed --session "$session" --rate 100 -o speed.mcap --json
+verlet recordings --session "$session"
+job=...  # Use the job ID printed above
+verlet recordings --session "$session" --status "$job" --json
+verlet recordings --session "$session" --stop "$job" --json
+verlet replay speed.mcap --instant --jsonl --count 5
+verlet detach "$session"
+```
+
+On a board, use the session ID and capabilities from
+[`verlet attach`](guide.md#share-a-session-between-cli-processes). The CLI
+resolves the output path against its own working directory. The daemon
+accepts absolute UTF-8 paths up to 4096 bytes and never replaces a file.
+If the start reply is lost, list jobs and check the path before retrying.
+
+`--count` still limits each stream separately. Otherwise stop a job with
+`--stop`, which waits for the writer to finish. Repeating a stop returns
+the same result while the daemon retains it. Detaching the session or
+shutting down the daemon also finalizes active files. A job has the same
+access and lifetime as its attachment. A private session requires its
+token on another connection. The daemon stops jobs when the administrator
+of a nonpersistent attachment disconnects.
+
+`recordings --json` returns an array in start order. Start, status and stop
+return a single object. Each includes the session and job IDs, absolute
+file path, stream count, decimal-string sample and missing totals and a
+`state` of `running`, `complete` or `failed`. Check that state before replay.
+A failed job also has `error.code` and `error.message`. The same
+[recording limits](#limits-and-failure-handling) apply to all writers. A limit or source
+failure can leave a playable file with a terminal diagnostic.
+
+The daemon allows eight simultaneous writers and up to 64 streams per job.
+It retains 64 job entries across sessions, evicting the oldest finished
+entry first. Files remain in place. In Rust, use the daemon session's
+`start_recording`, `recordings`, `recording` and `stop_recording` methods.
+
 ## Recorded writes
 
 A capture records ordinary and [checked](parameter-tuning.md#what-can-be-edited)

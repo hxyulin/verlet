@@ -809,3 +809,319 @@ fn swd_attachments_preserve_guard_conditions_across_the_socket() {
     assert!(matches!(watch.recv_timeout(WAIT).unwrap(),
         Receive::Event(WatchEvent::Gap { reason: verlet_core::GapReason::Source(s), .. }) if s == "inactive_variant"));
 }
+
+fn record_stream(capability: &str) -> verlet_recording::Request {
+    verlet_recording::Request {
+        id: id(capability),
+        selection: Vec::new(),
+        options: WatchOptions::new(100),
+        origin_json: None,
+    }
+}
+
+fn recording_path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("verlet-{}.mcap", verlet_daemon::Uuid::new_v4()))
+}
+
+#[test]
+fn recording_jobs_are_attachment_scoped_and_capture_other_clients_writes() {
+    use verlet_core::{Capability, Descriptor, MockHandlers, Operation, ScalarType, Signature};
+    use verlet_daemon::RecordingState;
+
+    let host = Host::new(Limits::default());
+    let mut target = counting(&Arc::new(AtomicUsize::default()));
+    target
+        .add_capability(
+            Capability::new(
+                id("gain"),
+                vec![],
+                vec![Signature::Write(Descriptor::scalar(ScalarType::U64))],
+            ),
+            &[Operation::Write],
+            MockHandlers::default().write(|_| Ok(())),
+        )
+        .unwrap();
+    let (session, token) = host.server.attach_mock(target, Access::Private).unwrap();
+    let first = host.client();
+    let second = host.client();
+    let another = second.attach(Attach::Demo, Access::User, true).unwrap();
+    let file = recording_path();
+    let job = first
+        .open_with(session, token)
+        .unwrap()
+        .start_recording(&file, [record_stream("ticks")], None)
+        .unwrap();
+    drop(first);
+    assert_eq!(job.state, RecordingState::Running);
+    assert_eq!(code(second.open(session)), "unknown_session");
+    let unrelated = second.open(another.id).unwrap();
+    assert!(unrelated.recordings().unwrap().is_empty());
+    assert_eq!(code(unrelated.recording(job.id)), "unknown_recording");
+    assert_eq!(code(unrelated.stop_recording(job.id)), "unknown_recording");
+
+    let authorized = second.open_with(session, token).unwrap();
+    assert_eq!(authorized.recordings().unwrap()[0].id, job.id);
+    authorized.write(&id("gain"), Value::U64(u64::MAX)).unwrap();
+    let done = authorized.stop_recording(job.id).unwrap();
+    assert_eq!(done.state, RecordingState::Complete);
+    assert_eq!(authorized.stop_recording(job.id).unwrap(), done);
+    let recording = verlet_recording::Recording::open(&file).unwrap();
+    assert_eq!(recording.changes().len(), 1);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn recording_jobs_finalize_on_detach_and_shutdown_and_limit_concurrent_writers() {
+    let host = Host::new(Limits::default());
+    let client = host.client();
+    let a = client.attach(Attach::Demo, Access::User, true).unwrap();
+    let session = client.open(a.id).unwrap();
+    let files: Vec<_> = (0..8).map(|_| recording_path()).collect();
+    for path in &files {
+        session
+            .start_recording(path, [record_stream("sim.counter")], None)
+            .unwrap();
+    }
+    let extra = recording_path();
+    assert_eq!(
+        code(session.start_recording(&extra, [record_stream("sim.counter")], None)),
+        "busy"
+    );
+    assert!(!extra.exists());
+    client.detach(a.id).unwrap();
+    for path in files {
+        assert_eq!(
+            verlet_recording::Recording::open(&path)
+                .unwrap()
+                .streams()
+                .len(),
+            1
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    let b = client.attach(Attach::Demo, Access::User, true).unwrap();
+    client
+        .open(b.id)
+        .unwrap()
+        .start_recording(&extra, [record_stream("sim.speed")], None)
+        .unwrap();
+    host.server.shutdown();
+    assert_eq!(
+        verlet_recording::Recording::open(&extra)
+            .unwrap()
+            .streams()
+            .len(),
+        1
+    );
+    std::fs::remove_file(extra).unwrap();
+}
+
+#[test]
+fn probe_catalog_additions_are_atomic_and_keep_old_cursors() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let attached = client
+        .attach(
+            swd("1209:4853:daemon-add", "STM32H723VG"),
+            Access::Private,
+            false,
+        )
+        .unwrap();
+    let old = client.open(attached.id).unwrap();
+    let mut watch = old
+        .watch_with(&id("drive.speed"), &[], WatchOptions::new(50))
+        .unwrap();
+    let other = host.client();
+    assert_eq!(code(other.open(attached.id)), "unknown_session");
+    let handle = other.open_with(attached.id, attached.token).unwrap();
+    let extra = MemorySignal {
+        id: id("drive.ticks"),
+        read: MemoryRead::at(0x2400_0008, MemoryType::U32),
+        unit: None,
+        max_rate_hz: Some(100),
+    };
+    let mut conflict = extra.clone();
+    conflict.id = id("drive.speed");
+    assert!(
+        handle
+            .add_probe_signals(&[extra.clone(), conflict])
+            .is_err()
+    );
+    assert_eq!(client.open(attached.id).unwrap().discovery().count(), 2);
+    handle
+        .add_probe_signals(std::slice::from_ref(&extra))
+        .unwrap();
+    handle
+        .add_probe_signals(std::slice::from_ref(&extra))
+        .unwrap();
+    assert_eq!(old.discovery().count(), 2);
+    assert!(old.read(&extra.id).is_err());
+    let latest = client.open(attached.id).unwrap();
+    assert_eq!(latest.discovery().count(), 3);
+    assert_eq!(
+        latest.read(&extra.id).unwrap().reading().value,
+        Value::U32(0)
+    );
+    assert!(matches!(
+        watch.recv_timeout(WAIT).unwrap(),
+        Receive::Event(_)
+    ));
+}
+
+#[test]
+fn sdk_layout_rejects_invalid_wire_routes_before_attach() {
+    use verlet_core::{Capability, Descriptor, Role, ScalarType, Signature, probe::SdkSignal};
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let f = Descriptor::scalar(ScalarType::F32);
+    let gain = SdkSignal {
+        capability: Capability::new(
+            id("pid.kp"),
+            vec![Role::Parameter],
+            vec![Signature::Read(f.clone()), Signature::Write(f)],
+        ),
+        ty: MemoryType::F32,
+        address: 0x2400_0000,
+        direct: false,
+        mailbox: Some(0x2400_1000),
+        identity: None,
+    };
+    let attach = |signal| {
+        client.attach(
+            Attach::Sdk(Swd {
+                target: "test".parse().unwrap(),
+                chip: "STM32H723VG".into(),
+                probe: "1209:4853:daemon-sdk".parse().unwrap(),
+                speed: SwdSpeed::Auto,
+                mode: AttachMode::MemAp,
+                signals: vec![signal],
+            }),
+            Access::Private,
+            false,
+        )
+    };
+    for mailbox in [
+        None,
+        Some(0x2400_0008),
+        Some(0x2400_1001),
+        Some(u64::MAX - 3),
+        Some(0x0800_0000),
+    ] {
+        assert_eq!(
+            code(attach(SdkSignal {
+                mailbox,
+                ..gain.clone()
+            })),
+            "invalid_metadata"
+        );
+    }
+    assert_eq!(
+        code(attach(SdkSignal {
+            direct: true,
+            ..gain.clone()
+        })),
+        "invalid_metadata"
+    );
+    assert_eq!(
+        code(attach(SdkSignal {
+            ty: MemoryType::U32,
+            ..gain.clone()
+        })),
+        "invalid_metadata"
+    );
+    let attached = attach(gain).unwrap();
+    let session = client.open(attached.id).unwrap();
+    assert!(
+        session
+            .discovery()
+            .next()
+            .unwrap()
+            .1
+            .iter()
+            .any(|b| b.id.as_str() == "swd-parameter")
+    );
+    // FakeProbe has RAM, but no running firmware mailbox.
+    assert!(
+        session
+            .write_checked(&id("pid.kp"), &Value::F32(0.), Value::F32(1.))
+            .is_err()
+    );
+    assert_eq!(
+        session.read(&id("pid.kp")).unwrap().reading().value,
+        Value::F32(0.)
+    );
+}
+
+#[path = "daemon/operations.rs"]
+mod operations;
+
+#[test]
+fn recording_jobs_report_source_failures_and_save_the_diagnostic() {
+    use verlet_daemon::RecordingState;
+    let host = Host::new(Limits::default());
+    let mut target = MockTarget::new("broken".parse().unwrap());
+    target
+        .add_signal(MockSignal::try_u64(id("ticks"), Unit::Count, |_| {
+            Err(verlet_core::SourceError::Failed("sensor offline".into()))
+        }))
+        .unwrap();
+    let (sid, _) = host.server.attach_mock(target, Access::User).unwrap();
+    let session = host.client().open(sid).unwrap();
+    let file = recording_path();
+    let mut job = session
+        .start_recording(&file, [record_stream("ticks")], None)
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while job.state == RecordingState::Running {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+        job = session.recording(job.id).unwrap();
+    }
+    let RecordingState::Failed(error) = job.state else {
+        panic!("expected failure")
+    };
+    assert_eq!(error.code(), "source_failed");
+    let movie = verlet_recording::Recording::open(&file).unwrap();
+    assert_eq!(
+        movie.streams()[0].failure.as_ref().unwrap().0,
+        "source_failed"
+    );
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn additions_can_grow_a_catalog_beyond_one_reply() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let attached = client
+        .attach(
+            swd("1209:4853:daemon-pages", "STM32H723VG"),
+            Access::Private,
+            false,
+        )
+        .unwrap();
+    let original = client.open(attached.id).unwrap();
+    // Each declaration fits a 1 MiB request. With both ID and display path,
+    // these three declarations need more than one 4 MiB catalog frame.
+    let suffix = "a".repeat(720_000);
+    for i in 0..3 {
+        original
+            .add_probe_signals(&[MemorySignal {
+                id: id(&format!("channel{i}.{suffix}")),
+                read: MemoryRead::at(0x2400_0010 + i * 4, MemoryType::U32),
+                unit: None,
+                max_rate_hz: None,
+            }])
+            .unwrap();
+    }
+    let latest = client.open(attached.id).unwrap();
+    assert_eq!(original.discovery().count(), 2);
+    assert_eq!(latest.discovery().count(), 5);
+    assert_eq!(
+        latest.discovery().last().unwrap().0.id.as_str(),
+        format!("channel2.{suffix}")
+    );
+}

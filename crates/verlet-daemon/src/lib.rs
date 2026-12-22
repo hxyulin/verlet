@@ -5,12 +5,14 @@
 //! speak `verlet.session.v1`: length-prefixed Protobuf that reuses the
 //! `verlet.v1` messages of a recording for declarations, samples and gaps.
 //!
-//! This is the first slice: attach, detach, open, catalog, read and watch.
-//! Writes, the journal and recording stay in process for now.
+//! Checked edits, procedure calls and journal cursors use the same session
+//! and access checks as reads and watches.
 
 mod client;
 mod convert;
 mod frame;
+mod jobs;
+mod operations;
 mod server;
 
 /// Generated `verlet.session.v1` messages.
@@ -21,7 +23,11 @@ pub mod pb {
 
 use std::{fmt, str::FromStr};
 
+pub use client::operations::{
+    CheckedWrite, JournalEntry, ParameterSnapshot, WriteJournal, WritePermit,
+};
 pub use client::{Attach, Attached, Client, Observation, Session, SessionSummary, Swd, Watch};
+pub use jobs::{RecordingJob, RecordingState};
 pub use server::{Limits, Server, Stop, serve};
 pub use uuid::Uuid;
 

@@ -608,3 +608,359 @@ fn the_service_commands_reject_options_they_cannot_honor() {
     }
     assert!(!help.contains("daemon"), "{help}");
 }
+
+#[test]
+fn recording_jobs_outlive_the_start_command_and_replay_after_stop() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("background.mcap");
+    let file = path.to_str().unwrap();
+    let start = [
+        "record",
+        "motor.state",
+        "--select",
+        "speed",
+        "--binding",
+        "telemetry",
+        "--rate",
+        "200",
+        "--session",
+        &id,
+        "-o",
+        file,
+        "--json",
+    ];
+    let job: Value = serde_json::from_str(&service.success(&start)).unwrap();
+    assert_eq!(job["state"], "running");
+    assert_eq!(job["session"], id);
+    let key = job["job"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let info: Value = serde_json::from_str(&service.success(&[
+            "recordings",
+            "--session",
+            &id,
+            "--status",
+            key,
+            "--json",
+        ]))
+        .unwrap();
+        if info["samples"].as_str().unwrap().parse::<u64>().unwrap() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        sleep(Duration::from_millis(10));
+    }
+    assert!(
+        service
+            .success(&["recordings", "--session", &id])
+            .contains(key)
+    );
+    let finished: Value = serde_json::from_str(&service.success(&[
+        "recordings",
+        "--session",
+        &id,
+        "--stop",
+        key,
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(finished["state"], "complete");
+    let movie = verlet_recording::Recording::open(&path).unwrap();
+    assert_eq!(movie.streams()[0].id.as_str(), "motor.state");
+    assert_eq!(movie.streams()[0].selection.len(), 1);
+    assert_eq!(movie.streams()[0].rate_hz, 200);
+    assert_eq!(movie.streams()[0].binding.as_str(), "telemetry");
+    assert!(!movie.seek(0).is_empty());
+    let bytes = std::fs::read(&path).unwrap();
+    service.error(&start, 1, "io_error");
+    assert_eq!(bytes, std::fs::read(&path).unwrap());
+
+    let limited = dir.path().join("limited.mcap");
+    let start = [
+        "record",
+        "sim.speed",
+        "sim.counter",
+        "--count",
+        "3",
+        "--rate",
+        "100",
+        "--session",
+        &id,
+        "-o",
+        limited.to_str().unwrap(),
+        "--json",
+    ];
+    let job: Value = serde_json::from_str(&service.success(&start)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let jobs: Vec<Value> =
+            serde_json::from_str(&service.success(&["recordings", "--session", &id, "--json"]))
+                .unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1]["job"], job["job"]);
+        if jobs[1]["state"] == "complete" {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        verlet_recording::Recording::open(&limited)
+            .unwrap()
+            .seek(0)
+            .len(),
+        6
+    );
+    let invalid = dir.path().join("invalid.mcap");
+    let bad = [
+        "record",
+        "sim.speed",
+        "--rate",
+        "0",
+        "--session",
+        &id,
+        "-o",
+        invalid.to_str().unwrap(),
+        "--json",
+    ];
+    assert!(!service.run(&bad).status.success());
+    assert!(!invalid.exists());
+    service.success(&["detach", &id]);
+}
+
+#[test]
+fn shared_catalog_adds_reads_and_preserves_sdk_operation_exposure() {
+    let service = Service::started(&["--fake-probes"]);
+    let attach = |fixture: &str| {
+        service
+            .success(&[
+                "--elf",
+                &format!(
+                    "{}/../verlet-firmware/tests/fixtures/{fixture}.elf",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+                "--chip",
+                "STM32H723VG",
+                "--probe",
+                "1209:4853:catalog",
+                "attach",
+            ])
+            .trim()
+            .to_string()
+    };
+    let capabilities = |id: &str| {
+        serde_json::from_str::<Value>(&service.success(&[
+            "capabilities",
+            "--session",
+            id,
+            "--check",
+            "--json",
+        ]))
+        .unwrap()
+    };
+    let id = attach("swd");
+    let rows = capabilities(&id);
+    assert_eq!(rows[0]["bindings"][2]["id"], "swd-parameter");
+    assert_eq!(rows[0]["operations"][2]["input"]["max"], 2.);
+    assert_eq!(
+        rows[1]["operations"][2]["input"]["choices"],
+        json!([-1., 1.])
+    );
+    let reply: Value = serde_json::from_str(&service.success(&[
+        "add-signals",
+        "--session",
+        &id,
+        "--memory",
+        "bench.ticks:u32:0x24001000::100",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(reply["signals"], json!(["bench.ticks"]));
+    assert_eq!(
+        capabilities(&id).as_array().unwrap().last().unwrap()["id"],
+        "bench.ticks"
+    );
+    service.success(&["read", "bench.ticks", "--session", &id]);
+    service.error(
+        &[
+            "add-signals",
+            "--session",
+            &id,
+            "--memory",
+            "unaligned:u32:0x24000001",
+            "--json",
+        ],
+        1,
+        "invalid_metadata",
+    );
+    service.success(&["detach", &id]);
+
+    let id = attach("motor");
+    let rows = capabilities(&id);
+    let kp = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "motor.kp")
+        .unwrap();
+    assert_eq!(kp["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(kp["operations"][0]["operation"], "read");
+    service.success(&["detach", &id]);
+}
+
+#[test]
+fn sdk_identity_is_checked_by_the_daemon_before_publication() {
+    let service = Service::started(&["--fake-probes"]);
+    let image = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-firmware/tests/fixtures/identity.elf"
+    );
+    service.error(
+        &[
+            "--elf",
+            image,
+            "--chip",
+            "STM32H723VG",
+            "--probe",
+            "1209:4853:catalog-identity",
+            "attach",
+            "--json",
+        ],
+        1,
+        "identity_unavailable",
+    );
+    assert!(service.sessions().is_empty());
+}
+
+#[test]
+fn tuning_writes_reach_live_journal_and_recording_once() {
+    let service = Service::started(&[]);
+    let id = service
+        .success(&["--mock", "--target", "pi-demo", "attach"])
+        .trim()
+        .to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("step.mcap");
+    let job: Value = serde_json::from_str(&service.success(&[
+        "record",
+        "motor.state",
+        "--session",
+        &id,
+        "--rate",
+        "100",
+        "-o",
+        path.to_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
+    let mut watcher = service
+        .command(&["journal", "--session", &id, "--count", "1", "--jsonl"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = BufReader::new(watcher.stdout.take().unwrap());
+    let mut line = String::new();
+    assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap()["kind"],
+        "journal"
+    );
+
+    let base = r#"{"kp":0.5,"ki":10}"#;
+    let next = r#"{"kp":1.2,"ki":10}"#;
+    let run = |expected: &str, value: &str| -> Value {
+        serde_json::from_str(&service.success(&[
+            "write",
+            "motor.config",
+            value,
+            "--session",
+            &id,
+            "--expect",
+            expected,
+            "--json",
+        ]))
+        .unwrap()
+    };
+    service.error(
+        &[
+            "write",
+            "motor.config",
+            r#"{"kp":101,"ki":10}"#,
+            "--session",
+            &id,
+            "--expect",
+            base,
+            "--json",
+        ],
+        2,
+        "invalid_arguments",
+    );
+    service.error(
+        &[
+            "write",
+            "motor.config",
+            r#"{"kp":1}"#,
+            "--session",
+            &id,
+            "--expect",
+            base,
+            "--json",
+        ],
+        2,
+        "invalid_arguments",
+    );
+    assert_eq!(run(base, base)["status"], "unchanged");
+    assert_eq!(run(base, next)["status"], "verified");
+    assert_eq!(run(next, next)["status"], "unchanged");
+    service.error(
+        &[
+            "write",
+            "motor.config",
+            base,
+            "--session",
+            &id,
+            "--expect",
+            base,
+            "--json",
+        ],
+        1,
+        "parameter_conflict",
+    );
+    service.error(
+        &["invoke", "motor.config", base, "--session", &id, "--json"],
+        1,
+        "unsupported_operation",
+    );
+    service.success(&[
+        "recordings",
+        "--session",
+        &id,
+        "--stop",
+        job["job"].as_str().unwrap(),
+    ]);
+    service.success(&["detach", &id]);
+    assert!(watcher.wait().unwrap().success());
+    line.clear();
+    assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+    let change: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(change["capability"], "motor.config");
+    assert_eq!(change["sequence"], "0");
+    assert_eq!(change["outcome"], "acknowledged");
+    assert_eq!(change["checked"]["before"]["value"]["kp"], 0.5);
+    let recording = verlet_recording::Recording::open(path).unwrap();
+    assert_eq!(recording.changes().len(), 1);
+    let replay = service.success(&[
+        "replay",
+        dir.path().join("step.mcap").to_str().unwrap(),
+        "--instant",
+        "--jsonl",
+    ]);
+    let mut replayed = lines(&replay)
+        .into_iter()
+        .find(|v| v["kind"] == "write")
+        .unwrap();
+    replayed.as_object_mut().unwrap().remove("elapsed_us");
+    assert_eq!(replayed, change);
+}

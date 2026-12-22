@@ -24,6 +24,8 @@ use crate::{
 mod diagnostics;
 pub(crate) use diagnostics::Samples;
 pub use diagnostics::{ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats};
+mod sdk;
+pub use sdk::SdkSignal;
 mod identity;
 pub use crate::Identity;
 pub(crate) use identity::BootCheck;
@@ -1079,26 +1081,24 @@ impl crate::elf::FirmwareCapability {
     /// Only a published operation becomes a live route. A declared write
     /// cannot turn a mirror into a debugger parameter.
     pub fn probe_entry(&self) -> Option<ProbeEntry> {
+        Some(self.sdk_signal()?.entry())
+    }
+
+    /// Resolved, exposed SDK operations suitable for a remote attachment.
+    /// Unavailable declarations and catalog-only entries have no live signal.
+    pub fn sdk_signal(&self) -> Option<SdkSignal> {
         let binding = self.read_binding()?;
-        let port = self.mailbox.map(|mailbox| SdkPort {
-            identity: self.identity,
-            mailbox,
-            slot: binding.read.address,
-            key: verlet_firmware::swd::wire::key(self.declaration.id.as_str()),
-        });
         let mut operations = binding.operations.clone();
-        if port.is_some() {
+        if self.mailbox.is_some() {
             operations.push(Operation::Write);
         }
-        Some(ProbeEntry {
+        Some(SdkSignal {
             identity: self.identity,
-            port,
+            mailbox: self.mailbox,
             capability: self.declaration.subset(&operations).ok()?,
-            read: binding.read.clone(),
-            max_rate_hz: binding
-                .operations
-                .contains(&Operation::Subscribe)
-                .then_some(crate::MAX_RATE_HZ),
+            address: binding.read.address,
+            ty: binding.read.ty,
+            direct: binding.source == crate::elf::SignalSource::Direct,
         })
     }
 }

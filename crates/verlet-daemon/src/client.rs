@@ -22,9 +22,13 @@ use verlet_recording::wire;
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
+pub(crate) mod operations;
+mod recording;
+
 /// Requests waiting for the socket.
 // Reserve room for each live handle's eventual Close or Unwatch as well.
-const REQUEST_QUEUE: usize = 64 + super::server::MAX_HANDLES + super::server::MAX_WATCHES;
+const REQUEST_QUEUE: usize =
+    64 + super::server::MAX_HANDLES + super::server::MAX_WATCHES + super::server::MAX_RESOURCES;
 /// Events one watch holds for a reader that has not taken them. Past this
 /// the watch drops events and reports them as one `buffer_overrun` gap, so a
 /// slow reader never delays a reply or another watch.
@@ -38,14 +42,18 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Attach {
     /// The built-in demo target. The daemon needs its `mock` feature.
     Demo,
+    /// The writable PI controller demo. The daemon needs its mock feature.
+    Tuning,
     /// Declared RAM reads through a debug probe.
     Swd(Swd),
+    /// Exposed operations from a resolved firmware SDK catalog.
+    Sdk(Swd<verlet_core::probe::SdkSignal>),
 }
 
 /// Memory declarations and the probe to read them through. The daemon
 /// validates them again before it opens USB.
 #[derive(Debug, Clone)]
-pub struct Swd {
+pub struct Swd<S = MemorySignal> {
     /// Name of the board in discovery.
     pub target: TargetId,
     /// Exact chip name from the probe-rs registry.
@@ -57,7 +65,7 @@ pub struct Swd {
     /// How to reach the RAM.
     pub mode: AttachMode,
     /// The signals of the session.
-    pub signals: Vec<MemorySignal>,
+    pub signals: Vec<S>,
 }
 
 /// A new attachment. The connection that made it is its administrator.
@@ -194,6 +202,14 @@ impl Inner {
     }
 
     fn call(&self, body: request::Body) -> Result<reply::Body, Error> {
+        let mutating = matches!(
+            body,
+            request::Body::Invoke(_)
+                | request::Body::Write(_)
+                | request::Body::Replace(_)
+                | request::Body::StartRecording(_)
+                | request::Body::StopRecording(_)
+        );
         let request = self.request(body);
         if request.encoded_len() > frame::MAX_REQUEST {
             return Err(Error::invalid("request too large"));
@@ -217,7 +233,14 @@ impl Inner {
             });
         }
         match reply.recv() {
+            Ok(reply::Body::Error(failure))
+                if mutating
+                    && matches!(failure.code.as_str(), "internal_error" | "invalid_message") =>
+            {
+                Err(Error::uncertain())
+            }
             Ok(reply::Body::Error(failure)) => Err(failure.into()),
+            Err(_) if mutating => Err(Error::uncertain()),
             Ok(body) => Ok(body),
             // The connection thread dropped the waiter when the stream closed.
             Err(_) => Err(Error::lost()),
@@ -488,12 +511,18 @@ impl Client {
     /// the codes of the in-process runtime. `keep` requires user access.
     pub fn attach(&self, target: Attach, access: Access, keep: bool) -> Result<Attached, Error> {
         let target = match target {
+            Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
+                name: "pi-demo".into(),
+            }),
             Attach::Demo => pb::attach::Target::Mock(pb::Mock {
                 name: "demo".into(),
             }),
-            Attach::Swd(s) => pb::attach::Target::Swd(convert::swd(
-                &s.target, &s.chip, &s.probe, s.speed, s.mode, &s.signals,
-            )),
+            Attach::Swd(s) => {
+                pb::attach::Target::Swd(convert::swd(&s, convert::signals(&s.signals), vec![]))
+            }
+            Attach::Sdk(s) => {
+                pb::attach::Target::Swd(convert::swd(&s, vec![], convert::sdk_signals(&s.signals)))
+            }
         };
         let attach = pb::Attach {
             access: access.to_string(),
@@ -567,25 +596,63 @@ impl Client {
             target: convert::parse_target(opened.target)?,
             entries: Arc::from([]),
         };
-        let catalog = pb::GetCatalog {
-            handle: session.handle,
-        };
-        let reply::Body::Catalog(catalog) = self.inner.call(request::Body::Catalog(catalog))?
-        else {
-            return Err(Error::malformed());
-        };
-        session.entries = catalog
-            .capabilities
-            .into_iter()
-            .map(|c| {
-                convert::parse_capability(c).map(|(capability, bindings)| Entry {
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        loop {
+            let request = pb::GetCatalog {
+                handle: session.handle,
+                offset: Some(offset),
+            };
+            let reply::Body::Catalog(page) = self.inner.call(request::Body::Catalog(request))?
+            else {
+                return Err(Error::malformed());
+            };
+            let next = catalog_next(offset, &page)?;
+            for row in page.capabilities {
+                let (capability, bindings) = convert::parse_capability(row)?;
+                entries.push(Entry {
                     capability,
                     bindings,
-                })
-            })
-            .collect::<Result<_, _>>()?;
+                });
+            }
+            let Some(next) = next else {
+                break;
+            };
+            offset = next;
+        }
+        session.entries = entries.into();
         Ok(session)
     }
+}
+
+fn catalog_next(offset: u32, page: &pb::Catalog) -> Result<Option<u32>, Error> {
+    // Only probe catalogs can grow across requests. Reject a non-progressing,
+    // inconsistent or unbounded sequence of continuation offsets.
+    if let Some(next) = page.next
+        && (next <= offset
+            || (next - offset) as usize != page.capabilities.len()
+            || next as usize >= verlet_core::probe::MAX_PROBE_SIGNALS)
+    {
+        return Err(Error::malformed());
+    }
+    Ok(page.next)
+}
+
+#[test]
+fn catalog_pages_require_a_bounded_forward_step() {
+    let mut page = pb::Catalog {
+        capabilities: vec![],
+        next: Some(0),
+    };
+    assert!(catalog_next(0, &page).is_err());
+    page.capabilities.push(pb::Capability::default());
+    assert!(catalog_next(1, &page).is_err());
+    page.next = Some(2);
+    assert!(catalog_next(0, &page).is_err());
+    assert_eq!(catalog_next(1, &page).unwrap(), Some(2));
+    let max = verlet_core::probe::MAX_PROBE_SIGNALS as u32;
+    page.next = Some(max);
+    assert!(catalog_next(max - 1, &page).is_err());
 }
 
 struct Entry {
@@ -646,6 +713,22 @@ impl Session {
         self.entries
             .iter()
             .map(|e| (&e.capability, e.bindings.as_slice()))
+    }
+
+    /// Atomically append read-only RAM declarations. Existing handles retain
+    /// their catalog. Reopen this session to discover the new signals.
+    ///
+    /// # Errors
+    /// Rejects non-probe sessions, conflicting IDs and invalid memory layouts.
+    pub fn add_probe_signals(&self, signals: &[MemorySignal]) -> Result<(), Error> {
+        let req = pb::AddProbeSignals {
+            handle: self.handle,
+            signals: convert::signals(signals),
+        };
+        let reply::Body::Done(_) = self.inner.call(request::Body::AddProbeSignals(req))? else {
+            return Err(Error::malformed());
+        };
+        Ok(())
     }
 
     /// Read passive probe diagnostics from the process holding the session.
@@ -1056,6 +1139,38 @@ mod tests {
         });
         assert!(
             matches!(response.try_recv(), Ok(reply::Body::Error(e)) if e.code == Error::malformed().code())
+        );
+    }
+
+    #[test]
+    fn losing_a_reply_after_dispatch_reports_unknown_and_never_retries() {
+        let (out, mut rx) = mpsc::channel(2);
+        let inner = Inner {
+            out,
+            shared: Arc::new(Shared {
+                pending: Mutex::new(Some(HashMap::new())),
+                watches: Mutex::default(),
+            }),
+            next: AtomicU64::new(1),
+            instance: Uuid::new_v4(),
+            build: BUILD.into(),
+        };
+        thread::scope(|scope| {
+            let call = scope.spawn(|| inner.call(request::Body::Replace(pb::Replace::default())));
+            assert!(matches!(
+                rx.blocking_recv().unwrap().body,
+                Some(request::Body::Replace(_))
+            ));
+            inner.shared.close();
+            assert_eq!(call.join().unwrap().unwrap_err().code(), "outcome_unknown");
+            assert!(rx.try_recv().is_err());
+        });
+        assert_eq!(
+            inner
+                .call(request::Body::Write(pb::Call::default()))
+                .unwrap_err()
+                .code(),
+            "disconnected"
         );
     }
 

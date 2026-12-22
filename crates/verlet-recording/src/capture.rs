@@ -150,6 +150,22 @@ impl Capture {
         limit: Option<NonZeroU64>,
         stop: impl Fn() -> bool,
     ) -> Result<Stats, Error> {
+        self.write_with_progress(path, limit, |_| stop())
+    }
+
+    /// Like [Self::write], with a progress and cancellation callback. The first
+    /// call follows successful file creation and stream declarations. Return
+    /// true to stop and finalize the file. The callback runs on the writer
+    /// thread before each drain pass and should return promptly.
+    ///
+    /// # Errors
+    /// Returns the same errors as [Self::write].
+    pub fn write_with_progress(
+        self,
+        path: impl AsRef<Path>,
+        limit: Option<NonZeroU64>,
+        stop: impl FnMut(Stats) -> bool,
+    ) -> Result<Stats, Error> {
         self.write_bounded(path.as_ref(), limit, stop, MAX_EVENTS)
     }
 
@@ -157,7 +173,7 @@ impl Capture {
         self,
         path: &Path,
         limit: Option<NonZeroU64>,
-        stop: impl Fn() -> bool,
+        mut stop: impl FnMut(Stats) -> bool,
         event_budget: usize,
     ) -> Result<Stats, Error> {
         let mut budget = Budget {
@@ -229,7 +245,7 @@ impl Capture {
         let mut failure = None;
         // One event per watch per turn avoids starving quieter sources. The core
         // reports any overrun while compression or disk writes stall this reader.
-        'capture: while !stop() && readers.iter().any(|(_, watch, _)| watch.is_some()) {
+        'capture: while !stop(stats) && readers.iter().any(|(_, watch, _)| watch.is_some()) {
             let mut idle = true;
             for (id, slot, count) in &mut readers {
                 let Some(watch) = slot else { continue };
@@ -354,7 +370,7 @@ mod tests {
             target.advance_us(10_000).unwrap();
         }
         assert!(matches!(
-            capture.write_bounded(&path, None, || false, 2),
+            capture.write_bounded(&path, None, |_| false, 2),
             Err(Error::Limit)
         ));
         let recording = crate::Recording::open(&path).unwrap();
@@ -424,7 +440,7 @@ mod tests {
         }
         target.sample_due();
         assert!(matches!(
-            capture.write_bounded(&path, None, || false, 3),
+            capture.write_bounded(&path, None, |_| false, 3),
             Err(Error::Limit)
         ));
         assert_eq!(limited(&path), (1, 2));
@@ -435,7 +451,7 @@ mod tests {
         let huge = Value::Array(vec![Value::U64(u64::MAX); 400_000]);
         session.write(&"blob".parse().unwrap(), huge).unwrap();
         assert!(matches!(
-            capture.write_bounded(&path, None, || true, MAX_EVENTS),
+            capture.write_bounded(&path, None, |_| true, MAX_EVENTS),
             Err(Error::Limit)
         ));
         assert_eq!(limited(&path), (0, 0));

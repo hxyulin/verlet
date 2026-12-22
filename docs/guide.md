@@ -374,6 +374,38 @@ verlet --chip STM32H723VG --probe <selector> --target bench \
   --f32 drive.speed:0x24000000:rad/s:100 attach
 ```
 
+For firmware with an SDK catalog, let the CLI resolve the live declarations
+from the linked image before it connects. Attach the board once.
+
+```sh
+verlet --chip STM32H723VG --probe <selector> --elf app.elf attach
+verlet capabilities --session <id> --check --json
+```
+
+The CLI sends the resolved scalar operations, limits, identity and mailbox
+layout. The service checks the layout against the chip before opening the
+probe. A firmware image with a build ID publication must match the running
+board. Only SDK parameters with a mailbox expose writes. Use the offline
+`--elf app.elf capabilities --catalog` to see declarations with no live route.
+
+Add read-only signals from any client with access to the SWD session. Use
+the addresses and types from your running image.
+
+```sh
+verlet add-signals --session <id> --memory drive.ticks:u32:0x24000008::100
+verlet capabilities --session <id>
+verlet watch drive.ticks --session <id> --rate 100
+```
+
+Repeat `--memory` or `--f32` to add a batch. If one declaration conflicts
+or is invalid, none take effect. Resubmitting an identical declaration
+reuses the signal. `--json` returns the session and accepted IDs. In Rust,
+call `Session::add_probe_signals`, then reopen the session to discover the
+new catalog. Existing handles keep their snapshots and watches continue.
+The Rust client fetches large catalogs in pages of at most 4 MiB from
+one immutable snapshot. Older clients that require a single frame get
+`catalog_too_large` if the whole catalog does not fit.
+
 With a watch running, use `verlet diagnostics --session <id>` to compare
 requested and effective rates. Add `--json` for scripts. Without a session,
 `verlet diagnostics` checks the local [driver build](probe-rs.md#probe-diagnostics)
@@ -385,7 +417,42 @@ none is running, and the service exits ten seconds after its last session
 and client are gone. `attach`, `detach` and `sessions` accept `--json`.
 `read` and `watch` print the same text, JSON and JSON Lines with and
 without `--session`. A session that is gone reports `unknown_session`.
-ELF options, `record` and writes do not take `--session` yet.
+ELF options belong to `attach`. Commands with `--session` use the live catalog.
+
+### Tune and record a shared session
+
+A build with the mock feature includes a writable PI demo. Start it and
+capture controller telemetry in a new file.
+
+```sh
+session=$(verlet --mock --target pi-demo attach)
+verlet record motor.state --session "$session" --rate 100 -o trial.mcap --json
+verlet recordings --session "$session"
+verlet read motor.config --session "$session" --json
+verlet write motor.config '{"kp":1.8,"ki":10}' --expect '{"kp":0.5,"ki":10}' --session "$session" --json
+job=...  # Copy the job ID printed by record
+verlet recordings --session "$session" --stop "$job"
+verlet detach "$session"
+verlet replay trial.mcap --instant --jsonl
+```
+
+Use the job ID printed by `record`. Give each trial time to finish before
+editing and before stopping. In another terminal, run
+`verlet journal --session <id> --jsonl` before the write to follow new
+dispatches. The first line confirms the reader is open. A slow reader gets
+a `missed_writes` record. Use `--count N` to limit writes and loss records.
+
+On hardware, use a writable SDK parameter from the session catalog.
+`verlet write gain.kp 1.8 --expect 0.5 --session <id>` requires a fresh
+match. A verified result includes readback. A conflict changes nothing.
+If a reply is lost, check the current value and journal before deciding
+what to do. Session writes cannot turn an ordinary memory watch into an
+editable parameter.
+
+For an exposed procedure use `verlet invoke <capability> <input> --session <id>`.
+The operation must have a live binding. Use a scalar or a complete JSON
+object or array for the declared input. The Rust API preserves the same
+types and supports versioned [parameter snapshots](daemon.md#writes-parameters-and-the-journal).
 
 ## Design and reference
 
@@ -394,6 +461,7 @@ ELF options, `record` and writes do not take `--session` yet.
 - [Desktop application](desktop.md), [state history](states.md) and [3D model](model.md)
 - [Persistent workspaces](workspaces.md) and [chart interactions](charts.md)
 - [Parameter tuning](parameter-tuning.md)
+- [Tuning experiments proposal](tuning-experiments.md)
 - [Derived signals and transforms](derived-signals.md) and [multi-input formulas](multi-input-formulas.md)
 - [Host session runtime](runtime.md)
 - [Session ownership and the internal provider boundary](sessions.md)

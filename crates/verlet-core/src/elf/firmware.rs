@@ -367,44 +367,24 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
 fn validate_storage(index: &ElfIndex, entries: &[FirmwareCapability]) -> Result<(), Error> {
     let identity = index.artifact.identity();
     let mailbox = entries.iter().find_map(|e| e.mailbox);
-    let mut ranges = Vec::new();
-    if let Some(base) = mailbox {
-        let words = if identity.is_some() {
-            wire::WORDS_V2
-        } else {
-            wire::WORDS
-        };
-        ranges.push((base, base + (words * 4) as u64));
-    }
+    let mut storage = crate::sdk_storage::Storage::default();
     if let Some(id) = identity {
-        ranges.push((id.address, id.address + (wire::IDENTITY_WORDS * 4) as u64));
+        storage.identity(id);
     }
-    for e in entries {
-        if let Some(m) = e.mirror() {
-            let size = if e.mailbox.is_some() {
-                12
-            } else {
-                m.read.ty.width()
-            };
-            ranges.push((m.read.address, m.read.address + size));
+    if let Some(base) = mailbox {
+        storage.mailbox(base, identity.is_some());
+    }
+    for entry in entries {
+        if let Some(binding) = entry.read_binding() {
+            storage.signal(
+                &binding.read,
+                entry.mailbox.is_some(),
+                binding.source == SignalSource::Direct,
+            );
         }
     }
-    ranges.sort_unstable();
-    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if !storage.valid() {
         return Err(Error::Malformed("overlapping SDK storage"));
-    }
-    // Direct reads may alias each other, but never SDK-owned storage.
-    for b in entries
-        .iter()
-        .filter_map(|e| e.read_binding())
-        .filter(|b| b.source == SignalSource::Direct)
-    {
-        let start = b.read.address;
-        let end = start + b.read.ty.width();
-        let i = ranges.partition_point(|&(base, _)| base < end);
-        if i > 0 && ranges[i - 1].1 > start {
-            return Err(Error::Malformed("overlapping SDK storage"));
-        }
     }
     Ok(())
 }

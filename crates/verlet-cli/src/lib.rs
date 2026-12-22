@@ -6,6 +6,7 @@ mod capture;
 mod desktop;
 mod hardware;
 mod mcp;
+mod operations;
 mod output;
 mod service;
 mod symbols;
@@ -41,7 +42,7 @@ struct Cli {
     target: Option<TargetId>,
     #[command(flatten)]
     hardware: hardware::Hardware,
-    /// Use the built-in sim-1 demo
+    /// Use the built-in sim-1 demo or attach the pi-demo controller
     #[cfg(any(feature = "mock", test))]
     #[arg(long, global = true)]
     mock: bool,
@@ -90,6 +91,9 @@ enum Command {
     },
     /// Show the configured operations and bindings without attaching
     Capabilities {
+        /// Refresh the live catalog from a session of the shared service
+        #[arg(long, conflicts_with = "catalog")]
+        session: Option<SessionId>,
         /// Inspect all declarations, including operations omitted at runtime
         #[arg(long)]
         catalog: bool,
@@ -97,6 +101,15 @@ enum Command {
         #[arg(long, conflicts_with = "catalog")]
         check: bool,
         /// Print a JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add read-only --memory or --f32 declarations to a shared probe session
+    AddSignals {
+        /// Session ID from a running service
+        #[arg(long)]
+        session: SessionId,
+        /// Print a JSON object
         #[arg(long)]
         json: bool,
     },
@@ -131,9 +144,12 @@ enum Command {
         #[arg(long)]
         fake_probes: bool,
     },
-    /// Ask firmware to apply one SDK parameter on its control tick
+    /// Check the current value and replace a declared parameter
     Write {
-        /// Writable parameter ID from the firmware ELF
+        /// Use a shared session instead of opening an SDK firmware layout
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
+        /// Parameter ID from the catalog
         id: CapabilityId,
         #[arg(allow_negative_numbers = true)]
         value: String,
@@ -142,6 +158,27 @@ enum Command {
         expect: String,
         #[arg(long)]
         json: bool,
+    },
+    /// Invoke one declared procedure on a shared target, without retries
+    Invoke {
+        id: CapabilityId,
+        /// Scalar or complete JSON input in the declared schema
+        #[arg(allow_negative_numbers = true)]
+        input: String,
+        #[arg(long, value_name = "ID")]
+        session: SessionId,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Follow newly dispatched writes across all clients of this session
+    Journal {
+        #[arg(long, value_name = "ID")]
+        session: SessionId,
+        /// Stop after this many writes or loss reports
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        count: Option<u64>,
+        #[arg(long)]
+        jsonl: bool,
     },
     /// Edit one direct RAM scalar. Bypasses firmware validation. Never retries
     WriteRam {
@@ -178,6 +215,8 @@ enum Command {
     },
     /// Record independent watches to a new MCAP file
     Record(capture::Record),
+    /// List, inspect or stop MCAP writers on a shared session
+    Recordings(capture::Recordings),
     /// Replay a Verlet MCAP file offline
     Replay(capture::Replay),
     /// Stream values until interrupted
@@ -455,7 +494,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             | Command::WriteRam { .. }
             | Command::Watch { session: None, .. }
             | Command::Read { session: None, .. }
-            | Command::Record(_)
+            | Command::Record(capture::Record { session: None, .. })
             | Command::Replay(_)
     ) {
         install_interrupt_handler()?;
@@ -508,6 +547,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 Command::Write { .. }
                     | Command::WriteRam { .. }
                     | Command::Probes { .. }
+                    | Command::AddSignals { .. }
                     | Command::Symbols { .. }
             )
         {
@@ -516,6 +556,13 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             ));
         }
         if let Command::Attach { json } = cli.command {
+            if cli
+                .target
+                .as_ref()
+                .is_some_and(|id| id.as_str() == "pi-demo")
+            {
+                return service::attach(verlet_daemon::Attach::Tuning, json, out);
+            }
             if cli.target.as_ref().is_some_and(|id| id.as_str() != "sim-1") {
                 return Err(Error::UnknownTarget(cli.target.clone().expect("checked")).into());
             }
@@ -534,7 +581,22 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
     let uses_service = matches!(
         cli.command,
         Command::Daemon { .. }
+            | Command::Record(capture::Record {
+                session: Some(_),
+                ..
+            })
+            | Command::Recordings(_)
+            | Command::Write {
+                session: Some(_),
+                ..
+            }
+            | Command::Invoke { .. }
+            | Command::Journal { .. }
             | Command::Diagnostics { .. }
+            | Command::Capabilities {
+                session: Some(_),
+                ..
+            }
             | Command::Sessions { .. }
             | Command::Detach { .. }
             | Command::Read {
@@ -568,6 +630,32 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         } => service::daemon(*idle_ms, *fake_probes),
         #[cfg(not(any(feature = "mock", test)))]
         Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
+        Command::Capabilities {
+            session: Some(id),
+            check,
+            json,
+            ..
+        } => service::capabilities(*id, *check, *json, out),
+        Command::Record(args) => args.start(out),
+        Command::Recordings(args) => args.run(out),
+        Command::Write {
+            session: Some(session),
+            id,
+            expect,
+            value,
+            json,
+        } => operations::write(*session, id, expect, value, *json, out),
+        Command::Invoke {
+            session,
+            id,
+            input,
+            json,
+        } => operations::invoke(*session, id, input, *json, out),
+        Command::Journal {
+            session,
+            count,
+            jsonl,
+        } => operations::journal(*session, *count, *jsonl, out),
         Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
         Command::Sessions { json } => service::sessions(*json, out),
         Command::Detach { session, json } => service::detach(*session, *json, out),
@@ -797,9 +885,13 @@ fn run_live(
             return Err(CliError::Arguments("probe discovery requires no session"));
         }
         Command::Attach { .. }
+        | Command::AddSignals { .. }
         | Command::Detach { .. }
         | Command::Sessions { .. }
         | Command::Diagnostics { .. }
+        | Command::Invoke { .. }
+        | Command::Journal { .. }
+        | Command::Recordings(_)
         | Command::Daemon { .. } => {
             return Err(CliError::Arguments("command uses the shared service"));
         }

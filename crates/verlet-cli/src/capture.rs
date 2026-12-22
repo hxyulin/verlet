@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use verlet_core::{CapabilityId, Session};
+use verlet_daemon::{RecordingJob, RecordingState, SessionId, Uuid};
 use verlet_recording::{Capture, Change, Recording, Request};
 
 #[derive(Debug, clap::Args)]
@@ -22,34 +23,51 @@ pub(super) struct Record {
     pub select: Option<FieldPath>,
     #[command(flatten)]
     pub options: WatchArgs,
+    /// Start a background job on this shared session and return its ID
+    #[arg(long)]
+    pub session: Option<SessionId>,
     /// New MCAP file to create
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
     /// Stop after N sample or gap events per stream
     #[arg(long)]
     count: Option<NonZeroU64>,
-    /// Print final counts as JSON
+    /// Print final counts or the new background job as JSON
     #[arg(long)]
     json: bool,
 }
 
 impl Record {
-    pub(super) fn run(
-        &self,
-        session: &Session,
-        origins: &Origins,
-        out: &mut impl Write,
-    ) -> Result<(), CliError> {
-        let requests = std::iter::once(&self.id)
+    fn requests(&self, origins: &Origins) -> impl Iterator<Item = Request> {
+        std::iter::once(&self.id)
             .chain(&self.additional)
             .map(|id| Request {
                 id: id.clone(),
                 selection: path(&self.select).to_vec(),
                 options: self.options.options(),
                 origin_json: origins.get(id).map(|o| o.json().to_string()),
-            });
-        let stats =
-            Capture::subscribe(session, requests)?.write(&self.output, self.count, interrupted)?;
+            })
+    }
+
+    pub(super) fn start(&self, out: &mut impl Write) -> Result<(), CliError> {
+        let id = self.session.expect("service recording");
+        let session = super::service::open(id)?;
+        let job =
+            session.start_recording(&self.output, self.requests(&Origins::new()), self.count)?;
+        print_job(id, &job, self.json, out)
+    }
+
+    pub(super) fn run(
+        &self,
+        session: &Session,
+        origins: &Origins,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        let stats = Capture::subscribe(session, self.requests(origins))?.write(
+            &self.output,
+            self.count,
+            interrupted,
+        )?;
         if self.json {
             writeln!(
                 out,
@@ -68,6 +86,91 @@ impl Record {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Recordings {
+    /// Session ID from `verlet attach` or `verlet sessions`
+    #[arg(long)]
+    session: SessionId,
+    /// Show a single writer and its current counts
+    #[arg(long, value_name = "JOB", conflicts_with = "stop")]
+    status: Option<Uuid>,
+    /// Stop a writer and wait for the MCAP footer
+    #[arg(long, value_name = "JOB")]
+    stop: Option<Uuid>,
+    /// Print a JSON object for one job, or an array for a list
+    #[arg(long)]
+    json: bool,
+}
+
+impl Recordings {
+    pub(super) fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
+        let session = super::service::open(self.session)?;
+        if let Some(id) = self.stop {
+            return print_job(self.session, &session.stop_recording(id)?, self.json, out);
+        }
+        if let Some(id) = self.status {
+            return print_job(self.session, &session.recording(id)?, self.json, out);
+        }
+        let jobs = session.recordings()?;
+        if self.json {
+            let rows: Vec<_> = jobs.iter().map(|job| job_json(self.session, job)).collect();
+            writeln!(out, "{}", json!(rows))?;
+        } else {
+            for job in jobs {
+                print_job(self.session, &job, false, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn state_name(job: &RecordingJob) -> &'static str {
+    match job.state {
+        RecordingState::Running => "running",
+        RecordingState::Complete => "complete",
+        RecordingState::Failed(_) => "failed",
+    }
+}
+
+fn job_json(id: SessionId, job: &RecordingJob) -> serde_json::Value {
+    let mut row = json!({
+        "session": id.to_string(), "job": job.id.to_string(), "file": job.file,
+        "state": state_name(job), "streams": job.stats.streams,
+        "samples": job.stats.samples.to_string(), "missing": job.stats.missing.to_string()
+    });
+    if let RecordingState::Failed(e) = &job.state {
+        row["error"] = json!({"code": e.code(), "message": e.message()});
+    }
+    row
+}
+
+fn print_job(
+    id: SessionId,
+    job: &RecordingJob,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    if json {
+        writeln!(out, "{}", job_json(id, job))?;
+    } else {
+        write!(
+            out,
+            "{}  {}  {} · {} streams · {} samples · {} missing",
+            job.id,
+            state_name(job),
+            job.file,
+            job.stats.streams,
+            job.stats.samples,
+            job.stats.missing
+        )?;
+        if let RecordingState::Failed(e) = &job.state {
+            write!(out, " · {} ({})", e, e.code())?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 fn interrupted() -> bool {

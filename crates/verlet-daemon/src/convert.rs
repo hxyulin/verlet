@@ -308,46 +308,94 @@ pub fn parse_diagnostics(d: pb::ProbeDiagnostics) -> Result<ProbeDiagnostics, Er
     })
 }
 
-pub fn swd(
-    target: &verlet_core::TargetId,
-    chip: &str,
-    probe: &ProbeSelector,
-    speed: SwdSpeed,
-    mode: AttachMode,
-    signals: &[MemorySignal],
+pub fn swd<S>(
+    s: &crate::Swd<S>,
+    signals: Vec<pb::MemorySignal>,
+    sdk: Vec<pb::SdkSignal>,
 ) -> pb::Swd {
     pb::Swd {
-        target: target.to_string(),
-        chip: chip.to_owned(),
-        probe: probe.to_string(),
-        speed_khz: requested_khz(speed),
-        mode: attach_mode(mode).into(),
-        signals: signals
-            .iter()
-            .map(|s| pb::MemorySignal {
-                id: s.id.to_string(),
-                address: s.read.address,
-                r#type: if s.read.guards().is_empty() {
-                    s.read.ty.to_string()
-                } else {
-                    String::new()
-                },
-                guarded: (!s.read.guards().is_empty()).then(|| pb::GuardedScalar {
-                    r#type: s.read.ty.to_string(),
-                    guards: s.read.guards().iter().map(encode_guard).collect(),
-                }),
-                deref_offsets: s.read.deref_offsets.clone(),
-                unit: s.unit.as_ref().map(ToString::to_string),
-                max_rate_hz: s.max_rate_hz,
-            })
-            .collect(),
+        target: s.target.to_string(),
+        chip: s.chip.clone(),
+        probe: s.probe.to_string(),
+        speed_khz: requested_khz(s.speed),
+        mode: attach_mode(s.mode).into(),
+        signals,
+        sdk,
     }
 }
 
-/// Rebuild the layout from declarations. This opens no device.
-pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
-    let signals = swd
-        .signals
+pub fn sdk_signals(signals: &[verlet_core::probe::SdkSignal]) -> Vec<pb::SdkSignal> {
+    signals
+        .iter()
+        .map(|s| pb::SdkSignal {
+            capability: Some(capability(&s.capability, &[])),
+            address: s.address,
+            r#type: s.ty.to_string(),
+            direct: s.direct,
+            mailbox: s.mailbox,
+            identity: s.identity.map(|id| pb::SdkIdentity {
+                address: id.address,
+                build_id: id.build_id.to_vec(),
+            }),
+        })
+        .collect()
+}
+
+fn parse_sdk(s: pb::SdkSignal) -> Result<verlet_core::probe::SdkSignal, Error> {
+    let cap = s
+        .capability
+        .filter(|c| c.bindings.is_empty())
+        .ok_or_else(|| Error::invalid("expected an SDK declaration without bindings"))?;
+    let (capability, _) =
+        parse_capability(cap).map_err(|_| Error::invalid("invalid SDK capability"))?;
+    Ok(verlet_core::probe::SdkSignal {
+        capability,
+        address: s.address,
+        ty: s.r#type.parse()?,
+        direct: s.direct,
+        mailbox: s.mailbox,
+        identity: s
+            .identity
+            .map(|id| {
+                Ok::<_, Error>(verlet_core::Identity {
+                    address: id.address,
+                    build_id: id
+                        .build_id
+                        .try_into()
+                        .map_err(|_| Error::invalid("expected a 20-byte SDK build ID"))?,
+                })
+            })
+            .transpose()?,
+    })
+}
+
+pub fn signals(signals: &[MemorySignal]) -> Vec<pb::MemorySignal> {
+    signals
+        .iter()
+        .map(|s| pb::MemorySignal {
+            id: s.id.to_string(),
+            address: s.read.address,
+            r#type: if s.read.guards().is_empty() {
+                s.read.ty.to_string()
+            } else {
+                String::new()
+            },
+            guarded: (!s.read.guards().is_empty()).then(|| pb::GuardedScalar {
+                r#type: s.read.ty.to_string(),
+                guards: s.read.guards().iter().map(encode_guard).collect(),
+            }),
+            deref_offsets: s.read.deref_offsets.clone(),
+            unit: s.unit.as_ref().map(ToString::to_string),
+            max_rate_hz: s.max_rate_hz,
+        })
+        .collect()
+}
+
+pub fn parse_signals(signals: Vec<pb::MemorySignal>) -> Result<Vec<MemorySignal>, Error> {
+    if signals.is_empty() {
+        return Err(Error::invalid("expected at least one probe signal"));
+    }
+    signals
         .into_iter()
         .map(|s| {
             Ok(MemorySignal {
@@ -357,9 +405,29 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
                 max_rate_hz: s.max_rate_hz,
             })
         })
-        .collect::<Result<Vec<_>, Error>>()?;
+        .collect()
+}
+
+/// Rebuild the layout from declarations. This opens no device.
+pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
+    let memory = ProbeMemory::new(&swd.chip)?;
+    let target = swd.target.parse()?;
+    let layout = if swd.sdk.is_empty() {
+        memory.layout(target, parse_signals(swd.signals)?)?
+    } else {
+        if !swd.signals.is_empty() {
+            return Err(Error::invalid("cannot combine SDK and manual declarations"));
+        }
+        memory.sdk_layout(
+            target,
+            swd.sdk
+                .into_iter()
+                .map(parse_sdk)
+                .collect::<Result<_, _>>()?,
+        )?
+    };
     Ok(Probe {
-        layout: ProbeMemory::new(&swd.chip)?.layout(swd.target.parse()?, signals)?,
+        layout,
         selector: swd.probe.parse()?,
         speed: parse_clock(swd.speed_khz)?,
         mode: parse_mode(&swd.mode)?,

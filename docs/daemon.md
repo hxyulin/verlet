@@ -1,19 +1,15 @@
-# Proposed session daemon
+# Session daemon
 
-The [architecture](architecture.md#one-owner-per-connection) calls for a
-single owner per probe across processes. This proposal starts with two CLI
-clients reading one probe through `verletd`. The desktop keeps its current
-in-process [runtime](runtime.md) while the service is opt-in.
+`verletd` owns a single [runtime](runtime.md) for multiple local clients.
+The [CLI and Rust client](guide.md#share-a-session-between-cli-processes)
+can share a probe, add signals, watch, tune parameters and start background
+[MCAP recordings](recording.md#record-a-shared-session). The daemon also
+supports declared procedures and independent write journals.
 
-Today each process owns a [`Runtime`](../crates/verlet-core/src/runtime.rs).
-The desktop holds one for all tabs. Each live CLI command creates one and
-shuts it down on exit. Two processes cannot share a probe. A recording stops
-when its desktop closes. A browser cannot open a probe through probe-rs.
-
-The [first slice](#first-slice) is built in
-[`verlet-daemon`](../crates/verlet-daemon/src/lib.rs) and the CLI. The
-[guide](guide.md#share-a-session-between-cli-processes) shows the commands.
-Everything after it is still a proposal.
+The desktop and CLI commands that open their own targets still use an
+in-process runtime. A probe already in use by the desktop cannot be opened
+by the daemon. Desktop integration and the browser bridge in the diagram
+below are [future work](#later-steps).
 
 ## Decisions
 
@@ -86,16 +82,17 @@ A hostile process running as the same user is outside this trust model.
 | Daemon instance | The first client that starts it | No sessions, jobs or connections remain for 10 seconds |
 | Attachment | The daemon's `Runtime` | The administrator detaches, the administrator's connection ends without `keep`, the device is lost or the daemon exits |
 | Open handle, watch, journal reader | One client connection | That connection ends or the client drops it |
-| Recording job (later) | The daemon | Stop request, count or file limit, source error, session close |
+| Recording job | The daemon | Stop request, count or file limit, source error, session close |
 
 **Attach creates. Open shares.** That rule from the runtime carries over.
 
-- The attaching connection is the administrator. It can add probe signals
-  and detach. An ordinary open handle never prolongs the attachment.
+- The attaching connection is the administrator. Any holder of an open
+  handle can add read-only signals, use exposed operations and manage
+  recordings for that attachment. An open handle never prolongs it.
 - `verlet attach` creates a persistent `user` session with `keep`. After
   the administrator disconnects, any same-user CLI can explicitly detach
   that session. The first slice disallows `keep` on private attachments.
-- The desktop holds one administrative connection per attachment until
+- The proposed desktop client holds one administrative connection per attachment until
   its last dependent tab and recording close. Closing one of several tabs
   on the same session drops only that tab's handles.
 - A session ID on the wire is the daemon instance UUID plus the runtime's
@@ -107,8 +104,8 @@ A hostile process running as the same user is outside this trust model.
 
 | Event | Daemon | Clients |
 | --- | --- | --- |
-| A reader's connection ends | Drops its watches and journal readers. Cancels its requests that have not dispatched. | Other clients keep sampling. The last watch on a subscription stops its source, as today. |
-| The administrator's connection ends | Detaches unless `keep` is set or a detached recording job holds the session | Readers drain buffered events, then receive `disconnected` |
+| A reader's connection ends | Drops its watches and journal readers. Revokes permits and cancels checked edits still awaiting the dispatch check. | Other clients keep sampling. The last watch on a subscription stops its source, as today. |
+| The administrator's connection ends | Stops jobs and detaches unless `keep` is set | Readers drain buffered events, then receive `disconnected` |
 | A client stalls | Stops draining that client's watches when its send queue is full | That reader alone gets a `buffer_overrun` gap from the core cursor |
 | The device is lost | Session closes and its ID retires, as in the runtime | Every watch ends with one terminal error. Reconnect with a new attach. |
 | The daemon exits or crashes | The operating system releases the probe | Every watch ends with `disconnected`. A dispatched write without a reply is `outcome_unknown`. No client reattaches automatically. |
@@ -143,9 +140,9 @@ buffer sizes.
   `Declaration`, `Value`, `Gap` and `Event` from `verlet.v1`. A live stream,
   a file and a browser stream then share one typed encoding with exact
   integer widths. Control requests are new messages in a second schema.
-- **Catalog.** `verlet-core` has no serialized form of a catalog today. The
-  protocol needs one message for capabilities, operations, bindings,
-  descriptors, roles and limits. Derive it from the `Descriptor` message.
+- **Catalog.** Each open handle sees an immutable snapshot. The client
+  fetches the capabilities, operations, bindings and descriptors in bounded
+  pages. Reopen to see new declarations after a successful batch addition.
 - **Probe layout.** The client sends memory declarations. The daemon
   validates them again with `ProbeLayout`. ELF parsing and symbol browsing
   stay in the client.
@@ -168,28 +165,44 @@ creates no watches and does not change any reader’s cursor.
 
 ## Writes, parameters and the journal
 
-The write reservation already spans every handle of a session. In the
-daemon it spans every client. A CLI write and a desktop edit on the same
-capability then get `write_busy` instead of racing, which separate
-processes cannot offer today.
+All clients share the same core reservation per capability. A competing
+edit gets `write_busy`. The daemon checks arguments against the operation
+schema on the open handle. Input limits apply to the replacement. A current
+observation outside the limits can still be used as a baseline.
 
-- `write_checked` runs the fresh read, baseline comparison, dispatch and
-  readback in the daemon. The [outcome table](parameter-tuning.md#what-can-be-edited)
-  is unchanged.
-- `write_checked_if` takes a closure that the desktop uses to recheck
-  sharing just before dispatch. A closure cannot cross a socket. Replace it
-  with a **permit** scoped to the desktop connection and sharing interval.
-  The client names it in each gated write and can revoke it. The daemon checks the permit inside the
-  existing pre-dispatch check.
-- When sharing turns off, the desktop revokes the permit for remote edits
-  and waits for the reply before it shows sharing as off. A write that
-  dispatched first still finishes, and the desktop reports its outcome
-  locally. That is the rule in force today.
-- Edit IDs, baselines, the 128-edit store and the two-minute expiry stay in
-  the desktop. They bind an edit to a tab and a sharing interval.
-- Each client gets its own journal reader with the same 256-write bound and
-  `Missed` report. A daemon recording reads the journal in process, so it
-  records writes from every client.
+- `Session::write_checked` compares the expected value, dispatches at most
+  once and reads back the result. A conflict or unchanged value makes no
+  journal entry. An acknowledgement and a failed verification remain distinct.
+- `read_parameter` keeps a fresh baseline on the daemon. The returned
+  snapshot exposes the exact value and any SDK slot revision, build ID,
+  boot ID and generation. `write_parameter_if` checks that evidence on
+  the original handle. Another handle cannot reuse the snapshot.
+- `Client::write_permit` issues a connection-local gate for checked edits.
+  Pass it to `write_checked_if` or `write_parameter_if`. The daemon checks
+  it again after the fresh read, immediately before dispatch. Revocation
+  waits for the daemon to remove the permit. Dropping it queues a release.
+  A permit cannot stop an already dispatched write. A future desktop
+  client can revoke one per sharing interval. A permit provides cancellation,
+  not access control for an otherwise authorized client.
+- `Session::write` and `invoke` require an exposed handler. The core
+  rejects unconditional memory writes. The service exposes no raw store.
+  Losing a reply after submitting a mutation reports `outcome_unknown`.
+  Never retry automatically.
+- `Session::write_journal` opens a cursor on future dispatches. Each poll
+  takes one round trip. The core keeps 256 entries per reader and reports
+  exact loss counts. The recorder has its own reader. The live journal
+  and replay share the same write evidence and failure codes.
+
+## Recording jobs
+
+A recording belongs to its attachment. The CLI uses persistent sessions,
+so a capture continues after the command exits. A second authorized client
+can list, inspect or stop the job. The daemon opens a new file, subscribes
+through the same core as live readers and writes the MCAP on a dedicated
+thread. Explicit stop, detach and orderly shutdown wait for finalization.
+An administrator disconnect on a nonpersistent attachment requests a stop
+and leaves the writer to finish. Jobs never keep an attachment alive.
+See [job states and limits](recording.md#record-a-shared-session).
 
 ## What stays in the desktop
 
@@ -262,9 +275,11 @@ message at most 4 MiB.
 | Watches per connection | 64 | `watch` fails with `busy`. |
 | Stream messages queued per connection | 32 | The drain thread stops taking frames. The core cursor of that reader falls behind and reports a `buffer_overrun` gap. |
 | Frames queued per watch in the client | 1024 | The client drops the newest frames and reports one `buffer_overrun` gap. |
+| Baselines, permits and journal readers per connection | 256 combined | New requests return `busy` until a resource is released. |
+| Recording jobs | 8 concurrent, 64 retained across sessions | A ninth writer gets `busy`. New jobs evict the oldest finished entry when full. |
 | Idle exit | 10 s | The daemon exits when it has no session, no connection and no attach in progress. |
 
-The client reserves one queue slot for each open handle and watch before
+The client reserves one queue slot for each open handle, watch and operation resource before
 requesting it. Drop uses that slot to send the release without waiting.
 The daemon processes releases in order even when all request workers are busy.
 A full client queue rejects new work with `busy`. A panicking request worker
@@ -279,8 +294,9 @@ queue cannot delay a reply. No queue grows without a bound.
   command exits as soon as it has printed the ID.
 - `VERLET_DAEMON_ENDPOINT` names another socket in the same directory. The
   tests use it so they never meet the daemon of the user.
-- `verlet attach` takes the mock or an exact SWD layout. ELF options stay
-  with the in-process commands until the daemon can add probe signals.
+- `verlet attach` takes a mock, an exact SWD layout or resolved firmware
+  SDK declarations. The CLI parses the ELF. The daemon validates chip
+  access, storage, operation schemas and identity before publishing.
   Rust clients can attach a resolved guarded layout. Its scalar type and
   tag conditions travel together in `GuardedScalar`. The ordinary type
   field stays empty so older daemons reject the declaration.
@@ -291,7 +307,7 @@ queue cannot delay a reply. No queue grows without a bound.
 
 ## Later steps
 
-Each step ships alone. The desktop moves only at step 4.
+Steps 1 through 3 are implemented. The desktop moves at step 4.
 
 | Step | Adds | Unblocks |
 | --- | --- | --- |
@@ -302,7 +318,7 @@ Each step ships alone. The desktop moves only at step 4.
 | 5 | Loopback WebSocket listener, off by default | Browser client |
 | 6 | Indexed replay served by the daemon, daemon triggers | Web replay, unattended captures |
 
-Step 3 must precede step 4. The desktop records with `Capture::subscribe`
+The desktop currently records with `Capture::subscribe`
 on an in-process `Session`, which a remote session cannot provide. With
 the service on, **Record** starts a daemon job linked to the desktop's
 connection. A job that outlives the desktop is a later explicit choice.

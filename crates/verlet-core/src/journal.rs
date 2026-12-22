@@ -158,6 +158,11 @@ impl WriteJournal {
         })
     }
 
+    /// Whether the session has closed. Entries already published remain readable.
+    pub fn is_closed(&self) -> bool {
+        self.shared.check_open().is_err()
+    }
+
     /// Takes the next write or loss report without waiting.
     pub fn poll(&mut self) -> Option<WriteEvent> {
         self.with_pending(Pending::poll)

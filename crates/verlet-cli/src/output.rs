@@ -528,7 +528,13 @@ fn observed_json(read: &Observed) -> Json {
 
 /// A recorded write or loss report. The record is data and names no way to send it.
 pub(crate) fn change_json(change: &Change) -> Json {
-    let mut row = match &change.kind {
+    let mut row = journal_json(change.sequence, &change.kind);
+    row["elapsed_us"] = json!(change.elapsed_us.to_string());
+    row
+}
+
+pub(crate) fn journal_json(sequence: u64, kind: &ChangeKind) -> Json {
+    let mut row = match kind {
         ChangeKind::Missed { count } => json!({
             "kind": "missed_writes",
             "count": count.to_string(),
@@ -568,13 +574,16 @@ pub(crate) fn change_json(change: &Change) -> Json {
             row
         }
     };
-    row["sequence"] = json!(change.sequence.to_string());
-    row["elapsed_us"] = json!(change.elapsed_us.to_string());
+    row["sequence"] = json!(sequence.to_string());
     row
 }
 
 pub(crate) fn write_change(out: &mut impl Write, change: &Change) -> io::Result<()> {
-    let w = match &change.kind {
+    write_journal(out, &change.kind)
+}
+
+pub(crate) fn write_journal(out: &mut impl Write, kind: &ChangeKind) -> io::Result<()> {
+    let w = match kind {
         ChangeKind::Missed { count } => return writeln!(out, "{count} writes missed"),
         ChangeKind::Write(w) => w,
     };

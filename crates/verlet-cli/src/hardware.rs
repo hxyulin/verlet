@@ -65,6 +65,24 @@ impl View {
 }
 
 impl Hardware {
+    fn swd<S>(
+        &self,
+        target: verlet_core::TargetId,
+        chip: &str,
+        signals: Vec<S>,
+    ) -> Result<verlet_daemon::Swd<S>, CliError> {
+        Ok(verlet_daemon::Swd {
+            target,
+            chip: chip.to_owned(),
+            probe: self.probe.clone().ok_or(CliError::Arguments(
+                "select an exact --probe from 'verlet probes'",
+            ))?,
+            speed: self.speed_khz.map(SwdSpeed::Khz).unwrap_or_default(),
+            mode: self.attach.unwrap_or_default(),
+            signals,
+        })
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.elf.is_empty()
             && self.probe.is_none()
@@ -195,6 +213,22 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let hw = &cli.hardware;
     let mut signals = hw.signals.clone();
     signals.extend_from_slice(&hw.memory);
+    if let Command::AddSignals { session, json } = cli.command {
+        if signals.is_empty()
+            || cli.target.is_some()
+            || hw.chip.is_some()
+            || hw.probe.is_some()
+            || hw.speed_khz.is_some()
+            || hw.attach.is_some()
+            || !hw.elf.is_empty()
+            || !hw.view.is_empty()
+        {
+            return Err(CliError::Arguments(
+                "add-signals takes only --memory or --f32 declarations and a session",
+            ));
+        }
+        return super::service::add_signals(session, &signals, json, out);
+    }
     if let Command::Symbols {
         query,
         members,
@@ -238,6 +272,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             catalog,
             check,
             json,
+            ..
         } = cli.command
         {
             return sdk_capabilities(cli, catalog, check, json, out);
@@ -249,6 +284,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         ));
     }
     if (!hw.elf.is_empty() || !hw.view.is_empty())
+        && !(hw.elf.sdk() && matches!(cli.command, Command::Attach { .. }))
         && !matches!(
             cli.command,
             Command::Read { .. }
@@ -322,7 +358,25 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         origins.insert(signal.id.clone(), origin);
         signals.push(signal);
     }
-    let declared = matches!(cli.command, Command::Attach { .. }).then(|| signals.clone());
+    if let Command::Attach { json } = cli.command {
+        let attach = if hw.elf.sdk() {
+            let index = hw.elf.open()?;
+            let sdk = index
+                .firmware()?
+                .iter()
+                .filter_map(|item| item.sdk_signal())
+                .collect::<Vec<_>>();
+            if sdk.is_empty() {
+                return Err(CliError::Arguments("no live SDK declarations in this ELF"));
+            }
+            memory.sdk_layout(target.clone(), sdk.clone())?;
+            verlet_daemon::Attach::Sdk(hw.swd(target, chip, sdk)?)
+        } else {
+            memory.layout(target.clone(), signals.clone())?;
+            verlet_daemon::Attach::Swd(hw.swd(target, chip, signals)?)
+        };
+        return super::service::attach(attach, json, out);
+    }
     let mut edit_type = ScalarType::F32;
     let entries = if hw.elf.sdk() {
         hw.elf.sdk_entries(&cli.command, &mut origins)?
@@ -350,6 +404,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     };
     let replacement = match &cli.command {
         Command::Write {
+            session: _,
             id,
             expect,
             value,
@@ -398,6 +453,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             catalog,
             check,
             json,
+            ..
         } => {
             let entries = layout
                 .discovery()
@@ -430,14 +486,18 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 layout.validate_request(key, path(&args.select), Some(args.options.options()))?;
             }
         }
-        // The layout above is the whole request. The service checks it again.
-        Command::Attach { .. } | Command::Write { .. } | Command::WriteRam { .. } => {}
-        Command::Desktop(_)
+        Command::Write { .. } | Command::WriteRam { .. } => {}
+        Command::Attach { .. }
+        | Command::AddSignals { .. }
+        | Command::Desktop(_)
         | Command::Mcp
         | Command::Replay(_)
         | Command::Probes { .. }
         | Command::Symbols { .. }
         | Command::Detach { .. }
+        | Command::Recordings(_)
+        | Command::Invoke { .. }
+        | Command::Journal { .. }
         | Command::Diagnostics { .. }
         | Command::Sessions { .. }
         | Command::Daemon { .. } => {
@@ -451,17 +511,6 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let mode = hw.attach.unwrap_or_default();
     if super::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
-    }
-    if let (Command::Attach { json }, Some(signals)) = (&cli.command, declared) {
-        let swd = verlet_daemon::Swd {
-            target,
-            chip: chip.to_owned(),
-            probe,
-            speed,
-            mode,
-            signals,
-        };
-        return super::service::attach(verlet_daemon::Attach::Swd(swd), *json, out);
     }
     let runtime = Runtime::new();
     let sid = runtime.attach_probe(layout, probe, speed, mode)?;

@@ -9,7 +9,7 @@ Samples stay in [MCAP](recording.md).
 1. Open a demo or a recording. Add current to the speed chart with **+ Trace**.
 2. Choose **Workspace → Save as** and enter `motor.verlet.toml`. Save before
    closing the tab. The desktop does not autosave or prompt on close.
-3. Select a live tab or a recording and choose **Workspace → Open workspace**.
+3. Select a live tab or a recording and choose **Open**.
    Choose that source or locate a different recording. Review the matches.
 4. Choose **Apply in new tab**. Compatible signals appear immediately.
    Unavailable signals keep their places with a reason and **Rebind**.

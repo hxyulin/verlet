@@ -18,6 +18,44 @@ pub struct Manager {
     pub disconnect: Option<crate::SessionId>,
 }
 
+enum Input {
+    Workspace(Box<Loaded>, Option<PathBuf>),
+    Recording(Box<Playback>),
+    Parameters(Box<crate::parameters::sets::Document>),
+    Experiment(PathBuf),
+}
+
+impl Input {
+    fn document(path: PathBuf) -> Result<Self, String> {
+        use crate::parameters::sets::Document as Set;
+        if crate::experiment::manifest::is_manifest(&path) {
+            return Ok(Self::Experiment(path));
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if name.ends_with(".verlet-params.toml") {
+            return Set::open(&path).map(Box::new).map(Self::Parameters);
+        }
+        let text = storage::read(&path)?;
+        // Save As accepts plain .toml names for all three formats.
+        if !name.ends_with(".verlet.toml") {
+            let fields = toml::from_str::<toml::Table>(&text).map_err(|e| e.to_string())?;
+            if fields.contains_key("parameters") {
+                return Set::parse(&text).map(Box::new).map(Self::Parameters);
+            }
+            if fields.contains_key("measurement") {
+                return Ok(Self::Experiment(path));
+            }
+        }
+        let loaded = Loaded::parse(path, text)?;
+        let suggested = loaded.suggested_recording();
+        Ok(Self::Workspace(Box::new(loaded), suggested))
+    }
+}
+
 impl Desk {
     fn document_token(&self) -> Option<&Arc<()>> {
         self.bench()
@@ -221,20 +259,38 @@ impl Desk {
         self.error = None;
     }
 
-    pub fn choose_dashboard(&mut self, recording: bool, cx: &mut Context<'_, Self>) {
+    pub fn pick_file(&mut self, cx: &mut Context<'_, Self>) {
+        self.error = None;
+        // An extension filter would hide extensionless firmware from Rust builds.
+        let dialog = FileDialog::new().title("Open a Verlet file, MCAP recording or ELF");
+        match cx.pick_file(dialog, |app, result, cx| match result {
+            Ok(Some(path)) => app.open_path(path, cx),
+            Err(e) => app.error = Some(e.to_string()),
+            Ok(None) => {}
+        }) {
+            Ok(t) => t.detach(),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Launch arguments and the Open action have the same semantics.
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.error = None;
+        match path.extension() {
+            Some(ext) if ext.eq_ignore_ascii_case("toml") => self.load_dashboard(path, false, cx),
+            Some(ext) if !ext.eq_ignore_ascii_case("elf") => self.load_recording(path, cx),
+            _ => self.load_elf(path, cx),
+        }
+    }
+
+    pub fn locate_recording(&mut self, cx: &mut Context<'_, Self>) {
         let token = self.document_token().cloned();
-        let dialog = if recording {
-            FileDialog::new()
-                .title("Locate recording")
-                .filter("MCAP", ["mcap"])
-        } else {
-            FileDialog::new()
-                .title("Open workspace")
-                .filter("Verlet workspace", ["toml"])
-        };
+        let dialog = FileDialog::new()
+            .title("Locate recording")
+            .filter("MCAP", ["mcap"]);
         match cx.pick_file(dialog, move |app, result, cx| match result {
             Ok(Some(path)) if same_tab(token.as_ref(), app.document_token()) => {
-                app.load_dashboard(path, recording, cx)
+                app.load_dashboard(path, true, cx)
             }
             Err(e) => app.dashboard.message = Some(e.to_string()),
             _ => {}
@@ -251,18 +307,12 @@ impl Desk {
         self.dashboard.open = true;
         self.dashboard.message = None;
         let token = self.document_token().cloned();
-        enum Input {
-            Workspace(Box<Loaded>, Option<PathBuf>),
-            Recording(Box<Playback>),
-        }
         self.opening = Some(cx.spawn_blocking(
             move || {
                 if recording {
                     Playback::open(&path).map(Box::new).map(Input::Recording)
                 } else {
-                    let l = Loaded::open(path)?;
-                    let suggested = l.suggested_recording();
-                    Ok(Input::Workspace(Box::new(l), suggested))
+                    Input::document(path)
                 }
             },
             move |app, outcome, cx| {
@@ -272,6 +322,15 @@ impl Desk {
                     return;
                 }
                 match outcome.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(Input::Parameters(doc)) => {
+                        app.close_dashboard();
+                        app.offline_sets.choose(Some(*doc));
+                        app.offline_sets.show = true;
+                    }
+                    Ok(Input::Experiment(path)) => {
+                        app.close_dashboard();
+                        app.open_experiment(path, cx);
+                    }
                     Ok(Input::Workspace(l, _)) if l.file.sources[0].hardware.is_some() => {
                         app.index_bench(*l, cx)
                     }
@@ -377,5 +436,36 @@ fn same_tab(a: Option<&Arc<()>>, b: Option<&Arc<()>>) -> bool {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Input;
+
+    #[test]
+    fn plain_toml_names_route_to_the_right_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("custom.toml");
+        let open = |text: &str| {
+            std::fs::write(&plain, text).unwrap();
+            Input::document(plain.clone()).unwrap()
+        };
+        assert!(matches!(
+            open(include_str!("../../../../docs/examples/motor.verlet.toml")),
+            Input::Workspace(..)
+        ));
+        assert!(matches!(
+            open(include_str!(
+                "../../../../docs/examples/chassis.verlet-params.toml"
+            )),
+            Input::Parameters(_)
+        ));
+        assert!(matches!(
+            open(include_str!(
+                "../../../../docs/examples/pi-gain-step.verlet-experiment.toml"
+            )),
+            Input::Experiment(_)
+        ));
     }
 }

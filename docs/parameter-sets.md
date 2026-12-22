@@ -17,8 +17,9 @@ baseline and reviewing changes issue no writes. Only **Apply** sends them.
    **Read active** again for fresh values.
 4. Choose **Open set** to use a saved file or **Baseline** to return to
    the capture. **Compare file** opens a second file without reading the
-   target. With no live tab, choose **Parameter sets** in the top bar
-   to compare two files offline.
+   target. Choose **Open** in the top bar to inspect a set offline,
+   even on a live tab. In replay or with no session, **Compare → Parameter
+   sets** returns to the offline comparison.
 5. Choose **Review set** for an open file or **Restore baseline** for
    the capture. Check the target and the fresh active values. Select the
    rows to change and choose **Apply**. You can leave blocked rows out.

@@ -184,7 +184,8 @@ fn native_controls_and_charts() {
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
     ui.parts().1.set_theme(themes.light).unwrap();
-    assert!(ui.click("formula-1").unwrap());
+    assert!(ui.click("add-trace-1").unwrap());
+    assert!(ui.click("new-formula").unwrap());
     assert!(ui.click("cancel-formula").unwrap());
     assert!(ui.click("measure").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.frozen));
@@ -337,7 +338,7 @@ fn native_controls_and_charts() {
     finish(&mut ui);
     assert!(ui.read(|d| d.media.saved.is_some()));
     ui.runtime()
-        .update(|cx| root.update(cx, |desk, cx| desk.load_recording(path, cx)));
+        .update(|cx| root.update(cx, |desk, cx| desk.open_path(path, cx)));
     finish(&mut ui);
     assert!(ui.read(|d| d.media.selected == Some(0) && d.tabs[0].connected));
     ui.click("close-file").unwrap();
@@ -670,7 +671,8 @@ fn native_controls_for_offline_replay() {
     let frame = ui.render().unwrap();
     assert_eq!(frame.len(), 1180 * 780 * 4);
     ui.parts().1.set_theme(themes.light).unwrap();
-    assert!(ui.click("formula-1").unwrap());
+    assert!(ui.click("add-trace-1").unwrap());
+    assert!(ui.click("new-formula").unwrap());
     assert!(ui.click("cancel-formula").unwrap());
     assert!(ui.element("record").unwrap().is_none());
     ui.click("next").unwrap();
@@ -1310,3 +1312,35 @@ fn replay_search_matches_both_elf_paths_and_preserves_the_recorded_name() {
 }
 
 pub(crate) mod service;
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_open_and_compare_recorded_trials_offline() {
+    use crate::experiment::Metric;
+    let saved = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/pi-gain-step.verlet-experiment.toml");
+    let desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |app, cx| app.open_path(saved, cx)));
+    finish(&mut ui);
+    frame(&mut ui, "comparison", size);
+    ui.read(|d| {
+        assert!(d.tabs.is_empty() && d.media.files.is_empty() && d.experiment.show);
+        let c = d.experiment.comparison().unwrap();
+        assert_eq!(c.change(Metric::Settling), Some(-690_000.));
+        assert!((c.change(Metric::Overshoot).unwrap() + 14.8465).abs() < 0.001);
+    });
+    assert!(ui.click("experiment-details").unwrap());
+    assert!(ui.element("experiment-evidence").unwrap().is_some());
+}

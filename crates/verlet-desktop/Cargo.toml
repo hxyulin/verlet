@@ -27,6 +27,7 @@ verlet-recording.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
 rxui = { workspace = true, features = ["native-dialogs"] }
 rustfft = "6"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 toml = { version = "1", features = ["preserve_order"] }

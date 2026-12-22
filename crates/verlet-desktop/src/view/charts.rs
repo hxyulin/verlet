@@ -2,6 +2,7 @@
 //! from a live watch or an indexed recording.
 mod analysis;
 mod control;
+mod experiment;
 pub(crate) use analysis::Inspection;
 mod formula;
 mod measure;
@@ -685,14 +686,6 @@ impl<'a> Board<'a> {
                     ));
         }
         actions = actions
-            .child(rxui::tooltip(
-                cx,
-                icon_button(style::FORMULA.clone())
-                    .key(format!("formula-{}", id.0))
-                    .accessibility_label(format!("Add formula to {chart_name}"))
-                    .on_click(cx.listener(move |app, _, cx| app.new_formula(Some(id), None, cx))),
-                "Add formula",
-            ))
             .child(
                 self.trigger(
                     cx,

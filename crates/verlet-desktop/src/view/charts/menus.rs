@@ -184,6 +184,7 @@ impl Board<'_> {
         let destination = to.map(|c| c.id);
         content = content.child(
             quiet("Formula…")
+                .leading_icon(super::style::FORMULA.clone())
                 .key("new-formula")
                 .fill_width()
                 .on_click(cx.listener(move |app, _, cx| app.new_formula(destination, None, cx))),
@@ -340,6 +341,21 @@ impl Board<'_> {
         )
     }
 
+    /// Opens the step comparison on a recorded trace.
+    fn compare_item(self, cx: Ui<'_, '_>, signal: SignalId) -> Option<Element> {
+        let (Self::Replay(..), Some(track)) = (self, signal.raw()) else {
+            return None;
+        };
+        Some(
+            quiet("Compare runs")
+                .key("compare-trace")
+                .on_click(cx.listener(move |app, _, cx| {
+                    app.charts().menu = None;
+                    app.compare_runs(Some(track), cx)
+                })),
+        )
+    }
+
     fn trace_menu(self, cx: Ui<'_, '_>, c: &Chart, signal: SignalId) -> Element {
         let id = c.id;
         let source = self.source(signal);
@@ -364,7 +380,7 @@ impl Board<'_> {
             .gap(3.)
             .child(self.rename(cx, c, Some(signal)))
             .child(
-                quiet("Measure")
+                quiet("Measure interval")
                     .key("measure-trace")
                     .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
                     .on_click(
@@ -372,12 +388,13 @@ impl Board<'_> {
                     ),
             )
             .child(
-                quiet("Analyze")
+                quiet("Frequency & spectrum…")
                     .key("analyze-trace")
                     .disabled(!c.traces.iter().any(|t| t.signal == signal && c.visible(t)))
                     .on_click(cx.listener(move |app, _, cx| app.analyze(Some((id, signal)), cx))),
             )
             .children(self.trigger_item(cx, signal))
+            .children(self.compare_item(cx, signal))
             .child(
                 quiet("Transform…")
                     .key("transform")

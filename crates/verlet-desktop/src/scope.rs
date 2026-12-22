@@ -60,7 +60,7 @@ impl Scope {
     }
 }
 
-fn micros(text: &str) -> Result<u64, String> {
+pub fn micros(text: &str) -> Result<u64, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(0);

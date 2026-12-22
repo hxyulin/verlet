@@ -8,14 +8,14 @@ use tempfile::NamedTempFile;
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     let mut file = fs::File::open(path)
         .map_err(|e| e.to_string())?
         .take(LIMIT + 1);
     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
-        return Err("Workspace exceeds 2 MiB".into());
+        return Err("Document exceeds 2 MiB".into());
     }
     Ok(text)
 }
@@ -26,7 +26,7 @@ fn directory(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-pub(super) fn relative_hint(document: &Path, recording: &Path) -> Option<String> {
+pub(crate) fn relative_hint(document: &Path, recording: &Path) -> Option<String> {
     let root = directory(document).canonicalize().ok()?;
     let file = recording.canonicalize().ok()?;
     Some(
@@ -38,8 +38,13 @@ pub(super) fn relative_hint(document: &Path, recording: &Path) -> Option<String>
 }
 
 impl Loaded {
+    #[cfg(test)]
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let text = read(&path)?;
+        Self::parse(path, text)
+    }
+
+    pub(super) fn parse(path: PathBuf, text: String) -> Result<Self, String> {
         let file = File::parse(&text)?;
         Ok(Self { path, text, file })
     }
@@ -49,17 +54,22 @@ impl Loaded {
     }
 
     pub fn suggested_path(&self, hint: &str) -> Option<PathBuf> {
-        let hint = Path::new(hint);
-        if !hint
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        {
-            return None;
-        }
-        let root = directory(&self.path).canonicalize().ok()?;
-        let path = root.join(hint).canonicalize().ok()?;
-        (path.starts_with(root) && path.is_file()).then_some(path)
+        resolve(&self.path, hint)
     }
+}
+
+/// A file named by a relative hint, if it stays inside the document's directory.
+pub(crate) fn resolve(document: &Path, hint: &str) -> Option<PathBuf> {
+    let hint = Path::new(hint);
+    if !hint
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    let root = directory(document).canonicalize().ok()?;
+    let path = root.join(hint).canonicalize().ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
 impl Snapshot {
@@ -85,13 +95,13 @@ impl Snapshot {
         }
         text.push_str(&toml::to_string_pretty(&self.file).map_err(|e| e.to_string())?);
         if text.len() as u64 > LIMIT {
-            return Err("Workspace exceeds 2 MiB".into());
+            return Err("Document exceeds 2 MiB".into());
         }
         let mut file = File::parse(&text)?;
         // Preserve explicitly located files in this tab without writing absolute paths.
         file.sources[0].hardware = self.file.sources[0].hardware.clone();
         if let Some(prior) = previous.as_ref().filter(|f| f.path == path) {
-            write(&path, &text, Some(prior))?;
+            write(&path, &text, Some((&prior.text, "Workspace")))?;
         } else {
             save_copy(&path, &text)?;
         }
@@ -103,15 +113,20 @@ pub(crate) fn save_copy(path: &Path, text: &str) -> Result<(), String> {
     write(path, text, None)
 }
 
-fn write(path: &Path, text: &str, previous: Option<&Loaded>) -> Result<(), String> {
+/// Replaces a document this session opened or wrote, unless it changed on disk.
+pub(crate) fn replace(path: &Path, text: &str, opened: &str, kind: &str) -> Result<(), String> {
+    write(path, text, Some((opened, kind)))
+}
+
+fn write(path: &Path, text: &str, previous: Option<(&str, &str)>) -> Result<(), String> {
     let mut temp = NamedTempFile::new_in(directory(path)).map_err(|e| e.to_string())?;
     temp.write_all(text.as_bytes())
         .and_then(|_| temp.flush())
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    if let Some(prior) = previous {
-        if read(path).as_ref() != Ok(&prior.text) {
-            return Err("Workspace changed on disk. Reload it or save a copy.".into());
+    if let Some((opened, kind)) = previous {
+        if read(path).as_deref() != Ok(opened) {
+            return Err(format!("{kind} changed on disk. Reload it or save a copy."));
         }
         temp.persist(path).map_err(|e| e.error.to_string())?;
     } else {

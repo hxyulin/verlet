@@ -655,15 +655,20 @@ impl Sets {
     }
 
     fn filter(&self, cx: Ui<'_, '_>, offline: bool, focus: rxui::FocusHandle) -> Element {
-        text_input(self.search.clone())
+        let search = text_input(self.search.clone())
             .key("sets-search")
             .placeholder("Find parameter ID")
-            .focus_handle(focus)
             .fill_width()
             .accessibility_label("Search set by parameter ID")
             .on_change(cx.listener(move |app, e: &TextChangeEvent, _| {
                 app.sets_mut(offline).search = e.value.clone()
-            }))
+            }));
+        // The offline dialog can sit above a live browser with its own search.
+        if offline {
+            search
+        } else {
+            search.focus_handle(focus)
+        }
     }
 
     fn selection(

@@ -178,6 +178,8 @@ impl Desk {
 
     pub(crate) fn control_dialog_open(&self) -> bool {
         self.dashboard.open
+            || self.experiment.show
+            || self.offline_sets.show
             || self.opening.is_some()
             || self.setup.is_some()
             || self.watch_warning.is_some()

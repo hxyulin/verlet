@@ -373,7 +373,8 @@ impl<'a> Board<'a> {
         controls = controls
             .child(spacer())
             .child(
-                quiet("Analyze")
+                quiet("Frequency…")
+                    .accessibility_label("Frequency and spectrum between A and B")
                     .key("analyze-range")
                     .height(24.)
                     .on_click(cx.listener(|app, _, cx| app.analyze(None, cx))),

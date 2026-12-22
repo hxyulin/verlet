@@ -63,10 +63,7 @@ fn attach(d: &mut Desk, serial: &str) -> verlet_core::SessionId {
         .unwrap();
     d.finish_batch(
         batch,
-        Connection::New(Pending::Local {
-            runtime: d.runtime.clone(),
-            id: Some(id),
-        }),
+        Connection::New(Pending::local(d.runtime.clone(), id).unwrap()),
     )
     .unwrap();
     id
@@ -397,10 +394,7 @@ fn stale_batch_releases_a_new_probe() {
     assert!(
         d.finish_batch(
             batch,
-            Connection::New(Pending::Local {
-                runtime: d.runtime.clone(),
-                id: Some(id)
-            })
+            Connection::New(Pending::local(d.runtime.clone(), id).unwrap())
         )
         .is_err()
     );

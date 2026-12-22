@@ -1,0 +1,136 @@
+format = 1
+measurement = 1
+name = "PI gain step"
+method = "trial"
+
+[baseline]
+recording = "pi-gain-step.mcap"
+sha256 = "b766c0de13c17df15b559f3903d72f33fea38dad4fc25ba8a4f9a161180cc95a"
+clock = "target"
+
+[baseline.anchor]
+channel = 0
+sequence = 150
+time_us = 1500000
+
+[[baseline.roles]]
+role = "response"
+channel = 0
+id = "motor.state"
+selection = ["speed"]
+type = "f32"
+unit = "rad/s"
+binding = "telemetry"
+rate_hz = 100
+
+[[baseline.roles]]
+role = "command"
+channel = 0
+id = "motor.state"
+selection = ["command"]
+type = "f32"
+unit = "rad/s"
+binding = "telemetry"
+rate_hz = 100
+
+[[baseline.roles]]
+role = "marker"
+channel = 0
+id = "motor.state"
+selection = ["trial"]
+type = "u32"
+binding = "telemetry"
+rate_hz = 100
+
+[[baseline.roles]]
+role = "gain"
+channel = 0
+id = "motor.state"
+selection = ["trial_kp"]
+type = "f32"
+binding = "telemetry"
+rate_hz = 100
+
+[[baseline.roles]]
+role = "gain"
+channel = 0
+id = "motor.state"
+selection = ["trial_ki"]
+type = "f32"
+binding = "telemetry"
+rate_hz = 100
+
+[[baseline.roles]]
+role = "changed"
+channel = 0
+id = "motor.state"
+selection = ["gains_changed"]
+type = "bool"
+binding = "telemetry"
+rate_hz = 100
+
+[candidate]
+recording = "pi-gain-step.mcap"
+sha256 = "b766c0de13c17df15b559f3903d72f33fea38dad4fc25ba8a4f9a161180cc95a"
+clock = "target"
+
+[candidate.anchor]
+channel = 0
+sequence = 450
+time_us = 4500000
+
+[[candidate.roles]]
+role = "response"
+channel = 0
+id = "motor.state"
+selection = ["speed"]
+type = "f32"
+unit = "rad/s"
+binding = "telemetry"
+rate_hz = 100
+
+[[candidate.roles]]
+role = "command"
+channel = 0
+id = "motor.state"
+selection = ["command"]
+type = "f32"
+unit = "rad/s"
+binding = "telemetry"
+rate_hz = 100
+
+[[candidate.roles]]
+role = "marker"
+channel = 0
+id = "motor.state"
+selection = ["trial"]
+type = "u32"
+binding = "telemetry"
+rate_hz = 100
+
+[[candidate.roles]]
+role = "gain"
+channel = 0
+id = "motor.state"
+selection = ["trial_kp"]
+type = "f32"
+binding = "telemetry"
+rate_hz = 100
+
+[[candidate.roles]]
+role = "gain"
+channel = 0
+id = "motor.state"
+selection = ["trial_ki"]
+type = "f32"
+binding = "telemetry"
+rate_hz = 100
+
+[[candidate.roles]]
+role = "changed"
+channel = 0
+id = "motor.state"
+selection = ["gains_changed"]
+type = "bool"
+binding = "telemetry"
+rate_hz = 100

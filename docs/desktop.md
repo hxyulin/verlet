@@ -1,5 +1,11 @@
 # Desktop application
 
+Use **Open** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
+[workspace](workspaces.md), [experiment](tuning-experiments.md),
+[parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
+the same files as launch arguments. Opening a file never connects to a
+board or applies a parameter change.
+
 ## Connect a board
 
 ```sh
@@ -209,7 +215,7 @@ and switch tabs during capture. Choose **Stop** in the session bar to finish
 the file. The square button on a row stops only its display reader. One capture
 can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
-Use **Open MCAP** or launch directly into a read-only file tab.
+Use **Open** or launch directly into a read-only file tab.
 
 ```sh
 cargo run -p verlet-desktop -- run.mcap
@@ -230,6 +236,34 @@ cargo run -p verlet-desktop -- run.mcap
 The [recording guide](recording.md) describes file compatibility and limits.
 The desktop expands up to 4,096 recorded fields. Each visible field
 displays at most 10,000 observations at once.
+
+## Compare recorded trials
+
+Open the [saved comparison](examples/pi-gain-step.verlet-experiment.toml)
+from this checkout. Keep the [PI demo recording](examples/pi-gain-step.mcap)
+beside it. You can inspect both runs without a board, daemon or mock build.
+
+```sh
+cargo run --locked -p verlet-desktop -- docs/examples/pi-gain-step.verlet-experiment.toml
+```
+
+To build the comparison yourself, open the MCAP and choose **Compare →
+Recorded runs**. Select `motor.state.speed` as the response. You can also
+click the speed trace name and choose **Compare runs**.
+
+The controller resets every 1.5 seconds while the command stays at
+10 rad/s. Verlet aligns the runs by the recorded `trial` counter. Choose
+**Baseline** for trial 1 at 1.50 s and **Candidate** for trial 3 at 4.50 s.
+These are target times. Trial 2 spans the gain change at 3.57 s, so it
+cannot represent either setting. Choose **Details** to inspect the samples
+and **Adjust** to change how Verlet finds steps.
+
+Both complete trials contain 150 samples at 100 Hz. Increasing `kp` from
+0.5 to 1.8 with `ki` fixed at 10 cuts settling time from 1,050 ms to
+360 ms. Overshoot falls from 15.31% to 0.46%. Rise time changes by only
+1.2 ms, less than one sample interval. Verlet estimates the crossings
+between samples. See [tuning experiments](tuning-experiments.md) for the
+measurement rules and exclusions.
 
 ## Arrange panels
 
@@ -309,7 +343,7 @@ opens the formula editor. Adjust the expression and name, then choose
 A result shares the input clock. Matching units share the scale. A new
 unit uses the right axis if available. If the result will not fit, Verlet
 creates another chart. You can transform a result again, measure it or
-open **Analyze**. For spectra, select an interval after warm-up.
+open **Frequency & spectrum**. For spectra, select an interval after warm-up.
 
 Use **+ Trace** or **+ Chart** to reuse a result. Removing a trace keeps
 its definition in the picker. Hiding the input keeps the calculation
@@ -318,7 +352,7 @@ their undo history. Creating a transform does not start a watch.
 
 ### Write and edit a formula
 
-Choose **ƒx** on a chart to add a formula there. **Inputs** opens or
+Choose **+ Trace → Formula** to add a formula to a chart. **Inputs** opens or
 closes the signal list without changing the draft.
 
 1. In the demo, use **Transform → Mean · 100 ms** on the speed trace.
@@ -356,7 +390,7 @@ Open the workspace on the recording to recompute the curves. See the
 ## Measure a time interval
 
 Choose **Measure** to freeze live charts or pause replay. To start on a
-particular trace, click its name and choose **Measure**. Shift-drag across
+particular trace, click its name and choose **Measure interval**. Shift-drag across
 a chart to set both cursors directly. Live acquisition, **Latest** and
 recording continue while the chart is frozen.
 
@@ -385,9 +419,9 @@ part of a recording after zooming out, Shift-drag a new interval.
 
 ## Analyze a trace
 
-Click a trace name and choose **Analyze** for the visible window. To use a
+Click a trace name and choose **Frequency & spectrum** for the visible window. To use a
 shorter interval, Shift-drag across a plot, click the trace name to focus it,
-then choose **Analyze** beside A and B. Analysis freezes the live view or
+then choose **Frequency** beside A and B. Analysis freezes the live view or
 pauses replay. **Close** keeps the interval and leaves the view paused.
 
 **Frequency** marks rising crossings in orange. The estimate needs four
@@ -417,7 +451,7 @@ A longer interval gives finer frequency spacing. See the
 
 Choose **Workspace → Save as** to create a `.verlet.toml` file. To keep
 the current time span, choose **Use … as default view** before saving.
-Open the file with **Workspace → Open workspace** or pass it as the
+Open the file with **Open** or pass it as the
 desktop argument. Select a session or recording, review the matches, then
 choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields.

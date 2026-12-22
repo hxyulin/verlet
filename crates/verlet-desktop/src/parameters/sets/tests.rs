@@ -234,6 +234,18 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
     assert!(ui.click("set-row-0").unwrap());
     assert!(ui.click("sets-changed").unwrap());
     assert!(ui.click("sets-close").unwrap());
+    // Global Open always inspects a set offline, even with a live editor.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, RECORD).unwrap();
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, cx| d.open_path(path, cx)));
+    finish(&mut ui);
+    assert!(ui.read(|d| d.offline_sets.show && d.control_dialog_open()));
+    assert!(ui.semantics("sets-read").unwrap().is_none());
+    assert!(ui.click("sets-close").unwrap());
+    assert!(ui.read(|d| !d.control_dialog_open()));
     ui.read(|d| {
         let panel = &d.tabs[d.current].parameters;
         assert_eq!(panel.rows[0].draft[0], "1.8");
@@ -318,6 +330,10 @@ fn native_offline_review_without_sessions_has_no_capture_or_live_read() {
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
+    assert!(ui.click("compare").unwrap());
+    assert!(ui.click("compare-runs").unwrap());
+    assert!(ui.click("close-experiment").unwrap());
+    assert!(ui.click("compare").unwrap());
     assert!(ui.click("offline-sets").unwrap());
     ui.render().unwrap();
     assert!(ui.semantics("sets-read").unwrap().is_none());

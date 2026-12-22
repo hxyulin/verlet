@@ -77,6 +77,10 @@ impl Remote {
         self.link.owner
     }
 
+    fn status(&self) -> std::sync::MutexGuard<'_, service::SessionStatus> {
+        self.link.status.lock().unwrap()
+    }
+
     pub fn extend(
         &self,
         signals: &[core::probe::MemorySignal],
@@ -165,11 +169,13 @@ impl From<core::Session> for Session {
     }
 }
 
+fn running() -> Result<Option<service::Client>, String> {
+    service::Client::connect(&service::Endpoint::from_env()).map_err(|e| e.to_string())
+}
+
 impl Session {
     pub fn list() -> Result<Vec<service::SessionSummary>, String> {
-        let Some(client) =
-            service::Client::connect(&service::Endpoint::from_env()).map_err(|e| e.to_string())?
-        else {
+        let Some(client) = running()? else {
             return Ok(vec![]);
         };
         let mut sessions = client.sessions().map_err(|e| e.to_string())?;
@@ -179,9 +185,7 @@ impl Session {
         Ok(sessions)
     }
     pub fn join(id: service::SessionId) -> Result<Self, String> {
-        let client = service::Client::connect(&service::Endpoint::from_env())
-            .map_err(|e| e.to_string())?
-            .ok_or("The Verlet service is not running")?;
+        let client = running()?.ok_or("The Verlet service is not running")?;
         Remote::open(client, id, false)
     }
 
@@ -191,8 +195,15 @@ impl Session {
             Self::Service(s) => Some(SessionId::Service(s.handle.id())),
         }
     }
+    pub fn remote(&self) -> Option<&Remote> {
+        match self {
+            Self::Local(_) => None,
+            Self::Service(s) => Some(s),
+        }
+    }
     pub fn closed(&self) -> bool {
-        matches!(self,Self::Service(s) if s.link.closed.load(Ordering::Acquire))
+        self.remote()
+            .is_some_and(|s| s.link.closed.load(Ordering::Acquire))
     }
     pub fn target(&self) -> &core::Target {
         match self {
@@ -214,7 +225,7 @@ impl Session {
     pub fn firmware_status(&self) -> Option<FirmwareStatus> {
         match self {
             Self::Local(s) => s.firmware_status(),
-            Self::Service(s) => s.link.status.lock().unwrap().firmware,
+            Self::Service(s) => s.status().firmware,
         }
     }
     pub fn firmware_identity(&self) -> Option<FirmwareIdentity> {
@@ -225,26 +236,16 @@ impl Session {
     pub fn probe_diagnostics(&self) -> Option<ProbeDiagnostics> {
         match self {
             Self::Local(s) => s.probe_diagnostics(),
-            Self::Service(s) => s.link.status.lock().unwrap().probe.clone(),
+            Self::Service(s) => s.status().probe.clone(),
         }
     }
     pub fn attachment_mode(&self) -> Option<core::probe::AttachMode> {
-        match self {
-            Self::Service(s) => s.link.status.lock().unwrap().probe.as_ref().map(|d| d.mode),
-            Self::Local(_) => None,
-        }
+        self.remote()?.status().probe.as_ref().map(|d| d.mode)
     }
     pub fn probe_speed_khz(&self) -> Option<u32> {
         match self {
             Self::Local(s) => s.probe_speed_khz(),
-            Self::Service(s) => s
-                .link
-                .status
-                .lock()
-                .unwrap()
-                .probe
-                .as_ref()
-                .map(|p| p.speed_khz),
+            Self::Service(s) => s.status().probe.as_ref().map(|p| p.speed_khz),
         }
     }
     pub fn read_selected(&self, id: &CapabilityId, path: &[Selector]) -> Result<Sample, Error> {
@@ -298,13 +299,7 @@ impl Session {
                     None => s.write_checked_if(id, &base.value, value, gate),
                     _ => return Err(cancelled()),
                 }?;
-                Ok(match result {
-                    core::CheckedWrite::Conflict(v) => CheckedWrite::Conflict(v),
-                    core::CheckedWrite::Unchanged => CheckedWrite::Unchanged,
-                    core::CheckedWrite::Applied { readback } => CheckedWrite::Applied {
-                        readback: readback.map_err(Into::into),
-                    },
-                })
+                Ok(result.into())
             }
             Self::Service(s) => {
                 let permit = Arc::new(s.link.client.write_permit()?);

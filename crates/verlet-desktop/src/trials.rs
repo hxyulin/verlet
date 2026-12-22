@@ -93,7 +93,8 @@ fn at(events: &[WatchEvent], us: u64, previous: Option<u64>) -> Option<&Value> {
     Some(&sample.value)
 }
 
-fn number(value: &Value) -> Option<f64> {
+/// A finite measured value: `f32`, an integer through 32 bits or a bool.
+pub fn number(value: &Value) -> Option<f64> {
     let n = match *value {
         Value::F32(n) => f64::from(n),
         Value::U8(n) => f64::from(n),

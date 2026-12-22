@@ -3,6 +3,7 @@ mod acquire;
 mod analysis;
 mod charts;
 mod docking;
+mod experiment;
 mod hardware;
 mod history;
 mod measure;
@@ -225,7 +226,9 @@ impl Tab {
 }
 
 struct Desk {
+    compare_menu: bool,
     offline_sets: parameters::sets::Sets,
+    experiment: experiment::Experiment,
     tuning: parameters::Tuning,
     inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -261,7 +264,9 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
+            compare_menu: false,
             offline_sets: Default::default(),
+            experiment: Default::default(),
             tuning: Default::default(),
             appearance: Some(rxui::ThemeMode::System),
             inspection: None,
@@ -452,17 +457,16 @@ impl Desk {
     }
 
     fn disconnect(&mut self, sid: SessionId) {
-        if !self.tabs.iter().any(|t| t.work.id == sid && t.connected) {
+        let Some(tab) = self.tabs.iter().find(|t| t.work.id == sid && t.connected) else {
             return;
-        }
+        };
         let result = match sid {
             SessionId::Local(id) => self.runtime.detach(id).map_err(|e| e.to_string()),
             SessionId::Service(_) => {
-                let tab = self.tabs.iter().find(|t| t.work.id == sid).unwrap();
-                let Session::Service(s) = &tab.work.session else {
-                    unreachable!()
+                let Some(remote) = tab.work.session.remote() else {
+                    return;
                 };
-                s.disconnect()
+                remote.disconnect()
             }
         };
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
@@ -558,22 +562,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }));
             let root = cx.new(|_| desk);
             if let Some(path) = file {
-                root.update(cx, |app, cx| {
-                    if path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
-                    {
-                        app.load_dashboard(path, false, cx)
-                    } else if path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("elf"))
-                        || path.extension().is_none()
-                    {
-                        app.load_elf(path, cx)
-                    } else {
-                        app.load_recording(path, cx)
-                    }
-                });
+                root.update(cx, |app, cx| app.open_path(path, cx));
             }
             *model.borrow_mut() = Some(root.clone());
             cx.open_window(

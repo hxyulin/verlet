@@ -130,6 +130,34 @@ fn reduce(run: &[Point], width: f32, mut emit: impl FnMut(Point)) {
     }
 }
 
+/// The drawn parts of a segment under a dash pattern that continues from
+/// `phase`, the distance already travelled along the run.
+fn dash(start: [f32; 2], end: [f32; 2], phase: &mut f32, mut emit: impl FnMut([f32; 2], [f32; 2])) {
+    const ON: f32 = 6.;
+    const PERIOD: f32 = 10.;
+    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+    let length = dx.hypot(dy);
+    let at = |d: f32| [start[0] + dx * d / length, start[1] + dy * d / length];
+    let mut done = 0.;
+    while done < length {
+        let position = *phase % PERIOD;
+        let drawn = position < ON;
+        // A step too small for f32 to add would never finish the segment.
+        let step = if drawn {
+            ON - position
+        } else {
+            PERIOD - position
+        }
+        .max(0.01);
+        let next = (done + step).min(length);
+        if drawn {
+            emit(at(done), at(next));
+        }
+        *phase += next - done;
+        done = next;
+    }
+}
+
 #[derive(Clone)]
 pub struct Series {
     pub data: History,
@@ -150,6 +178,8 @@ impl PartialEq for Series {
 #[derive(Clone, PartialEq)]
 struct Paths {
     series: Vec<Series>,
+    /// This many leading series are dashed, six pixels of every ten.
+    dashed: usize,
     window: Window,
     grid: Option<Color>,
     warning: Color,
@@ -247,6 +277,7 @@ impl Plot {
             right: axis(Side::Right),
             paths: Paths {
                 series,
+                dashed: 0,
                 window,
                 grid: grid.into(),
                 warning,
@@ -255,6 +286,14 @@ impl Plot {
             guides: None,
             crossings: None,
         }
+    }
+}
+
+impl Plot {
+    /// Dashes the first series, for references drawn under solid traces.
+    pub fn dashed(mut self, leading: usize) -> Self {
+        self.paths.dashed = leading;
+        self
     }
 }
 
@@ -307,13 +346,15 @@ impl CustomElement for Plot {
             1.2
         };
         let window = self.paths.window;
-        for series in &self.paths.series {
+        for (index, series) in self.paths.series.iter().enumerate() {
+            let dashed = index < self.paths.dashed;
             let axis = match series.side {
                 Side::Left => self.left,
                 Side::Right => self.right,
             };
             let draw_run = |run: &mut Vec<Point>, lines: &mut Vec<LineDraw>| {
                 let mut prev = None;
+                let mut phase = 0.;
                 reduce(run, b.width * cx.raster_scale, |p| {
                     let end = [b.x + p.x * b.width, b.y + p.y * b.height];
                     let mut start = prev.unwrap_or(end);
@@ -322,11 +363,17 @@ impl CustomElement for Plot {
                         lines.push(LineDraw::new(start, corner, series.ink).width(width));
                         start = corner;
                     }
-                    lines.push(
-                        LineDraw::new(start, end, series.ink)
-                            .width(width)
-                            .cap(LineCap::Round),
-                    );
+                    if dashed {
+                        dash(start, end, &mut phase, |from, to| {
+                            lines.push(LineDraw::new(from, to, series.ink).width(width));
+                        });
+                    } else {
+                        lines.push(
+                            LineDraw::new(start, end, series.ink)
+                                .width(width)
+                                .cap(LineCap::Round),
+                        );
+                    }
                     prev = Some(end);
                 });
                 run.clear();
@@ -724,6 +771,32 @@ mod tests {
         assert_eq!(plot.left.base, i128::from(origin));
         assert_eq!((plot.left.low, plot.left.high), (-3., 9.));
         assert_eq!((plot.right.low, plot.right.high), (-120., 120.));
+    }
+
+    #[test]
+    fn dashes_continue_across_segments_and_cover_six_of_ten_pixels() {
+        let mut phase = 0.;
+        let mut drawn = Vec::new();
+        for [from, to] in [[0., 4.], [4., 13.], [13., 25.], [25., 37.]] {
+            dash([from, 0.], [to, 0.], &mut phase, |a, b| {
+                drawn.push((a[0], b[0]))
+            });
+        }
+        // One pattern over 0..37, whatever the segment boundaries.
+        assert_eq!(
+            drawn,
+            [
+                (0., 4.),
+                (4., 6.),
+                (10., 13.),
+                (13., 16.),
+                (20., 25.),
+                (25., 26.),
+                (30., 36.)
+            ]
+        );
+        // A point draws nothing and does not loop.
+        dash([1., 1.], [1., 1.], &mut phase, |_, _| panic!());
     }
 
     #[test]

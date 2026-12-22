@@ -118,26 +118,10 @@ impl Batch {
     }
 
     fn connect(self, runtime: Arc<Runtime>, service: bool) -> Result<(Self, Pending), String> {
-        let layout = self.layout()?;
-        if service {
-            let pending = self.board.service_attach(&self.signals, false)?;
-            return Ok((self, pending));
-        }
-        let id = runtime
-            .attach_probe(
-                layout,
-                self.board.selector.clone(),
-                self.board.speed,
-                self.board.mode,
-            )
-            .map_err(|e| e.to_string())?;
-        Ok((
-            self,
-            Pending::Local {
-                runtime,
-                id: Some(id),
-            },
-        ))
+        let pending = self
+            .board
+            .attach(runtime, self.layout()?, &self.signals, false, service)?;
+        Ok((self, pending))
     }
 
     fn stage(self, session: Session, app: &Desk) -> Result<Tab, String> {
@@ -273,7 +257,7 @@ impl Desk {
                 self.publish_board(sid, session.clone(), &batch.board);
                 session
             }
-            Connection::New(pending) => pending.open()?,
+            Connection::New(pending) => pending.session().clone(),
         };
         if matches!(connection, Connection::New(_)) {
             self.pump.track_firmware(&session)?;

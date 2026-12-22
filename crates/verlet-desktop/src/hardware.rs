@@ -318,47 +318,44 @@ impl Item {
 }
 
 // Cancelling an RXUI task can discard its result after USB has opened.
-pub(crate) enum Pending {
-    Local {
-        runtime: Arc<Runtime>,
-        id: Option<verlet_core::SessionId>,
-    },
-    Service(Session),
+pub(crate) struct Pending {
+    session: Session,
+    // Dropping the dedicated service connection releases a private attachment.
+    // A local attachment stays in the runtime until it is detached.
+    local: Option<(Arc<Runtime>, verlet_core::SessionId)>,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if let Self::Local {
-            runtime,
-            id: Some(id),
-        } = self
-        {
-            let _ = runtime.detach(*id);
+        if let Some((runtime, id)) = self.local.take() {
+            let _ = runtime.detach(id);
         }
-        // Dropping the dedicated service connection releases private attachments.
     }
 }
 
 impl Pending {
-    pub fn accept(&mut self) {
-        if let Self::Local { id, .. } = self {
-            *id = None;
+    pub fn local(runtime: Arc<Runtime>, id: verlet_core::SessionId) -> Result<Self, String> {
+        match runtime.client().open(id) {
+            Ok(session) => Ok(Self {
+                session: session.into(),
+                local: Some((runtime, id)),
+            }),
+            Err(e) => {
+                let _ = runtime.detach(id);
+                Err(e.to_string())
+            }
         }
     }
-    pub fn open(&self) -> Result<Session, String> {
-        match self {
-            Self::Local { runtime, id } => runtime
-                .client()
-                .open(id.ok_or("No pending connection")?)
-                .map(Session::Local)
-                .map_err(|e| e.to_string()),
-            Self::Service(session) => Ok(session.clone()),
-        }
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+    pub fn accept(&mut self) {
+        self.local = None;
     }
 }
 
-fn memory(
-    entries: &[ProbeEntry],
+fn memory<'a>(
+    entries: impl IntoIterator<Item = &'a ProbeEntry>,
 ) -> Result<(Vec<MemorySignal>, Option<verlet_core::Identity>), String> {
     let mut expected = None;
     let mut signals = Vec::new();
@@ -391,19 +388,33 @@ impl Board {
         })
     }
 
-    pub fn service_attach(&self, entries: &[ProbeEntry], sdk: bool) -> Result<Pending, String> {
+    /// Open the probe in this process, or as a private attachment of the service.
+    pub fn attach<'a>(
+        &self,
+        runtime: Arc<Runtime>,
+        layout: verlet_core::probe::ProbeLayout,
+        entries: impl IntoIterator<Item = &'a ProbeEntry>,
+        sdk: bool,
+        service: bool,
+    ) -> Result<Pending, String> {
         use verlet_daemon::{Client, Endpoint};
-        let client = Client::connect_or_start(&Endpoint::from_env(), || {
-            verlet_daemon::launch_current("--daemon")
-        })
-        .map_err(|e| e.to_string())?;
-        self.attach_with(client, entries, sdk)
+        if service {
+            let client = Client::connect_or_start(&Endpoint::from_env(), || {
+                verlet_daemon::launch_current("--daemon")
+            })
+            .map_err(|e| e.to_string())?;
+            return self.attach_with(client, entries, sdk);
+        }
+        let id = runtime
+            .attach_probe(layout, self.selector.clone(), self.speed, self.mode)
+            .map_err(|e| e.to_string())?;
+        Pending::local(runtime, id)
     }
 
-    fn attach_with(
+    fn attach_with<'a>(
         &self,
         client: verlet_daemon::Client,
-        entries: &[ProbeEntry],
+        entries: impl IntoIterator<Item = &'a ProbeEntry>,
         sdk: bool,
     ) -> Result<Pending, String> {
         use verlet_daemon::{Access, Attach};
@@ -428,7 +439,11 @@ impl Board {
         let attached = client
             .attach(target, Access::Private, false)
             .map_err(|e| e.to_string())?;
-        crate::session::Remote::open(client, attached.id, true).map(Pending::Service)
+        let session = crate::session::Remote::open(client, attached.id, true)?;
+        Ok(Pending {
+            session,
+            local: None,
+        })
     }
 }
 
@@ -479,37 +494,15 @@ impl Request {
         Ok(layout)
     }
 
-    fn connect(self, runtime: Arc<Runtime>) -> Result<(Pending, Session, Self), String> {
-        let layout = self.layout()?;
-        if self.service {
-            let pending = self
-                .board
-                .service_attach(&self.signals(), matches!(self.action, Action::Firmware))?;
-            let session = pending.open()?;
-            return Ok((pending, session, self));
-        }
-        let id = runtime
-            .attach_probe(
-                layout,
-                self.board.selector.clone(),
-                self.board.speed,
-                self.board.mode,
-            )
-            .map_err(|e| e.to_string())?;
-        self.pending(runtime, id)
-    }
-
-    fn pending(
-        self,
-        runtime: Arc<Runtime>,
-        id: verlet_core::SessionId,
-    ) -> Result<(Pending, Session, Self), String> {
-        let pending = Pending::Local {
+    fn connect(self, runtime: Arc<Runtime>) -> Result<(Pending, Self), String> {
+        let pending = self.board.attach(
             runtime,
-            id: Some(id),
-        };
-        let session = pending.open()?;
-        Ok((pending, session, self))
+            self.layout()?,
+            self.items.iter().map(|item| &item.entry),
+            matches!(self.action, Action::Firmware),
+            self.service,
+        )?;
+        Ok((pending, self))
     }
 }
 
@@ -730,9 +723,10 @@ impl Desk {
                 |app, result, _| {
                     let Some(s) = &mut app.setup else { return };
                     s.busy = None;
-                    let outcome = result.map_err(|e| e.to_string()).and_then(|r| r).and_then(
-                        |(pending, session, request)| app.accept_probe(pending, session, request),
-                    );
+                    let outcome = result
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r)
+                        .and_then(|(pending, request)| app.accept_probe(pending, request));
                     match outcome {
                         Ok(()) => app.setup = None,
                         Err(error) => app.setup.as_mut().unwrap().error = Some(error),
@@ -743,14 +737,9 @@ impl Desk {
         Ok(())
     }
 
-    fn accept_probe(
-        &mut self,
-        mut pending: Pending,
-        session: Session,
-        mut request: Request,
-    ) -> Result<(), String> {
-        self.pump.track_firmware(&session)?;
-        let mut work = Workspace::empty(session)?;
+    fn accept_probe(&mut self, mut pending: Pending, mut request: Request) -> Result<(), String> {
+        self.pump.track_firmware(pending.session())?;
+        let mut work = Workspace::empty(pending.session().clone())?;
         request.apply(&mut work, &self.pump)?;
         for item in request.items {
             request.board.origins.insert(item.id, item.origin);
@@ -863,16 +852,12 @@ impl Desk {
                 .map(Session::Local)
                 .map_err(|e| e.to_string()),
             SessionId::Service(_) => {
-                let session = &self
+                let remote = self
                     .tabs
                     .iter()
-                    .find(|t| t.connected && t.work.id == sid)
-                    .ok_or("Session closed")?
-                    .work
-                    .session;
-                let Session::Service(remote) = session else {
-                    unreachable!()
-                };
+                    .filter(|t| t.connected && t.work.id == sid)
+                    .find_map(|t| t.work.session.remote())
+                    .ok_or("Session closed")?;
                 let (signals, identity) = memory(&entries)?;
                 remote.extend(&signals, identity)
             }

@@ -197,7 +197,7 @@ fn cancelled_setup_does_not_leave_a_published_session() {
             req.board.mode,
         )
         .unwrap();
-    drop(req.pending(runtime.clone(), id).unwrap());
+    drop(Pending::local(runtime.clone(), id).unwrap());
     assert!(runtime.client().open(id).is_err());
     runtime.shutdown().unwrap();
 }
@@ -222,7 +222,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     select(&mut s, first);
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let req = s.request(Action::Plot(None)).unwrap();
-    let (pending, session, req) = if simulated {
+    let (pending, req) = if simulated {
         let id = desk
             .runtime
             .attach_mock_probe(
@@ -232,14 +232,15 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
                 req.board.mode,
             )
             .unwrap();
-        req.pending(desk.runtime.clone(), id).unwrap()
+        (Pending::local(desk.runtime.clone(), id).unwrap(), req)
     } else {
         req.connect(desk.runtime.clone()).unwrap()
     };
+    let session = pending.session();
     session.local().read(&req.items[0].id).unwrap();
     let sid = session.id().unwrap();
     println!("Driver reports {} kHz", session.probe_speed_khz().unwrap());
-    desk.accept_probe(pending, session, req).unwrap();
+    desk.accept_probe(pending, req).unwrap();
     until(&mut desk, |w| w.rows[0].live.total >= 5);
     let old = desk.active().work.rows[0].live.clone();
     let original = desk.active().work.session.clone();
@@ -442,8 +443,8 @@ fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
             req.board.mode,
         )
         .unwrap();
-    let (pending, session, req) = req.pending(desk.runtime.clone(), id).unwrap();
-    desk.accept_probe(pending, session, req).unwrap();
+    let pending = Pending::local(desk.runtime.clone(), id).unwrap();
+    desk.accept_probe(pending, req).unwrap();
     desk
 }
 
@@ -1052,15 +1053,14 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
             .board
             .attach_with(desktop, &req.signals(), true)
             .unwrap();
-        let session = pending.open().unwrap();
-        let SessionId::Service(id) = session.id().unwrap() else {
+        let SessionId::Service(id) = pending.session().id().unwrap() else {
             panic!()
         };
         assert!(cli.sessions().unwrap().is_empty());
         assert_eq!(cli.open(id).unwrap_err().code(), "unknown_session");
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
-        desk.accept_probe(pending, session, req).unwrap();
+        desk.accept_probe(pending, req).unwrap();
         assert!(
             desk.active()
                 .parameters

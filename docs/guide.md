@@ -45,7 +45,7 @@ cargo run -p verlet-desktop --features mock -- docs/examples/tracking.verlet.tom
 ```
 
 To [find oscillations](desktop.md#analyze-a-trace), choose **10 s**,
-let the plot fill, then click the speed trace name and choose **Analyze**.
+let the plot fill, then click the speed trace name and choose **Frequency & spectrum**.
 The demo triangle repeats at 0.5 Hz. Open **Spectrum** to inspect its harmonics.
 
 To [inspect a mode change](states.md), watch `drive.status.mode`, then
@@ -465,7 +465,7 @@ types and supports versioned [parameter snapshots](daemon.md#writes-parameters-a
 - [Desktop application](desktop.md), [state history](states.md) and [3D model](model.md)
 - [Persistent workspaces](workspaces.md) and [chart interactions](charts.md)
 - [Parameter tuning](parameter-tuning.md)
-- [Tuning experiments proposal](tuning-experiments.md)
+- [Compare tuning runs](tuning-experiments.md)
 - [Derived signals and transforms](derived-signals.md) and [multi-input formulas](multi-input-formulas.md)
 - [Host session runtime](runtime.md)
 - [Session ownership and the internal provider boundary](sessions.md)

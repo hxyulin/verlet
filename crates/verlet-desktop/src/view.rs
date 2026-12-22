@@ -614,14 +614,41 @@ impl View for Desk {
                 quiet(if self.opening.is_some() {
                     "Opening…"
                 } else {
-                    "Open MCAP"
+                    "Open…"
                 })
                 .leading_icon(Icon::FOLDER_OPEN)
                 .key("open-file")
+                .accessibility_description(
+                    "Open a recording, workspace, experiment, parameter set or firmware ELF",
+                )
                 .disabled(self.opening.is_some())
-                .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
+                .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
             );
-        let mut root = panel().background(C::Background);
+        let mut root = panel()
+            .background(C::Background)
+            .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
+                if app.control_dialog_open() || !e.event.modifiers.primary() {
+                    return;
+                }
+                if let KeyboardKey::Character(c) = &e.event.key {
+                    if c.eq_ignore_ascii_case("o") {
+                        if !e.event.repeat {
+                            app.pick_file(cx);
+                        }
+                    } else if c.eq_ignore_ascii_case("f")
+                        && app.bench().is_none()
+                        && app.media.selected.is_none()
+                        && !app.tabs.is_empty()
+                    {
+                        app.change_panels(|dock| dock.show(Panel::Browser));
+                        let _ = app.search_focus.focus(cx);
+                    } else {
+                        return;
+                    }
+                    e.prevent_default();
+                    e.stop_propagation();
+                }
+            }));
         // An empty window offers the demos itself. Otherwise they sit in a menu.
         #[cfg(any(feature = "mock", test))]
         if !self.tabs.is_empty() || self.bench().is_some() || self.media.selected.is_some() {
@@ -661,14 +688,51 @@ impl View for Desk {
             );
         }
         if self.bench().is_some() || self.media.selected.is_some() || self.tabs.is_empty() {
+            let anchor = rxui::AnchorHandle::new();
             top = top.child(
-                quiet("Parameter sets")
-                    .key("offline-sets")
-                    .on_click(cx.listener(|app, _, _| app.offline_sets.show = true)),
+                quiet("Compare")
+                    .trailing_icon(Icon::CHEVRON_DOWN)
+                    .key("compare")
+                    .accessibility_expanded(self.compare_menu)
+                    .anchor_handle(anchor.clone())
+                    .on_click(cx.listener(|app, _, _| app.compare_menu = !app.compare_menu)),
             );
-            if self.offline_sets.show {
-                root = root.child(self.offline_sets_dialog(cx));
+            if self.compare_menu {
+                let menu = column()
+                    .fill_width()
+                    .gap(1.)
+                    .child(
+                        quiet("Recorded runs…")
+                            .key("compare-runs")
+                            .fill_width()
+                            .on_click(cx.listener(|app, _, cx| {
+                                app.compare_menu = false;
+                                app.compare_runs(None, cx);
+                            })),
+                    )
+                    .child(
+                        quiet("Parameter sets…")
+                            .key("offline-sets")
+                            .fill_width()
+                            .on_click(cx.listener(|app, _, _| {
+                                app.compare_menu = false;
+                                app.offline_sets.show = true;
+                            })),
+                    );
+                root = root.child(
+                    rxui::popover(anchor, menu)
+                        .key("compare-menu")
+                        .width(180.)
+                        .placement(rxui::PopoverPlacement::BottomEnd)
+                        .on_dismiss(cx.listener(|app, _, _| app.compare_menu = false)),
+                );
             }
+        }
+        if self.offline_sets.show {
+            root = root.child(self.offline_sets_dialog(cx));
+        }
+        if self.experiment.show {
+            root = root.child(self.experiment_dialog(cx));
         }
         if let Some(setup) = &self.setup {
             root = root.child(setup.dialog(cx));
@@ -905,23 +969,7 @@ impl View for Desk {
             {
                 root = root.child(probe_diagnostics(cx, stats));
             }
-            root = root.child(bottom).on_key_down_capture(
-                cx.listener(|app, e: &KeyInput, cx| {
-                    if app.setup.is_none()
-                        && app.watch_warning.is_none()
-                        && app.formula.is_none()
-                        && app.analysis.is_none()
-                        && !app.dashboard.open
-                        && e.event.modifiers.primary()
-                        && matches!(&e.event.key, KeyboardKey::Character(c) if c.eq_ignore_ascii_case("f"))
-                    {
-                        app.change_panels(|dock| dock.show(Panel::Browser));
-                        let _ = app.search_focus.focus(cx);
-                        e.prevent_default();
-                        e.stop_propagation();
-                    }
-                }),
-            );
+            root = root.child(bottom);
         } else {
             let empty = grow(
                 panel()
@@ -933,7 +981,7 @@ impl View for Desk {
             .child(
                 match &self.error {
                     Some(error) => small(error.clone()).color(C::Danger),
-                    None => small("Connect a probe or open an MCAP recording."),
+                    None => small("Connect a probe or open a file."),
                 }
                 .selectable(true),
             );

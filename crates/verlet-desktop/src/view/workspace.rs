@@ -103,7 +103,7 @@ impl Desk {
             content = content.child(
                 button("Locate recording…")
                     .key("locate-recording")
-                    .on_click(cx.listener(|app, _, cx| app.choose_dashboard(true, cx))),
+                    .on_click(cx.listener(|app, _, cx| app.locate_recording(cx))),
             );
             #[cfg(any(feature = "mock", test))]
             {
@@ -241,11 +241,6 @@ impl Desk {
                         })),
                 );
             }
-            let mut actions = line().fill_width().child(
-                button("Open workspace…")
-                    .key("open-workspace")
-                    .on_click(cx.listener(|app, _, cx| app.choose_dashboard(false, cx))),
-            );
             let shared = self.inspection.is_some();
             let label = if shared {
                 "Share all tabs locally · On"
@@ -253,7 +248,7 @@ impl Desk {
                 "Share all tabs locally · Off"
             };
             let access = "Apps running as you can inspect all tabs, edit charts, add watches and apply live parameters.";
-            actions = actions.child(spacer()).child(
+            let mut actions = line().fill_width().child(
                 super::toggle(label, shared)
                     .key("share-desktop")
                     .accessibility_description(access)
@@ -262,7 +257,7 @@ impl Desk {
                     })),
             );
             if let Some(id) = self.selected_view_id() {
-                actions = actions.child(
+                actions = actions.child(spacer()).child(
                     quiet("Copy snapshot")
                         .key("copy-snapshot")
                         .accessibility_description("Copy this view's chart and watch data as JSON")

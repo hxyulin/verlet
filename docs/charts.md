@@ -67,9 +67,9 @@ Time groups link pan, zoom, cursor and freeze across charts within a
 session and clock domain. A single overlay requires a shared time base.
 Keep target, host and different sessions separate by default. On replay,
 the transport uses host receipt time while the axis uses source time.
-A future **Compare runs** action may align two runs by a chosen marker or
-edge. Label the relative axis and offsets. A manual offset alone does not
-establish synchronized clocks for calculations.
+In replay, [Compare runs](tuning-experiments.md) aligns responses to a
+recorded trial marker or a command edge. The relative axis applies only to
+that comparison. It does not synchronize clocks for formulas.
 
 ## Measure an interval
 

@@ -187,6 +187,10 @@ the CLI and MCP do not include it. Pinning sends nothing to the target.
 Hiding the speed trace or removing one of the six `motor.state` watches
 hides the strip.
 
+To revisit a comparison after closing the live tab, record all six fields
+or their `motor.state` parent. The [offline walkthrough](desktop.md#compare-recorded-trials)
+includes a recording of the gain change above.
+
 ## Shared desktop, CLI and MCP
 
 **Workspace → Share all tabs locally** lets any application running as the
@@ -324,7 +328,7 @@ firmware validation.
 
 ## Future work
 
-- Compare trials on real targets, in replay and from the CLI and MCP.
+- Compare live trials on real targets and expose comparisons to the CLI and MCP.
   Align on a target event with an exact timestamp. Keep several references
   and save them.
 - Show write markers in desktop replay and distinguish confirmed application

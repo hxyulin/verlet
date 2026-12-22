@@ -207,23 +207,6 @@ impl Desk {
         ));
     }
 
-    pub fn pick_recording(&mut self, cx: &mut Context<'_, Self>) {
-        self.error = None;
-        match cx.pick_file(
-            FileDialog::new()
-                .title("Open recording")
-                .filter("MCAP", ["mcap"]),
-            |app, result, cx| match result {
-                Ok(Some(path)) => app.load_recording(path, cx),
-                Err(e) => app.error = Some(e.to_string()),
-                _ => {}
-            },
-        ) {
-            Ok(t) => t.detach(),
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
     pub fn load_recording(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         if self.opening.is_some() {
             return;
@@ -314,7 +297,8 @@ pub struct Playback {
     pub path: PathBuf,
     pub recording: Arc<Recording>,
     pub tracks: Vec<Track>,
-    by_stream: Arc<[Vec<usize>]>,
+    pub by_stream: Arc<[Vec<usize>]>,
+    pub sha256: String,
     pub search: String,
     pub charts: Charts,
     pub speed: f64,
@@ -326,16 +310,38 @@ pub struct Playback {
     started: Option<Instant>,
 }
 
+// Hash the same bytes the decoder sees. A file can be replaced or moved
+// between opening a replay tab and comparing a trace from that tab.
+fn decode(path: &Path) -> Result<(Recording, String), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{self, BufReader, Read};
+    struct Reader(std::fs::File, Sha256);
+    impl Read for Reader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.update(&buf[..n]);
+            Ok(n)
+        }
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut reader = Reader(file, Sha256::new());
+    let recording =
+        Recording::from_reader(BufReader::new(&mut reader)).map_err(|e| e.to_string())?;
+    // The decoder may finish before the end of the MCAP summary.
+    io::copy(&mut reader, &mut io::sink()).map_err(|e| e.to_string())?;
+    Ok((recording, verlet_core::elf::hex(&reader.1.finalize())))
+}
+
 impl Playback {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let recording = Recording::open(path).map_err(|e| e.to_string())?;
+        let (recording, sha256) = decode(path)?;
         let mut by_stream = vec![vec![]; recording.streams().len()];
         for (index, event) in recording.seek(0).iter().enumerate() {
             by_stream[event.stream].push(index);
         }
         static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
         let run = Run::Recording(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
-        Self::from_recording(path, run, Arc::new(recording), by_stream.into())
+        Self::from_recording(path, run, Arc::new(recording), by_stream.into(), sha256)
     }
 
     pub fn another_view(&self) -> Result<Self, String> {
@@ -344,6 +350,7 @@ impl Playback {
             self.run,
             self.recording.clone(),
             self.by_stream.clone(),
+            self.sha256.clone(),
         )
     }
 
@@ -352,6 +359,7 @@ impl Playback {
         run: Run,
         recording: Arc<Recording>,
         by_stream: Arc<[Vec<usize>]>,
+        sha256: String,
     ) -> Result<Self, String> {
         let mut tracks = vec![];
         let mut budget = 4096;
@@ -422,6 +430,7 @@ impl Playback {
             recording,
             tracks,
             by_stream,
+            sha256,
             charts: Charts::default(),
             search: String::new(),
             speed: 1.,

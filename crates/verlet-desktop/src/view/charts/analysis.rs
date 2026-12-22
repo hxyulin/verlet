@@ -471,7 +471,7 @@ fn period(us: f64) -> String {
     }
 }
 
-fn ticks(format: impl Fn(f64) -> String) -> Element {
+pub(super) fn ticks(format: impl Fn(f64) -> String) -> Element {
     line()
         .fill_width()
         .padding_left(76.)

@@ -22,7 +22,7 @@ cargo run -p verlet-desktop --features mock
    releases it and follows new samples.
 
 To try a recording, choose **Record** with both watches running, then
-**Stop** after a few seconds. Choose **Open MCAP** and open **States**. The
+**Stop** after a few seconds. Choose **Open** and open **States**. The
 arrows search the whole recording and move the playhead to each change.
 
 ## Choose signals

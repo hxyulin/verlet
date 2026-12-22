@@ -82,7 +82,7 @@ pub struct Observations {
 }
 
 impl Observations {
-    fn offline(doc: Document) -> Self {
+    pub fn offline(doc: Document) -> Self {
         Self {
             doc,
             elapsed: None,

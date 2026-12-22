@@ -61,7 +61,7 @@ cargo test -p verlet-desktop --bin verlet-desktop derived_motor
 2. Choose **+ Chart → Formula**. Select `speed`, type `-`, select `smooth`
    and name the result `ripple`. Check the inferred unit, clock and preview.
    Choose **Add chart** to plot the residual on its own scale.
-3. Measure peak-to-peak ripple, pin RMS and open **Analyze** on the residual.
+3. Measure peak-to-peak ripple, pin RMS and open **Frequency & spectrum** on the residual.
    Use the same A–B interval to compare the original and filtered signals.
 4. Save the workspace. Record the raw inputs and reopen the layout on the
    recording. The same formula runs on the recorded samples.

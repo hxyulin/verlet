@@ -104,6 +104,7 @@ Debug attachment can halt the processor and clear breakpoints.
 | Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
 | Share a probe, tune parameters and record across processes | [Desktop and CLI](docs/desktop.md#share-a-probe-with-the-cli) · [Session guide](docs/guide.md#share-a-session-between-cli-processes) |
 | Tune a simulated PI controller from the desktop, CLI or MCP | [Parameter tuning](docs/parameter-tuning.md) |
+| Compare two tuning runs offline | [PI recording walkthrough](docs/desktop.md#compare-recorded-trials) · [Measurements](docs/tuning-experiments.md) |
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
 | Analyze captures and control the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |

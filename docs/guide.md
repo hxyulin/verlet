@@ -250,6 +250,7 @@ available to the same session. A plain RTT image can start with no signals.
 ```sh
 id=$(verlet --chip "$CHIP" --probe "$PROBE" --elf "$FIRMWARE" attach --rtt)
 echo "$id"
+verlet capabilities --session "$id" --map
 verlet rtt --session "$id" --elf "$FIRMWARE" --format defmt --jsonl
 # In another terminal, use the printed ID and a signal from your image.
 verlet capabilities --session "$id"
@@ -436,11 +437,12 @@ cargo run --quiet --features mock -- --mock read sim.counter --json
 cargo run --quiet --features mock -- --mock watch sim.counter --count 3 --jsonl
 ```
 
-Discovery and capability queries return JSON arrays. Each capability lists its
+By default, discovery and capability queries return JSON arrays. Each capability lists its
 `roles`, `operations`, local `types` table and `bindings`. Find the operation you
 want and resolve its input or output against that table. Each binding reports
 its ID, provider (`source`), operation, status and any reason it cannot run.
 Subscribe bindings also report `acquisition`, `clock` and `max_rate_hz`.
+Use [`--map`](#inspect-a-session-map) to include session actions in a JSON object.
 
 A single read returns one object with the chosen binding, a `time_us`
 timestamp and a value. Multiple IDs return an ordered array of these
@@ -594,6 +596,35 @@ ELF options belong to `attach`. Commands with `--session` use the live catalog.
 The [desktop](desktop.md#share-a-probe-with-the-cli) can join a live CLI
 session with `verlet-desktop --session "$session"`. Closing that tab leaves
 the session running.
+
+### Inspect a session map
+
+Use the ID from `verlet attach` or `verlet sessions`. Inspecting an existing attachment
+doesn't open the probe again, advance an RTT cursor or claim a task reader.
+
+```sh
+verlet capabilities --session "$id" --map
+verlet capabilities --session "$id" --map --json
+```
+
+The [map](session-map.md) contains the session ID, target, typed
+`capabilities` and session `actions`. The capabilities array has the same
+format as `capabilities --json`. An RTT-only session can have an empty array
+and still offer `read_rtt_up`. The map requires `--session`. Use `--check`
+and `--catalog` separately.
+
+- **Unknown** means the session lacks evidence. For example, the first
+  explicit read checks an RTT channel. Reading channel 0 leaves channel 1
+  unchecked.
+- **Available** means the last check succeeded. An empty buffer can be
+  available.
+- **Blocked** means a prerequisite is missing. For `trace_busy`, stop the
+  current reader first. For `rtt_disabled`, reconnect with `attach --rtt`.
+- **Unsupported** means the route cannot perform that action. For example,
+  a serial runtime can serve signals without a task profiler.
+
+Refresh the map after another client starts or stops a capture. Execution
+checks the current state again.
 
 ### Tune and record a shared session
 

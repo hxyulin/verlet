@@ -102,6 +102,9 @@ pub(crate) struct Report {
     diagnostics: Mutex<Diagnostics>,
     /// A session handle must not keep the pipe open.
     trace: Weak<dyn Tracer>,
+    /// Whether the device answered a trace request on this lease. `None`
+    /// until a reply or a refusal. A timeout leaves it alone.
+    trace_supported: Mutex<Option<bool>>,
 }
 
 impl std::fmt::Debug for Report {
@@ -123,6 +126,15 @@ impl Session {
             info: report.info.clone(),
             diagnostics: diagnostics.clone(),
         })
+    }
+
+    /// Profiler support as the trace reads of this lease observed it.
+    /// `None` for a session without a link. Asks the device nothing. A
+    /// local session has no reader slot, so it is never busy.
+    pub(crate) fn trace_access(&self) -> Option<crate::TraceAccess> {
+        let report = self.link.as_ref()?;
+        let supported = *report.trace_supported.lock().expect("link report poisoned");
+        Some(crate::TraceAccess::new(supported, false))
     }
 
     fn tracer(&self) -> Result<Arc<dyn Tracer>, Error> {
@@ -158,7 +170,18 @@ impl Session {
     /// and for firmware without a profiler on the link, older firmware
     /// included. [`Error::Source`] if no reply arrives or the link ended.
     pub fn drain_trace(&self, limit: u16) -> Result<Vec<TraceRecord>, Error> {
-        self.tracer()?.drain(limit).map_err(|error| match error {
+        let result = self.tracer()?.drain(limit);
+        // Records only reach the host in a trace reply, so a batch proves
+        // support even when it is empty. Zero asked the device nothing.
+        let supported = match &result {
+            Ok(_) if limit != 0 => Some(true),
+            Err(LinkError::Refused(status::UNKNOWN | status::NOT_EXPOSED)) => Some(false),
+            _ => None,
+        };
+        if let (Some(supported), Some(report)) = (supported, &self.link) {
+            *report.trace_supported.lock().expect("link report poisoned") = Some(supported);
+        }
+        result.map_err(|error| match error {
             LinkError::Refused(status::UNKNOWN | status::NOT_EXPOSED) => Error::TraceUnsupported,
             error => Error::Source(source_error(error)),
         })
@@ -215,6 +238,7 @@ pub fn attach<P: Pipe + 'static>(pipe: P, target: Target) -> Result<Attached<P>,
         info: info.clone(),
         diagnostics: Mutex::default(),
         trace: Arc::downgrade(&tracer),
+        trace_supported: Mutex::default(),
     });
     let mut owner = SessionOwner::new(target, Driver::Uncached(Instant::now()));
     owner.session.link = Some(Arc::clone(&report));

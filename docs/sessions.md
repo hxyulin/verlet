@@ -6,6 +6,8 @@ are private to `verlet-core`. The current probe driver serializes memory
 access in process. The [host runtime](runtime.md) manages probe and mock acquisition
 and client lifetimes in process. The [daemon](daemon.md) shares that runtime
 across clients, including [RTT consoles](guide.md#read-an-rtt-console).
+The [session map](session-map.md#ownership-and-refresh) describes
+how to discover these features without starting a reader.
 
 ## One owner per open interface
 
@@ -46,8 +48,8 @@ that owner. Leave active captures running if the request cannot be granted.
 **Providers describe operations and translate data.** A provider contributes
 a capability declaration, its exposed operations and a binding paired with
 an executable plan for each route. For example, a symbol provider supplies
-an address, size and decoder. An RTT provider supplies a channel and frame
-decoder. Neither opens the probe. A provider can contribute metadata alone.
+an address, size and decoder. The RTT reader supplies channel bytes
+through the same driver. A provider can contribute metadata alone.
 
 **The session owns policy and delivery.** It validates registrations,
 resolves bindings, checks access, schedules polls, shares subscriptions,
@@ -65,7 +67,7 @@ For example, a symbol read resolves to a memory range and a decoder. The
 driver reads the bytes using its probe handle. The provider decodes the
 bytes into a `Value`. The session checks the declared output and applies
 the selection. An RTT console uses that same handle and sends bytes
-to each reader. The CLI decodes defmt frames locally. The driver never sees a field selector.
+to each reader. The CLI and desktop decode defmt frames locally. The driver never sees a field selector.
 
 Registration pairs each binding with one variant of the private `Plan` enum.
 A stream provider supplies a start callback that receives a producer,

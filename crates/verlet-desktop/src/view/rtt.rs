@@ -1,16 +1,38 @@
 //! A live console docks beside Watches. Newest first keeps the tail visible
 //! without moving the scroll position of a frozen view.
 use super::{C, Tab, Ui, dot, grow, line, mono, quiet, small, spacer, toggle};
-use crate::rtt::Format;
+use crate::{
+    actions::{Actions, Control},
+    rtt::Format,
+};
 use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input, virtual_list};
 
 impl Tab {
-    pub(super) fn rtt_view(&self, cx: Ui<'_, '_>) -> Element {
+    pub(super) fn rtt_view(&self, cx: Ui<'_, '_>, actions: &Actions) -> Element {
         let Some(console) = &self.rtt else {
             return column();
         };
         let running = console.running();
         let busy = console.loading.is_some() || console.picker.is_some();
+        let control = console.control(self.connected, actions);
+        // The toolbar has no room for a reason. Hover or focus gives it.
+        let start = rxui::tooltip(
+            cx,
+            quiet(if running { "Stop" } else { "Start" })
+                .key("rtt-start")
+                .accessibility_label(if running {
+                    "Stop RTT console"
+                } else {
+                    "Start RTT console"
+                })
+                .disabled(control.blocked().is_some())
+                .on_click(cx.listener(|app, _, _| app.toggle_rtt())),
+            match &control {
+                Control::Blocked(reason) => reason,
+                Control::Start => "A read advances the read offset in target RAM",
+                Control::Stop => "Stops this reader. Other readers keep theirs.",
+            },
+        );
         let mut controls = line()
             .gap(5.)
             .height(34.)
@@ -20,23 +42,7 @@ impl Tab {
             .border_bottom(1.)
             .border_color(C::Divider)
             .child(dot(if running { C::Success } else { C::TextMuted }))
-            .child(
-                quiet(if running { "Stop" } else { "Start" })
-                    .key("rtt-start")
-                    .accessibility_label(if running {
-                        "Stop RTT console"
-                    } else {
-                        "Start RTT console"
-                    })
-                    .disabled(
-                        !self.connected
-                            || busy
-                            || (!running
-                                && console.format == Format::Defmt
-                                && console.table.is_none()),
-                    )
-                    .on_click(cx.listener(|app, _, _| app.toggle_rtt())),
-            )
+            .child(start)
             .child(small("Up"))
             .child(
                 text_input(console.channel.clone())
@@ -129,20 +135,19 @@ impl Tab {
         let partial = usize::from(!console.partial.is_empty());
         let count = console.lines.len() + partial;
         if count == 0 {
-            let status = if running {
-                "Waiting for bytes…".into()
-            } else if console.format == Format::Defmt && console.table.is_none() {
-                "Choose the running firmware ELF to decode defmt.".into()
-            } else if console.format == Format::Defmt {
-                console.elf.clone().unwrap_or_default()
-            } else {
-                format!("RTT at {:#010x}", console.address)
+            // The toolbar stays compact. The reason for a disabled Start goes here.
+            let status = match &control {
+                Control::Stop => small("Waiting for bytes…"),
+                Control::Blocked(reason) => small(reason.clone())
+                    .key("rtt-blocked")
+                    .color(C::Warning)
+                    .selectable(true),
+                Control::Start if console.format == Format::Defmt => {
+                    small(console.elf.clone().unwrap_or_default())
+                }
+                Control::Start => small(format!("RTT at {:#010x}", console.address)),
             };
-            return panel.child(
-                small(status)
-                    .padding(10.)
-                    .text_overflow(TextOverflow::Ellipsis),
-            );
+            return panel.child(status.padding(10.).text_overflow(TextOverflow::Ellipsis));
         }
         let list = virtual_list(count, 19., &console.scroll, cx, |i| {
             let (text, level) = if i < partial {

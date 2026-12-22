@@ -7,6 +7,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = protox::compile(["session.proto"], ["."])?;
     prost_build::Config::new()
         .extern_path(".verlet.v1", "crate::pb")
+        // A status is the largest reply. Keep the rarely read block out of
+        // every message that can hold one.
+        .boxed(".verlet.session.v1.SessionStatus.observations")
         .compile_fds(session)?;
 
     // A recording embeds this descriptor. Compile it without the session

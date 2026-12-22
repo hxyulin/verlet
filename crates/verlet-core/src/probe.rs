@@ -238,6 +238,9 @@ pub const MAX_PROBE_SIGNALS: usize = 4096;
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeCatalog {
     rtt: Option<u64>,
+    /// What RTT reads have observed. Every catalog snapshot of one
+    /// attachment shares it, and a new attachment starts empty.
+    rtt_seen: Arc<Mutex<crate::RttAccess>>,
     monitor: Option<Arc<Monitor>>,
     ram: Ram,
     link: std::sync::Weak<Mutex<Option<Link>>>,
@@ -743,6 +746,7 @@ impl ProbeMemory {
         }
         owner.session.probe = Some(Arc::new(ProbeCatalog {
             rtt: self.rtt,
+            rtt_seen: Arc::default(),
             monitor: identity.map(|id| Arc::new(Monitor::new(id))),
             ram: self.ram,
             link: Arc::downgrade(&link),

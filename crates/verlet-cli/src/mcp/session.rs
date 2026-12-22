@@ -19,7 +19,7 @@ use rmcp::{
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::Semaphore;
 use verlet_core::{
-    BindingId, CapabilityId, Receive, Selector, TargetId, WatchEvent, WatchOptions,
+    BindingId, CapabilityId, Receive, Selector, SessionAction, TargetId, WatchEvent, WatchOptions,
     elf::hex,
     probe::{FirmwareStatus, Health},
 };
@@ -248,6 +248,20 @@ fn firmware_json(status: &FirmwareStatus) -> Json {
     })
 }
 
+/// An action as the CLI map prints it. This adapter has no tool that reads
+/// a console or a task trace, so it marks those as visible only. The
+/// status reply itself carries what the inspect actions show.
+fn action_json(action: &SessionAction) -> Json {
+    let mut row = output::action_json(action);
+    if !matches!(
+        action,
+        SessionAction::InspectProbe | SessionAction::InspectLink | SessionAction::InspectFirmware
+    ) {
+        row["access"] = json!("inspect_only");
+    }
+    row
+}
+
 /// One page of capabilities that fits the reply. Returns the rows and the
 /// offset of the next page, if any.
 fn page(rows: impl ExactSizeIterator<Item = Json>, offset: usize) -> (Vec<Json>, Option<usize>) {
@@ -420,6 +434,8 @@ impl Shared {
         if let Some(link) = &status.link {
             result["link"] = service::link_json(link);
         }
+        let actions = status.actions(session.target());
+        result["actions"] = actions.iter().map(action_json).collect();
         Ok(result)
     }
 
@@ -544,7 +560,7 @@ impl ServerHandler for Adapter {
         Ok(ListToolsResult::with_all_items(vec![
             tool(
                 STATUS,
-                "Report the session's target. Includes cached probe or serial link diagnostics when available. Sends nothing to the target.",
+                "Report the session's target and its actions, such as RTT and task tracing, with their readiness. inspect_only marks an action that no tool here runs. Includes cached probe or serial link diagnostics when available. Sends nothing to the target.",
                 json!({}),
                 &[],
                 false,

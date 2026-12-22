@@ -259,6 +259,37 @@ message SessionStatus {
   LinkStatus link = 3;
   // Only present when the owner allowed RTT cursor writes at attach.
   optional uint64 rtt_address = 4;
+  // Facts for the session map that no other field carries. A daemon that
+  // predates the map omits the block.
+  SessionObservations observations = 5;
+}
+
+// What the owner observed on its existing read paths. Carries no log
+// bytes, task records, paths, tokens or reader identities.
+message SessionObservations {
+  // Present for an SWD attachment. RTT is enabled if rtt_address is set.
+  RttObservations rtt = 1;
+  // Present for an attachment with a task trace reader.
+  TraceObservations trace = 2;
+}
+
+// Each list holds at most 32 distinct channel indices below 32.
+message RttObservations {
+  // Up channels in the control block at the last explicit read that saw
+  // a valid header. Absent until then. At most 32.
+  optional uint32 up_count = 1;
+  // Channels whose descriptor the last read validated.
+  repeated uint32 validated = 2;
+  // Channels that refuse drains until reattachment.
+  repeated uint32 blocked = 3;
+}
+
+message TraceObservations {
+  // Whether the firmware answered a trace request on this lease. Absent
+  // until a reply or a refusal.
+  optional bool supported = 1;
+  // A reader holds the single slot of this attachment.
+  bool busy = 2;
 }
 
 // What the board reported when the lease started, and counters as of the

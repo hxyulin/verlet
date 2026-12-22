@@ -374,6 +374,81 @@ impl Bench {
 }
 
 #[test]
+fn inspecting_the_session_map_never_probes_the_serial_runtime() {
+    use verlet_core::SessionAction;
+
+    let (_serial, board) = plugged();
+    let target = Target {
+        connection: Connection {
+            device: Device::Serial,
+            interface: Interface::Runtime,
+            transport: Transport::Usart,
+        },
+        ..target()
+    };
+    let link = link::attach(Cable(board.clone()), target).unwrap();
+    let session = link.open().unwrap();
+    let before = board.lock().unwrap().requests.len();
+    for _ in 0..3 {
+        let map = session.capability_map();
+        assert_eq!(map.target, session.target());
+        assert!(map.capabilities.eq(session.discovery()));
+        assert!(map.actions.contains(&SessionAction::InspectLink));
+        assert!(
+            map.actions
+                .iter()
+                .any(|action| matches!(action, SessionAction::StartTaskTrace(_)))
+        );
+    }
+    assert_eq!(board.lock().unwrap().requests.len(), before);
+}
+
+#[test]
+fn trace_support_follows_device_replies_and_a_timeout_is_no_evidence() {
+    use verlet_core::{ActionReason, SessionAction};
+
+    let bench = Bench::new();
+    let trace = || {
+        let map = bench.session.capability_map();
+        map.actions
+            .into_iter()
+            .find_map(|action| match action {
+                SessionAction::StartTaskTrace(trace) => Some(trace),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // A local session has no reader slot to hold.
+    assert_eq!((trace().supported(), trace().busy()), (None, false));
+    assert_eq!(trace().reason(), Some(ActionReason::ProfilerUnchecked));
+
+    // Zero records ask the board nothing, and so prove nothing.
+    let before = bench.board().requests.len();
+    assert!(bench.session.drain_trace(0).unwrap().is_empty());
+    bench.session.rewind_trace().unwrap();
+    assert_eq!(bench.board().requests.len(), before);
+    assert_eq!(trace().supported(), None);
+
+    bench.board().stalled = true;
+    assert!(matches!(
+        bench.session.drain_trace(8),
+        Err(Error::Source(SourceError::Failed(_)))
+    ));
+    assert_eq!(trace().supported(), None);
+    bench.board().stalled = false;
+
+    // This board has no profiler. Its refusal holds for the attachment.
+    for _ in 0..2 {
+        assert!(matches!(
+            bench.session.drain_trace(8),
+            Err(Error::TraceUnsupported)
+        ));
+        assert_eq!(trace().supported(), Some(false));
+        assert_eq!(trace().reason(), Some(ActionReason::TraceUnsupported));
+    }
+}
+
+#[test]
 fn a_host_with_no_elf_lists_the_typed_catalog_of_the_board() {
     let bench = Bench::new();
     let info = bench.link.info();

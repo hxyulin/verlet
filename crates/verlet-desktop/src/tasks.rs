@@ -1,7 +1,10 @@
 //! The live task trace of a daemon session. A worker thread owns the trace
 //! reader and the bounded record buffer. The window only swaps in the lanes
 //! that the worker last reduced.
-use crate::{Desk, Session};
+use crate::{
+    Desk, Session,
+    actions::{Actions, Control, Entry},
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -26,9 +29,44 @@ pub trait Source: Send {
     fn read(&mut self) -> Result<Vec<TraceRecord>, String>;
 }
 
-impl Source for verlet_daemon::Trace {
+/// The daemon's single reader slot and the session whose readiness it
+/// changes. Taking or releasing the slot updates the cached status at once,
+/// so Start does not wait for the next health poll.
+struct Lease {
+    trace: Option<verlet_daemon::Trace>,
+    session: Session,
+}
+
+impl Lease {
+    fn open(session: Session) -> Result<Self, String> {
+        let remote = session
+            .remote()
+            .ok_or("Task tracing needs the Verlet service")?;
+        let trace = remote.handle.trace();
+        if trace.is_err() {
+            remote.refresh();
+        }
+        Ok(Self {
+            trace: Some(trace.map_err(|e| describe(&e))?),
+            session,
+        })
+    }
+}
+
+impl Source for Lease {
     fn read(&mut self) -> Result<Vec<TraceRecord>, String> {
-        verlet_daemon::Trace::read(self).map_err(|e| describe(&e))
+        let trace = self.trace.as_mut().expect("held until drop");
+        trace.read().map_err(|e| describe(&e))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Release first. The status that follows then reports a free slot.
+        self.trace = None;
+        if let Some(remote) = self.session.remote() {
+            remote.refresh();
+        }
     }
 }
 
@@ -241,10 +279,10 @@ impl Trace {
     }
 }
 
-/// Whether a session can deliver a task trace: a daemon session on a
-/// serial link.
-pub fn available(session: &Session) -> bool {
-    session.remote().is_some() && session.target().connection.device == verlet_core::Device::Serial
+/// Whether this desktop can read the session's task trace. The owner must
+/// offer the action, and the desktop reads a trace through the daemon only.
+pub fn available(session: &Session, actions: &Actions) -> bool {
+    session.remote().is_some() && actions.has(Entry::Tasks)
 }
 
 impl Desk {
@@ -288,22 +326,23 @@ impl Desk {
         let Some(tab) = self.tabs.get_mut(self.current) else {
             return;
         };
-        let (Some(remote), Some(trace)) = (tab.work.session.remote(), &mut tab.tasks) else {
+        let control = tab.trace_control(&tab.work.session.actions());
+        let session = tab.work.session.clone();
+        let Some(trace) = tab.tasks.as_mut().filter(|_| session.remote().is_some()) else {
             return;
         };
-        if trace.running() {
-            return;
+        // The daemon checks again. This only spares a request that the
+        // owner's last report already refuses.
+        match control {
+            Control::Start => {}
+            Control::Stop => return,
+            Control::Blocked(reason) => {
+                trace.error = Some(reason);
+                return;
+            }
         }
-        if !tab.connected {
-            trace.error = Some("The session is disconnected. Reconnect, then start again.".into());
-            return;
-        }
-        let handle = remote.handle.clone();
         trace.start(
-            move || match handle.trace() {
-                Ok(trace) => Ok(Box::new(trace) as Box<dyn Source>),
-                Err(error) => Err(describe(&error)),
-            },
+            move || Lease::open(session).map(|lease| Box::new(lease) as Box<dyn Source>),
             LIMIT,
             move || {
                 if let Some(wake) = &wake {

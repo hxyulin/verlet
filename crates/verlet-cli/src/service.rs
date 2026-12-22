@@ -169,6 +169,37 @@ pub(super) fn capabilities(
     Ok(())
 }
 
+/// The catalog with the session's actions. One status request reaches the
+/// service. Nothing reaches the target and no reader starts.
+pub(super) fn map(
+    session: &verlet_daemon::Session,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let status = session.status()?;
+    let target = session.target();
+    let actions = status.actions(target);
+    let entries: Vec<_> = session.discovery().collect();
+    if json {
+        let map = output::map_json(&session.id().to_string(), target, &entries, &actions);
+        writeln!(out, "{map}")?;
+        return Ok(());
+    }
+    output::write_map(out, target, &entries, &actions)?;
+    // An older service omits the facts that tell a disabled RTT route
+    // from an unreported one. Say so instead of leaving a silent gap.
+    if status.observations.is_none()
+        && status.rtt_address.is_none()
+        && target.connection.transport == verlet_core::Transport::Swd
+    {
+        writeln!(
+            out,
+            "  read_rtt_up  not reported. This service predates the session map"
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn add_signals(
     id: SessionId,
     signals: &[verlet_core::probe::MemorySignal],

@@ -84,6 +84,7 @@ pub struct Identity {
 mod journal;
 #[cfg(feature = "link")]
 pub mod link;
+mod map;
 mod memory;
 mod mock;
 mod owner;
@@ -110,6 +111,10 @@ pub use id::{BindingId, CapabilityId, TargetId};
 pub use journal::{CheckedEvidence, Observed, WriteEvent, WriteJournal, WriteObservation};
 #[cfg(feature = "link")]
 pub use link::TraceRecord;
+pub use map::{
+    ActionReason, Effect, RTT_CHANNEL_LIMIT, RTT_HISTORY_BYTES, RTT_MAX_DRAIN_BYTES, RttAccess,
+    SessionAction, SessionFacts, SessionMap, Sharing, TraceAccess,
+};
 pub use memory::{GuardMode, MemoryGuard, MemoryRead, MemoryType, Tag};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
 pub use presentation::short_labels;
@@ -151,5 +156,18 @@ mod wire_tests {
         check(&[Acquisition::Poll, Acquisition::Stream]);
         check(&[ClockSource::Host, ClockSource::Target]);
         check(&[SessionState::Running, SessionState::Closing]);
+        check(&[Sharing::Shared, Sharing::Exclusive]);
+        check(&[Effect::AdvanceTargetReadOffset, Effect::ConsumeTraceRecords]);
+        check(&[
+            ActionReason::ChannelUnchecked,
+            ActionReason::ProfilerUnchecked,
+            ActionReason::RttDisabled,
+            ActionReason::IdentityUnavailable,
+            ActionReason::SessionClosed,
+            ActionReason::CursorUncertain,
+            ActionReason::ChannelOutOfRange,
+            ActionReason::TraceBusy,
+            ActionReason::TraceUnsupported,
+        ]);
     }
 }

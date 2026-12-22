@@ -672,6 +672,102 @@ fn an_swd_attachment_sends_declarations_and_shares_one_probe() {
     assert_eq!(code(session.read(&id("drive.speed"))), "disconnected");
 }
 
+#[path = "../../verlet-cli/tests/fixtures/rtt/mod.rs"]
+mod rtt_image;
+
+fn rtt_action(session: &verlet_daemon::Session) -> verlet_core::RttAccess {
+    let map = session.capability_map().unwrap();
+    assert_eq!(map.target, session.target());
+    assert!(map.capabilities.eq(session.discovery()));
+    let names: Vec<_> = map.actions.iter().map(|action| action.name()).collect();
+    assert_eq!(names, ["read_rtt_up", "inspect_probe"]);
+    match &map.actions[0] {
+        verlet_core::SessionAction::ReadRttUp(rtt) => rtt.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_session_map_follows_rtt_reads_and_never_moves_a_cursor() {
+    use verlet_core::ActionReason::*;
+
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes_with_ram(rtt_image::words());
+    let (owner, other) = (host.client(), host.client());
+    // An RTT-only attachment: no declared signal, and still a console.
+    let Attach::Swd(mut console) = swd("1209:4853:map-rtt", "STM32H723VG") else {
+        unreachable!()
+    };
+    console.signals.clear();
+    let attached = owner
+        .attach_rtt(Attach::Swd(console), Access::Private, false, 0x2000_0000)
+        .unwrap();
+    let session = owner.open(attached.id).unwrap();
+    assert_eq!(session.discovery().count(), 0);
+    let fresh = rtt_action(&session);
+    assert_eq!(fresh, verlet_core::RttAccess::unchecked());
+
+    // A private session shows its map to the token holder alone.
+    assert_eq!(code(other.open(attached.id)), "unknown_session");
+    let guest = other.open_with(attached.id, attached.token).unwrap();
+    assert_eq!(rtt_action(&guest), fresh);
+
+    // Two channels exist. Reading channel 0 validates that one only.
+    let first = session.read_rtt(0, 0).unwrap();
+    assert_eq!((first.offset, first.bytes.len()), (0, 4));
+    for handle in [&session, &guest] {
+        let seen = rtt_action(handle);
+        assert_eq!(seen.up_count(), Some(2));
+        assert_eq!(seen.channel_reason(0), None);
+        assert_eq!(seen.channel_reason(1), Some(ChannelUnchecked));
+        assert_eq!(seen.channel_reason(2), Some(ChannelOutOfRange));
+        assert_eq!(seen.reason(), Some(ChannelUnchecked));
+    }
+    // The second reader starts at its own cursor, and so validates channel 1.
+    assert_eq!(guest.read_rtt(0, 0).unwrap(), first);
+    assert_eq!(guest.read_rtt(1, 0).unwrap().bytes, b"ok\n");
+    assert_eq!(code(guest.read_rtt(2, 0)), "sample_gap");
+    let seen = rtt_action(&session);
+    assert_eq!(seen.availability(), verlet_core::Availability::Available);
+    assert_eq!(seen.channels().collect::<Vec<_>>(), [0, 1]);
+    // Every look above left both readers at their tails.
+    assert!(session.read_rtt(0, 4).unwrap().bytes.is_empty());
+    assert!(guest.read_rtt(1, 3).unwrap().bytes.is_empty());
+
+    // A probe attached without RTT says so. Its signals keep both bindings.
+    let plain = owner
+        .attach(
+            swd("1209:4853:map-plain", "STM32H723VG"),
+            Access::User,
+            false,
+        )
+        .unwrap();
+    let plain = other.open(plain.id).unwrap();
+    assert_eq!(rtt_action(&plain).reason(), Some(RttDisabled));
+    assert_eq!(code(plain.read_rtt(0, 0)), "invalid_metadata");
+    assert_eq!(rtt_action(&plain).reason(), Some(RttDisabled));
+    let bindings: Vec<_> = plain
+        .capability_map()
+        .unwrap()
+        .capabilities
+        .map(|(_, bindings)| bindings.len())
+        .collect();
+    assert_eq!(bindings, [2, 1]);
+
+    // A mock has a catalog and no session actions.
+    let demo = owner.attach(Attach::Demo, Access::User, false).unwrap();
+    let demo = owner.open(demo.id).unwrap();
+    let map = demo.capability_map().unwrap();
+    assert!(map.actions.is_empty() && map.capabilities.count() > 0);
+
+    // A stale handle gets no map at all.
+    owner.detach(attached.id).unwrap();
+    assert_eq!(
+        session.capability_map().map(|_| ()).unwrap_err().code(),
+        "disconnected"
+    );
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A name no other test process uses, inside the real per-user directory.

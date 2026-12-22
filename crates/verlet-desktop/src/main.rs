@@ -1,5 +1,6 @@
 //! Native desktop client. No hardware is opened by the demo.
 mod acquire;
+mod actions;
 mod analysis;
 mod charts;
 mod docking;
@@ -152,6 +153,7 @@ struct Tab {
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
     rtt: Option<rtt::Console>,
+    map: actions::Map,
 }
 
 impl Tab {
@@ -170,6 +172,11 @@ impl Tab {
             .document
             .dock
             .set_rtt(rtt.is_some(), work.nodes.is_empty());
+        // A session without signals still has a console or diagnostics.
+        let map = actions::Map {
+            show: work.nodes.is_empty(),
+            selected: None,
+        };
         let mut tab = Self {
             parameters: parameters::Panel::new(&work.session),
             symbols: None,
@@ -189,6 +196,7 @@ impl Tab {
             error: None,
             tasks: None,
             rtt,
+            map,
         };
         if let Some(row) = tab.work.rows.first() {
             tab.select(row.node);

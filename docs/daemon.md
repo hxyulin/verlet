@@ -146,6 +146,10 @@ buffer sizes.
 - **Catalog.** Each open handle sees an immutable snapshot. The client
   fetches the capabilities, operations, bindings and descriptors in bounded
   pages. Reopen to see new declarations after a successful batch addition.
+- **[Session map](session-map.md#ownership-and-refresh).** A handle combines
+  this catalog with observations from the status reply. Refreshing status
+  can reveal a busy trace reader or a validated RTT channel without
+  requesting samples or fetching the catalog again.
 - **Probe layout.** The client sends memory declarations. The daemon
   validates them again with `ProbeLayout`. ELF parsing and symbol browsing
   stay in the client.
@@ -330,8 +334,8 @@ queue cannot delay a reply. No queue grows without a bound.
   field stays empty so older daemons reject the declaration.
 - `Client::attach_rtt` adds a control block address to an SWD attachment.
   Its separate wire target prevents older daemons from silently ignoring
-  the request. The desktop checks `SessionStatus::rtt_address` to offer
-  the console when joining a session. An absent address leaves it hidden.
+  the request. The desktop uses the session map to offer the console
+  on an enabled session. `SessionStatus::rtt_address` identifies the block.
   Call `Session::read_rtt(channel, cursor)` starting at zero,
   then advance to `chunk.offset + chunk.bytes.len() as u64`. An empty
   chunk means the reader is caught up. An offset above the request marks

@@ -730,7 +730,15 @@ impl Conn {
             B::LinkedRecording(r) => self.record(r, Some(self.id)),
             B::Status(r) => self.session(r.handle).and_then(|session| {
                 let core = session.id().expect("managed session");
-                let status = convert::status(&session);
+                // Reading the permit count reserves nothing.
+                let trace_busy = self
+                    .shared
+                    .lock()
+                    .sessions
+                    .values()
+                    .find(|attachment| attachment.core == core)
+                    .is_some_and(|attachment| attachment.trace.available_permits() == 0);
+                let status = convert::status(&session, trace_busy);
                 if status.firmware.is_none() && self.shared.runtime.client().open(core).is_err() {
                     return Err(Error::new("disconnected", "session closed"));
                 }

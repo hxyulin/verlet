@@ -161,13 +161,61 @@ fn a_source_that_cannot_open_reports_why() {
 }
 
 #[test]
+fn the_reader_that_holds_the_trace_keeps_stop_while_others_see_it_busy() {
+    use crate::actions::DISCONNECTED;
+    use verlet_core::{SessionFacts, TraceAccess};
+    let trace = |supported, busy| -> Actions {
+        SessionFacts {
+            trace: Some(TraceAccess::new(supported, busy)),
+            ..SessionFacts::default()
+        }
+        .actions()
+        .into()
+    };
+    let blocked = |desk: &mut Desk, actions: &Actions| match desk.active().trace_control(actions) {
+        Control::Blocked(reason) => reason,
+        other => panic!("expected a blocked Start, got {other:?}"),
+    };
+    let mut desk = crate::tests::demo_desk();
+    desk.toggle_tasks();
+    // Only a Start can find out whether the firmware has a profiler.
+    assert_eq!(
+        desk.active().trace_control(&trace(None, false)),
+        Control::Start
+    );
+    assert!(blocked(&mut desk, &trace(Some(true), true)).contains("Another reader"));
+    assert!(blocked(&mut desk, &trace(Some(false), false)).contains("no task profiler"));
+
+    // The owner reports a held slot to every client, the holder included.
+    let probe = start(desk.active().tasks.as_mut().unwrap(), vec![], LIMIT);
+    let busy = trace(Some(true), true);
+    assert_eq!(desk.active().trace_control(&busy), Control::Stop);
+    desk.active().connected = false;
+    assert_eq!(desk.active().trace_control(&busy), Control::Stop);
+    desk.stop_tasks();
+    until(|| probe.closed.load(Ordering::Relaxed));
+    until(|| {
+        desk.sync_tasks();
+        !desk.active().tasks.as_ref().unwrap().running()
+    });
+    assert_eq!(blocked(&mut desk, &trace(Some(true), false)), DISCONNECTED);
+    desk.active().connected = true;
+    // After the release the last observed support decides.
+    assert_eq!(
+        desk.active().trace_control(&trace(Some(true), false)),
+        Control::Start
+    );
+}
+
+#[test]
 fn removing_the_tab_ends_its_capture() {
     let mut desk = crate::tests::demo_desk();
     desk.toggle_tasks();
     let probe = start(desk.active().tasks.as_mut().unwrap(), vec![], LIMIT);
     until(|| *probe.count.lock().unwrap() > 0);
     // A local session has no daemon to trace.
-    assert!(!available(&desk.active().work.session));
+    let session = &desk.active().work.session;
+    assert!(!available(session, &session.actions()));
     assert!(desk.task_panel().is_some());
     desk.toggle_tasks();
     assert!(desk.active().tasks.is_none() && desk.task_panel().is_none());

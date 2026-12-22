@@ -66,8 +66,16 @@ fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
         assert_eq!(desk.active().error, None);
         until(&mut desk, |w| w.rows[0].live.total >= 3);
         let peer = cli.open(attached.id).unwrap();
-        assert!(crate::tasks::available(&desk.active().work.session));
+        use crate::actions::{Control, Entry};
+        use verlet_core::Availability;
+        let session = &desk.active().work.session;
+        let actions = session.actions();
+        assert!(crate::tasks::available(session, &actions));
+        // No trace reply yet. Only a Start can ask the firmware.
+        assert_eq!(actions.readiness(Entry::Tasks), Availability::Unknown);
+        assert!(actions.has(Entry::Link) && !actions.has(Entry::Console));
         desk.toggle_tasks();
+        assert_eq!(desk.active().trace_control(&actions), Control::Start);
         desk.start_tasks();
         profiler.label(
             7,
@@ -106,6 +114,34 @@ fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
         assert_eq!(peer.trace().err().unwrap().code(), "busy");
         let samples = desk.active().work.rows[0].live.total;
         until(&mut desk, |w| w.rows[0].live.total > samples);
+        // The owner reports the slot as held to every client. This tab
+        // holds it, so it keeps Stop.
+        let trace = |desk: &mut Desk, done: &dyn Fn(Availability, bool) -> bool| {
+            let start = Instant::now();
+            loop {
+                desk.sync_tasks();
+                let tab = desk.active();
+                let actions = tab.work.session.actions();
+                let running = tab.tasks.as_ref().unwrap().running();
+                if done(actions.readiness(Entry::Tasks), running) {
+                    return tab.trace_control(&actions);
+                }
+                assert!(start.elapsed() < Duration::from_secs(3), "status timeout");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let held = trace(&mut desk, &|ready, _| {
+            matches!(ready, Availability::Blocked(_))
+        });
+        assert_eq!(held, Control::Stop);
+        // The release frees the slot. The trace replied, so the profiler is known.
+        desk.stop_tasks();
+        let released = trace(&mut desk, &|ready, running| {
+            !running && ready == Availability::Available
+        });
+        assert_eq!(released, Control::Start);
+        assert_eq!(desk.active().tasks.as_ref().unwrap().error, None);
+        peer.trace().unwrap();
         let status = peer.status().unwrap().link.unwrap();
         assert_eq!(status.info.boot_id, board::BOOT_ID);
         assert!(matches!(

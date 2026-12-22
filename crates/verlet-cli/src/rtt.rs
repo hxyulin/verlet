@@ -22,7 +22,7 @@ pub(super) struct Console {
     #[arg(long, conflicts_with = "session", value_parser = hardware::address)]
     rtt_address: Option<u64>,
     /// Zero-based up channel
-    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..32))]
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..i64::from(verlet_core::RTT_CHANNEL_LIMIT)))]
     channel: u32,
     /// Use raw for byte-exact capture. Defmt requires the matching --elf
     #[arg(long, value_enum, default_value_t = Format::Text)]

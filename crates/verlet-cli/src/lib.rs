@@ -116,7 +116,10 @@ enum Command {
         /// Require a nonempty catalog and an available binding for each operation
         #[arg(long, conflicts_with = "catalog")]
         check: bool,
-        /// Print a JSON array
+        /// Add the session's actions, such as RTT and task tracing, without starting a reader
+        #[arg(long, requires = "session", conflicts_with_all = ["catalog", "check"])]
+        map: bool,
+        /// Print a JSON array, or a JSON object with --map
         #[arg(long)]
         json: bool,
     },
@@ -785,6 +788,9 @@ fn run_remote(
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     match command {
+        Command::Capabilities {
+            map: true, json, ..
+        } => service::map(session, *json, out),
         Command::Capabilities { check, json, .. } => {
             service::capabilities(session, *check, *json, out)
         }

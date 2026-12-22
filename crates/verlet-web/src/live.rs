@@ -1319,6 +1319,7 @@ mod tests {
         let status = pb::SessionStatus {
             rtt_address: None,
             link: None,
+            observations: None,
             probe: Some(pb::ProbeDiagnostics {
                 sources: vec![
                     stats("motor.state", 100, Some(99)),

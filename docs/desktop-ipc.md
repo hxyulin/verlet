@@ -268,10 +268,15 @@ adapter reaches only the session it was started with.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `session_status` | None | `session`, `target`, `device`, `interface` and `transport`. A probe session adds `probe`, the object of `verlet diagnostics --session <id> --json`, and `firmware` when the layout has an identity. |
+| `session_status` | None | `session`, `target`, `device`, `interface`, `transport` and session `actions`. A probe session adds `probe`, the object of `verlet diagnostics --session <id> --json`, and `firmware` when the layout has an identity. A serial session adds `link`. |
 | `session_list_signals` | Optional `search` and `offset` | `signals` holds up to 32 rows of `verlet capabilities --json`. `total` counts the matches. `next_offset` is present while more remain. |
 | `session_read` | `capabilities` with 1 to 32 IDs. Optional `select` with a single ID. | `readings` holds the records of `verlet read --json`, each with its `clock`. Several IDs are read as one batch. |
 | `session_sample` | `capability`, `rate_hz`, `count` from 1 to 512. Optional `select`, `binding`, `clock` and `timeout_ms` from 1 to 10,000. | `declaration` holds the schema, stream and clock records of `verlet watch --jsonl`. `events` holds its sample and gap records in order. `complete` and `ended` say how the capture stopped. |
+
+Start with `session_status` to see the [session actions](session-map.md#action-contracts)
+without listing every symbol. An action marked `inspect_only` describes
+what another client can do. Session MCP has no tool to drain RTT or
+reserve a task reader. Use `session_list_signals` for the typed catalog.
 
 `select` is the path that `--select` takes, such as `speed` or
 `motors[1].current`. `search` matches part of an ID or path and ignores

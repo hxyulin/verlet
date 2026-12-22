@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Desk, Session, hardware::Image};
+use crate::{Desk, Session, actions::Control, hardware::Image};
 use verlet_core::console::{Table, Text};
 
 const LINES: usize = 2048;
@@ -207,13 +207,7 @@ impl Console {
         if self.running() {
             return Ok(());
         }
-        let channel = self
-            .channel
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n < 32)
-            .ok_or("Enter an up channel from 0 to 31")?;
+        let channel = self.selected()?;
         let format = self.format;
         let table = if format == Format::Defmt {
             Some(
@@ -314,13 +308,17 @@ impl Desk {
     pub fn toggle_rtt(&mut self) {
         let wake = self.inspect_wake.clone();
         let tab = self.active();
+        let actions = tab.work.session.actions();
         if let Some(console) = &mut tab.rtt {
-            if console.running() {
-                console.stop();
-            } else if tab.connected
-                && let Err(error) = console.start(tab.work.session.clone(), wake)
-            {
-                console.error = Some(error);
+            // The owner checks the channel again on every read.
+            match console.control(tab.connected, &actions) {
+                Control::Stop => console.stop(),
+                Control::Start => {
+                    if let Err(error) = console.start(tab.work.session.clone(), wake) {
+                        console.error = Some(error);
+                    }
+                }
+                Control::Blocked(reason) => console.error = Some(reason),
             }
         }
     }

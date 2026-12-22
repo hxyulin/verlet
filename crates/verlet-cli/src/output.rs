@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use serde_json::{Value as Json, json};
 use verlet_core::{
     Acquisition, Availability, Binding, Capability, ClockSource, Descriptor, Length, Limits,
-    Observed, Reading, Receive, Schema, Selector, Signature, Target, TargetId, Type, Value,
-    WatchEvent,
+    Observed, Reading, Receive, Schema, Selector, SessionAction, Signature, Target, TargetId, Type,
+    Value, WatchEvent,
 };
 
 use crate::CliError;
@@ -208,12 +208,111 @@ pub(crate) fn capabilities_json(entries: &[Entry<'_>]) -> Json {
     }).collect()
 }
 
+/// One session action with its readiness. The reason is a stable code.
+pub(crate) fn action_json(action: &SessionAction) -> Json {
+    let effects: Vec<_> = action.effects().iter().map(ToString::to_string).collect();
+    let mut row = json!({
+        "action": action.name(),
+        "status": action.availability().to_string(),
+        "effects": effects,
+    });
+    if let Some(reason) = action.reason() {
+        row["reason"] = json!(reason.to_string());
+    }
+    if let Some(sharing) = action.sharing() {
+        row["sharing"] = json!(sharing.to_string());
+    }
+    if let SessionAction::ReadRttUp(rtt) = action {
+        row["channel_limit"] = json!(verlet_core::RTT_CHANNEL_LIMIT);
+        row["history_bytes"] = json!(verlet_core::RTT_HISTORY_BYTES);
+        row["max_drain_bytes"] = json!(verlet_core::RTT_MAX_DRAIN_BYTES);
+        if let Some(count) = rtt.up_count() {
+            row["up_count"] = json!(count);
+        }
+        let channels: Vec<_> = rtt
+            .channels()
+            .map(|index| {
+                let status = rtt.channel_availability(index).to_string();
+                let mut channel = json!({"index": index, "status": status});
+                if let Some(reason) = rtt.channel_reason(index) {
+                    channel["reason"] = json!(reason.to_string());
+                }
+                channel
+            })
+            .collect();
+        if !channels.is_empty() {
+            row["channels"] = json!(channels);
+        }
+    }
+    row
+}
+
+/// The catalog and actions of one open session, as `capabilities --map`.
+pub(crate) fn map_json(
+    session: &str,
+    target: &Target,
+    entries: &[Entry<'_>],
+    actions: &[SessionAction],
+) -> Json {
+    json!({
+        "session": session,
+        "target": targets_json(std::iter::once(target))[0],
+        "capabilities": capabilities_json(entries),
+        "actions": actions.iter().map(action_json).collect::<Vec<_>>(),
+    })
+}
+
+/// The capability tree under its route, then one row per action. A
+/// blocked or unchecked action shows why.
+pub(crate) fn write_map(
+    out: &mut impl Write,
+    target: &Target,
+    entries: &[Entry<'_>],
+    actions: &[SessionAction],
+) -> io::Result<()> {
+    write_targets(out, &[target])?;
+    write_tree(out, entries)?;
+    writeln!(out, "Actions")?;
+    let width = actions
+        .iter()
+        .map(|action| action.name().len())
+        .max()
+        .unwrap_or_default();
+    for action in actions {
+        let status = action.availability().to_string();
+        write!(out, "  {:<width$}  {status}", action.name())?;
+        if let Some(reason) = action.reason() {
+            write!(out, "  {}", reason.explanation())?;
+        }
+        writeln!(out)?;
+        let SessionAction::ReadRttUp(rtt) = action else {
+            continue;
+        };
+        if let Some(count) = rtt.up_count() {
+            writeln!(out, "    up channels  {count}")?;
+        }
+        for index in rtt.channels() {
+            let status = rtt.channel_availability(index);
+            write!(out, "    channel {index}  {status}")?;
+            if let Some(reason) = status.reason() {
+                write!(out, "  {reason}")?;
+            }
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write_capabilities(
     out: &mut impl Write,
     target: &TargetId,
     entries: &[Entry<'_>],
 ) -> io::Result<()> {
     writeln!(out, "{target}")?;
+    write_tree(out, entries)
+}
+
+fn write_tree(out: &mut impl Write, entries: &[Entry<'_>]) -> io::Result<()> {
     let mut root = Node::default();
     for &(capability, bindings) in entries {
         let mut node = &mut root;
@@ -763,6 +862,84 @@ mod tests {
         for label in ["lab.voltage", "mV", "blocked", "clock_missing"] {
             assert!(tree.contains(label), "missing {label} in {tree}");
         }
+    }
+
+    #[test]
+    fn action_rows_carry_stable_codes_and_only_observed_channels() {
+        use verlet_core::{RttAccess, SessionFacts, TraceAccess};
+
+        let mut facts = SessionFacts {
+            rtt: RttAccess::observed(Some(3), [0], [2]),
+            trace: Some(TraceAccess::new(Some(false), true)),
+            probe: true,
+            link: true,
+            firmware: Some(true),
+            closed: false,
+        };
+        let rows =
+            |facts: &SessionFacts| -> Vec<_> { facts.actions().iter().map(action_json).collect() };
+        let seen = rows(&facts);
+        assert_eq!(
+            (&seen[0]["status"], &seen[0]["reason"], &seen[0]["up_count"]),
+            (&json!("unknown"), &json!("channel_unchecked"), &json!(3))
+        );
+        // Channel 1 exists and has no observation, so it has no row.
+        assert_eq!(
+            seen[0]["channels"],
+            json!([
+                {"index": 0, "status": "available"},
+                {"index": 2, "status": "blocked", "reason": "cursor_uncertain"}
+            ])
+        );
+        // A held slot hides the refusal until its release.
+        assert_eq!(
+            seen[1],
+            json!({
+                "action": "start_task_trace", "status": "blocked", "reason": "trace_busy",
+                "sharing": "exclusive", "effects": ["consume_trace_records"]
+            })
+        );
+        for (row, name) in
+            seen[2..]
+                .iter()
+                .zip(["inspect_probe", "inspect_link", "inspect_firmware"])
+        {
+            assert_eq!(
+                row,
+                &json!({"action": name, "status": "available", "effects": []})
+            );
+        }
+
+        let target = MockTarget::new("bench".parse().unwrap());
+        let mut text = Vec::new();
+        write_map(&mut text, target.descriptor(), &[], &facts.actions()).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        for row in [
+            "bench  mock · virtual · in-process\nActions\n",
+            "  start_task_trace  blocked  Another reader holds the task trace of this session\n",
+            "    channel 0  available\n",
+            "    channel 2  blocked  A read offset store may not have reached the target.",
+            "  inspect_firmware  available\n",
+        ] {
+            assert!(text.contains(row), "missing {row:?} in {text}");
+        }
+
+        // A block on the route applies to every observed channel.
+        facts.firmware = Some(false);
+        let waiting = &rows(&facts)[0];
+        assert_eq!(
+            (&waiting["status"], &waiting["reason"]),
+            (&json!("blocked"), &json!("identity_unavailable"))
+        );
+        for channel in waiting["channels"].as_array().unwrap() {
+            assert_eq!(channel["reason"], "identity_unavailable");
+        }
+        // A closed attachment keeps the limits and drops the observations.
+        facts.closed = true;
+        let closed = &rows(&facts)[0];
+        assert_eq!(closed["reason"], "session_closed");
+        assert_eq!(closed["channel_limit"], 32);
+        assert!(closed.get("channels").is_none() && closed.get("up_count").is_none());
     }
 
     #[test]

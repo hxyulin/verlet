@@ -18,6 +18,10 @@ use serde_json::{Value, json};
 #[path = "service/serial.rs"]
 mod serial;
 
+/// A fake probe's RAM with two RTT up channels that hold pending bytes.
+#[path = "fixtures/rtt/mod.rs"]
+mod rtt;
+
 #[test]
 fn serial_options_are_checked_before_the_service_starts() {
     let service = Service::idle();
@@ -1256,6 +1260,8 @@ fn mcp_session_tools_return_the_cli_records() {
     for key in ["state", "access", "keep"] {
         row.as_object_mut().unwrap().remove(key);
     }
+    // A mock has a catalog and no session actions.
+    row["actions"] = json!([]);
     assert_eq!(mcp.ok("session_status", json!({})), row);
 
     let catalog: Value =
@@ -1781,12 +1787,136 @@ fn rtt_requires_opt_in_and_a_bad_ring_leaves_the_session_usable() {
 }
 
 #[test]
+fn the_session_map_follows_rtt_reads_and_leaves_the_cursor_alone() {
+    use verlet_daemon::{Endpoint, Limits, Server, Stop};
+    let service = Service::idle();
+    let server = Server::new(Limits::default());
+    server.use_fake_probes_with_ram(rtt::words());
+    let endpoint = Endpoint::named(&*service.endpoint);
+    let stop = Stop::default();
+    let signal = stop.clone();
+    let runner = std::thread::spawn(move || server.run(&endpoint, &signal));
+    service.wait_for_start();
+    let elf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtt/rtt.elf");
+    // The target's read offsets of up channels 0 and 1.
+    let id = service.success(&[
+        "--chip",
+        "STM32H723VG",
+        "--probe",
+        "1209:4853:rtt-map",
+        "--elf",
+        elf,
+        "--memory",
+        "cursor0:u32:0x20000028",
+        "--memory",
+        "cursor1:u32:0x20000040",
+        "attach",
+        "--rtt",
+    ]);
+    let id = id.trim();
+    let json = |args: &[&str]| -> Value { serde_json::from_str(&service.success(args)).unwrap() };
+    let map = || json(&["capabilities", "--session", id, "--map", "--json"]);
+    let cursors = || {
+        let read = json(&["read", "cursor0", "cursor1", "--session", id, "--json"]);
+        [read[0]["value"].clone(), read[1]["value"].clone()]
+    };
+
+    // The usual listing stays an array, and the map embeds it unchanged.
+    let listing = json(&["capabilities", "--session", id, "--json"]);
+    assert_eq!(listing.as_array().unwrap().len(), 2);
+    let before = map();
+    assert_eq!(before["session"], id);
+    assert_eq!(before["target"]["transport"], "swd");
+    assert_eq!(before["capabilities"], listing);
+    assert_eq!(
+        before["actions"],
+        json!([
+            {
+                "action": "read_rtt_up", "status": "unknown", "reason": "channel_unchecked",
+                "sharing": "shared", "effects": ["advance_target_read_offset"],
+                "channel_limit": 32, "history_bytes": 65536, "max_drain_bytes": 512
+            },
+            {"action": "inspect_probe", "status": "available", "effects": []}
+        ])
+    );
+    // Looking again changes nothing on the host or the target.
+    for _ in 0..3 {
+        assert_eq!(map(), before);
+    }
+    assert_eq!(cursors(), [json!(0), json!(0)]);
+
+    // Reading channel 1 validates that channel and moves its offset alone.
+    let console = ["rtt", "--session", id, "--duration-ms", "10"];
+    assert_eq!(
+        service.success(&[&console[..], &["--channel", "1"]].concat()),
+        "ok\n"
+    );
+    let after = map();
+    let rtt = &after["actions"][0];
+    assert_eq!(
+        (&rtt["status"], &rtt["reason"]),
+        (&json!("unknown"), &json!("channel_unchecked"))
+    );
+    assert_eq!(rtt["up_count"], 2);
+    assert_eq!(
+        rtt["channels"],
+        json!([{"index": 1, "status": "available"}])
+    );
+    assert_eq!(map(), after);
+    assert_eq!(cursors(), [json!(0), json!(3)]);
+
+    let text = service.success(&["capabilities", "--session", id, "--map"]);
+    for row in [
+        "board  probe · debug · swd\n",
+        "cursor0",
+        "\nActions\n",
+        "  read_rtt_up    unknown  No read has checked this RTT channel yet\n",
+        "    up channels  2\n",
+        "    channel 1  available\n",
+        "  inspect_probe  available\n",
+    ] {
+        assert!(text.contains(row), "missing {row:?} in {text}");
+    }
+    // Without the flag the listing is the tree alone, as before.
+    let tree = service.success(&["capabilities", "--session", id]);
+    assert!(tree.starts_with("board\n") && !tree.contains("Actions"));
+
+    // An agent sees the same actions and no tool that drains a console.
+    let mut mcp = Mcp::start(&service, id);
+    let mut seen = mcp.ok("session_status", json!({}))["actions"].clone();
+    assert_eq!(seen[0]["access"], "inspect_only");
+    assert!(seen[1].get("access").is_none());
+    seen[0].as_object_mut().unwrap().remove("access");
+    assert_eq!(seen, after["actions"]);
+    mcp.close();
+    assert_eq!(cursors(), [json!(0), json!(3)]);
+
+    // The map needs an open session and replaces neither other mode.
+    for args in [
+        &["capabilities", "--map"][..],
+        &["--mock", "capabilities", "--map"],
+        &["capabilities", "--session", id, "--map", "--check"],
+        &["capabilities", "--session", id, "--map", "--catalog"],
+    ] {
+        let output = service.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    service.success(&["detach", id]);
+    service.error(
+        &["capabilities", "--session", id, "--map", "--json"],
+        1,
+        "unknown_session",
+    );
+    stop.request();
+    runner.join().unwrap().unwrap();
+}
+
+#[test]
 fn two_cli_readers_share_one_rtt_cursor_with_a_ram_watch() {
     use verlet_daemon::{Endpoint, Limits, Server, Stop};
     let service = Service::idle();
     let server = Server::new(Limits::default());
-    #[path = "fixtures/rtt/mod.rs"]
-    mod rtt;
     server.use_fake_probes_with_ram(rtt::words());
     let endpoint = Endpoint::named(&*service.endpoint);
     let stop = Stop::default();

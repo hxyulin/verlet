@@ -800,6 +800,51 @@ pub struct SessionStatus {
     pub firmware: Option<verlet_core::probe::FirmwareStatus>,
     /// Identity and counters of a firmware link. Absent for other sessions.
     pub link: Option<verlet_core::link::Status>,
+    /// RTT channel observations and trace occupancy. `None` from a daemon
+    /// that predates the session map.
+    pub observations: Option<Observations>,
+}
+
+/// Owner facts for the session map that the other status fields lack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observations {
+    /// Present for an SWD attachment, whether or not RTT is enabled.
+    pub rtt: Option<verlet_core::RttAccess>,
+    /// Present for an attachment with a task trace reader.
+    pub trace: Option<verlet_core::TraceAccess>,
+}
+
+impl SessionStatus {
+    /// The session actions of `target` as of this status. Uses cached
+    /// data only, so a view can call it while rendering.
+    ///
+    /// An older daemon reports no observations. An RTT address then
+    /// still proves that RTT is on, and its absence proves nothing, so
+    /// the RTT action is omitted. Channel and profiler checks stay unknown.
+    pub fn actions(&self, target: &verlet_core::Target) -> Vec<verlet_core::SessionAction> {
+        use verlet_core::{Device, RttAccess, SessionFacts, TraceAccess, Transport};
+        let route = target.connection;
+        let (rtt, trace) = match &self.observations {
+            Some(seen) => (seen.rtt.clone(), seen.trace),
+            None => (
+                self.rtt_address
+                    .filter(|_| route.transport == Transport::Swd)
+                    .map(|_| RttAccess::unchecked()),
+                (route.device == Device::Serial).then(TraceAccess::default),
+            ),
+        };
+        let mut facts = SessionFacts {
+            rtt,
+            trace,
+            probe: self.probe.is_some(),
+            link: self.link.is_some(),
+            ..SessionFacts::default()
+        };
+        if let Some(firmware) = &self.firmware {
+            facts.monitor(firmware.health);
+        }
+        facts.actions()
+    }
 }
 
 /// One catalog snapshot of a daemon session. Dropping it leaves its watches
@@ -837,6 +882,24 @@ impl Session {
         self.entries
             .iter()
             .map(|e| (&e.capability, e.bindings.as_slice()))
+    }
+
+    /// The catalog of this handle with the actions of its attachment.
+    /// One status request reaches the daemon. Nothing reaches the target,
+    /// no reader starts and no cursor moves.
+    ///
+    /// # Errors
+    /// Reports a closed session or transport failure.
+    pub fn capability_map(
+        &self,
+    ) -> Result<verlet_core::SessionMap<'_, impl Iterator<Item = (&Capability, &[Binding])>>, Error>
+    {
+        let actions = self.status()?.actions(&self.target);
+        Ok(verlet_core::SessionMap {
+            target: &self.target,
+            capabilities: self.discovery(),
+            actions,
+        })
     }
 
     /// Atomically append read-only RAM declarations. Existing handles retain
@@ -914,12 +977,7 @@ impl Session {
         else {
             return Err(Error::malformed());
         };
-        Ok(SessionStatus {
-            rtt_address: s.rtt_address,
-            probe: s.probe.map(convert::parse_diagnostics).transpose()?,
-            firmware: s.firmware.map(convert::parse_status).transpose()?,
-            link: s.link.map(convert::parse_link_status).transpose()?,
-        })
+        convert::parse_session_status(s)
     }
 
     /// Read passive probe diagnostics from the process holding the session.

@@ -21,6 +21,10 @@ invalidate the previous target's bindings and write permissions.
 
 ## Session capability map
 
+Use [`verlet capabilities --session <id> --map`](guide.md#inspect-a-session-map)
+to see typed capabilities and session actions together. The
+[session map](session-map.md) explains how clients share the same model.
+
 The [CLI catalog](guide.md#use-the-cli-from-a-script) lists typed capabilities
 and their operation bindings. Other features live on the session. For
 example, a session can have an empty catalog and still provide RTT logs.
@@ -28,7 +32,7 @@ example, a session can have an empty catalog and still provide RTT logs.
 | What can I use? | Current route | How the client finds it |
 | --- | --- | --- |
 | Signals and parameters | Probe memory, serial runtime or mock, depending on the operation | `Session::discovery()` lists descriptors and bindings. Check read, subscribe and write separately. |
-| [RTT console](desktop.md#read-an-rtt-console) | Probe → SWD → RTT up channel | `SessionStatus::rtt_address` reports opt-in. The first read checks the channel and can advance its read offset in RAM. |
+| [RTT console](desktop.md#read-an-rtt-console) | Probe → SWD → RTT up channel | `read_rtt_up` reports opt-in and channel readiness. The first read checks the channel and can advance its read offset in RAM. |
 | [Task trace](desktop.md#inspect-tasks) | Serial → Verlet runtime | The first trace request checks profiler support. The daemon allows one reader per session. |
 | [Probe diagnostics](probe-rs.md) | Probe → SWD | Session status reports transfer statistics and the probe clock. |
 | [Serial diagnostics](guide.md#connect-over-serial) | Serial → Verlet runtime | Session status reports the negotiated link and counters. |
@@ -41,15 +45,6 @@ USART can carry different protocols. **Connect → Serial** sends binary
 Verlet requests, so it needs a port running the firmware runtime. A future
 raw serial console should open in receive mode without sending a handshake.
 Give one session owner exclusive access to the port in either mode.
-
-### Proposed discovery view
-
-Combine the existing catalog and session status in one view for desktop,
-CLI and MCP. Keep the typed catalog intact. For each action show its route,
-availability, reason and any side effects. For example, an RTT-enabled
-session can report the address while channel availability remains unknown.
-Listing channels must never drain a buffer. A missing decoder should block
-only that view. Sending bytes needs its own operation and permission.
 
 ## One tree, multiple bindings
 

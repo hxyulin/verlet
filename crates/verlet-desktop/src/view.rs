@@ -5,6 +5,7 @@ pub(crate) use style::themes;
 use style::{ink, trace_ink};
 mod charts;
 mod hardware;
+mod map;
 mod rtt;
 mod symbols;
 mod tasks;
@@ -15,6 +16,7 @@ mod playback;
 mod workspace;
 use crate::{
     Desk, Tab,
+    actions::{Actions, Entry, Tone},
     charts::{Edit, SignalId},
     docking::{Panel, Panels},
     model::{Index, Row},
@@ -177,53 +179,21 @@ fn probe_diagnostics(cx: Ui<'_, '_>, stats: verlet_core::probe::ProbeDiagnostics
     pane
 }
 
-fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: Option<&crate::hardware::Board>) -> Element {
-    use verlet_core::{elf::hex, probe::Health};
-    let Some(status) = tab.work.session.firmware_status() else {
+fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, actions: &Actions) -> Element {
+    // The owner offers the inspection only for a monitored build identity.
+    let Some(firmware) = tab.firmware().filter(|_| actions.has(Entry::Firmware)) else {
         return rxui::tooltip(
             cx,
             small("Firmware unverified").color(C::Warning),
             "This attachment has no running build ID. Verify the selected image before editing.",
         );
     };
-    let boot = status
-        .observed
-        .filter(|f| f.boot_id != 0)
-        .map(|f| f.boot_id.to_string());
-    let (label, color) = match status.health {
-        Health::Matched if boot.is_none() => ("Build matched · boot unknown", C::Warning),
-        Health::Matched => ("Build matched", C::Success),
-        Health::Unavailable => ("Waiting for heartbeat", C::Warning),
-        Health::WrongFirmware => ("Wrong firmware", C::Danger),
-        Health::Restarted => ("Board restarted", C::Danger),
-        Health::Disconnected => ("Disconnected", C::Warning),
+    let color = match firmware.tone {
+        Tone::Good => C::Success,
+        Tone::Bad => C::Danger,
+        Tone::Warn | Tone::Plain => C::Warning,
     };
-    let path = board
-        .into_iter()
-        .flat_map(|b| b.origins.values())
-        .filter_map(|o| o.details.as_ref())
-        .filter(|d| d.identity == Some(status.expected))
-        .map(|d| &d.path)
-        .min()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-    let confirmed = status
-        .observed
-        .map(|f| hex(&f.build_id))
-        .unwrap_or_default();
-    let last = status.last_confirmed.map_or_else(
-        || "never".into(),
-        |t| format!("{} ms ago", t.elapsed().as_millis()),
-    );
-    rxui::tooltip(
-        cx,
-        small(label).color(color),
-        format!(
-            "{path}\nExpected  {}\nConfirmed  {confirmed}\nBoot  {}\nLast confirmed  {last}",
-            hex(&status.expected.build_id),
-            boot.as_deref().unwrap_or("unknown")
-        ),
-    )
+    rxui::tooltip(cx, small(firmware.label).color(color), firmware.detail)
 }
 
 fn status(row: &Row) -> String {
@@ -750,8 +720,9 @@ impl View for Desk {
             let sid = tab.work.id;
             let shared = self.tabs.iter().filter(|t| t.work.id == sid).count() > 1;
             let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
-            // Only a daemon session on a serial link serves a task trace.
-            if tab.tasks.is_some() || crate::tasks::available(&tab.work.session) {
+            // Cached owner facts. Building them asks neither the target nor the daemon.
+            let actions = &tab.work.session.actions();
+            if tab.tasks.is_some() || crate::tasks::available(&tab.work.session, actions) {
                 top = top.child(
                     toggle("Tasks", tab.tasks.is_some())
                         .key("tasks-toggle")
@@ -811,20 +782,22 @@ impl View for Desk {
                         && tab.connected
                     {
                         s.symbol_panel(cx, tab.modes(cx, Mode::Symbols), self.search_focus.clone())
+                    } else if tab.map.show && !tab.parameters.show {
+                        tab.session_browser(cx, actions)
                     } else {
                         tab.browser(cx, self.search_focus.clone())
                     }
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
                 Panel::Watches => tab.table(cx),
-                Panel::Rtt => tab.rtt_view(cx),
+                Panel::Rtt => tab.rtt_view(cx, actions),
             });
             let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));
             body = match &tab.tasks {
                 // The timeline takes the lower half.
                 Some(trace) => body
                     .child(grow(column().fill_width()).child(dock))
-                    .child(trace.view(cx, tab.connected)),
+                    .child(trace.view(cx, tab.trace_control(actions))),
                 None => body.child(dock),
             };
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
@@ -844,22 +817,12 @@ impl View for Desk {
             bottom = bottom.child(small(format!("{active} active")));
             if let crate::Session::Service(s) = &tab.work.session {
                 let mut detail = format!("Session {}", s.handle.id());
-                if let Some(link) = &s.status().link {
-                    let d = &link.diagnostics;
-                    detail.push_str(&format!(
-                        "\nUSART · {} entries · {} µs tick\n{} bad frames · {} stale messages",
-                        link.info.entries, link.info.tick_us, d.bad_frames, d.stale_messages,
-                    ));
-                    if d.device_time_us.is_some() {
-                        let dropped = d
-                            .device_dropped
-                            .iter()
-                            .map(|&(_, n)| u64::from(n))
-                            .sum::<u64>();
-                        detail.push_str(&format!(
-                            "\nDevice · {} receive errors · {dropped} dropped on active streams",
-                            d.device_rx_errors
-                        ));
+                if actions.has(Entry::Link)
+                    && let Some(link) = &s.status().link
+                {
+                    for text in crate::actions::link_lines(link) {
+                        detail.push('\n');
+                        detail.push_str(&text);
                     }
                 }
                 bottom = bottom.child(rule()).child(rxui::tooltip(
@@ -880,29 +843,28 @@ impl View for Desk {
                 .or_else(|| tab.work.session.attachment_mode())
             {
                 let speed = tab.work.session.probe_speed_khz().unwrap_or_default();
-                let mode = if mode == verlet_core::probe::AttachMode::Debug {
-                    "Debug"
-                } else {
-                    "MEM-AP"
-                };
+                let mode = crate::actions::mode(mode);
+                // The mode stays readable. The pane needs the owner's counters.
+                let inspect = tab.connected && actions.has(Entry::Probe);
                 bottom = bottom
                     .child(rule())
                     .child(rxui::tooltip(
                         cx,
                         toggle(
                             format!("{mode}  ·  {speed} kHz"),
-                            tab.show_diagnostics && tab.connected,
+                            tab.show_diagnostics && inspect,
                         )
                         .key("probe-diagnostics")
                         .accessibility_label(format!("Probe diagnostics, {mode}, {speed} kHz"))
-                        .disabled(!tab.connected)
-                        .on_click(cx.listener(|app, _, _| {
-                            let tab = app.active();
-                            tab.show_diagnostics = !tab.show_diagnostics;
-                        })),
-                        "Probe diagnostics · driver, throughput and sample rates",
+                        .disabled(!inspect)
+                        .on_click(cx.listener(|app, _, _| app.active().open_entry(Entry::Probe))),
+                        if actions.has(Entry::Probe) {
+                            "Probe diagnostics · driver, throughput and sample rates"
+                        } else {
+                            "This session reports no probe diagnostics."
+                        },
                     ))
-                    .child(firmware_status(cx, tab, tab.work.board.as_deref()));
+                    .child(firmware_status(cx, tab, actions));
             }
             let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
             let missing = tab
@@ -951,6 +913,7 @@ impl View for Desk {
             root = root.child(top).child(body);
             if tab.connected
                 && tab.show_diagnostics
+                && actions.has(Entry::Probe)
                 && let Some(stats) = tab.work.session.probe_diagnostics()
             {
                 root = root.child(probe_diagnostics(cx, stats));
@@ -985,6 +948,7 @@ pub(super) enum Mode {
     Signals,
     Parameters,
     Symbols,
+    Session,
 }
 
 impl Tab {
@@ -992,17 +956,37 @@ impl Tab {
         let parameters = !self.parameters.rows.is_empty();
         let symbols = self.work.board.is_some() && self.connected;
         let mut modes = line().fill_width().gap(2.);
+        // One icon keeps the map a click away without widening a narrow pane.
+        let mut map = icon_button(Icon::INFO)
+            .key("session-map")
+            .accessibility_label("Session map")
+            .accessibility_checked(current == Mode::Session)
+            .on_click(cx.listener(move |app, _, _| {
+                let tab = app.active();
+                tab.map.show = current != Mode::Session;
+                tab.show_symbols = false;
+                tab.parameters.show = false;
+            }));
+        if current == Mode::Session {
+            map = map.background(C::RowSelected).color(C::Text);
+        }
+        let map = rxui::tooltip(cx, map, "Session map · console, tasks and diagnostics");
         if !parameters && !symbols {
             return modes
-                .child(heading("Signals"))
+                .child(heading(if current == Mode::Session {
+                    "Session"
+                } else {
+                    "Signals"
+                }))
                 .child(spacer())
+                .child(map)
                 .child(browser_button(cx));
         }
         modes = modes.child(
             toggle("Signals", current == Mode::Signals)
                 // Existing automation names the way back by the pane it leaves.
                 .key(match current {
-                    Mode::Signals => "signals",
+                    Mode::Signals | Mode::Session => "signals",
                     Mode::Parameters => "param-signals",
                     Mode::Symbols => "show-capabilities",
                 })
@@ -1010,6 +994,7 @@ impl Tab {
                     let tab = app.active();
                     tab.show_symbols = false;
                     tab.parameters.show = false;
+                    tab.map.show = false;
                 })),
         );
         if parameters {
@@ -1019,6 +1004,7 @@ impl Tab {
                     .on_click(cx.listener(|app, _, cx| {
                         let tab = app.active();
                         tab.show_symbols = false;
+                        tab.map.show = false;
                         let p = &mut tab.parameters;
                         p.show = true;
                         if p.expanded.is_none() && p.rows.len() == 1 {
@@ -1033,6 +1019,7 @@ impl Tab {
                     .key("add-memory")
                     .on_click(cx.listener(|app, _, _| {
                         app.active().show_symbols = true;
+                        app.active().map.show = false;
                         if app.active().symbols.is_some() {
                             return;
                         }
@@ -1044,7 +1031,7 @@ impl Tab {
                     })),
             );
         }
-        modes.child(spacer()).child(browser_button(cx))
+        modes.child(spacer()).child(map).child(browser_button(cx))
     }
 
     fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
@@ -1380,6 +1367,7 @@ impl Tab {
                                 let tab = app.active();
                                 tab.show_symbols = false;
                                 tab.parameters.show = false;
+                                tab.map.show = false;
                                 if !tab.search.is_empty() {
                                     tab.filter(String::new());
                                 }

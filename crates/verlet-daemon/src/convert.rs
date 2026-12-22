@@ -340,12 +340,116 @@ pub fn entries(
         .collect())
 }
 
-pub fn status(session: &verlet_core::Session) -> pb::SessionStatus {
+/// Cached owner state. `trace_busy` is the daemon's reader slot, which
+/// the core session does not know.
+pub fn status(session: &verlet_core::Session, trace_busy: bool) -> pb::SessionStatus {
+    let facts = session.facts();
     pb::SessionStatus {
         rtt_address: session.rtt_address(),
         probe: session.probe_diagnostics().map(diagnostics),
         firmware: session.firmware_status().map(firmware_status),
         link: session.link_status().map(link_status),
+        observations: Some(Box::new(pb::SessionObservations {
+            rtt: facts.rtt.map(|rtt| pb::RttObservations {
+                up_count: rtt.up_count(),
+                validated: rtt.validated().collect(),
+                blocked: rtt.blocked().collect(),
+            }),
+            trace: facts.trace.map(|trace| pb::TraceObservations {
+                supported: trace.supported(),
+                busy: trace_busy,
+            }),
+        })),
+    }
+}
+
+pub fn parse_session_status(s: pb::SessionStatus) -> Result<crate::SessionStatus, Error> {
+    Ok(crate::SessionStatus {
+        rtt_address: s.rtt_address,
+        probe: s.probe.map(parse_diagnostics).transpose()?,
+        firmware: s.firmware.map(parse_status).transpose()?,
+        link: s.link.map(parse_link_status).transpose()?,
+        observations: s
+            .observations
+            .map(|seen| parse_observations(*seen, s.rtt_address.is_some()))
+            .transpose()?,
+    })
+}
+
+/// `rtt_enabled` is whether the reply carried an RTT address.
+fn parse_observations(
+    seen: pb::SessionObservations,
+    rtt_enabled: bool,
+) -> Result<crate::Observations, Error> {
+    use verlet_core::{RttAccess, TraceAccess};
+    let rtt = seen
+        .rtt
+        .map(|rtt| {
+            if !rtt_enabled {
+                return Ok(RttAccess::disabled());
+            }
+            let access = RttAccess::observed(
+                rtt.up_count,
+                rtt.validated.iter().copied(),
+                rtt.blocked.iter().copied(),
+            )
+            .ok_or_else(Error::malformed)?;
+            // A repeated index would let a list grow past the 32 channels.
+            if access.validated().count() == rtt.validated.len()
+                && access.blocked().count() == rtt.blocked.len()
+            {
+                Ok(access)
+            } else {
+                Err(Error::malformed())
+            }
+        })
+        .transpose()?;
+    let trace = seen
+        .trace
+        .map(|trace| TraceAccess::new(trace.supported, trace.busy));
+    Ok(crate::Observations { rtt, trace })
+}
+
+#[test]
+fn observations_survive_the_socket_and_reject_unbounded_lists() {
+    use verlet_core::{ActionReason, RttAccess, TraceAccess};
+
+    let rtt = |up_count, validated: &[u32], blocked: &[u32]| pb::SessionObservations {
+        rtt: Some(pb::RttObservations {
+            up_count,
+            validated: validated.to_vec(),
+            blocked: blocked.to_vec(),
+        }),
+        trace: None,
+    };
+    let seen = parse_observations(rtt(Some(3), &[0, 2], &[1]), true).unwrap();
+    assert_eq!(seen.rtt, RttAccess::observed(Some(3), [0, 2], [1]));
+    assert_eq!(seen.trace, None);
+    // Without an address the attachment has RTT off, whatever else it says.
+    let off = parse_observations(rtt(Some(3), &[0], &[]), false).unwrap();
+    assert_eq!(off.rtt.unwrap().reason(), Some(ActionReason::RttDisabled));
+    let all: Vec<u32> = (0..32).collect();
+    assert!(parse_observations(rtt(Some(32), &all, &all), true).is_ok());
+    for broken in [
+        rtt(Some(33), &[], &[]),
+        rtt(None, &[32], &[]),
+        rtt(None, &[], &[32]),
+        rtt(None, &[1, 1], &[]),
+        rtt(None, &[], &[0, 3, 0]),
+        rtt(None, &[all.as_slice(), &[0]].concat(), &[]),
+    ] {
+        let error = parse_observations(broken, true).unwrap_err();
+        assert_eq!(error.code(), "invalid_message");
+    }
+
+    let trace = |supported, busy| pb::SessionObservations {
+        rtt: None,
+        trace: Some(pb::TraceObservations { supported, busy }),
+    };
+    for (supported, busy) in [(None, false), (Some(true), true), (Some(false), false)] {
+        let seen = parse_observations(trace(supported, busy), false).unwrap();
+        assert_eq!(seen.rtt, None);
+        assert_eq!(seen.trace, Some(TraceAccess::new(supported, busy)));
     }
 }
 
@@ -569,4 +673,131 @@ fn status_preserves_heartbeat_and_boot_evidence() {
         assert_eq!(decoded.health, health);
         assert!(decoded.last_confirmed.unwrap().elapsed() >= std::time::Duration::from_millis(999));
     }
+}
+
+#[test]
+fn a_daemon_client_derives_the_actions_of_the_local_session() {
+    use verlet_core::{ActionReason, Runtime, SessionAction};
+
+    const BASE: u32 = 0x2000_0000;
+    // One up channel with two pending bytes. Its ring follows the descriptor.
+    let image = [
+        u32::from_le_bytes(*b"SEGG"),
+        u32::from_le_bytes(*b"ER R"),
+        u32::from_le_bytes(*b"TT\0\0"),
+        0,
+        1,
+        0,
+        0,
+        BASE + 48,
+        8,
+        2,
+        0,
+        0,
+        u32::from_le_bytes(*b"ok\0\0"),
+    ];
+    let words = (0..).map(|i| u64::from(BASE) + i * 4).zip(image).collect();
+    let layout = ProbeMemory::new("STM32H723VG")
+        .unwrap()
+        .with_rtt(BASE.into())
+        .unwrap()
+        .layout("bench".parse().unwrap(), vec![])
+        .unwrap()
+        .with_mock_ram(words);
+    let runtime = Runtime::new();
+    let id = runtime
+        .attach_mock_probe(
+            layout,
+            "1209:4853:map".parse().unwrap(),
+            SwdSpeed::Auto,
+            AttachMode::MemAp,
+        )
+        .unwrap();
+    let session = runtime.client().open(id).unwrap();
+    let remote = || {
+        // Through the encoded bytes, as over the socket.
+        use prost::Message;
+        let bytes = status(&session, false).encode_to_vec();
+        let reply = pb::SessionStatus::decode(bytes.as_slice()).unwrap();
+        parse_session_status(reply)
+            .unwrap()
+            .actions(session.target())
+    };
+    let rtt = |actions: &[SessionAction]| match actions {
+        [SessionAction::ReadRttUp(rtt), SessionAction::InspectProbe] => rtt.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let before = remote();
+    assert_eq!(before, session.capability_map().actions);
+    assert_eq!(rtt(&before).reason(), Some(ActionReason::ChannelUnchecked));
+    assert_eq!(rtt(&before).up_count(), None);
+
+    assert_eq!(session.read_rtt(0, 0).unwrap().bytes, b"ok");
+    assert!(session.read_rtt(1, 0).is_err());
+    let after = remote();
+    assert_eq!(after, session.capability_map().actions);
+    let seen = rtt(&after);
+    assert_eq!(seen.up_count(), Some(1));
+    assert_eq!(seen.channel_reason(0), None);
+    assert_eq!(
+        seen.channel_reason(1),
+        Some(ActionReason::ChannelOutOfRange)
+    );
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn a_reply_without_observations_claims_only_what_it_proves() {
+    use verlet_core::{
+        ActionReason, Connection, Device, Interface, SessionAction, Target, TraceAccess, Transport,
+    };
+
+    let target = |device, interface, transport| Target {
+        id: "bench".parse().unwrap(),
+        connection: Connection {
+            device,
+            interface,
+            transport,
+        },
+    };
+    let probe = target(Device::Probe, Interface::Debug, Transport::Swd);
+    let serial = target(Device::Serial, Interface::Runtime, Transport::Usart);
+    // What a daemon from before the session map sends.
+    let old = |rtt_address| {
+        parse_session_status(pb::SessionStatus {
+            rtt_address,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    assert_eq!(old(None).observations, None);
+
+    // An address is explicit evidence. Its channels are still unchecked.
+    let [SessionAction::ReadRttUp(rtt)] = &old(Some(0x2000_0000)).actions(&probe)[..] else {
+        panic!("expected the RTT action")
+    };
+    assert_eq!(rtt.reason(), Some(ActionReason::ChannelUnchecked));
+    // No address is not proof that RTT is off, so nothing is claimed.
+    assert_eq!(old(None).actions(&probe), []);
+    // A serial session has a trace reader. Its profiler is unchecked.
+    assert_eq!(
+        old(None).actions(&serial),
+        [SessionAction::StartTaskTrace(TraceAccess::new(None, false))]
+    );
+    assert_eq!(old(Some(0x2000_0000)).actions(&serial).len(), 1);
+
+    // A current daemon knows that RTT is off and says so.
+    let current = parse_session_status(pb::SessionStatus {
+        observations: Some(Box::new(pb::SessionObservations {
+            rtt: Some(pb::RttObservations::default()),
+            trace: None,
+        })),
+        ..Default::default()
+    })
+    .unwrap();
+    let [SessionAction::ReadRttUp(rtt)] = &current.actions(&probe)[..] else {
+        panic!("expected the RTT action")
+    };
+    assert_eq!(rtt.reason(), Some(ActionReason::RttDisabled));
 }

@@ -278,6 +278,69 @@ fn a_trace_has_one_reader_per_attachment_and_releases_on_disconnect() {
 }
 
 #[test]
+fn the_session_map_tracks_the_trace_slot_without_taking_it() {
+    use verlet_core::ActionReason::*;
+    use verlet_core::SessionAction;
+
+    let board = Board::start();
+    let host = Host::new();
+    let admin = host.client();
+    let attached = admin
+        .attach(serial(&board.path, BAUD), Access::User, false)
+        .unwrap();
+    let guest = host.client();
+    let first = admin.open(attached.id).unwrap();
+    let second = guest.open(attached.id).unwrap();
+    let trace = |session: &Session| {
+        let map = session.capability_map().unwrap();
+        assert!(map.capabilities.eq(session.discovery()));
+        match map.actions.as_slice() {
+            [
+                SessionAction::StartTaskTrace(trace),
+                SessionAction::InspectLink,
+            ] => *trace,
+            other => panic!("{other:?}"),
+        }
+    };
+
+    // A free slot with no reply yet. Looking never reserves it.
+    for _ in 0..3 {
+        for session in [&first, &second] {
+            assert_eq!(trace(session).reason(), Some(ProfilerUnchecked));
+        }
+    }
+    let mut reader = first.trace().unwrap();
+    // Reserving the slot asks the board nothing, so support stays open.
+    for session in [&first, &second] {
+        let held = trace(session);
+        assert_eq!((held.supported(), held.busy()), (None, true));
+        assert_eq!(held.reason(), Some(TraceBusy));
+    }
+    assert_eq!(code(second.trace()), "busy");
+
+    // This board refuses the trace. The slot hides that until its release.
+    assert_eq!(code(reader.read()), "trace_unsupported");
+    let held = trace(&second);
+    assert_eq!((held.supported(), held.busy()), (Some(false), true));
+    assert_eq!(held.reason(), Some(TraceBusy));
+    drop(reader);
+    // A release and the next request on the same connection are ordered.
+    assert_eq!(trace(&first).reason(), Some(TraceUnsupported));
+    eventually("the other client sees the release", || {
+        trace(&second).reason() == Some(TraceUnsupported)
+    });
+    // An unsupported profiler does not occupy the slot.
+    drop(second.trace().unwrap());
+
+    // After the port is gone there is no map to act on.
+    admin.detach(attached.id).unwrap();
+    assert_eq!(
+        first.capability_map().map(|_| ()).unwrap_err().code(),
+        "disconnected"
+    );
+}
+
+#[test]
 fn two_clients_share_one_serial_port_and_a_daemon_recording() {
     let board = Board::start();
     let host = Host::new();

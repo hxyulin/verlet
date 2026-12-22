@@ -26,7 +26,8 @@ pub use client::operations::{
     CheckedWrite, JournalEntry, ParameterSnapshot, Trace, WriteJournal, WritePermit,
 };
 pub use client::{
-    Attach, Attached, Client, Observation, Session, SessionStatus, SessionSummary, Swd, Watch,
+    Attach, Attached, Client, Observation, Observations, Session, SessionStatus, SessionSummary,
+    Swd, Watch,
 };
 pub use jobs::{RecordingJob, RecordingState};
 pub use launch::launch_current;

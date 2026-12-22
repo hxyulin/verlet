@@ -110,6 +110,10 @@ probe with the [RTT console](docs/guide.md#read-an-rtt-console). The
 [desktop RTT tab](docs/desktop.md#read-an-rtt-console) can join a CLI session
 or open the probe directly. Build from this checkout for RTT support.
 
+For a running attachment, `verlet capabilities --session <id> --map` shows
+[signals, consoles, task tracing and diagnostics](docs/guide.md#inspect-a-session-map)
+without starting a reader.
+
 Firmware can also [stream over a serial port](docs/guide.md#connect-over-serial).
 The board supplies the typed catalog. Build from this checkout for serial
 support. The published alpha predates it.

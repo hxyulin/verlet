@@ -39,6 +39,65 @@ fn profiled_board() -> (board::Board, &'static Profiler<1, 4>) {
 }
 
 #[test]
+fn session_map_tracks_another_clients_trace_without_consuming_events() {
+    use verlet_daemon::{Client, Endpoint};
+
+    let (board, _) = profiled_board();
+    let service = Service::started(&[]);
+    let id = service.success(&["attach", "--serial", &board.path, "--target", "bench"]);
+    let id = id.trim();
+    let mut mcp = Mcp::start(&service, id);
+    let trace_action = |reply: Value| {
+        reply["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["action"] == "start_task_trace")
+            .unwrap()
+            .clone()
+    };
+    let cli = || {
+        let map = service.success(&["capabilities", "--session", id, "--map", "--json"]);
+        trace_action(serde_json::from_str(&map).unwrap())
+    };
+    let mut agent = || {
+        let action = trace_action(mcp.ok("session_status", json!({})));
+        assert_eq!(action["access"], "inspect_only");
+        action
+    };
+    assert_eq!(cli()["status"], "unknown");
+    assert_eq!(agent()["status"], "unknown");
+
+    let client = Client::connect(&Endpoint::named(&service.endpoint))
+        .unwrap()
+        .unwrap();
+    let session = client.open(id.parse().unwrap()).unwrap();
+    let mut reader = session.trace().unwrap();
+    for action in [cli(), agent()] {
+        assert_eq!(action["status"], "blocked");
+        assert_eq!(action["reason"], "trace_busy");
+    }
+    // The firmware queued its only events before attach. A discovery read
+    // would have drained them before the actual reader got here.
+    let start = std::time::Instant::now();
+    while !reader
+        .read()
+        .unwrap()
+        .iter()
+        .any(|record| matches!(record, verlet_recording::TraceRecord::Event(_)))
+    {
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(reader);
+    // Release is ordered before the next request on this connection.
+    session.status().unwrap();
+    assert_eq!(agent()["status"], "available");
+    assert_eq!(cli()["status"], "available");
+    mcp.close();
+}
+
+#[test]
 fn a_serial_trace_reaches_mcap_and_replays_after_detach() {
     let service = Service::started(&[]);
     let dir = tempfile::tempdir().unwrap();

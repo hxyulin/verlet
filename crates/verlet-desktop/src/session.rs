@@ -131,9 +131,13 @@ impl Remote {
                     });
                     let changed = {
                         let mut status = link.status.lock().unwrap();
+                        // Readiness also changes when another client takes
+                        // or releases a reader.
+                        let target = handle.target();
                         let changed = status.probe != updated.probe
                             || status.firmware.map(|s| (s.health, s.observed))
-                                != updated.firmware.map(|s| (s.health, s.observed));
+                                != updated.firmware.map(|s| (s.health, s.observed))
+                            || status.actions(target) != updated.actions(target);
                         *status = updated;
                         changed
                     };
@@ -144,6 +148,16 @@ impl Remote {
             })
             .map(drop)
             .map_err(|e| e.to_string())
+    }
+
+    /// Fetches the owner's facts now, after this client changed them. This
+    /// asks the daemon, so call it from a worker thread.
+    pub fn refresh(&self) {
+        if !self.link.closed.load(Ordering::Acquire)
+            && let Ok(status) = self.handle.status()
+        {
+            *self.link.status.lock().unwrap() = status;
+        }
     }
 
     pub fn disconnect(&self) -> Result<(), String> {

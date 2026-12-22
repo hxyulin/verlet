@@ -164,21 +164,21 @@ fn gray(n: u8) -> Color {
 fn graphite() -> Theme {
     Theme::dark()
         .colors(|c| {
-            c.background = gray(16);
-            c.surface = gray(25);
-            c.raised = gray(35);
-            c.control = gray(40);
-            c.control_hover = gray(51);
-            c.control_pressed = gray(24);
-            c.control_disabled = gray(38);
+            c.background = gray(2);
+            c.surface = gray(9);
+            c.raised = gray(16);
+            c.control = gray(23);
+            c.control_hover = gray(36);
+            c.control_pressed = gray(13);
+            c.control_disabled = gray(17);
             c.text = gray(245);
-            c.text_muted = gray(181);
+            c.text_muted = gray(169);
             c.text_disabled = gray(128);
-            c.border = gray(67);
-            c.border_disabled = gray(54);
-            c.input = gray(18);
-            c.input_border = gray(68);
-            c.divider = gray(51);
+            c.border = gray(46);
+            c.border_disabled = gray(32);
+            c.input = gray(5);
+            c.input_border = gray(58);
+            c.divider = gray(32);
             c.accent = gray(235);
             c.accent_hover = gray(255);
             c.accent_pressed = gray(209);
@@ -188,10 +188,10 @@ fn graphite() -> Theme {
             c.selection_text = gray(255);
             c.caret = c.text;
             c.preedit = c.text;
-            c.row_hover = gray(44);
-            c.row_selected = gray(61);
-            c.row_selected_inactive = gray(48);
-            c.accent_subtle = gray(55);
+            c.row_hover = gray(25);
+            c.row_selected = gray(41);
+            c.row_selected_inactive = gray(29);
+            c.accent_subtle = gray(32);
             c.danger = rgb8(255, 116, 122);
             c.warning = rgb8(255, 189, 82);
             c.success = rgb8(102, 220, 145);

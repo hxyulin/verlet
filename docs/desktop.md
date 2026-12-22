@@ -75,6 +75,23 @@ The panel shows driver and batching status, payload throughput, host read
 busy time and effective versus requested Hz for each shared watch. Click
 the clock again to collapse it. Watches and recording continue throughout.
 
+## Inspect a session map
+
+Choose the **Session map** info icon in **Browser**. A session without
+signals opens on this view. Expand a row to see its details, the reason a
+control is blocked, or a shortcut to its panel. Click again to collapse it.
+
+- **Signals** and **Parameters** lead to the existing browsers.
+- **Console** shows readiness for the selected RTT channel. **Tasks**
+  shows whether the session's trace reader is free.
+- **Probe**, **Link** and **Firmware** show the diagnostics the owner
+  collects for this attachment.
+
+Opening the [map](session-map.md) leaves the target untouched.
+**Unchecked** means the first **Start** will ask the device. If another
+client starts a task trace, this window disables **Start** until that
+client stops. The window doing the capture keeps its **Stop** button.
+
 ## Read an RTT console
 
 In **Connect → SWD**, enable **RTT** and open the running firmware ELF.

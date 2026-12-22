@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/verlet-*"]
 # Keep `cargo run` unambiguous. The CLI also builds the daemon library.
 default-members = [
+    "crates/verlet-can",
     "crates/verlet-cli",
     "crates/verlet-core",
     "crates/verlet-firmware",
@@ -20,6 +21,7 @@ repository = "https://github.com/hxyulin/verlet"
 publish = ["crates-io"]
 
 [workspace.dependencies]
+verlet-can = { path = "crates/verlet-can", version = "=0.1.0-alpha" }
 verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha" }
 verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha" }
 verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha" }

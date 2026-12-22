@@ -9,6 +9,7 @@ publish.workspace = true
 description = "Self-contained MCAP capture and read-only playback for Verlet"
 
 [dependencies]
+verlet-can.workspace = true
 verlet-core.workspace = true
 verlet-wire.workspace = true
 mcap = { version = "0.26", default-features = false, features = ["zstd"] }

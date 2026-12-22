@@ -4359,6 +4359,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-can"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
 name = "verlet-cli"
 version = "0.1.0-alpha"
 dependencies = [
@@ -4464,6 +4474,7 @@ dependencies = [
  "prost",
  "tempfile",
  "thiserror 2.0.21",
+ "verlet-can",
  "verlet-core",
  "verlet-wire",
 ]

@@ -201,6 +201,26 @@ number of stream events written before it. The crate has no function that
 applies one. `Session::write_journal` in the core gives any other client the
 same bounded view of a live session's writes.
 
+### Passive CAN capture
+
+Run the [virtual CAN example](../crates/verlet-recording/examples/virtual_can.rs)
+with a new file name. It records four frames one millisecond apart, reopens
+the file and prints the signed motor speeds from 1200 to −600 rpm.
+
+```sh
+cargo run -p verlet-recording --example virtual_can -- bench.mcap
+```
+
+Use `BusCapture::new` with one bus declaration, optional signal descriptions
+and a frame cursor. `BusCapture::write` saves the raw frames, bus errors,
+state changes and loss reports. The [virtual bus tests](../crates/verlet-recording/tests/can.rs)
+show how to replay the same file with a different signal description.
+
+Use `Recording::open_buses` for a CAN file and `Recording::buses` to access
+the channels. The writer currently records one bus per file. The reader
+also accepts files with both bus and watch channels. `Recording::open`,
+the CLI and the viewers still require a watch stream.
+
 ## File contract
 
 The MCAP profile is `verlet.v1`. Each subscription gets a channel and the
@@ -223,8 +243,7 @@ The writer uses Zstandard chunks with indexes and checksums.
 
 Session events use one more channel, `/verlet/events`, with the
 `verlet.v1.Event` message from the same schema file. The recorder creates
-the channel with the first event. A capture without writes has only stream
-channels, as before. The events channel has no start or finish frame. Its
+the channel with the first event. The events channel has no start or finish frame. Its
 metadata names the target.
 
 The reader validates every known event as strictly as a stream frame. It
@@ -236,7 +255,12 @@ allowance applies to the events channel alone. An unknown schema or topic
 anywhere else still fails the whole file.
 
 Builds before the events channel reject a file that contains one, with
-`invalid Verlet protobuf`. They still read a file without writes.
+`invalid Verlet protobuf`.
+
+Each [CAN channel](can.md#stage-1-status) uses `/verlet/can/<bus>` and
+`verlet.v1.CanBatch`. A declaration stores the bus settings, the signal
+descriptions and their hashes. Event batches follow, then a finish message.
+Bus events share the file's event and byte limits with watches and writes.
 
 MCAP log time starts at Unix time and advances with a monotonic host clock.
 It marks when the recorder consumes an event. Scheduling and disk stalls

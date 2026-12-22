@@ -1,4 +1,8 @@
 //! Capture typed Verlet watches to MCAP and seek through them without a live session.
+//!
+//! A file can also hold the raw events of CAN buses, one channel per bus.
+//! [`BusCapture`] writes them and [`Recording::buses`] returns them.
+mod can;
 mod capture;
 mod change;
 mod playback;
@@ -13,6 +17,7 @@ pub mod wire {
     };
 }
 
+pub use can::{Bus, BusCapture, BusStats};
 pub use capture::{Capture, Request, Stats};
 pub use change::Change;
 pub use playback::{Event, Recording};

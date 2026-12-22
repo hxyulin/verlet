@@ -1,0 +1,18 @@
+[package]
+name = "verlet-can"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CAN frames, a bounded capture ring, a virtual bus and frame decoding for Verlet"
+
+[dependencies]
+serde.workspace = true
+sha2 = "0.10"
+thiserror = "2"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+
+[lints]
+workspace = true

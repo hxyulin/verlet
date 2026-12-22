@@ -119,3 +119,71 @@ message Failure { string code = 1; string message = 2; }
 
 // The session discarded this many writes before the recorder took them.
 message MissedWrites { uint64 sequence = 1; uint64 count = 2; }
+
+// A bus capture has one channel per bus, `/verlet/can/<bus>`. The channel
+// starts with a declaration and ends with an explicit completion. Every
+// message between them holds events.
+message CanBatch {
+  oneof body {
+    CanDeclaration start = 1;
+    CanEvents events = 2;
+    Finish finish = 3;
+  }
+}
+
+message CanDeclaration {
+  string bus = 1;
+  // The backend, such as virtual, gs_usb or socketcan.
+  string adapter = 2;
+  uint32 bitrate = 3;
+  // Present for an FD bus.
+  optional uint32 data_bitrate = 4;
+  // The confirmed access mode: listen_only, read_only or active.
+  string mode = 5;
+  // host or adapter.
+  string clock = 6;
+  // Frames that these exclude never reached the capture. Empty passes all.
+  repeated CanIdMask source_filters = 7;
+  repeated CanDescription descriptions = 8;
+}
+message CanIdMask { uint32 id = 1; bool extended = 2; uint32 mask = 3; }
+// The complete description file, so that replay needs no project directory.
+message CanDescription { bytes sha256 = 1; string source = 2; }
+
+// Consecutive events of one reader, in bus order. Sequences increase.
+message CanEvents { repeated CanEvent events = 1; }
+message CanEvent {
+  uint64 sequence = 1;
+  uint64 host_us = 2;
+  optional uint64 adapter_us = 3;
+  oneof body {
+    CanFrame rx = 4;
+    CanFrame tx_echo = 5;
+    CanDropped dropped = 6;
+    CanState state = 7;
+    // bit, stuff, form, ack, crc or other.
+    string bus_error = 8;
+  }
+}
+message CanFrame {
+  uint32 id = 1;
+  bool extended = 2;
+  bool fd = 3;
+  // Classic only.
+  bool remote = 4;
+  // FD only.
+  bool brs = 5;
+  bool esi = 6;
+  // The original length code. Absent if the backend did not report it.
+  optional uint32 dlc = 7;
+  bytes data = 8;
+}
+// adapter, kernel or reader. A reader count is the number of ring events
+// the recorder skipped, starting at the event's sequence.
+message CanDropped { string stage = 1; optional uint64 count = 2; }
+// active, warning, passive or bus_off.
+message CanState {
+  string level = 1;
+  optional uint32 tx_errors = 2;
+  optional uint32 rx_errors = 3;
+}

@@ -55,13 +55,13 @@ impl std::fmt::Debug for Capture {
 }
 
 /// What may still be written before the file outgrows the player.
-struct Budget {
-    bytes: usize,
-    events: usize,
+pub(crate) struct Budget {
+    pub(crate) bytes: usize,
+    pub(crate) events: usize,
 }
 
 impl Budget {
-    fn take(&mut self, len: usize) -> bool {
+    pub(crate) fn take(&mut self, len: usize) -> bool {
         if len > MAX_FRAME || len > self.bytes || self.events == 0 {
             return false;
         }
@@ -195,18 +195,8 @@ impl Capture {
             }
             budget.bytes -= header.encoded_len();
         }
-        let file = File::create_new(path)?;
-        let mut writer = mcap::WriteOptions::new()
-            .profile("verlet.v1")
-            .compression(Some(mcap::Compression::Zstd))
-            .compression_threads(0)
-            .chunk_size(Some(512 * 1024))
-            .create(BufWriter::new(file))?;
+        let (mut writer, start) = create(path)?;
         let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
-        let start = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Invalid("host clock before epoch"))?
-            .as_nanos() as u64;
         let clock = Instant::now();
         let mut stats = Stats {
             streams: self.channels.len(),
@@ -325,7 +315,24 @@ impl Capture {
     }
 }
 
-fn write(
+/// Creates a recording file and returns its writer with the capture start
+/// in Unix nanoseconds. An existing file is never replaced.
+pub(crate) fn create(path: &Path) -> Result<(mcap::Writer<BufWriter<File>>, u64), Error> {
+    let file = File::create_new(path)?;
+    let writer = mcap::WriteOptions::new()
+        .profile("verlet.v1")
+        .compression(Some(mcap::Compression::Zstd))
+        .compression_threads(0)
+        .chunk_size(Some(512 * 1024))
+        .create(BufWriter::new(file))?;
+    let start = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Invalid("host clock before epoch"))?
+        .as_nanos() as u64;
+    Ok((writer, start))
+}
+
+pub(crate) fn write(
     writer: &mut mcap::Writer<BufWriter<File>>,
     channel_id: u16,
     log_time: u64,

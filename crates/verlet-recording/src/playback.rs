@@ -1,5 +1,6 @@
 use crate::{
     Change, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA, Stream,
+    can::{self, Bus, Buses},
     wire::{self, Body, Frame},
 };
 use prost::Message;
@@ -23,6 +24,7 @@ pub struct Recording {
     streams: Vec<Stream>,
     events: Vec<Event>,
     changes: Vec<Change>,
+    buses: Vec<Bus>,
     unrecognized: u64,
     start_ns: u64,
     duration_us: u64,
@@ -38,6 +40,8 @@ struct Channel {
 
 impl Recording {
     /// Decode a completed Verlet MCAP and build a time index in memory.
+    /// The file needs at least one watch stream. Its [buses](Self::buses)
+    /// are read too. For a file with buses only, use [`Self::open_buses`].
     ///
     /// # Errors
     /// Rejects corrupt or incomplete files, unsupported channels and captures
@@ -51,6 +55,28 @@ impl Recording {
     /// # Errors
     /// Applies the same validation and playback limits as [`Self::open`].
     pub fn from_reader(source: impl std::io::Read) -> Result<Self, Error> {
+        Self::read(source, false)
+    }
+
+    /// Decode a completed bus capture. Unlike [`Self::open`], this accepts
+    /// a file without watch streams and requires at least one
+    /// [bus](Self::buses).
+    ///
+    /// # Errors
+    /// Applies the same validation and playback limits as [`Self::open`].
+    pub fn open_buses(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::buses_from_reader(BufReader::new(File::open(path)?))
+    }
+
+    /// Decode a completed bus capture from a stream or in-memory byte slice.
+    ///
+    /// # Errors
+    /// Applies the same validation and playback limits as [`Self::open_buses`].
+    pub fn buses_from_reader(source: impl std::io::Read) -> Result<Self, Error> {
+        Self::read(source, true)
+    }
+
+    fn read(source: impl std::io::Read, bus_capture: bool) -> Result<Self, Error> {
         let opts = mcap::sans_io::LinearReaderOptions::default()
             .with_record_length_limit(8 * 1024 * 1024)
             .with_validate_chunk_crcs(true)
@@ -64,6 +90,7 @@ impl Recording {
         let mut unrecognized = 0usize;
         // The one events channel and the journal sequence its next entry must carry.
         let mut journal: Option<(u16, u64)> = None;
+        let mut buses = Buses::default();
         let mut start = None;
         let mut last = 0;
         let mut bytes = 0;
@@ -77,6 +104,15 @@ impl Recording {
             if m.data.len() > MAX_FRAME {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
+            if can::claims(&m) {
+                // Every bus event counts against the shared event limit.
+                let used = events.len() + changes.len() + unrecognized + buses.events();
+                bytes += buses.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
+                if bytes > MAX_BYTES {
+                    return Err(Error::Invalid("capture exceeds playback budget"));
+                }
+                continue;
+            }
             let schema = m.channel.schema.as_ref();
             if m.channel.topic == EVENT_TOPIC || schema.is_some_and(|s| s.name == EVENT_SCHEMA) {
                 let (channel, next) = journal.get_or_insert((m.channel.id, 0));
@@ -88,7 +124,9 @@ impl Recording {
                     return Err(Error::Invalid("unsupported MCAP schema"));
                 }
                 bytes += m.data.len();
-                if bytes > MAX_BYTES || events.len() + changes.len() + unrecognized >= MAX_EVENTS {
+                if bytes > MAX_BYTES
+                    || events.len() + changes.len() + unrecognized + buses.events() >= MAX_EVENTS
+                {
                     return Err(Error::Invalid("capture exceeds playback budget"));
                 }
                 if m.data.is_empty() {
@@ -122,7 +160,7 @@ impl Recording {
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len() + changes.len() + unrecognized >= MAX_EVENTS
+                    || (events.len() + changes.len() + unrecognized + buses.events() >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -186,16 +224,21 @@ impl Recording {
                 observation,
             });
         }
-        let start_ns = start
-            .filter(|_| !streams.is_empty())
-            .ok_or(Error::Invalid("no Verlet streams"))?;
         if channels.values().any(|c| !c.closed) {
             return Err(Error::Invalid("unfinished recording"));
         }
+        let buses = buses.finish()?;
+        let start_ns = match (bus_capture, start) {
+            (false, Some(start)) if !streams.is_empty() => start,
+            (false, _) => return Err(Error::Invalid("no Verlet streams")),
+            (true, Some(start)) if !buses.is_empty() => start,
+            (true, _) => return Err(Error::Invalid("no bus capture")),
+        };
         Ok(Self {
             streams,
             events,
             changes,
+            buses,
             unrecognized: unrecognized as u64,
             start_ns,
             duration_us: (last - start_ns) / 1000,
@@ -222,6 +265,11 @@ impl Recording {
     /// data only. Nothing in this crate can send one to a target.
     pub fn changes(&self) -> &[Change] {
         &self.changes
+    }
+    /// Recorded CAN buses, each with its declaration and raw events. They
+    /// are data only. Nothing in this crate can send a frame.
+    pub fn buses(&self) -> &[Bus] {
+        &self.buses
     }
     /// Entries on the events channel that this version does not know.
     pub fn unrecognized(&self) -> u64 {

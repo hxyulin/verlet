@@ -3,11 +3,17 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Script } from "node:vm";
 
 const root = resolve(process.argv[2] ?? "target/pages");
 const read = name => readFileSync(resolve(root, name));
 const home = read("index.html").toString();
-assert.doesNotMatch(home, /<script\b|\.wasm\b|<link[^>]+preload/i);
+// The homepage cursor runs inline. Loading it must not fetch the app or recording.
+assert.doesNotMatch(home, /<script\b[^>]*\bsrc\s*=|\.wasm\b|<link[^>]+preload/i);
+for (const [, source] of home.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
+  assert.doesNotMatch(source, /\b(?:fetch|import)\s*\(/);
+  new Script(source, { filename: "index.html" });
+}
 assert.match(home, /href="\.\/app\/"/);
 assert.match(home, /href="\.\/app\/#example"/);
 for (const file of ["live.html", "live.js"]) {
@@ -37,7 +43,17 @@ live.free();
 const replay = new Replay(read("app/example.mcap"));
 assert.match(replay.labels()[0], /motor\.state\.speed/);
 assert.ok(replay.duration_us() > 10_000_000);
-assert.equal(replay.readout(2_810_000), "11.530958");
 assert.ok(replay.trace_xy().length > 0);
 console.log(replay.summary());
+// The homepage aligns trials 1 and 3 at the step. Its initial cursor is
+// 640 ms into each trial. Keep the example link and both gains in sync.
+const times = [2_810_000, 7_025_000];
+const atCursor = () => times.map(us => replay.readout(us));
+const speeds = atCursor();
+assert.deepEqual(speeds, ["11.530958", "9.99964"]);
+for (const [i, id] of ["a", "b"].entries()) {
+  assert.ok(home.includes(`id="${id}">${Number(speeds[i]).toFixed(2)}<`), "Wrong initial speed on " + id);
+}
+replay.select(replay.labels().findIndex(label => label.includes("motor.state.trial_kp")));
+assert.deepEqual(atCursor(), ["0.5", "1.8"]);
 replay.free();

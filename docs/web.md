@@ -58,9 +58,15 @@ pull requests and publishes from `main` using GitHub Actions. It checks
 the project-relative links and decodes the bundled MCAP with the actual
 WebAssembly module before deployment.
 
-The [homepage](../site/index.html) uses HTML, inline CSS, SVG and the
-project logo. Only `app/` loads the Wasm viewer. The static site has no
-daemon connection. It accepts no recording URLs or pairing tokens.
+The [homepage](../site/index.html) aligns trials 1 and 3 from the bundled
+recording at the start of each step. Move the pointer, drag a finger or
+focus the plot and use the arrow keys to compare the nearest sample from
+each trial. The time axis uses recorder time since each trial began.
+
+A small inline script reads the points from the SVG. The traces and initial
+peak remain visible with JavaScript disabled. Only `app/` loads the Wasm
+viewer. The static site has no daemon connection. It accepts no recording
+URLs or pairing tokens.
 
 ## Scope
 

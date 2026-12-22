@@ -26,7 +26,7 @@
     header { height: 88px; border-bottom: 1px solid var(--line); }
     a { text-decoration: none; color: inherit; }
     a:hover { color: var(--trace); }
-    a:focus-visible { outline: 2px solid var(--trace); outline-offset: 5px; }
+    a:focus-visible, .plot:focus-visible { outline: 2px solid var(--trace); outline-offset: 5px; }
     .brand { gap: 10px; font-size: 23px; font-weight: 670; letter-spacing: -.025em; }
     .brand img { width: 34px; height: 34px; }
     nav { gap: clamp(16px, 3vw, 38px); font-size: 14px; color: #c9cace; }
@@ -44,10 +44,13 @@
     figure { margin: 0; min-width: 0; }
     figcaption, .key, footer { font: 13px/1.5 var(--mono); color: var(--muted); }
     figcaption strong { font-weight: 500; color: var(--ink); }
-    .plot { width: 100%; display: block; margin: 14px 0; font: 13px var(--mono); }
-    .key { gap: 18px; }
+    .plot { width: 100%; display: block; margin: 14px 0; font: 13px var(--mono);
+      touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+    @media (scripting: enabled) { .plot { cursor: crosshair; } }
+    .key { gap: 10px 18px; flex-wrap: wrap; white-space: nowrap; }
     .key span::before { content: ""; display: inline-block; margin: 0 7px 4px 0; width: 18px; border-top: 2px solid var(--trace); }
     .key span + span::before { border-color: var(--second); border-top-style: dashed; }
+    .key b { display: inline-block; min-width: 5ch; text-align: right; font-weight: 500; color: var(--ink); }
     .key a { margin-left: auto; color: var(--trace); }
     .key a:hover { text-decoration: underline; }
     .resources { display: grid; grid-template-columns: repeat(3, 1fr); border-block: 1px solid var(--line); padding: 32px 0; }
@@ -72,7 +75,6 @@
       .actions a { padding: 11px 13px; font-size: 14px; }
       .key, figcaption { font-size: 11px; gap: 9px; }
       .key span::before { width: 12px; margin-right: 4px; }
-      .key { flex-wrap: wrap; }
       .plot { font-size: 16px; }
       footer { font-size: 11px; }
     }
@@ -109,29 +111,37 @@
               <stop stop-color="#7fe8c2" stop-opacity=".16"/>
               <stop offset="1" stop-color="#7fe8c2" stop-opacity="0"/>
             </linearGradient>
-            <!-- Recorded speed in pi-gain-step.mcap, aligned at the start of trials 1 and 3. -->
-            <path id="baseline" d="M40 268 50 257 60 244 70 229 80 214 90 198 100 181 110 157 120 142 130 127 140 114 150 101 160 90 170 79 180 70 190 62 200 53 210 48 220 44 230 40 240 38 250 38 253 37 257 37 260 37 270 38 280 39 290 40 300 42 310 44 320 46 330 48 340 50 350 53 360 55 370 57 380 59 390 61 400 63 410 65 420 66 430 68 440 69 450 70 460 71 470 71 480 72 490 72 500 72 510 72 520 72 530 72 540 72"/>
-            <path id="candidate" d="M40 268 50 235 60 207 70 173 80 155 90 139 100 127 110 116 120 107 130 100 140 94 150 88 160 82 170 79 180 77 190 75 200 73 210 72 220 70 230 69 240 69 250 68 260 68 270 68 280 67 290 67 300 67 310 67 320 67 330 67 340 67 350 67 360 67 370 67 380 67 390 67 400 67 410 67 420 67 430 68 440 68 450 68 460 68 470 68 480 68 490 68 500 68 510 68 520 68 530 68 540 68"/>
+            <clipPath id="frame"><path d="M0 0H540V308H0Z"/></clipPath>
+            <!-- Every speed sample of trials 1 and 3 in pi-gain-step.mcap, by recorder time since the trial began. -->
+            <path id="baseline" d="M40 268 43.52 262.8 48.05 256.8 53.07 250.6 58.1 243.8 63.12 236.6 68.15 229.2 73.17 221.6 78.2 213.8 82.22 205.8 86.74 197.6 91.77 189.6 95.8 181.4 100.32 173.4 104.34 165.4 108.87 157.4 113.89 149.6 118.92 142 123.94 134.6 128.97 127.4 134 120.4 139.02 113.8 144.05 107.2 149.07 101 154.1 95.2 158.12 89.6 162.64 84.2 167.66 79.2 172.68 74.6 177.71 70.2 182.73 66 186.75 62.4 191.62 58.8 196.64 55.6 200.16 52.8 203.55 50.2 207.07 47.8 211.59 45.8 216.62 44 220.64 42.4 225.17 41 230.19 39.8 234.72 39 238.74 38.4 243.26 37.8 248.29 37.6 253.31 37.4 258.7 37.4 263.73 37.6 268.76 37.8 273.28 38.2 278.3 38.8 283.77 39.4 288.29 40.2 291.81 41 296.33 41.8 301.36 42.8 306.39 43.8 310.41 44.8 315.43 46 320.45 47 325.47 48.2 330.46 49.4 335.49 50.4 340.52 51.6 345.43 52.8 350.45 54 355.48 55 360.5 56.2 365.53 57.2 370.56 58.4 375.59 59.4 380.62 60.4 385.64 61.4 390.67 62.2 395.69 63.2 400.72 64 405.75 64.8 410.27 65.6 415.3 66.2 420.33 67 425.69 67.6 430.71 68.2 434.23 68.8 438.75 69.2 443.78 69.6 448.8 70 453.82 70.4 457.85 70.8 462.37 71.2 467.39 71.4 472.41 71.6 477.44 71.8 482.46 72 486.48 72 491.51 72.2 496.52 72.2 501.54 72.4 506.57 72.4 511.46 72.4 516.49 72.4 521.51 72.2 526.53 72.2 531.56 72.2 536.57 72 541.59 72V268"/>
+            <path id="candidate" d="M40 268 45.05 250.6 48.59 234.8 52.12 220.2 57.17 206.8 62.2 194.4 66.73 183.2 70.76 172.8 75.68 163.2 80.75 154.6 85.31 146.6 90.36 139.4 95.44 132.8 100.52 126.6 105.42 121 110.46 116 115.5 111.4 120.53 107 125.55 103.2 130.57 99.6 134.37 96.4 138.88 93.6 144.34 90.8 149.34 88.4 153.38 86.2 157.41 84.2 161.45 82.4 166.49 80.8 171.5 79.4 175.51 78 179.55 76.8 184.09 75.6 187.56 74.6 192.08 73.8 197.11 73 202.55 72.2 207.07 71.6 212.1 71 215.61 70.6 220.64 70 224.16 69.6 229.18 69.2 234.21 69 239.24 68.6 244.27 68.4 248.29 68.2 253.21 68 258.24 67.8 263.27 67.6 268.16 67.6 273.19 67.4 278.22 67.4 282.75 67.4 287.68 67.2 292.71 67.2 297.24 67.2 300.76 67.2 305.28 67.2 310.31 67 315.34 67 320.37 67 324.74 67 329.64 67 333.67 67 338.2 67.2 343.23 67.2 348.25 67.2 353.28 67.2 358.31 67.2 362.33 67.2 365.84 67.2 370.74 67.2 375.16 67.2 379.69 67.2 384.72 67.4 389.75 67.4 394.77 67.4 399.81 67.4 404.76 67.4 409.79 67.4 414.82 67.4 419.79 67.4 424.82 67.6 429.85 67.6 434.88 67.6 438.73 67.6 443.26 67.6 448.29 67.6 452.82 67.6 457.84 67.6 462.87 67.6 468.23 67.6 472.76 67.6 476.78 67.8 481.3 67.8 486.33 67.8 491.35 67.8 495.89 67.8 499.42 67.8 503.94 67.8 509.31 67.8 514.34 67.8 519.37 67.8 524.4 67.8 529.43 67.8 533.96 67.8 538.89 67.8 543.92 67.8"/>
           </defs>
           <path fill="url(#grid)" d="M40 8H540V268H40Z"/>
           <path d="M40 68H540M40 168H540M40 268H540M40 8V268M207 8V268M373 8V268M540 8V268" stroke="#333437" fill="none"/>
           <g fill="#a5a7ae" text-anchor="middle">
-            <text x="40" y="295">0</text><text x="207" y="295">0.5</text>
-            <text x="373" y="295">1.0</text><text x="540" y="295">1.5 s</text>
+            <g id="ticks">
+              <text x="40" y="295">0</text><text x="207" y="295">0.5</text>
+              <text x="373" y="295">1.0</text><text x="540" y="295">1.5 s</text>
+            </g>
             <text x="16" y="273">0</text><text x="16" y="173">5</text><text x="16" y="73">10</text>
           </g>
-          <path fill="url(#area)" d="M40 268 50 257 60 244 70 229 80 214 90 198 100 181 110 157 120 142 130 127 140 114 150 101 160 90 170 79 180 70 190 62 200 53 210 48 220 44 230 40 240 38 250 38 253 37 257 37 260 37 270 38 280 39 290 40 300 42 310 44 320 46 330 48 340 50 350 53 360 55 370 57 380 59 390 61 400 63 410 65 420 66 430 68 440 69 450 70 460 71 470 71 480 72 490 72 500 72 510 72 520 72 530 72 540 72 L540 268H40Z"/>
-          <g fill="none" stroke-width="2.5" stroke-linejoin="round">
-            <use href="#baseline" stroke="var(--trace)"/>
+          <g fill="none" stroke-width="2.5" stroke-linejoin="round" clip-path="url(#frame)">
+            <use href="#baseline" fill="url(#area)" stroke="var(--trace)"/>
             <use href="#candidate" stroke="var(--second)" stroke-dasharray="7 4"/>
           </g>
-          <path d="M253 8V268" stroke="#7fe8c2" stroke-dasharray="3 4" opacity=".6"/>
-          <circle cx="253" cy="37.4" r="10" fill="#7fe8c2" opacity=".15"/>
-          <circle cx="253" cy="37.4" r="4.5" fill="#7fe8c2"/>
-          <text x="268" y="26" fill="var(--trace)">11.53 rad/s</text>
+          <!-- The resting cursor, on the Kp 0.5 peak. The script below moves it. -->
+          <path id="cursor" d="M253.3 8V268" stroke="#7fe8c2" stroke-dasharray="3 4" opacity=".6"/>
+          <circle id="dot-b" r="3.5" fill="var(--second)" stroke="#101011" transform="translate(253.21 68)"/>
+          <g id="dot-a" fill="#7fe8c2" transform="translate(253.31 37.4)">
+            <circle r="10" opacity=".15"/><circle r="4.5"/>
+          </g>
+          <text id="value" x="268" y="26" fill="var(--trace)">11.53 rad/s</text>
+          <g id="time" transform="translate(253.3)">
+            <text y="295" fill="var(--trace)" text-anchor="middle">0.64 s</text>
+          </g>
         </svg>
         <div class="key">
-          <span>Kp 0.5</span><span>Kp 1.8</span>
+          <span>Kp 0.5 <b id="a">11.53</b></span><span>Kp 1.8 <b id="b">10.00</b></span>
           <a href="./app/#example">Replay example →</a>
         </div>
       </figure>
@@ -149,5 +159,63 @@
     </div>
   </main>
   <footer><span>Windows · macOS · Linux</span><a href="https://github.com/hxyulin/verlet#license">MIT / Apache-2.0</a></footer>
+  <script>
+    // Scrub the plot. Each value is the recorded sample nearest the cursor.
+    {
+      const plot = document.querySelector(".plot"), $ = id => document.getElementById(id);
+      // The SVG stores the samples: 20 units per rad/s, zero at y = 268.
+      const traces = [["a", "baseline"], ["b", "candidate"]].map(([id, path]) => ({
+        xy: $(path).getAttribute("d").slice(1).split("V")[0].split(" ").map(Number),
+        dot: $("dot-" + id),
+        out: $(id),
+      }));
+      const peak = .64;
+      let at = peak;
+      function show(seconds) {
+        at = Math.min(1.5, Math.max(0, seconds));
+        const x = 40 + at / .003, time = at.toFixed(2) + " s";
+        const [a, b] = traces.map(({ xy, dot, out }) => {
+          let i = 0;
+          while (i + 2 < xy.length && Math.abs(xy[i + 2] - x) < Math.abs(xy[i] - x)) i += 2;
+          dot.setAttribute("transform", `translate(${Math.min(540, xy[i])} ${xy[i + 1]})`);
+          out.textContent = ((268 - xy[i + 1]) / 20).toFixed(2);
+          return out.textContent;
+        });
+        $("cursor").setAttribute("d", `M${x} 8V268`);
+        for (const tick of $("ticks").children) {
+          tick.style.visibility = Math.abs(tick.getAttribute("x") - x) < 56 ? "hidden" : "";
+        }
+        $("time").setAttribute("transform", `translate(${Math.min(528, Math.max(32, x))})`);
+        $("time").lastElementChild.textContent = time;
+        const value = $("value"), left = x > 400;
+        value.textContent = a + " rad/s";
+        value.setAttribute("x", left ? x - 15 : x + 15);
+        value.setAttribute("text-anchor", left ? "end" : "start");
+        plot.setAttribute("aria-valuenow", at);
+        plot.setAttribute("aria-valuetext", `${time}: Kp 0.5 at ${a} rad/s, Kp 1.8 at ${b} rad/s`);
+      }
+      const point = e => {
+        const box = plot.getBoundingClientRect();
+        show(((e.clientX - box.left) / box.width * 560 - 40) * .003);
+      };
+      plot.onpointerdown = plot.onpointermove = point;
+      plot.onkeydown = e => {
+        const step = { ArrowLeft: -.01, ArrowDown: -.01, ArrowRight: .01, ArrowUp: .01,
+          PageDown: -.1, PageUp: .1, Home: -2, End: 2 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        show(Math.round((at + step) * 100) / 100);
+      };
+      // The title would pop up as a tooltip over the cursor.
+      const label = $("plot-title").textContent + ". Arrow keys move the cursor.";
+      $("plot-title").remove();
+      plot.removeAttribute("aria-labelledby");
+      for (const [name, value] of Object.entries({ role: "slider", tabindex: 0, "aria-label": label,
+        "aria-describedby": "plot-desc", "aria-valuemin": 0, "aria-valuemax": 1.5 })) {
+        plot.setAttribute(name, value);
+      }
+      show(peak);
+    }
+  </script>
 </body>
 </html>

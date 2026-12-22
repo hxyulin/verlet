@@ -16,14 +16,14 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hxyulin/verlet"
-publish = false
+publish = ["crates-io"]
 
 [workspace.dependencies]
-verlet-core = { path = "crates/verlet-core" }
-verlet-daemon = { path = "crates/verlet-daemon" }
-verlet-firmware = { path = "crates/verlet-firmware" }
-verlet-inspect = { path = "crates/verlet-inspect" }
-verlet-recording = { path = "crates/verlet-recording" }
+verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha" }
+verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha" }
+verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha" }
+verlet-inspect = { path = "crates/verlet-inspect", version = "=0.1.0-alpha" }
+verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha" }
 
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
@@ -31,7 +31,7 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 prost = "0.14"
 prost-build = "0.14"
 protox = "0.9"
-rxui = { git = "https://github.com/hxyulin/rxui", rev = "33ca279c0becb4fdb3da5a731c96947ab8613118" }
+rxui = "=0.2.0-alpha"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -39,10 +39,11 @@ tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "ma
 uuid = { version = "1", features = ["v4"] }
 
 # Keep both revisions identical. Cargo ignores [patch] in downstream dependencies.
-probe-rs = { git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3", default-features = false }
-probe-rs-target = { git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3" }
+probe-rs = { version = "=0.32.0", git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3", default-features = false }
+probe-rs-target = { version = "=0.32.0", git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3" }
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verlet_probe_batch)'] }
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 

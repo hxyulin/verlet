@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+links = "verlet_recording"
 description = "Self-contained MCAP capture and read-only playback for Verlet"
 
 [dependencies]

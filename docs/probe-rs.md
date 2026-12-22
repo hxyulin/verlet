@@ -36,11 +36,13 @@ The [three changes since 0.32.0](https://github.com/hxyulin/probe-rs/compare/48f
 combine address and data transfers, pipeline independent RAM reads, and pack
 scattered words. Attachment and breakpoint handling are unchanged.
 
-The CLI, desktop and daemon enable `verlet-core/probe-rs-batch`. The two
+In a Git checkout the CLI, desktop and daemon enable `verlet-core/probe-rs-batch`. The two
 Git dependencies follow `verlet-core` into a consuming workspace. No root
 patch is needed. The base `probe-rs` feature uses only the upstream API.
-Linux CI replaces both Git dependencies with the published 0.32.0 crates
-in a temporary checkout to test that path.
+The crates.io package uses upstream 0.32.0 and omits the build script
+that enables the fork APIs. Even with all features enabled, registry
+builds use standard reads. Linux CI exercises both paths. The release
+archives and `cargo binstall` keep the optimized driver.
 
 Keep the two revisions together on upgrades. Recheck the attach and drop
 paths, compare the [bench results](swd-performance.md), and replace the

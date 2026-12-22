@@ -1,20 +1,20 @@
 # Alpha releases
 
-The first candidate is `0.1.0-alpha`. The host tools ship together in one ZIP
-per platform. Only `verlet-firmware` targets crates.io. The desktop depends on
-a Git revision of RXUI and the host tools use the pinned probe drivers.
+The `0.1.0-alpha` host tools ship together in one ZIP per platform.
+Registry packages build against upstream probe-rs 0.32.0. The GitHub
+archives use the [pinned fork](probe-rs.md#driver-source).
 
 ## Rehearse locally
 
 From the repository root, use the pinned Rust toolchain and Python 3.11 or newer.
 
 ```sh
-cargo publish --dry-run --locked -p verlet-firmware
+cargo publish --dry-run --locked --workspace
 cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
 python3 .github/scripts/package.py
 ```
 
-Cargo verifies the SDK package without uploading it. The SDK includes both
+Cargo verifies the workspace packages without uploading them. The SDK includes both
 linker scripts. Its repository integration tests use the matching host code
 and stay outside the crate archive.
 
@@ -45,6 +45,23 @@ tag, such as `v0.1.0-alpha`, when dispatching either publication mode.
 Each mode rebuilds from the selected ref. Publication requires the tag to
 match the workspace alpha version. Use a new version and tag for corrections.
 
+## Publish the complete crate set
+
+Publish the matching RXUI dependencies first. Review each version and dry run.
+The workspace requires exact prerelease versions. Keep the standalone
+`crates/verlet` manifest in sync. Cargo can publish the workspace in dependency
+order. Wait for its packages to appear in the index before publishing `verlet`.
+
+```sh
+cargo publish --locked --workspace
+cargo publish --locked --dry-run --manifest-path crates/verlet/Cargo.toml
+cargo publish --locked --manifest-path crates/verlet/Cargo.toml
+```
+
+If an upload stops partway through, check the index before retrying. Select
+only missing packages with `-p`. The SDK-only workflow is unnecessary when
+publishing the whole workspace.
+
 ## Install after publication
 
 Download the ZIP matching your Rust host triple from the
@@ -52,17 +69,18 @@ Download the ZIP matching your Rust host triple from the
 archive against `SHA256SUMS` and extract it. Run `verlet-desktop tracking.verlet.toml`
 from that directory to open the demo.
 
-For a single tool, use a recent [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
-with Git tag support. The tagged manifest tells binstall which executable
-to extract from the shared ZIP.
+Install one copy of the CLI. Both `verlet` and `verlet-cli` install `verlet`.
+Use the explicit prerelease version with either installer.
 
 ```sh
-cargo binstall --git https://github.com/hxyulin/verlet --tag v0.1.0-alpha --version 0.1.0-alpha --strategies crate-meta-data verlet-cli
+# Prebuilt
+cargo binstall verlet --version 0.1.0-alpha
+# From source
+cargo install verlet --version 0.1.0-alpha --locked --features mock
 ```
 
 Substitute `verlet-daemon` for `verletd` or `verlet-desktop` for the GUI.
-Keep all host tools on the same release. After the SDK is published, a
-firmware project can pin it with the following dependency.
+Keep all host tools on the same release. Pin the firmware SDK separately.
 
 ```toml
 [dependencies]

@@ -3353,8 +3353,9 @@ dependencies = [
 
 [[package]]
 name = "rxui"
-version = "0.1.0"
-source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
+version = "0.2.0-alpha"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e390834d989a213547f92a4a3f637bfb78b8ed6dbcfc2275c584ded5a02056e6"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3382,8 +3383,9 @@ dependencies = [
 
 [[package]]
 name = "rxui-draw"
-version = "0.1.0"
-source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
+version = "0.2.0-alpha"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b346889512443deb65617328fa2c1a074c3681000904359c5355d23ad955d52"
 dependencies = [
  "bymsdfgen-core",
  "bytemuck",
@@ -3398,8 +3400,9 @@ dependencies = [
 
 [[package]]
 name = "rxui-host"
-version = "0.1.0"
-source = "git+https://github.com/hxyulin/rxui?rev=33ca279c0becb4fdb3da5a731c96947ab8613118#33ca279c0becb4fdb3da5a731c96947ab8613118"
+version = "0.2.0-alpha"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44108efd1d7d4eff706766286ae6b25e419209270bb592f43ad5a2d99eecb75a"
 dependencies = [
  "log",
  "pollster 1.0.3",

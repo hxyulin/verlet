@@ -12,12 +12,13 @@ The [toolchain file](rust-toolchain.toml) selects Rust, Clippy and rustfmt.
 The host crates require Rust 1.99. The firmware SDK supports Rust 1.88.
 Run commands from the repository root. By default `cargo run` starts the CLI.
 Use `-p verlet-desktop` for the app, `-p verlet-daemon` for the service
-or `--workspace` to check all eight crates.
+or `--workspace` to check the eight workspace crates. Test the standalone
+package with `cargo test --locked --manifest-path crates/verlet/Cargo.toml`.
+Its separate workspace lets both packages build a binary named `verlet`.
 
 Keep shared versions and lints in [Cargo.toml](Cargo.toml). Enable features
-specific to one crate in its own manifest. Only `verlet-firmware` permits
-registry publication. See the [release guide](docs/release.md) for the
-SDK dry run and native packaging checks.
+specific to one crate in its own manifest. See the [release guide](docs/release.md)
+for registry and native packaging checks.
 
 Install [prek](https://prek.j178.dev/installation/) and run `prek install` in
 each worktree. This installs the pre-commit and commit-message hooks. Use
@@ -28,6 +29,7 @@ stage any fixes that a hook makes.
 
 | Crate | Responsibility |
 | --- | --- |
+| [verlet](crates/verlet) | CLI installation and Rust API exports |
 | [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery and probe access |
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
 | [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |

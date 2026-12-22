@@ -1,0 +1,34 @@
+# Both installable packages provide the same executable. Keep their Cargo
+# output directories separate when building every workspace target.
+[workspace]
+
+[package]
+name = "verlet"
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hxyulin/verlet"
+description = "Real-time embedded debugging, instrumentation and tuning with Verlet"
+
+[[bin]]
+name = "verlet"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/verlet-{ version }-{ target }.zip"
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
+
+[features]
+default = ["cli"]
+cli = ["dep:verlet-cli"]
+mock = ["verlet-core/mock", "verlet-cli?/mock"]
+elf = ["verlet-core/elf"]
+probe-rs = ["verlet-core/probe-rs"]
+
+[dependencies]
+verlet-cli = { version = "=0.1.0-alpha", path = "../verlet-cli", optional = true }
+verlet-core = { version = "=0.1.0-alpha", path = "../verlet-core" }
+verlet-firmware = { version = "=0.1.0-alpha", path = "../verlet-firmware" }

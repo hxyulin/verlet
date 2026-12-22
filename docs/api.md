@@ -1,22 +1,20 @@
 # Rust API and compatibility
 
-Verlet is under development. Pin a Git commit in each consuming project.
-Use the same revision for crates that exchange Rust values. The package
-version in Cargo metadata does not identify a build. A `v1` in a wire
-protocol identifies that message format only.
+Pin the same alpha version for crates that exchange Rust values.
+A `v1` in a wire protocol identifies that message format only.
 
 ## Try a published revision
 
-This revision includes the mock, daemon, direct signal declarations and
-expression watches. Use the same commit for the SDK and host.
+The `verlet` package installs the CLI by default. Disable its default
+features for library use. The complete client API lives in `verlet::core`.
 
 ```toml
 [dependencies]
-verlet-core = { git = "https://github.com/hxyulin/verlet", rev = "d84ba6273bd17713b2ea56ef7ddbf8e8503d14cb", features = ["mock"] }
+verlet = { version = "=0.1.0-alpha", default-features = false, features = ["mock"] }
 ```
 
 ```rust
-use verlet_core::{Runtime, Selector, demo};
+use verlet::core::{Runtime, Selector, demo};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Runtime::new();
@@ -29,15 +27,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-In a separate firmware project, use the same revision.
+In a separate firmware project, use the dependency-free SDK.
 
 ```toml
 [dependencies]
-verlet-firmware = { git = "https://github.com/hxyulin/verlet", rev = "d84ba6273bd17713b2ea56ef7ddbf8e8503d14cb" }
+verlet-firmware = "=0.1.0-alpha"
 ```
 
-This revision pins the [probe drivers](probe-rs.md#driver-source) directly.
-The host uses those revisions when built as a dependency.
+For the difference between source and prebuilt transfers, see the
+[probe drivers](probe-rs.md#driver-source).
 
 ## Compiler and feature choices
 

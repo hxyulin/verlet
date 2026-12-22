@@ -1,0 +1,29 @@
+# Verlet
+
+Watch embedded signals, record MCAP files, replay traces and inspect a running
+[Verlet desktop](https://github.com/hxyulin/verlet/releases) from scripts or MCP.
+
+## Install the CLI
+
+Choose the prebuilt binary for optimized CMSIS-DAP reads and the mock target.
+
+```sh
+cargo binstall verlet --version 0.1.0-alpha
+verlet --mock watch motor.state --select speed --count 5
+```
+
+To build from source with upstream probe-rs, run
+`cargo install verlet --version 0.1.0-alpha --locked --features mock`.
+The `verlet-cli` package installs the same executable. Install either one.
+
+## Use the Rust API
+
+```toml
+[dependencies]
+verlet = { version = "=0.1.0-alpha", default-features = false }
+```
+
+Use [verlet::core](https://docs.rs/verlet/0.1.0-alpha/verlet/core/) for the complete
+host API. Enable `elf` for discovery and `probe-rs` for live memory access.
+For embedded targets, use the [no_std firmware SDK](https://crates.io/crates/verlet-firmware)
+directly.

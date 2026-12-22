@@ -61,7 +61,7 @@ impl Link {
     ) -> Result<Self, Error> {
         // The fork implements packed address/data pairs on the CMSIS-DAP
         // backend. Other drivers implement the API as a loop of single reads.
-        let scatter = cfg!(feature = "probe-rs-batch")
+        let scatter = cfg!(verlet_probe_batch)
             && Probe::try_into::<probe_rs::probe::cmsisdap::CmsisDap>(&mut probe).is_some();
         #[cfg(feature = "mock")]
         let simulated = Probe::try_into::<probe_rs::probe::fake_probe::FakeProbe>(&mut probe)
@@ -114,7 +114,7 @@ impl MemoryDevice for Link {
             memory,
             #[cfg(feature = "mock")]
             simulated: self.simulated.as_mut(),
-            #[cfg(feature = "probe-rs-batch")]
+            #[cfg(verlet_probe_batch)]
             cmsis_dap: self.scatter,
         }))
     }
@@ -123,7 +123,7 @@ impl MemoryDevice for Link {
 /// A configured memory port that borrows its link.
 struct Port<'link> {
     memory: Box<dyn ArmMemoryInterface + 'link>,
-    #[cfg(feature = "probe-rs-batch")]
+    #[cfg(verlet_probe_batch)]
     cmsis_dap: bool,
     #[cfg(feature = "mock")]
     simulated: Option<&'link mut std::collections::HashMap<u64, u32>>,
@@ -161,7 +161,7 @@ impl Memory for Port<'_> {
     }
 
     fn read(&mut self, address: u64, words: &mut [u32]) -> Result<(), SourceError> {
-        #[cfg(feature = "probe-rs-batch")]
+        #[cfg(verlet_probe_batch)]
         if self.cmsis_dap && words.len() > 1 {
             return self
                 .memory
@@ -180,7 +180,7 @@ impl Memory for Port<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "probe-rs-batch")]
+    #[cfg(verlet_probe_batch)]
     fn read_scattered(&mut self, words: &mut [(u64, u32)]) -> Result<(), SourceError> {
         #[cfg(feature = "mock")]
         if self.simulated.is_some() {

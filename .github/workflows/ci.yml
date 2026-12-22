@@ -43,6 +43,12 @@ jobs:
           prek-version: "0.6.1"
       - name: Test the workspace with all features
         run: cargo test --workspace --all-features --locked
+      - name: Check the standalone CLI and Rust API
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --manifest-path crates/verlet/Cargo.toml --check
+          cargo test --locked --manifest-path crates/verlet/Cargo.toml --all-features
+          cargo test --locked --manifest-path crates/verlet/Cargo.toml --no-default-features
       - name: Check default builds and test without the demo feature
         if: runner.os == 'Linux'
         run: |
@@ -72,7 +78,8 @@ jobs:
         run: |
           stock=$(mktemp -d)
           cp -R Cargo.lock rust-toolchain.toml crates "$stock"
-          sed -E '/^probe-rs(-target)? = /s/git = "[^"]+", rev = "[^"]+"/version = "=0.32.0"/' Cargo.toml > "$stock/Cargo.toml"
+          rm "$stock/crates/verlet-core/build.rs"
+          sed -E '/^probe-rs(-target)? = /s/, git = "[^"]+", rev = "[^"]+"//' Cargo.toml > "$stock/Cargo.toml"
           test "$(grep -c '^probe-rs.* = { version = "=0.32.0"' "$stock/Cargo.toml")" -eq 2
           cd "$stock"
-          cargo test -p verlet-core --features probe-rs,elf,mock
+          cargo test -p verlet-core --all-features

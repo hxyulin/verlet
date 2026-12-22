@@ -15,7 +15,7 @@ description = "Capability declarations, scalar mirrors and writable parameters f
 [dev-dependencies]
 object.workspace = true
 serde_json.workspace = true
-verlet-core = { workspace = true, features = ["elf"] }
+verlet-core = { path = "../verlet-core", features = ["elf"] }
 
 [lints]
 workspace = true

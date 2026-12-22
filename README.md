@@ -25,9 +25,19 @@
 
 ## Quick start
 
-Verlet is preparing its first [alpha release](docs/release.md). Until it ships,
-build from source and [pin a Git revision](docs/api.md#try-a-published-revision)
-in projects that use the Rust API.
+Download the [alpha binaries](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha)
+or install the CLI with one of these commands.
+
+```sh
+# Prebuilt CLI with optimized CMSIS-DAP transfers
+cargo binstall verlet --version 0.1.0-alpha
+# Build with upstream probe-rs
+cargo install verlet --version 0.1.0-alpha --locked --features mock
+```
+
+See the [Rust API](docs/api.md) for the host library and firmware SDK.
+
+### Run the demo from a checkout
 
 Install [Rust with rustup](https://rustup.rs/) and run these commands from the
 repository root. The mock target runs locally without a board or probe.

@@ -16,11 +16,7 @@ mod launch;
 mod operations;
 mod server;
 
-/// Generated `verlet.session.v1` messages.
-#[allow(missing_docs, clippy::large_enum_variant)]
-pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/verlet.session.v1.rs"));
-}
+pub use verlet_wire::session::{PROTOCOL, pb};
 
 use std::{fmt, str::FromStr};
 
@@ -35,8 +31,6 @@ pub use launch::launch_current;
 pub use server::{Limits, Server, Stop, serve};
 pub use uuid::Uuid;
 
-/// Protocol name that both sides send first.
-pub const PROTOCOL: &str = "verlet.session.v1";
 /// Version of this build, reported in the handshake.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
 /// Overrides the endpoint name. Tests use it to stay away from a running daemon.
@@ -107,7 +101,13 @@ impl From<verlet_recording::Error> for Error {
     }
 }
 
-impl From<Error> for verlet_recording::wire::pb::Failure {
+impl From<verlet_wire::Error> for Error {
+    fn from(_: verlet_wire::Error) -> Self {
+        Self::malformed()
+    }
+}
+
+impl From<Error> for verlet_wire::pb::Failure {
     fn from(e: Error) -> Self {
         Self {
             code: e.code,
@@ -116,8 +116,8 @@ impl From<Error> for verlet_recording::wire::pb::Failure {
     }
 }
 
-impl From<verlet_recording::wire::pb::Failure> for Error {
-    fn from(f: verlet_recording::wire::pb::Failure) -> Self {
+impl From<verlet_wire::pb::Failure> for Error {
+    fn from(f: verlet_wire::pb::Failure) -> Self {
         Self {
             code: f.code,
             message: f.message,

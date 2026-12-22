@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use verlet_core::{Session, SessionId, WatchOptions};
-use verlet_recording::{Capture, Request, Stats, wire};
+use verlet_recording::{Capture, Request, Stats};
+use verlet_wire as wire;
 
 use crate::{Error, Uuid, convert, pb};
 

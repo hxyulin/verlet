@@ -6,17 +6,11 @@ use verlet_core::probe::{
     AttachMode, MemorySignal, ProbeDiagnostics, ProbeDriver, ProbeLayout, ProbeMemory,
     ProbeSelector, ReadStats, SampleStats, SwdSpeed,
 };
-use verlet_core::{
-    Availability, Binding, Capability, ClockSource, Connection, MemoryGuard, MemoryRead, Operation,
-    Reading, Signature, SubscriptionSpec, Tag,
-};
-use verlet_recording::wire;
+use verlet_core::{ClockSource, MemoryGuard, MemoryRead, Tag};
+// Targets, catalog rows and readings convert without the probe types.
+pub use verlet_wire::session::{capability, parse_capability, parse_target, reading, target};
 
 use crate::{Error, SessionId, pb};
-
-fn bad() -> Error {
-    Error::malformed()
-}
 
 pub fn session_ref(id: SessionId) -> pb::SessionRef {
     pb::SessionRef {
@@ -36,135 +30,8 @@ pub fn session_id(r: Option<pb::SessionRef>) -> Result<SessionId, Error> {
     })
 }
 
-pub fn target(t: &verlet_core::Target) -> pb::Target {
-    pb::Target {
-        id: t.id.to_string(),
-        device: t.connection.device.to_string(),
-        interface: t.connection.interface.to_string(),
-        transport: t.connection.transport.to_string(),
-    }
-}
-
-pub fn parse_target(t: Option<pb::Target>) -> Result<verlet_core::Target, Error> {
-    let t = t.ok_or_else(bad)?;
-    Ok(verlet_core::Target {
-        id: t.id.parse().map_err(|_| bad())?,
-        connection: Connection {
-            device: t.device.parse().map_err(|_| bad())?,
-            interface: t.interface.parse().map_err(|_| bad())?,
-            transport: t.transport.parse().map_err(|_| bad())?,
-        },
-    })
-}
-
-pub fn capability(cap: &Capability, bindings: &[Binding]) -> pb::Capability {
-    pb::Capability {
-        id: cap.id.to_string(),
-        path: cap.path.clone(),
-        roles: cap.roles.iter().map(ToString::to_string).collect(),
-        operations: cap
-            .operations
-            .iter()
-            .map(|s| pb::Signature {
-                operation: s.operation().to_string(),
-                input: s.input().map(wire::describe),
-                output: s.output().map(wire::describe),
-            })
-            .collect(),
-        bindings: bindings
-            .iter()
-            .map(|b| pb::Binding {
-                id: b.id.to_string(),
-                source: b.source.to_string(),
-                operation: b.operation.to_string(),
-                status: b.status.to_string(),
-                reason: b.status.reason().unwrap_or_default().to_owned(),
-                subscription: b.subscription.map(|s| pb::Subscription {
-                    acquisition: s.acquisition.to_string(),
-                    clock: s.clock.to_string(),
-                    max_rate_hz: s.max_rate_hz,
-                }),
-            })
-            .collect(),
-    }
-}
-
-pub fn parse_capability(c: pb::Capability) -> Result<(Capability, Vec<Binding>), Error> {
-    let operations = c
-        .operations
-        .into_iter()
-        .map(|s| {
-            let input = s.input.map(wire::descriptor).transpose()?;
-            let output = s.output.map(wire::descriptor).transpose()?;
-            Ok(
-                match (s.operation.parse().map_err(|_| bad())?, input, output) {
-                    (Operation::Read, None, Some(d)) => Signature::Read(d),
-                    (Operation::Subscribe, None, Some(d)) => Signature::Subscribe(d),
-                    (Operation::Write, Some(d), None) => Signature::Write(d),
-                    (Operation::Invoke, Some(input), Some(output)) => {
-                        Signature::Invoke { input, output }
-                    }
-                    _ => return Err(bad()),
-                },
-            )
-        })
-        .collect::<Result<_, Error>>()?;
-    let bindings = c
-        .bindings
-        .into_iter()
-        .map(|b| {
-            Ok(Binding {
-                id: b.id.parse().map_err(|_| bad())?,
-                source: b.source.parse().map_err(|_| bad())?,
-                operation: b.operation.parse().map_err(|_| bad())?,
-                status: match b.status.as_str() {
-                    "unknown" => Availability::Unknown,
-                    "unsupported" => Availability::Unsupported(b.reason),
-                    "blocked" => Availability::Blocked(b.reason),
-                    "available" => Availability::Available,
-                    _ => return Err(bad()),
-                },
-                subscription: b
-                    .subscription
-                    .map(|s| {
-                        Ok::<_, Error>(SubscriptionSpec {
-                            acquisition: s.acquisition.parse().map_err(|_| bad())?,
-                            clock: wire::clock(&s.clock)?,
-                            max_rate_hz: s.max_rate_hz,
-                        })
-                    })
-                    .transpose()?,
-            })
-        })
-        .collect::<Result<_, Error>>()?;
-    let capability = Capability {
-        id: c.id.parse().map_err(|_| bad())?,
-        path: c.path,
-        roles: c
-            .roles
-            .iter()
-            .map(|r| r.parse().map_err(|_| bad()))
-            .collect::<Result<_, Error>>()?,
-        operations,
-    };
-    Ok((capability, bindings))
-}
-
-pub fn reading(r: &Reading<'_>) -> pb::Reading {
-    pb::Reading {
-        capability: r.capability.id.to_string(),
-        binding: r.binding.id.to_string(),
-        source: r.source.to_string(),
-        clock: r.clock.to_string(),
-        time_us: r.time_us,
-        selection: wire::select(&r.selection),
-        output: Some(wire::describe(r.descriptor)),
-        value: Some(wire::encode(&r.value, r.descriptor)),
-    }
-}
-
 pub fn clock(name: Option<&str>) -> Result<Option<ClockSource>, Error> {
-    name.map(|n| wire::clock(n).map_err(|_| Error::invalid("expected host or target clock")))
+    name.map(|n| verlet_wire::clock(n).map_err(|_| Error::invalid("expected host or target clock")))
         .transpose()
 }
 
@@ -334,10 +201,7 @@ pub fn sdk_signals(signals: &[verlet_core::probe::SdkSignal]) -> Vec<pb::SdkSign
             r#type: s.ty.to_string(),
             direct: s.direct,
             mailbox: s.mailbox,
-            identity: s.identity.map(|id| pb::SdkIdentity {
-                address: id.address,
-                build_id: id.build_id.to_vec(),
-            }),
+            identity: s.identity.map(identity),
         })
         .collect()
 }
@@ -424,6 +288,13 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
     })
 }
 
+fn identity(id: verlet_core::Identity) -> pb::SdkIdentity {
+    pb::SdkIdentity {
+        address: id.address,
+        build_id: id.build_id.to_vec(),
+    }
+}
+
 fn parse_identity(id: pb::SdkIdentity) -> Result<verlet_core::Identity, Error> {
     Ok(verlet_core::Identity {
         address: id.address,
@@ -436,10 +307,7 @@ fn parse_identity(id: pb::SdkIdentity) -> Result<verlet_core::Identity, Error> {
 
 pub fn identified(reads: &[MemorySignal], id: verlet_core::Identity) -> pb::IdentifiedSignals {
     pb::IdentifiedSignals {
-        identity: Some(pb::SdkIdentity {
-            address: id.address,
-            build_id: id.build_id.to_vec(),
-        }),
+        identity: Some(identity(id)),
         signals: signals(reads),
     }
 }
@@ -473,10 +341,7 @@ pub fn status(session: &verlet_core::Session) -> pb::SessionStatus {
 fn firmware_status(s: verlet_core::probe::FirmwareStatus) -> pb::FirmwareStatus {
     use verlet_core::probe::Health;
     pb::FirmwareStatus {
-        expected: Some(pb::SdkIdentity {
-            address: s.expected.address,
-            build_id: s.expected.build_id.to_vec(),
-        }),
+        expected: Some(identity(s.expected)),
         observed: s.observed.map(|id| pb::FirmwareEvidence {
             build_id: id.build_id.to_vec(),
             boot_id: id.boot_id,

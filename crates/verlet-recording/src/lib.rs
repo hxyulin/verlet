@@ -2,13 +2,21 @@
 mod capture;
 mod change;
 mod playback;
-/// The `verlet.v1` Protobuf forms of declarations, values and events. The
-/// session daemon sends the same messages that a recording stores.
-pub mod wire;
+/// The `verlet.v1` Protobuf forms of declarations, values and events, from
+/// [`verlet_wire`]. The session daemon sends the same messages that a
+/// recording stores. A fallible conversion returns [`verlet_wire::Error`],
+/// which converts into [`Error::Invalid`].
+pub mod wire {
+    pub use verlet_wire::{
+        Body, Event, Finish, Frame, Note, change, clock, decode, describe, descriptor, encode,
+        event, frame, journal, pb, select, selection, start, stream,
+    };
+}
 
 pub use capture::{Capture, Request, Stats};
-pub use change::{Change, ChangeKind, Checked, Outcome, RecordedWrite};
-pub use playback::{Event, Recording, Stream};
+pub use change::Change;
+pub use playback::{Event, Recording};
+pub use verlet_wire::{ChangeKind, Checked, Outcome, RecordedWrite, Stream};
 
 /// Capture or playback failure.
 #[derive(Debug, thiserror::Error)]
@@ -30,11 +38,17 @@ pub enum Error {
     Invalid(&'static str),
 }
 
+impl From<verlet_wire::Error> for Error {
+    fn from(_: verlet_wire::Error) -> Self {
+        Self::Invalid("invalid Verlet declaration or value")
+    }
+}
+
 const SCHEMA: &str = "verlet.v1.Frame";
 // Optional events, kept apart from the stream channels and their strict frames.
 const EVENT_SCHEMA: &str = "verlet.v1.Event";
 const EVENT_TOPIC: &str = "/verlet/events";
-const DESCRIPTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/recording.bin"));
+use verlet_wire::DESCRIPTOR;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 // Keep the initial in-memory replay format symmetric. A capture must never

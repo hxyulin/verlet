@@ -17,7 +17,7 @@ use verlet_core::{
     Reading, Receive, Selector, SessionState, Source, TargetId, Value, WatchEvent, WatchOptions,
 };
 use verlet_inspect::endpoint;
-use verlet_recording::wire;
+use verlet_wire as wire;
 
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
@@ -1095,7 +1095,7 @@ pub struct Watch {
     entries: Arc<[Entry]>,
     entry: usize,
     binding: usize,
-    stream: verlet_recording::Stream,
+    stream: verlet_wire::Stream,
     queue: Arc<Queue>,
 }
 

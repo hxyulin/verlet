@@ -18,7 +18,7 @@ in-process runtime. The browser bridge remains [future work](#later-steps).
 | What crosses the socket | Attach, open, catalog, read, watch, write, journal and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
 | Without a daemon | Everything works as it does today. The daemon is opt-in until a later, separate decision to make it the default. |
-| Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-recording/recording.proto). |
+| Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
 
 ## Two protocols, two owners
 
@@ -260,10 +260,17 @@ The initial slice deferred writes, recording and desktop support to later steps.
 
 ### As built
 
-The schema is [`session.proto`](../crates/verlet-daemon/session.proto),
+The schema is [`session.proto`](../crates/verlet-wire/session.proto),
 package `verlet.session.v1`. Each message is a little-endian `u32` length
 and a Protobuf body. A request is at most 1 MiB and a reply or stream
 message at most 4 MiB.
+
+[`verlet-wire`](../crates/verlet-wire/src/lib.rs) holds both schemas, the
+generated types and the conversions for targets, catalogs, readings, watch
+events and journal entries. It depends on `verlet-core` and `prost` only
+and builds for `wasm32-unknown-unknown`. `verlet_daemon::pb` and
+`verlet_recording::wire` re-export it. The probe layout conversions stay in
+`verlet-daemon`.
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |

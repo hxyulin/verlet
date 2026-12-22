@@ -204,7 +204,7 @@ same bounded view of a live session's writes.
 ## File contract
 
 The MCAP profile is `verlet.v1`. Each subscription gets a channel and the
-embedded [Protobuf schema](../crates/verlet-recording/recording.proto).
+embedded [Protobuf schema](../crates/verlet-wire/recording.proto).
 The build uses a Rust compiler for the schema. No system protoc is required.
 The writer uses Zstandard chunks with indexes and checksums.
 

@@ -24,16 +24,13 @@ mock = ["verlet-core/mock"]
 verlet-core = { workspace = true, features = ["probe-rs-batch"] }
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
+verlet-wire.workspace = true
 tokio.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 getrandom = "0.4"
 prost.workspace = true
 uuid.workspace = true
-
-[build-dependencies]
-prost-build.workspace = true
-protox.workspace = true
 
 [dev-dependencies]
 verlet-core = { workspace = true, features = ["mock"] }

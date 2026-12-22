@@ -1,42 +1,10 @@
 use crate::{
-    Change, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
+    Change, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA, Stream,
     wire::{self, Body, Frame},
 };
 use prost::Message;
 use std::{collections::HashMap, fs::File, io::BufReader, path::Path};
-use verlet_core::{
-    Acquisition, BindingId, CapabilityId, ClockSource, Descriptor, Selector, Source, TargetId,
-    WatchEvent,
-};
-
-/// Declaration and completion status of one recorded subscription.
-#[derive(Clone, Debug)]
-pub struct Stream {
-    /// Target name at capture.
-    pub target: TargetId,
-    /// Parent capability ID.
-    pub id: CapabilityId,
-    /// Parent display path.
-    pub path: String,
-    /// Selected path within the parent.
-    pub selection: Vec<Selector>,
-    /// Actual binding, including automatically resolved routes.
-    pub binding: BindingId,
-    /// Provider.
-    pub source: Source,
-    /// Poll or stream.
-    pub acquisition: Acquisition,
-    /// Domain of the original sample timestamps.
-    pub clock: ClockSource,
-    /// Requested rate.
-    pub rate_hz: u32,
-    /// Selected output with units and constraints.
-    pub descriptor: Descriptor,
-    /// Optional firmware or memory metadata.
-    pub origin_json: Option<String>,
-    /// Recorded terminal failure code and diagnostic.
-    pub failure: Option<(String, String)>,
-}
+use verlet_core::WatchEvent;
 
 /// One recorded event, in host receipt order.
 #[derive(Clone, Debug)]
@@ -267,8 +235,8 @@ mod tests {
     use crate::{Capture, ChangeKind, Request, wire::Note};
     use std::{borrow::Cow, io::BufWriter, sync::Arc};
     use verlet_core::{
-        Capability, CheckedWrite, Descriptor, MockHandlers, MockTarget, Operation, ScalarType,
-        Signature, Value, WatchOptions,
+        Capability, CapabilityId, CheckedWrite, Descriptor, MockHandlers, MockTarget, Operation,
+        ScalarType, Signature, Value, WatchOptions,
     };
 
     /// One sample, a checked write of 1 that the target rejects, then an ordinary write of 2.

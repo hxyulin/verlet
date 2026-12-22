@@ -8,6 +8,7 @@ default-members = [
     "crates/verlet-firmware",
     "crates/verlet-inspect",
     "crates/verlet-recording",
+    "crates/verlet-wire",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha" }
 verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha" }
 verlet-inspect = { path = "crates/verlet-inspect", version = "=0.1.0-alpha" }
 verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha" }
+verlet-wire = { path = "crates/verlet-wire", version = "=0.1.0-alpha" }
 
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }

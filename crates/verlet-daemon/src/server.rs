@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
-use verlet_recording::wire;
+use verlet_wire as wire;
 
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};

@@ -1,7 +1,8 @@
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use verlet_recording::{Request, wire};
+use verlet_recording::Request;
+use verlet_wire as wire;
 
 use super::Session;
 use crate::pb::{self, reply, request};

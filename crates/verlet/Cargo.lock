@@ -2234,13 +2234,12 @@ dependencies = [
  "ctrlc",
  "getrandom",
  "prost",
- "prost-build",
- "protox",
  "tokio",
  "uuid",
  "verlet-core",
  "verlet-inspect",
  "verlet-recording",
+ "verlet-wire",
  "windows-sys 0.61.2",
 ]
 
@@ -2268,9 +2267,18 @@ version = "0.1.0-alpha"
 dependencies = [
  "mcap",
  "prost",
+ "thiserror",
+ "verlet-core",
+ "verlet-wire",
+]
+
+[[package]]
+name = "verlet-wire"
+version = "0.1.0-alpha"
+dependencies = [
+ "prost",
  "prost-build",
  "protox",
- "thiserror",
  "verlet-core",
 ]
 

@@ -1,26 +1,48 @@
+//! `verlet.v1` declarations, values, frames and journal entries to and from core types.
 use crate::{
-    Error, Stream,
+    BAD, Body, Error, Event, Frame, Note,
     change::{ChangeKind, Checked, Outcome, RecordedWrite},
+    pb::{
+        self,
+        descriptor::{Length as Size, Limits as Range},
+        selector::Step,
+        value::Data,
+    },
 };
 use verlet_core::{
-    CallError, Capability, Catalog, ClockSource, Descriptor, Field, GapReason, Length, Limits,
-    Observed, Sample, ScalarType, Selector, Signature, TargetId, Type, Value, Watch, WatchEvent,
-    WriteEvent,
+    Acquisition, BindingId, CallError, Capability, CapabilityId, Catalog, ClockSource, Descriptor,
+    Field, GapReason, Length, Limits, Observed, Sample, ScalarType, Selector, Signature, Source,
+    TargetId, Type, Value, Watch, WatchEvent, WriteEvent,
 };
 
-/// Generated `verlet.v1` messages.
-#[allow(missing_docs)]
-pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/verlet.v1.rs"));
+/// Declaration and completion status of one subscription.
+#[derive(Clone, Debug)]
+pub struct Stream {
+    /// Target name at capture.
+    pub target: TargetId,
+    /// Parent capability ID.
+    pub id: CapabilityId,
+    /// Parent display path.
+    pub path: String,
+    /// Selected path within the parent.
+    pub selection: Vec<Selector>,
+    /// Actual binding, including automatically resolved routes.
+    pub binding: BindingId,
+    /// Provider.
+    pub source: Source,
+    /// Poll or stream.
+    pub acquisition: Acquisition,
+    /// Domain of the original sample timestamps.
+    pub clock: ClockSource,
+    /// Requested rate.
+    pub rate_hz: u32,
+    /// Selected output with units and constraints.
+    pub descriptor: Descriptor,
+    /// Optional firmware or memory metadata.
+    pub origin_json: Option<String>,
+    /// Recorded terminal failure code and diagnostic.
+    pub failure: Option<(String, String)>,
 }
-pub use pb::{Event, Finish, Frame, event::Body as Note, frame::Body};
-use pb::{
-    descriptor::{Length as Size, Limits as Range},
-    selector::Step,
-    value::Data,
-};
-
-const BAD: Error = Error::Invalid("invalid Verlet declaration or value");
 
 /// Encode a descriptor with its unit, limits and member order.
 pub fn describe(d: &Descriptor) -> pb::Descriptor {
@@ -159,7 +181,7 @@ pub fn start(target: &TargetId, w: &Watch, origin_json: Option<String>) -> Body 
 /// Rejects invalid IDs, rates, descriptors and unknown names.
 pub fn stream(d: pb::Declaration) -> Result<Stream, Error> {
     let output = descriptor(d.output.ok_or(BAD)?)?;
-    let id: verlet_core::CapabilityId = d.capability.parse().map_err(|_| BAD)?;
+    let id: CapabilityId = d.capability.parse().map_err(|_| BAD)?;
     let mut cap = Capability::new(
         id.clone(),
         vec![],

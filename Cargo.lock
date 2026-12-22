@@ -4255,13 +4255,12 @@ dependencies = [
  "ctrlc",
  "getrandom",
  "prost",
- "prost-build",
- "protox",
  "tokio",
  "uuid",
  "verlet-core",
  "verlet-inspect",
  "verlet-recording",
+ "verlet-wire",
  "windows-sys 0.61.2",
 ]
 
@@ -4314,11 +4313,10 @@ version = "0.1.0-alpha"
 dependencies = [
  "mcap",
  "prost",
- "prost-build",
- "protox",
  "tempfile",
  "thiserror 2.0.21",
  "verlet-core",
+ "verlet-wire",
 ]
 
 [[package]]
@@ -4330,6 +4328,16 @@ dependencies = [
  "verlet-recording",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "verlet-wire"
+version = "0.1.0-alpha"
+dependencies = [
+ "prost",
+ "prost-build",
+ "protox",
+ "verlet-core",
 ]
 
 [[package]]

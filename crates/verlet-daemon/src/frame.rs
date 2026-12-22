@@ -5,10 +5,7 @@ use std::io;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Largest request a client may send. A layout of 4,096 signals fits.
-pub const MAX_REQUEST: usize = 1024 * 1024;
-/// Largest message the daemon may send, as for one recorded frame.
-pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub use verlet_wire::session::{MAX_MESSAGE, MAX_REQUEST};
 
 /// `None` at a clean end of the stream, between two frames.
 pub async fn read<M: Message + Default>(

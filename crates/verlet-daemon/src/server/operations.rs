@@ -6,7 +6,7 @@ use verlet_core::{
     CapabilityId, CheckedWrite, Descriptor, Operation, ParameterSnapshot, Session, Value,
     WriteJournal,
 };
-use verlet_recording::wire;
+use verlet_wire as wire;
 
 pub(super) enum Resource {
     Permit,

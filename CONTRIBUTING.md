@@ -34,7 +34,8 @@ stage any fixes that a hook makes.
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
 | [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |
 | [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
-| [verlet-recording](crates/verlet-recording) | MCAP capture, the recording schema and offline replay |
+| [verlet-wire](crates/verlet-wire) | The recording and session Protobuf schemas with their conversions, also for WebAssembly |
+| [verlet-recording](crates/verlet-recording) | MCAP capture and offline replay |
 | [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
 | [verlet-web](crates/verlet-web) | Local MCAP replay in the browser and the WebGPU plot |

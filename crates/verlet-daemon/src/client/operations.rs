@@ -3,7 +3,8 @@ use super::{Client, Error, Inner, Release, Session, pb, reply, request};
 use crate::operations::signature;
 use std::sync::Arc;
 use verlet_core::{CapabilityId, Descriptor, Operation, Value, probe::FirmwareIdentity};
-use verlet_recording::{ChangeKind, wire};
+use verlet_recording::ChangeKind;
+use verlet_wire as wire;
 
 /// Outcome of a checked replacement. A readback failure follows a confirmed write.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +18,19 @@ pub enum CheckedWrite {
         /// A separate verification read, including any failure.
         readback: Result<Value, Error>,
     },
+}
+
+impl From<verlet_core::CheckedWrite> for CheckedWrite {
+    fn from(outcome: verlet_core::CheckedWrite) -> Self {
+        use verlet_core::CheckedWrite as Local;
+        match outcome {
+            Local::Conflict(actual) => Self::Conflict(actual),
+            Local::Unchanged => Self::Unchanged,
+            Local::Applied { readback } => Self::Applied {
+                readback: readback.map_err(Into::into),
+            },
+        }
+    }
 }
 
 struct Resource {

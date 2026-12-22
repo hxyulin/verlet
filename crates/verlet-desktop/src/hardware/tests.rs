@@ -1138,3 +1138,196 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
             .unwrap();
     });
 }
+
+#[path = "../../../verlet-cli/tests/fixtures/rtt/mod.rs"]
+mod rtt_fixture;
+
+fn rtt_setup(serial: &str) -> Setup {
+    let mut s = setup();
+    s.probes[0] = format!("1234:5678:{serial}").parse().unwrap();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-cli/tests/fixtures/rtt/rtt.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    s.rtt = true;
+    s
+}
+
+fn rtt_desk(serial: &str) -> Desk {
+    let req = rtt_setup(serial).request(Action::Console).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    let id = desk
+        .runtime
+        .attach_mock_probe(
+            req.layout().unwrap().with_mock_ram(rtt_fixture::words()),
+            req.board.selector.clone(),
+            req.board.speed,
+            req.board.mode,
+        )
+        .unwrap();
+    desk.accept_probe(Pending::local(desk.runtime.clone(), id).unwrap(), req)
+        .unwrap();
+    desk
+}
+
+fn wait_rtt(desk: &mut Desk, done: impl Fn(&crate::rtt::Console) -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        desk.sync_rtt();
+        let c = desk.active().rtt.as_ref().unwrap();
+        if done(c) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "Console error: {:?}",
+            c.error
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn rtt_address_requires_opt_in_and_matches_the_selected_image() {
+    let mut s = setup();
+    assert!(s.request(Action::Console).is_err());
+    s.rtt = true;
+    assert!(s.request(Action::Console).is_err());
+    s.rtt_address = "0x20000000".into();
+    s.request(Action::Console).unwrap().layout().unwrap();
+    let mut s = rtt_setup("rtt-preflight");
+    assert_eq!(s.console_address().unwrap(), Some(0x20000000));
+    s.rtt_address = "0x20000100".into();
+    assert!(s.request(Action::Console).is_err());
+    s.rtt = false;
+    assert_eq!(s.console_address().unwrap(), None);
+}
+
+#[test]
+fn rtt_local_console_decodes_defmt_and_replays_hex_on_restart() {
+    let mut desk = rtt_desk("rtt-direct");
+    let id = desk.active().work.id;
+    let c = desk.active().rtt.as_mut().unwrap();
+    assert!(!c.running());
+    c.channel = "32".into();
+    desk.toggle_rtt();
+    let c = desk.active().rtt.as_mut().unwrap();
+    assert!(!c.running() && c.error.is_some());
+    c.channel = "0".into();
+    desk.toggle_rtt();
+    wait_rtt(&mut desk, |c| c.bytes == 4);
+    assert_eq!(
+        desk.active().rtt.as_ref().unwrap().copy_text(),
+        "INFO speed=42\n"
+    );
+    desk.toggle_rtt();
+    wait_rtt(&mut desk, |c| !c.running());
+    desk.active().rtt.as_mut().unwrap().format = crate::rtt::Format::Hex;
+    desk.toggle_rtt();
+    wait_rtt(&mut desk, |c| c.bytes == 4);
+    desk.disconnect(id);
+    wait_rtt(&mut desk, |c| !c.running());
+    assert_eq!(
+        desk.active().rtt.as_ref().unwrap().copy_text(),
+        "00000000  00 2a 7b 00\n"
+    );
+}
+
+#[test]
+fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
+    use verlet_daemon::{Access, Attach};
+    crate::tests::service::with_probe_ram(rtt_fixture::words(), |cli, desktop| {
+        let req = rtt_setup("rtt-joined").request(Action::Console).unwrap();
+        let target = Attach::Swd(req.board.swd(vec![]).unwrap());
+        let attached = cli
+            .attach_rtt(target, Access::User, true, req.board.rtt.unwrap())
+            .unwrap();
+        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(session).unwrap();
+        let c = desk.active().rtt.as_mut().unwrap();
+        c.channel = "1".into();
+        desk.toggle_rtt();
+        wait_rtt(&mut desk, |c| c.bytes == 3);
+        assert_eq!(desk.active().rtt.as_ref().unwrap().copy_text(), "ok\n");
+        desk.disconnect(SessionId::Service(attached.id));
+        wait_rtt(&mut desk, |c| !c.running());
+        let other = cli.open(attached.id).unwrap();
+        assert_eq!(other.read_rtt(1, 0).unwrap().bytes, b"ok\n");
+    });
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_rtt_console() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let size = [1180, 780];
+    let mut desk = rtt_desk("rtt-render");
+    let mut setup = rtt_setup("rtt-controls");
+    setup.rtt = false;
+    desk.setup = Some(setup);
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.click("enable-rtt").unwrap());
+    crate::tests::frame(&mut ui, "rtt-setup", size);
+    assert!(ui.element("rtt-only").unwrap().is_some());
+    assert!(ui.click("cancel-probe").unwrap());
+    assert!(ui.click("rtt-start").unwrap());
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |desk, _| wait_rtt(desk, |c| c.bytes == 4)));
+    crate::tests::frame(&mut ui, "rtt", size);
+    assert!(ui.click("rtt-freeze").unwrap());
+    assert!(ui.read(|d| d.tabs[0].rtt.as_ref().unwrap().frozen));
+    assert!(ui.click("rtt-clear").unwrap());
+    assert!(ui.read(|d| d.tabs[0].rtt.as_ref().unwrap().copy_text().is_empty()));
+    assert!(ui.click("rtt-start").unwrap());
+}
+
+#[test]
+fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
+    crate::tests::service::with_probe_ram(rtt_fixture::words(), |cli, desktop| {
+        let mut s = rtt_setup("rtt-private");
+        s.service = true;
+        s.manual = true;
+        s.address = "0x20000028".into();
+        s.ty = MemoryType::U32;
+        s.name = "cursor".into();
+        let req = s.request(Action::Plot(None)).unwrap();
+        let pending = req
+            .board
+            .attach_with(desktop, &req.signals(), false)
+            .unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, req).unwrap();
+        assert!(cli.sessions().unwrap().is_empty());
+        assert!(
+            desk.active()
+                .work
+                .charts
+                .document
+                .dock
+                .visible(crate::docking::Panel::Watches)
+        );
+        until(&mut desk, |w| w.rows[0].live.total > 0);
+        desk.toggle_rtt();
+        wait_rtt(&mut desk, |c| c.bytes == 4);
+        until(&mut desk, |w| {
+            w.rows[0]
+                .live
+                .events
+                .iter()
+                .any(|e| matches!(e, WatchEvent::Sample(s) if s.value == Value::U32(4)))
+        });
+        desk.toggle_rtt();
+        wait_rtt(&mut desk, |c| !c.running());
+        assert_eq!(
+            desk.active().rtt.as_ref().unwrap().copy_text(),
+            "INFO speed=42\n"
+        );
+    });
+}

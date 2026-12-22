@@ -342,6 +342,7 @@ pub fn entries(
 
 pub fn status(session: &verlet_core::Session) -> pb::SessionStatus {
     pb::SessionStatus {
+        rtt_address: session.rtt_address(),
         probe: session.probe_diagnostics().map(diagnostics),
         firmware: session.firmware_status().map(firmware_status),
         link: session.link_status().map(link_status),

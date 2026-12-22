@@ -10,14 +10,46 @@ operation and what is missing when it cannot.
 | Target | The board or core being inspected | An STM32H723 running motor control |
 | Device | Hardware or service the host discovers | A debug probe, a USB peripheral or a TCP service |
 | Interface | A function exposed by a device | A probe's debug interface or its virtual serial port |
-| Transport | Carries data between host and target | RTT over SWD or direct USB bulk transfers |
+| Transport | Carries data between host and target | SWD through a probe or USART through a serial port |
 | Session | Owns connections and schedules requests | A desktop plot and CLI recording share a probe |
 | Capability | Something a client can use | Watch motor speed in rad/s |
-| Binding | One way to perform an operation | Poll a symbol via SWD or subscribe over RTT |
+| Binding | One way to perform an operation | Poll a symbol via SWD or subscribe through the serial runtime |
 | Provider | Supplies capability descriptions and bindings | A DWARF reader or a serial decoder |
 
 One target may be reachable through several devices. Moving a probe to another board must
 invalidate the previous target's bindings and write permissions.
+
+## Session capability map
+
+The [CLI catalog](guide.md#use-the-cli-from-a-script) lists typed capabilities
+and their operation bindings. Other features live on the session. For
+example, a session can have an empty catalog and still provide RTT logs.
+
+| What can I use? | Current route | How the client finds it |
+| --- | --- | --- |
+| Signals and parameters | Probe memory, serial runtime or mock, depending on the operation | `Session::discovery()` lists descriptors and bindings. Check read, subscribe and write separately. |
+| [RTT console](desktop.md#read-an-rtt-console) | Probe → SWD → RTT up channel | `SessionStatus::rtt_address` reports opt-in. The first read checks the channel and can advance its read offset in RAM. |
+| [Task trace](desktop.md#inspect-tasks) | Serial → Verlet runtime | The first trace request checks profiler support. The daemon allows one reader per session. |
+| [Probe diagnostics](probe-rs.md) | Probe → SWD | Session status reports transfer statistics and the probe clock. |
+| [Serial diagnostics](guide.md#connect-over-serial) | Serial → Verlet runtime | Session status reports the negotiated link and counters. |
+
+RTT is the only console today. The worker keeps one byte history per up
+channel. Readers choose text, hex or `defmt` independently. Only `defmt`
+needs a matching ELF to decode the bytes.
+
+USART can carry different protocols. **Connect → Serial** sends binary
+Verlet requests, so it needs a port running the firmware runtime. A future
+raw serial console should open in receive mode without sending a handshake.
+Give one session owner exclusive access to the port in either mode.
+
+### Proposed discovery view
+
+Combine the existing catalog and session status in one view for desktop,
+CLI and MCP. Keep the typed catalog intact. For each action show its route,
+availability, reason and any side effects. For example, an RTT-enabled
+session can report the address while channel availability remains unknown.
+Listing channels must never drain a buffer. A missing decoder should block
+only that view. Sending bytes needs its own operation and permission.
 
 ## One tree, multiple bindings
 
@@ -25,6 +57,8 @@ The tree groups capabilities for people. Each declared capability has a stable, 
 path, a schema and operations. A binding says how to perform one operation, what it requires
 and which source declared it. The same ID can have several bindings. Matching labels alone
 never establish equivalence.
+
+This design example includes proposed serial console and SWO support.
 
 ```text
 stm32h723

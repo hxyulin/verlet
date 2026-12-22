@@ -233,6 +233,23 @@ impl Session {
             .filter(|s| s.health == Health::Matched)?
             .observed
     }
+    pub fn rtt_address(&self) -> Option<u64> {
+        match self {
+            Self::Local(s) => s.rtt_address(),
+            Self::Service(s) => s.status().rtt_address,
+        }
+    }
+
+    pub fn read_rtt(&self, channel: u32, cursor: u64) -> Result<core::probe::RttChunk, String> {
+        match self {
+            Self::Local(s) => s.read_rtt(channel, cursor).map_err(|e| e.to_string()),
+            Self::Service(s) => s
+                .handle
+                .read_rtt(channel, cursor)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn probe_diagnostics(&self) -> Option<ProbeDiagnostics> {
         match self {
             Self::Local(s) => s.probe_diagnostics(),

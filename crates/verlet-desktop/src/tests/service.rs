@@ -6,9 +6,13 @@ use crate::{
 use verlet_daemon::{Access, Attach, Client, Endpoint, RecordingState, Server, Stop};
 
 pub(crate) fn with_service(test: impl FnOnce(Client, Client)) {
+    with_probe_ram(Vec::new(), test);
+}
+
+pub(crate) fn with_probe_ram(words: Vec<(u64, u32)>, test: impl FnOnce(Client, Client)) {
     let endpoint = Endpoint::named(format!("desktop-{}", verlet_daemon::Uuid::new_v4()));
     let server = Server::new(Default::default());
-    server.use_fake_probes();
+    server.use_fake_probes_with_ram(words);
     let stop = Stop::default();
     let worker = {
         let endpoint = endpoint.clone();

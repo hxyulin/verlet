@@ -12,6 +12,7 @@ description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]
 mock = []
+console = ["dep:defmt-decoder"]
 elf = ["dep:verlet-firmware", "dep:serde", "dep:serde_json", "dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
 probe-rs = ["dep:verlet-firmware", "dep:probe-rs", "dep:probe-rs-target"]
 # The host side of the firmware runtime, over any byte pipe.
@@ -22,6 +23,7 @@ serial = ["link", "dep:serialport"]
 probe-rs-batch = ["probe-rs"]
 
 [dependencies]
+defmt-decoder = { version = "1.2", optional = true }
 verlet-firmware = { workspace = true, optional = true }
 verlet-trace = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

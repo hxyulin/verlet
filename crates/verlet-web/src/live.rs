@@ -1317,6 +1317,7 @@ mod tests {
             missed: 0,
         };
         let status = pb::SessionStatus {
+            rtt_address: None,
             link: None,
             probe: Some(pb::ProbeDiagnostics {
                 sources: vec![

@@ -5,6 +5,7 @@ pub(crate) use style::themes;
 use style::{ink, trace_ink};
 mod charts;
 mod hardware;
+mod rtt;
 mod symbols;
 mod tasks;
 pub(crate) use charts::{Editor, Inspection};
@@ -411,7 +412,7 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
                     .fill_height()
                     .scroll_y()
                     .child(content.min_height(265.)),
-                Panel::Watches => content,
+                Panel::Watches | Panel::Rtt => content,
             }
         } else {
             column()
@@ -816,6 +817,7 @@ impl View for Desk {
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
                 Panel::Watches => tab.table(cx),
+                Panel::Rtt => tab.rtt_view(cx),
             });
             let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));
             body = match &tab.tasks {

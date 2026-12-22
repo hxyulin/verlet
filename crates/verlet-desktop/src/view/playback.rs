@@ -43,7 +43,9 @@ impl Playback {
                     line().gap(4.).child(heading("Replay")),
                     changes,
                 ),
-                Panel::Watches => unreachable!("replay layouts only contain Browser and Analysis"),
+                Panel::Watches | Panel::Rtt => {
+                    unreachable!("replay layouts only contain Browser and Analysis")
+                }
             });
             content = match tasks {
                 Some(_) => content.child(grow(column().fill_width()).child(dock)),

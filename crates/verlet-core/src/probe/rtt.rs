@@ -41,6 +41,11 @@ impl ProbeMemory {
 }
 
 impl Session {
+    /// Configured RTT control block, without reading target RAM.
+    pub fn rtt_address(&self) -> Option<u64> {
+        self.probe.as_ref()?.rtt
+    }
+
     /// Poll one RTT up channel, starting at byte zero for a new reader.
     /// A poll at the tail may consume up to 512 target bytes. Readers of
     /// the same channel share the last 64 KiB and advance independently.
@@ -49,7 +54,7 @@ impl Session {
     /// Requires a managed probe configured with [`ProbeMemory::with_rtt`].
     /// Invalid or changed control blocks and transfer failures stop the read.
     pub fn read_rtt(&self, channel: u32, cursor: u64) -> Result<RttChunk, Error> {
-        if self.probe.as_ref().and_then(|p| p.rtt).is_none() {
+        if self.rtt_address().is_none() {
             return Err(Error::InvalidMetadata(
                 "RTT disabled; attach the probe with --rtt",
             ));

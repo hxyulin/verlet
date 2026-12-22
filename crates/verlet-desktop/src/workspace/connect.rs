@@ -9,7 +9,7 @@ use rxui::Context;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
     MAX_RATE_HZ, Runtime,
-    probe::{MemorySignal, ProbeEntry, ProbeLayout, ProbeMemory},
+    probe::{MemorySignal, ProbeEntry, ProbeLayout},
 };
 
 pub(super) enum Connection {
@@ -103,7 +103,9 @@ impl Bench {
 impl Batch {
     pub(super) fn layout(&self) -> Result<ProbeLayout, String> {
         let chip = &self.board.chip;
-        let layout = ProbeMemory::new(chip)
+        let layout = self
+            .board
+            .memory()
             .and_then(|memory| memory.layout_entries(chip.parse()?, self.signals.clone()))
             .map_err(|e| e.to_string())?;
         for (s, skip) in self.loaded.file.signals.values().zip(&self.skipped) {
@@ -157,6 +159,11 @@ impl Desk {
     pub fn choose_bench_probe(&mut self, cx: &mut Context<'_, Self>) {
         let Some(bench) = self.bench() else { return };
         self.setup = Some(Setup {
+            // Multiple images may describe different RTT control blocks.
+            image: match bench.images.len() {
+                1 => bench.images[0].as_ref().ok().cloned(),
+                _ => None,
+            },
             restore: Some(Restore {
                 token: bench.token.clone(),
                 ready: bench.count(),
@@ -181,6 +188,7 @@ impl Desk {
             })
             .ok_or("Workspace closed")?;
         let board = Board {
+            rtt: setup.console_address()?,
             chip: setup.chip.clone(),
             selector: setup
                 .selected

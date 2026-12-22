@@ -248,7 +248,39 @@ impl Setup {
         if self.service {
             ownership = ownership.child(small("Private to this desktop"));
         }
+        ownership = ownership.child(
+            toggle("RTT", self.rtt)
+                .key("enable-rtt")
+                .accessibility_label("Allow RTT console reads to advance the read offset in RAM")
+                .on_click(cx.listener(|app, _, _| {
+                    let setup = app.setup.as_mut().unwrap();
+                    setup.rtt = !setup.rtt;
+                    setup.error = None;
+                })),
+        );
         body = body.child(ownership);
+        if self.rtt {
+            let symbol = self
+                .image
+                .as_ref()
+                .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
+            let hint = symbol.map(|address| format!("_SEGGER_RTT · {address:#010x}"));
+            let address = self
+                .input(
+                    cx,
+                    "rtt-address",
+                    "RTT control block address",
+                    |s| &mut s.rtt_address,
+                    &self.rtt_address,
+                )
+                .placeholder(hint.unwrap_or_else(|| "RTT address or open ELF".into()));
+            body = body.child(
+                line()
+                    .fill_width()
+                    .child(grow(address))
+                    .child(small("Reading advances the cursor in RAM").color(C::Warning)),
+            );
+        }
         if self.mode == AttachMode::Debug {
             body = body.child(
                 small("Debug can halt the CPU and clear breakpoints on connect and disconnect.")
@@ -623,6 +655,14 @@ impl Setup {
                         },
                     )
                     .child(spacer())
+                    .children(self.console_only().then(|| {
+                        quiet("Console only")
+                            .key("rtt-only")
+                            .disabled(self.selected.is_none())
+                            .on_click(
+                                cx.listener(|app, _, cx| app.submit_probe(Action::Console, cx)),
+                            )
+                    }))
                     .child(if bulk && !collapsed {
                         quiet(format!("Watch {n}"))
                             .key("watch-fields")

@@ -17,9 +17,25 @@ use crate::charts::{ChartId, SignalId, Source};
 pub struct Image {
     pub path: PathBuf,
     index: Arc<ElfIndex>,
+    pub rtt: Result<Option<u64>, String>,
+    pub defmt: Result<Option<Arc<verlet_core::console::Table>>, String>,
 }
 
 impl Image {
+    pub fn check_rtt(
+        &self,
+        address: u64,
+        expected: Option<verlet_core::Identity>,
+    ) -> Result<(), String> {
+        if self.rtt.clone()?.is_some_and(|a| a != address) {
+            return Err("ELF control block differs from the RTT session".to_owned());
+        }
+        if expected.is_some() && expected != self.index.artifact().identity() {
+            return Err("ELF does not match the session firmware".to_owned());
+        }
+        Ok(())
+    }
+
     pub fn requires_identity(&self) -> bool {
         self.index.artifact().identity().is_some()
     }
@@ -34,13 +50,24 @@ impl Image {
     }
 
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
-        let index = Arc::new(ElfIndex::open(&path).map_err(|e| e.to_string())?);
-        Ok(Self { path, index })
+        let bytes = verlet_core::elf::read_image(&path).map_err(|e| e.to_string())?;
+        let index = Arc::new(ElfIndex::from_bytes(&bytes).map_err(|e| e.to_string())?);
+        // Resolve symbols and the format table from the same snapshot, even
+        // if a build replaces the file before the user opens the console.
+        let rtt = verlet_core::elf::rtt_address(&bytes).map_err(|e| e.to_string());
+        let defmt = verlet_core::console::Table::parse(&bytes).map(|t| t.map(Arc::new));
+        Ok(Self {
+            path,
+            index,
+            rtt,
+            defmt,
+        })
     }
 }
 
 #[derive(Clone)]
 pub struct Board {
+    pub rtt: Option<u64>,
     pub chip: String,
     pub selector: ProbeSelector,
     pub mode: AttachMode,
@@ -63,6 +90,8 @@ pub enum ConnectionPage {
 }
 
 pub struct Setup {
+    pub rtt: bool,
+    pub rtt_address: String,
     pub page: ConnectionPage,
     pub port: String,
     pub baud: String,
@@ -99,6 +128,8 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            rtt: false,
+            rtt_address: String::new(),
             page: ConnectionPage::Swd,
             port: String::new(),
             baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
@@ -175,12 +206,49 @@ impl Setup {
         self.probes = probes;
     }
 
+    // With a firmware identity the probe worker needs a signal declaration
+    // to install its boot monitor. Use the catalog or a field in that case.
+    pub fn console_only(&self) -> bool {
+        self.rtt
+            && self.session.is_none()
+            && self.restore.is_none()
+            && self.rebind.is_none()
+            && !self.image.as_ref().is_some_and(|i| i.requires_identity())
+    }
+
+    pub fn console_address(&self) -> Result<Option<u64>, String> {
+        if !self.rtt {
+            return Ok(None);
+        }
+        let symbol = self
+            .image
+            .as_ref()
+            .map(|i| i.rtt.clone())
+            .transpose()?
+            .flatten();
+        if self.rtt_address.trim().is_empty() {
+            return symbol.map(Some).ok_or_else(|| {
+                "Open an ELF containing _SEGGER_RTT or enter its RAM address".into()
+            });
+        }
+        let address = parse_address(&self.rtt_address)?;
+        if symbol.is_some_and(|s| s != address) {
+            return Err("RTT address differs from _SEGGER_RTT in the selected ELF".into());
+        }
+        Ok(Some(address))
+    }
+
     fn request(&self, action: Action) -> Result<Request, String> {
         if self.service && matches!(action, Action::EditRam) {
             return Err("Direct RAM editing requires a local connection".into());
         }
+        let rtt = self.console_address()?;
         let mut items = Vec::new();
-        if matches!(action, Action::Firmware) {
+        if matches!(action, Action::Console) {
+            if !self.console_only() {
+                return Err("Enable RTT on a new connection".into());
+            }
+        } else if matches!(action, Action::Firmware) {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
             for cap in image.firmware()? {
                 let Some(entry) = cap.probe_entry() else {
@@ -241,7 +309,7 @@ impl Setup {
                 items.push(item);
             }
         }
-        if items.is_empty() {
+        if items.is_empty() && !matches!(action, Action::Console) {
             return Err("Select at least one readable field".into());
         }
         let selector = self
@@ -258,6 +326,7 @@ impl Setup {
             items,
             action,
             board: Board {
+                rtt,
                 chip,
                 selector,
                 mode: self.mode,
@@ -271,6 +340,7 @@ impl Setup {
 
 #[derive(Clone, Copy)]
 pub enum Action {
+    Console,
     Firmware,
     EditRam,
     Watch,
@@ -411,6 +481,14 @@ fn memory<'a>(
 }
 
 impl Board {
+    pub fn memory(&self) -> Result<ProbeMemory, verlet_core::Error> {
+        let memory = ProbeMemory::new(&self.chip)?;
+        match self.rtt {
+            Some(address) => memory.with_rtt(address),
+            None => Ok(memory),
+        }
+    }
+
     fn swd<T>(&self, signals: Vec<T>) -> Result<verlet_daemon::Swd<T>, String> {
         Ok(verlet_daemon::Swd {
             target: self
@@ -468,9 +546,11 @@ impl Board {
                 None => Attach::Swd(swd),
             }
         };
-        let attached = client
-            .attach(target, Access::Private, false)
-            .map_err(|e| e.to_string())?;
+        let attached = match self.rtt {
+            Some(address) => client.attach_rtt(target, Access::Private, false, address),
+            None => client.attach(target, Access::Private, false),
+        }
+        .map_err(|e| e.to_string())?;
         let session = crate::session::Remote::open(client, attached.id, true)?;
         Ok(Pending {
             session,
@@ -512,7 +592,9 @@ impl Request {
 
     fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
         let chip = &self.board.chip;
-        let layout = ProbeMemory::new(chip)
+        let layout = self
+            .board
+            .memory()
             .and_then(|m| m.layout_entries(chip.parse()?, self.signals()))
             .map_err(|e| e.to_string())?;
         if !self.action.watches() {

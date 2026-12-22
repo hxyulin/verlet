@@ -25,7 +25,7 @@ verlet-daemon.workspace = true
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-ui = { workspace = true, features = ["inspect"] }
-verlet-core = { workspace = true, features = ["probe-rs-batch", "elf", "serial"] }
+verlet-core = { workspace = true, features = ["probe-rs-batch", "elf", "serial", "console"] }
 rxui = { workspace = true, features = ["native-dialogs"] }
 sha2 = "0.10"
 serde.workspace = true

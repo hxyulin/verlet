@@ -58,7 +58,7 @@ part of the [hardware plan](#implementation-order).
 | Session binding | `verlet_core::link::attach` | Done. Each exposed ID gets a `runtime` binding with the target clock |
 | CLI, desktop, daemon, MCAP | [Serial guide](guide.md#connect-over-serial) | One daemon session owns the port |
 | `verlet-embassy` | [Crate example](../crates/verlet-embassy/src/lib.rs) | USART task with split async receive and transmit |
-| RTT console | [CLI and daemon](guide.md#read-an-rtt-console) | Up channels, text, raw bytes and defmt |
+| RTT console | [CLI and daemon](guide.md#read-an-rtt-console), [desktop](desktop.md#read-an-rtt-console) | Up channels, text, raw bytes and defmt |
 | USB, bidirectional RTT runtime, CAN adapter | | Not implemented |
 
 Run the firmware and host tests together.
@@ -934,8 +934,9 @@ through [MEM-AP without a core](probe-rs.md#breakpoint-preservation), so
 [its ring reader](../crates/verlet-core/src/probe/rtt.rs) uses probe-rs
 for memory transfers and manages the cursors itself.
 
-1. Resolve `_SEGGER_RTT` from the ELF or supply an explicit address. Only
-   `verlet rtt` and `attach --rtt` opt in to cursor stores.
+1. Resolve `_SEGGER_RTT` from the ELF or supply an explicit address. Use
+   `verlet rtt`, `attach --rtt` or [enable RTT on desktop](desktop.md#read-an-rtt-console)
+   to allow cursor stores. The desktop starts reading when you choose **Start**.
 2. Check the signature, channel counts, descriptor span, selected buffer
    and offsets against the chip's writable RAM. Channel 0 combines header
    and descriptor in one block read. A name pointer is never dereferenced.
@@ -943,7 +944,7 @@ for memory transfers and manages the cursors itself.
    Recheck the descriptor, unread extent and any monitored boot identity.
    Flush one aligned store to the read offset. Never retry an uncertain store.
 4. Serve other readers from [bounded history](daemon.md). Each drain uses
-   one request turn, alternating with due RAM polls. Empty CLI polls wait
+   one request turn, alternating with due RAM polls. Empty console polls wait
    5 ms. No background drain runs without readers.
 
 The console leaves flags and down channels unchanged. For the proposed

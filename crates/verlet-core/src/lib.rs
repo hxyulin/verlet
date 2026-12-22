@@ -65,6 +65,8 @@ macro_rules! wire_names {
 mod binding;
 mod capability;
 mod catalog;
+#[cfg(feature = "console")]
+pub mod console;
 #[cfg(feature = "mock")]
 pub mod demo;
 #[cfg(feature = "elf")]

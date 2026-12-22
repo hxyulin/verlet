@@ -2656,7 +2656,6 @@ version = "0.1.0-alpha"
 dependencies = [
  "clap",
  "ctrlc",
- "defmt-decoder",
  "futures-util",
  "getrandom",
  "httparse",
@@ -2677,6 +2676,7 @@ name = "verlet-core"
 version = "0.1.0-alpha"
 dependencies = [
  "cpp_demangle",
+ "defmt-decoder",
  "gimli 0.34.1",
  "object 0.40.0",
  "probe-rs",

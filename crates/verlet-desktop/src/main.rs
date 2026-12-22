@@ -17,6 +17,7 @@ mod rig;
 mod scope;
 mod session;
 use session::{Session, SessionId};
+mod rtt;
 mod sharing;
 mod states;
 mod tasks;
@@ -150,13 +151,25 @@ struct Tab {
     error: Option<String>,
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
+    rtt: Option<rtt::Console>,
 }
 
 impl Tab {
     fn new(session: impl Into<Session>, pump: &Pump) -> Result<Self, String> {
         Ok(Self::from_workspace(Workspace::new(session, pump)?))
     }
-    fn from_workspace(work: Workspace) -> Self {
+    fn from_workspace(mut work: Workspace) -> Self {
+        let rtt = work.session.rtt_address().map(|address| {
+            rtt::Console::new(
+                address,
+                work.board.as_ref().and_then(|b| b.image.as_deref()),
+                work.session.firmware_status().map(|s| s.expected),
+            )
+        });
+        work.charts
+            .document
+            .dock
+            .set_rtt(rtt.is_some(), work.nodes.is_empty());
         let mut tab = Self {
             parameters: parameters::Panel::new(&work.session),
             symbols: None,
@@ -175,6 +188,7 @@ impl Tab {
             read_task: None,
             error: None,
             tasks: None,
+            rtt,
         };
         if let Some(row) = tab.work.rows.first() {
             tab.select(row.node);
@@ -478,6 +492,9 @@ impl Desk {
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
+            if let Some(console) = &mut tab.rtt {
+                console.stop();
+            }
             if let Some(trace) = &mut tab.tasks {
                 trace.stop();
             }
@@ -553,6 +570,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     desk.inspect_requests();
                     desk.sync_parameters();
                     desk.sync_tasks();
+                    desk.sync_rtt();
                 });
             }
         })

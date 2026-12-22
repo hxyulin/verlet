@@ -792,6 +792,8 @@ fn locate(
 /// Cached data from the session owner. Every field is absent for a demo.
 #[derive(Clone, Debug)]
 pub struct SessionStatus {
+    /// Control block selected by the owner, if RTT was enabled.
+    pub rtt_address: Option<u64>,
     /// Transfer statistics and actual clock.
     pub probe: Option<verlet_core::probe::ProbeDiagnostics>,
     /// Most recent identity check.
@@ -913,6 +915,7 @@ impl Session {
             return Err(Error::malformed());
         };
         Ok(SessionStatus {
+            rtt_address: s.rtt_address,
             probe: s.probe.map(convert::parse_diagnostics).transpose()?,
             firmware: s.firmware.map(convert::parse_status).transpose()?,
             link: s.link.map(convert::parse_link_status).transpose()?,

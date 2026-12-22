@@ -22,7 +22,7 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
 | What crosses the socket | Attach, open, catalog, read, watch, write, journal, RTT reads and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
-| Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The RTT console also uses the daemon. |
+| Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The CLI uses the daemon for RTT. The desktop can read RTT directly or through the daemon. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
 
 ## Two protocols, two owners
@@ -330,7 +330,9 @@ queue cannot delay a reply. No queue grows without a bound.
   field stays empty so older daemons reject the declaration.
 - `Client::attach_rtt` adds a control block address to an SWD attachment.
   Its separate wire target prevents older daemons from silently ignoring
-  the request. Call `Session::read_rtt(channel, cursor)` starting at zero,
+  the request. The desktop checks `SessionStatus::rtt_address` to offer
+  the console when joining a session. An absent address leaves it hidden.
+  Call `Session::read_rtt(channel, cursor)` starting at zero,
   then advance to `chunk.offset + chunk.bytes.len() as u64`. An empty
   chunk means the reader is caught up. An offset above the request marks
   expired history. The probe worker retains 64 KiB per active up channel

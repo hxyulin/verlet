@@ -40,6 +40,7 @@ fn desk() -> Desk {
 
 fn board(serial: &str) -> Board {
     Board {
+        rtt: None,
         chip: "STM32H723VG".into(),
         selector: format!("1234:5678:{serial}").parse().unwrap(),
         speed: SwdSpeed::Khz(4000.try_into().unwrap()),

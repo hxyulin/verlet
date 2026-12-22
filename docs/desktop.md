@@ -75,6 +75,32 @@ The panel shows driver and batching status, payload throughput, host read
 busy time and effective versus requested Hz for each shared watch. Click
 the clock again to collapse it. Watches and recording continue throughout.
 
+## Read an RTT console
+
+In **Connect → SWD**, enable **RTT** and open the running firmware ELF.
+Verlet uses its `_SEGGER_RTT` symbol. If the symbol is absent, enter the
+control block address in RAM. The [firmware must initialize RTT](guide.md#read-an-rtt-console).
+
+Load the SDK catalog or select fields as usual. The **RTT** tab appears
+beside **Watches**. For a plain image without a build identity, choose
+**Console only** to open RTT in the main pane without selecting any signals.
+You can also [join a CLI session](#share-a-probe-with-the-cli) created with
+`verlet attach --rtt`. An existing attachment without RTT needs a reconnect.
+
+1. Select an up channel and **Text**, **Hex** or **defmt**. The desktop
+   selects defmt when it finds a format table. On a joined session, choose
+   **defmt → ELF…** to supply the matching file locally.
+2. Choose **Start**. The probe owner advances the channel's read offset in
+   target RAM. It leaves channel modes and down channels alone. Each reader
+   starts at the oldest byte still in the session's 64 KiB channel history.
+3. **Freeze** holds the display while reads continue. **Stop** ends this
+   reader. The panel keeps the newest 2,048 lines, newest first. **Copy**
+   puts them on the clipboard in time order. **Clear** empties the display.
+
+The workspace remembers panel placement. Enable RTT again when reconnecting.
+MCAP recordings omit RTT output. To save the byte stream, use
+[the CLI's raw output](guide.md#read-an-rtt-console).
+
 ## Share a probe with the CLI
 
 By default the desktop opens the probe itself. **Connect → SWD → Use the Verlet service**
@@ -332,7 +358,7 @@ measurement rules and exclusions.
 
 ## Arrange panels
 
-Drag a **Browser**, **Analysis** or **Watches** tab by its title. Drop on the
+Drag a **Browser**, **Analysis**, **Watches** or **RTT** tab by its title. Drop on the
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
 Press Escape during a drag to cancel. The session bar stays above the panels.

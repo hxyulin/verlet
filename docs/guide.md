@@ -228,7 +228,8 @@ Omit `--unit` when the unit is unknown.
 
 ## Read an RTT console
 
-Build the CLI from this checkout. Firmware must initialize a SEGGER RTT
+Use the [desktop RTT tab](desktop.md#read-an-rtt-console) or build the CLI
+from this checkout. Firmware must initialize a SEGGER RTT
 control block in probe-visible RAM. For Rust firmware, calling
 `rtt_target::rtt_init_defmt!(rtt_target::ChannelMode::NoBlockSkip, 1024);`
 at startup creates a nonblocking defmt channel. Linking the logger alone

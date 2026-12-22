@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
-use defmt_decoder::{DecodeError, StreamDecoder, Table};
 use serde_json::json;
+use verlet_core::console::{Decoder, Table, Text};
 use verlet_daemon::{Access, SessionId};
 
 use super::{Cli, CliError, Command, INTERRUPTED, hardware, install_interrupt_handler, service};
@@ -86,7 +86,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         let bytes = image.ok_or(CliError::Arguments("defmt requires the matching --elf"))?;
         Some(
             Table::parse(bytes)
-                .map_err(|e| CliError::Rtt(format!("invalid defmt table: {e}")))?
+                .map_err(CliError::Rtt)?
                 .ok_or(CliError::Arguments("no defmt table in this ELF"))?,
         )
     } else {
@@ -155,20 +155,16 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
 
 struct Output<'a> {
     args: &'a Console,
-    decoder: Option<Box<dyn StreamDecoder + Send + Sync + 'a>>,
-    recover: bool,
-    pending: usize,
-    utf8: Vec<u8>,
+    decoder: Option<Decoder<'a>>,
+    utf8: Text,
 }
 
 impl<'a> Output<'a> {
     fn new(args: &'a Console, table: Option<&'a Table>) -> Self {
         Self {
             args,
-            decoder: table.map(Table::new_stream_decoder),
-            recover: table.is_some_and(|t| t.encoding().can_recover()),
-            pending: 0,
-            utf8: Vec::new(),
+            decoder: table.map(Table::decoder),
+            utf8: Text::default(),
         }
     }
 
@@ -182,72 +178,38 @@ impl<'a> Output<'a> {
             )?,
             Format::Raw => out.write_all(bytes)?,
             Format::Text => {
-                let offset = offset - self.utf8.len() as u64;
-                self.utf8.extend_from_slice(bytes);
-                let mut len = self.utf8.len();
-                if let Some(last) = self.utf8.utf8_chunks().last()
-                    && !last.invalid().is_empty()
-                    && std::str::from_utf8(last.invalid()).is_err_and(|e| e.error_len().is_none())
-                {
-                    len -= last.invalid().len();
-                }
-                self.text(out, offset, len)?;
+                let offset = offset - self.utf8.pending() as u64;
+                let text = self.utf8.push(bytes);
+                self.text(out, offset, &text)?;
             }
             Format::Defmt => {
                 let decoder = self.decoder.as_mut().expect("defmt preflight");
-                self.pending += bytes.len();
-                decoder.received(bytes);
-                loop {
-                    match decoder.decode() {
-                        Ok(frame) => {
-                            if self.args.jsonl {
-                                writeln!(
-                                    out,
-                                    "{}",
-                                    json!({
-                                        "channel": channel,
-                                        "level": frame.level().map(|l| l.as_str()),
-                                        "timestamp": frame.display_timestamp().map(|t| t.to_string()),
-                                        "message": frame.display_message().to_string(),
-                                    })
-                                )?;
-                            } else {
-                                writeln!(out, "{}", frame.display(false))?;
-                            }
-                        }
-                        Err(DecodeError::UnexpectedEof) => break,
-                        Err(DecodeError::Malformed) if self.recover => {
-                            if self.args.jsonl {
-                                writeln!(
-                                    out,
-                                    "{}",
-                                    json!({"channel": channel, "error": "malformed_defmt_frame"})
-                                )?;
-                            } else {
-                                writeln!(out, "[malformed defmt frame]")?;
-                            }
-                        }
-                        Err(DecodeError::Malformed) => {
-                            return Err(CliError::Rtt(
-                                "malformed raw defmt frame; cannot resynchronize".into(),
-                            ));
-                        }
+                for frame in decoder.push(bytes) {
+                    match (self.args.jsonl, frame.map_err(CliError::Rtt)?) {
+                        (false, Some(log)) => writeln!(out, "{log}")?,
+                        (false, None) => writeln!(out, "[malformed defmt frame]")?,
+                        (true, Some(log)) => writeln!(
+                            out,
+                            "{}",
+                            json!({
+                                "channel": channel, "level": log.level,
+                                "timestamp": log.timestamp, "message": log.message,
+                            })
+                        )?,
+                        (true, None) => writeln!(
+                            out,
+                            "{}",
+                            json!({"channel": channel, "error": "malformed_defmt_frame"})
+                        )?,
                     }
-                    self.pending = bytes.len();
-                }
-                if self.pending > 1024 * 1024 {
-                    return Err(CliError::Rtt(
-                        "no complete defmt frame in 1 MiB; check channel and ELF".into(),
-                    ));
                 }
             }
         }
         Ok(())
     }
 
-    fn text(&mut self, out: &mut impl Write, offset: u64, len: usize) -> Result<(), CliError> {
-        if len != 0 {
-            let text = String::from_utf8_lossy(&self.utf8[..len]);
+    fn text(&self, out: &mut impl Write, offset: u64, text: &str) -> Result<(), CliError> {
+        if !text.is_empty() {
             if self.args.jsonl {
                 writeln!(
                     out,
@@ -257,14 +219,14 @@ impl<'a> Output<'a> {
             } else {
                 write!(out, "{text}")?;
             }
-            self.utf8.drain(..len);
         }
         Ok(())
     }
 
     fn finish(&mut self, out: &mut impl Write, cursor: u64) -> Result<(), CliError> {
-        let len = self.utf8.len();
-        self.text(out, cursor - len as u64, len)
+        let offset = cursor - self.utf8.pending() as u64;
+        let text = self.utf8.finish();
+        self.text(out, offset, &text)
     }
 }
 

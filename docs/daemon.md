@@ -8,7 +8,8 @@ supports declared procedures and independent write journals.
 
 The [desktop](desktop.md#share-a-probe-with-the-cli) can join CLI sessions
 or create private service attachments. Direct connections still use an
-in-process runtime. The browser bridge remains [future work](#later-steps).
+in-process runtime. Agents can inspect a session with [read-only MCP
+tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the same session.
 
 ## Decisions
 
@@ -33,11 +34,10 @@ sessions, capabilities and bindings. It has no share IDs, charts or tabs.
 
 ```text
 CLI / MCP ── verlet.inspect.v1 ──▶ desktop (tabs, charts, sharing switch)
-                                      │
-CLI ───────── verlet.session.v1 ──┐   │ verlet.session.v1
-browser ───── same, WebSocket ────┼───┘
-                                  ▼
-                               verletd ── Runtime ── probe, mock, later firmware transport
+                                      │ service tabs
+CLI / MCP ─── verlet.session.v1 ───────┤
+                                      ▼
+                                   verletd ── Runtime ── probe or mock
 ```
 
 ## Access and the sharing switch
@@ -312,7 +312,7 @@ queue cannot delay a reply. No queue grows without a bound.
 
 ## Later steps
 
-Steps 1 through 4 are implemented.
+Steps 1 through 5 are implemented.
 
 | Step | Adds | Unblocks |
 | --- | --- | --- |
@@ -320,7 +320,7 @@ Steps 1 through 4 are implemented.
 | 2 | `write`, `write_checked`, permits, `invoke`, journal readers, `add_probe_signals` | CLI parameter writes against a daemon session |
 | 3 | Start, stop and query recording jobs with `verlet record --session`. | Captures that outlive a client |
 | 4 | Desktop setting **Use the Verlet service**, off by default | Desktop and CLI on one probe |
-| 5 | Loopback WebSocket listener, off by default | Browser client |
+| 5 | [Session MCP and an opt-in CLI web gateway](serve.md) | Agents and live browsers without the desktop |
 | 6 | Indexed replay served by the daemon, daemon triggers | Web replay, unattended captures |
 
 Desktop **Record** uses `Session::record_connected` on a service tab.
@@ -330,28 +330,25 @@ keeps parameter snapshots on their original handles when adding signals.
 
 ## Path to the web
 
-1. **Same frames over WebSocket.** `verletd --web` listens on 127.0.0.1
-   only. It is off by default. Any web page can reach a loopback port, so
-   the listener requires a pairing token that the daemon prints or the
-   desktop shows, and it rejects origins outside an allow list. Limit each
-   pairing to selected sessions and allow only
-   `sessions`, `open`, `catalog` and `watch`. Web writes would need a
-   separate grant.
-2. **Web client.** The browser UI uses the client API over the WebSocket
-   transport. It keeps its own display history, as the desktop does.
-3. **ELF in the browser.** The page parses the ELF and sends declarations.
+The [`verlet serve`](serve.md) process owns the HTTP and WebSocket
+listener. It connects to one session over local IPC. An external proxy can
+forward HTTPS and WebSocket upgrades. The daemon keeps its local socket or pipe.
+The [existing browser](web.md) replays files offline.
+
+Later options include the following.
+
+1. **ELF in the browser.** The page parses the ELF and sends declarations.
    The core ELF reader passes
    `cargo check -p verlet-core --features elf --target wasm32-unknown-unknown`
    on stable Rust. Running a real ELF through the browser remains untested.
-4. **Recordings.** The daemon serves event ranges from files in one
+2. **Recordings.** The daemon serves event ranges from files in one
    configured directory. A browser never names an arbitrary path.
-5. **No daemon.** [WebUSB](architecture.md#later-targets) needs the runtime
+3. **No daemon.** [WebUSB](architecture.md#later-targets) needs the runtime
    compiled into the page with a WebUSB driver for the firmware transport.
    The client API stays the same with a local backend. This depends on the
    firmware transport and is the last step.
 
-Remote hosts, DNS-SD and authenticated network connections stay out of
-scope here.
+Direct network connections to the daemon and DNS-SD stay out of scope.
 
 ## Where pending features fit
 
@@ -391,7 +388,7 @@ gains a target application time. The wire carries journal entries as
 
 ## Compatibility
 
-- `verlet.inspect.v1`, the MCP tool list and their limits do not change.
+- `verlet.inspect.v1`, the desktop MCP tool list and their limits do not change.
 - The MCAP profile stays `verlet.v1`.
 - CLI commands without `--session` behave as they do today.
 - A probe held by an in-process desktop is busy to the daemon, and the
@@ -410,12 +407,7 @@ gains a target application time. The wire carries journal entries as
 3. **Publishing a desktop session.** Whether `user` access needs its own
    control, or whether direct session access for other clients is not
    wanted at all while the inspection path exists.
-4. **Schema crate.** The `verlet.v1` messages live in `verlet-recording`
-   with the MCAP and Zstandard dependencies. A WebAssembly client needs
-   them without those. Split a small wire crate at step 5, or earlier.
-5. **Remote reader buffer.** Size and memory budget of the per-reader
+4. **Remote reader buffer.** Size and memory budget of the per-reader
    buffer for socket clients, from measurements at 1 kHz.
-6. **Daemon idle exit.** Ten seconds is a guess. A `keep` session holds
+5. **Daemon idle exit.** Ten seconds is a guess. A `keep` session holds
    the daemon and the probe until someone detaches it.
-7. **MCP session tools.** Whether agents get `session_*` tools on daemon
-   sessions, and under which consent, or stay with `desktop_*` only.

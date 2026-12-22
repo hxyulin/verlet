@@ -8,6 +8,8 @@ mod hardware;
 mod mcp;
 mod operations;
 mod output;
+mod serve;
+mod serve_assets;
 mod service;
 mod symbols;
 
@@ -223,6 +225,8 @@ enum Command {
     Recordings(capture::Recordings),
     /// Replay a Verlet MCAP file offline
     Replay(capture::Replay),
+    /// Serve a read-only live view of one session to browsers on this machine
+    Serve(serve::Serve),
     /// Stream values until interrupted
     Watch {
         /// Capability ID, as listed by `verlet capabilities`
@@ -569,20 +573,28 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 "--mock cannot be combined with probe options or discovery",
             ));
         }
-        if let Command::Attach { json } = cli.command {
-            if cli
-                .target
-                .as_ref()
-                .is_some_and(|id| id.as_str() == "pi-demo")
-            {
-                return service::attach(verlet_daemon::Attach::Tuning, json, out);
-            }
-            if cli.target.as_ref().is_some_and(|id| id.as_str() != "sim-1") {
-                return Err(Error::UnknownTarget(cli.target.clone().expect("checked")).into());
-            }
-            return service::attach(verlet_daemon::Attach::Demo, json, out);
+        if let Command::Attach { .. } | Command::Serve(_) = cli.command {
+            let target = match cli.target.as_ref().map(TargetId::as_str) {
+                Some("pi-demo") => verlet_daemon::Attach::Tuning,
+                Some("sim-1") | None => verlet_daemon::Attach::Demo,
+                Some(_) => {
+                    return Err(Error::UnknownTarget(cli.target.clone().expect("checked")).into());
+                }
+            };
+            return match &cli.command {
+                Command::Serve(args) => args.run(Some(target), out),
+                Command::Attach { json } => service::attach(target, *json, out),
+                _ => unreachable!("checked above"),
+            };
         }
         return run(cli, demo::target()?, out);
+    }
+    if let Command::Serve(_) = cli.command
+        && cli.hardware.is_empty()
+    {
+        return Err(CliError::Arguments(
+            "serve needs --session <id>, or the target options of verlet attach",
+        ));
     }
     hardware::run(cli, out)?;
     out.flush()?;
@@ -621,6 +633,10 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
                 session: Some(_),
                 ..
             }
+            | Command::Serve(serve::Serve {
+                session: Some(_),
+                ..
+            })
     );
     if !uses_service {
         return None;
@@ -673,6 +689,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
         Command::Sessions { json } => service::sessions(*json, out),
         Command::Detach { session, json } => service::detach(*session, *json, out),
+        Command::Serve(args) => args.run(None, out),
         Command::Read {
             id,
             additional,
@@ -906,6 +923,7 @@ fn run_live(
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Recordings(_)
+        | Command::Serve(_)
         | Command::Daemon { .. } => {
             return Err(CliError::Arguments("command uses the shared service"));
         }

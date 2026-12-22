@@ -356,6 +356,9 @@ a session of the shared service.
 after the command exits. The command prints a session ID. Any `read` or
 `watch` of the same user can then name that session, from any terminal.
 Two watches of one signal at one rate share one subscription.
+Open the same session in a [local browser](serve.md) with
+`verlet serve --session <id>` or connect an [MCP client](desktop-ipc.md#connect-an-assistant-to-a-daemon-session)
+with `verlet mcp --session <id>`.
 
 ```sh
 verlet --mock attach                      # prints a session ID

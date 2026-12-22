@@ -11,3 +11,10 @@ cp crates/verlet-web/index.html crates/verlet-web/viewer.js docs/assets/verlet.s
 cp docs/examples/pi-gain-step.mcap "$app/example.mcap"
 wasm-bindgen --target web --no-typescript --out-dir "$app" \
     "$target/wasm32-unknown-unknown/release/verlet_web.wasm"
+
+# The paired live client belongs to the CLI. Keep it outside the Pages artifact.
+dist="$target/web-dist"
+mkdir -p "$dist"
+cp "$app/index.html" "$app/viewer.js" "$app/verlet.svg" "$app/example.mcap" \
+    "$app/verlet_web.js" "$app/verlet_web_bg.wasm" \
+    crates/verlet-web/live.html crates/verlet-web/live.js "$dist/"

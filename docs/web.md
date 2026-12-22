@@ -3,6 +3,9 @@
 Use **Open web app** on the [homepage](https://hxyulin.github.io/verlet/)
 or go straight to the [viewer](https://hxyulin.github.io/verlet/app/).
 
+For a live signal, use [`verlet serve`](serve.md) on the machine with the
+probe. This guide covers offline replay.
+
 Open a Verlet MCAP locally, select a signal and use the time slider to inspect
 its last observation at or before the cursor. Press **Play** to advance in
 recorder time. Switch speed during playback or pause and use the arrow keys
@@ -40,6 +43,9 @@ PATH="$PWD/target/web-tools/bin:$PATH" sh .github/scripts/pages.sh
 node .github/scripts/check-pages.mjs
 python3 -m http.server --bind 127.0.0.1 --directory target/pages 8000
 ```
+
+The script creates `target/pages` for static hosting and `target/web-dist`
+for the [local CLI gateway](serve.md#packaging).
 
 Visit [localhost](http://127.0.0.1:8000/). Choose **Replay example** or
 open a [file recorded by Verlet](recording.md). RXUI draws the chart using

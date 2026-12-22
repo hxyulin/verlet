@@ -14,6 +14,8 @@ mod frame;
 mod jobs;
 mod launch;
 mod operations;
+/// Raw protocol connections for a gateway.
+pub mod relay;
 mod server;
 
 pub use verlet_wire::session::{PROTOCOL, pb};

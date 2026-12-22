@@ -8,10 +8,11 @@ to reduce USB round trips on CMSIS-DAP probes.
 ## Rehearse locally
 
 From the repository root, use the pinned Rust toolchain and Python 3.11 or newer.
+[Build the web assets](web.md#build) before packaging the CLI.
 
 ```sh
 cargo publish --dry-run --locked --workspace
-cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
+VERLET_WEB_DIST="$PWD/target/web-dist" cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
 python3 .github/scripts/package.py
 ```
 
@@ -21,7 +22,8 @@ and stay outside the crate archive.
 
 The packaging script writes the native ZIP to `target/dist`. It checks the
 binstall URL and paths, extracts the ZIP, verifies all three versions and
-reads a mock signal. The bundle includes the tracking demo and both licenses.
+reads a mock signal. It starts the extracted CLI on an isolated endpoint and
+checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes the tracking demo and both licenses.
 It contains command-line executables, including the native desktop executable.
 The alpha has no signed installer or notarized macOS app bundle.
 

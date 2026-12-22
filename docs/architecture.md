@@ -103,8 +103,9 @@ Support Windows, macOS and Linux from the first working session.
 The [host session runtime](runtime.md) manages probe and mock owners in process
 and drives acquisition independently of readers. The on-demand local
 service [`verletd`](daemon.md) hosts the runtime for clients in separate processes.
-The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
-sockets on macOS and Linux and named pipes on Windows.
+The CLI, desktop and [read-only MCP adapter](serve.md#mcp-session-tools)
+can open daemon sessions. Local requests use Unix domain sockets on macOS
+and Linux and named pipes on Windows. The browser gateway uses the same local endpoint.
 
 ### Desktop snapshots and agent access
 
@@ -182,8 +183,10 @@ Then decode a framed serial stream and replay it without any hardware connected.
 
 ## Later targets
 
-- **Browser** uses [WebUSB] for a vendor-specific instrumentation interface. Web Serial is
-  an option for boards exposing a serial port.
+- **Browser** already supports [offline replay](web.md). The
+  [live viewer](serve.md) connects to a CLI gateway on the probe host over
+  localhost. Direct [WebUSB] and Web Serial access can
+  follow for boards with a compatible firmware interface.
 - **VS Code** uses the Verlet client API. Defer debugger integration until we can coordinate
   probe ownership with the active debug adapter.
 - **Network** uses DNS-SD over mDNS for local discovery and a separate authenticated connection.

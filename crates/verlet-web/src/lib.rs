@@ -1,7 +1,12 @@
-//! Read-only playback of local Verlet recordings. No device or daemon connection.
+//! Read-only views of Verlet data in the browser. [`Replay`] plays a local
+//! recording and opens no connection. [`Live`] follows one signal of a
+//! session that `verlet serve` relays.
 
 #[cfg(target_arch = "wasm32")]
 mod chart;
+mod live;
+
+pub use live::Live;
 
 use std::rc::Rc;
 use verlet_core::{Descriptor, Selector, Type, Value, WatchEvent};
@@ -10,10 +15,14 @@ use verlet_recording::{Event, Recording};
 use wasm_bindgen::prelude::*;
 
 struct Signal {
-    stream: usize,
+    // Index of the recording stream or catalog row that carries this field.
+    source: usize,
     path: Vec<Selector>,
     label: String,
 }
+
+const MAX_SIGNALS: usize = 4096;
+const MAX_NODES: usize = 16384;
 
 fn append(path: &mut String, step: &Selector) {
     if matches!(step, Selector::Field(_)) {
@@ -22,74 +31,81 @@ fn append(path: &mut String, step: &Selector) {
     path.push_str(&step.to_string());
 }
 
+enum Limit {
+    Nodes,
+    Signals,
+}
+
 // Bound schema expansion independently of sample count. A nested array can
-// describe many more paths than the recording has populated.
-fn signals(recording: &Recording) -> Result<Vec<Signal>, String> {
-    fn visit(
-        stream: usize,
-        desc: &Descriptor,
-        prefix: &str,
-        path: &mut Vec<Selector>,
-        out: &mut Vec<Signal>,
-        remaining: &mut usize,
-    ) -> Result<(), String> {
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or("Recording schema is too large for browser replay")?;
-        let mut child = |step, desc: &Descriptor| {
-            path.push(step);
-            visit(stream, desc, prefix, path, out, remaining)?;
-            path.pop();
-            Ok::<_, String>(())
-        };
-        match &desc.ty {
-            Type::Record { fields, .. } => {
-                for field in fields {
-                    child(Selector::Field(field.name.clone()), &field.value)?;
-                }
-            }
-            Type::Array { element, length } => {
-                for i in 0..length.maximum() {
-                    child(Selector::Index(i), element)?;
-                }
-            }
-            Type::Scalar(_) | Type::InvocationId => {
-                if out.len() >= 4096 {
-                    return Err("This recording exceeds the viewer limit of 4096 signals".into());
-                }
-                let mut label = prefix.to_owned();
-                for step in path.iter() {
-                    append(&mut label, step);
-                }
-                label.push_str(&format!(" · {}", desc.ty));
-                if let Some(unit) = &desc.unit {
-                    label.push_str(&format!(" · {unit}"));
-                }
-                out.push(Signal {
-                    stream,
-                    path: path.clone(),
-                    label,
-                });
+// describe many more paths than its source has populated.
+fn expand(
+    source: usize,
+    desc: &Descriptor,
+    prefix: &str,
+    path: &mut Vec<Selector>,
+    out: &mut Vec<Signal>,
+    remaining: &mut usize,
+) -> Result<(), Limit> {
+    *remaining = remaining.checked_sub(1).ok_or(Limit::Nodes)?;
+    let mut child = |step, desc: &Descriptor| {
+        path.push(step);
+        let result = expand(source, desc, prefix, path, out, remaining);
+        path.pop();
+        result
+    };
+    match &desc.ty {
+        Type::Record { fields, .. } => {
+            for field in fields {
+                child(Selector::Field(field.name.clone()), &field.value)?;
             }
         }
-        Ok(())
+        Type::Array { element, length } => {
+            for i in 0..length.maximum() {
+                child(Selector::Index(i), element)?;
+            }
+        }
+        Type::Scalar(_) | Type::InvocationId => {
+            if out.len() >= MAX_SIGNALS {
+                return Err(Limit::Signals);
+            }
+            let mut label = prefix.to_owned();
+            for step in path.iter() {
+                append(&mut label, step);
+            }
+            label.push_str(&format!(" · {}", desc.ty));
+            if let Some(unit) = &desc.unit {
+                label.push_str(&format!(" · {unit}"));
+            }
+            out.push(Signal {
+                source,
+                path: path.clone(),
+                label,
+            });
+        }
     }
+    Ok(())
+}
 
+fn signals(recording: &Recording) -> Result<Vec<Signal>, String> {
     let mut out = Vec::new();
-    let mut remaining = 16384;
+    let mut remaining = MAX_NODES;
     for (i, stream) in recording.streams().iter().enumerate() {
         let mut prefix = format!("{} · {}", i + 1, stream.path);
         for step in &stream.selection {
             append(&mut prefix, step);
         }
-        visit(
+        expand(
             i,
             &stream.descriptor,
             &prefix,
             &mut Vec::new(),
             &mut out,
             &mut remaining,
-        )?;
+        )
+        .map_err(|limit| match limit {
+            Limit::Nodes => "Recording schema is too large for browser replay",
+            Limit::Signals => "This recording exceeds the viewer limit of 4096 signals",
+        })?;
     }
     if out.is_empty() {
         return Err("This recording contains no scalar signals".into());
@@ -122,17 +138,32 @@ fn ordinate(v: &Value, origin: u64) -> Option<f64> {
 
 #[derive(Default)]
 struct Trace {
-    // Normalized host time and height. None breaks the path.
+    // Normalized time and height. None breaks the path.
     points: Vec<Option<[f32; 2]>>,
+    // Normalized times of missing observations, drawn as ticks.
+    gaps: Vec<f32>,
     range: String,
 }
 
 impl Trace {
     fn new(events: &[Event], indices: &[usize], path: &[Selector], duration: u64) -> Self {
-        let origin = indices
+        let samples: Vec<_> = indices
             .iter()
-            .find_map(|&i| match value(&events[i], path)? {
-                Value::U64(n) | Value::InvocationId(n) => Some(*n),
+            .map(|&i| {
+                let at = events[i].elapsed_us as f64 / duration.max(1) as f64;
+                (at, value(&events[i], path))
+            })
+            .collect();
+        Self::reduce(&samples)
+    }
+
+    // Each sample pairs a normalized time with its value, in acquisition
+    // order. None marks a missing observation or an absent field.
+    fn reduce(samples: &[(f64, Option<&Value>)]) -> Self {
+        let origin = samples
+            .iter()
+            .find_map(|(_, v)| match v {
+                Some(Value::U64(n) | Value::InvocationId(n)) => Some(*n),
                 _ => None,
             })
             .unwrap_or(0);
@@ -140,8 +171,8 @@ impl Trace {
         let mut high = f64::NEG_INFINITY;
         let mut min = None;
         let mut max = None;
-        for &i in indices {
-            if let Some(v) = value(&events[i], path)
+        for (_, v) in samples {
+            if let Some(v) = *v
                 && let Some(y) = ordinate(v, origin)
             {
                 if y < low {
@@ -163,28 +194,26 @@ impl Trace {
         let mut points = Vec::new();
         // Keep the first, extrema and last in acquisition order. Split at
         // missing observations before reducing so even narrow gaps survive.
-        let at = |i: usize| events[i].elapsed_us as f64 / duration.max(1) as f64;
-        let height = |i: usize| {
-            let y = ordinate(value(&events[i], path)?, origin)?;
+        let height = |s: &(f64, Option<&Value>)| {
+            let y = ordinate(s.1?, origin)?;
             Some(if high == low {
                 0.5
             } else {
                 (y - low) / (high - low)
             })
         };
-        for run in indices
-            .split(|&i| height(i).is_none())
+        for run in samples
+            .split(|s| height(s).is_none())
             .filter(|r| !r.is_empty())
         {
             if !points.is_empty() {
                 points.push(None);
             }
-            for bucket in run.chunk_by(|a, b| (at(*a) * 2048.) as u32 == (at(*b) * 2048.) as u32) {
-                let first = bucket[0];
-                let mut bottom = (first, height(first));
+            for bucket in run.chunk_by(|a, b| (a.0 * 2048.) as u32 == (b.0 * 2048.) as u32) {
+                let mut bottom = (0, height(&bucket[0]));
                 let mut top = bottom;
-                for &i in &bucket[1..] {
-                    let y = height(i);
+                for (i, s) in bucket.iter().enumerate().skip(1) {
+                    let y = height(s);
                     if y < bottom.1 {
                         bottom = (i, y);
                     }
@@ -192,18 +221,27 @@ impl Trace {
                         top = (i, y);
                     }
                 }
-                let mut keep = [first, bottom.0, top.0, bucket[bucket.len() - 1]];
+                let mut keep = [0, bottom.0, top.0, bucket.len() - 1];
                 keep.sort_unstable();
                 for group in keep.chunk_by(|a, b| a == b) {
-                    let i = group[0];
-                    points.push(height(i).map(|y| [at(i) as f32, y as f32]));
+                    let s = &bucket[group[0]];
+                    points.push(height(s).map(|y| [s.0 as f32, y as f32]));
                 }
             }
         }
         Self {
             points,
+            gaps: Vec::new(),
             range: format!("Min {min}   ·   Max {max}"),
         }
+    }
+
+    // Normalized x/y pairs for a 2D canvas. NaN pairs separate runs.
+    fn xy(&self) -> Vec<f32> {
+        self.points
+            .iter()
+            .flat_map(|point| point.unwrap_or([f32::NAN; 2]))
+            .collect()
     }
 }
 
@@ -230,10 +268,7 @@ impl Replay {
     /// Normalized x/y pairs for the browser's 2D canvas. NaN pairs separate runs.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn trace_xy(&self) -> Vec<f32> {
-        self.points()
-            .iter()
-            .flat_map(|point| point.unwrap_or([f32::NAN; 2]))
-            .collect()
+        self.trace.xy()
     }
 
     /// Decode bytes with the same schema, CRC and size checks as desktop replay.
@@ -269,7 +304,7 @@ impl Replay {
             events
                 .iter()
                 .enumerate()
-                .filter_map(|(i, e)| (e.stream == signal.stream).then_some(i)),
+                .filter_map(|(i, e)| (e.stream == signal.source).then_some(i)),
         );
         self.trace = Rc::new(Trace::new(
             events,
@@ -281,7 +316,7 @@ impl Replay {
     }
 
     pub fn summary(&self) -> String {
-        let stream = &self.file.streams()[self.signals[self.selected].stream];
+        let stream = &self.file.streams()[self.signals[self.selected].source];
         let mut s = format!(
             "{}   ·   {} Hz requested   ·   {}",
             self.trace.range, stream.rate_hz, stream.target

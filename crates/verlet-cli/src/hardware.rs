@@ -284,7 +284,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         ));
     }
     if (!hw.elf.is_empty() || !hw.view.is_empty())
-        && !(hw.elf.sdk() && matches!(cli.command, Command::Attach { .. }))
+        && !(hw.elf.sdk() && matches!(cli.command, Command::Attach { .. } | Command::Serve(_)))
         && !matches!(
             cli.command,
             Command::Read { .. }
@@ -358,7 +358,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         origins.insert(signal.id.clone(), origin);
         signals.push(signal);
     }
-    if let Command::Attach { json } = cli.command {
+    if let Command::Attach { .. } | Command::Serve(_) = cli.command {
         let attach = if hw.elf.sdk() {
             let index = hw.elf.open()?;
             let sdk = index
@@ -375,7 +375,11 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             memory.layout(target.clone(), signals.clone())?;
             verlet_daemon::Attach::Swd(hw.swd(target, chip, signals)?)
         };
-        return super::service::attach(attach, json, out);
+        return match &cli.command {
+            Command::Serve(args) => args.run(Some(attach), out),
+            Command::Attach { json } => super::service::attach(attach, *json, out),
+            _ => unreachable!("checked above"),
+        };
     }
     let mut edit_type = ScalarType::F32;
     let entries = if hw.elf.sdk() {
@@ -488,6 +492,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         }
         Command::Write { .. } | Command::WriteRam { .. } => {}
         Command::Attach { .. }
+        | Command::Serve(_)
         | Command::AddSignals { .. }
         | Command::Desktop(_)
         | Command::Mcp { .. }

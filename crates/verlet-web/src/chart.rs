@@ -1,4 +1,4 @@
-use super::{Replay, Trace};
+use super::{Live, Replay, Trace};
 use rxui::{
     CustomElement, CustomPrepare, ElementInfo, UiError, custom,
     drawing::{LineCap, LineDraw, PaintSession},
@@ -11,7 +11,8 @@ use wasm_bindgen::prelude::*;
 #[derive(Clone, Default)]
 struct Plot {
     trace: Rc<Trace>,
-    position: f32,
+    // The replay cursor. A live trace has none.
+    position: Option<f32>,
 }
 
 impl PartialEq for Plot {
@@ -64,6 +65,18 @@ impl CustomElement for Plot {
             let y = b.y + b.height * (0.9 - 0.2 * i as f32);
             lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], grid));
         }
+        // Ticks below the trace mark missing observations.
+        for gap in &self.trace.gaps {
+            let x = b.x + gap * b.width;
+            lines.push(
+                LineDraw::new(
+                    [x, b.y + 0.94 * b.height],
+                    [x, b.y + b.height],
+                    [1., 0.52, 0.17, 1.],
+                )
+                .width(2.),
+            );
+        }
         let mut previous = None;
         for point in &self.trace.points {
             let Some([x, y]) = point else {
@@ -90,12 +103,14 @@ impl CustomElement for Plot {
     ) -> Result<(), UiError> {
         let b = element.content_bounds;
         paint.draw_lines(&state.lines)?;
-        let x = b.x + self.position * b.width;
-        paint.draw_line(LineDraw::new(
-            [x, b.y],
-            [x, b.y + b.height],
-            [0.9, 0.9, 0.9, 0.9],
-        ))?;
+        if let Some(position) = self.position {
+            let x = b.x + position * b.width;
+            paint.draw_line(LineDraw::new(
+                [x, b.y],
+                [x, b.y + b.height],
+                [0.9, 0.9, 0.9, 0.9],
+            ))?;
+        }
         Ok(())
     }
 }
@@ -116,11 +131,21 @@ pub async fn mount() -> Result<Chart, String> {
 #[wasm_bindgen]
 impl Chart {
     pub fn draw(&self, replay: &Replay, us: f64) -> Result<(), String> {
+        let position = (us / replay.duration_us().max(1.)).clamp(0., 1.) as f32;
+        self.show(replay.trace.clone(), Some(position))
+    }
+
+    /// Draw the live window. Call [`Live::refresh`] first.
+    pub fn draw_live(&self, live: &Live) -> Result<(), String> {
+        self.show(live.trace(), None)
+    }
+
+    fn show(&self, trace: Rc<Trace>, position: Option<f32>) -> Result<(), String> {
         self.0
             .update(|cx| {
                 self.0.root().update(cx, |plot, _| {
-                    plot.trace = replay.trace.clone();
-                    plot.position = (us / replay.duration_us().max(1.)).clamp(0., 1.) as f32;
+                    plot.trace = trace;
+                    plot.position = position;
                 })
             })
             .map_err(|e| e.to_string())

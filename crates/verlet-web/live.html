@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Verlet · Live</title>
+<link rel="icon" type="image/svg+xml" href="./verlet.svg">
+<style>
+  :root { color-scheme: dark; font: 14px system-ui, sans-serif; background: #101011; color: #f5f5f5; }
+  * { box-sizing: border-box; }
+  body { margin: auto; max-width: 1296px; padding: 0 clamp(16px,4vw,64px); }
+  header, section, .rail { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header { padding: 18px 0; border-bottom: 1px solid #333335; }
+  h1 { display: flex; align-items: center; gap: 9px; font-size: 17px; margin: 0 auto 0 0; font-weight: 650; }
+  h1 span { font-size: 14px; margin-left: 3px; font-weight: 400; }
+  .button, select, input { border: 1px solid #47474a; background: #28282b; border-radius: 6px;
+    padding: 7px 12px; font: inherit; color: inherit; }
+  .button { text-decoration: none; }
+  .button:hover, select:hover { background: #37373a; }
+  :focus-visible { outline: 2px solid #86e4ba; outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  h1 span, p, section, .rail label, #state { color: #afafb6; }
+  main { padding: 18px 0; }
+  #empty { text-align: center; border: 1px dashed #454548; padding: 72px 12px; border-radius: 10px; }
+  h2 { font-size: 21px; font-weight: 550; margin: 0; }
+  #empty p { line-height: 1.6; margin: 8px auto 0; max-width: 40ch; }
+  #notice, #error { color: #ffbf72; }
+  #state.live { color: #86e4ba; }
+  #state, #summary, #value, #error { overflow-wrap: anywhere; }
+  .rail { padding: 12px 14px; border: 1px solid #363639; border-radius: 8px 8px 0 0;
+    background: linear-gradient(#28282a,#212123); }
+  select, input { max-width: 100%; min-width: 0; background: #1c1c1e; }
+  select { text-overflow: ellipsis; cursor: pointer; }
+  #signal { flex: 0 1 34ch; }
+  #rate { width: 9ch; font-variant-numeric: tabular-nums; }
+  #value { margin-left: auto; font: 600 19px ui-monospace, monospace; color: #86e4ba; }
+  #value.stale { color: #afafb6; }
+  canvas { width: 100%; height: clamp(220px,45vh,530px); display: block; }
+  #fallback { background:
+    linear-gradient(90deg,#333437 1px,transparent 1px) 0 0 / 12.5% 100%,
+    linear-gradient(#333437 1px,transparent 1px) 0 50% / 100% 20%; }
+  section { padding: 12px 14px; border: 1px solid #363639; background: #1c1c1e; border-radius: 0 0 8px 8px;
+    font-size: 13px; justify-content: space-between; }
+  section p { margin: 0; }
+  @media(max-width: 560px) {
+    #state { order: 1; width: 100%; }
+    label[for="signal"] { display: none; }
+    #signal { flex-basis: 100%; }
+    #window { margin-left: auto; }
+    #value { width: 100%; }
+  }
+</style>
+<header>
+  <h1><img src="./verlet.svg" width="28" height="28" alt="">Verlet<span>Live</span></h1>
+  <span id="state" role="status">Loading viewer…</span>
+  <a class="button" href="./replay">Replay</a>
+</header>
+<main>
+  <p id="error" role="alert" hidden></p>
+  <p id="notice" role="status" hidden></p>
+  <noscript>Enable JavaScript to watch a session in this browser.</noscript>
+  <div id="empty">
+    <h2>Watch a live signal</h2>
+    <p id="hint"></p>
+  </div>
+  <div id="viewer" hidden>
+    <div class="rail">
+      <label for="signal">Signal</label>
+      <select id="signal" aria-label="Signal"></select>
+      <input id="rate" type="number" min="1" max="1000" step="1" value="100" inputmode="numeric" aria-label="Rate in hertz">
+      <label for="rate">Hz</label>
+      <select id="window" aria-label="Time window">
+        <option value="2">2 s</option>
+        <option value="10" selected>10 s</option>
+        <option value="60">60 s</option>
+      </select>
+      <span id="value" aria-label="Latest value"></span>
+    </div>
+    <canvas id="chart" tabindex="-1" role="img" aria-describedby="summary" aria-label="Live signal over time"></canvas>
+    <div id="fallback" hidden>
+      <canvas role="img" aria-describedby="summary" aria-label="Live signal over time"></canvas>
+    </div>
+    <section aria-label="Signal details"><p id="summary"></p><span id="axis"></span></section>
+  </div>
+</main>
+<script type="module" src="./live.js"></script>
+</html>

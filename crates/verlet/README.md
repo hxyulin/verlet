@@ -12,9 +12,14 @@ cargo binstall verlet --version 0.1.0-alpha
 verlet --mock watch motor.state --select speed --count 5
 ```
 
-To build from source with upstream probe-rs, run
+To build from crates.io sources with upstream probe-rs 0.32.0, run
 `cargo install verlet --version 0.1.0-alpha --locked --features mock`.
 The `verlet-cli` package installs the same executable. Install either one.
+
+The crates.io build omits the [probe-rs patch](https://github.com/hxyulin/verlet/blob/main/docs/probe-rs.md#driver-source)
+included in GitHub binaries and Git checkout builds. On CMSIS-DAP, the patch
+combines address setup and data reads, batches scattered addresses and keeps
+independent requests in flight to reduce USB round trips.
 
 ## Use the Rust API
 

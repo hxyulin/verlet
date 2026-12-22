@@ -30,19 +30,39 @@ cargo test -p verlet-core --features probe-rs-batch,elf --lib probe::
 
 ## Driver source
 
-The [workspace manifest](../Cargo.toml) pins `probe-rs` and `probe-rs-target`
-to the [same fork revision](https://github.com/hxyulin/probe-rs/tree/7f433c5e7b06a7d3718a56bb7fc690bafc5405d3).
-The [three changes since 0.32.0](https://github.com/hxyulin/probe-rs/compare/48f5e4d53c690a1d40c2454033c6f785b4f4f95c...7f433c5e7b06a7d3718a56bb7fc690bafc5405d3)
-combine address and data transfers, pipeline independent RAM reads, and pack
-scattered words. Attachment and breakpoint handling are unchanged.
+The driver depends on how you install the CLI, desktop or daemon.
 
-In a Git checkout the CLI, desktop and daemon enable `verlet-core/probe-rs-batch`. The two
-Git dependencies follow `verlet-core` into a consuming workspace. No root
-patch is needed. The base `probe-rs` feature uses only the upstream API.
-The crates.io package uses upstream 0.32.0 and omits the build script
-that enables the fork APIs. Even with all features enabled, registry
-builds use standard reads. Linux CI exercises both paths. The release
-archives and `cargo binstall` keep the optimized driver.
+| Installation | probe-rs driver |
+| --- | --- |
+| GitHub release ZIP or `cargo binstall` using that ZIP | Patched 0.32.0 |
+| Build from a Verlet Git checkout or the command below | Patched 0.32.0 |
+| `cargo install` from crates.io or a crates.io library dependency | Upstream 0.32.0, even with all features enabled |
+
+To compile the patched CLI yourself, use the package name from the release tag.
+
+```sh
+cargo install --git https://github.com/hxyulin/verlet --tag v0.1.0-alpha --locked --features mock verlet-cli
+```
+
+The [patch](https://github.com/hxyulin/probe-rs/compare/48f5e4d53c690a1d40c2454033c6f785b4f4f95c...7f433c5e7b06a7d3718a56bb7fc690bafc5405d3)
+reduces USB round trips on CMSIS-DAP probes in three ways.
+
+- It sends the memory address and data reads in the same command when they fit.
+- It packs reads of scattered words into a command without reading the intervening memory.
+- When the probe reports enough packet buffers, it sends independent RAM
+  requests before earlier replies arrive.
+
+On our [DM-MC02 bench](swd-performance.md#cli-recording-on-the-board), the CLI
+captured 97.65% of requested samples with the patch and 76.07% with upstream
+probe-rs at 4 MHz SWD and 1 kHz per signal. Both captured 99.90% at 500 Hz.
+These runs used adjacent words and a Horco CMSIS-DAP probe. The patch leaves
+J-Link transfers, attachment and breakpoint handling unchanged.
+
+The [workspace manifest](../Cargo.toml) pins both probe crates to the
+[same fork revision](https://github.com/hxyulin/probe-rs/tree/7f433c5e7b06a7d3718a56bb7fc690bafc5405d3).
+Git builds of the host tools enable `verlet-core/probe-rs-batch`. The registry
+package excludes the [build script](../crates/verlet-core/build.rs) that
+enables the fork APIs. Linux CI exercises both paths.
 
 Keep the two revisions together on upgrades. Recheck the attach and drop
 paths, compare the [bench results](swd-performance.md), and replace the
@@ -140,7 +160,7 @@ the requested maximum. Measuring SWCLK requires external equipment.
 
 The desktop starts a RAM watch at 50 Hz. The host accepts 1 to 1,000 Hz
 per watch. The [managed worker](runtime.md#probe-io) groups adjacent RAM words
-that are due together. On CMSIS-DAP it can also pack separated addresses
+that are due together. With the patched CMSIS-DAP driver it can also pack separated addresses
 without reading the intervening words. Each pointer
 hop adds a transfer. USB latency and probe
 firmware can dominate transfer time even at 10 MHz. A clock setting alone

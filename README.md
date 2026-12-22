@@ -29,11 +29,18 @@ Download the [alpha binaries](https://github.com/hxyulin/verlet/releases/tag/v0.
 or install the CLI with one of these commands.
 
 ```sh
-# Prebuilt CLI with optimized CMSIS-DAP transfers
+# Prebuilt CLI from GitHub
 cargo binstall verlet --version 0.1.0-alpha
-# Build with upstream probe-rs
+# Build from crates.io sources
 cargo install verlet --version 0.1.0-alpha --locked --features mock
 ```
+
+**For high-rate CMSIS-DAP watches**, use the GitHub binaries or
+[build from Git](docs/probe-rs.md#driver-source). Our probe-rs patch reduces
+USB round trips by combining address setup with reads, packing scattered
+addresses into one command and keeping independent requests in flight.
+The crates.io source build uses upstream probe-rs 0.32.0 without the patch.
+See the [DM-MC02 measurements](docs/swd-performance.md).
 
 See the [Rust API](docs/api.md) for the host library and firmware SDK.
 
@@ -85,8 +92,6 @@ and desktop default to MEM-AP with automatic SWD clock selection.
 
 We tested live reads and recording on an STM32H723VG with a J-Link OB.
 Review the [attachment behavior](docs/probe-rs.md) before connecting.
-Cargo fetches a [pinned probe-rs fork](docs/probe-rs.md#driver-source)
-for batched SWD reads. No manual patch step is needed.
 Debug attachment can halt the processor and clear breakpoints.
 
 ## Documentation

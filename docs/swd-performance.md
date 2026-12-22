@@ -1,8 +1,9 @@
 # SWD read performance on DM-MC02
 
-The desktop and CLI use a [pinned probe-rs fork](probe-rs.md#driver-source).
-Their [managed worker](runtime.md#probe-io) keeps the memory interface open
-and groups due reads into contiguous blocks or explicit address lists.
+GitHub binaries and Git checkout builds use a [pinned probe-rs fork](probe-rs.md#driver-source).
+Crates.io source builds use upstream 0.32.0. Both keep the memory interface open
+and group adjacent reads in the [managed worker](runtime.md#probe-io).
+The patched CMSIS-DAP driver can also batch scattered addresses.
 
 ## CLI recording on the board
 

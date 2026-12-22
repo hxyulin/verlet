@@ -1,8 +1,9 @@
 # Alpha releases
 
 The `0.1.0-alpha` host tools ship together in one ZIP per platform.
-Registry packages build against upstream probe-rs 0.32.0. The GitHub
-archives use the [pinned fork](probe-rs.md#driver-source).
+Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
+Git checkout builds use the [patched driver](probe-rs.md#driver-source)
+to reduce USB round trips on CMSIS-DAP probes.
 
 ## Rehearse locally
 
@@ -75,7 +76,7 @@ Use the explicit prerelease version with either installer.
 ```sh
 # Prebuilt
 cargo binstall verlet --version 0.1.0-alpha
-# From source
+# From crates.io sources, without the CMSIS-DAP patch
 cargo install verlet --version 0.1.0-alpha --locked --features mock
 ```
 

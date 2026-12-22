@@ -833,11 +833,28 @@ fn appending_to_a_managed_probe_keeps_old_readers_and_snapshots() {
         let old = runtime.client().open(id).unwrap();
         assert_eq!(old.probe_speed_khz(), Some(4000));
         let mut watch = old.watch(&signal(RAM).id, 50).unwrap();
-        let next = |watch: &mut crate::Watch| match watch.recv_timeout(WAIT).unwrap() {
-            Receive::Event(WatchEvent::Sample(sample)) => sample.sequence,
-            event => panic!("{event:?}"),
+        // The worker reports missed host deadlines before the next sample.
+        // Every sequence number must still be accounted for across the append.
+        let next = |watch: &mut crate::Watch, mut expected| {
+            let mut event = watch.recv_timeout(WAIT).unwrap();
+            if let Receive::Event(WatchEvent::Gap {
+                sequence,
+                count,
+                reason: crate::GapReason::LatePoll,
+                ..
+            }) = event
+            {
+                assert_eq!(sequence, expected);
+                expected += count;
+                event = watch.recv_timeout(WAIT).unwrap();
+            }
+            let Receive::Event(WatchEvent::Sample(sample)) = event else {
+                panic!("{event:?}");
+            };
+            assert_eq!(sample.sequence, expected);
+            sample.sequence
         };
-        let seq = next(&mut watch);
+        let seq = next(&mut watch, 0);
         let mut extra = MemorySignal::from(signal(RAM + 4));
         extra.id = "new".parse().unwrap();
         let mut bad = extra.clone();
@@ -878,7 +895,7 @@ fn appending_to_a_managed_probe_keeps_old_readers_and_snapshots() {
         extra.read.address += 1;
         assert!(runtime.add_probe_signal(id, extra.clone()).is_err());
         assert_eq!(runtime.client().open(id).unwrap().capabilities().count(), 2);
-        assert!(next(&mut watch) > seq);
+        next(&mut watch, seq + 1);
         runtime.detach(id).unwrap();
         assert!(runtime.add_probe_signal(id, extra).is_err());
         runtime.shutdown().unwrap();

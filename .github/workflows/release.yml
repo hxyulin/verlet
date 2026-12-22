@@ -1,0 +1,124 @@
+name: Alpha release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run checks only, publish the host archives, or publish the firmware SDK
+        type: choice
+        options: [dry-run, github, crates-io]
+        default: dry-run
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Verify the alpha version and publication ref
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '[.packages[].version] | unique | select(length == 1) | .[0]')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]
+          if [[ "$MODE" != dry-run ]]; then
+            test "$GITHUB_REF" = "refs/tags/v$version"
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Verify the SDK package
+        run: |
+          cmp LICENSE-MIT crates/verlet-firmware/LICENSE-MIT
+          cmp LICENSE-APACHE crates/verlet-firmware/LICENSE-APACHE
+          cargo publish --locked --dry-run -p verlet-firmware
+
+  binaries:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - run: cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
+      - run: python .github/scripts/package.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-${{ matrix.os }}
+          path: target/dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  archives:
+    needs: [preflight, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: host-*
+          merge-multiple: true
+      - name: Check the complete target matrix
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
+            test -s "verlet-${TAG#v}-$target.zip"
+          done
+          sha256sum verlet-*.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: SHA256SUMS
+
+  prerelease:
+    if: inputs.mode == 'github'
+    needs: [preflight, archives]
+    runs-on: ubuntu-latest
+    environment: github-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - run: sha256sum --check SHA256SUMS
+      - name: Create the GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Verlet $TAG" --generate-notes verlet-*.zip SHA256SUMS
+
+  sdk:
+    if: inputs.mode == 'crates-io'
+    needs: [preflight, archives]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish only the firmware SDK
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked -p verlet-firmware

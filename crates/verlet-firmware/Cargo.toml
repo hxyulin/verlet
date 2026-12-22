@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version = "1.88"
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+readme = "README.md"
+keywords = ["embedded", "no-std", "debugging", "telemetry", "swd"]
+categories = ["embedded", "no-std", "development-tools::debugging"]
+include = ["src/**", "build.rs", "verlet.x", "verlet-identity.x", "README.md", "LICENSE-*"]
 description = "Capability declarations, scalar mirrors and writable parameters for no_std firmware"
 
 [dev-dependencies]

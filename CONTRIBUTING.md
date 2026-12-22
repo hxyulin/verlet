@@ -15,8 +15,9 @@ Use `-p verlet-desktop` for the app, `-p verlet-daemon` for the service
 or `--workspace` to check all eight crates.
 
 Keep shared versions and lints in [Cargo.toml](Cargo.toml). Enable features
-specific to one crate in its own manifest. All members inherit the Git
-repository and disable registry publication while the API evolves.
+specific to one crate in its own manifest. Only `verlet-firmware` permits
+registry publication. See the [release guide](docs/release.md) for the
+SDK dry run and native packaging checks.
 
 Install [prek](https://prek.j178.dev/installation/) and run `prek install` in
 each worktree. This installs the pre-commit and commit-message hooks. Use

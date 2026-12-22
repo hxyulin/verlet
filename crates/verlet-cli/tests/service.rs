@@ -415,7 +415,17 @@ fn an_swd_attach_is_shared_like_the_mock() {
         "--session",
         &id,
     ]));
-    assert_eq!(records.iter().filter(|r| r["kind"] == "sample").count(), 3);
+    // A host poll can miss its deadline on a busy runner. --count includes
+    // those gap records. Other gaps still indicate a failure in this test.
+    let events: Vec<_> = records
+        .iter()
+        .filter(|r| r["kind"] == "sample" || r["kind"] == "gap")
+        .collect();
+    assert_eq!(events.len(), 3, "{records:?}");
+    assert!(events.iter().any(|r| r["kind"] == "sample"), "{events:?}");
+    for gap in events.iter().filter(|r| r["kind"] == "gap") {
+        assert_eq!(gap["code"], "late_poll", "{gap}");
+    }
     // A layout entry without a rate limit is readable but not watchable.
     service.success(&["read", "drive.flags", "--session", &id, "--json"]);
     service.error(

@@ -12,6 +12,11 @@ description = "Native live signal browser and plots for Verlet"
 name = "verlet-desktop"
 path = "src/main.rs"
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/verlet-{ version }-{ target }.zip"
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
+
 [features]
 mock = ["verlet-core/mock"]
 

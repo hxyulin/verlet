@@ -461,8 +461,16 @@ impl Desk {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arg = std::env::args_os().nth(1);
+    if arg
+        .as_ref()
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("verlet-desktop {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let file = arg.map(std::path::PathBuf::from);
     let runtime = Arc::new(Runtime::new());
-    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     #[cfg(feature = "mock")]
     let session = if file.is_none() {
         Some(open_demo(&runtime)?)

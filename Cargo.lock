@@ -4214,7 +4214,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-cli"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "clap",
  "ctrlc",
@@ -4230,7 +4230,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-core"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "cpp_demangle",
  "gimli",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-daemon"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "clap",
  "ctrlc",
@@ -4263,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-desktop"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "indexmap",
  "pollster 0.4.0",
@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-firmware"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "object",
  "serde_json",
@@ -4291,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-inspect"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-recording"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "mcap",
  "prost",
@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-web"
-version = "0.1.0"
+version = "0.1.0-alpha"
 dependencies = [
  "rxui",
  "verlet-core",

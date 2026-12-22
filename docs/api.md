@@ -7,12 +7,12 @@ protocol identifies that message format only.
 
 ## Try a published revision
 
-This example uses the first public main revision. It includes the mock and
-the firmware SDK. The daemon and subsequent API work are outside this pin.
+This revision includes the mock, daemon, direct signal declarations and
+expression watches. Use the same commit for the SDK and host.
 
 ```toml
 [dependencies]
-verlet-core = { git = "https://github.com/hxyulin/verlet", rev = "2ddedaf7284e83b5bb703b2ab6e222b66d50ce6c", features = ["mock"] }
+verlet-core = { git = "https://github.com/hxyulin/verlet", rev = "d84ba6273bd17713b2ea56ef7ddbf8e8503d14cb", features = ["mock"] }
 ```
 
 ```rust
@@ -33,13 +33,11 @@ In a separate firmware project, use the same revision.
 
 ```toml
 [dependencies]
-verlet-firmware = { git = "https://github.com/hxyulin/verlet", rev = "2ddedaf7284e83b5bb703b2ab6e222b66d50ce6c" }
+verlet-firmware = { git = "https://github.com/hxyulin/verlet", rev = "d84ba6273bd17713b2ea56ef7ddbf8e8503d14cb" }
 ```
 
-The first public revision needs both root patches from its Cargo.toml for
-`probe-rs-batch`. Later code in this checkout uses [direct Git
-dependencies](probe-rs.md#driver-source). Check the documentation at the
-revision you pin.
+This revision pins the [probe drivers](probe-rs.md#driver-source) directly.
+The host uses those revisions when built as a dependency.
 
 ## Compiler and feature choices
 

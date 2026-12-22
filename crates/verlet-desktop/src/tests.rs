@@ -130,6 +130,7 @@ fn native_parameter_edits_are_local_until_apply() {
         d.tabs[d.current]
             .work
             .session
+            .local()
             .read_fresh(&"motor.config".parse().unwrap())
             .unwrap()
             .value
@@ -566,7 +567,7 @@ pub(crate) fn sample_file(path: &std::path::Path) {
     use verlet_recording::{Capture, Request};
     let mut desk = demo_desk();
     let capture = Capture::subscribe(
-        &desk.active().work.session,
+        desk.active().work.session.local(),
         [Request {
             id: "motor.state".parse().unwrap(),
             selection: vec![],
@@ -1286,7 +1287,7 @@ fn replay_search_matches_both_elf_paths_and_preserves_the_recorded_name() {
     let mut desk = demo_desk();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("angles.mcap");
-    let capture = Capture::subscribe(&desk.active().work.session,
+    let capture = Capture::subscribe(desk.active().work.session.local(),
         [Request {
             id:"sim.speed".parse().unwrap(), selection:vec![], options:WatchOptions::new(10),
             origin_json: Some(r#"{"source":"elf","display_path":"MOUNT.yaw.angle","full_path":"app::MOUNT.val.value.yaw.angle.__0"}"#.into()),
@@ -1307,3 +1308,5 @@ fn replay_search_matches_both_elf_paths_and_preserves_the_recorded_name() {
             .contains("app::MOUNT.val.value.yaw.angle.__0")
     );
 }
+
+pub(crate) mod service;

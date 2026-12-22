@@ -3,7 +3,7 @@ mod editor;
 pub mod sets;
 #[cfg(test)]
 mod tests;
-use crate::Desk;
+use crate::{Desk, Session, SessionId, session::ParameterSnapshot};
 pub use editor::Panel;
 use std::{
     collections::{HashMap, HashSet},
@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 use verlet_core::{
-    Availability, Binding, CallError, CapabilityId, CheckedWrite, Descriptor, Limits, Operation,
-    ParameterSnapshot, Role, Session, SessionId, Signature, Type, Value,
+    Availability, Binding, CapabilityId, Descriptor, Limits, Operation, Role, Signature, Type,
+    Value,
 };
+use verlet_daemon::CheckedWrite;
 use verlet_inspect::{
     Attempt, Change, Code, EditId, Error, Outcome, Parameter, ParameterAction, ParameterField,
     ParameterReply, ParameterResult, ParameterValue, ShareId,
@@ -211,9 +212,9 @@ struct State {
 }
 
 #[derive(Clone)]
-struct Baseline {
-    value: Value,
-    checked: Option<ParameterSnapshot>,
+pub(crate) struct Baseline {
+    pub value: Value,
+    pub checked: Option<ParameterSnapshot>,
 }
 
 struct Edit {
@@ -231,6 +232,7 @@ struct Book {
     states: HashMap<Key, State>,
     edits: HashMap<EditId, Edit>,
     allowed: Option<ShareId>,
+    permits: Vec<Weak<verlet_daemon::WritePermit>>,
     batches: sets::Batches,
 }
 
@@ -416,21 +418,25 @@ impl Endpoint {
         if let Some(wake) = &self.wake {
             wake()
         }
-        let authorized = || {
-            proceed()
-                && self.lifetime.upgrade().is_some()
-                && self
-                    .remote
-                    .is_none_or(|share| self.tuning.0.lock().unwrap().allowed == Some(share))
-        };
-        let result = match &base.checked {
-            Some(snapshot) => self
-                .session
-                .write_parameter_if(snapshot, next.clone(), authorized),
-            None => self
-                .session
-                .write_checked_if(&spec.id, &base.value, next.clone(), authorized),
-        };
+        let result = self
+            .session
+            .replace(&spec.id, &base, next.clone(), |permit| {
+                if !proceed() || self.lifetime.upgrade().is_none() {
+                    return false;
+                }
+                let Some(share) = self.remote else {
+                    return true;
+                };
+                let mut book = self.tuning.0.lock().unwrap();
+                if book.allowed != Some(share) {
+                    return false;
+                }
+                if let Some(p) = permit {
+                    book.permits.retain(|w| w.strong_count() > 0);
+                    book.permits.push(Arc::downgrade(p));
+                }
+                true
+            });
         let mut book = self.tuning.0.lock().unwrap();
         book.changed = true;
         let state = book.states.entry(key).or_default();
@@ -480,12 +486,9 @@ impl Endpoint {
                 }
             }
             Err(e) => {
-                let outcome = match &e {
-                    verlet_core::Error::Call {
-                        cause: CallError::Rejected(_),
-                        ..
-                    } => Outcome::Rejected,
-                    verlet_core::Error::Call { .. } => {
+                let outcome = match e.code() {
+                    "rejected" => Outcome::Rejected,
+                    "outcome_unknown" => {
                         state.needs_read = true;
                         Outcome::Unknown
                     }
@@ -568,6 +571,12 @@ impl Endpoint {
     }
 }
 
+fn revoke(permits: Vec<Weak<verlet_daemon::WritePermit>>) {
+    for permit in permits.into_iter().filter_map(|p| p.upgrade()) {
+        let _ = permit.revoke();
+    }
+}
+
 impl Desk {
     pub fn sync_parameter_access(&self) {
         if self.inspection.is_none() {
@@ -581,7 +590,12 @@ impl Desk {
         };
         let mut book = self.tuning.0.lock().unwrap();
         book.batches.revoke_except(allowed);
-        book.allowed = allowed;
+        if book.allowed != allowed {
+            book.allowed = allowed;
+            let permits = std::mem::take(&mut book.permits);
+            drop(book);
+            revoke(permits);
+        }
     }
 
     pub fn stop_parameter_sharing(&self) {
@@ -589,6 +603,9 @@ impl Desk {
         book.allowed = None;
         book.edits.clear();
         book.batches = sets::Batches::default();
+        let permits = std::mem::take(&mut book.permits);
+        drop(book);
+        revoke(permits);
     }
 
     pub fn forget_parameters(&self, sid: SessionId) {

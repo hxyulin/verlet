@@ -1125,3 +1125,42 @@ fn additions_can_grow_a_catalog_beyond_one_reply() {
         format!("channel2.{suffix}")
     );
 }
+
+#[test]
+fn losing_the_desktop_finalizes_only_its_linked_recording() {
+    use verlet_daemon::RecordingState;
+    let host = Host::new(Limits::default());
+    let cli = host.client();
+    let id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;
+    let observer = cli.open(id).unwrap();
+    let linked = recording_path();
+    let kept = recording_path();
+    let (a, b) = {
+        let desktop = host.client().open(id).unwrap();
+        let a = desktop
+            .record_connected(&linked, [record_stream("motor.state")])
+            .unwrap();
+        let b = desktop
+            .start_recording(&kept, [record_stream("motor.state")], None)
+            .unwrap();
+        (a.id, b.id)
+    };
+    let deadline = Instant::now() + WAIT;
+    while observer.recording(a).unwrap().state == RecordingState::Running {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        observer.recording(a).unwrap().state,
+        RecordingState::Complete
+    );
+    assert_eq!(
+        observer.recording(b).unwrap().state,
+        RecordingState::Running
+    );
+    observer.stop_recording(b).unwrap();
+    for file in [linked, kept] {
+        verlet_recording::Recording::open(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+}

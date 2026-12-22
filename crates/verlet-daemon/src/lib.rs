@@ -12,6 +12,7 @@ mod client;
 mod convert;
 mod frame;
 mod jobs;
+mod launch;
 mod operations;
 mod server;
 
@@ -26,8 +27,11 @@ use std::{fmt, str::FromStr};
 pub use client::operations::{
     CheckedWrite, JournalEntry, ParameterSnapshot, WriteJournal, WritePermit,
 };
-pub use client::{Attach, Attached, Client, Observation, Session, SessionSummary, Swd, Watch};
+pub use client::{
+    Attach, Attached, Client, Observation, Session, SessionStatus, SessionSummary, Swd, Watch,
+};
 pub use jobs::{RecordingJob, RecordingState};
+pub use launch::launch_current;
 pub use server::{Limits, Server, Stop, serve};
 pub use uuid::Uuid;
 

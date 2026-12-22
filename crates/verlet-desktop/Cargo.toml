@@ -18,9 +18,10 @@ pkg-fmt = "zip"
 bin-dir = "{ bin }{ binary-ext }"
 
 [features]
-mock = ["verlet-core/mock"]
+mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]
+verlet-daemon.workspace = true
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
@@ -34,6 +35,7 @@ indexmap = { version = "2", features = ["serde"] }
 tempfile.workspace = true
 
 [dev-dependencies]
+verlet-daemon = {workspace=true,features=["mock"]}
 tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 pollster = "0.4"

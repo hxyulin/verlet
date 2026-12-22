@@ -1,6 +1,6 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::{
-    Desk, Tab,
+    Desk, Session, SessionId, Tab,
     charts::{Charts, SignalId, Source},
     model::Snapshot,
     plot::Window,
@@ -17,7 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use verlet_core::{ClockSource, Descriptor, Selector, SessionId, Type, WatchEvent, WatchOptions};
+use verlet_core::{ClockSource, Descriptor, Selector, Type, WatchEvent, WatchOptions};
 use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
 
@@ -65,10 +65,35 @@ impl Job {
         let flag = stop.clone();
         let handle = thread::Builder::new()
             .name("verlet-capture".into())
-            .spawn(move || {
-                Capture::subscribe(&session, requests)
+            .spawn(move || match session {
+                Session::Local(session) => Capture::subscribe(&session, requests)
                     .and_then(|c| c.write(dest, None, || flag.load(Ordering::Acquire)))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string()),
+                Session::Service(remote) => {
+                    let mut job = remote
+                        .handle
+                        .record_connected(dest, requests)
+                        .map_err(|e| e.to_string())?;
+                    loop {
+                        match job.state {
+                            verlet_daemon::RecordingState::Complete => return Ok(job.stats),
+                            verlet_daemon::RecordingState::Failed(e) => return Err(e.to_string()),
+                            verlet_daemon::RecordingState::Running => {}
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                        let result = if flag.load(Ordering::Acquire) {
+                            remote.handle.stop_recording(job.id)
+                        } else {
+                            remote.handle.recording(job.id)
+                        };
+                        match result {
+                            Ok(status) => job = status,
+                            // A full request queue leaves the writer running.
+                            Err(e) if e.code() == "busy" => continue,
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
+                }
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {

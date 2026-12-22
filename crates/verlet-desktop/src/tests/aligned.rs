@@ -89,8 +89,14 @@ fn target() -> MockTarget {
 }
 
 fn stream(runtime: &Runtime, w: &Workspace, name: &str) -> MockStream {
-    let reader = w.session.watch(&name.parse().unwrap(), 100).unwrap();
-    runtime.mock_stream(w.id, &reader).unwrap()
+    let reader = w
+        .session
+        .local()
+        .watch(&name.parse().unwrap(), 100)
+        .unwrap();
+    runtime
+        .mock_stream(w.session.local().id().unwrap(), &reader)
+        .unwrap()
 }
 
 fn live_workspace() -> (Runtime, Pump, Workspace) {
@@ -112,7 +118,7 @@ fn delayed_secondary_freeze_stop_restart_and_backward_mcap_seek() {
     let command_id = inputs["command"].id.raw().unwrap();
     let id = install(&mut w.charts, &inputs);
     let capture = Capture::subscribe(
-        &w.session,
+        w.session.local(),
         ["measured", "command"].map(|name| Request {
             id: name.parse().unwrap(),
             selection: vec![],

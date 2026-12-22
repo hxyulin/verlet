@@ -236,14 +236,14 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     } else {
         req.connect(desk.runtime.clone()).unwrap()
     };
-    session.read(&req.items[0].id).unwrap();
+    session.local().read(&req.items[0].id).unwrap();
     let sid = session.id().unwrap();
     println!("Driver reports {} kHz", session.probe_speed_khz().unwrap());
     desk.accept_probe(pending, session, req).unwrap();
     until(&mut desk, |w| w.rows[0].live.total >= 5);
     let old = desk.active().work.rows[0].live.clone();
     let original = desk.active().work.session.clone();
-    assert_eq!(original.capabilities().count(), 1);
+    assert_eq!(original.discovery().count(), 1);
     desk.add_signal();
     let mut s = desk.setup.take().unwrap();
     select(&mut s, second);
@@ -255,10 +255,15 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     });
     let w = &desk.tabs[0].work;
     assert_eq!(w.id, sid);
-    assert_eq!(original.capabilities().count(), 1);
-    assert_eq!(w.session.capabilities().count(), 2);
-    let ids: Vec<_> = w.session.capabilities().map(|cap| cap.id.clone()).collect();
-    let readings = w.session.read_many(&ids).unwrap();
+    assert_eq!(original.discovery().count(), 1);
+    assert_eq!(w.session.local().capabilities().count(), 2);
+    let ids: Vec<_> = w
+        .session
+        .local()
+        .capabilities()
+        .map(|cap| cap.id.clone())
+        .collect();
+    let readings = w.session.local().read_many(&ids).unwrap();
     assert_eq!(readings.len(), 2);
     assert_eq!(readings[0].capability.id, ids[0]);
     assert_eq!(readings[1].capability.id, ids[1]);
@@ -554,7 +559,7 @@ fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
         desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
             .is_err()
     );
-    assert_eq!(desk.tabs[0].work.session.capabilities().count(), 2);
+    assert_eq!(desk.tabs[0].work.session.local().capabilities().count(), 2);
     s.browser.picks.pop();
     desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
         .unwrap();
@@ -775,6 +780,7 @@ fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
     assert!(
         tab.work
             .session
+            .local()
             .watch(&"motor.kp".parse().unwrap(), 10)
             .is_err()
     );
@@ -822,6 +828,7 @@ fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
         d.tabs[0]
             .work
             .session
+            .local()
             .read_fresh(&"bench.gain".parse().unwrap())
             .unwrap()
             .value
@@ -866,7 +873,7 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
     assert!(info.read_only.is_none());
     // The generic mock has zeroed RAM and no running consumer.
     let id = "motor.gain".parse().unwrap();
-    let session = &tab.work.session;
+    let session = tab.work.session.local();
     assert!(matches!(
         session.write_checked(&id, &Value::F32(0.0), Value::F32(1.5)),
         Err(verlet_core::Error::Call {
@@ -946,7 +953,7 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
     let mut desk = attached(s, Action::Firmware, "legacy-set");
-    let mut journal = desk.tabs[0].work.session.write_journal();
+    let mut journal = desk.tabs[0].work.session.local().write_journal();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gain.verlet-params.toml");
     std::fs::write(
@@ -1023,4 +1030,76 @@ fn sdk_watches_keep_storage_and_paths_through_workspace_and_recording() {
             assert!(image.resolve(&changed).is_err());
         }
     }
+}
+
+#[test]
+fn private_service_probe_adds_reads_and_detaches_on_last_close() {
+    crate::tests::service::with_service(|cli, desktop| {
+        let mut s = setup();
+        s.probes[0] = "1234:5678:desktop-service".parse().unwrap();
+        s.service = true;
+        s.install(Arc::new(
+            Image::indexed(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../verlet-firmware/tests/fixtures/swd.elf"),
+            )
+            .unwrap(),
+        ));
+        let req = s.request(Action::Firmware).unwrap();
+        req.layout().unwrap();
+        let admin = desktop.clone();
+        let pending = req
+            .board
+            .attach_with(desktop, &req.signals(), true)
+            .unwrap();
+        let session = pending.open().unwrap();
+        let SessionId::Service(id) = session.id().unwrap() else {
+            panic!()
+        };
+        assert!(cli.sessions().unwrap().is_empty());
+        assert_eq!(cli.open(id).unwrap_err().code(), "unknown_session");
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, session, req).unwrap();
+        assert!(
+            desk.active()
+                .parameters
+                .rows
+                .iter()
+                .any(|r| r.spec.info.write_binding.as_deref() == Some("swd-parameter"))
+        );
+        desk.add_signal();
+        let mut extra = desk.setup.take().unwrap();
+        assert!(extra.service);
+        extra.manual = true;
+        extra.name = "bench.current".into();
+        extra.address = "0x24000100".into();
+        assert!(extra.request(Action::EditRam).is_err());
+        desk.extend_probe(
+            SessionId::Service(id),
+            extra.request(Action::Plot(None)).unwrap(),
+        )
+        .unwrap();
+        until(&mut desk, |w| w.rows[0].live.total > 1);
+        assert!(
+            admin
+                .open(id)
+                .unwrap()
+                .read(&"bench.current".parse().unwrap())
+                .is_ok()
+        );
+        let mut other = Workspace::empty(desk.active().work.session.clone()).unwrap();
+        other.board = desk.active().work.board.clone();
+        desk.tabs.push(Tab::from_workspace(other));
+        desk.close();
+        assert!(admin.open(id).is_ok());
+        desk.close();
+        assert!(admin.open(id).is_err());
+        // A different connection can now take the same physical probe.
+        let request = s.request(Action::Firmware).unwrap();
+        request
+            .board
+            .attach_with(cli, &request.signals(), true)
+            .unwrap();
+    });
 }

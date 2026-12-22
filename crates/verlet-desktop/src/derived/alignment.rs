@@ -12,6 +12,8 @@ use verlet_core::{ClockSource, SessionId, WatchEvent};
 pub enum Run {
     /// One managed attachment.
     Live(SessionId),
+    /// Daemon instance and attachment number.
+    Service([u8; 16], u64),
     /// Caller-assigned identity of one capture, independent of its start time.
     Recording(u64),
 }

@@ -46,6 +46,8 @@ pub enum Attach {
     Tuning,
     /// Declared RAM reads through a debug probe.
     Swd(Swd),
+    /// Memory reads that require a matching firmware publication.
+    Identified(Swd, verlet_core::Identity),
     /// Exposed operations from a resolved firmware SDK catalog.
     Sdk(Swd<verlet_core::probe::SdkSignal>),
 }
@@ -104,6 +106,7 @@ struct Route {
 /// State that the connection thread and the handles both reach.
 #[derive(Default)]
 struct Shared {
+    disconnect: tokio::sync::Notify,
     /// `None` once the connection has closed.
     pending: Mutex<Option<HashMap<u64, Waiter>>>,
     watches: Mutex<HashMap<u64, Route>>,
@@ -208,6 +211,7 @@ impl Inner {
                 | request::Body::Write(_)
                 | request::Body::Replace(_)
                 | request::Body::StartRecording(_)
+                | request::Body::LinkedRecording(_)
                 | request::Body::StopRecording(_)
         );
         let request = self.request(body);
@@ -362,7 +366,7 @@ impl Client {
         let (out, mut requests) = mpsc::channel::<pb::Request>(REQUEST_QUEUE);
         let shared = Arc::new(Shared {
             pending: Mutex::new(Some(HashMap::new())),
-            watches: Mutex::default(),
+            ..Default::default()
         });
         let background = Arc::clone(&shared);
         thread::Builder::new()
@@ -427,6 +431,7 @@ impl Client {
                         }
                     };
                     tokio::select! {
+                        () = background.disconnect.notified()=>{}
                         () = reads => {}
                         () = writes => {}
                     }
@@ -467,6 +472,14 @@ impl Client {
                 build: welcome.build,
             }),
         }))
+    }
+
+    /// Close this connection even if views retain handles or parameter snapshots.
+    /// This interrupts all clones and releases non-kept attachments on the server.
+    /// An in-flight write may already have reached its target.
+    pub fn disconnect(&self) {
+        self.inner.shared.disconnect.notify_one();
+        self.inner.shared.close();
     }
 
     /// Identity of the daemon start this connection reached.
@@ -519,6 +532,11 @@ impl Client {
             }),
             Attach::Swd(s) => {
                 pb::attach::Target::Swd(convert::swd(&s, convert::signals(&s.signals), vec![]))
+            }
+            Attach::Identified(s, id) => {
+                let mut wire = convert::swd(&s, vec![], vec![]);
+                wire.identified = Some(convert::identified(&s.signals, id));
+                pb::attach::Target::Swd(wire)
             }
             Attach::Sdk(s) => {
                 pb::attach::Target::Swd(convert::swd(&s, vec![], convert::sdk_signals(&s.signals)))
@@ -678,6 +696,15 @@ fn locate(
     Ok((entry, binding))
 }
 
+/// Cached probe data from the session owner. Both fields are absent for a demo.
+#[derive(Clone, Debug)]
+pub struct SessionStatus {
+    /// Transfer statistics and actual clock.
+    pub probe: Option<verlet_core::probe::ProbeDiagnostics>,
+    /// Most recent identity check.
+    pub firmware: Option<verlet_core::probe::FirmwareStatus>,
+}
+
 /// One catalog snapshot of a daemon session. Dropping it leaves its watches
 /// and the attachment running.
 pub struct Session {
@@ -721,14 +748,49 @@ impl Session {
     /// # Errors
     /// Rejects non-probe sessions, conflicting IDs and invalid memory layouts.
     pub fn add_probe_signals(&self, signals: &[MemorySignal]) -> Result<(), Error> {
+        self.add_memory(signals, None)
+    }
+
+    /// Add read-only signals, requiring the specified firmware if present.
+    ///
+    /// # Errors
+    /// Rejects a mismatched identity or invalid memory layout.
+    pub fn add_memory(
+        &self,
+        signals: &[MemorySignal],
+        identity: Option<verlet_core::Identity>,
+    ) -> Result<(), Error> {
         let req = pb::AddProbeSignals {
             handle: self.handle,
-            signals: convert::signals(signals),
+            signals: if identity.is_some() {
+                vec![]
+            } else {
+                convert::signals(signals)
+            },
+            identified: identity.map(|id| convert::identified(signals, id)),
         };
         let reply::Body::Done(_) = self.inner.call(request::Body::AddProbeSignals(req))? else {
             return Err(Error::malformed());
         };
         Ok(())
+    }
+
+    /// Fetch cached health and diagnostics without touching the target.
+    ///
+    /// # Errors
+    /// Reports a closed session or transport failure.
+    pub fn status(&self) -> Result<SessionStatus, Error> {
+        let reply::Body::Status(s) =
+            self.inner.call(request::Body::Status(pb::GetDiagnostics {
+                handle: self.handle,
+            }))?
+        else {
+            return Err(Error::malformed());
+        };
+        Ok(SessionStatus {
+            probe: s.probe.map(convert::parse_diagnostics).transpose()?,
+            firmware: s.firmware.map(convert::parse_status).transpose()?,
+        })
     }
 
     /// Read passive probe diagnostics from the process holding the session.
@@ -1132,7 +1194,7 @@ mod tests {
         let (waiter, response) = std::sync::mpsc::sync_channel(1);
         let shared = Shared {
             pending: Mutex::new(Some(HashMap::from([(41, waiter)]))),
-            watches: Mutex::default(),
+            ..Default::default()
         };
         shared.deliver(pb::Message {
             body: Some(pb::message::Body::Reply(pb::Reply { id: 41, body: None })),
@@ -1149,7 +1211,7 @@ mod tests {
             out,
             shared: Arc::new(Shared {
                 pending: Mutex::new(Some(HashMap::new())),
-                watches: Mutex::default(),
+                ..Default::default()
             }),
             next: AtomicU64::new(1),
             instance: Uuid::new_v4(),
@@ -1181,7 +1243,7 @@ mod tests {
             out,
             shared: Arc::new(Shared {
                 pending: Mutex::new(Some(HashMap::new())),
-                watches: Mutex::default(),
+                ..Default::default()
             }),
             next: AtomicU64::new(1),
             instance: Uuid::new_v4(),

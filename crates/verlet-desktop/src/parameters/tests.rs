@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Tab, reader::Pump};
+use verlet_core::CallError;
 use verlet_core::{Capability, MockHandlers, MockTarget, Runtime, ScalarType, Unit};
 
 fn change(key: &str, value: &str) -> Change {
@@ -12,7 +13,7 @@ fn change(key: &str, value: &str) -> Change {
 #[test]
 fn role_does_not_grant_access_and_scalar_edits_keep_their_width() {
     let target = verlet_core::demo::target().unwrap();
-    let original = discover(&target.open().unwrap());
+    let original = discover(&target.open().unwrap().into());
     assert_eq!(original.len(), 1);
     assert!(original[0].info.read_only.is_some());
 
@@ -36,7 +37,7 @@ fn role_does_not_grant_access_and_scalar_edits_keep_their_width() {
             )
             .unwrap();
     }
-    let specs = discover(&target.open().unwrap());
+    let specs = discover(&target.open().unwrap().into());
     let count = specs.iter().find(|s| s.info.id == "count").unwrap();
     assert!(
         specs
@@ -88,7 +89,7 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
     desk.tabs
         .push(Tab::new(session.clone(), &desk.pump).unwrap());
     let ep = Endpoint {
-        session,
+        session: session.into(),
         lifetime: Arc::downgrade(&desk.tabs[0].parameters.lifetime),
         tuning: desk.tuning.clone(),
         remote: None,
@@ -98,7 +99,7 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
     ep.read(&spec).unwrap();
     desk.sync_parameters();
     desk.tabs[1].parameters.rows[0].draft[0] = "1.8".into();
-    let baseline = ep.session.read(&spec.id).unwrap().value;
+    let baseline = ep.session.local().read(&spec.id).unwrap().value;
     let apply = |changes, base| {
         ep.apply(
             &spec,
@@ -124,7 +125,7 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
     row.rebase();
     assert_eq!(row.draft, ["1.8", "8"]);
     assert!(row.can_apply());
-    let baseline = ep.session.read(&spec.id).unwrap().value;
+    let baseline = ep.session.local().read(&spec.id).unwrap().value;
     apply(vec![change("kp", "2")], baseline).unwrap();
     desk.sync_parameters();
     let row = &mut desk.tabs[1].parameters.rows[0];
@@ -160,10 +161,10 @@ fn a_lost_acknowledgement_blocks_new_submissions_until_a_fresh_read() {
         .client()
         .open(runtime.attach_mock(target).unwrap())
         .unwrap();
-    let spec = discover(&session).remove(0);
+    let spec = discover(&session.clone().into()).remove(0);
     let lifetime = Arc::new(());
     let ep = Endpoint {
-        session,
+        session: session.into(),
         lifetime: Arc::downgrade(&lifetime),
         tuning: Tuning::default(),
         remote: None,
@@ -199,11 +200,11 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
         .attach_mock(verlet_core::demo::tuning_target().unwrap())
         .unwrap();
     let session = runtime.client().open(sid).unwrap();
-    let spec = discover(&session).remove(0);
+    let spec = discover(&session.clone().into()).remove(0);
     let share: ShareId = "11111111-1111-4111-8111-111111111111".parse().unwrap();
     let lifetime = Arc::new(());
     let mut endpoint = Endpoint {
-        session,
+        session: session.into(),
         lifetime: Arc::downgrade(&lifetime),
         tuning: Tuning::default(),
         remote: Some(share),
@@ -242,7 +243,7 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
         matches!(result.parameter,ParameterResult::Status(a) if a.code.as_deref()==Some("write_cancelled"))
     );
     assert_eq!(
-        encode(&endpoint.session.read(&spec.id).unwrap().value),
+        encode(&endpoint.session.local().read(&spec.id).unwrap().value),
         active
     );
     let mut book = endpoint.tuning.0.lock().unwrap();
@@ -291,7 +292,7 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
     let lifetime = Arc::new(());
     let mut journal = session.write_journal();
     let endpoint = Endpoint {
-        session,
+        session: session.into(),
         lifetime: Arc::downgrade(&lifetime),
         tuning: Tuning::default(),
         remote: Some(share),
@@ -330,6 +331,7 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
     assert_eq!(
         endpoint
             .session
+            .local()
             .read(&"gain".parse().unwrap())
             .unwrap()
             .value,

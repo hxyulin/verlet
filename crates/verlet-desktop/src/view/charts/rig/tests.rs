@@ -60,7 +60,7 @@ fn arm_file(path: &Path) {
         ),
         origin_json: None,
     });
-    Capture::subscribe(&desk.active().work.session, requests)
+    Capture::subscribe(desk.active().work.session.local(), requests)
         .unwrap()
         .write(path, std::num::NonZeroU64::new(90), || false)
         .unwrap();

@@ -141,6 +141,44 @@ impl Setup {
                             })),
                     ),
             );
+        let mut ownership = line().gap(6.).fill_width().child(
+            toggle("Use the Verlet service", self.service)
+                .key("use-service")
+                .on_click(cx.listener(|app, _, cx| {
+                    let enabled = !app.setup.as_ref().unwrap().service;
+                    app.service_mode(enabled, cx)
+                })),
+        );
+        if self.service {
+            if let Some(i) = self.join
+                && let Some(row) = self.sessions.get(i)
+            {
+                let id = row.id;
+                ownership = ownership
+                    .child(grow(
+                        select_keyed(cx, "service-sessions")
+                            .accessibility_label("Running service sessions")
+                            .options(self.sessions.iter().enumerate().map(|(index, s)| {
+                                choice(index, format!("{} · #{}", s.target.id, s.id.number))
+                            }))
+                            .selected(i)
+                            .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
+                                if let Key::Integer(i) = e.key {
+                                    app.setup.as_mut().unwrap().join = Some(i as usize)
+                                }
+                            }))
+                            .into_element(),
+                    ))
+                    .child(
+                        quiet("Join")
+                            .key("join-service")
+                            .on_click(cx.listener(move |app, _, cx| app.join_service(id, cx))),
+                    );
+            } else {
+                ownership = ownership.child(small("New connections are private to this desktop."));
+            }
+        }
+        body = body.child(ownership);
         if self.mode == AttachMode::Debug {
             body = body.child(
                 small("Debug can halt the CPU and clear breakpoints on connect and disconnect.")
@@ -159,7 +197,7 @@ impl Setup {
     pub(super) fn ram_edit(&self, cx: Ui<'_, '_>) -> Option<Element> {
         let picks = &self.browser.picks;
         let one = self.manual || (picks.len() == 1 && picks[0].field.read.guards().is_empty());
-        (self.restore.is_none() && self.rebind.is_none() && one).then(|| {
+        (!self.service && self.restore.is_none() && self.rebind.is_none() && one).then(|| {
             rxui::tooltip(
                 cx,
                 quiet("Enable RAM edit")

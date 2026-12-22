@@ -1,3 +1,4 @@
+use crate::{Session, SessionId};
 use crate::{
     charts::{Charts, Edit, SignalId, Source},
     plot::Window,
@@ -6,9 +7,9 @@ use crate::{
 use std::sync::Arc;
 use verlet_core::{
     Acquisition, Availability, BindingId, CapabilityId, ClockSource, Descriptor, Operation,
-    Selector, Session, SessionId, Type, WatchEvent, WatchOptions,
+    Selector, Type, WatchEvent, WatchOptions,
 };
-use verlet_desktop::derived::{Domain, End, Run};
+use verlet_desktop::derived::{Domain, End};
 
 pub const MAX_ROWS: usize = 32;
 
@@ -219,7 +220,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn empty(session: Session) -> Result<Self, String> {
+    pub fn empty(session: impl Into<Session>) -> Result<Self, String> {
+        let session = session.into();
         Ok(Self {
             id: session.id().ok_or("Expected a managed session")?,
             board: None,
@@ -237,7 +239,7 @@ impl Workspace {
         })
     }
 
-    pub fn new(session: Session, pump: &Pump) -> Result<Self, String> {
+    pub fn new(session: impl Into<Session>, pump: &Pump) -> Result<Self, String> {
         let mut workspace = Self::empty(session)?;
         let second = if workspace
             .nodes
@@ -441,7 +443,7 @@ impl Workspace {
         let row = self.row(raw).expect("watched input");
         crate::charts::Frame::Live(
             Domain {
-                run: Run::Live(self.id),
+                run: self.id.run(),
                 clock: row.clock,
             },
             row.visible().clone(),

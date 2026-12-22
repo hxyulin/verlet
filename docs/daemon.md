@@ -6,10 +6,9 @@ can share a probe, add signals, watch, tune parameters and start background
 [MCAP recordings](recording.md#record-a-shared-session). The daemon also
 supports declared procedures and independent write journals.
 
-The desktop and CLI commands that open their own targets still use an
-in-process runtime. A probe already in use by the desktop cannot be opened
-by the daemon. Desktop integration and the browser bridge in the diagram
-below are [future work](#later-steps).
+The [desktop](desktop.md#share-a-probe-with-the-cli) can join CLI sessions
+or create private service attachments. Direct connections still use an
+in-process runtime. The browser bridge remains [future work](#later-steps).
 
 ## Decisions
 
@@ -92,7 +91,7 @@ A hostile process running as the same user is outside this trust model.
 - `verlet attach` creates a persistent `user` session with `keep`. After
   the administrator disconnects, any same-user CLI can explicitly detach
   that session. The first slice disallows `keep` on private attachments.
-- The proposed desktop client holds one administrative connection per attachment until
+- The desktop holds one administrative connection per attachment until
   its last dependent tab and recording close. Closing one of several tabs
   on the same session drops only that tab's handles.
 - A session ID on the wire is the daemon instance UUID plus the runtime's
@@ -132,8 +131,8 @@ buffer sizes.
   running daemon's version and leaves the process alone.
 - **Start on demand.** `verlet attach` starts the service when it finds no
   listener, then retries for five seconds. It runs its own binary as
-  `verlet daemon`, so the client and the service always have the same
-  build. `verletd` is the same service as a standalone binary. A lock file
+  `verlet daemon`. The desktop can start its own executable with
+  `--daemon`. Both reuse an existing service when one is running. `verletd` is the same service as a standalone binary. A lock file
   beside the socket decides between two starters and lets a new daemon
   remove a stale socket. The loser exits with status 0.
 - **Frames.** Stream declarations, samples, gaps and write events reuse
@@ -181,9 +180,9 @@ observation outside the limits can still be used as a baseline.
   Pass it to `write_checked_if` or `write_parameter_if`. The daemon checks
   it again after the fresh read, immediately before dispatch. Revocation
   waits for the daemon to remove the permit. Dropping it queues a release.
-  A permit cannot stop an already dispatched write. A future desktop
-  client can revoke one per sharing interval. A permit provides cancellation,
-  not access control for an otherwise authorized client.
+  The desktop revokes outstanding inspection permits when sharing ends
+  or the active share changes. This cannot stop an already dispatched
+  write or restrict other clients with direct session access.
 - `Session::write` and `invoke` require an exposed handler. The core
   rejects unconditional memory writes. The service exposes no raw store.
   Losing a reply after submitting a mutation reports `outcome_unknown`.
@@ -257,8 +256,7 @@ verlet detach <id>
 - The JSON Lines output of `watch --session` matches the in-process output
   for the same mock schedule.
 
-Defer writes, journal access, recording, adding probe signals, desktop
-changes, MCP and network listeners.
+The initial slice deferred writes, recording and desktop support to later steps.
 
 ### As built
 
@@ -307,7 +305,7 @@ queue cannot delay a reply. No queue grows without a bound.
 
 ## Later steps
 
-Steps 1 through 3 are implemented. The desktop moves at step 4.
+Steps 1 through 4 are implemented.
 
 | Step | Adds | Unblocks |
 | --- | --- | --- |
@@ -318,14 +316,10 @@ Steps 1 through 3 are implemented. The desktop moves at step 4.
 | 5 | Loopback WebSocket listener, off by default | Browser client |
 | 6 | Indexed replay served by the daemon, daemon triggers | Web replay, unattended captures |
 
-The desktop currently records with `Capture::subscribe`
-on an in-process `Session`, which a remote session cannot provide. With
-the service on, **Record** starts a daemon job linked to the desktop's
-connection. A job that outlives the desktop is a later explicit choice.
-
-Step 4 moves attachment, watch draining, recording and checked writes
-behind the client API. Test that a slow connection cannot block the UI
-thread. Keep probe discovery and connection consent explicit.
+Desktop **Record** uses `Session::record_connected` on a service tab.
+A dropped client stops only its linked writers on a kept attachment.
+The desktop polls cached status every 250 ms on a separate thread. It
+keeps parameter snapshots on their original handles when adding signals.
 
 ## Path to the web
 
@@ -402,23 +396,19 @@ gains a target application time. The wire carries journal entries as
 
 ## Open questions
 
-1. **Packaging.** The CLI starts the service from its own binary, and
-   `verletd` exists for a supervisor. The desktop bundle must be able to
-   start the daemon without the CLI installed. Decide whether it ships
-   `verletd` or gets a hidden mode of its own.
-2. **Default.** Whether the desktop ever uses the daemon by default, and
+1. **Default.** Whether the desktop ever uses the daemon by default, and
    what it does when the daemon fails to start.
-3. **Detached recordings.** Whether **Record** in the desktop may outlive
+2. **Detached recordings.** Whether **Record** in the desktop may outlive
    the desktop, and where the user then sees and stops the job.
-4. **Publishing a desktop session.** Whether `user` access needs its own
+3. **Publishing a desktop session.** Whether `user` access needs its own
    control, or whether direct session access for other clients is not
    wanted at all while the inspection path exists.
-5. **Schema crate.** The `verlet.v1` messages live in `verlet-recording`
+4. **Schema crate.** The `verlet.v1` messages live in `verlet-recording`
    with the MCAP and Zstandard dependencies. A WebAssembly client needs
    them without those. Split a small wire crate at step 5, or earlier.
-6. **Remote reader buffer.** Size and memory budget of the per-reader
+5. **Remote reader buffer.** Size and memory budget of the per-reader
    buffer for socket clients, from measurements at 1 kHz.
-7. **Daemon idle exit.** Ten seconds is a guess. A `keep` session holds
+6. **Daemon idle exit.** Ten seconds is a guess. A `keep` session holds
    the daemon and the probe until someone detaches it.
-8. **MCP session tools.** Whether agents get `session_*` tools on daemon
+7. **MCP session tools.** Whether agents get `session_*` tools on daemon
    sessions, and under which consent, or stay with `desktop_*` only.

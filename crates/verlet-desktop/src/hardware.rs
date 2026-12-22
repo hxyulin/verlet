@@ -1,12 +1,11 @@
 //! Offline signal selection and the lifetime of a desktop SWD session.
-use crate::{Desk, Tab, Workspace, model, tree};
+use crate::{Desk, Session, SessionId, Tab, Workspace, model, tree};
 use rxui::{Context, FileDialog, Task};
 mod declaration;
 pub use declaration::{Declaration, Memory};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use verlet_core::{
-    CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, Session, SessionId,
-    WatchOptions,
+    CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, WatchOptions,
     elf::{ElfIndex, SymbolId, SymbolQuery, Tag},
     probe::{AttachMode, MemorySignal, ProbeEntry, ProbeMemory, ProbeSelector, SwdSpeed},
 };
@@ -57,6 +56,9 @@ pub struct Restore {
 }
 
 pub struct Setup {
+    pub service: bool,
+    pub sessions: Vec<verlet_daemon::SessionSummary>,
+    pub join: Option<usize>,
     pub restore: Option<Restore>,
     pub rebind: Option<usize>,
     pub session: Option<SessionId>,
@@ -87,6 +89,9 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            service: false,
+            sessions: vec![],
+            join: None,
             session: None,
             restore: None,
             rebind: None,
@@ -134,6 +139,9 @@ impl Setup {
     }
 
     fn request(&self, action: Action) -> Result<Request, String> {
+        if self.service && matches!(action, Action::EditRam) {
+            return Err("Direct RAM editing requires a local connection".into());
+        }
         let mut items = Vec::new();
         if matches!(action, Action::Firmware) {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
@@ -209,6 +217,7 @@ impl Setup {
             return Err("Enter the chip name from the probe-rs registry".into());
         }
         Ok(Request {
+            service: self.service,
             items,
             action,
             board: Board {
@@ -238,6 +247,7 @@ impl Action {
 }
 
 struct Request {
+    service: bool,
     items: Vec<Item>,
     board: Board,
     action: Action,
@@ -308,16 +318,117 @@ impl Item {
 }
 
 // Cancelling an RXUI task can discard its result after USB has opened.
-pub(crate) struct Pending {
-    pub runtime: Arc<Runtime>,
-    pub id: Option<SessionId>,
+pub(crate) enum Pending {
+    Local {
+        runtime: Arc<Runtime>,
+        id: Option<verlet_core::SessionId>,
+    },
+    Service(Session),
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some(id) = self.id {
-            let _ = self.runtime.detach(id);
+        if let Self::Local {
+            runtime,
+            id: Some(id),
+        } = self
+        {
+            let _ = runtime.detach(*id);
         }
+        // Dropping the dedicated service connection releases private attachments.
+    }
+}
+
+impl Pending {
+    pub fn accept(&mut self) {
+        if let Self::Local { id, .. } = self {
+            *id = None;
+        }
+    }
+    pub fn open(&self) -> Result<Session, String> {
+        match self {
+            Self::Local { runtime, id } => runtime
+                .client()
+                .open(id.ok_or("No pending connection")?)
+                .map(Session::Local)
+                .map_err(|e| e.to_string()),
+            Self::Service(session) => Ok(session.clone()),
+        }
+    }
+}
+
+fn memory(
+    entries: &[ProbeEntry],
+) -> Result<(Vec<MemorySignal>, Option<verlet_core::Identity>), String> {
+    let mut expected = None;
+    let mut signals = Vec::new();
+    for entry in entries {
+        let (signal, identity) = entry
+            .memory_signal()
+            .ok_or("Direct RAM editing requires a local connection")?;
+        if let Some(id) = identity
+            && expected.replace(id).is_some_and(|old| old != id)
+        {
+            return Err("Signals require different firmware builds".into());
+        }
+        signals.push(signal);
+    }
+    Ok((signals, expected))
+}
+
+impl Board {
+    fn swd<T>(&self, signals: Vec<T>) -> Result<verlet_daemon::Swd<T>, String> {
+        Ok(verlet_daemon::Swd {
+            target: self
+                .chip
+                .parse()
+                .map_err(|e: verlet_core::Error| e.to_string())?,
+            chip: self.chip.clone(),
+            probe: self.selector.clone(),
+            mode: self.mode,
+            speed: self.speed,
+            signals,
+        })
+    }
+
+    pub fn service_attach(&self, entries: &[ProbeEntry], sdk: bool) -> Result<Pending, String> {
+        use verlet_daemon::{Client, Endpoint};
+        let client = Client::connect_or_start(&Endpoint::from_env(), || {
+            verlet_daemon::launch_current("--daemon")
+        })
+        .map_err(|e| e.to_string())?;
+        self.attach_with(client, entries, sdk)
+    }
+
+    fn attach_with(
+        &self,
+        client: verlet_daemon::Client,
+        entries: &[ProbeEntry],
+        sdk: bool,
+    ) -> Result<Pending, String> {
+        use verlet_daemon::{Access, Attach};
+        let target = if sdk {
+            let signals = self
+                .image
+                .as_ref()
+                .ok_or("Open an ELF first")?
+                .firmware()?
+                .iter()
+                .filter_map(|c| c.sdk_signal())
+                .collect();
+            Attach::Sdk(self.swd(signals)?)
+        } else {
+            let (signals, identity) = memory(entries)?;
+            let swd = self.swd(signals)?;
+            match identity {
+                Some(id) => Attach::Identified(swd, id),
+                None => Attach::Swd(swd),
+            }
+        };
+        let attached = client
+            .attach(target, Access::Private, false)
+            .map_err(|e| e.to_string())?;
+        crate::session::Remote::open(client, attached.id, true).map(Pending::Service)
     }
 }
 
@@ -369,9 +480,17 @@ impl Request {
     }
 
     fn connect(self, runtime: Arc<Runtime>) -> Result<(Pending, Session, Self), String> {
+        let layout = self.layout()?;
+        if self.service {
+            let pending = self
+                .board
+                .service_attach(&self.signals(), matches!(self.action, Action::Firmware))?;
+            let session = pending.open()?;
+            return Ok((pending, session, self));
+        }
         let id = runtime
             .attach_probe(
-                self.layout()?,
+                layout,
                 self.board.selector.clone(),
                 self.board.speed,
                 self.board.mode,
@@ -383,33 +502,99 @@ impl Request {
     fn pending(
         self,
         runtime: Arc<Runtime>,
-        id: SessionId,
+        id: verlet_core::SessionId,
     ) -> Result<(Pending, Session, Self), String> {
-        let pending = Pending {
+        let pending = Pending::Local {
             runtime,
             id: Some(id),
         };
-        let session = pending
-            .runtime
-            .client()
-            .open(id)
-            .map_err(|e| e.to_string())?;
+        let session = pending.open()?;
         Ok((pending, session, self))
     }
 }
 
 impl Desk {
+    pub fn service_mode(&mut self, on: bool, cx: &mut Context<'_, Self>) {
+        let setup = self.setup.as_mut().unwrap();
+        setup.service = on;
+        setup.error = None;
+        if on && setup.restore.is_none() {
+            self.scan_probes(cx);
+        }
+    }
+
+    pub fn join_service(&mut self, id: verlet_daemon::SessionId, cx: &mut Context<'_, Self>) {
+        let setup = self.setup.as_mut().unwrap();
+        setup.error = None;
+        setup.busy = Some(cx.spawn_blocking(
+            move || Session::join(id),
+            |app, result, _| {
+                if app.setup.is_none() {
+                    return;
+                }
+                let outcome = result
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| s)
+                    .and_then(|s| app.accept_service(s));
+                match outcome {
+                    Ok(()) => app.setup = None,
+                    Err(e) => {
+                        let setup = app.setup.as_mut().unwrap();
+                        setup.busy = None;
+                        setup.error = Some(e);
+                    }
+                }
+            },
+        ));
+    }
+
+    pub fn accept_service(&mut self, session: Session) -> Result<(), String> {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|t| Some(t.work.id) == session.id())
+        {
+            if !self.tabs[index].connected {
+                return Err("Close the disconnected tab before rejoining".into());
+            }
+            self.current = index;
+        } else {
+            let work = Workspace::empty(session)?;
+            self.pump.track_firmware(&work.session)?;
+            self.current = self.tabs.len();
+            self.tabs.push(Tab::from_workspace(work));
+        }
+        self.dashboard.offline = None;
+        self.media.selected = None;
+        Ok(())
+    }
+
     pub fn scan_probes(&mut self, cx: &mut Context<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
-        setup.busy = Some(cx.spawn_blocking(ProbeSelector::list, |app, result, _| {
-            let Some(s) = &mut app.setup else { return };
-            s.busy = None;
-            match result {
-                Ok(probes) => s.refresh(probes),
-                Err(e) => s.error = Some(e.to_string()),
-            }
-        }));
+        let list = setup.service && setup.restore.is_none();
+        setup.busy = Some(cx.spawn_blocking(
+            move || {
+                let sessions = if list { Session::list() } else { Ok(vec![]) };
+                (ProbeSelector::list(), sessions)
+            },
+            |app, result, _| {
+                let Some(s) = &mut app.setup else { return };
+                s.busy = None;
+                match result {
+                    Ok((probes, sessions)) => {
+                        s.refresh(probes);
+                        s.sessions.clear();
+                        match sessions {
+                            Ok(v) => s.sessions = v,
+                            Err(e) => s.error = Some(e),
+                        }
+                        s.join = (!s.sessions.is_empty()).then_some(0);
+                    }
+                    Err(e) => s.error = Some(e.to_string()),
+                }
+            },
+        ));
     }
 
     pub fn add_signal(&mut self) {
@@ -417,6 +602,7 @@ impl Desk {
         let board = tab.work.board.as_ref().expect("probe workspace");
         let mut setup = Setup {
             session: Some(tab.work.id),
+            service: matches!(tab.work.id, SessionId::Service(_)),
             chip: board.chip.clone(),
             mode: board.mode,
             speed: board.speed,
@@ -576,7 +762,7 @@ impl Desk {
         self.media.selected = None;
         self.current = self.tabs.len();
         self.tabs.push(tab);
-        pending.id = None;
+        pending.accept();
         Ok(())
     }
 
@@ -643,10 +829,7 @@ impl Desk {
         if let Action::Plot(target) = request.action {
             tab.work.charts.check_plots(sources, target)?;
         }
-        let session = self
-            .runtime
-            .add_probe_entries(sid, request.signals())
-            .map_err(|e| e.to_string())?;
+        let session = self.extend_catalog(sid, request.signals())?;
         let updated = Arc::make_mut(&mut board);
         for item in &request.items {
             updated
@@ -666,6 +849,34 @@ impl Desk {
         tab.tree = tree(&tab.work.nodes, "");
         tab.select(index);
         Ok(())
+    }
+
+    pub fn extend_catalog(
+        &self,
+        sid: SessionId,
+        entries: Vec<ProbeEntry>,
+    ) -> Result<Session, String> {
+        match sid {
+            SessionId::Local(id) => self
+                .runtime
+                .add_probe_entries(id, entries)
+                .map(Session::Local)
+                .map_err(|e| e.to_string()),
+            SessionId::Service(_) => {
+                let session = &self
+                    .tabs
+                    .iter()
+                    .find(|t| t.connected && t.work.id == sid)
+                    .ok_or("Session closed")?
+                    .work
+                    .session;
+                let Session::Service(remote) = session else {
+                    unreachable!()
+                };
+                let (signals, identity) = memory(&entries)?;
+                remote.extend(&signals, identity)
+            }
+        }
     }
 
     pub fn publish_board(&mut self, sid: SessionId, session: Session, board: &Board) {

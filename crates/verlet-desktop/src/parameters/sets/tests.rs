@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use verlet_core::CallError;
 use verlet_core::{Capability, MockHandlers, MockTarget, ScalarType, SourceError};
 
 const EXAMPLE: &str = include_str!("../../../../../docs/examples/chassis.verlet-params.toml");
@@ -158,7 +159,7 @@ fn capture_ignores_stored_limits_for_observations_but_checks_proposals_and_never
             )
             .unwrap();
     }
-    let session = target.open().unwrap();
+    let session = Session::Local(target.open().unwrap());
     let ids = ["tuning.drive.fl.sign".to_owned()];
     let proposals = Document::parse(&EXAMPLE.replace("value = \"-1\"", "value = \"-0\"")).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 0);
@@ -267,7 +268,7 @@ fn a_disconnect_after_a_success_discards_the_whole_read() {
             )
             .unwrap();
     }
-    let session = target.open().unwrap();
+    let session = Session::Local(target.open().unwrap());
     assert!(
         observe(
             &session,
@@ -397,7 +398,7 @@ impl Bench {
             .unwrap();
         let lifetime = Arc::new(());
         let endpoint = Endpoint {
-            session,
+            session: session.into(),
             lifetime: Arc::downgrade(&lifetime),
             tuning: Tuning::default(),
             remote: None,
@@ -484,7 +485,7 @@ fn preflight_checks_the_last_row_before_the_first_store_and_never_rebases() {
 #[test]
 fn only_selected_rows_are_sent_in_file_order_and_undo_checks_post_write_values() {
     let b = Bench::new(Fault::None);
-    let mut journal = b.endpoint.session.write_journal();
+    let mut journal = b.endpoint.session.local().write_journal();
     let mut review = b.selected();
     review.selected.remove("a");
     let report = b.run(review);
@@ -531,7 +532,7 @@ fn stop_at_first_unverified_change_and_never_infer_a_missing_acknowledgement() {
         (Fault::ChangeNext, Outcome::Conflict),
     ] {
         let b = Bench::new(fault);
-        let mut journal = b.endpoint.session.write_journal();
+        let mut journal = b.endpoint.session.local().write_journal();
         let report = b.run(b.selected());
         assert_eq!(report.rows[0].outcome, Outcome::Verified);
         assert_eq!(report.rows[1].outcome, outcome);
@@ -639,6 +640,7 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     ui.text_input(Insert("1.8".into())).unwrap();
     click(&mut ui, "param-apply");
     let session = ui.read(|d| d.tabs[d.current].work.session.clone());
+    let session = session.local();
     let mut journal = session.write_journal();
     let value = || {
         session

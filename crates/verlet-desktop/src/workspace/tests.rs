@@ -110,6 +110,7 @@ fn live_round_trip_and_close_keep_the_original_session_running() {
         desk.active()
             .work
             .session
+            .local()
             .read(&"motor.state".parse().unwrap())
             .is_ok()
     );
@@ -201,7 +202,7 @@ fn replay_requires_unique_stream_and_exact_metadata() {
         options: WatchOptions::new(100).binding("telemetry".parse().unwrap()),
         origin_json: None,
     });
-    Capture::subscribe(&desk.tabs[0].work.session, requests)
+    Capture::subscribe(desk.tabs[0].work.session.local(), requests)
         .unwrap()
         .write(&path, std::num::NonZeroU64::new(4), || false)
         .unwrap();

@@ -225,7 +225,7 @@ fn probe_diagnostics(cx: Ui<'_, '_>, stats: verlet_core::probe::ProbeDiagnostics
     pane
 }
 
-fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: &crate::hardware::Board) -> Element {
+fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: Option<&crate::hardware::Board>) -> Element {
     use verlet_core::{elf::hex, probe::Health};
     let Some(status) = tab.work.session.firmware_status() else {
         return rxui::tooltip(
@@ -247,8 +247,8 @@ fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: &crate::hardware::Board) ->
         Health::Disconnected => ("Disconnected", C::Warning),
     };
     let path = board
-        .origins
-        .values()
+        .into_iter()
+        .flat_map(|b| b.origins.values())
         .filter_map(|o| o.details.as_ref())
         .filter(|d| d.identity == Some(status.expected))
         .map(|d| &d.path)
@@ -811,9 +811,26 @@ impl View for Desk {
                     .child(rule());
             }
             bottom = bottom.child(small(format!("{active} active")));
-            if let Some(board) = &tab.work.board {
+            if let crate::Session::Service(s) = &tab.work.session {
+                bottom = bottom.child(rule()).child(rxui::tooltip(
+                    cx,
+                    small(if s.owner() {
+                        "Private service"
+                    } else {
+                        "Joined service"
+                    }),
+                    format!("Session {}", s.handle.id()),
+                ));
+            }
+            if let Some(mode) = tab
+                .work
+                .board
+                .as_ref()
+                .map(|b| b.mode)
+                .or_else(|| tab.work.session.attachment_mode())
+            {
                 let speed = tab.work.session.probe_speed_khz().unwrap_or_default();
-                let mode = if board.mode == verlet_core::probe::AttachMode::Debug {
+                let mode = if mode == verlet_core::probe::AttachMode::Debug {
                     "Debug"
                 } else {
                     "MEM-AP"
@@ -835,7 +852,7 @@ impl View for Desk {
                         })),
                         "Probe diagnostics · driver, throughput and sample rates",
                     ))
-                    .child(firmware_status(cx, tab, board));
+                    .child(firmware_status(cx, tab, tab.work.board.as_deref()));
             }
             let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
             let missing = tab

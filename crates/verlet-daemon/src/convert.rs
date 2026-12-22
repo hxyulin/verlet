@@ -321,6 +321,7 @@ pub fn swd<S>(
         mode: attach_mode(s.mode).into(),
         signals,
         sdk,
+        identified: None,
     }
 }
 
@@ -354,18 +355,7 @@ fn parse_sdk(s: pb::SdkSignal) -> Result<verlet_core::probe::SdkSignal, Error> {
         ty: s.r#type.parse()?,
         direct: s.direct,
         mailbox: s.mailbox,
-        identity: s
-            .identity
-            .map(|id| {
-                Ok::<_, Error>(verlet_core::Identity {
-                    address: id.address,
-                    build_id: id
-                        .build_id
-                        .try_into()
-                        .map_err(|_| Error::invalid("expected a 20-byte SDK build ID"))?,
-                })
-            })
-            .transpose()?,
+        identity: s.identity.map(parse_identity).transpose()?,
     })
 }
 
@@ -413,9 +403,9 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
     let memory = ProbeMemory::new(&swd.chip)?;
     let target = swd.target.parse()?;
     let layout = if swd.sdk.is_empty() {
-        memory.layout(target, parse_signals(swd.signals)?)?
+        memory.layout_entries(target, entries(swd.signals, swd.identified)?)?
     } else {
-        if !swd.signals.is_empty() {
+        if !swd.signals.is_empty() || swd.identified.is_some() {
             return Err(Error::invalid("cannot combine SDK and manual declarations"));
         }
         memory.sdk_layout(
@@ -432,4 +422,136 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
         speed: parse_clock(swd.speed_khz)?,
         mode: parse_mode(&swd.mode)?,
     })
+}
+
+fn parse_identity(id: pb::SdkIdentity) -> Result<verlet_core::Identity, Error> {
+    Ok(verlet_core::Identity {
+        address: id.address,
+        build_id: id
+            .build_id
+            .try_into()
+            .map_err(|_| Error::invalid("expected a 20-byte SDK build ID"))?,
+    })
+}
+
+pub fn identified(reads: &[MemorySignal], id: verlet_core::Identity) -> pb::IdentifiedSignals {
+    pb::IdentifiedSignals {
+        identity: Some(pb::SdkIdentity {
+            address: id.address,
+            build_id: id.build_id.to_vec(),
+        }),
+        signals: signals(reads),
+    }
+}
+
+pub fn entries(
+    plain: Vec<pb::MemorySignal>,
+    verified: Option<pb::IdentifiedSignals>,
+) -> Result<Vec<verlet_core::probe::ProbeEntry>, Error> {
+    use verlet_core::probe::ProbeEntry;
+    let (reads, identity) = match verified {
+        Some(v) if plain.is_empty() => (
+            v.signals,
+            Some(parse_identity(v.identity.ok_or_else(Error::malformed)?)?),
+        ),
+        Some(_) => return Err(Error::invalid("conflicting memory layouts")),
+        None => (plain, None),
+    };
+    Ok(parse_signals(reads)?
+        .into_iter()
+        .map(|signal| ProbeEntry::from(signal).with_identity(identity))
+        .collect())
+}
+
+pub fn status(session: &verlet_core::Session) -> pb::SessionStatus {
+    pb::SessionStatus {
+        probe: session.probe_diagnostics().map(diagnostics),
+        firmware: session.firmware_status().map(firmware_status),
+    }
+}
+
+fn firmware_status(s: verlet_core::probe::FirmwareStatus) -> pb::FirmwareStatus {
+    use verlet_core::probe::Health;
+    pb::FirmwareStatus {
+        expected: Some(pb::SdkIdentity {
+            address: s.expected.address,
+            build_id: s.expected.build_id.to_vec(),
+        }),
+        observed: s.observed.map(|id| pb::FirmwareEvidence {
+            build_id: id.build_id.to_vec(),
+            boot_id: id.boot_id,
+            generation: id.generation,
+            revision: 0,
+        }),
+        health: match s.health {
+            Health::Matched => "matched",
+            Health::Unavailable => "unavailable",
+            Health::Restarted => "restarted",
+            Health::WrongFirmware => "wrong_firmware",
+            Health::Disconnected => "disconnected",
+        }
+        .into(),
+        age_us: s.last_confirmed.map(|t| t.elapsed().as_micros() as u64),
+    }
+}
+
+pub fn parse_status(s: pb::FirmwareStatus) -> Result<verlet_core::probe::FirmwareStatus, Error> {
+    use verlet_core::probe::{FirmwareIdentity, FirmwareStatus, Health};
+    Ok(FirmwareStatus {
+        expected: parse_identity(s.expected.ok_or_else(Error::malformed)?)?,
+        observed: s
+            .observed
+            .map(|id| {
+                Ok::<_, Error>(FirmwareIdentity {
+                    build_id: id.build_id.try_into().map_err(|_| Error::malformed())?,
+                    boot_id: id.boot_id,
+                    generation: id.generation,
+                })
+            })
+            .transpose()?,
+        health: match s.health.as_str() {
+            "matched" => Health::Matched,
+            "unavailable" => Health::Unavailable,
+            "restarted" => Health::Restarted,
+            "wrong_firmware" => Health::WrongFirmware,
+            "disconnected" => Health::Disconnected,
+            _ => return Err(Error::malformed()),
+        },
+        last_confirmed: s.age_us.and_then(|us| {
+            std::time::Instant::now().checked_sub(std::time::Duration::from_micros(us))
+        }),
+    })
+}
+
+#[test]
+fn status_preserves_heartbeat_and_boot_evidence() {
+    use verlet_core::probe::{FirmwareIdentity, FirmwareStatus, Health};
+    let expected = verlet_core::Identity {
+        address: 0x2400_0080,
+        build_id: [7; 20],
+    };
+    let observed = Some(FirmwareIdentity {
+        build_id: [9; 20],
+        boot_id: u64::MAX,
+        generation: 3,
+    });
+    for health in [
+        Health::Matched,
+        Health::Unavailable,
+        Health::WrongFirmware,
+        Health::Disconnected,
+        Health::Restarted,
+    ] {
+        let status = FirmwareStatus {
+            expected,
+            observed,
+            health,
+            last_confirmed: Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+        };
+        let decoded = parse_status(firmware_status(status)).unwrap();
+        assert_eq!(decoded.expected, expected);
+        assert_eq!(decoded.observed, observed);
+        assert_eq!(decoded.health, health);
+        assert!(decoded.last_confirmed.unwrap().elapsed() >= std::time::Duration::from_millis(999));
+    }
 }

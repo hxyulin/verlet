@@ -57,6 +57,46 @@ The panel shows driver and batching status, payload throughput, host read
 busy time and effective versus requested Hz for each shared watch. Click
 the clock again to collapse it. Watches and recording continue throughout.
 
+## Share a probe with the CLI
+
+By default the desktop opens the probe itself. **Connect → Use the Verlet service**
+changes that choice for this connection. It does not change an open tab or
+save consent in a workspace. The status bar identifies a service tab.
+Hover over the label to see its session ID.
+
+- **Private service** starts a new attachment. The desktop can start the daemon
+  without a separate CLI installation. Other processes cannot list this
+  attachment. Closing its last tab releases the probe. Use this path for
+  offline ELF selection, hardware workspace restore and adding symbols.
+- **Joined service** opens a running session created with `verlet attach`.
+  Choose a target and **Join**. **Refresh** updates the list. Closing or
+  disconnecting the desktop leaves the CLI session running. The tab shows
+  the catalog as it was when you joined. It does not have the owner's ELF.
+  Close and rejoin to see signals added by another client.
+
+To try a shared session from this checkout, build the CLI with the PI demo.
+
+```sh
+cargo build --locked -p verlet-cli --features mock
+session=$(target/debug/verlet --mock --target pi-demo attach)
+cargo run --locked -p verlet-desktop -- --session "$session"
+target/debug/verlet detach "$session"
+```
+
+While the window is open, plot `motor.state.speed` and edit `motor.config`
+in **Parameters**. From a second terminal use `verlet sessions` to find
+the ID and `verlet journal --session ID --jsonl` to follow new writes.
+Use matching builds for the client and service. An older running daemon
+may lack the session status request.
+
+**Record** uses a [daemon job](recording.md#record-a-shared-session) on both
+kinds of service tab. It stops if the desktop connection closes. Files
+started with `verlet record --session` can keep recording after the app exits.
+Direct RAM edits require a local connection. Service tabs support declared
+SDK parameters. The [desktop sharing switch](desktop-ipc.md) controls access
+to desktop views independently. A CLI-created session stays available to
+other processes running as the same user even with that switch off.
+
 ## Run the mock window
 
 ```sh
@@ -537,5 +577,5 @@ whole catalog and the probe.
 
 The [docking tests](../crates/verlet-desktop/src/docking.rs) exercise panel
 grouping, splitting, resizing and workspace storage. Floating windows,
-individual dockable charts, [cross-process sharing](daemon.md), flashing
+individual dockable charts, flashing
 and core control remain separate work.

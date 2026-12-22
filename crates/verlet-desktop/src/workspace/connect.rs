@@ -4,10 +4,11 @@ use super::{
     bench::{Bench, Review},
 };
 use crate::hardware::{Board, Pending, Restore, Setup};
+use crate::{Session, SessionId};
 use rxui::Context;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
-    MAX_RATE_HZ, Runtime, Session, SessionId,
+    MAX_RATE_HZ, Runtime,
     probe::{MemorySignal, ProbeEntry, ProbeLayout, ProbeMemory},
 };
 
@@ -116,10 +117,15 @@ impl Batch {
         Ok(layout)
     }
 
-    fn connect(self, runtime: Arc<Runtime>) -> Result<(Self, Pending), String> {
+    fn connect(self, runtime: Arc<Runtime>, service: bool) -> Result<(Self, Pending), String> {
+        let layout = self.layout()?;
+        if service {
+            let pending = self.board.service_attach(&self.signals, false)?;
+            return Ok((self, pending));
+        }
         let id = runtime
             .attach_probe(
-                self.layout()?,
+                layout,
                 self.board.selector.clone(),
                 self.board.speed,
                 self.board.mode,
@@ -127,7 +133,7 @@ impl Batch {
             .map_err(|e| e.to_string())?;
         Ok((
             self,
-            Pending {
+            Pending::Local {
                 runtime,
                 id: Some(id),
             },
@@ -203,9 +209,10 @@ impl Desk {
             origins: HashMap::new(),
         };
         let batch = bench.batch(board, MAX_ROWS.saturating_sub(self.count()))?;
+        let service = setup.service;
         let runtime = self.runtime.clone();
         self.setup.as_mut().expect("probe dialog").busy = Some(cx.spawn_blocking(
-            move || batch.connect(runtime),
+            move || batch.connect(runtime, service),
             |app, result, _| {
                 let Some(setup) = app.setup.as_mut() else {
                     return;
@@ -262,17 +269,11 @@ impl Desk {
         let session = match &connection {
             Connection::Shared(sid) => {
                 let sid = *sid;
-                let session = self
-                    .runtime
-                    .add_probe_entries(sid, batch.signals.clone())
-                    .map_err(|e| e.to_string())?;
+                let session = self.extend_catalog(sid, batch.signals.clone())?;
                 self.publish_board(sid, session.clone(), &batch.board);
                 session
             }
-            Connection::New(pending) => {
-                let sid = pending.id.ok_or("No pending connection")?;
-                self.runtime.client().open(sid).map_err(|e| e.to_string())?
-            }
+            Connection::New(pending) => pending.open()?,
         };
         if matches!(connection, Connection::New(_)) {
             self.pump.track_firmware(&session)?;
@@ -284,7 +285,7 @@ impl Desk {
         self.current = self.tabs.len();
         self.tabs.push(tab);
         if let Connection::New(p) = &mut connection {
-            p.id = None;
+            p.accept();
         }
         Ok(())
     }

@@ -15,7 +15,7 @@ pub struct Manager {
     pub saving: Option<Task>,
     dialog: Option<rxui::DialogTask>,
     pub demo: Option<verlet_core::SessionId>,
-    pub disconnect: Option<verlet_core::SessionId>,
+    pub disconnect: Option<crate::SessionId>,
 }
 
 impl Desk {

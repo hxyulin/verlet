@@ -1,7 +1,6 @@
 //! Commands that use a session in the shared `verletd` service.
 
 use std::io::{self, Write};
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::json;
@@ -9,59 +8,6 @@ use verlet_core::{CapabilityId, Selector, SessionState, WatchOptions};
 use verlet_daemon::{Access, Attach, Client, Endpoint, Limits, Server, SessionId, Stop};
 
 use super::{CliError, output, symbols};
-
-/// Start the service from this binary, so both sides have the same features.
-/// It gets its own process group and outlives this command and its terminal job.
-fn start() -> io::Result<()> {
-    let mut service = std::process::Command::new(std::env::current_exe()?);
-    service
-        .arg("daemon")
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        service.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        exclude_stdio_pipes()?;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        service.creation_flags(0x0000_0008 | 0x0000_0200);
-    }
-    service.spawn().map(drop)
-}
-
-/// Redirecting the daemon to NUL still lets Windows copy inheritable handles.
-/// A script capturing `attach` would wait for EOF until the daemon stopped.
-#[cfg(windows)]
-fn exclude_stdio_pipes() -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::{
-        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
-        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
-    };
-
-    for handle in [
-        io::stdin().as_raw_handle(),
-        io::stdout().as_raw_handle(),
-        io::stderr().as_raw_handle(),
-    ] {
-        // SAFETY: These are borrowed process handles. Only clear inheritance
-        // on pipes. The CLI keeps using them and never closes them here.
-        unsafe {
-            if GetFileType(handle) == FILE_TYPE_PIPE
-                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-    }
-    Ok(())
-}
 
 /// Only an attach starts the service. Every other command needs a session
 /// that a running service already holds.
@@ -104,7 +50,9 @@ pub(super) fn daemon(idle_ms: u64, fake_probes: bool) -> Result<(), CliError> {
 
 /// Create a session that stays until `verlet detach`.
 pub(super) fn attach(target: Attach, json: bool, out: &mut impl Write) -> Result<(), CliError> {
-    let client = Client::connect_or_start(&Endpoint::from_env(), start)?;
+    let client = Client::connect_or_start(&Endpoint::from_env(), || {
+        verlet_daemon::launch_current("daemon")
+    })?;
     let attached = client.attach(target, Access::User, true)?;
     if json {
         let mut row = output::targets_json(std::iter::once(&attached.target))[0].take();

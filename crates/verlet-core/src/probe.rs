@@ -1128,6 +1128,24 @@ fn memory_binding(operation: Operation, rate: Option<u32>, mailbox: bool) -> Bin
 }
 
 impl ProbeEntry {
+    /// Recover a plain RAM declaration for a service connection. SDK routes
+    /// and debugger writes must never be silently converted to memory reads.
+    pub fn memory_signal(&self) -> Option<(MemorySignal, Option<Identity>)> {
+        let signal = MemorySignal {
+            id: self.capability.id.clone(),
+            read: self.read.clone(),
+            unit: self
+                .capability
+                .signature(Operation::Read)?
+                .output()?
+                .unit
+                .clone(),
+            max_rate_hz: self.max_rate_hz,
+        };
+        (Self::from(signal.clone()).with_identity(self.identity) == *self)
+            .then_some((signal, self.identity))
+    }
+
     /// Carry the image contract when constructing an explicit DWARF view.
     /// An SDK entry always retains its own contract.
     #[must_use]

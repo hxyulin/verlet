@@ -29,7 +29,7 @@ pub struct Preview {
 impl Destination {
     fn run(&self) -> Run {
         match self {
-            Self::Live(w) => Run::Live(w.id),
+            Self::Live(w) => w.id.run(),
             Self::Replay(p) => p.run,
         }
     }

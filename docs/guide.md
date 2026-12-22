@@ -419,6 +419,10 @@ and client are gone. `attach`, `detach` and `sessions` accept `--json`.
 without `--session`. A session that is gone reports `unknown_session`.
 ELF options belong to `attach`. Commands with `--session` use the live catalog.
 
+The [desktop](desktop.md#share-a-probe-with-the-cli) can join a live CLI
+session with `verlet-desktop --session "$session"`. Closing that tab leaves
+the session running.
+
 ### Tune and record a shared session
 
 A build with the mock feature includes a writable PI demo. Start it and

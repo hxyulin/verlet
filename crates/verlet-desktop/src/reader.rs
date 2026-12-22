@@ -1,5 +1,6 @@
 //! One fair consumer for the desktop. Core workers still own all acquisition.
 use crate::acquire::Job;
+use crate::{Session, session::Watch};
 use std::{
     collections::VecDeque,
     sync::{
@@ -10,7 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use verlet_core::{Error, Receive, Session, Watch, WatchEvent, probe::Health};
+use verlet_core::{Error, Receive, WatchEvent, probe::Health};
 
 pub use verlet_desktop::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 
@@ -75,14 +76,15 @@ impl Reader {
 }
 
 enum Task {
-    Read(Box<Reader>),
+    Read(Reader),
     Firmware(Session),
+    HealthChanged,
     // The tab owns the job. Dropping it there cancels it here.
     Capture(Weak<Mutex<Job>>),
 }
 
 pub struct Pump {
-    sender: Option<mpsc::Sender<Task>>,
+    sender: Option<Arc<mpsc::Sender<Task>>>,
     pending: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -120,8 +122,9 @@ impl Pump {
                     };
                     for task in first.into_iter().chain(rx.try_iter()) {
                         match task {
-                            Task::Read(reader) => readers.push(*reader),
+                            Task::Read(reader) => readers.push(reader),
                             Task::Capture(job) => jobs.push(job),
+                            Task::HealthChanged => changed = true,
                             Task::Firmware(session) => firmware.push((session, None)),
                         }
                     }
@@ -164,26 +167,33 @@ impl Pump {
                 }
             })?;
         Ok(Self {
-            sender: Some(tx),
+            sender: Some(Arc::new(tx)),
             pending,
             worker: Some(worker),
         })
     }
 
     pub fn track_firmware(&self, session: &Session) -> Result<(), String> {
+        if let Session::Service(remote) = session {
+            let tx = Arc::downgrade(self.sender.as_ref().expect("live pump"));
+            return remote.monitor(move || {
+                tx.upgrade()
+                    .is_some_and(|tx| tx.send(Task::HealthChanged).is_ok())
+            });
+        }
         if session.firmware_status().is_some() {
             self.send(Task::Firmware(session.clone()))?;
         }
         Ok(())
     }
 
-    pub fn subscribe(&self, watch: Watch) -> Result<Buffer, String> {
+    pub fn subscribe(&self, watch: impl Into<Watch>) -> Result<Buffer, String> {
         let buffer = Buffer::default();
         let reader = Reader {
-            watch,
+            watch: watch.into(),
             buffer: Arc::downgrade(&buffer),
         };
-        self.send(Task::Read(Box::new(reader)))?;
+        self.send(Task::Read(reader))?;
         Ok(buffer)
     }
 

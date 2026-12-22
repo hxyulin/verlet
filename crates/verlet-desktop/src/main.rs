@@ -1,4 +1,4 @@
-//! Native read-only desktop client. No hardware is opened by the demo.
+//! Native desktop client. No hardware is opened by the demo.
 mod acquire;
 mod analysis;
 mod charts;
@@ -14,6 +14,8 @@ mod reader;
 mod reference;
 mod rig;
 mod scope;
+mod session;
+use session::{Session, SessionId};
 mod sharing;
 mod states;
 mod trigger;
@@ -27,7 +29,7 @@ use rxui::{
     Task, TreeData, TreeNode, TreeState, WindowOptions,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use verlet_core::{BindingId, Runtime, Session, SessionId, WatchOptions};
+use verlet_core::{BindingId, Runtime, WatchOptions};
 
 /// Mode 2 becomes 3 while no frame arrives.
 #[cfg(any(feature = "mock", test))]
@@ -91,7 +93,7 @@ fn demo_target() -> Result<verlet_core::MockTarget, verlet_core::Error> {
 }
 
 #[cfg(any(feature = "mock", test))]
-fn open_demo(runtime: &Runtime) -> Result<Session, String> {
+fn open_demo(runtime: &Runtime) -> Result<verlet_core::Session, String> {
     let target = demo_target().map_err(|e| e.to_string())?;
     let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
     runtime.client().open(id).map_err(|e| e.to_string())
@@ -147,7 +149,7 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(session: Session, pump: &Pump) -> Result<Self, String> {
+    fn new(session: impl Into<Session>, pump: &Pump) -> Result<Self, String> {
         Ok(Self::from_workspace(Workspace::new(session, pump)?))
     }
     fn from_workspace(work: Workspace) -> Self {
@@ -192,11 +194,12 @@ impl Tab {
         self.reading = None;
         self.error = None;
         let row = index.and_then(|i| self.work.row(i));
-        let default_rate = if self.work.board.is_some() {
-            hardware::DEFAULT_POLL_HZ
-        } else {
-            100
-        };
+        let default_rate =
+            if self.work.session.target().connection.device == verlet_core::Device::Probe {
+                hardware::DEFAULT_POLL_HZ
+            } else {
+                100
+            };
         self.rate = row.map_or(default_rate, |r| r.options.rate_hz).to_string();
         self.route = row.and_then(|r| r.options.binding.clone());
     }
@@ -247,7 +250,11 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(runtime: Arc<Runtime>, pump: Pump, first: Option<Session>) -> Result<Self, String> {
+    fn new(
+        runtime: Arc<Runtime>,
+        pump: Pump,
+        first: Option<verlet_core::Session>,
+    ) -> Result<Self, String> {
         let tabs = first
             .map(|s| Tab::new(s, &pump))
             .transpose()?
@@ -283,6 +290,11 @@ impl Desk {
         // A background tab captures too. Its own rows refresh when selected.
         for tab in &mut self.tabs {
             tab.work.settle_trigger();
+            if tab.connected && tab.work.session.closed() {
+                tab.connected = false;
+                tab.read_task = None;
+                tab.error = Some("Service session closed".into());
+            }
             if tab.connected
                 && let Some(status) = tab.work.session.firmware_status()
             {
@@ -300,7 +312,8 @@ impl Desk {
             if tab.connected
                 && tab.work.board.is_some()
                 && tab.work.rows.iter().any(|r| r.failure.is_some())
-                && self.runtime.client().open(tab.work.id).is_err()
+                && let SessionId::Local(id) = tab.work.id
+                && self.runtime.client().open(id).is_err()
             {
                 let id = tab.work.id;
                 for t in self.tabs.iter_mut().filter(|t| t.work.id == id) {
@@ -317,7 +330,9 @@ impl Desk {
     fn count(&self) -> usize {
         self.tabs
             .iter()
-            .filter(|t| t.connected || t.work.board.is_none())
+            .filter(|t| {
+                t.connected || (t.work.board.is_none() && matches!(t.work.id, SessionId::Local(_)))
+            })
             .map(|t| t.work.rows.len())
             .sum()
     }
@@ -440,10 +455,24 @@ impl Desk {
         if !self.tabs.iter().any(|t| t.work.id == sid && t.connected) {
             return;
         }
-        let result = self.runtime.detach(sid);
+        let result = match sid {
+            SessionId::Local(id) => self.runtime.detach(id).map_err(|e| e.to_string()),
+            SessionId::Service(_) => {
+                let tab = self.tabs.iter().find(|t| t.work.id == sid).unwrap();
+                let Session::Service(s) = &tab.work.session else {
+                    unreachable!()
+                };
+                s.disconnect()
+            }
+        };
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
+            if matches!(sid, SessionId::Service(_)) {
+                for row in &mut tab.work.rows {
+                    row.stop();
+                }
+            }
             if let Err(e) = &result {
                 tab.error = Some(e.to_string());
             }
@@ -463,7 +492,15 @@ impl Desk {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arg = std::env::args_os().nth(1);
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next();
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--daemon")) {
+        return Ok(verlet_daemon::serve(
+            &verlet_daemon::Endpoint::from_env(),
+            Default::default(),
+            &Default::default(),
+        )?);
+    }
     if arg
         .as_ref()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
@@ -471,10 +508,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("verlet-desktop {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let file = arg.map(std::path::PathBuf::from);
+    let (file, joined) = if arg.as_deref() == Some(std::ffi::OsStr::new("--session")) {
+        let id = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("Expected --session SESSION")?
+            .parse()?;
+        (None, Some(Session::join(id)?))
+    } else {
+        (arg.map(std::path::PathBuf::from), None)
+    };
     let runtime = Arc::new(Runtime::new());
     #[cfg(feature = "mock")]
-    let session = if file.is_none() {
+    let session = if file.is_none() && joined.is_none() {
         Some(open_demo(&runtime)?)
     } else {
         None
@@ -502,6 +548,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|e| ApplicationError::Native(Box::new(e)))?;
             let mut desk = Desk::new(runtime.clone(), pump, session)
                 .map_err(|e| ApplicationError::Native(e.into()))?;
+            if let Some(joined) = joined {
+                desk.accept_service(joined)
+                    .map_err(|e| ApplicationError::Native(e.into()))?;
+            }
             let inspect_wake = cx.wake_handle()?;
             desk.inspect_wake = Some(Arc::new(move || {
                 let _ = inspect_wake.wake();

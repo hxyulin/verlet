@@ -1,0 +1,160 @@
+use super::*;
+use crate::{
+    media::{Job, Playback},
+    session::Remote,
+};
+use verlet_daemon::{Access, Attach, Client, Endpoint, RecordingState, Server, Stop};
+
+pub(crate) fn with_service(test: impl FnOnce(Client, Client)) {
+    let endpoint = Endpoint::named(format!("desktop-{}", verlet_daemon::Uuid::new_v4()));
+    let server = Server::new(Default::default());
+    server.use_fake_probes();
+    let stop = Stop::default();
+    let worker = {
+        let endpoint = endpoint.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || server.run(&endpoint, &stop).unwrap())
+    };
+    let cli = Client::connect_or_start(&endpoint, || Ok(())).unwrap();
+    let desktop = Client::connect(&endpoint).unwrap().unwrap();
+    test(cli, desktop);
+    stop.request();
+    worker.join().unwrap();
+}
+
+fn joined(cli: &Client, desktop: Client) -> (Desk, verlet_daemon::Session) {
+    let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
+    let session = Remote::open(desktop, attached.id, false).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    desk.accept_service(session).unwrap();
+    let index = desk
+        .active()
+        .work
+        .nodes
+        .iter()
+        .position(|n| n.path == "motor.state.speed")
+        .unwrap();
+    desk.active().select(index);
+    desk.watch(index, true);
+    assert_eq!(desk.active().error, None);
+    until(&mut desk, |w| w.rows[0].live.total >= 3);
+    (desk, cli.open(attached.id).unwrap())
+}
+
+#[test]
+fn joined_tab_records_competing_edits_and_leaves_the_owner_running() {
+    with_service(|cli, desktop| {
+        let (mut desk, peer) = joined(&cli, desktop);
+        assert!(desk.runtime.client().sessions().unwrap().is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.mcap");
+        let mut job = Job::start(desk.active(), path.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !peer
+            .recordings()
+            .unwrap()
+            .iter()
+            .any(|j| j.stats.samples >= 2)
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = &desk.active().work.session;
+        let id = "motor.config".parse().unwrap();
+        let gains = |kp| {
+            Value::Record(
+                [
+                    ("kp".into(), Value::F32(kp)),
+                    ("ki".into(), Value::F32(10.)),
+                ]
+                .into(),
+            )
+        };
+        let apply = |kp| {
+            let snapshot = s.read_parameter(&id).unwrap();
+            let base = parameters::Baseline {
+                value: snapshot.value().clone(),
+                checked: Some(snapshot),
+            };
+            if kp == 1.0 {
+                peer.write(&id, gains(0.75)).unwrap();
+            }
+            s.replace(&id, &base, gains(kp), |_| true).unwrap()
+        };
+        assert_eq!(
+            apply(1.),
+            verlet_daemon::CheckedWrite::Conflict(gains(0.75))
+        );
+        assert_eq!(
+            apply(1.8),
+            verlet_daemon::CheckedWrite::Applied {
+                readback: Ok(gains(1.8))
+            }
+        );
+        job.stop();
+        assert!(job.join().unwrap().samples >= 2);
+        assert_eq!(
+            peer.recordings().unwrap()[0].state,
+            RecordingState::Complete
+        );
+        let replay = Playback::open(&path).unwrap();
+        assert_eq!(replay.recording.changes().len(), 2);
+        assert_eq!(replay.tracks.len(), 1);
+        desk.close();
+        assert_eq!(peer.read(&id).unwrap().reading().value, gains(1.8));
+        cli.detach(peer.id()).unwrap();
+    });
+}
+
+#[test]
+fn owner_detach_marks_the_joined_tab_disconnected_even_without_watches() {
+    with_service(|cli, desktop| {
+        let (mut desk, peer) = joined(&cli, desktop);
+        desk.active().work.rows.clear();
+        cli.detach(peer.id()).unwrap();
+        until(&mut desk, |w| w.session.closed());
+        desk.refresh();
+        assert!(!desk.active().connected);
+    });
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_service_parameter_editor_checks_the_value_seen_by_another_connection() {
+    use rxui::TextInputEvent::{Insert, SelectAll};
+    with_service(|cli, desktop| {
+        let (desk, peer) = joined(&cli, desktop);
+        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+        let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
+        ui.runtime()
+            .configure_tasks(
+                Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+                || {},
+            )
+            .unwrap();
+        ui.painter_mut().fonts_mut().load_system_fonts();
+        ui.render().unwrap();
+        assert!(ui.click("parameters").unwrap());
+        finish(&mut ui);
+        ui.render().unwrap();
+        assert!(ui.click("param-0-0").unwrap());
+        ui.text_input(SelectAll).unwrap();
+        ui.text_input(Insert("1.8".into())).unwrap();
+        let mut journal = peer.write_journal().unwrap();
+        assert!(ui.click("param-apply").unwrap());
+        finish(&mut ui);
+        assert!(journal.poll().unwrap().is_some());
+        assert!(journal.poll().unwrap().is_none());
+        let Value::Record(values) = peer
+            .read(&"motor.config".parse().unwrap())
+            .unwrap()
+            .reading()
+            .value
+        else {
+            panic!()
+        };
+        assert_eq!(values["kp"], Value::F32(1.8));
+        assert!(ui.click("disconnect").unwrap());
+        assert!(cli.open(peer.id()).is_ok());
+    });
+}

@@ -93,6 +93,7 @@ impl Progress {
 pub(crate) struct Job {
     id: Uuid,
     session: SessionId,
+    owner: Option<u64>,
     file: String,
     stop: AtomicBool,
     progress: Mutex<Progress>,
@@ -176,6 +177,7 @@ impl Jobs {
         &mut self,
         session: Session,
         request: pb::StartRecording,
+        owner: Option<u64>,
     ) -> Result<Arc<Job>, Error> {
         if request.file.len() > 4096 || !Path::new(&request.file).is_absolute() {
             return Err(Error::invalid(
@@ -215,6 +217,7 @@ impl Jobs {
             id: Uuid::new_v4(),
             session: session.id().expect("managed session"),
             file: request.file,
+            owner,
             stop: AtomicBool::new(false),
             progress: Mutex::default(),
             changed: Condvar::new(),
@@ -262,6 +265,14 @@ impl Jobs {
             .find(|job| job.session == session && job.id == id)
             .cloned()
             .ok_or_else(|| Error::new("unknown_recording", "unknown recording for this session"))
+    }
+
+    pub(crate) fn disconnected(&self, connection: u64) {
+        for job in &self.0 {
+            if job.owner == Some(connection) {
+                job.stop.store(true, Ordering::Release);
+            }
+        }
     }
 
     pub(crate) fn stopping(&self, session: Option<SessionId>) -> Vec<Arc<Job>> {

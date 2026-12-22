@@ -63,7 +63,7 @@ fn attach(d: &mut Desk, serial: &str) -> verlet_core::SessionId {
         .unwrap();
     d.finish_batch(
         batch,
-        Connection::New(Pending {
+        Connection::New(Pending::Local {
             runtime: d.runtime.clone(),
             id: Some(id),
         }),
@@ -245,17 +245,15 @@ fn restore_watch_save_replay_and_share_one_session() {
     let mut b = Bench::open(more).unwrap();
     b.accept(2);
     d.show_bench(b);
-    d.reuse_bench(id).unwrap();
+    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
     until(&mut d, |w| {
         w.rows.len() == 3 && w.rows.iter().all(|r| r.live.total >= 5)
     });
     assert_eq!(d.tabs.len(), 2);
     assert_eq!(d.tabs[0].work.rows.len(), 2);
-    assert!(
-        d.tabs
-            .iter()
-            .all(|t| t.work.id == id && t.work.session.capabilities().count() == 3)
-    );
+    assert!(d.tabs.iter().all(
+        |t| t.work.id == crate::SessionId::Local(id) && t.work.session.discovery().count() == 3
+    ));
     job.stop();
     job.join().unwrap();
     let p = Playback::open(&recording).unwrap();
@@ -306,7 +304,7 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
         }
     ));
     assert!(preview.charts.is_empty());
-    d.reuse_bench(id).unwrap();
+    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
     assert!(d.desktop_snapshot(offline).is_err());
     let second_id = d.selected_view_id().unwrap();
     assert_ne!(first_id, second_id);
@@ -318,7 +316,7 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
     d.current = 0;
     d.add_signal();
     assert!(Arc::ptr_eq(&first, &d.setup.take().unwrap().image.unwrap()));
-    assert_eq!(d.tabs[0].work.session.capabilities().count(), 4);
+    assert_eq!(d.tabs[0].work.session.discovery().count(), 4);
     d.runtime.shutdown().unwrap();
 }
 
@@ -350,7 +348,7 @@ fn partial_restore_does_not_bind_a_skipped_id_on_the_shared_session() {
     let mut b = Bench::open(l.clone()).unwrap();
     b.rows[1].skipped = true;
     d.show_bench(b);
-    d.reuse_bench(id).unwrap();
+    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
     let w = &d.tabs[1].work;
     assert_eq!(w.rows.len(), 1);
     assert_eq!(w.charts.document.missing.len(), 1);
@@ -365,16 +363,16 @@ fn partial_restore_does_not_bind_a_skipped_id_on_the_shared_session() {
     let mut b = Bench::open(conflict).unwrap();
     b.accept(0);
     d.show_bench(b);
-    assert!(d.reuse_bench(id).is_err());
+    assert!(d.reuse_bench(crate::SessionId::Local(id)).is_err());
     assert_eq!(d.tabs.len(), 2);
     let b = d.bench_mut().unwrap();
     b.edit(0);
     b.editing.as_mut().unwrap().capability = "other.current".into();
     b.apply_edit().unwrap();
     b.accept(0);
-    d.reuse_bench(id).unwrap();
+    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
     assert_eq!(d.tabs.len(), 3);
-    assert_eq!(d.tabs[0].work.session.capabilities().count(), 3);
+    assert_eq!(d.tabs[0].work.session.discovery().count(), 3);
     d.runtime.shutdown().unwrap();
 }
 
@@ -399,7 +397,7 @@ fn stale_batch_releases_a_new_probe() {
     assert!(
         d.finish_batch(
             batch,
-            Connection::New(Pending {
+            Connection::New(Pending::Local {
                 runtime: d.runtime.clone(),
                 id: Some(id)
             })

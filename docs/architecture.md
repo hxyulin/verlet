@@ -61,16 +61,16 @@ target to a worker. Each client can open the same session ID. The worker
 paces virtual deadlines and sleeps when idle. Readers use `Watch::poll` or
 `Watch::recv_timeout` to drain the same cursor.
 
-The desktop shares one runtime across tabs. It can [add RAM signals](runtime.md)
-to a managed SWD session while desktop and recording readers keep sampling.
-Each live CLI command owns a fresh in-process runtime. A managed probe
+The desktop uses a local runtime by default. It can also [join a daemon
+session](desktop.md#share-a-probe-with-the-cli) or create a private one.
+Both paths can [add RAM signals](runtime.md) while readers keep sampling.
+CLI commands can open their own runtime or use a service session. A managed probe
 worker alternates queued reads and [batches of due RAM polls](runtime.md#probe-io)
 on a monotonic host clock. Equal-rate watches share a time grid so adjacent
 words can travel in one transfer even when the watches started at different times.
 With `--mock` the worker generates demo telemetry on the same virtual clock
 as polls. The CLI reads events
 from its watch. A blocked pipe can cause a buffer overrun for that reader.
-Sharing a target across processes remains a later milestone.
 
 ### Source failures
 
@@ -101,8 +101,8 @@ Support Windows, macOS and Linux from the first working session.
 ## One owner per connection
 
 The [host session runtime](runtime.md) manages probe and mock owners in process
-and drives acquisition independently of readers. Later, an on-demand local
-service, [`verletd`](daemon.md), will host the runtime for clients in separate processes.
+and drives acquisition independently of readers. The on-demand local
+service [`verletd`](daemon.md) hosts the runtime for clients in separate processes.
 The desktop, CLI and MCP adapter share a typed client API. Local requests use Unix domain
 sockets on macOS and Linux and named pipes on Windows.
 

@@ -182,12 +182,18 @@ fn observe(
             continue;
         }
         match session.read_parameter(&spec.id) {
-            Err(
-                verlet_core::Error::Source(verlet_core::SourceError::Disconnected)
-                | verlet_core::Error::ArtifactMismatch
-                | verlet_core::Error::IdentityUnavailable
-                | verlet_core::Error::StreamClosed,
-            ) => return Err("Target disconnected during read".into()),
+            Err(e)
+                if matches!(
+                    e.code(),
+                    "disconnected"
+                        | "artifact_mismatch"
+                        | "identity_unavailable"
+                        | "stream_closed"
+                        | "unknown_session"
+                ) =>
+            {
+                return Err("Target disconnected during read".into());
+            }
             Err(e) => {
                 result.errors.insert(id.clone(), e.to_string());
             }

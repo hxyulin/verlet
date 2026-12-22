@@ -21,6 +21,38 @@ impl Session {
         requests: impl IntoIterator<Item = Request>,
         count: Option<NonZeroU64>,
     ) -> Result<RecordingJob, Error> {
+        self.record(
+            file.as_ref(),
+            requests,
+            count,
+            request::Body::StartRecording,
+        )
+    }
+
+    /// Start a capture that also stops if this connection disappears.
+    ///
+    /// # Errors
+    /// Reports the same failures as [Self::start_recording].
+    pub fn record_connected(
+        &self,
+        file: impl AsRef<Path>,
+        requests: impl IntoIterator<Item = Request>,
+    ) -> Result<RecordingJob, Error> {
+        self.record(
+            file.as_ref(),
+            requests,
+            None,
+            request::Body::LinkedRecording,
+        )
+    }
+
+    fn record(
+        &self,
+        file: &Path,
+        requests: impl IntoIterator<Item = Request>,
+        count: Option<NonZeroU64>,
+        wrap: fn(pb::StartRecording) -> request::Body,
+    ) -> Result<RecordingJob, Error> {
         let file = std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
         let file = file
             .to_str()
@@ -42,7 +74,7 @@ impl Session {
             streams,
             count: count.map(NonZeroU64::get),
         };
-        self.recording_request(request::Body::StartRecording(start))
+        self.recording_request(wrap(start))
     }
 
     /// List this session's writers and retained results in start order.

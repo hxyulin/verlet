@@ -57,9 +57,14 @@ If the start reply is lost, list jobs and check the path before retrying.
 `--stop`, which waits for the writer to finish. Repeating a stop returns
 the same result while the daemon retains it. Detaching the session or
 shutting down the daemon also finalizes active files. A job has the same
-access and lifetime as its attachment. A private session requires its
+access as its attachment. A private session requires its
 token on another connection. The daemon stops jobs when the administrator
 of a nonpersistent attachment disconnects.
+
+On a service tab, desktop **Record** uses `Session::record_connected`.
+This writer also stops when its client connection closes, including on
+a persistent CLI session. Other jobs continue. A local desktop tab still
+records directly.
 
 `recordings --json` returns an array in start order. Start, status and stop
 return a single object. Each includes the session and job IDs, absolute

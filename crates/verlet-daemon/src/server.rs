@@ -428,6 +428,7 @@ impl Drop for Guard {
         let orphans: Vec<_> = {
             let mut state = conn.shared.lock();
             state.connections -= 1;
+            state.jobs.disconnected(conn.id);
             let mut orphans = Vec::new();
             state.sessions.retain(|_, a| {
                 if a.admin != Some(conn.id) {
@@ -702,16 +703,15 @@ impl Conn {
                 drop(closed);
                 Ok(reply::Body::Done(pb::Done {}))
             }
-            B::StartRecording(r) => self.session(r.handle).and_then(|session| {
-                let job = {
-                    let mut state = self.shared.lock();
-                    let core = session.id().expect("managed session");
-                    if state.stopped || !state.sessions.values().any(|a| a.core == core) {
-                        return Err(Error::new("disconnected", "session is closing"));
-                    }
-                    state.jobs.start(session, r)?
-                };
-                job.status(false).map(reply::Body::Recording)
+            B::StartRecording(r) => self.record(r, None),
+            B::LinkedRecording(r) => self.record(r, Some(self.id)),
+            B::Status(r) => self.session(r.handle).and_then(|session| {
+                let core = session.id().expect("managed session");
+                let status = convert::status(&session);
+                if status.firmware.is_none() && self.shared.runtime.client().open(core).is_err() {
+                    return Err(Error::new("disconnected", "session closed"));
+                }
+                Ok(reply::Body::Status(status))
             }),
             B::Recordings(r) => self.session(r.handle).and_then(|session| {
                 let core = session.id().expect("managed session");
@@ -732,8 +732,8 @@ impl Conn {
                 let id = session
                     .id()
                     .ok_or_else(|| Error::invalid("expected a managed session"))?;
-                let signals = convert::parse_signals(a.signals)?;
-                self.shared.runtime.add_probe_signals(id, signals)?;
+                let entries = convert::entries(a.signals, a.identified)?;
+                self.shared.runtime.add_probe_entries(id, entries)?;
                 Ok(reply::Body::Done(pb::Done {}))
             }),
             B::Diagnostics(c) => self.session(c.handle).and_then(|session| {
@@ -807,6 +807,23 @@ impl Conn {
             }
         };
         let _ = out.blocking_send(reply(id, result));
+    }
+
+    fn record(&self, r: pb::StartRecording, owner: Option<u64>) -> Result<reply::Body, Error> {
+        self.session(r.handle).and_then(|session| {
+            let job = {
+                let mut state = self.shared.lock();
+                let core = session.id().expect("managed session");
+                if state.stopped || !state.sessions.values().any(|a| a.core == core) {
+                    return Err(Error::new("disconnected", "session is closing"));
+                }
+                if self.is_closed() {
+                    return Err(Error::new("disconnected", "connection closed"));
+                }
+                state.jobs.start(session, r, owner)?
+            };
+            job.status(false).map(reply::Body::Recording)
+        })
     }
 
     fn session(&self, handle: u64) -> Result<verlet_core::Session, Error> {

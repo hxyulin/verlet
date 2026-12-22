@@ -81,7 +81,7 @@ impl<'a> Active<'a> {
         let doc = &charts.document;
         let mut inputs = Inputs::new();
         let run = match self {
-            Self::Live(w) => Run::Live(w.id),
+            Self::Live(w) => w.id.run(),
             Self::Replay(p) => p.run,
         };
         let mut names = doc.names.clone();

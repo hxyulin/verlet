@@ -51,9 +51,8 @@ set formats evolve independently. No workspace version change is needed.
   descriptor and firmware always decide what can be written.
 - A record entry has an `id` and `fields` instead of scalar attributes.
   Each field has a unique `name` and the same scalar format. Require the
-  complete flat record. Compare fields by name. Changing one field in the
-  review proposes one complete record, using the reviewed active values
-  for any fields the user leaves out.
+  complete flat record. Compare fields by name. Applying a record
+  replaces every field in that record.
 - Start with 64 KiB per file and 128 capabilities, sufficient for Fleet's
   20 parameters. Reject unknown versions, unknown fields, mixed forms,
   empty sets and malformed values before replacing the open document.
@@ -139,23 +138,78 @@ unsent writes. When a controller requires a simultaneous gain
 change, expose a single record write or wait for an explicit firmware
 group operation. A set never implies atomic commit.
 
-## Ownership and delivery
+## CLI and MCP
 
-- Keep parsing and file I/O in the desktop first. Keep comparison and
-  execution independent of RXUI. The session owner supplies identity,
-  checked observations, reservations and the write journal. The target
-  needs no file parser, preset storage or additional queue.
-- Bulk Apply and Restore run in the desktop with the mock and boot-checked
-  SDK. CLI and MCP clients can still apply individual edits.
-- Later, expose preview, apply, cancel and status through the same
-  [sharing switch](desktop-ipc.md#share-the-desktop). Send typed values,
-  never a server-side file path. Scope a short-lived plan ID to the tab,
-  sharing interval and exact reviewed payload. Return an attempt ID
-  promptly. Repeating it retrieves status. Revoke unsent work when sharing
-  ends. Bound requests by the existing IPC limits and reject oversize input
-  before dispatch. No per-request prompts.
-- Keep automatic application on connect, persistent target storage, code
-  generation and atomic cross-capability writes out of v1.
+Turn on [local sharing](desktop-ipc.md#share-the-desktop), select the
+live tab, close any dialogs and use the tab's `share_id` as `TAB`.
+The CLI reads the file locally and sends its typed values. MCP accepts the
+same document as JSON. The desktop never opens a path supplied by a client.
+
+```sh
+verlet desktop parameter-set preview "$TAB" chassis.verlet-params.toml --json
+# Review the target, active values and bounds. Use parameter.plan_id as PLAN.
+verlet desktop parameter-set apply "$TAB" "$PLAN" --id tuning.drive.kp --id tuning.drive.limit --json
+verlet desktop parameter-set status "$TAB" "$PLAN" --json
+```
+
+Choose only IDs whose `blocked` field is null. The order in the set determines
+write order. Apply returns promptly. A successful submission means the desktop
+accepted the work. Wait for `parameter.rows` to contain the final results.
+To stop unsent writes, run `verlet desktop parameter-set cancel "$TAB" "$PLAN"`.
+A stopped attempt returns the report on stderr with a nonzero exit code.
+MCP marks that report as an error and keeps the per-row outcomes.
+
+There are two ways to start a restore. Both create a **new preview**.
+
+```sh
+# Return to the baseline captured in this tab.
+verlet desktop parameter-set restore "$TAB" --json
+# Or undo just the verified changes from one remote attempt.
+verlet desktop parameter-set restore "$TAB" --attempt "$PLAN" --json
+```
+
+Inspect the returned values and use the new plan ID with `apply` and
+explicit `--id` choices. To restore a saved file, use `preview` with that file.
+
+For example, on the mock Tune tab call `desktop_preview_parameter_set`
+with the following arguments. Substitute the current share ID.
+
+```json
+{
+  "share_id": "12b0687d-e5b5-41bb-880f-b5daf4353169",
+  "set": {
+    "version": 1, "name": "PI",
+    "parameters": [{
+      "id": "motor.config",
+      "fields": [
+        {"name": "kp", "type": "f32", "value": "1.8"},
+        {"name": "ki", "type": "f32", "value": "8"}
+      ]
+    }]
+  }
+}
+```
+
+After review, call `desktop_apply_parameter_set` with the same `share_id`,
+the returned `plan_id` and `"ids": ["motor.config"]`. Use the plan ID as
+`attempt_id` for `desktop_parameter_set_status`, `desktop_cancel_parameter_set`
+or `desktop_restore_parameter_set`. Omit `attempt_id` on Restore to preview
+the tab baseline.
+
+### Lost replies and limits
+
+- After a lost Apply reply, check status with the original plan ID.
+  Repeating Apply with the same plan and selection returns its status.
+  A different selection needs a new preview. Never assume a timeout
+  means the target rejected a write.
+- The desktop keeps up to 16 remote plans and attempts. Plans expire after
+  two minutes. Running attempts stay available, then expire two minutes
+  after completion. Each ID belongs to one tab and sharing interval.
+- Switching tabs or opening a blocking dialog stops remaining writes.
+  Ending sharing revokes all IDs. A dispatched write can still finish.
+- The [IPC limits](desktop-ipc.md) include a 16 KiB request limit after
+  JSON encoding. Split large files into smaller sets or use the desktop.
+  The desktop checks each set separately.
 
 ## Acceptance checks
 

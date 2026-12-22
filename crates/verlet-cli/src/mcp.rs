@@ -20,7 +20,33 @@ const PARAMETERS: &str = "desktop_list_parameters";
 const READ: &str = "desktop_read_parameter";
 const APPLY: &str = "desktop_apply_parameter";
 const STATUS: &str = "desktop_parameter_status";
+const SET_PREVIEW: &str = "desktop_preview_parameter_set";
+const SET_RESTORE: &str = "desktop_restore_parameter_set";
+const SET_APPLY: &str = "desktop_apply_parameter_set";
+const SET_STATUS: &str = "desktop_parameter_set_status";
+const SET_CANCEL: &str = "desktop_cancel_parameter_set";
 struct Adapter;
+
+fn set_schema() -> Value {
+    let text = json!({"type":"string","minLength":1});
+    let mut field = json!({
+        "type":{"enum":["u8","u16","u32","u64","i8","i16","i32","bool","f32"]},
+        "value":text,"unit":text,"min":text,"max":text,
+        "choices":{"type":"array","items":text,"minItems":2,"maxItems":2}
+    });
+    field["name"] = text.clone();
+    let record = json!({"type":"object","properties":{"id":text,"fields":{"type":"array","minItems":1,
+        "items":{"type":"object","properties":field,"required":["name","type","value"],"additionalProperties":false}}},
+        "required":["id","fields"],"additionalProperties":false});
+    field.as_object_mut().unwrap().remove("name");
+    field["id"] = text.clone();
+    let scalar = json!({"type":"object","properties":field,"required":["id","type","value"],"additionalProperties":false});
+    json!({"type":"object","properties":{
+        "version":{"const":1},"name":text,
+        "source":{"type":"object","properties":{"target":text,"build_id":text,"elf_sha256":text},"additionalProperties":false},
+        "parameters":{"type":"array","minItems":1,"maxItems":verlet_inspect::sets::MAX_ROWS,"items":{"oneOf":[scalar,record]}}
+    },"required":["version","name","parameters"],"additionalProperties":false})
+}
 
 pub async fn run() -> io::Result<()> {
     let service = Adapter
@@ -44,10 +70,22 @@ fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
         ToolAnnotations::new()
             .read_only(matches!(
                 name,
-                LIST | SNAPSHOT | HISTORY | SIGNALS | ANALYZE | PARAMETERS | READ | STATUS
+                LIST | SNAPSHOT
+                    | HISTORY
+                    | SIGNALS
+                    | ANALYZE
+                    | PARAMETERS
+                    | READ
+                    | STATUS
+                    | SET_PREVIEW
+                    | SET_RESTORE
+                    | SET_STATUS
             ))
-            .destructive(name == APPLY)
-            .open_world(matches!(name, "desktop_watch" | APPLY | READ)),
+            .destructive(matches!(name, APPLY | SET_APPLY))
+            .open_world(matches!(
+                name,
+                "desktop_watch" | APPLY | READ | SET_APPLY | SET_RESTORE | SET_PREVIEW
+            )),
     )
 }
 
@@ -139,6 +177,36 @@ impl ServerHandler for Adapter {
                 &["edit_id"],
             ),
             scoped(
+                SET_PREVIEW,
+                "Preview typed values on the selected live tab. Supply version 1 and exact decimal or boolean strings. Inspect target, build, active values and blocked rows. Sends no writes.",
+                json!({"set":set_schema()}),
+                &["set"],
+            ),
+            scoped(
+                SET_RESTORE,
+                "Preview the tab’s captured baseline or undo verified rows from one attempt. Sends no writes. Review the new plan before calling Apply.",
+                json!({"attempt_id":uuid}),
+                &[],
+            ),
+            scoped(
+                SET_APPLY,
+                "Explicitly apply selected IDs in preview order. Sequential writes can span control ticks. Use the plan_id as attempt_id for status even after a lost reply. A pending response does not confirm any writes.",
+                json!({"plan_id":uuid,"ids":{"type":"array","minItems":1,"maxItems":verlet_inspect::sets::MAX_ROWS,"uniqueItems":true,"items":text}}),
+                &["plan_id", "ids"],
+            ),
+            scoped(
+                SET_STATUS,
+                "Check a parameter set attempt. Wait for rows and inspect each outcome. Unknown writes can still take effect.",
+                json!({"attempt_id":uuid}),
+                &["attempt_id"],
+            ),
+            scoped(
+                SET_CANCEL,
+                "Cancel remaining parameter writes. An in-flight write can still complete. Check status for the final results.",
+                json!({"attempt_id":uuid}),
+                &["attempt_id"],
+            ),
+            scoped(
                 "desktop_select",
                 "Select an open tab. All other desktop changes require that tab to be selected.",
                 json!({}),
@@ -205,12 +273,18 @@ impl ServerHandler for Adapter {
             HISTORY => "history",
             ANALYZE => "analyze",
             SIGNALS => "signals",
-            name @ (PARAMETERS | READ | APPLY | STATUS) => {
+            name @ (PARAMETERS | READ | APPLY | STATUS | SET_PREVIEW | SET_RESTORE | SET_APPLY
+            | SET_STATUS | SET_CANCEL) => {
                 let share = args.remove("share_id").ok_or_else(invalid)?;
                 let action = match name {
                     PARAMETERS => "list",
                     READ => "read",
                     APPLY => "apply",
+                    SET_PREVIEW => "preview_set",
+                    SET_RESTORE => "restore_set",
+                    SET_APPLY => "apply_set",
+                    SET_STATUS => "set_status",
+                    SET_CANCEL => "cancel_set",
                     _ => "status",
                 };
                 if args.insert("action".into(), json!(action)).is_some() {
@@ -244,7 +318,9 @@ impl ServerHandler for Adapter {
             result = inspect(query) => result,
         };
         Ok(match result {
-            Ok(Output::Parameter(reply)) if matches!(&reply.parameter, verlet_inspect::ParameterResult::Status(a) if a.outcome.failed()) => CallToolResult::structured_error(json!(reply)),
+            Ok(Output::Parameter(reply)) if reply.parameter.failed() => {
+                CallToolResult::structured_error(json!(reply))
+            }
             Ok(output) => CallToolResult::structured(json!(output)),
             Err(error) => CallToolResult::structured_error(json!(error)),
         }

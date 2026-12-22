@@ -131,8 +131,8 @@ the firmware protocol or introduce a plugin loader.
 The [firmware identity](firmware-identity.md) and
 [parameter set](parameter-sets.md) APIs separate live evidence from
 portable values. The session owner checks a boot and a revision. The
-desktop owns saved files, comparisons and sequential Apply and Restore.
-Batch operations are local to the desktop.
+desktop owns comparisons and sequential Apply and Restore. The CLI and
+MCP use [short-lived plans](parameter-sets.md#cli-and-mcp) on a shared tab.
 
 The [firmware exchange](firmware-sdk.md#accept-a-write-on-the-control-tick)
 already queues checked scalar parameter writes inside firmware. A host

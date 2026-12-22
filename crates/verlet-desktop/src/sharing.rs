@@ -438,6 +438,72 @@ mod tests {
         );
     }
 
+    async fn check_sets(share: verlet_inspect::ShareId, other: verlet_inspect::ShareId) {
+        use verlet_inspect::{Outcome, ParameterAction as A, ParameterResult as R};
+        // Use the real socket, selected tab and mock controller. Restore the
+        // captured baseline, then undo it through a second reviewed plan.
+        let reply = Client
+            .parameter(share, A::RestoreSet { attempt_id: None })
+            .await
+            .unwrap();
+        let R::SetPreview(preview) = reply.parameter else {
+            panic!()
+        };
+        assert_eq!(preview.rows.len(), 1);
+        assert!(preview.rows[0].blocked.is_none());
+        let mut plan_id = preview.plan_id;
+        for undo in [true, false] {
+            let request = A::ApplySet {
+                plan_id,
+                ids: vec!["motor.config".into()],
+            };
+            let reply = Client.parameter(share, request.clone()).await.unwrap();
+            assert!(matches!(reply.parameter,R::SetStatus(s) if s.attempt_id == plan_id));
+            let status = A::SetStatus {
+                attempt_id: plan_id,
+            };
+            assert_eq!(
+                Client
+                    .parameter(other, status.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::EditExpired
+            );
+            let final_reply = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let reply = Client.parameter(share, status.clone()).await.unwrap();
+                    if let R::SetStatus(s) = &reply.parameter
+                        && let Some(rows) = &s.rows
+                    {
+                        assert_eq!(rows[0].outcome, Outcome::Verified);
+                        return reply;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(Client.parameter(share, request).await.unwrap(), final_reply);
+            if undo {
+                let reply = Client
+                    .parameter(
+                        share,
+                        A::RestoreSet {
+                            attempt_id: Some(plan_id),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let R::SetPreview(p) = reply.parameter else {
+                    panic!()
+                };
+                assert!(p.rows[0].blocked.is_none());
+                plan_id = p.plan_id;
+            }
+        }
+    }
+
     fn check_tuning(desk: &mut Desk, rx: &mpsc::Receiver<()>) {
         use verlet_inspect::{Change, Outcome, ParameterAction as A, ParameterResult as R};
         let id = desk
@@ -450,6 +516,17 @@ mod tests {
                 .push(crate::Tab::new(session, &desk.pump).unwrap());
         }
         desk.current = desk.tabs.len() - 1;
+        desk.active().parameters.sets.baseline = Some(
+            verlet_inspect::sets::Document::parse(
+                r#"version=1
+name="PI"
+[[parameters]]
+id="motor.config"
+fields=[{ name="kp", type="f32", value="0.5" }, { name="ki", type="f32", value="10" }]
+"#,
+            )
+            .unwrap(),
+        );
         desk.sync_shared_views();
         let server = desk.inspection.as_ref().unwrap();
         let selected = desk.selected_view_id().unwrap();
@@ -481,6 +558,7 @@ mod tests {
                 assert_eq!(Client.parameter(a,change).await.unwrap(),applied);
                 assert_eq!(Client.parameter(a,A::Status{edit_id:first}).await.unwrap(),applied);
                 assert!(Client.parameter(a,apply(first,"kp","1.9")).await.is_err());
+                check_sets(a,b).await;
                 Client.control(b,Command::Select{}).await.unwrap();
                 let conflict=Client.parameter(b,apply(other,"ki","7")).await.unwrap();
                 assert!(matches!(conflict.parameter,R::Status(s) if s.outcome==Outcome::Conflict));

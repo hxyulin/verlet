@@ -12,6 +12,9 @@ pub enum Action {
     /// Inspect or explicitly apply live parameters in a shared tab
     #[command(subcommand)]
     Parameter(parameter::Action),
+    /// Preview, apply and restore groups of parameters in a shared tab
+    #[command(subcommand)]
+    ParameterSet(parameter::SetAction),
     #[command(flatten)]
     Control(commands::Controls),
     /// List available live signals and bindings or recorded tracks
@@ -78,6 +81,7 @@ pub enum Action {
 impl Action {
     pub async fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
         match *self {
+            Self::ParameterSet(ref action) => return action.run(out).await,
             Self::Parameter(ref action) => return action.run(out).await,
             Self::Control(ref action) => return action.run(out).await,
             Self::Signals {

@@ -203,6 +203,7 @@ verlet desktop parameter apply "$TAB" motor.config --edit "$EDIT" --set kp=1.8 -
 verlet desktop parameter status "$TAB" "$EDIT" --json
 ```
 
+For multiple parameters, [review a set and select its rows](parameter-sets.md#cli-and-mcp).
 Repeat `--set` for multiple fields. Use `--value` for a scalar root. A remote
 client submits its own changes. It never submits the desktop user's draft.
 MCP takes the same arguments as the [typed client](../crates/verlet-inspect/src/parameters.rs).

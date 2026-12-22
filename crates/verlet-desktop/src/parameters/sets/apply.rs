@@ -13,6 +13,7 @@ pub enum Purpose {
     Remaining,
 }
 
+#[derive(Clone)]
 pub(super) struct Evidence {
     pub spec: Spec,
     pub snapshot: ParameterSnapshot,
@@ -25,7 +26,7 @@ impl Evidence {
             && self.snapshot.firmware_identity() == current.firmware_identity()
     }
 
-    fn can_write(&self, session: &Session) -> bool {
+    pub(super) fn can_write(&self, session: &Session) -> bool {
         match session.target().connection.device {
             Device::Mock => true,
             Device::Probe => {
@@ -124,21 +125,24 @@ impl Review {
         self.selected.extend(matches);
     }
 
-    pub(super) fn plan(mut self, session: &Session) -> Result<Plan, String> {
+    pub(super) fn plan(&self, session: &Session) -> Result<Plan, String> {
         if !self.current(session) || self.legacy || self.selected.is_empty() {
             return Err("Read the set again and select compatible changes".into());
         }
         let mut rows = Vec::new();
-        let mut readings = std::mem::take(&mut self.active.evidence);
+        let mut selected = self.selected.clone();
         for diff in self.desired.compare(Some(&self.active)) {
-            if !self.selected.remove(diff.id) {
+            if !selected.remove(diff.id) {
                 continue;
             }
             if diff.decision != Decision::Changed {
                 return Err(format!("{} is no longer eligible", diff.id));
             }
-            let evidence = readings
-                .remove(diff.id)
+            let evidence = self
+                .active
+                .evidence
+                .get(diff.id)
+                .cloned()
                 .ok_or("Missing checked observation")?;
             let proposed = diff.saved.expect("changed rows have a proposal").clone();
             if !evidence.can_write(session)
@@ -159,14 +163,14 @@ impl Review {
                 observed: None,
             });
         }
-        if !self.selected.is_empty() {
+        if !selected.is_empty() {
             return Err("Selection contains missing parameters".into());
         }
         Ok(Plan(Report {
             session: self.session,
             firmware: self.firmware,
-            source: self.active.doc.source,
-            proposed_source: self.desired.source,
+            source: self.active.doc.source.clone(),
+            proposed_source: self.desired.source.clone(),
             purpose: self.purpose,
             rows,
             stopped: None,

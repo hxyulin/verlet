@@ -10,6 +10,7 @@ mod local;
 mod operations;
 mod parameters;
 mod server;
+pub mod sets;
 pub mod snapshot;
 
 /// Fixed-name local endpoints for other Verlet services. They live beside the
@@ -113,7 +114,7 @@ pub enum Output {
     Parameter(Box<ParameterReply>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
     Parameter {
@@ -205,6 +206,18 @@ impl Error {
         }
     }
     pub fn too_large(output: &Output) -> Self {
+        if let Output::Parameter(reply) = output {
+            let message = match &reply.parameter {
+                ParameterResult::SetStatus(_) => {
+                    "Report too large. Query this attempt with the CLI."
+                }
+                ParameterResult::SetPreview(_) => {
+                    "Preview too large. Use a smaller set or the CLI."
+                }
+                _ => "Parameter result exceeds the reply limit",
+            };
+            return Self::new(Code::TooLarge, message);
+        }
         if matches!(output, Output::History(_)) {
             return Self::new(Code::TooLarge, "Request fewer events with a smaller limit");
         }

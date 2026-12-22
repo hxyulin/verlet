@@ -231,6 +231,7 @@ struct Book {
     states: HashMap<Key, State>,
     edits: HashMap<EditId, Edit>,
     allowed: Option<ShareId>,
+    batches: sets::Batches,
 }
 
 const EDIT_TTL: Duration = Duration::from_secs(120);
@@ -512,6 +513,7 @@ impl Endpoint {
         &self,
         share_id: ShareId,
         request: ParameterAction,
+        probe: Option<String>,
     ) -> Result<ParameterReply, Error> {
         use ParameterAction::*;
         let find = |id: &str| {
@@ -521,6 +523,15 @@ impl Endpoint {
                 .ok_or_else(|| invalid("Unknown parameter"))
         };
         let parameter = match request {
+            PreviewSet { set } => self.preview_set(share_id, *set, None, probe)?,
+            RestoreSet { attempt_id } => self.restore_set(
+                share_id,
+                attempt_id.ok_or_else(|| invalid("No captured baseline in this tab"))?,
+                probe,
+            )?,
+            ApplySet { plan_id, ids } => self.submit_set(share_id, plan_id, ids)?,
+            SetStatus { attempt_id } => self.set_status(share_id, attempt_id, false)?,
+            CancelSet { attempt_id } => self.set_status(share_id, attempt_id, true)?,
             List {} => ParameterResult::List {
                 parameters: discover(&self.session)
                     .into_iter()
@@ -568,17 +579,21 @@ impl Desk {
             self.selected_view_id()
                 .and_then(|id| self.inspection.as_ref()?.share_id(id))
         };
-        self.tuning.0.lock().unwrap().allowed = allowed;
+        let mut book = self.tuning.0.lock().unwrap();
+        book.batches.revoke_except(allowed);
+        book.allowed = allowed;
     }
 
     pub fn stop_parameter_sharing(&self) {
         let mut book = self.tuning.0.lock().unwrap();
         book.allowed = None;
         book.edits.clear();
+        book.batches = sets::Batches::default();
     }
 
     pub fn forget_parameters(&self, sid: SessionId) {
         let mut book = self.tuning.0.lock().unwrap();
+        book.batches.forget(sid);
         book.states.retain(|k, _| k.0 != sid);
         book.edits.retain(|_, v| v.key.0 != sid);
     }
@@ -595,16 +610,45 @@ impl Desk {
             .iter()
             .find(|t| t.work.charts.document.view_id == view)
             .ok_or_else(|| invalid("Parameters require a live tab"))?;
-        if !tab.connected && !matches!(request, ParameterAction::Status { .. }) {
+        if !tab.connected
+            && !matches!(
+                request,
+                ParameterAction::Status { .. }
+                    | ParameterAction::SetStatus { .. }
+                    | ParameterAction::CancelSet { .. }
+            )
+        {
             return Err(invalid("Session disconnected"));
         }
-        if matches!(request, ParameterAction::Apply { .. })
-            && self.tuning.0.lock().unwrap().allowed != Some(share)
+        if matches!(
+            request,
+            ParameterAction::Apply { .. }
+                | ParameterAction::PreviewSet { .. }
+                | ParameterAction::RestoreSet { .. }
+                | ParameterAction::ApplySet { .. }
+        ) && self.tuning.0.lock().unwrap().allowed != Some(share)
         {
             return Err(invalid(
                 "Select the live tab and close any dialog before applying",
             ));
         }
+        let request = match request {
+            ParameterAction::RestoreSet { attempt_id: None } => ParameterAction::PreviewSet {
+                set: Box::new(
+                    tab.parameters
+                        .sets
+                        .baseline
+                        .clone()
+                        .ok_or_else(|| invalid("Capture a baseline in this tab first"))?,
+                ),
+            },
+            other => other,
+        };
+        let probe = tab
+            .work
+            .board
+            .as_ref()
+            .map(|board| board.selector.to_string());
         let endpoint = Endpoint {
             session: tab.work.session.clone(),
             lifetime: Arc::downgrade(&tab.parameters.lifetime),
@@ -614,7 +658,7 @@ impl Desk {
         };
         let wake = self.inspect_wake.clone();
         Ok(move || {
-            let result = endpoint.remote_request(share, request);
+            let result = endpoint.remote_request(share, request, probe);
             if let Some(wake) = wake {
                 wake()
             }

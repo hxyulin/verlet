@@ -67,7 +67,7 @@ impl Destination {
         sets.message = None;
         sets.task = Some(cx.spawn_blocking(
             move || match save {
-                Some(doc) => doc.save_as(&path).map(|()| None),
+                Some(doc) => save_as(&doc, &path).map(|()| None),
                 None => Document::open(&path).map(Some),
             },
             move |app, result, _| {

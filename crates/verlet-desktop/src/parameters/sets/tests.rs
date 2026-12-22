@@ -35,8 +35,8 @@ fn all_widths_and_records_round_trip_and_save_as_never_overwrites() {
     let doc = Document::parse(&text).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("set.verlet-params.toml");
-    doc.save_as(&path).unwrap();
-    assert!(Document::parse(EXAMPLE).unwrap().save_as(&path).is_err());
+    save_as(&doc, &path).unwrap();
+    assert!(save_as(&Document::parse(EXAMPLE).unwrap(), &path).is_err());
     let loaded = Document::open(&path).unwrap();
     assert_eq!(loaded.parameters[0].id, "motor.config");
     assert_eq!(loaded.find("u64").unwrap().value(), Value::U64(u64::MAX));
@@ -660,4 +660,150 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     click(&mut ui, "set-apply");
     assert_eq!(value(), tuned);
     assert_eq!(journal.drain().len(), 1);
+}
+
+fn shared(b: &mut Bench) -> (ShareId, EditId) {
+    let share = "12345678-1111-4111-8111-111111111111".parse().unwrap();
+    b.endpoint.remote = Some(share);
+    b.endpoint.tuning.0.lock().unwrap().allowed = Some(share);
+    let desired = b.selected().desired;
+    let ParameterResult::SetPreview(p) =
+        b.endpoint.preview_set(share, desired, None, None).unwrap()
+    else {
+        panic!()
+    };
+    assert!(p.rows.iter().all(|row| row.blocked.is_none()));
+    assert!(b.writes.lock().unwrap().is_empty());
+    (share, p.plan_id)
+}
+
+fn finished(b: &Bench, share: ShareId, id: EditId) -> verlet_inspect::sets::Status {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let ParameterResult::SetStatus(s) = b.endpoint.set_status(share, id, false).unwrap() else {
+            panic!()
+        };
+        if s.rows.is_some() {
+            return s;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn remote_submission_is_exactly_once_and_restores_only_verified_rows() {
+    let mut b = Bench::new(Fault::LoseReply);
+    let (share, id) = shared(&mut b);
+    let submit = |ids: &[&str]| {
+        b.endpoint
+            .submit_set(share, id, ids.iter().map(|s| s.to_string()).collect())
+    };
+    for invalid in [&[][..], &["z", "z"], &["z", "bad"]] {
+        assert!(submit(invalid).is_err());
+    }
+    assert!(b.writes.lock().unwrap().is_empty());
+    submit(&["m", "a", "z"]).unwrap();
+    let report = finished(&b, share, id);
+    assert!(report.stopped.is_some());
+    assert_eq!(report.completed, 1);
+    assert_eq!(
+        report
+            .rows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|r| r.outcome)
+            .collect::<Vec<_>>(),
+        [Outcome::Verified, Outcome::Unknown, Outcome::NotSent]
+    );
+    assert_eq!(
+        submit(&["z", "a", "m"]).unwrap(),
+        ParameterResult::SetStatus(report)
+    );
+    assert!(submit(&["m"]).is_err());
+    assert_eq!(*b.writes.lock().unwrap(), [0, 1]);
+    let ParameterResult::SetPreview(p) = b.endpoint.restore_set(share, id, None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(p.rows.len(), 1);
+    assert_eq!(p.rows[0].proposed.id, "z");
+    assert_eq!(p.rows[0].proposed.value(), Value::U64(1));
+    assert_eq!(*b.writes.lock().unwrap(), [0, 1]);
+    b.values.lock().unwrap()[0] = 50;
+    b.endpoint
+        .submit_set(share, p.plan_id, vec!["z".into()])
+        .unwrap();
+    let attempt = finished(&b, share, p.plan_id);
+    assert_eq!(attempt.rows.unwrap()[0].outcome, Outcome::Conflict);
+    assert_eq!(*b.writes.lock().unwrap(), [0, 1]);
+}
+
+#[test]
+fn remote_cancel_and_revocation_stop_work_between_rows() {
+    use std::sync::mpsc;
+    for revoke in [false, true] {
+        let mut b = Bench::new(Fault::None);
+        let (share, id) = shared(&mut b);
+        let (notify, pause) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let writes = b.writes.clone();
+        let once = AtomicUsize::new(0);
+        b.endpoint.wake = Some(Arc::new(move || {
+            if writes.lock().unwrap().len() == 1 && once.fetch_add(1, Ordering::SeqCst) == 0 {
+                notify.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+            }
+        }));
+        let submit = || {
+            b.endpoint
+                .submit_set(share, id, vec!["z".into(), "m".into()])
+                .unwrap()
+        };
+        submit();
+        pause.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(submit(), ParameterResult::SetStatus(s) if s.rows.is_none()));
+        if revoke {
+            let book = b.endpoint.tuning.0.lock().unwrap();
+            book.batches.revoke_except(None);
+            book.batches.revoke_except(Some(share));
+        } else {
+            assert!(
+                matches!(b.endpoint.set_status(share,id,true).unwrap(), ParameterResult::SetStatus(s) if s.cancelling)
+            );
+        }
+        resume.send(()).unwrap();
+        let end = finished(&b, share, id);
+        assert!(end.stopped.is_some());
+        assert_eq!(end.rows.unwrap()[1].outcome, Outcome::NotSent);
+        assert_eq!(*b.writes.lock().unwrap(), [0]);
+    }
+}
+
+#[test]
+fn stale_or_revoked_remote_reviews_never_dispatch() {
+    for revoke in [false, true] {
+        let mut b = Bench::new(Fault::None);
+        let (share, id) = shared(&mut b);
+        {
+            let mut book = b.endpoint.tuning.0.lock().unwrap();
+            if revoke {
+                book.batches = Batches::default();
+            } else {
+                book.batches.expire(id);
+            }
+        }
+        assert_eq!(
+            b.endpoint
+                .submit_set(share, id, vec!["z".into()])
+                .unwrap_err()
+                .code,
+            Code::EditExpired
+        );
+        assert!(b.writes.lock().unwrap().is_empty());
+    }
 }

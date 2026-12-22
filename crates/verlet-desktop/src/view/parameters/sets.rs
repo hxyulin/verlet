@@ -1,6 +1,6 @@
 use super::*;
 use crate::parameters::sets::{
-    Decision, Document, Entry, FileAction, MAX_ROWS, Purpose, Report, Review, Sets,
+    Compare, Decision, Document, Entry, FileAction, MAX_ROWS, Purpose, Report, Review, Sets,
 };
 use std::collections::BTreeMap;
 

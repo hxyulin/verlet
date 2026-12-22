@@ -1,44 +1,48 @@
 //! Version 1 stores decimal strings. Decode to exact typed values at the file boundary.
-use super::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::{io::Read, path::Path};
-use verlet_core::{ScalarType, Unit};
+use verlet_core::{CapabilityId, Limits, ScalarType, Unit, Value};
 
 pub const MAX_ROWS: usize = 128;
 const MAX_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elf_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     pub version: u32,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     pub parameters: Vec<Entry>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     #[serde(flatten)]
     pub content: Content,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Content {
     Record { fields: Vec<Field> },
     Scalar(Field),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "WireField", into = "WireField")]
 pub struct Field {
     pub name: Option<String>,
@@ -51,13 +55,18 @@ pub struct Field {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireField {
+    #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(rename = "type")]
     ty: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     unit: Option<String>,
     value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     choices: Option<[String; 2]>,
 }
 
@@ -139,18 +148,24 @@ impl Entry {
 }
 
 impl Document {
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         if text.len() > MAX_BYTES {
             return Err("Parameter set exceeds 64 KiB".into());
         }
         let doc: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        if doc.version != 1 {
+        doc.validate()?;
+        Ok(doc)
+    }
+
+    /// Check the document before resolving any parameter in a live session.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
             return Err("Unsupported parameter set version".into());
         }
-        if doc.name.trim().is_empty() || doc.name.contains(char::is_control) {
+        if self.name.trim().is_empty() || self.name.contains(char::is_control) {
             return Err("Provide a set name".into());
         }
-        if let Some(source) = &doc.source {
+        if let Some(source) = &self.source {
             let hex = |s: &str, len| {
                 s.len() == len
                     && s.bytes()
@@ -166,11 +181,11 @@ impl Document {
                 return Err("Invalid set source".into());
             }
         }
-        if !(1..=MAX_ROWS).contains(&doc.parameters.len()) {
+        if !(1..=MAX_ROWS).contains(&self.parameters.len()) {
             return Err(format!("Expected 1 to {MAX_ROWS} parameters"));
         }
         let mut ids = HashSet::new();
-        for row in &doc.parameters {
+        for row in &self.parameters {
             if row.id.parse::<CapabilityId>().is_err() || !ids.insert(&row.id) {
                 return Err(format!("Invalid or duplicate parameter ID {}", row.id));
             }
@@ -194,7 +209,7 @@ impl Document {
                 return Err(format!("Invalid or duplicate fields for {}", row.id));
             }
         }
-        Ok(doc)
+        Ok(())
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -204,10 +219,74 @@ impl Document {
             .map_err(|e| e.to_string())?;
         Self::parse(&text)
     }
+}
 
-    pub fn save_as(&self, path: &Path) -> Result<(), String> {
-        let text = toml::to_string(self).map_err(|e| e.to_string())?;
-        Self::parse(&text)?;
-        crate::workspace::save_copy(path, &text)
+impl Entry {
+    /// Return the exact value of a validated parameter entry.
+    pub fn value(&self) -> Value {
+        match &self.content {
+            Content::Scalar(f) => f.value.clone(),
+            Content::Record { fields } => Value::Record(
+                fields
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.name.clone().expect("validated field name"),
+                            f.value.clone(),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
     }
+}
+
+impl Document {
+    pub fn find(&self, id: &str) -> Option<&Entry> {
+        self.parameters.iter().find(|p| p.id == id)
+    }
+}
+
+/// The plan ID becomes the attempt ID at submission. A lost response never
+/// requires guessing whether it is safe to send another write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preview {
+    pub plan_id: crate::EditId,
+    pub expires_in_seconds: u64,
+    pub name: String,
+    pub source: Option<Source>,
+    pub target: String,
+    pub probe: Option<String>,
+    pub build_id: Option<String>,
+    pub rows: Vec<PreviewRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewRow {
+    pub proposed: Entry,
+    pub active: Option<Entry>,
+    pub bounds_changed: bool,
+    /// Only rows without a reason can be selected.
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub attempt_id: crate::EditId,
+    pub completed: usize,
+    pub total: usize,
+    pub cancelling: bool,
+    pub stopped: Option<String>,
+    /// Absent while work is pending. Final reports include unsent rows.
+    pub rows: Option<Vec<ResultRow>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultRow {
+    pub id: String,
+    pub before: crate::ParameterValue,
+    pub proposed: crate::ParameterValue,
+    pub observed: Option<crate::ParameterValue>,
+    pub outcome: crate::Outcome,
+    pub message: Option<String>,
 }

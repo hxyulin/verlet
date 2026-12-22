@@ -32,6 +32,18 @@ impl Client {
             return Err(invalid());
         };
         let matches = match (request, &reply.parameter) {
+            (A::PreviewSet { set }, R::SetPreview(p)) => {
+                p.rows.len() == set.parameters.len()
+                    && p.rows
+                        .iter()
+                        .zip(&set.parameters)
+                        .all(|(row, requested)| row.proposed == *requested)
+            }
+            (A::RestoreSet { .. }, R::SetPreview(_)) => true,
+            (A::ApplySet { plan_id, .. }, R::SetStatus(s)) => plan_id == s.attempt_id,
+            (A::SetStatus { attempt_id } | A::CancelSet { attempt_id }, R::SetStatus(s)) => {
+                attempt_id == s.attempt_id
+            }
             (A::List {}, R::List { .. }) => true,
             (A::Read { id }, R::Read { descriptor, .. }) => id == descriptor.id,
             (A::Apply { id, edit_id, .. }, R::Status(s)) => id == s.id && edit_id == s.edit_id,
@@ -219,6 +231,12 @@ async fn call(id: Uuid, query: Query) -> Result<Option<Output>, Error> {
     })
     .map_err(|_| invalid())?;
     message.push(b'\n');
+    if message.len() > crate::MAX_REQUEST {
+        return Err(Error::new(
+            crate::Code::TooLarge,
+            "Inspection request exceeds 16 KiB",
+        ));
+    }
     stream
         .write_all(&message)
         .await

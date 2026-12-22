@@ -3,15 +3,17 @@ mod actions;
 mod apply;
 use apply::{Evidence, Progress};
 pub use apply::{Purpose, Report, Review};
-mod format;
+mod remote;
+pub(super) use remote::Batches;
 #[cfg(test)]
 mod tests;
 
 use super::*;
 pub use actions::FileAction;
-use format::{Content, Source};
-pub use format::{Document, Entry, Field, MAX_ROWS};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use verlet_inspect::sets::{Content, Source};
+pub use verlet_inspect::sets::{Document, Entry, Field, MAX_ROWS};
 
 #[derive(Default)]
 pub struct Sets {
@@ -137,31 +139,6 @@ impl Spec {
     }
 }
 
-impl Entry {
-    pub fn value(&self) -> Value {
-        match &self.content {
-            Content::Scalar(f) => f.value.clone(),
-            Content::Record { fields } => Value::Record(
-                fields
-                    .iter()
-                    .map(|f| {
-                        (
-                            f.name.clone().expect("validated field name"),
-                            f.value.clone(),
-                        )
-                    })
-                    .collect(),
-            ),
-        }
-    }
-}
-
-impl Document {
-    pub fn find(&self, id: &str) -> Option<&Entry> {
-        self.parameters.iter().find(|p| p.id == id)
-    }
-}
-
 fn observe(
     session: &Session,
     elf_sha256: Option<String>,
@@ -276,41 +253,42 @@ pub enum Decision<'a> {
     Unavailable(&'a str),
 }
 
-impl Entry {
-    fn compare(&self, other: &Self, outside: bool) -> (Decision<'static>, bool) {
-        if self.fields().len() != other.fields().len() {
-            return (Decision::Incompatible, false);
-        }
-        let mut changed = false;
-        let mut bounds = false;
-        let mut units = false;
-        for field in self.fields() {
-            let Some(other) = other
-                .fields()
-                .iter()
-                .find(|f| f.name == field.name && f.ty == field.ty)
-            else {
-                return (Decision::Incompatible, false);
-            };
-            units |= field.unit != other.unit;
-            bounds |= field.limits != other.limits;
-            changed |= !field.value.identical(&other.value);
-        }
-        let decision = if units {
-            Decision::UnitChanged
-        } else if outside {
-            Decision::OutsideLimits
-        } else if changed {
-            Decision::Changed
-        } else {
-            Decision::Unchanged
-        };
-        (decision, bounds)
+fn compare_entry(saved: &Entry, other: &Entry, outside: bool) -> (Decision<'static>, bool) {
+    if saved.fields().len() != other.fields().len() {
+        return (Decision::Incompatible, false);
     }
+    let mut changed = false;
+    let mut bounds = false;
+    let mut units = false;
+    for field in saved.fields() {
+        let Some(other) = other
+            .fields()
+            .iter()
+            .find(|f| f.name == field.name && f.ty == field.ty)
+        else {
+            return (Decision::Incompatible, false);
+        };
+        units |= field.unit != other.unit;
+        bounds |= field.limits != other.limits;
+        changed |= !field.value.identical(&other.value);
+    }
+    let decision = if units {
+        Decision::UnitChanged
+    } else if outside {
+        Decision::OutsideLimits
+    } else if changed {
+        Decision::Changed
+    } else {
+        Decision::Unchanged
+    };
+    (decision, bounds)
 }
 
-impl Document {
-    pub fn compare<'a>(&'a self, comparison: Option<&'a Observations>) -> Vec<Diff<'a>> {
+pub trait Compare {
+    fn compare<'a>(&'a self, comparison: Option<&'a Observations>) -> Vec<Diff<'a>>;
+}
+impl Compare for Document {
+    fn compare<'a>(&'a self, comparison: Option<&'a Observations>) -> Vec<Diff<'a>> {
         let mut rows = Vec::new();
         for saved in &self.parameters {
             let id = saved.id.as_str();
@@ -320,7 +298,7 @@ impl Document {
                 (Some(c), Some(_)) if c.errors.contains_key(id) => {
                     (Decision::Unavailable(&c.errors[id]), false)
                 }
-                (Some(c), Some(entry)) => saved.compare(entry, c.outside.contains(id)),
+                (Some(c), Some(entry)) => compare_entry(saved, entry, c.outside.contains(id)),
                 (Some(c), None) => (
                     c.errors
                         .get(id)
@@ -351,4 +329,10 @@ impl Document {
         }
         rows
     }
+}
+
+fn save_as(doc: &Document, path: &Path) -> Result<(), String> {
+    let text = toml::to_string(doc).map_err(|e| e.to_string())?;
+    Document::parse(&text)?;
+    crate::workspace::save_copy(path, &text)
 }

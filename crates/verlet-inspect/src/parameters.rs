@@ -32,9 +32,26 @@ pub struct Change {
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParameterAction {
+    PreviewSet {
+        set: Box<crate::sets::Document>,
+    },
+    /// Without an attempt ID, review the baseline captured in the tab.
+    RestoreSet {
+        attempt_id: Option<EditId>,
+    },
+    ApplySet {
+        plan_id: EditId,
+        ids: Vec<String>,
+    },
+    SetStatus {
+        attempt_id: EditId,
+    },
+    CancelSet {
+        attempt_id: EditId,
+    },
     List {},
     Read {
         id: String,
@@ -140,10 +157,22 @@ pub enum ParameterResult {
         edit_id: Option<EditId>,
     },
     Status(Attempt),
+    SetPreview(Box<crate::sets::Preview>),
+    SetStatus(crate::sets::Status),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParameterReply {
     pub share_id: ShareId,
     pub parameter: ParameterResult,
+}
+
+impl ParameterResult {
+    pub fn failed(&self) -> bool {
+        match self {
+            Self::Status(a) => a.outcome.failed(),
+            Self::SetStatus(s) => s.stopped.is_some(),
+            _ => false,
+        }
+    }
 }

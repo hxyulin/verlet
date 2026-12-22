@@ -78,24 +78,204 @@ impl Action {
                 )
             }
         };
-        let reply = Client
-            .parameter(tab.share, request)
-            .await
-            .map_err(CliError::Inspection)?;
-        if matches!(&reply.parameter,Reply::Status(a) if a.outcome.failed()) {
-            return Err(CliError::Parameter(Box::new(reply)));
-        }
-        if tab.json {
-            writeln!(out, "{}", serde_json::json!(reply))?
-        } else {
-            writeln!(out, "{}", describe(&reply.parameter))?
-        }
-        Ok(())
+        send(tab, request, out).await
     }
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum SetAction {
+    /// Read a local .verlet-params.toml file and compare it with the selected tab
+    Preview {
+        #[command(flatten)]
+        tab: Tab,
+        file: std::path::PathBuf,
+    },
+    /// Preview the tab baseline, or undo verified rows of a previous attempt
+    Restore {
+        #[command(flatten)]
+        tab: Tab,
+        #[arg(long)]
+        attempt: Option<EditId>,
+    },
+    /// Start sequential writes of the explicitly selected preview rows
+    Apply {
+        #[command(flatten)]
+        tab: Tab,
+        plan: EditId,
+        #[arg(long = "id", required = true)]
+        ids: Vec<String>,
+    },
+    /// Query an attempt using the plan ID, even after losing the Apply reply
+    Status {
+        #[command(flatten)]
+        tab: Tab,
+        attempt: EditId,
+    },
+    /// Stop writes that have not been dispatched
+    Cancel {
+        #[command(flatten)]
+        tab: Tab,
+        attempt: EditId,
+    },
+}
+
+impl SetAction {
+    pub async fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
+        let (tab, request) = match self {
+            Self::Preview { tab, file } => {
+                let set = verlet_inspect::sets::Document::open(file)
+                    .map_err(|message| CliError::Edit("invalid_parameter_set", message))?;
+                (tab, Request::PreviewSet { set: Box::new(set) })
+            }
+            Self::Restore { tab, attempt } => (
+                tab,
+                Request::RestoreSet {
+                    attempt_id: *attempt,
+                },
+            ),
+            Self::Apply { tab, plan, ids } => (
+                tab,
+                Request::ApplySet {
+                    plan_id: *plan,
+                    ids: ids.clone(),
+                },
+            ),
+            Self::Status { tab, attempt } => (
+                tab,
+                Request::SetStatus {
+                    attempt_id: *attempt,
+                },
+            ),
+            Self::Cancel { tab, attempt } => (
+                tab,
+                Request::CancelSet {
+                    attempt_id: *attempt,
+                },
+            ),
+        };
+        send(tab, request, out).await
+    }
+}
+
+async fn send(tab: &Tab, request: Request, out: &mut impl Write) -> Result<(), CliError> {
+    let reply = Client
+        .parameter(tab.share, request)
+        .await
+        .map_err(CliError::Inspection)?;
+    if reply.parameter.failed() {
+        return Err(CliError::Parameter(Box::new(reply)));
+    }
+    if tab.json {
+        writeln!(out, "{}", serde_json::json!(reply))?
+    } else {
+        writeln!(out, "{}", describe(&reply.parameter))?
+    }
+    Ok(())
+}
+
+fn describe_entry(entry: &verlet_inspect::sets::Entry) -> String {
+    use verlet_core::Limits;
+    entry
+        .fields()
+        .iter()
+        .map(|f| {
+            let name = f.name.as_ref().map(|n| format!("{n}=")).unwrap_or_default();
+            let unit = f.unit.as_ref().map(|u| format!(" {u}")).unwrap_or_default();
+            let bounds = match f.limits {
+                None => String::new(),
+                Some(Limits::U64(lo, hi)) => format!(" [{lo}..={hi}]"),
+                Some(Limits::F32(lo, hi)) => format!(" [{lo}..={hi}]"),
+                Some(Limits::F32Either(a, b)) => format!(" [{a} or {b}]"),
+            };
+            format!("{name}{}{unit} ({}{bounds})", f.value, f.ty)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) fn describe(reply: &Reply) -> String {
     match reply {
+        Reply::SetPreview(p) => {
+            let mut lines = vec![
+                format!(
+                    "{}  plan {}  expires in {}s",
+                    p.name, p.plan_id, p.expires_in_seconds
+                ),
+                format!(
+                    "Target  {}  {}  build {}",
+                    p.target,
+                    p.probe.as_deref().unwrap_or("mock"),
+                    p.build_id.as_deref().unwrap_or("unconfirmed")
+                ),
+            ];
+            let source = p.source.as_ref();
+            lines.push(format!(
+                "Source  {}  build {}",
+                source
+                    .and_then(|s| s.target.as_deref())
+                    .unwrap_or("unknown"),
+                source
+                    .and_then(|s| s.build_id.as_deref())
+                    .unwrap_or("unconfirmed")
+            ));
+            for row in &p.rows {
+                let active = row
+                    .active
+                    .as_ref()
+                    .map_or_else(|| "—".into(), describe_entry);
+                let status = row.blocked.as_deref().unwrap_or("selectable");
+                let limits = if row.bounds_changed {
+                    "  limits changed"
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "{}  {active} -> {}  {status}{limits}",
+                    row.proposed.id,
+                    describe_entry(&row.proposed)
+                ));
+            }
+            lines.push(
+                "No writes sent. Apply selected IDs sequentially. Changes can span control ticks."
+                    .into(),
+            );
+            lines.join("\n")
+        }
+        Reply::SetStatus(s) => {
+            let state = if s.rows.is_some() {
+                s.stopped.as_deref().unwrap_or("Finished")
+            } else if s.cancelling {
+                "Cancelling"
+            } else {
+                "Pending"
+            };
+            let mut lines = vec![format!(
+                "Attempt {}  {state}  {}/{} complete",
+                s.attempt_id, s.completed, s.total
+            )];
+            if let Some(rows) = &s.rows {
+                for row in rows {
+                    let observed = row
+                        .observed
+                        .as_ref()
+                        .map(|v| format!("  observed {v}"))
+                        .unwrap_or_default();
+                    let message = row
+                        .message
+                        .as_ref()
+                        .map(|m| format!("  {m}"))
+                        .unwrap_or_default();
+                    lines.push(format!(
+                        "{}  {:?}  {} -> {}{observed}{message}",
+                        row.id, row.outcome, row.before, row.proposed
+                    ));
+                }
+            }
+            if s.rows.is_none() {
+                lines.push("Use parameter-set status to check the final outcomes.".into());
+            }
+            lines.join("\n")
+        }
         Reply::List { parameters } => parameters
             .iter()
             .map(|p| {

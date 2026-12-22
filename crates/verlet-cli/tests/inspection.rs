@@ -59,6 +59,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         }),
     );
     let capture_id = server.history().retain(share_id, &chart, data).unwrap();
+    let plan_id = verlet_inspect::EditId::default();
     let worker = thread::spawn(move || {
         while let Ok(true) = rx.recv_timeout(Duration::from_secs(10)) {
             while let Some(request) = server.next_request() {
@@ -105,6 +106,67 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                             };
                             let parameter = match request {
                                 A::List {} => R::List { parameters: vec![] },
+                                A::PreviewSet { set } => {
+                                    assert_eq!(
+                                        set.parameters[0].value(),
+                                        verlet_core::Value::U64(u64::MAX)
+                                    );
+                                    R::SetPreview(Box::new(verlet_inspect::sets::Preview {
+                                        plan_id,
+                                        expires_in_seconds: 120,
+                                        name: set.name,
+                                        source: None,
+                                        target: "bench".into(),
+                                        probe: None,
+                                        build_id: None,
+                                        rows: set
+                                            .parameters
+                                            .into_iter()
+                                            .map(|proposed| verlet_inspect::sets::PreviewRow {
+                                                proposed,
+                                                active: None,
+                                                bounds_changed: false,
+                                                blocked: Some("Missing".into()),
+                                            })
+                                            .collect(),
+                                    }))
+                                }
+                                A::RestoreSet { attempt_id } => {
+                                    assert_eq!(attempt_id, Some(plan_id));
+                                    R::SetPreview(Box::new(verlet_inspect::sets::Preview {
+                                        plan_id,
+                                        expires_in_seconds: 120,
+                                        name: "Undo".into(),
+                                        source: None,
+                                        target: "bench".into(),
+                                        probe: None,
+                                        build_id: None,
+                                        rows: vec![],
+                                    }))
+                                }
+                                A::ApplySet { plan_id: id, ids } => {
+                                    assert_eq!(id, plan_id);
+                                    assert_eq!(ids, ["x", "y"]);
+                                    R::SetStatus(verlet_inspect::sets::Status {
+                                        attempt_id: id,
+                                        completed: 0,
+                                        total: 2,
+                                        cancelling: false,
+                                        stopped: None,
+                                        rows: None,
+                                    })
+                                }
+                                A::SetStatus { attempt_id } | A::CancelSet { attempt_id } => {
+                                    assert_eq!(attempt_id, plan_id);
+                                    R::SetStatus(verlet_inspect::sets::Status {
+                                        attempt_id,
+                                        completed: 1,
+                                        total: 2,
+                                        cancelling: false,
+                                        stopped: Some("Stopped at y".into()),
+                                        rows: Some(vec![]),
+                                    })
+                                }
                                 A::Apply {
                                     id,
                                     edit_id,
@@ -336,6 +398,58 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         written["parameter"]["observed"]["record"]["count"]["value"],
         u64::MAX.to_string()
     );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bench.verlet-params.toml");
+    let doc = "version=1\nname='Drive'\n[[parameters]]\nid='gain'\ntype='u64'\nvalue='18446744073709551615'\n";
+    std::fs::write(&file, doc).unwrap();
+    let set = verlet_inspect::sets::Document::open(&file).unwrap();
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(BIN)
+            .args([
+                "desktop",
+                "parameter-set",
+                cmd,
+                &share_id.to_string(),
+                "--json",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let plan = plan_id.to_string();
+    let mut results = vec![];
+    for (cmd, args, success) in [
+        ("preview", vec![file.to_str().unwrap()], true),
+        ("apply", vec![&plan, "--id", "x", "--id", "y"], true),
+        ("status", vec![&plan], false),
+        ("cancel", vec![&plan], false),
+        ("restore", vec!["--attempt", &plan], true),
+    ] {
+        let output = run(cmd, &args);
+        assert_eq!(output.status.success(), success, "{cmd} {output:?}");
+        results.push(
+            serde_json::from_slice::<Value>(if success {
+                &output.stdout
+            } else {
+                &output.stderr
+            })
+            .unwrap(),
+        );
+    }
+    assert_eq!(
+        results[0]["parameter"]["rows"][0]["proposed"]["value"],
+        u64::MAX.to_string()
+    );
+    assert_eq!(results[1]["parameter"]["attempt_id"], plan);
+    assert_eq!(results[2]["parameter"]["stopped"], "Stopped at y");
+    assert!(!run("apply", &[&plan]).status.success());
+    let oversized = doc.replace("Drive", &"x".repeat(16 * 1024));
+    std::fs::write(&file, oversized).unwrap();
+    let large = run("preview", &[file.to_str().unwrap()]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&large.stderr).unwrap()["code"],
+        "too_large"
+    );
     for modern in [true, false] {
         let mut child = Command::new(BIN)
             .arg("mcp")
@@ -390,7 +504,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         }
         let tools = rpc("tools/list", json!({}));
         let tools = tools["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 22);
         for t in tools {
             let read = matches!(
                 t["name"].as_str().unwrap(),
@@ -402,11 +516,36 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                     | "desktop_list_parameters"
                     | "desktop_read_parameter"
                     | "desktop_parameter_status"
+                    | "desktop_preview_parameter_set"
+                    | "desktop_restore_parameter_set"
+                    | "desktop_parameter_set_status"
             );
             assert_eq!(t["annotations"]["readOnlyHint"], read);
             assert_eq!(
                 t["annotations"]["destructiveHint"],
                 t["name"] == "desktop_apply_parameter"
+                    || t["name"] == "desktop_apply_parameter_set"
+            );
+        }
+        for ((name, mut args), expected) in [
+            ("desktop_preview_parameter_set", json!({"set":set})),
+            (
+                "desktop_apply_parameter_set",
+                json!({"plan_id":plan,"ids":["x","y"]}),
+            ),
+            ("desktop_parameter_set_status", json!({"attempt_id":plan})),
+            ("desktop_cancel_parameter_set", json!({"attempt_id":plan})),
+            ("desktop_restore_parameter_set", json!({"attempt_id":plan})),
+        ]
+        .into_iter()
+        .zip(&results)
+        {
+            args["share_id"] = json!(share_id);
+            let result = rpc("tools/call", json!({"name":name,"arguments":args}));
+            assert_eq!(&result["structuredContent"], expected);
+            assert_eq!(
+                result["isError"] == true,
+                expected["parameter"]["stopped"].is_string()
             );
         }
         let applied_param = rpc(

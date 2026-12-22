@@ -3,7 +3,7 @@
 The CLI and MCP adapter can inspect charts, measure a captured interval,
 navigate tabs and edit a running Verlet desktop. The desktop owns the probe
 and applies changes through the same model as the native controls.
-Clients cannot open files, attach a probe, specify new memory addresses,
+Clients cannot make the desktop open files, attach a probe, specify new memory addresses,
 enable writes or save workspaces. They can apply an existing
 [debug-ram parameter](parameter-tuning.md#edit-a-scalar-in-ram) directly
 to its selected address. Check `write_binding` before applying an edit.
@@ -142,6 +142,11 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_read_parameter` | `share_id`, `id` | Active value and an edit ID when writable |
 | `desktop_apply_parameter` | `share_id`, `id`, `edit_id`, `changes` | Explicitly apply a complete live value and check readback |
 | `desktop_parameter_status` | `share_id`, `edit_id` | Check an attempt without writing |
+| `desktop_preview_parameter_set` | `share_id`, `set` | Compare a typed set and return a plan ID |
+| `desktop_restore_parameter_set` | `share_id`, optional `attempt_id` | Preview the captured baseline or undo verified changes |
+| `desktop_apply_parameter_set` | `share_id`, `plan_id`, `ids` | Start sequential writes for explicit rows |
+| `desktop_parameter_set_status` | `share_id`, `attempt_id` | Check progress or read the final report |
+| `desktop_cancel_parameter_set` | `share_id`, `attempt_id` | Stop unsent writes |
 | `desktop_select` | `share_id` | Select a tab |
 | `desktop_focus` | `share_id`, optional `chart_id` | Maximize a chart or show all charts |
 | `desktop_freeze`, `desktop_resume` | `share_id` | Pause or resume the selected view |
@@ -151,9 +156,10 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_formula` | `share_id`, `key`, `expression`, optional `chart_id`, `driver`, `previous` | Define and plot a formula |
 
 MCP times and ages are decimal strings. For example, pass
-`"previous": {"command":"5000"}`. Eight tools advertise read-only access.
-Eight commands change the desktop. Only `desktop_apply_parameter` can change
-the target. It advertises a potentially destructive operation.
+`"previous": {"command":"5000"}`. Both `desktop_apply_parameter`
+and `desktop_apply_parameter_set` can change the target. Both advertise
+potentially destructive operations. [Set previews and restores](parameter-sets.md#cli-and-mcp)
+only read values. They require a separate Apply call to send writes.
 
 Try “Inspect the shared speed chart. Compare the displayed value and its
 timestamp with the latest watch. Explain any gap.” If several tabs match,

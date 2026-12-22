@@ -227,13 +227,17 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
     let duplicate = submit.clone();
     let other = endpoint.clone();
     endpoint.wake = Some(Arc::new(move || {
-        let result = other.remote_request(share, duplicate.clone()).unwrap();
+        let result = other
+            .remote_request(share, duplicate.clone(), None)
+            .unwrap();
         assert!(
             matches!(result.parameter, ParameterResult::Status(a) if a.outcome==Outcome::Pending)
         );
         other.tuning.0.lock().unwrap().allowed = None;
     }));
-    let result = endpoint.remote_request(share, submit.clone()).unwrap();
+    let result = endpoint
+        .remote_request(share, submit.clone(), None)
+        .unwrap();
     assert!(
         matches!(result.parameter,ParameterResult::Status(a) if a.code.as_deref()==Some("write_cancelled"))
     );
@@ -246,7 +250,10 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
     book.edits.get_mut(&edit).unwrap().at -= EDIT_TTL;
     drop(book);
     assert_eq!(
-        endpoint.remote_request(share, submit).unwrap_err().code,
+        endpoint
+            .remote_request(share, submit, None)
+            .unwrap_err()
+            .code,
         Code::EditExpired
     );
 }
@@ -296,7 +303,7 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
         edit_id: Some(edit_id),
         ..
     } = endpoint
-        .remote_request(share, ParameterAction::Read { id: "gain".into() })
+        .remote_request(share, ParameterAction::Read { id: "gain".into() }, None)
         .unwrap()
         .parameter
     else {
@@ -312,7 +319,9 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
         }],
     };
     for _ in 0..2 {
-        let reply = endpoint.remote_request(share, submit.clone()).unwrap();
+        let reply = endpoint
+            .remote_request(share, submit.clone(), None)
+            .unwrap();
         assert!(
             matches!(reply.parameter, ParameterResult::Status(a) if a.outcome == Outcome::Verified)
         );

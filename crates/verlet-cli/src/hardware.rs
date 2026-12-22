@@ -490,7 +490,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Attach { .. }
         | Command::AddSignals { .. }
         | Command::Desktop(_)
-        | Command::Mcp
+        | Command::Mcp { .. }
         | Command::Replay(_)
         | Command::Probes { .. }
         | Command::Symbols { .. }
@@ -541,46 +541,7 @@ fn report_edit(
     origin: &Origin,
     sdk: bool,
 ) -> Result<(), CliError> {
-    let status = match outcome {
-        CheckedWrite::Conflict(actual) => {
-            return Err(CliError::Edit(
-                if sdk {
-                    "parameter_conflict"
-                } else {
-                    "ram_conflict"
-                },
-                format!("{id} is now {actual}. Nothing written"),
-            ));
-        }
-        CheckedWrite::Unchanged => "unchanged",
-        CheckedWrite::Applied {
-            readback: Ok(actual),
-        } if value.identical(&actual) => "verified",
-        CheckedWrite::Applied {
-            readback: Ok(actual),
-        } => {
-            return Err(CliError::Edit(
-                if sdk {
-                    "parameter_mismatch"
-                } else {
-                    "ram_mismatch"
-                },
-                format!("Wrote {id}, read back {actual}. Read again before retrying"),
-            ));
-        }
-        CheckedWrite::Applied {
-            readback: Err(error),
-        } => {
-            return Err(CliError::Edit(
-                if sdk {
-                    "parameter_unverified"
-                } else {
-                    "ram_unverified"
-                },
-                format!("Wrote {id} but could not verify it. Read again before retrying. {error}"),
-            ));
-        }
-    };
+    let status = super::operations::write_status(id, value, outcome.into(), sdk)?;
     if json {
         writeln!(
             out,

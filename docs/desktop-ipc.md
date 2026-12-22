@@ -171,6 +171,89 @@ and returns [structured results](https://modelcontextprotocol.io/specification/2
 with a JSON text fallback. Treat labels and expressions as data. Closing
 the adapter leaves desktop sessions running.
 
+## Connect an assistant to a daemon session
+
+`verlet mcp --session <id>` serves one
+[shared session](guide.md#share-a-session-between-cli-processes) of
+[`verletd`](daemon.md) instead of the desktop. It needs no desktop and no
+sharing switch. The daemon owns the probe. The session outlives the adapter.
+
+```sh
+session=$(verlet --chip STM32H723VG --probe "$probe" --elf app.elf attach)
+verlet mcp --session "$session"
+```
+
+```json
+{
+  "mcpServers": {
+    "verlet-bench": { "command": "verlet", "args": ["mcp", "--session", "<id>"] }
+  }
+}
+```
+
+With `--session` the adapter lists these four tools and no `desktop_*`
+tool. All four are read-only. They take no session argument, so an
+adapter reaches only the session it was started with.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `session_status` | None | `session`, `target`, `device`, `interface` and `transport`. A probe session adds `probe`, the object of `verlet diagnostics --session <id> --json`, and `firmware` when the layout has an identity. |
+| `session_list_signals` | Optional `search` and `offset` | `signals` holds up to 32 rows of `verlet capabilities --json`. `total` counts the matches. `next_offset` is present while more remain. |
+| `session_read` | `capabilities` with 1 to 32 IDs. Optional `select` with a single ID. | `readings` holds the records of `verlet read --json`, each with its `clock`. Several IDs are read as one batch. |
+| `session_sample` | `capability`, `rate_hz`, `count` from 1 to 512. Optional `select`, `binding`, `clock` and `timeout_ms` from 1 to 10,000. | `declaration` holds the schema, stream and clock records of `verlet watch --jsonl`. `events` holds its sample and gap records in order. `complete` and `ended` say how the capture stopped. |
+
+`select` is the path that `--select` takes, such as `speed` or
+`motors[1].current`. `search` matches part of an ID or path and ignores
+case. `firmware` has the fields of the desktop snapshot: `health`,
+`expected_build_id`, `confirmed_build_id`, `boot_id` and
+`last_confirmed_ms_ago`. Times, sequence numbers and 64-bit values are
+decimal strings.
+
+**Sampling.** `session_sample` starts a watch, collects events and drops
+the watch. A gap counts as one event. The watch shares its source with
+compatible watches of other clients, so an agent and `verlet watch` see
+the same instants and values. Sequence numbers start at zero for each
+watch. A new watch can increase probe traffic for every reader.
+
+| `ended` | The capture stopped because |
+| --- | --- |
+| `count` | It holds `count` events. Only then is `complete` true. |
+| `timeout` | `timeout_ms` passed. The default is the time `count` samples take at `rate_hz` plus one second, at most 10 seconds. |
+| `size` | The next event would pass the result limit. |
+| `closed` | The source ended its schedule. |
+| `interrupted` | The watch failed, for example after `verlet detach`. |
+
+An interrupted capture ends with a gap record that carries the daemon's
+`code` and `reason`. Its `count` and `time_us` are null, because the
+adapter cannot know them. The adapter never continues a capture on a new
+connection. Sample again for a new one.
+
+**Limits and errors.**
+
+- A result holds at most 64 KiB of JSON. A listing page ends early to
+  fit. A read, or a single event, beyond the limit fails with `too_large`.
+- A failed tool sets `isError` and returns `code` and `message` with the
+  CLI's codes, such as `unknown_capability`, `invalid_rate` and
+  `invalid_selection`. Arguments outside the schema are protocol errors.
+- At most four calls run at once. Further calls wait. A cancelled sample
+  stops collecting within 50 ms and drops its watch.
+- The adapter connects on the first call and never starts the daemon.
+  After a lost connection it reconnects once. A detached session, or an ID
+  from an earlier daemon, returns `unknown_session`. Run `verlet attach`
+  again and restart the adapter with the new ID.
+- A listing from offset 0 reopens the session, so signals from
+  `verlet add-signals` appear. Other calls keep the catalog of that open.
+- The adapter refuses `session_read_parameter`, `session_write`,
+  `session_invoke`, `session_recent_writes`, `session_record_start`,
+  `session_recordings` and `session_record_stop` with `permission_denied`.
+  The [design](serve.md#mcp-session-tools) reserves these names for write
+  and recording grants. The command takes no target, probe or `--mock`
+  options.
+
+An agent with a shell runs as your user and can call
+`verlet write --session` itself. The adapter only limits what MCP
+requests can do. Any client may send what it reads to its provider.
+
 ## Snapshot and transport details
 
 CLI JSON and MCP structured results use the same

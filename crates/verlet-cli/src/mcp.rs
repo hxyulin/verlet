@@ -9,7 +9,10 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::io;
+use verlet_daemon::SessionId;
 use verlet_inspect::{Client, Error, Output, Query};
+
+mod session;
 
 const ANALYZE: &str = "desktop_analyze";
 const SIGNALS: &str = "desktop_list_signals";
@@ -48,8 +51,16 @@ fn set_schema() -> Value {
     },"required":["version","name","parameters"],"additionalProperties":false})
 }
 
-pub async fn run() -> io::Result<()> {
-    let service = Adapter
+/// Serve the desktop tools, or the tools of one daemon session.
+pub async fn run(session: Option<SessionId>) -> io::Result<()> {
+    match session {
+        Some(id) => serve(session::Adapter::new(id)).await,
+        None => serve(Adapter).await,
+    }
+}
+
+async fn serve(adapter: impl ServerHandler) -> io::Result<()> {
+    let service = adapter
         .serve(rmcp::transport::stdio())
         .await
         .map_err(io::Error::other)?;

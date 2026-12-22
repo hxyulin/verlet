@@ -5,9 +5,10 @@
 
 #![cfg(feature = "mock")]
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Output, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,12 @@ impl Service {
     /// A running service that exits 300 ms after its last session and client.
     fn started(extra: &[&str]) -> Self {
         let mut service = Self::idle();
-        let daemon = service
+        service.launch(extra);
+        service
+    }
+
+    fn launch(&mut self, extra: &[&str]) {
+        let daemon = self
             .command(&["daemon", "--idle-ms", "300"])
             .args(extra)
             .stdin(Stdio::null())
@@ -42,14 +48,22 @@ impl Service {
             .stderr(Stdio::null())
             .spawn()
             .expect("could not launch the service");
-        service.daemon = Some(daemon);
+        self.daemon = Some(daemon);
         let deadline = Instant::now() + Duration::from_secs(10);
-        let endpoint = verlet_daemon::Endpoint::named(&*service.endpoint);
+        let endpoint = verlet_daemon::Endpoint::named(&*self.endpoint);
         while !matches!(verlet_daemon::Client::connect(&endpoint), Ok(Some(_))) {
             assert!(Instant::now() < deadline, "the service did not start");
             sleep(Duration::from_millis(20));
         }
-        service
+    }
+
+    /// Kill the service and start another on the same endpoint. The new
+    /// instance holds none of the earlier sessions.
+    fn restart(&mut self) {
+        let mut daemon = self.daemon.take().expect("a started service");
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        self.launch(&[]);
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -260,32 +274,13 @@ fn session_output_matches_the_in_process_commands() {
 
     for read in [
         &["read", "motor.config", "--json"][..],
-        &["read", "motor.config", "--select", "gains.kp", "--json"],
+        &["read", "motor.config", "--select", "kp", "--json"],
         &["read", "motor.config"],
-        &["read", "motor.config", "sim.limits", "--batch", "--json"],
+        &["read", "motor.config", "sim.speed", "--batch", "--json"],
     ] {
         let fresh = service.attach_mock();
-        let shared = service.run(&[read, &["--session", &fresh]].concat());
-        let local = Command::new(env!("CARGO_BIN_EXE_verlet"))
-            .arg("--mock")
-            .args(read)
-            .output()
-            .unwrap();
-        assert_eq!(
-            shared.status.code(),
-            local.status.code(),
-            "{read:?}: {shared:?}"
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&shared.stdout),
-            String::from_utf8_lossy(&local.stdout),
-            "{read:?}: {shared:?}"
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&shared.stderr),
-            String::from_utf8_lossy(&local.stderr),
-            "{read:?}"
-        );
+        let shared = service.success(&[read, &["--session", &fresh]].concat());
+        assert_eq!(shared, in_process(read), "{read:?}");
     }
 
     service.error(
@@ -963,4 +958,632 @@ fn tuning_writes_reach_live_journal_and_recording_once() {
         .unwrap();
     replayed.as_object_mut().unwrap().remove("elapsed_us");
     assert_eq!(replayed, change);
+}
+
+/// One `verlet mcp --session` process and the replies it has sent.
+struct Mcp {
+    child: Child,
+    input: Option<ChildStdin>,
+    replies: mpsc::Receiver<Value>,
+    next: u64,
+}
+
+impl Mcp {
+    fn start(service: &Service, session: &str) -> Self {
+        let mut child = service
+            .command(&["mcp", "--session", session])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("could not launch the adapter");
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (lines, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                let message = serde_json::from_str(&line).expect("a JSON-RPC message");
+                if lines.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut mcp = Self {
+            input: child.stdin.take(),
+            child,
+            replies,
+            next: 0,
+        };
+        let hello = mcp.request(
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}),
+        );
+        assert_eq!(hello["result"]["serverInfo"]["name"], "verlet", "{hello}");
+        mcp.notify("notifications/initialized", json!({}));
+        mcp
+    }
+
+    fn write(&mut self, message: Value) {
+        writeln!(self.input.as_mut().expect("an open adapter"), "{message}").unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.write(json!({"jsonrpc":"2.0","method":method,"params":params}));
+    }
+
+    /// Send a request and return its ID without waiting.
+    fn send(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        self.write(json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}));
+        self.next
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params);
+        self.reply(id)
+    }
+
+    fn reply(&mut self, id: u64) -> Value {
+        loop {
+            let reply = self
+                .replies
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the adapter did not answer");
+            // An answer to a cancelled request may still arrive.
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    }
+
+    /// The structured result of a tool call, and whether the tool failed.
+    fn call(&mut self, tool: &str, arguments: Value) -> (Value, bool) {
+        let id = self.send("tools/call", json!({"name":tool,"arguments":arguments}));
+        self.result(id, tool)
+    }
+
+    fn result(&mut self, id: u64, tool: &str) -> (Value, bool) {
+        let reply = self.reply(id);
+        assert!(reply.get("error").is_none(), "{tool}: {reply}");
+        let result = &reply["result"];
+        let structured = result["structuredContent"].clone();
+        let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
+            .expect("a JSON text fallback");
+        assert_eq!(text, structured, "{tool}");
+        let wire = structured.to_string().len();
+        assert!(wire <= 64 * 1024, "{tool} returned {wire} bytes");
+        (structured, result["isError"] == true)
+    }
+
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let (result, failed) = self.call(tool, arguments);
+        assert!(!failed, "{tool}: {result}");
+        result
+    }
+
+    fn fails(&mut self, tool: &str, arguments: Value, code: &str) {
+        let (result, failed) = self.call(tool, arguments);
+        assert!(failed, "{tool}: {result}");
+        assert_eq!(result["code"], code, "{tool}: {result}");
+        assert!(result["message"].is_string(), "{tool}: {result}");
+    }
+
+    /// Closing stdin ends the adapter. The session keeps running.
+    fn close(mut self) {
+        drop(self.input.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const SESSION_TOOLS: [&str; 4] = [
+    "session_status",
+    "session_list_signals",
+    "session_read",
+    "session_sample",
+];
+
+/// One valid call of each session tool.
+fn session_calls() -> [(&'static str, Value); 4] {
+    [
+        ("session_status", json!({})),
+        ("session_list_signals", json!({})),
+        ("session_read", json!({"capabilities":["sim.speed"]})),
+        (
+            "session_sample",
+            json!({"capability":"sim.speed","rate_hz":10,"count":1}),
+        ),
+    ]
+}
+
+#[test]
+fn mcp_session_tools_return_the_cli_records() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &id);
+
+    let listed = mcp.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, SESSION_TOOLS);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
+    }
+
+    // The session row of `verlet sessions`, without the daemon's bookkeeping.
+    let mut row = service.sessions().remove(0);
+    for key in ["state", "access", "keep"] {
+        row.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(mcp.ok("session_status", json!({})), row);
+
+    let catalog: Value =
+        serde_json::from_str(&service.success(&["capabilities", "--session", &id, "--json"]))
+            .unwrap();
+    let catalog = catalog.as_array().unwrap();
+    let mut paged = Vec::new();
+    loop {
+        let page = mcp.ok("session_list_signals", json!({"offset": paged.len()}));
+        assert_eq!(page["target"], "sim-1");
+        assert_eq!(page["total"], catalog.len());
+        let rows = page["signals"].as_array().unwrap();
+        assert!((1..=32).contains(&rows.len()), "{page}");
+        paged.extend(rows.iter().cloned());
+        match page["next_offset"].as_u64() {
+            Some(next) => assert_eq!(next as usize, paged.len()),
+            None => break,
+        }
+    }
+    assert_eq!(&paged, catalog);
+    let motors: Vec<_> = catalog
+        .iter()
+        .filter(|c| {
+            [&c["id"], &c["path"]]
+                .iter()
+                .any(|s| s.as_str().unwrap().contains("motor"))
+        })
+        .cloned()
+        .collect();
+    assert!(!motors.is_empty() && motors.len() < catalog.len());
+    let found = mcp.ok("session_list_signals", json!({"search":"MOTOR"}));
+    assert_eq!(found["signals"], json!(motors));
+    assert_eq!(found["total"], motors.len());
+    assert!(found.get("next_offset").is_none());
+
+    // A reading is the CLI record plus its clock. Only the time differs,
+    // and with it the value of the counter.
+    let timeless = |mut reading: Value| {
+        let fields = reading.as_object_mut().unwrap();
+        let time = fields.remove("time_us").expect("a time");
+        assert!(time.as_str().unwrap().parse::<u64>().is_ok(), "{time}");
+        if let Some(clock) = fields.remove("clock") {
+            assert!(clock == "host" || clock == "target", "{clock}");
+        }
+        if fields["capability"] == "sim.counter" {
+            let count = fields.remove("value").expect("a value");
+            assert!(count.as_str().unwrap().parse::<u64>().is_ok(), "{count}");
+        }
+        reading
+    };
+    let cli = |args: &[&str]| -> Value {
+        serde_json::from_str(&service.success(&[args, &["--session", &id, "--json"]].concat()))
+            .unwrap()
+    };
+    let one = mcp.ok(
+        "session_read",
+        json!({"capabilities":["motor.config"],"select":"kp"}),
+    );
+    let readings = one["readings"].as_array().unwrap();
+    assert_eq!(readings.len(), 1);
+    assert!(readings[0]["clock"].is_string());
+    assert_eq!(
+        timeless(readings[0].clone()),
+        timeless(cli(&["read", "motor.config", "--select", "kp"]))
+    );
+    let several = mcp.ok(
+        "session_read",
+        json!({"capabilities":["motor.config","sim.counter"]}),
+    );
+    let batch = cli(&["read", "motor.config", "sim.counter", "--batch"]);
+    let expected: Vec<_> = batch
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(timeless)
+        .collect();
+    let readings: Vec<_> = several["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(timeless)
+        .collect();
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings, expected);
+
+    mcp.fails(
+        "session_read",
+        json!({"capabilities":["missing"]}),
+        "unknown_capability",
+    );
+    mcp.fails(
+        "session_read",
+        json!({"capabilities":["motor.config"],"select":"gains.kp"}),
+        "invalid_selection",
+    );
+    mcp.fails(
+        "session_sample",
+        json!({"capability":"sim.speed","rate_hz":5000,"count":1}),
+        "invalid_rate",
+    );
+
+    // A fresh mock starts its schedule at zero, so a sample is exactly the
+    // records of the same watch in the CLI.
+    for (arguments, watch) in [
+        (
+            json!({"capability":"sim.speed","rate_hz":100,"count":5}),
+            &[
+                "watch",
+                "sim.speed",
+                "--rate",
+                "100",
+                "--count",
+                "5",
+                "--jsonl",
+            ][..],
+        ),
+        (
+            json!({"capability":"motor.state","select":"speed","rate_hz":10,"count":2}),
+            &[
+                "watch",
+                "motor.state",
+                "--select",
+                "speed",
+                "--count",
+                "2",
+                "--jsonl",
+            ],
+        ),
+    ] {
+        let fresh = service.attach_mock();
+        let mut adapter = Mcp::start(&service, &fresh);
+        let sample = adapter.ok("session_sample", arguments);
+        let mut records = sample["declaration"].as_array().unwrap().clone();
+        assert_eq!(records.len(), 3);
+        records.extend(sample["events"].as_array().unwrap().iter().cloned());
+        assert_eq!(records, lines(&in_process(watch)));
+        assert_eq!(sample["complete"], true);
+        assert_eq!(sample["ended"], "count");
+        adapter.close();
+    }
+    // The adapters are gone and every session is still attached.
+    assert_eq!(service.sessions().len(), 3);
+}
+
+#[test]
+fn an_mcp_sample_shares_the_schedule_of_a_cli_watch() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let mut watcher = service
+        .command(&[
+            "watch",
+            "sim.counter",
+            "--rate",
+            "200",
+            "--count",
+            "400",
+            "--jsonl",
+            "--session",
+            &id,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(watcher.stdout.take().unwrap());
+    let mut head = Vec::new();
+    for _ in 0..20 {
+        let mut line = String::new();
+        assert_ne!(out.read_line(&mut line).unwrap(), 0);
+        head.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+
+    // The agent joins while the CLI is streaming.
+    let mut mcp = Mcp::start(&service, &id);
+    let sample = mcp.ok(
+        "session_sample",
+        json!({"capability":"sim.counter","rate_hz":200,"count":40}),
+    );
+    assert_eq!(sample["complete"], true);
+    let events = sample["events"].as_array().unwrap();
+    assert_eq!(events.len(), 40);
+
+    let records: Vec<Value> = head
+        .into_iter()
+        .chain(
+            out.lines()
+                .map(|line| serde_json::from_str(&line.unwrap()).unwrap()),
+        )
+        .collect();
+    let output = watcher.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    // The CLI saw every slot while the agent sampled.
+    assert_eq!(
+        records.iter().filter(|r| r["kind"] == "sample").count(),
+        400
+    );
+    assert!(records.iter().all(|r| r["kind"] != "gap"));
+    assert_eq!(sample["declaration"][0], records[0]);
+    assert_eq!(sample["declaration"][2], records[2]);
+
+    // Both read one acquisition: the same instants carry the same values.
+    // Sequence numbers are each reader's own.
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event["kind"], "sample", "{event}");
+        assert_eq!(event["sequence"], index.to_string());
+        let shared = records
+            .iter()
+            .find(|r| r["kind"] == "sample" && r["time_us"] == event["time_us"])
+            .unwrap_or_else(|| panic!("the CLI has no sample at {}", event["time_us"]));
+        assert_eq!(shared["value"], event["value"]);
+        assert_ne!(shared["sequence"], event["sequence"]);
+    }
+}
+
+#[test]
+fn an_mcp_sample_ends_at_its_timeout() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &id);
+    let started = Instant::now();
+    let sample = mcp.ok(
+        "session_sample",
+        json!({"capability":"sim.speed","rate_hz":1,"count":5,"timeout_ms":300}),
+    );
+    // Five samples at 1 Hz would take four seconds.
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(sample["complete"], false);
+    assert_eq!(sample["ended"], "timeout");
+    assert_eq!(sample["declaration"][1]["rate_hz"], 1);
+    assert!(sample["events"].as_array().unwrap().len() < 5, "{sample}");
+    // The watch is gone. The session and the adapter are not.
+    mcp.ok("session_read", json!({"capabilities":["sim.speed"]}));
+}
+
+#[test]
+fn cancelling_or_detaching_ends_an_mcp_sample_and_its_watch() {
+    let service = Service::started(&["--fake-probes"]);
+    let attached: Value = serde_json::from_str(&service.success(&[
+        "--chip",
+        "STM32H723VG",
+        "--target",
+        "bench",
+        "--probe",
+        "1209:4853:mcp-swd",
+        "--f32",
+        "drive.speed:0x24000000:rad/s:100",
+        "attach",
+        "--json",
+    ]))
+    .unwrap();
+    let id = attached["session"].as_str().unwrap().to_owned();
+    let mut mcp = Mcp::start(&service, &id);
+
+    let status = mcp.ok("session_status", json!({}));
+    assert_eq!(status["session"], id);
+    assert_eq!(status["target"], "bench");
+    assert_eq!(status["transport"], "swd");
+    assert_eq!(status["probe"]["mode"], "mem-ap");
+    assert_eq!(status["probe"]["speed_khz"], 4000);
+    assert_eq!(
+        status["probe"]["driver"]["patched"],
+        verlet_core::probe::ProbeDriver::current().patched
+    );
+    assert!(status["probe"].get("session").is_none());
+
+    // Another connection reports the sources the daemon is polling.
+    let sources = || -> usize {
+        let stats: Value =
+            serde_json::from_str(&service.success(&["diagnostics", "--session", &id, "--json"]))
+                .unwrap();
+        stats["sources"].as_array().unwrap().len()
+    };
+    let wait_for = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while sources() != count {
+            assert!(Instant::now() < deadline, "expected {count} sources");
+            sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(sources(), 0);
+    let started = Instant::now();
+    let call = mcp.send(
+        "tools/call",
+        json!({"name":"session_sample","arguments":{
+            "capability":"drive.speed","rate_hz":1,"count":512,"timeout_ms":10_000
+        }}),
+    );
+    wait_for(1);
+    mcp.notify(
+        "notifications/cancelled",
+        json!({"requestId": call, "reason": "test"}),
+    );
+    wait_for(0);
+    // The adapter answers the next call well before the sample's timeout.
+    mcp.ok("session_read", json!({"capabilities":["drive.speed"]}));
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // Detaching ends a running sample with what it has and an explicit gap.
+    let call = mcp.send(
+        "tools/call",
+        json!({"name":"session_sample","arguments":{
+            "capability":"drive.speed","rate_hz":100,"count":512,"timeout_ms":10_000
+        }}),
+    );
+    wait_for(1);
+    service.success(&["detach", &id]);
+    let (sample, failed) = mcp.result(call, "session_sample");
+    assert!(!failed, "{sample}");
+    assert_eq!(sample["complete"], false);
+    assert_eq!(sample["ended"], "interrupted");
+    let (end, received) = sample["events"].as_array().unwrap().split_last().unwrap();
+    assert!(received.len() < 512);
+    assert!(
+        received.iter().all(|e| e["time_us"].is_string()),
+        "{sample}"
+    );
+    assert_eq!(end["kind"], "gap");
+    assert_eq!(end["code"], "disconnected", "{end}");
+    assert_eq!(end["count"], Value::Null);
+    assert_eq!(end["time_us"], Value::Null);
+    let next: u64 = received
+        .iter()
+        .map(|e| e["count"].as_str().map_or(1, |n| n.parse().unwrap()))
+        .sum();
+    assert_eq!(end["sequence"], next.to_string());
+    mcp.fails("session_status", json!({}), "unknown_session");
+}
+
+#[test]
+fn mcp_session_tools_report_a_session_the_service_does_not_hold() {
+    // No service runs, and the adapter does not start one.
+    let idle = Service::idle();
+    let stale = "00000000-0000-4000-8000-000000000000-1";
+    let mut mcp = Mcp::start(&idle, stale);
+    for (tool, arguments) in session_calls() {
+        mcp.fails(tool, arguments, "unknown_session");
+    }
+    let endpoint = verlet_daemon::Endpoint::named(&*idle.endpoint);
+    assert!(matches!(
+        verlet_daemon::Client::connect(&endpoint),
+        Ok(None)
+    ));
+    mcp.close();
+
+    // A running service does not know an ID of another instance.
+    let mut service = Service::started(&[]);
+    let mut foreign = Mcp::start(&service, stale);
+    for (tool, arguments) in session_calls() {
+        foreign.fails(tool, arguments, "unknown_session");
+    }
+
+    // A detached session is unknown to an adapter that was using it.
+    let detached = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &detached);
+    for (tool, arguments) in session_calls() {
+        mcp.ok(tool, arguments);
+    }
+    service.success(&["detach", &detached]);
+    for (tool, arguments) in session_calls() {
+        mcp.fails(tool, arguments, "unknown_session");
+    }
+
+    // After a restart the adapter reconnects and finds its session gone. It
+    // never follows a new session of the same target.
+    let lost = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &lost);
+    mcp.ok("session_status", json!({}));
+    service.restart();
+    let replacement = service.attach_mock();
+    assert_ne!(replacement, lost);
+    for (tool, arguments) in session_calls() {
+        mcp.fails(tool, arguments, "unknown_session");
+    }
+    let mut current = Mcp::start(&service, &replacement);
+    assert_eq!(
+        current.ok("session_status", json!({}))["session"],
+        replacement
+    );
+}
+
+#[test]
+fn mcp_session_refuses_writes_and_other_tools() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &id);
+    let before = service.success(&["read", "motor.config", "--session", &id]);
+
+    for tool in [
+        "session_read_parameter",
+        "session_write",
+        "session_invoke",
+        "session_recent_writes",
+        "session_record_start",
+        "session_recordings",
+        "session_record_stop",
+    ] {
+        mcp.fails(
+            tool,
+            json!({"capability":"motor.config","value":"1","expect":"0","input":"1","name":"trial","streams":["sim.speed"]}),
+            "permission_denied",
+        );
+    }
+    assert_eq!(
+        service.success(&["read", "motor.config", "--session", &id]),
+        before
+    );
+    assert_eq!(
+        service
+            .success(&["recordings", "--session", &id, "--json"])
+            .trim(),
+        "[]"
+    );
+
+    // Desktop tools, another session and arguments outside the schema are
+    // protocol errors. Nothing reaches the service.
+    for (tool, arguments) in [
+        ("desktop_list_views", json!({})),
+        ("session_attach", json!({})),
+        (
+            "session_status",
+            json!({"session": "00000000-0000-4000-8000-000000000000-1"}),
+        ),
+        ("session_read", json!({"capabilities": []})),
+        (
+            "session_sample",
+            json!({"capability":"sim.speed","rate_hz":10,"count":513}),
+        ),
+        (
+            "session_sample",
+            json!({"capability":"sim.speed","rate_hz":10,"count":1,"timeout_ms":10_001}),
+        ),
+    ] {
+        let reply = mcp.request("tools/call", json!({"name":tool,"arguments":arguments}));
+        assert_eq!(reply["error"]["code"], -32602, "{tool}: {reply}");
+    }
+
+    // The adapter takes no target, probe or mock options.
+    for args in [
+        &["--mock", "mcp", "--session", &id][..],
+        &["--target", "sim-1", "mcp", "--session", &id],
+        &["--chip", "STM32H723VG", "mcp", "--session", &id],
+    ] {
+        let output = service.command(args).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    let output = service
+        .command(&["mcp", "--session", "not-a-session"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
 }

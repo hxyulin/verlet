@@ -117,105 +117,119 @@ pub(super) fn add_signals(
     Ok(())
 }
 
+fn driver_json(driver: &verlet_core::probe::ProbeDriver) -> serde_json::Value {
+    json!({
+        "version": driver.version, "patched": driver.patched,
+        "batch_enabled": driver.batch_enabled,
+    })
+}
+
+fn mode_name(mode: verlet_core::probe::AttachMode) -> &'static str {
+    match mode {
+        verlet_core::probe::AttachMode::MemAp => "mem-ap",
+        verlet_core::probe::AttachMode::Debug => "debug",
+    }
+}
+
+fn requested_khz(speed: verlet_core::probe::SwdSpeed) -> Option<u32> {
+    match speed {
+        verlet_core::probe::SwdSpeed::Auto => None,
+        verlet_core::probe::SwdSpeed::Khz(khz) => Some(khz.get()),
+    }
+}
+
+/// The driver and transfer statistics of a live probe session.
+pub(super) fn probe_json(d: &verlet_core::probe::ProbeDiagnostics) -> serde_json::Value {
+    json!({
+        "driver": driver_json(&d.driver),
+        "backend": d.backend,
+        "mode": mode_name(d.mode),
+        "requested_khz": requested_khz(d.requested),
+        "speed_khz": d.speed_khz,
+        "batch_active": d.batch_active,
+        "payload_bytes_per_sec": d.reads.map(|r| r.bytes.to_string()),
+        "read_busy_us_per_sec": d.reads.map(|r| r.busy_us.to_string()),
+        "read_errors": d.read_errors.to_string(),
+        "sources": d.sources.iter().map(|s| json!({
+            "capability": s.capability.as_str(),
+            "requested_hz": s.requested_hz, "effective_hz": s.effective_hz,
+            "samples": s.samples.to_string(), "missed": s.missed.to_string()
+        })).collect::<Vec<_>>(),
+    })
+}
+
 pub(super) fn diagnostics(
     id: Option<SessionId>,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    use verlet_core::probe::{AttachMode, ProbeDriver, SwdSpeed};
+    use verlet_core::probe::ProbeDriver;
 
     let live = id
         .map(|id| -> Result<_, CliError> { Ok((id, open(id)?.probe_diagnostics()?)) })
         .transpose()?;
+    if json {
+        let object = match &live {
+            Some((id, d)) => {
+                let mut object = probe_json(d);
+                object["session"] = json!(id.to_string());
+                object
+            }
+            None => json!({"driver": driver_json(&ProbeDriver::current())}),
+        };
+        writeln!(out, "{object}")?;
+        return Ok(());
+    }
     // A long-running daemon may have been started by a different binary.
     let driver = live
         .as_ref()
         .map_or_else(ProbeDriver::current, |(_, d)| d.driver.clone());
-    let mut object = if json {
-        json!({"driver": {
-            "version": driver.version, "patched": driver.patched,
-            "batch_enabled": driver.batch_enabled,
-        }})
-    } else {
+    writeln!(
+        out,
+        "probe-rs {} ({})  ·  CMSIS-DAP batching {}",
+        driver.version,
+        if driver.patched {
+            "Verlet patch"
+        } else {
+            "upstream"
+        },
+        if driver.batch_enabled {
+            "available"
+        } else {
+            "unavailable"
+        }
+    )?;
+    if let Some((_, d)) = live {
+        let request =
+            requested_khz(d.requested).map_or_else(|| "auto".to_string(), |n| format!("{n} kHz"));
         writeln!(
             out,
-            "probe-rs {} ({})  ·  CMSIS-DAP batching {}",
-            driver.version,
-            if driver.patched {
-                "Verlet patch"
-            } else {
-                "upstream"
-            },
-            if driver.batch_enabled {
-                "available"
-            } else {
-                "unavailable"
-            }
+            "{}  ·  {}  ·  SWD {} kHz (requested {request})  ·  batching {}",
+            d.backend,
+            mode_name(d.mode),
+            d.speed_khz,
+            if d.batch_active { "active" } else { "inactive" }
         )?;
-        serde_json::Value::Null
-    };
-    if let Some((id, d)) = live {
-        let mode = match d.mode {
-            AttachMode::MemAp => "mem-ap",
-            AttachMode::Debug => "debug",
-        };
-        let clock = match d.requested {
-            SwdSpeed::Auto => None,
-            SwdSpeed::Khz(khz) => Some(khz.get()),
-        };
-        if json {
-            object["session"] = json!(id.to_string());
-            object["backend"] = json!(d.backend);
-            object["mode"] = json!(mode);
-            object["requested_khz"] = json!(clock);
-            object["speed_khz"] = json!(d.speed_khz);
-            object["batch_active"] = json!(d.batch_active);
-            object["payload_bytes_per_sec"] = json!(d.reads.map(|r| r.bytes.to_string()));
-            object["read_busy_us_per_sec"] = json!(d.reads.map(|r| r.busy_us.to_string()));
-            object["read_errors"] = json!(d.read_errors.to_string());
-            object["sources"] = json!(
-                d.sources
-                    .iter()
-                    .map(|s| json!({
-                        "capability": s.capability.as_str(),
-                        "requested_hz": s.requested_hz, "effective_hz": s.effective_hz,
-                        "samples": s.samples.to_string(), "missed": s.missed.to_string()
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        } else {
-            let request = clock.map_or_else(|| "auto".to_string(), |n| format!("{n} kHz"));
+        match d.reads {
+            Some(r) => write!(
+                out,
+                "{} B/s payload  ·  {:.1}% read busy",
+                r.bytes,
+                r.busy_us as f64 / 10_000.
+            )?,
+            None => write!(out, "Waiting for the first full second")?,
+        }
+        writeln!(out, "  ·  {} read errors", d.read_errors)?;
+        for s in d.sources {
+            let rate = s
+                .effective_hz
+                .map_or_else(|| "…".into(), |hz| hz.to_string());
             writeln!(
                 out,
-                "{}  ·  {mode}  ·  SWD {} kHz (requested {request})  ·  batching {}",
-                d.backend,
-                d.speed_khz,
-                if d.batch_active { "active" } else { "inactive" }
+                "{}  {rate}/{} Hz  ·  {} samples  ·  {} missed",
+                s.capability, s.requested_hz, s.samples, s.missed
             )?;
-            match d.reads {
-                Some(r) => write!(
-                    out,
-                    "{} B/s payload  ·  {:.1}% read busy",
-                    r.bytes,
-                    r.busy_us as f64 / 10_000.
-                )?,
-                None => write!(out, "Waiting for the first full second")?,
-            }
-            writeln!(out, "  ·  {} read errors", d.read_errors)?;
-            for s in d.sources {
-                let rate = s
-                    .effective_hz
-                    .map_or_else(|| "…".into(), |hz| hz.to_string());
-                writeln!(
-                    out,
-                    "{}  {rate}/{} Hz  ·  {} samples  ·  {} missed",
-                    s.capability, s.requested_hz, s.samples, s.missed
-                )?;
-            }
         }
-    }
-    if json {
-        writeln!(out, "{object}")?;
     }
     Ok(())
 }

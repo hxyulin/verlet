@@ -55,8 +55,12 @@ enum Command {
     /// Inspect and control tabs on a shared desktop
     #[command(subcommand)]
     Desktop(desktop::Action),
-    /// Serve desktop inspection and control tools over MCP stdio
-    Mcp,
+    /// Serve desktop tools, or one shared session's read-only tools, over MCP stdio
+    Mcp {
+        /// Serve this session of the shared service instead of the desktop tools
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
+    },
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {
         /// Substring of a source, demangled, linker or member name
@@ -474,7 +478,7 @@ pub fn run_cli() -> ExitCode {
 
     // The MCP transport owns stdout on its own worker. The service prints
     // nothing itself, and a lock held here would block any worker that does.
-    let result = if matches!(cli.command, Command::Mcp | Command::Daemon { .. }) {
+    let result = if matches!(cli.command, Command::Mcp { .. } | Command::Daemon { .. }) {
         dispatch(&cli, &mut io::stdout())
     } else {
         dispatch(&cli, &mut io::stdout().lock())
@@ -499,22 +503,32 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     ) {
         install_interrupt_handler()?;
     }
-    if matches!(cli.command, Command::Desktop(_) | Command::Mcp) {
+    if let Command::Desktop(_) | Command::Mcp { .. } = &cli.command {
+        let session = match cli.command {
+            Command::Mcp { session } => session,
+            _ => None,
+        };
         #[cfg(any(feature = "mock", test))]
         if cli.mock {
-            return Err(CliError::Arguments("desktop inspection cannot use --mock"));
+            return Err(CliError::Arguments(if session.is_some() {
+                "a service session cannot be combined with --mock"
+            } else {
+                "desktop inspection cannot use --mock"
+            }));
         }
         if !cli.hardware.is_empty() || cli.target.is_some() {
-            return Err(CliError::Arguments(
-                "desktop inspection accepts no target or probe options",
-            ));
+            return Err(CliError::Arguments(if session.is_some() {
+                "a service session accepts no target or probe options"
+            } else {
+                "desktop inspection accepts no target or probe options"
+            }));
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         return match &cli.command {
             Command::Desktop(action) => runtime.block_on(action.run(out)),
-            _ => runtime.block_on(mcp::run()).map_err(CliError::Io),
+            _ => runtime.block_on(mcp::run(session)).map_err(CliError::Io),
         };
     }
     if let Some(result) = service_command(cli, out) {
@@ -875,7 +889,7 @@ fn run_live(
     };
     match &cli.command {
         Command::Record(args) => args.run(&open()?, origins, out)?,
-        Command::Desktop(_) | Command::Mcp | Command::Replay(_) => {
+        Command::Desktop(_) | Command::Mcp { .. } | Command::Replay(_) => {
             return Err(CliError::Arguments("command does not use a session"));
         }
         Command::Write { .. }

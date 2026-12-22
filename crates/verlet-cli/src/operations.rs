@@ -89,28 +89,8 @@ pub(super) fn write(
     if INTERRUPTED.load(Ordering::Relaxed) {
         return Err(Error::WriteCancelled(id.clone()).into());
     }
-    let status = match s.write_checked(id, &expected, value.clone())? {
-        CheckedWrite::Conflict(actual) => {
-            return Err(CliError::Edit(
-                "parameter_conflict",
-                format!("{id} is now {actual}. Nothing written"),
-            ));
-        }
-        CheckedWrite::Unchanged => "unchanged",
-        CheckedWrite::Applied { readback: Ok(v) } if v.identical(&value) => "verified",
-        CheckedWrite::Applied { readback: Ok(v) } => {
-            return Err(CliError::Edit(
-                "parameter_mismatch",
-                format!("Wrote {id}, read back {v}. Read again before retrying"),
-            ));
-        }
-        CheckedWrite::Applied { readback: Err(e) } => {
-            return Err(CliError::Edit(
-                "parameter_unverified",
-                format!("Wrote {id} but could not verify it. Read again before retrying. {e}"),
-            ));
-        }
-    };
+    let outcome = s.write_checked(id, &expected, value.clone())?;
+    let status = write_status(id, &value, outcome, true)?;
     if json {
         writeln!(
             out,
@@ -121,6 +101,39 @@ pub(super) fn write(
         writeln!(out, "{id} = {value} · {status}")?;
     }
     Ok(())
+}
+
+pub(super) fn write_status(
+    id: &CapabilityId,
+    value: &Value,
+    outcome: CheckedWrite,
+    parameter: bool,
+) -> Result<&'static str, CliError> {
+    let (conflict, mismatch, unverified) = if parameter {
+        (
+            "parameter_conflict",
+            "parameter_mismatch",
+            "parameter_unverified",
+        )
+    } else {
+        ("ram_conflict", "ram_mismatch", "ram_unverified")
+    };
+    match outcome {
+        CheckedWrite::Conflict(actual) => Err(CliError::Edit(
+            conflict,
+            format!("{id} is now {actual}. Nothing written"),
+        )),
+        CheckedWrite::Unchanged => Ok("unchanged"),
+        CheckedWrite::Applied { readback: Ok(v) } if v.identical(value) => Ok("verified"),
+        CheckedWrite::Applied { readback: Ok(v) } => Err(CliError::Edit(
+            mismatch,
+            format!("Wrote {id}, read back {v}. Read again before retrying"),
+        )),
+        CheckedWrite::Applied { readback: Err(e) } => Err(CliError::Edit(
+            unverified,
+            format!("Wrote {id} but could not verify it. Read again before retrying. {e}"),
+        )),
+    }
 }
 
 pub(super) fn invoke(

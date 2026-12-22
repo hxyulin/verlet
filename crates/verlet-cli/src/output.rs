@@ -495,6 +495,20 @@ pub(crate) fn event_json(event: &WatchEvent) -> Json {
     }
 }
 
+/// The end of a capture whose watch failed. How much is missing after
+/// `sequence`, and since when, is unknown.
+pub(crate) fn interrupted_json(sequence: u64, code: &str, reason: &str) -> Json {
+    json!({
+        "kind": "gap",
+        "stream": STREAM_ID,
+        "sequence": sequence.to_string(),
+        "time_us": null,
+        "count": null,
+        "code": code,
+        "reason": reason,
+    })
+}
+
 pub(crate) fn write_event(
     out: &mut impl Write,
     event: &WatchEvent,

@@ -4,7 +4,7 @@ use crate::workspace::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
-use verlet_core::elf::hex;
+use verlet_core::elf::{FirmwareCapability, SignalSource, hex};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -15,7 +15,17 @@ pub enum Memory {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SdkOrigin {
+    id: String,
+    source: SignalSource,
+    unit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Symbol {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sdk: Option<SdkOrigin>,
     pub image: String,
     #[serde(with = "symbol_id")]
     pub symbol_id: SymbolId,
@@ -119,7 +129,8 @@ impl Symbol {
     }
 
     pub fn same_interpretation(&self, other: &Self) -> bool {
-        self.qualified == other.qualified
+        self.sdk == other.sdk
+            && self.qualified == other.qualified
             && self.member == other.member
             && self.declared_type == other.declared_type
             && self.union_steps == other.union_steps
@@ -146,6 +157,19 @@ pub struct Details {
 }
 
 impl Declaration {
+    pub fn sdk_label(&self) -> Option<&'static str> {
+        let Memory::Elf(symbol) = &self.memory else {
+            return None;
+        };
+        Some(match symbol.sdk.as_ref()?.source {
+            SignalSource::Mirror => "SDK mirror",
+            SignalSource::Direct if !symbol.union_steps.is_empty() => {
+                "Direct · valid after cell initialization"
+            }
+            SignalSource::Direct => "Direct",
+        })
+    }
+
     pub fn probe_entry(&self, signal: super::MemorySignal, editable: bool) -> super::ProbeEntry {
         let entry = if editable {
             signal.into_debug_parameter()
@@ -192,6 +216,10 @@ impl Declaration {
                     v["artifact"]["match"] = json!("verified");
                     v["artifact"]["boot_id"] =
                         json!((live.boot_id != 0).then(|| live.boot_id.to_string()));
+                }
+                if let Some(sdk) = &s.sdk {
+                    v["sdk_source"] = json!(sdk.source);
+                    v["sdk_id"] = json!(sdk.id);
                 }
                 if !s.union_steps.is_empty() {
                     v["union_steps"] = json!(s.union_steps);
@@ -260,6 +288,7 @@ impl Image {
             .collect::<Result<_, _>>()?;
         Ok(Declaration {
             memory: Memory::Elf(Box::new(Symbol {
+                sdk: None,
                 image,
                 symbol_id: id,
                 qualified: root.names.display(),
@@ -283,7 +312,54 @@ impl Image {
         })
     }
 
+    pub(super) fn sdk_declaration(
+        &self,
+        image: String,
+        cap: &FirmwareCapability,
+    ) -> Result<Declaration, String> {
+        let binding = cap.read_binding().ok_or("SDK signal unavailable")?;
+        let mut declaration = self.declaration(image, binding.symbol, &binding.path)?;
+        let Memory::Elf(symbol) = &mut declaration.memory else {
+            unreachable!()
+        };
+        symbol.sdk = Some(SdkOrigin {
+            id: cap.declaration().id.to_string(),
+            source: binding.source,
+            unit: cap
+                .declaration()
+                .operations
+                .iter()
+                .find_map(|s| s.output())
+                .and_then(|d| d.unit.as_ref())
+                .map(ToString::to_string),
+        });
+        Ok(declaration)
+    }
+
     pub fn resolve(&self, saved: &Symbol) -> Result<Declaration, String> {
+        if let Some(sdk) = &saved.sdk {
+            let cap = self
+                .firmware()?
+                .iter()
+                .find(|c| c.declaration().id.as_str() == sdk.id)
+                .ok_or_else(|| format!("Missing SDK signal {}", sdk.id))?;
+            if let Some((_, reason)) = cap.unavailable() {
+                return Err(reason.to_owned());
+            }
+            if !cap
+                .read_binding()
+                .is_some_and(|b| b.operations.contains(&verlet_core::Operation::Subscribe))
+            {
+                return Err(format!("{} no longer supports watches", sdk.id));
+            }
+            let current = self.sdk_declaration(saved.image.clone(), cap)?;
+            if let Memory::Elf(symbol) = &current.memory
+                && symbol.sdk != saved.sdk
+            {
+                return Err(format!("Review changed SDK storage or unit for {}", sdk.id));
+            }
+            return Ok(current);
+        }
         let index = &self.index;
         let (root, same) = match index.resolve(SymbolQuery::Id(saved.symbol_id)) {
             Ok(root) => (root, true),

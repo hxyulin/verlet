@@ -1,5 +1,7 @@
 //! Static capability declarations and scalar mirrors for `no_std` firmware.
 //!
+//! [`signals!`] names existing fields without allocating storage. [`watch!`]
+//! evaluates an expression once and publishes it to an automatic mirror.
 //! [`capabilities!`] writes a description of each capability into the ELF's
 //! `.verlet` section. With `verlet.x` on the linker command line that section
 //! is not loadable, so a declaration uses no flash or RAM. An entry with a
@@ -46,6 +48,7 @@ mod declaration;
 mod exchange;
 mod mirror;
 mod parameter;
+mod signals;
 mod snapshot;
 pub mod swd;
 
@@ -56,4 +59,5 @@ pub use parameter::{Parameter, Reader, Reject, State, Writer};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::declaration::{Declaration, bytes, swd_bytes, swd_len};
+    pub use crate::signals::check_index;
 }

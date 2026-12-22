@@ -206,3 +206,30 @@ fn swd_parameters_publish_an_active_value_and_a_distinct_mailbox() {
     );
     assert_eq!(size_of::<verlet_firmware::swd::Slot>(), 12);
 }
+
+#[test]
+fn direct_and_automatic_signals_coexist_with_checked_parameters() {
+    use verlet_core::{Operation, elf::SignalSource};
+    let bytes = include_bytes!("fixtures/signals.elf");
+    let index = ElfIndex::from_bytes(bytes).unwrap();
+    let caps = index.firmware().unwrap();
+    let [count, error, gain, sign] = caps else {
+        panic!()
+    };
+    let counter = count.read_binding().unwrap();
+    assert_eq!(counter.source, SignalSource::Direct);
+    assert_eq!(counter.read.ty, MemoryType::U32);
+    let root = index
+        .resolve(SymbolQuery::Qualified("motor::COUNTERS"))
+        .unwrap();
+    assert_eq!(counter.read.address, root.address.unwrap() + 79 * 4);
+    assert_eq!(counter.operations, [Operation::Read, Operation::Subscribe]);
+    assert!(count.mirror().is_none());
+    assert!(count.swd_mailbox().is_none());
+    assert_eq!(error.mirror().unwrap().source, SignalSource::Mirror);
+    assert_eq!(error.mirror().unwrap().read.ty, MemoryType::F32);
+    assert!(gain.swd_mailbox().is_some() && sign.swd_mailbox().is_some());
+    assert!(index.artifact().identity().is_some());
+    let flags = parse(bytes).section_by_name(".verlet").unwrap().flags();
+    assert!(matches!(flags, SectionFlags::Elf { sh_flags, .. } if !sh_flags.contains(SHF_ALLOC)));
+}

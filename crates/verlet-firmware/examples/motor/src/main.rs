@@ -42,8 +42,24 @@ verlet_firmware::capabilities! {
     }
 }
 
+#[cfg(feature = "state")]
+use core::sync::atomic::{AtomicU32, Ordering};
+
+#[cfg(feature = "state")]
+static COUNTERS: [AtomicU32; 80] = [const { AtomicU32::new(0) }; 80];
+
+#[cfg(feature = "direct")]
+verlet_firmware::signals! {
+    "motor.count": u32 = COUNTERS[79];
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn control_step(target: f32, speed: f32, kp: f32) -> f32 {
+    #[cfg(feature = "state")]
+    COUNTERS[79].fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "watch")]
+    verlet_firmware::watch!("motor.error": f32 = target - speed, unit = "rad/s");
+
     let demand = kp * (target - speed);
     let output = demand.clamp(-1.0, 1.0);
 

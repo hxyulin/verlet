@@ -150,6 +150,7 @@ pub(super) struct Origin {
 }
 
 struct ElfOrigin {
+    sdk: Option<verlet_core::elf::SignalSource>,
     identity: Option<verlet_core::Identity>,
     artifact: Json,
     id: SymbolId,
@@ -208,6 +209,9 @@ impl Origin {
             origin["offset"] = json!(offset);
         }
         if let Some(elf) = &self.elf {
+            if let Some(source) = elf.sdk {
+                origin["sdk_source"] = json!(source);
+            }
             origin["artifact"] = elf.artifact.clone();
             origin["match"] = elf.artifact["match"].clone();
             origin["symbol_id"] = json!(elf.id.to_string());
@@ -311,7 +315,7 @@ impl ElfArgs {
             && self.unit.is_none()
     }
 
-    pub fn mirrors(
+    pub fn sdk_entries(
         &self,
         command: &Command,
         origins: &mut Origins,
@@ -343,8 +347,8 @@ impl ElfArgs {
             if item.declaration().signature(op).is_none() {
                 return Err(Error::UnsupportedOperation(id.clone(), op).into());
             }
-            let mirror = item
-                .mirror()
+            let binding = item
+                .read_binding()
                 .filter(|m| {
                     m.operations.contains(&op)
                         || (op == Operation::Write && item.swd_mailbox().is_some())
@@ -353,13 +357,22 @@ impl ElfArgs {
                     Error::Unavailable(
                         id.clone(),
                         op,
-                        Availability::Unsupported("no SDK binding exposes this operation".into()),
+                        Availability::Unsupported(
+                            item.unavailable()
+                                .map_or("no SDK binding exposes this operation", |(_, reason)| {
+                                    reason
+                                })
+                                .into(),
+                        ),
                     )
                 })?;
-            let root = index.resolve(SymbolQuery::Id(mirror.symbol))?;
-            let origin = Self::resolve(&index, root, &mirror.path, &View::default())?;
+            let root = index.resolve(SymbolQuery::Id(binding.symbol))?;
+            let mut origin = Self::resolve(&index, root, &binding.path, &View::default())?;
+            if let Some(elf) = &mut origin.elf {
+                elf.sdk = Some(binding.source);
+            }
             origins.insert(id.clone(), origin);
-            entries.push(item.probe_entry().expect("validated mirror"));
+            entries.push(item.probe_entry().expect("validated SDK binding"));
         }
         Ok(entries)
     }
@@ -434,6 +447,7 @@ impl ElfArgs {
             explicit: view.as_type.is_some(),
             declared: info.ty.map(|ty| ty.name),
             elf: Some(ElfOrigin {
+                sdk: None,
                 artifact: artifact(index.artifact()),
                 identity: index.artifact().identity(),
                 id: root.id,

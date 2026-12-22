@@ -16,6 +16,9 @@ mirrors = []
 parameters = []
 swd = []
 identity = ["swd"]
+state = []
+direct = ["state"]
+watch = []
 
 [dependencies]
 verlet-firmware = { path = "../.." }

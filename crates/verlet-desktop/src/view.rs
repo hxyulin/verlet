@@ -945,7 +945,11 @@ impl Tab {
             .as_ref()
             .and_then(|b| b.origins.get(&signal.id))
         {
-            pane = pane.child(mono(format!("{:#x}", origin.read.address)).selectable(true));
+            let address = format!("{:#x}", origin.read.address);
+            let label = origin
+                .sdk_label()
+                .map_or_else(|| address.clone(), |source| format!("{address} · {source}"));
+            pane = pane.child(mono(label).selectable(true));
             if let Some(details) = &origin.details {
                 let full = &details.full;
                 pane = pane.child(rxui::tooltip(

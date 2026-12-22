@@ -449,6 +449,75 @@ impl DebugInfo {
         Ok(step)
     }
 
+    // Expand logical fields without enumerating an array or trusting display labels.
+    // The regular physical walk still verifies every offset, type and extent.
+    pub(super) fn direct_path(
+        &self,
+        mut key: Key,
+        logical: &[Selector],
+    ) -> Result<Vec<Selector>, Problem> {
+        let mut path = Vec::new();
+        let mut steps = logical.iter();
+        // Only StaticCell.val -> UnsafeCell.value -> MaybeUninit.value may cross a union.
+        let mut cell_union = None;
+        loop {
+            let node = self.underlying(key)?;
+            let ty = self.layout(key)?;
+            if ty.memory_type().is_some() && !matches!(ty.encoding, Encoding::Enum { .. }) {
+                return if steps.next().is_none() {
+                    Ok(path)
+                } else {
+                    Err(Problem::InvalidMember)
+                };
+            }
+            if path.len() == MAX_DEPTH {
+                return Err(Problem::InvalidMember);
+            }
+            if matches!(ty.encoding, Encoding::Record | Encoding::Union) && node.children.len() <= 2
+            {
+                let mut layer = None;
+                for child in &node.children {
+                    let field = &self.nodes[child];
+                    let (Some(name), Some(k), Some(offset)) = (&field.name, field.ty, field.offset)
+                    else {
+                        continue;
+                    };
+                    let Ok(name) = std::str::from_utf8(name) else {
+                        continue;
+                    };
+                    if field.unsupported || !matches!(name, "val" | "value" | "v" | "__0") {
+                        continue;
+                    }
+                    if let Ok(inner) = self.layout(k)
+                        && self.storage_layer(node, &ty, name, offset, &inner)
+                        && layer.replace((name, k)).is_some()
+                    {
+                        return Err(Problem::Conflict);
+                    }
+                }
+                if let Some((name, child)) = layer {
+                    if ty.encoding == Encoding::Union && cell_union != Some(path.len()) {
+                        return Err(Problem::UnsupportedType);
+                    }
+                    if name == "val" && ty.name.starts_with("StaticCell<") {
+                        cell_union = Some(path.len() + 2);
+                    }
+                    path.push(Selector::Field(name.into()));
+                    key = child;
+                    continue;
+                }
+            }
+            let step = steps.next().ok_or(Problem::MemberRequired)?;
+            key = match (ty.encoding, step) {
+                (Encoding::Record, Selector::Field(name)) => self.field(node, name)?.field.ty,
+                (Encoding::Array, Selector::Index(_)) => node.ty,
+                _ => return Err(Problem::InvalidMember),
+            }
+            .ok_or(Problem::Untyped)?;
+            path.push(step.clone());
+        }
+    }
+
     fn walk(&self, mut key: Key, path: &[Selector]) -> Result<Selection, Problem> {
         if path.len() > MAX_DEPTH {
             return Err(Problem::InvalidMember);

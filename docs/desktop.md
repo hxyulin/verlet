@@ -33,8 +33,11 @@ cargo run -p verlet-desktop -- firmware.elf
    include later additions. Recordings preserve the address and type, plus
    the ELF fingerprint and physical path for selected fields.
 
-For [SDK firmware](firmware-sdk.md#find-a-mirror-from-the-host), choose
-**Load SDK mirrors** to connect with the declared IDs, units and roles.
+For [SDK firmware](firmware-sdk.md#find-signals-from-the-host), choose
+**Load SDK signals** to connect with the declared IDs, units and roles.
+The inspector identifies [direct fields and mirrors](signal-declarations.md)
+alongside the address. Open the matching ELF with full debug information.
+Unavailable direct fields leave the other signals usable.
 For one selected scalar, **Enable RAM edit** opens [Parameters](parameter-tuning.md#edit-a-scalar-in-ram).
 This grants direct write access for the current session, including to
 shared clients. Only **Apply** sends the edit.

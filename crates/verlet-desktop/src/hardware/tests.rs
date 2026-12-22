@@ -926,3 +926,43 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
     });
     assert!(journal.drain().is_empty());
 }
+
+#[test]
+fn sdk_watches_keep_storage_and_paths_through_workspace_and_recording() {
+    let mut setup = setup();
+    let image = Arc::new(
+        Image::indexed(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../verlet-firmware/tests/fixtures/signals.elf"),
+        )
+        .unwrap(),
+    );
+    setup.install(image.clone());
+    let request = setup.request(Action::Firmware).unwrap();
+    assert_eq!(request.items.len(), 4);
+    request.layout().unwrap();
+    for (item, source) in request
+        .items
+        .iter()
+        .zip(["direct", "mirror", "mirror", "mirror"])
+    {
+        let saved = toml::to_string(&item.origin.memory).unwrap();
+        let Memory::Elf(symbol) = toml::from_str(&saved).unwrap() else {
+            panic!()
+        };
+        symbol.validate().unwrap();
+        let restored = image.resolve(&symbol).unwrap();
+        assert!(item.origin.same_read(&restored));
+        let row = restored.recording(None);
+        assert_eq!(row["sdk_source"], source);
+        assert_eq!(row["sdk_id"], item.id.as_str());
+        if source == "direct" {
+            assert_eq!(row["display_path"], "COUNTERS[79]");
+            let Memory::Elf(changed) = toml::from_str(&saved.replace("direct", "mirror")).unwrap()
+            else {
+                panic!()
+            };
+            assert!(image.resolve(&changed).is_err());
+        }
+    }
+}

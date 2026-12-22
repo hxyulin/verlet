@@ -132,8 +132,10 @@ impl Setup {
         if matches!(action, Action::Firmware) {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
             for cap in image.firmware()? {
-                let Some(mirror) = cap.mirror() else { continue };
-                let origin = image.declaration("app".into(), mirror.symbol, &mirror.path)?;
+                let Some(entry) = cap.probe_entry() else {
+                    continue;
+                };
+                let origin = image.sdk_declaration("app".into(), cap)?;
                 let unit = cap
                     .declaration()
                     .operations
@@ -147,7 +149,7 @@ impl Setup {
                 items.push(Item {
                     id: id.clone(),
                     unit,
-                    entry: cap.probe_entry().expect("published mirror"),
+                    entry,
                     origin,
                     rate: DEFAULT_POLL_HZ,
                 });

@@ -814,3 +814,29 @@ fn sdk_edits_require_an_explicit_firmware_route_before_usb() {
             .contains("select an exact --probe")
     );
 }
+
+#[test]
+fn missing_direct_storage_is_reported_without_hiding_other_signals() {
+    let mut image = include_bytes!("../../verlet-firmware/tests/fixtures/signals.elf").to_vec();
+    let selector = br#""index":79"#;
+    let start = image
+        .windows(selector.len())
+        .position(|s| s == selector)
+        .unwrap();
+    image[start + selector.len() - 2] = b'8';
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.elf");
+    std::fs::write(&path, image).unwrap();
+    let entries = success(run(&[
+        "--elf",
+        path.to_str().unwrap(),
+        "--chip",
+        "STM32H723VG",
+        "capabilities",
+        "--json",
+    ]));
+    assert_eq!(entries[0]["id"], "motor.count");
+    assert_eq!(entries[0]["bindings"][0]["status"], "unsupported");
+    assert_eq!(entries[1]["bindings"][0]["status"], "available");
+    assert_eq!(entries[2]["bindings"][2]["operation"], "write");
+}

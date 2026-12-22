@@ -22,7 +22,7 @@
 mod browse;
 mod dwarf;
 mod firmware;
-pub use firmware::{FirmwareCapability, Mirror};
+pub use firmware::{FirmwareCapability, FirmwareRead, Mirror, SignalSource};
 mod layout;
 mod names;
 mod storage;

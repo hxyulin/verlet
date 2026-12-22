@@ -198,18 +198,25 @@ impl Setup {
         {
             match image.firmware() {
                 Ok(caps) if !caps.is_empty() => {
-                    let n = caps.iter().filter(|c| c.mirror().is_some()).count();
+                    let n = caps.iter().filter(|c| c.read_binding().is_some()).count();
+                    if let Some((id, reason)) = caps
+                        .iter()
+                        .find_map(|cap| cap.unavailable().map(|(_, r)| (&cap.declaration().id, r)))
+                    {
+                        body = body
+                            .child(small(format!("{id} unavailable · {reason}")).color(C::Danger));
+                    }
                     let writable = caps.iter().filter(|c| c.swd_mailbox().is_some()).count();
                     source = source.child(rxui::tooltip(
                         cx,
-                        quiet(format!("Load {n} SDK mirrors"))
+                        quiet(format!("Load {n} SDK signals"))
                             .key("load-mirrors")
                             .disabled(n == 0 || self.selected.is_none())
                             .on_click(
                                 cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
                             ),
                         format!(
-                            "{} declared · {n} published · {writable} writable. Connect without starting watches.",
+                            "{} declared · {n} readable · {writable} writable. Connect without starting watches.",
                             caps.len()
                         ),
                     ));

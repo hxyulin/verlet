@@ -160,21 +160,10 @@ fn sdk_capabilities(
     let chip = hw.chip.as_deref().map(ProbeMemory::new).transpose()?;
     let mut rows = Vec::new();
     for item in firmware {
-        let bindings = match (catalog, item.probe_entry()) {
-            (false, Some(entry)) => {
-                let mut bindings = entry.bindings();
-                if let Some(chip) = &chip {
-                    for binding in &mut bindings {
-                        binding.status = if entry.fits(chip) {
-                            verlet_core::Availability::Available
-                        } else {
-                            verlet_core::Availability::Blocked("outside accessible RAM".into())
-                        };
-                    }
-                }
-                bindings
-            }
-            _ => Vec::new(),
+        let bindings = if catalog {
+            vec![]
+        } else {
+            item.probe_bindings(chip.as_ref())
         };
         rows.push((item.declaration(), bindings));
     }
@@ -184,7 +173,10 @@ fn sdk_capabilities(
         .collect::<Vec<_>>();
     capabilities(out, &target, &entries, json)?;
     if !json && !catalog && entries.iter().any(|(_, b)| b.is_empty()) {
-        writeln!(out, "Only operations marked ‘via swd’ have a mirror.")?;
+        writeln!(
+            out,
+            "Only operations marked ‘via swd’ have a probe binding."
+        )?;
     }
     Ok(())
 }
@@ -229,7 +221,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             || matches!(cli.command, Command::WriteRam { .. })
         {
             return Err(CliError::Arguments(
-                "SDK mirrors cannot be edited or mixed with manual layouts or views",
+                "SDK signals cannot be edited or mixed with manual layouts or views",
             ));
         }
         if let Command::Capabilities { catalog, json } = cli.command {
@@ -318,7 +310,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     let declared = matches!(cli.command, Command::Attach { .. }).then(|| signals.clone());
     let mut edit_type = ScalarType::F32;
     let entries = if hw.elf.sdk() {
-        hw.elf.mirrors(&cli.command, &mut origins)?
+        hw.elf.sdk_entries(&cli.command, &mut origins)?
     } else if let Command::WriteRam { id, .. } = &cli.command {
         if signals.len() != 1 || signals[0].id != *id {
             return Err(CliError::Arguments(

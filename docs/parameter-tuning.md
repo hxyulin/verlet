@@ -14,7 +14,7 @@ cargo run --locked -p verlet-desktop --features mock
 
 ## Edit an SDK parameter
 
-Choose **Load SDK mirrors** with the matching ELF and open **Parameters**.
+Choose **Load SDK signals** with the matching ELF and open **Parameters**.
 Select a parameter, read its value, change the draft and choose **Apply**.
 The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also

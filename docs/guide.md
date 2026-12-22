@@ -106,9 +106,11 @@ Verify the chip, address, type and unit against the running image.
 
 ## Discover signals in firmware
 
-For [SDK declarations](firmware-sdk.md#find-a-mirror-from-the-host), run
+For [SDK declarations](firmware-sdk.md#find-signals-from-the-host), run
 `cargo run -- --elf "$ELF" capabilities --json`. Supply `--chip` to check the
-RAM map. Use a published ID directly with `read`, `watch` or `record`.
+RAM map. [Direct fields and expression mirrors](signal-declarations.md) share
+the same `read`, `watch` and `record` commands. A direct field that the linker
+removed appears as unsupported. Inspect the binding reason in the JSON output.
 Use [write](parameter-tuning.md#edit-an-sdk-parameter) for an SDK parameter
 with a firmware handler. For explicit debugger writes, see [Edit a scalar in RAM](parameter-tuning.md#edit-a-scalar-in-ram).
 

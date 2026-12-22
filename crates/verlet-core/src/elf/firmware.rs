@@ -16,7 +16,7 @@ const MAX_DECLARATIONS: usize = 4096;
 #[derive(Debug)]
 pub struct FirmwareCapability {
     pub(crate) declaration: Capability,
-    pub(crate) mirror: Option<Mirror>,
+    route: Option<ReadRoute>,
     pub(crate) mailbox: Option<u64>,
     #[cfg(feature = "probe-rs")]
     pub(crate) identity: Option<crate::Identity>,
@@ -32,14 +32,55 @@ impl FirmwareCapability {
         self.mailbox
     }
 
+    /// Only a published slot, including checked parameters.
     pub fn mirror(&self) -> Option<&Mirror> {
-        self.mirror.as_ref()
+        self.read_binding()
+            .filter(|b| b.source == SignalSource::Mirror)
+    }
+
+    /// The scalar and physical path used for both read and subscribe.
+    pub fn read_binding(&self) -> Option<&FirmwareRead> {
+        match self.route.as_ref()? {
+            ReadRoute::Resolved(read) => Some(read),
+            ReadRoute::Unavailable { .. } => None,
+        }
+    }
+
+    /// Operations that the firmware requested but this image cannot resolve.
+    pub fn unavailable(&self) -> Option<(&[Operation], &str)> {
+        match self.route.as_ref()? {
+            ReadRoute::Unavailable { operations, reason } => Some((operations, reason)),
+            ReadRoute::Resolved(_) => None,
+        }
     }
 }
 
-/// A single published scalar and the exact operations advertised for it.
 #[derive(Debug)]
-pub struct Mirror {
+enum ReadRoute {
+    Resolved(FirmwareRead),
+    Unavailable {
+        operations: Vec<Operation>,
+        reason: String,
+    },
+}
+
+/// How an SDK signal obtains its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignalSource {
+    /// A slot explicitly published by firmware.
+    Mirror,
+    /// Existing storage selected through the linked DWARF layout.
+    Direct,
+}
+
+/// A published scalar. See [FirmwareCapability::mirror].
+pub type Mirror = FirmwareRead;
+
+/// Validated storage and the operations exposed by one SDK signal.
+#[derive(Debug)]
+pub struct FirmwareRead {
+    pub source: SignalSource,
     pub symbol: SymbolId,
     pub path: Vec<Selector>,
     pub read: MemoryRead,
@@ -50,7 +91,8 @@ impl ElfIndex {
     /// SDK declarations in ID order. A legacy ELF has an empty catalog.
     ///
     /// # Errors
-    /// Rejects the entire catalog on malformed, ambiguous or inconsistent metadata.
+    /// Rejects malformed metadata. A direct field missing from a particular
+    /// build stays in the catalog with an [unavailable](FirmwareCapability::unavailable) route.
     pub fn firmware(&self) -> Result<&[FirmwareCapability], Error> {
         self.firmware
             .as_deref()
@@ -69,6 +111,7 @@ struct Row {
     roles: Vec<String>,
     operations: Vec<String>,
     mirror: Option<Exposure>,
+    direct: Option<Direct>,
     swd: Option<String>,
     limits: Option<WriteLimits>,
 }
@@ -94,6 +137,107 @@ impl WriteLimits {
 struct Exposure {
     symbol: String,
     operations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Direct {
+    root: String,
+    path: Vec<DirectStep>,
+    operations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DirectStep {
+    Field(String),
+    Index(u32),
+}
+
+impl Direct {
+    fn resolve(
+        self,
+        index: &ElfIndex,
+        cap: &Capability,
+        ty: MemoryType,
+    ) -> Result<ReadRoute, Error> {
+        let valid = |s: &str| {
+            !s.is_empty()
+                && !s.contains(['.', '[', ']', ':'])
+                && !s.contains(char::is_whitespace)
+                && !s.contains(char::is_control)
+        };
+        if !self.root.contains("::")
+            || !self.root.split("::").all(valid)
+            || self.path.len() > super::MAX_DEPTH
+            || self
+                .path
+                .iter()
+                .any(|s| matches!(s, DirectStep::Field(f) if !valid(f)))
+            || cap.roles != [Role::Signal]
+            || cap.signature(Operation::Write).is_some()
+        {
+            return Err(Error::Malformed("invalid direct signal"));
+        }
+        let operations = read_operations(self.operations, cap)?;
+        let logical = self
+            .path
+            .into_iter()
+            .map(|s| match s {
+                DirectStep::Field(f) => Selector::Field(f),
+                DirectStep::Index(i) => Selector::Index(i as usize),
+            })
+            .collect::<Vec<_>>();
+        let resolve = || -> Result<_, Error> {
+            let root = index.resolve(SymbolQuery::Qualified(&self.root))?;
+            if root.names.language != Some(super::Language::Rust)
+                || root.names.qualified.as_deref() != Some(&self.root)
+            {
+                return Err(Error::Malformed("expected a qualified Rust static"));
+            }
+            let path = index
+                .debug
+                .direct_path(root.ty.ok_or(Problem::Untyped)?, &logical)?;
+            let read = index.resolve_read(root.id, &path, None, None)?;
+            if read.ty != ty || !read.guards().is_empty() {
+                return Err(Error::Malformed(
+                    "direct scalar type differs from declaration",
+                ));
+            }
+            Ok((root.id, path, read))
+        };
+        Ok(match resolve() {
+            Ok((symbol, path, read)) => ReadRoute::Resolved(FirmwareRead {
+                source: SignalSource::Direct,
+                symbol,
+                path,
+                read,
+                operations,
+            }),
+            Err(error) => ReadRoute::Unavailable {
+                operations,
+                reason: format!("{}: {error}", self.root),
+            },
+        })
+    }
+}
+
+fn read_operations(names: Vec<String>, cap: &Capability) -> Result<Vec<Operation>, Error> {
+    if names.is_empty() {
+        return Err(Error::Malformed("empty SDK exposure"));
+    }
+    let mut operations = Vec::new();
+    for name in names {
+        let op = name.parse().map_err(Error::Plan)?;
+        if !matches!(op, Operation::Read | Operation::Subscribe)
+            || operations.contains(&op)
+            || cap.signature(op).is_none()
+        {
+            return Err(Error::Malformed("invalid SDK read operation"));
+        }
+        operations.push(op);
+    }
+    Ok(operations)
 }
 
 /// The exported storage opts in, even when the selected route is raw DWARF.
@@ -198,49 +342,70 @@ fn parse(index: &ElfIndex, data: &str) -> Result<Vec<FirmwareCapability>, Error>
         }
         entries.push(row.resolve(index).map_err(context)?);
     }
-    let identity = index.artifact.identity();
-    let mailbox = entries.iter().find_map(|e| e.mailbox);
-    if mailbox.is_some() || identity.is_some() {
-        let mut ranges = Vec::new();
-        if let Some(base) = mailbox {
-            let words = if identity.is_some() {
-                wire::WORDS_V2
-            } else {
-                wire::WORDS
-            };
-            ranges.push((base, base + (words * 4) as u64));
-        }
-        if let Some(id) = identity {
-            ranges.push((id.address, id.address + (wire::IDENTITY_WORDS * 4) as u64));
-        }
-        for e in &entries {
-            if let Some(m) = &e.mirror {
-                let size = if e.mailbox.is_some() {
-                    12
-                } else {
-                    m.read.ty.width()
-                };
-                ranges.push((m.read.address, m.read.address + size));
-            }
-        }
-        ranges.sort_unstable();
-        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-            return Err(Error::Malformed("overlapping SDK storage"));
-        }
-    }
+    validate_storage(index, &entries)?;
     entries.sort_unstable_by(|a, b| a.declaration.id.as_str().cmp(b.declaration.id.as_str()));
     Ok(entries)
 }
 
+fn validate_storage(index: &ElfIndex, entries: &[FirmwareCapability]) -> Result<(), Error> {
+    let identity = index.artifact.identity();
+    let mailbox = entries.iter().find_map(|e| e.mailbox);
+    let mut ranges = Vec::new();
+    if let Some(base) = mailbox {
+        let words = if identity.is_some() {
+            wire::WORDS_V2
+        } else {
+            wire::WORDS
+        };
+        ranges.push((base, base + (words * 4) as u64));
+    }
+    if let Some(id) = identity {
+        ranges.push((id.address, id.address + (wire::IDENTITY_WORDS * 4) as u64));
+    }
+    for e in entries {
+        if let Some(m) = e.mirror() {
+            let size = if e.mailbox.is_some() {
+                12
+            } else {
+                m.read.ty.width()
+            };
+            ranges.push((m.read.address, m.read.address + size));
+        }
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(Error::Malformed("overlapping SDK storage"));
+    }
+    // Direct reads may alias each other, but never SDK-owned storage.
+    for b in entries
+        .iter()
+        .filter_map(|e| e.read_binding())
+        .filter(|b| b.source == SignalSource::Direct)
+    {
+        let start = b.read.address;
+        let end = start + b.read.ty.width();
+        let i = ranges.partition_point(|&(base, _)| base < end);
+        if i > 0 && ranges[i - 1].1 > start {
+            return Err(Error::Malformed("overlapping SDK storage"));
+        }
+    }
+    Ok(())
+}
+
 impl Row {
     fn resolve(self, index: &ElfIndex) -> Result<FirmwareCapability, Error> {
+        if (self.direct.is_some() != (self.v == 4))
+            || (self.direct.is_some() && self.mirror.is_some())
+        {
+            return Err(Error::Malformed("invalid direct signal version or source"));
+        }
         if !matches!(
             (
                 self.v,
                 self.swd.as_deref(),
                 index.artifact.identity().is_some()
             ),
-            (1, None, _) | (2, Some(wire::SYMBOL), false) | (3, Some(wire::SYMBOL_V2), true)
+            (1 | 4, None, _) | (2, Some(wire::SYMBOL), false) | (3, Some(wire::SYMBOL_V2), true)
         ) {
             return Err(Error::Invalid(format!(
                 "unsupported .verlet version {}",
@@ -323,13 +488,19 @@ impl Row {
         } else {
             None
         };
-        let mirror = self
-            .mirror
-            .map(|m| m.resolve(index, &declaration, ty, mailbox.is_some()))
-            .transpose()?;
+        let route = if let Some(direct) = self.direct {
+            Some(direct.resolve(index, &declaration, ty)?)
+        } else {
+            self.mirror
+                .map(|m| {
+                    m.resolve(index, &declaration, ty, mailbox.is_some())
+                        .map(ReadRoute::Resolved)
+                })
+                .transpose()?
+        };
         Ok(FirmwareCapability {
             declaration,
-            mirror,
+            route,
             mailbox,
             #[cfg(feature = "probe-rs")]
             identity: index.artifact.identity(),
@@ -348,17 +519,7 @@ impl Exposure {
         if self.symbol != format!("verlet.{}", cap.id) || self.operations.is_empty() {
             return Err(Error::Malformed("invalid SDK mirror"));
         }
-        let mut operations = Vec::new();
-        for name in self.operations {
-            let op = name.parse().map_err(Error::Plan)?;
-            if !matches!(op, Operation::Read | Operation::Subscribe)
-                || operations.contains(&op)
-                || cap.signature(op).is_none()
-            {
-                return Err(Error::Malformed("invalid SDK mirror operation"));
-            }
-            operations.push(op);
-        }
+        let operations = read_operations(self.operations, cap)?;
         let root = index.resolve(SymbolQuery::Linkage(self.symbol.as_bytes()))?;
         if root.size != Some(if swd { 12 } else { ty.width() }) {
             return Err(Error::Malformed("mirror size differs from declaration"));
@@ -404,6 +565,7 @@ impl Exposure {
             ));
         }
         Ok(Mirror {
+            source: SignalSource::Mirror,
             symbol: root.id,
             path: field.path,
             read,
@@ -532,6 +694,88 @@ mod tests {
                 .resolve(SymbolQuery::Linkage(b"verlet.motor.speed"))
                 .is_ok()
         );
+    }
+
+    const DIRECT: &str = r#"{"v":4,"id":"axis.angle","type":"f32","roles":["signal"],"operations":["read","subscribe"],"direct":{"root":"app::wrappers::STEERING","path":[{"field":"angle"}],"operations":["read","subscribe"]}}"#;
+
+    #[test]
+    fn direct_rows_expand_cell_and_quantity_layers_without_losing_the_union() {
+        let index =
+            ElfIndex::from_bytes(include_bytes!("../../tests/fixtures/elf/app.elf")).unwrap();
+        let rows = parse(&index, DIRECT).unwrap();
+        let entry = &rows[0];
+        assert!(entry.mirror().is_none());
+        let b = entry.read_binding().unwrap();
+        assert_eq!(b.source, SignalSource::Direct);
+        let info = index.inspect(b.symbol, &b.path).unwrap();
+        assert_eq!(info.union_steps, [2]);
+        assert_eq!(info.display_path, "STEERING.angle");
+        assert_eq!(info.memory_read().unwrap(), b.read);
+        let mount = DIRECT.replace("STEERING", "MOUNT").replace(
+            r#"{"field":"angle"}"#,
+            r#"{"field":"yaw"},{"field":"angle"}"#,
+        );
+        assert!(parse(&index, &mount).unwrap()[0].read_binding().is_some());
+    }
+
+    #[test]
+    fn unresolved_fields_only_block_their_own_operations() {
+        let index =
+            ElfIndex::from_bytes(include_bytes!("../../tests/fixtures/elf/app.elf")).unwrap();
+        for bad in [
+            DIRECT.replace("STEERING", "MISSING"),
+            DIRECT.replace("f32", "u32"),
+            DIRECT.replace(r#""angle""#, r#""missing""#),
+            DIRECT.replace(r#"{"field":"angle"}"#, r#"{"index":0}"#),
+        ] {
+            let rows = parse(
+                &index,
+                &format!("{DIRECT}\n{}", bad.replace("axis.angle", "axis.other")),
+            )
+            .unwrap();
+            assert!(rows[0].read_binding().is_some());
+            assert!(rows[1].read_binding().is_none());
+            let (ops, reason) = rows[1].unavailable().unwrap();
+            assert_eq!(ops, [Operation::Read, Operation::Subscribe]);
+            assert!(!reason.is_empty());
+        }
+    }
+
+    #[test]
+    fn direct_storage_cannot_claim_a_mirror() {
+        let index = ElfIndex::from_bytes(include_bytes!(
+            "../../../verlet-firmware/tests/fixtures/signals.elf"
+        ))
+        .unwrap();
+        let mut rows = parse(&index, r#"{"v":4,"id":"count","type":"u32","roles":["signal"],"operations":["read"],"direct":{"root":"motor::COUNTERS","path":[{"index":79}],"operations":["read"]}}"#).unwrap();
+        let mirror = index.firmware().unwrap()[1].mirror().unwrap();
+        let Some(ReadRoute::Resolved(read)) = &mut rows[0].route else {
+            panic!()
+        };
+        read.read.address = mirror.read.address;
+        let mut mirror_row = parse(&index, r#"{"v":1,"id":"motor.error","type":"f32","roles":["signal"],"operations":["read"],"mirror":{"symbol":"verlet.motor.error","operations":["read"]}}"#).unwrap();
+        rows.append(&mut mirror_row);
+        assert!(validate_storage(&index, &rows).is_err());
+    }
+
+    #[test]
+    fn invalid_direct_metadata_rejects_the_catalog() {
+        let index = ElfIndex::from_bytes(MOTOR).unwrap();
+        for bad in [
+            DIRECT.replace("4,", "1,"),
+            DIRECT.replace("subscribe", "write"),
+            DIRECT.replace("signal", "parameter"),
+            DIRECT.replace("app::wrappers::", ""),
+            DIRECT.replace(r#""angle""#, r#""angle.value""#),
+            DIRECT.replace(
+                r#""direct""#,
+                r#""mirror":{"symbol":"verlet.axis.angle","operations":["read"]},"direct""#,
+            ),
+            DIRECT.replace(r#""direct""#, r#""swd":"verlet.swd-v2","direct""#),
+            format!("{DIRECT}\n{DIRECT}"),
+        ] {
+            assert!(parse(&index, &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

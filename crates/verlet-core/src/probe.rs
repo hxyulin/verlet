@@ -1036,17 +1036,45 @@ impl From<MemorySignal> for ProbeEntry {
 
 #[cfg(feature = "elf")]
 impl crate::elf::FirmwareCapability {
+    /// Inspect all SDK routes, including direct fields missing from this build.
+    pub fn probe_bindings(&self, chip: Option<&ProbeMemory>) -> Vec<Binding> {
+        if let Some((operations, reason)) = self.unavailable() {
+            return operations
+                .iter()
+                .map(|&op| {
+                    let mut binding = memory_binding(op, Some(crate::MAX_RATE_HZ), false);
+                    binding.status = Availability::Unsupported(reason.into());
+                    binding
+                })
+                .collect();
+        }
+        let Some(entry) = self.probe_entry() else {
+            return vec![];
+        };
+        let mut bindings = entry.bindings();
+        if let Some(chip) = chip {
+            for binding in &mut bindings {
+                binding.status = if entry.fits(chip) {
+                    Availability::Available
+                } else {
+                    Availability::Blocked("outside accessible RAM".into())
+                };
+            }
+        }
+        bindings
+    }
+
     /// Only a published operation becomes a live route. A declared write
     /// cannot turn a mirror into a debugger parameter.
     pub fn probe_entry(&self) -> Option<ProbeEntry> {
-        let mirror = self.mirror.as_ref()?;
+        let binding = self.read_binding()?;
         let port = self.mailbox.map(|mailbox| SdkPort {
             identity: self.identity,
             mailbox,
-            slot: mirror.read.address,
+            slot: binding.read.address,
             key: verlet_firmware::swd::wire::key(self.declaration.id.as_str()),
         });
-        let mut operations = mirror.operations.clone();
+        let mut operations = binding.operations.clone();
         if port.is_some() {
             operations.push(Operation::Write);
         }
@@ -1054,12 +1082,36 @@ impl crate::elf::FirmwareCapability {
             identity: self.identity,
             port,
             capability: self.declaration.subset(&operations).ok()?,
-            read: mirror.read.clone(),
-            max_rate_hz: mirror
+            read: binding.read.clone(),
+            max_rate_hz: binding
                 .operations
                 .contains(&Operation::Subscribe)
                 .then_some(crate::MAX_RATE_HZ),
         })
+    }
+}
+
+fn memory_binding(operation: Operation, rate: Option<u32>, mailbox: bool) -> Binding {
+    Binding {
+        id: if operation == Operation::Write {
+            if mailbox {
+                "swd-parameter"
+            } else {
+                "debug-ram"
+            }
+        } else {
+            "swd"
+        }
+        .parse()
+        .expect("fixed binding ID"),
+        source: Source::Memory,
+        operation,
+        status: Availability::Unknown,
+        subscription: (operation == Operation::Subscribe).then(|| SubscriptionSpec {
+            acquisition: Acquisition::Poll,
+            clock: ClockSource::Host,
+            max_rate_hz: rate.expect("poll rate"),
+        }),
     }
 }
 
@@ -1104,30 +1156,7 @@ impl ProbeEntry {
         self.capability
             .operations
             .iter()
-            .map(|sig| {
-                let operation = sig.operation();
-                Binding {
-                    id: if operation == Operation::Write {
-                        if self.port.is_some() {
-                            "swd-parameter"
-                        } else {
-                            "debug-ram"
-                        }
-                    } else {
-                        "swd"
-                    }
-                    .parse()
-                    .expect("fixed binding ID"),
-                    source: Source::Memory,
-                    operation,
-                    status: Availability::Unknown,
-                    subscription: (operation == Operation::Subscribe).then(|| SubscriptionSpec {
-                        acquisition: Acquisition::Poll,
-                        clock: ClockSource::Host,
-                        max_rate_hz: self.max_rate_hz.expect("poll rate"),
-                    }),
-                }
-            })
+            .map(|sig| memory_binding(sig.operation(), self.max_rate_hz, self.port.is_some()))
             .collect()
     }
 

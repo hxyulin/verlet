@@ -7,8 +7,10 @@ and the slots that carry a write request to the control tick and its reply
 back. For a single debug probe, use the [SWD mailbox](#write-over-swd).
 The crate assumes no chip, board or runtime.
 
-This is a first prototype. The [full proposal](firmware.md) also covers records,
-procedures and runtime connections.
+Use [`signals!` for an existing field or `watch!` for an expression](signal-declarations.md).
+Both expose read and subscribe. For one-off live inspection use [Symbols](elf.md)
+with the matching ELF, even if the firmware has no SDK dependency.
+The [full proposal](firmware.md) also covers records, procedures and runtime connections.
 
 ## Declare a capability
 
@@ -69,7 +71,7 @@ DTCM, collect `.bss.verlet.*` there first. Your startup code must then zero that
 region before the first `publish`. On a core with a data cache, put mirrors in
 memory the cache does not cover. See [scalar mirrors on Cortex-M7](probe-rs.md#scalar-mirrors-on-cortex-m7).
 
-## Find a mirror from the host
+## Find signals from the host
 
 Inspect the catalog without a probe. The motor example declares five
 capabilities. Three publish values into RAM.
@@ -95,14 +97,15 @@ cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" read motor.kp --json
 cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" watch motor.speed --rate 50 --count 10 --jsonl
 ```
 
-In the desktop connection dialog choose **Load SDK mirrors**. The live
+In the desktop connection dialog choose **Load SDK signals**. The live
 catalog starts with only the published operations and no active watches.
 `motor.kp` appears read-only in **Parameters**. Its declaration includes
 `write`, but the mirror publishes only `read`. The speed mirror also allows
 `subscribe`. The polling ceiling is a host limit.
 
-Rust callers use `ElfIndex::firmware()` for the complete catalog and
-`FirmwareCapability::probe_entry()` for its live subset. Pass entries to
+Rust callers use `ElfIndex::firmware()` for the complete catalog,
+`FirmwareCapability::read_binding()` for the source and resolved physical path,
+and `FirmwareCapability::probe_entry()` for the live subset. Pass entries to
 `ProbeMemory::layout_entries`. The [raw symbol browser](elf.md) remains
 available for inspecting storage separately, including on legacy images.
 

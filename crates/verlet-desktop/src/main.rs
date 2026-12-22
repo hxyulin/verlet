@@ -19,6 +19,7 @@ mod session;
 use session::{Session, SessionId};
 mod sharing;
 mod states;
+mod tasks;
 mod trigger;
 mod view;
 mod workspace;
@@ -147,6 +148,8 @@ struct Tab {
     reading: Option<String>,
     read_task: Option<Task>,
     error: Option<String>,
+    /// The task timeline, once opened. Dropping it ends its capture.
+    tasks: Option<tasks::Trace>,
 }
 
 impl Tab {
@@ -171,6 +174,7 @@ impl Tab {
             reading: None,
             read_task: None,
             error: None,
+            tasks: None,
         };
         if let Some(row) = tab.work.rows.first() {
             tab.select(row.node);
@@ -474,6 +478,9 @@ impl Desk {
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
+            if let Some(trace) = &mut tab.tasks {
+                trace.stop();
+            }
             if matches!(sid, SessionId::Service(_)) {
                 for row in &mut tab.work.rows {
                     row.stop();
@@ -545,6 +552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     desk.inspect_requests();
                     desk.sync_parameters();
+                    desk.sync_tasks();
                 });
             }
         })

@@ -1,7 +1,8 @@
 //! Read-only views of Verlet data in the browser. [`Replay`] plays a local
 //! recording and opens no connection. [`Live`] follows one signal of a
 //! session that `verlet serve` relays. Both draw through the chart workspace
-//! that the desktop's charts are built from.
+//! that the desktop's charts are built from. A recording with a task trace
+//! also draws the desktop's task timeline.
 
 #[cfg(target_arch = "wasm32")]
 mod chart;
@@ -12,7 +13,11 @@ pub use live::Live;
 use std::{rc::Rc, sync::Arc};
 use verlet_core::{Descriptor, Selector, Type, Value, WatchEvent};
 use verlet_recording::{Event, Recording};
-use verlet_ui::tracks::{Track, Tracks};
+use verlet_ui::{
+    style::count,
+    tasks::Lanes,
+    tracks::{Track, Tracks},
+};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -236,12 +241,14 @@ fn label(track: &Track) -> String {
 /// A local recording and the field that the page's own controls read. The
 /// chart workspace shows more signals from the same tracks. The page's time
 /// is recorder elapsed time, including when two streams use different device
-/// clocks.
+/// clocks. A file can hold signals, a task trace or both.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Replay {
     tracks: Rc<Tracks>,
     selected: usize,
     trace: Rc<Trace>,
+    /// The task lanes of the file's trace, built once.
+    lanes: Option<Arc<Lanes>>,
 }
 
 impl Replay {
@@ -252,7 +259,21 @@ impl Replay {
 
     // Recorder order within the selected field's stream.
     fn indices(&self) -> &[usize] {
-        &self.tracks.by_stream[self.tracks.tracks[self.selected].stream]
+        match self.tracks.tracks.get(self.selected) {
+            Some(track) => &self.tracks.by_stream[track.stream],
+            None => &[],
+        }
+    }
+
+    /// The task lanes, for a file with a trace.
+    pub fn lanes(&self) -> Option<&Arc<Lanes>> {
+        self.lanes.as_ref()
+    }
+
+    /// Target time of the newest task event that the recorder had written
+    /// by a recorder time.
+    pub fn task_time(&self, us: u64) -> Option<u64> {
+        verlet_ui::tasks::playhead(self.tracks.recording.trace()?, us)
     }
 }
 
@@ -267,18 +288,48 @@ impl Replay {
     /// Decode bytes with the same schema, CRC and size checks as desktop replay.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(bytes: &[u8]) -> Result<Replay, String> {
-        let file = Recording::from_reader(bytes).map_err(|e| e.to_string())?;
+        let file = Recording::any_from_reader(bytes).map_err(|e| e.to_string())?;
+        let lanes = file.trace().map(|trace| Arc::new(Lanes::of(trace)));
         let tracks = Tracks::new(Arc::new(file))?;
-        if tracks.tracks.is_empty() {
+        if tracks.tracks.is_empty() && lanes.is_none() {
             return Err("This recording contains no scalar signals".into());
         }
         let mut replay = Self {
             tracks: Rc::new(tracks),
             selected: 0,
             trace: Rc::default(),
+            lanes,
         };
-        replay.select(0)?;
+        if !replay.tracks.tracks.is_empty() {
+            replay.select(0)?;
+        }
         Ok(replay)
+    }
+
+    /// Whether the file holds a task trace for the timeline.
+    pub fn has_tasks(&self) -> bool {
+        self.lanes.is_some()
+    }
+
+    /// The traced target with its task and event counts, or an empty
+    /// string for a file without a trace.
+    pub fn task_summary(&self) -> String {
+        let (Some(trace), Some(lanes)) = (self.tracks.recording.trace(), &self.lanes) else {
+            return String::new();
+        };
+        let mut s = format!(
+            "{}   ·   {}   ·   {}",
+            count(lanes.rows.len() as u64, "task"),
+            count(trace.records().len() as u64, "trace record"),
+            trace.target()
+        );
+        if lanes.lost > 0 {
+            s.push_str(&format!("   ·   {} lost", count(lanes.lost, "event")));
+        }
+        if let Some((code, message)) = trace.failure() {
+            s.push_str(&format!("   ·   Trace ended with {code} ({message})"));
+        }
+        s
     }
 
     pub fn labels(&self) -> Vec<String> {
@@ -304,7 +355,10 @@ impl Replay {
 
     pub fn summary(&self) -> String {
         let file = &self.tracks.recording;
-        let stream = &file.streams()[self.tracks.tracks[self.selected].stream];
+        let Some(track) = self.tracks.tracks.get(self.selected) else {
+            return self.task_summary();
+        };
+        let stream = &file.streams()[track.stream];
         let mut s = format!(
             "{}   ·   {} Hz requested   ·   {}",
             self.trace.range, stream.rate_hz, stream.target
@@ -319,14 +373,16 @@ impl Replay {
         let events = self.tracks.recording.seek(0);
         let indices = self.indices();
         let end = indices.partition_point(|&i| events[i].elapsed_us <= us.round() as u64);
-        let Some(&index) = indices[..end].last() else {
+        let (Some(&index), Some(track)) =
+            (indices[..end].last(), self.tracks.tracks.get(self.selected))
+        else {
             return "Awaiting sample".into();
         };
         match &events[index].observation {
             WatchEvent::Gap { count, reason, .. } => format!("Gap · {count} missing ({reason})"),
             WatchEvent::Sample(sample) => sample
                 .value
-                .select(&self.tracks.tracks[self.selected].selection)
+                .select(&track.selection)
                 .map_or_else(|_| "Field absent".into(), ToString::to_string),
         }
     }
@@ -372,6 +428,62 @@ mod tests {
         assert_eq!(replay.readout(replay.duration_us()), "8.2");
         assert!(replay.select(4).is_err());
         assert_eq!(replay.readout(replay.duration_us()), "8.2");
+    }
+
+    const TASKS: &[u8] = include_bytes!("../../../docs/examples/tasks.mcap");
+    const MIXED: &[u8] = include_bytes!("../../../docs/examples/tasks-and-watches.mcap");
+
+    #[test]
+    fn a_trace_only_file_replays_its_tasks_without_signals() {
+        let replay = Replay::new(TASKS).unwrap();
+        assert!(replay.has_tasks());
+        assert!(replay.labels().is_empty());
+        assert_eq!(replay.duration_us(), 1_000_000.);
+        // The page's signal controls stay empty instead of failing.
+        assert_eq!(replay.readout(500_000.), "Awaiting sample");
+        assert!(replay.trace_xy().is_empty());
+        assert_eq!(
+            replay.summary(),
+            "4 tasks   ·   8138 trace records   ·   bench   ·   27 events lost"
+        );
+        let lanes = replay.lanes().unwrap();
+        let labels: Vec<_> = lanes.rows.iter().map(|r| r.label()).collect();
+        assert_eq!(labels, ["control", "telemetry", "0x20001f40", "blink"]);
+        assert_eq!(lanes.groups.len(), 2);
+        // Ten lifetimes of blink share one row.
+        assert_eq!(lanes.rows[3].lives.len(), 10);
+        assert!(lanes.rows[0].stats.deadline_misses > 0);
+        // The recorder wrote the trace in step with the target clock.
+        assert_eq!(replay.task_time(0), None);
+        let half = replay.task_time(500_000).unwrap();
+        assert!(half.abs_diff(500_000) < 20_000, "{half}");
+        assert!(replay.task_time(1_000_000).unwrap() > 990_000);
+    }
+
+    #[test]
+    fn a_mixed_file_replays_signals_and_tasks_on_one_recorder_time() {
+        let mut replay = Replay::new(MIXED).unwrap();
+        assert!(replay.has_tasks());
+        assert_eq!(replay.labels().len(), 1);
+        assert!(replay.labels()[0].contains("sim.speed"));
+        replay.select(0).unwrap();
+        assert_ne!(replay.readout(replay.duration_us()), "Awaiting sample");
+        assert!(replay.summary().contains("50 Hz requested"));
+        assert!(replay.task_summary().starts_with("4 tasks"));
+        // The chart workspace and the timeline read the same file.
+        let mut viewer = verlet_ui::viewer::Viewer::default();
+        viewer.open(replay.tracks.clone());
+        viewer.seek(500_000);
+        assert!(viewer.readings()[0].1.is_some());
+        let mut panel = verlet_ui::tasks::Panel::default();
+        panel.open(replay.lanes().unwrap().clone());
+        panel.seek(replay.task_time(500_000));
+        assert_eq!(panel.window().span, panel.lanes().unwrap().duration_us());
+        // A file with signals only has no timeline.
+        let plain = Replay::new(EXAMPLE).unwrap();
+        assert!(!plain.has_tasks() && plain.lanes().is_none());
+        assert_eq!(plain.task_summary(), "");
+        assert_eq!(plain.task_time(1_000), None);
     }
 
     #[test]

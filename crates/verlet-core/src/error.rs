@@ -139,6 +139,8 @@ pub enum Error {
     TimeOverflow,
     /// The source failed to supply an observation.
     Source(SourceError),
+    /// The target has no task profiler that this session can drain.
+    TraceUnsupported,
 }
 
 impl Error {
@@ -177,6 +179,7 @@ impl Error {
             Self::Source(SourceError::Gap(_)) => "sample_gap",
             Self::Source(SourceError::Failed(_)) => "source_failed",
             Self::Source(SourceError::Disconnected) => "disconnected",
+            Self::TraceUnsupported => "trace_unsupported",
         }
     }
 }
@@ -231,6 +234,7 @@ impl fmt::Display for Error {
             }
             Self::TimeOverflow => f.write_str("target clock overflow"),
             Self::Source(error) => error.fmt(f),
+            Self::TraceUnsupported => f.write_str("the target serves no task trace"),
         }
     }
 }

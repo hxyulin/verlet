@@ -49,7 +49,7 @@ the driver returns counts nothing.
 
 The `profile` feature turns on the executor's trace callbacks and
 `verlet_embassy::trace`. `PROFILER` then holds statistics for both tasks and
-the last 256 scheduler events.
+the last 1,024 scheduler events, and the host on the link can take them.
 
 ```sh
 cargo build --release --locked --features profile
@@ -58,13 +58,16 @@ cargo build --release --locked --features profile
 | Task | Attribute | Reported as |
 | --- | --- | --- |
 | `control` | `#[verlet::task(period_us = TICK_US, deadline_us = TICK_US)]` | `control`, 1,000 us period, 1,000 us deadline |
-| `link` | `#[embassy_executor::task]`, unchanged | Its raw task ID |
+| `link` | `#[embassy_executor::task]`, muted with `PROFILER.mute` | Its raw task ID in `PROFILER`. No events |
 | `main` | `#[embassy_executor::main]`, unchanged | Its raw task ID. Ends after the two spawns |
 
-The feature adds 2,088 bytes of flash and 7,476 bytes of RAM. Nothing sends
-the profile to the host yet. Read `PROFILER` with a debugger. Without the
-feature the image is byte for byte the one that `#[embassy_executor::task]`
-on `control` builds.
+The feature adds 4,216 bytes of flash and 25,988 bytes of RAM. The control
+tick queues five events per millisecond, so the ring covers 200 ms between
+two requests of the host. A longer pause shows as one `Lost` event with the
+count. The link task is muted because serving a request polls it, and
+those polls would queue events for the next request. Without the feature
+the image is byte for byte the one that `#[embassy_executor::task]` on
+`control` builds, and the runtime holds no trace code.
 
 ## Host test
 

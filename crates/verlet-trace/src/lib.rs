@@ -9,6 +9,7 @@
 extern crate alloc;
 #[cfg(feature = "timeline")]
 pub mod timeline;
+pub mod wire;
 
 /// A scheduler observation in one target clock domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

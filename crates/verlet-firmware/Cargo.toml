@@ -12,6 +12,11 @@ categories = ["embedded", "no-std", "development-tools::debugging"]
 include = ["src/**", "build.rs", "verlet.x", "verlet-identity.x", "README.md", "LICENSE-*"]
 description = "Capability declarations, scalar mirrors and writable parameters for no_std firmware"
 
+[features]
+# Lets a host on the link take profiler records: `runtime::Trace` and
+# `Config::trace`. Without it the runtime holds no code or state for them.
+trace = []
+
 [dev-dependencies]
 object.workspace = true
 serde_json.workspace = true

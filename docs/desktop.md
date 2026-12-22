@@ -251,6 +251,57 @@ The [recording guide](recording.md) describes file compatibility and limits.
 The desktop expands up to 4,096 recorded fields. Each visible field
 displays at most 10,000 observations at once.
 
+## Inspect tasks
+
+The [task timeline](task-timeline.md#shared-view) shows when each Embassy
+task waited and ran. It needs firmware built with
+[task profiling](../crates/verlet-embassy/README.md#task-profiling).
+
+### In a recording
+
+Open an MCAP that holds a [task trace](recording.md#task-traces). Try
+[tasks.mcap](examples/tasks.mcap).
+
+```sh
+cargo run -p verlet-desktop -- docs/examples/tasks.mcap
+```
+
+- A file with only a trace shows the timeline and the transport.
+- A file with signals and a trace shows the charts above the timeline.
+  **Tasks** in the transport hides the timeline.
+- The white line is the newest task event that the recorder had written by
+  the playback position. **Play** and the slider move it.
+- Scroll to zoom, drag to pan and Shift-drag to measure. Click a task for
+  its poll, wait and response statistics. With a measure range, the
+  statistics cover that range and add utilization.
+- A hatched band marks events that the target dropped. Spans cut by a loss
+  fade out and stay out of the statistics.
+
+### On a live board
+
+A [daemon session](daemon.md) on a serial link can deliver the trace.
+Connect to it, choose **Tasks** in the session bar, then **Start**.
+
+- **Start** clears the timeline and begins reading. Watches keep running.
+- **Live** follows the newest event. Drag to look back. Choose
+  **Live** again to return.
+- **Stop** ends the capture. The timeline stays for inspection.
+- The timeline keeps the newest 200,000 records. At that limit it drops
+  the oldest half, and the header says how many records it shows.
+- Closing the timeline, disconnecting or closing the tab ends the capture.
+
+The daemon serves one task trace reader per session. If the CLI or another
+window reads it, **Start** reports that the trace is busy. Stop the other
+reader and start again. A session on a probe or a local link shows no
+**Tasks** button. A read that fails ends the capture, keeps the events
+received so far and shows the error beside **Start**.
+
+A worker thread reads the daemon and reduces the events. It waits 20 ms
+after an empty read and hands the window new lanes at most every 100 ms.
+The [task tests](../crates/verlet-desktop/src/tasks/tests.rs) cover the
+capture with a scripted source, both example files and the rendered
+controls.
+
 ## Compare recorded trials
 
 Open the [saved comparison](examples/pi-gain-step.verlet-experiment.toml)

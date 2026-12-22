@@ -88,11 +88,36 @@
 //!
 //! A wake during the task's own poll starts the response of the next poll.
 //! It does not change the poll in progress.
+//!
+//! # Events for a host
+//!
+//! A [`Profiler`] is a [`Trace`] source.
+//! Put it in `Config::trace` and a host on the link takes records in
+//! batches, each on its own request. Nothing leaves the board unasked, and
+//! a batch is at most one message.
+//!
+//! ```ignore
+//! let runtime = Runtime::new(&CATALOG, Config { trace: Some(&PROFILER), ..config });
+//! let link = link(port, rx, tx).unwrap();
+//! PROFILER.mute(link.id());
+//! spawner.spawn(link);
+//! ```
+//!
+//! - **Labels.** The label of a task follows its [`Kind::Spawn`]. A host
+//!   that attaches later asks for every label again.
+//! - **Loss.** Events the ring overwrote arrive as one [`Kind::Lost`]. Size
+//!   `events` for the longest pause between two requests.
+//! - **The link task.** Serving a request polls the link task, which would
+//!   queue new events for the next request without end. [`Profiler::mute`]
+//!   keeps the events of that task out of the ring.
+//! - **Time.** Events from before [`start_clock`] carry `time_us = 0`.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use critical_section::Mutex;
+use verlet_firmware::runtime::Trace;
+use verlet_trace::wire::{Codec, MAX_EVENT, MAX_TASK, Record};
 pub use verlet_trace::{Event, Kind, TaskInfo};
 
 /// Polls that can be open at once. A poll opens inside another only when an
@@ -271,6 +296,8 @@ struct Slot {
     epoch: u32,
     ready: bool,
     polling: bool,
+    /// A host has not been sent the label since it last changed.
+    announce: bool,
     /// The wake the next poll serves. `None` without a clock.
     ready_at: Option<u64>,
     last_wake: Option<u64>,
@@ -283,6 +310,7 @@ impl Slot {
         epoch: 0,
         ready: false,
         polling: false,
+        announce: false,
         ready_at: None,
         last_wake: None,
         stats: TaskStats::new(0, 0, None),
@@ -337,6 +365,11 @@ struct State<const TASKS: usize, const EVENTS: usize> {
     lost_time_us: u64,
     frames: [Frame; DEPTH],
     depth: usize,
+    /// The task whose events stay out of the ring, or zero.
+    muted: u32,
+    /// Executors whose `PollStart` waits for a task that is not muted.
+    held: [u32; DEPTH],
+    held_len: usize,
     counters: Counters,
 }
 
@@ -354,6 +387,9 @@ impl<const TASKS: usize, const EVENTS: usize> State<TASKS, EVENTS> {
         lost_time_us: 0,
         frames: [Frame::EMPTY; DEPTH],
         depth: 0,
+        muted: 0,
+        held: [0; DEPTH],
+        held_len: 0,
         counters: Counters {
             lost_events: 0,
             untracked_tasks: 0,
@@ -376,6 +412,85 @@ impl<const TASKS: usize, const EVENTS: usize> State<TASKS, EVENTS> {
             self.events[at] = event;
             self.len += 1;
         }
+    }
+
+    /// Forgets the held `PollStart` of an executor. False if none is held.
+    fn release(&mut self, executor: u32) -> bool {
+        let held = &self.held[..self.held_len];
+        let Some(at) = held.iter().rposition(|&held| held == executor) else {
+            return false;
+        };
+        self.held.copy_within(at + 1..self.held_len, at);
+        self.held_len -= 1;
+        true
+    }
+
+    /// Queues an event, unless it belongs to the muted task or to a batch
+    /// that polled no other task.
+    fn capture(&mut self, event: Event) {
+        if self.muted == 0 {
+            return self.push(event);
+        }
+        match event.kind {
+            Kind::PollStart if self.held_len < DEPTH => {
+                self.held[self.held_len] = event.executor;
+                self.held_len += 1;
+                return;
+            }
+            Kind::ExecutorIdle if self.release(event.executor) => return,
+            Kind::Spawn(task)
+            | Kind::Ready(task)
+            | Kind::PollBegin(task)
+            | Kind::PollEnd(task)
+            | Kind::End(task)
+                if task == self.muted =>
+            {
+                return;
+            }
+            // The batch starts for the host where its first visible poll does.
+            Kind::PollBegin(_) if self.release(event.executor) => self.push(Event {
+                kind: Kind::PollStart,
+                ..event
+            }),
+            _ => {}
+        }
+        self.push(event);
+    }
+
+    fn mute(&mut self, task: u32) {
+        (self.muted, self.held_len) = (task, 0);
+    }
+
+    /// Every labelled task is announced again.
+    fn rewind(&mut self) {
+        let muted = self.muted;
+        for slot in &mut self.slots {
+            slot.announce =
+                slot.phase != Phase::Free && slot.stats.label.is_some() && slot.stats.task != muted;
+        }
+    }
+
+    /// Encodes the next record for a host at the front of `out`: a label
+    /// that waits, or else the oldest event. `None` leaves everything queued.
+    fn next(&mut self, codec: &mut Codec, out: &mut [u8]) -> Option<usize> {
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.announce) {
+            if out.len() < MAX_TASK {
+                return None;
+            }
+            slot.announce = false;
+            return codec.encode(&Record::Task(slot.stats.info()?), out);
+        }
+        if out.len() < MAX_EVENT {
+            return None;
+        }
+        let event = self.pop()?;
+        // The label follows the spawn, so it names this lifetime.
+        if let Kind::Spawn(task) = event.kind
+            && let Some(at) = self.find(task)
+        {
+            self.slots[at].announce = self.slots[at].stats.label.is_some();
+        }
+        codec.encode(&Record::Event(event), out)
     }
 
     fn pop(&mut self) -> Option<Event> {
@@ -419,6 +534,8 @@ impl<const TASKS: usize, const EVENTS: usize> State<TASKS, EVENTS> {
         match self.find(task) {
             Some(at) if self.slots[at].phase != Phase::Ended => {
                 self.slots[at].stats.label = Some(label);
+                // Before its spawn, the spawn announces it.
+                self.slots[at].announce = self.slots[at].phase == Phase::Live;
             }
             // The storage of an ended task is about to run a new one.
             found => {
@@ -430,7 +547,7 @@ impl<const TASKS: usize, const EVENTS: usize> State<TASKS, EVENTS> {
     }
 
     fn record(&mut self, now: Option<u64>, executor: u32, kind: Kind) {
-        self.push(Event {
+        self.capture(Event {
             time_us: now.unwrap_or(0),
             executor,
             kind,
@@ -682,6 +799,18 @@ impl<const TASKS: usize, const EVENTS: usize> Profiler<TASKS, EVENTS> {
         self.with(|state| state.find(task).and_then(|at| state.task(at)))
     }
 
+    /// Keeps the events of one task out of the ring, and with them each
+    /// executor batch that polls no other task. The statistics of the task
+    /// stay. Use it for the task that serves the link, with the ID of its
+    /// spawn token, so that draining events does not queue new ones. A
+    /// second call replaces the task. Zero mutes none.
+    ///
+    /// A batch that polls the muted task first starts, for the events, at
+    /// its first other poll.
+    pub fn mute(&self, task: u32) {
+        self.with(|state| state.mute(task));
+    }
+
     /// What was dropped since boot.
     pub fn counters(&self) -> Counters {
         self.with(|state| state.counters)
@@ -691,6 +820,25 @@ impl<const TASKS: usize, const EVENTS: usize> Profiler<TASKS, EVENTS> {
     /// window. Labels, states, events and [`Counters`] stay.
     pub fn reset_stats(&self) {
         self.with(State::reset_stats);
+    }
+}
+
+/// Hands the labels and events to a host in the encoding of
+/// [`verlet_trace::wire`]. Each record has its own critical section.
+impl<const TASKS: usize, const EVENTS: usize> Trace for Profiler<TASKS, EVENTS> {
+    fn drain(&self, rewind: bool, limit: u8, out: &mut [u8]) -> (usize, u8) {
+        if rewind {
+            self.with(State::rewind);
+        }
+        let mut codec = Codec::new();
+        let (mut len, mut count) = (0, 0);
+        while count < limit
+            && let Some(used) = self.with(|state| state.next(&mut codec, &mut out[len..]))
+        {
+            len += used;
+            count += 1;
+        }
+        (len, count)
     }
 }
 

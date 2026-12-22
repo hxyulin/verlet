@@ -19,6 +19,7 @@ use std::{
 use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
+use verlet_ui::tasks::{Lanes, Panel};
 pub use verlet_ui::tracks::Track;
 use verlet_ui::{
     Snapshot,
@@ -279,6 +280,27 @@ pub struct Playback {
     pub end: u64,
     anchor: u64,
     started: Option<Instant>,
+    /// The timeline of the file's task trace.
+    pub tasks: Option<Tasks>,
+}
+
+/// The task trace of a recording and whether its timeline is on screen.
+pub struct Tasks {
+    pub panel: Panel,
+    pub show: bool,
+    pub lanes: Arc<Lanes>,
+}
+
+impl Tasks {
+    fn new(lanes: Arc<Lanes>) -> Self {
+        let mut panel = Panel::default();
+        panel.open(lanes.clone());
+        Self {
+            panel,
+            show: true,
+            lanes,
+        }
+    }
 }
 
 // Hash the same bytes the decoder sees. A file can be replaced or moved
@@ -296,8 +318,9 @@ fn decode(path: &Path) -> Result<(Recording, String), String> {
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut reader = Reader(file, Sha256::new());
+    // A file can hold watch streams, a task trace or both.
     let recording =
-        Recording::from_reader(BufReader::new(&mut reader)).map_err(|e| e.to_string())?;
+        Recording::any_from_reader(BufReader::new(&mut reader)).map_err(|e| e.to_string())?;
     // The decoder may finish before the end of the MCAP summary.
     io::copy(&mut reader, &mut io::sink()).map_err(|e| e.to_string())?;
     Ok((recording, verlet_core::elf::hex(&reader.1.finalize())))
@@ -321,15 +344,24 @@ impl Playback {
         let (recording, sha256) = decode(path)?;
         static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
         let run = Run::Recording(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
-        Self::from_tracks(path, run, Tracks::new(Arc::new(recording))?, sha256)
+        // Reduce the trace here, off the window's thread.
+        let lanes = recording.trace().map(|trace| Arc::new(Lanes::of(trace)));
+        Self::from_tracks(path, run, Tracks::new(Arc::new(recording))?, sha256, lanes)
     }
 
     pub fn another_view(&self) -> Result<Self, String> {
         let index = Tracks::indexed(self.recording.clone(), self.by_stream.clone())?;
-        Self::from_tracks(&self.path, self.run, index, self.sha256.clone())
+        let lanes = self.tasks.as_ref().map(|t| t.lanes.clone());
+        Self::from_tracks(&self.path, self.run, index, self.sha256.clone(), lanes)
     }
 
-    fn from_tracks(path: &Path, run: Run, index: Tracks, sha256: String) -> Result<Self, String> {
+    fn from_tracks(
+        path: &Path,
+        run: Run,
+        index: Tracks,
+        sha256: String,
+        lanes: Option<Arc<Lanes>>,
+    ) -> Result<Self, String> {
         let recording = &index.recording;
         let end = recording.duration_us();
         let span = end.clamp(100_000, 5_000_000);
@@ -353,6 +385,7 @@ impl Playback {
             end,
             anchor,
             started: None,
+            tasks: lanes.map(Tasks::new),
         };
         playback.charts =
             Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
@@ -367,6 +400,11 @@ impl Playback {
             clock: self.recording.streams()[t.stream].clock,
             unit: t.descriptor.unit.clone(),
         }
+    }
+
+    /// Target time of the newest task event recorded by `pos`.
+    pub fn task_time(&self, pos: u64) -> Option<u64> {
+        verlet_ui::tasks::playhead(self.recording.trace()?, pos)
     }
 
     pub fn release_hidden(&self) {

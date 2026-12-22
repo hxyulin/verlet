@@ -245,6 +245,39 @@ fn shared_driver_counter_preserves_exposure_and_wrap_in_replay() {
 }
 
 #[test]
+fn a_trace_has_one_reader_per_attachment_and_releases_on_disconnect() {
+    let board = Board::start();
+    let host = Host::new();
+    let admin = host.client();
+    let attached = admin
+        .attach(serial(&board.path, BAUD), Access::User, false)
+        .unwrap();
+    let guest = host.client();
+    let first = admin.open(attached.id).unwrap();
+    let second = guest.open(attached.id).unwrap();
+    let mut ticks = watch(&first);
+    let mut trace = first.trace().unwrap();
+    // Without the firmware trace feature this board rejects the opcode.
+    // With it enabled the board recognizes the opcode but has no profiler.
+    assert_eq!(code(trace.read()), "trace_unsupported");
+    assert_eq!(code(first.trace()), "busy");
+    assert_eq!(code(second.trace()), "busy");
+    let _ = sample(&mut ticks);
+    drop(trace);
+    // A release and reacquire on the same connection are ordered.
+    drop(first.trace().unwrap());
+    let mut held = None;
+    eventually("the second client can start tracing", || {
+        held = second.trace().ok();
+        held.is_some()
+    });
+    guest.disconnect();
+    eventually("disconnect releases the trace", || first.trace().is_ok());
+    assert!(held.unwrap().read().is_err());
+    let _ = sample(&mut ticks);
+}
+
+#[test]
 fn two_clients_share_one_serial_port_and_a_daemon_recording() {
     let board = Board::start();
     let host = Host::new();

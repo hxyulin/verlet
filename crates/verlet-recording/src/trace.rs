@@ -155,22 +155,7 @@ impl TraceWriter {
     /// that does not fit and for every record after it. Call
     /// [`finish`](Self::finish) to keep the playable prefix.
     pub fn event(&mut self, event: Event) -> Result<(), Error> {
-        let (kind, value) = match event.kind {
-            Kind::PollStart => (TraceKind::PollStart, 0),
-            Kind::ExecutorIdle => (TraceKind::ExecutorIdle, 0),
-            Kind::Spawn(task) => (TraceKind::Spawn, task),
-            Kind::Ready(task) => (TraceKind::Ready, task),
-            Kind::PollBegin(task) => (TraceKind::PollBegin, task),
-            Kind::PollEnd(task) => (TraceKind::PollEnd, task),
-            Kind::End(task) => (TraceKind::End, task),
-            Kind::Lost(count) => (TraceKind::Lost, count),
-        };
-        self.push(trace_record::Body::Event(TraceEvent {
-            time_us: event.time_us,
-            executor: event.executor,
-            kind: kind.into(),
-            value,
-        }))?;
+        self.push(event_body(event))?;
         self.stats.events += 1;
         if let Kind::Lost(count) = event.kind {
             self.stats.lost += u64::from(count);
@@ -187,12 +172,7 @@ impl TraceWriter {
         if info.name.len() > MAX_NAME {
             return Err(Error::Invalid("task name exceeds 256 bytes"));
         }
-        self.push(trace_record::Body::Task(TaskRecord {
-            task: info.task,
-            name: info.name.into(),
-            period_us: info.period_us,
-            deadline_us: info.deadline_us,
-        }))?;
+        self.push(task_body(info))?;
         self.stats.tasks += 1;
         Ok(())
     }
@@ -247,9 +227,33 @@ impl TraceWriter {
     /// Returns file errors. Returns [`Error::Limit`] if a record did not
     /// fit. The file is then complete and playable, and its trace carries
     /// the `recording_limit` diagnostic.
-    pub fn finish(mut self) -> Result<TraceStats, Error> {
+    pub fn finish(self) -> Result<TraceStats, Error> {
+        self.complete(Finish::default())
+    }
+
+    /// Keep a playable prefix and the diagnostic that interrupted capture.
+    /// If the code is missing or the diagnostic exceeds the frame limit,
+    /// record a generic failure so the captured events remain playable.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::finish`].
+    pub fn finish_with_failure(self, code: &str, message: &str) -> Result<TraceStats, Error> {
+        // Reserve a tag and a length for each string and the enclosing
+        // message. A length up to MAX_FRAME fits in four varint bytes.
+        if code.is_empty() || code.len().saturating_add(message.len()) > MAX_FRAME - 15 {
+            return self.complete(Finish {
+                code: "trace_interrupted".into(),
+                message: "capture stopped without a usable diagnostic".into(),
+            });
+        }
+        self.complete(Finish {
+            code: code.into(),
+            message: message.into(),
+        })
+    }
+
+    fn complete(mut self, mut end: Finish) -> Result<TraceStats, Error> {
         self.flush()?;
-        let mut end = Finish::default();
         if self.limited {
             end.code = "recording_limit".into();
             end.message = Error::Limit.to_string();
@@ -295,6 +299,20 @@ impl Trace {
         let first = self.batches.get(batch).map_or(self.records.len(), |b| b.1);
         &self.records[first..]
     }
+
+    /// Batches at or after a recorder offset, with their host receipt times
+    /// in microseconds. Events keep their individual target timestamps.
+    pub fn batches_from(&self, elapsed_us: u64) -> impl Iterator<Item = (u64, &[TraceRecord])> {
+        let first = self.batches.partition_point(|(at, _)| *at < elapsed_us);
+        (first..self.batches.len()).map(|index| {
+            let (at, start) = self.batches[index];
+            let end = self
+                .batches
+                .get(index + 1)
+                .map_or(self.records.len(), |b| b.1);
+            (at, &self.records[start..end])
+        })
+    }
     /// The code and message of a capture that ended on a diagnostic.
     pub fn failure(&self) -> Option<(&str, &str)> {
         let (code, message) = self.failure.as_ref()?;
@@ -313,40 +331,83 @@ impl Trace {
     }
 }
 
-fn decode(record: verlet_wire::pb::TraceRecord) -> Result<TraceRecord, Error> {
-    const BAD: Error = Error::Invalid("invalid trace record");
-    Ok(match record.body.ok_or(BAD)? {
-        trace_record::Body::Event(event) => {
-            let value = event.value;
-            let kind = match TraceKind::try_from(event.kind).map_err(|_| BAD)? {
-                TraceKind::Unspecified => return Err(BAD),
-                TraceKind::PollStart => Kind::PollStart,
-                TraceKind::ExecutorIdle => Kind::ExecutorIdle,
-                TraceKind::Spawn => Kind::Spawn(value),
-                TraceKind::Ready => Kind::Ready(value),
-                TraceKind::PollBegin => Kind::PollBegin(value),
-                TraceKind::PollEnd => Kind::PollEnd(value),
-                TraceKind::End => Kind::End(value),
-                TraceKind::Lost => Kind::Lost(value),
-            };
-            TraceRecord::Event(Event {
-                time_us: event.time_us,
-                executor: event.executor,
-                kind,
-            })
-        }
-        trace_record::Body::Task(task) => {
-            if task.name.len() > MAX_NAME {
-                return Err(BAD);
-            }
-            TraceRecord::Task(TraceTask {
-                task: task.task,
-                name: task.name,
-                period_us: task.period_us,
-                deadline_us: task.deadline_us,
-            })
-        }
+// The daemon and MCAP share one encoding for task labels and events.
+fn event_body(event: Event) -> trace_record::Body {
+    let (kind, value) = match event.kind {
+        Kind::PollStart => (TraceKind::PollStart, 0),
+        Kind::ExecutorIdle => (TraceKind::ExecutorIdle, 0),
+        Kind::Spawn(task) => (TraceKind::Spawn, task),
+        Kind::Ready(task) => (TraceKind::Ready, task),
+        Kind::PollBegin(task) => (TraceKind::PollBegin, task),
+        Kind::PollEnd(task) => (TraceKind::PollEnd, task),
+        Kind::End(task) => (TraceKind::End, task),
+        Kind::Lost(count) => (TraceKind::Lost, count),
+    };
+    trace_record::Body::Event(TraceEvent {
+        time_us: event.time_us,
+        executor: event.executor,
+        kind: kind.into(),
+        value,
     })
+}
+
+fn task_body(info: TaskInfo<'_>) -> trace_record::Body {
+    trace_record::Body::Task(TaskRecord {
+        task: info.task,
+        name: info.name.into(),
+        period_us: info.period_us,
+        deadline_us: info.deadline_us,
+    })
+}
+
+impl From<TraceRecord> for verlet_wire::pb::TraceRecord {
+    fn from(record: TraceRecord) -> Self {
+        let body = match record {
+            TraceRecord::Event(event) => event_body(event),
+            TraceRecord::Task(task) => task_body(task.info()),
+        };
+        Self { body: Some(body) }
+    }
+}
+
+impl TryFrom<verlet_wire::pb::TraceRecord> for TraceRecord {
+    type Error = Error;
+
+    fn try_from(record: verlet_wire::pb::TraceRecord) -> Result<Self, Error> {
+        const BAD: Error = Error::Invalid("invalid trace record");
+        Ok(match record.body.ok_or(BAD)? {
+            trace_record::Body::Event(event) => {
+                let value = event.value;
+                let kind = match TraceKind::try_from(event.kind).map_err(|_| BAD)? {
+                    TraceKind::Unspecified => return Err(BAD),
+                    TraceKind::PollStart => Kind::PollStart,
+                    TraceKind::ExecutorIdle => Kind::ExecutorIdle,
+                    TraceKind::Spawn => Kind::Spawn(value),
+                    TraceKind::Ready => Kind::Ready(value),
+                    TraceKind::PollBegin => Kind::PollBegin(value),
+                    TraceKind::PollEnd => Kind::PollEnd(value),
+                    TraceKind::End => Kind::End(value),
+                    TraceKind::Lost => Kind::Lost(value),
+                };
+                TraceRecord::Event(Event {
+                    time_us: event.time_us,
+                    executor: event.executor,
+                    kind,
+                })
+            }
+            trace_record::Body::Task(task) => {
+                if task.name.len() > MAX_NAME {
+                    return Err(BAD);
+                }
+                TraceRecord::Task(TraceTask {
+                    task: task.task,
+                    name: task.name,
+                    period_us: task.period_us,
+                    deadline_us: task.deadline_us,
+                })
+            }
+        })
+    }
 }
 
 /// Whether a message belongs to the trace channel. The topic and the
@@ -430,7 +491,7 @@ impl Reader {
                 let trace = self.open(channel.id).ok_or(CLOSED)?;
                 trace.batches.push((elapsed_us, trace.records.len()));
                 for record in batch.records {
-                    trace.records.push(decode(record)?);
+                    trace.records.push(record.try_into()?);
                 }
                 Ok(message.data.len())
             }

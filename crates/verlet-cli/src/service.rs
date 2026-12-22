@@ -46,6 +46,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
             catalog: false,
             ..
         }
+        | Command::Trace(_)
         | Command::Read { session: None, .. }
         | Command::Watch { session: None, .. } => {}
         Command::Record(args) if args.session.is_none() => {
@@ -59,7 +60,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         _ => {
             return Err(CliError::Arguments(
-                "use --serial with attach, capabilities, read, watch, record or serve, without --session or --catalog",
+                "use --serial with attach, capabilities, read, watch, record, trace or serve, without --session or --catalog",
             ));
         }
     }
@@ -67,6 +68,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
     let attached = client.attach(target, Access::Private, false)?;
     let session = client.open(attached.id)?;
     match &cli.command {
+        Command::Trace(args) => args.run(&session, out),
         Command::Record(args) => args.foreground(&session, out),
         command => super::run_remote(command, &session, out),
     }

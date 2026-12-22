@@ -6,6 +6,7 @@ use style::{ink, trace_ink};
 mod charts;
 mod hardware;
 mod symbols;
+mod tasks;
 pub(crate) use charts::{Editor, Inspection};
 mod bench;
 mod parameters;
@@ -748,6 +749,15 @@ impl View for Desk {
             let sid = tab.work.id;
             let shared = self.tabs.iter().filter(|t| t.work.id == sid).count() > 1;
             let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
+            // Only a daemon session on a serial link serves a task trace.
+            if tab.tasks.is_some() || crate::tasks::available(&tab.work.session) {
+                top = top.child(
+                    toggle("Tasks", tab.tasks.is_some())
+                        .key("tasks-toggle")
+                        .accessibility_label("Task timeline")
+                        .on_click(cx.listener(|app, _, _| app.toggle_tasks())),
+                );
+            }
             if self.media.job.is_none() {
                 top = top.child(
                     button(
@@ -793,30 +803,28 @@ impl View for Desk {
                         .accessibility_label("Close workspace")
                         .on_click(cx.listener(|app, _, _| app.close())),
                 );
-            let body = grow(column().fill_width())
-                .key(format!("workspace-{}", self.current))
-                .child(docked(
-                    cx,
-                    &tab.work.charts.document.dock,
-                    |panel| match panel {
-                        Panel::Browser => {
-                            if let Some(s) = &tab.symbols
-                                && tab.show_symbols
-                                && tab.connected
-                            {
-                                s.symbol_panel(
-                                    cx,
-                                    tab.modes(cx, Mode::Symbols),
-                                    self.search_focus.clone(),
-                                )
-                            } else {
-                                tab.browser(cx, self.search_focus.clone())
-                            }
-                        }
-                        Panel::Analysis => tab.plots(cx, &self.changes),
-                        Panel::Watches => tab.table(cx),
-                    },
-                ));
+            let dock = docked(cx, &tab.work.charts.document.dock, |panel| match panel {
+                Panel::Browser => {
+                    if let Some(s) = &tab.symbols
+                        && tab.show_symbols
+                        && tab.connected
+                    {
+                        s.symbol_panel(cx, tab.modes(cx, Mode::Symbols), self.search_focus.clone())
+                    } else {
+                        tab.browser(cx, self.search_focus.clone())
+                    }
+                }
+                Panel::Analysis => tab.plots(cx, &self.changes),
+                Panel::Watches => tab.table(cx),
+            });
+            let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));
+            body = match &tab.tasks {
+                // The timeline takes the lower half.
+                Some(trace) => body
+                    .child(grow(column().fill_width()).child(dock))
+                    .child(trace.view(cx, tab.connected)),
+                None => body.child(dock),
+            };
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
             let mut bottom = line()
                 .height(26.)

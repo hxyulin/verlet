@@ -5,6 +5,12 @@ use rxui::{
     column, label, rgb8, row, taffy::prelude::AlignItems,
 };
 
+/// A count followed by a noun with a regular plural.
+pub fn count(n: u64, noun: &str) -> String {
+    let suffix = if n == 1 { "" } else { "s" };
+    format!("{n} {noun}{suffix}")
+}
+
 pub fn line() -> Element {
     row().align_items(AlignItems::CENTER).gap(8.)
 }

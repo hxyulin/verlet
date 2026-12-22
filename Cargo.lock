@@ -4676,6 +4676,7 @@ name = "verlet-cli"
 version = "0.1.0-alpha"
 dependencies = [
  "clap",
+ "critical-section",
  "ctrlc",
  "futures-util",
  "getrandom",
@@ -4690,6 +4691,7 @@ dependencies = [
  "verlet-chip",
  "verlet-core",
  "verlet-daemon",
+ "verlet-embassy",
  "verlet-firmware",
  "verlet-inspect",
  "verlet-recording",
@@ -4710,6 +4712,7 @@ dependencies = [
  "serialport",
  "sha2",
  "verlet-firmware",
+ "verlet-trace",
 ]
 
 [[package]]
@@ -4735,6 +4738,7 @@ dependencies = [
 name = "verlet-desktop"
 version = "0.1.0-alpha"
 dependencies = [
+ "critical-section",
  "indexmap",
  "pollster 0.4.0",
  "rustfft",
@@ -4749,6 +4753,7 @@ dependencies = [
  "toml_parser",
  "verlet-core",
  "verlet-daemon",
+ "verlet-embassy",
  "verlet-firmware",
  "verlet-inspect",
  "verlet-recording",
@@ -4766,6 +4771,7 @@ dependencies = [
  "embassy-time",
  "embedded-io-async",
  "tempfile",
+ "verlet-core",
  "verlet-embassy-macros",
  "verlet-firmware",
  "verlet-recording",

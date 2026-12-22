@@ -226,6 +226,31 @@ the CLI and the viewers still require a watch stream.
 A file can hold one task trace: the scheduler events of a target and its
 task labels, from the [`verlet-trace`](task-timeline.md) crate.
 
+Try a trace without hardware. The synthetic `control` task misses its
+3 ms deadline four times. Each miss coincides with a longer `sensor`
+poll. One lost event interrupts a `telemetry` poll.
+
+```sh
+cargo run -p verlet-recording --example tasks -- demo.mcap
+cargo run -p verlet-desktop -- demo.mcap
+```
+
+Use [`verlet trace`](guide.md#capture-an-embassy-task-trace) with a serial
+port or an existing session. Add `--json` for the final file name and
+counts of events, labels and lost events. A label can appear more than
+once for a task. Count unique task lifetimes from the timeline.
+
+```sh
+verlet trace --session "$session" --duration-ms 5000 -o tasks.mcap --json
+verlet replay tasks.mcap --instant --jsonl
+```
+
+The first JSON line names the target. Each later line carries a task
+label, a scheduler event or a terminal failure. `elapsed_us` is the
+recorder time of that batch. `time_us` is the target time of an event.
+`--from-ms` seeks on the recorder clock and `--count` counts events,
+including loss reports. Labels do not consume the count.
+
 ```rust
 use verlet_recording::{Recording, TraceWriter};
 
@@ -242,17 +267,17 @@ let timeline = trace.timeline();
 
 `TraceWriter` collects records into batches of up to 512 and writes each
 batch with the host time of the write. `flush` writes a partial batch.
-`finish` completes the file. A writer that is dropped without `finish`
-leaves a file that the reader rejects.
+`finish` completes the file. If a read fails during capture, the CLI calls
+`finish_with_failure` to preserve the prefix and the failure diagnostic.
+Dropping the writer without either call leaves an incomplete file.
 
 `Trace::records` returns every event and label exactly as written.
 `Trace::seek` returns the records from the first batch written at or after
 a host offset. `Trace::timeline` runs the
-[reducer](task-timeline.md#reducer) over all records. Nothing connects
-`TraceWriter` to a live session yet, and the writer records one trace per
-file. The reader also accepts a file with a trace next to watch and bus
-channels. `Recording::open`, the CLI and the viewers still require a
-watch stream. They read such a file and ignore the trace.
+[reducer](task-timeline.md#reducer) over all records. The writer records
+one trace per file. The reader also accepts a file with a trace next to
+watch and bus channels. For mixed files, use `replay --tasks` to choose
+the scheduler events and plain `replay` for watches and writes.
 
 ## File contract
 

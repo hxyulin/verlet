@@ -469,6 +469,77 @@ pub(crate) fn write_watch_header(out: &mut impl Write, watch: &impl Stream) -> i
     )
 }
 
+pub(crate) fn write_trace_record(
+    out: &mut impl Write,
+    record: &verlet_recording::TraceRecord,
+    elapsed: u64,
+    jsonl: bool,
+) -> io::Result<()> {
+    use verlet_recording::{TraceRecord, verlet_trace::Kind};
+    match record {
+        TraceRecord::Task(task) => {
+            if jsonl {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({
+                        "kind":"task", "elapsed_us":elapsed.to_string(),
+                        "task":task.task, "name":task.name,
+                        "period_us":task.period_us, "deadline_us":task.deadline_us,
+                    })
+                )?;
+            } else {
+                write!(out, "  0x{:08x} · {}", task.task, task.name)?;
+                if let Some(us) = task.period_us {
+                    write!(out, " · period {us} µs")?;
+                }
+                if let Some(us) = task.deadline_us {
+                    write!(out, " · deadline {us} µs")?;
+                }
+                writeln!(out)?;
+            }
+        }
+        TraceRecord::Event(event) => {
+            let (kind, task) = match event.kind {
+                Kind::PollStart => ("poll_start", None),
+                Kind::ExecutorIdle => ("executor_idle", None),
+                Kind::Spawn(id) => ("spawn", Some(id)),
+                Kind::Ready(id) => ("ready", Some(id)),
+                Kind::PollBegin(id) => ("poll_begin", Some(id)),
+                Kind::PollEnd(id) => ("poll_end", Some(id)),
+                Kind::End(id) => ("end", Some(id)),
+                Kind::Lost(_) => ("lost", None),
+            };
+            if jsonl {
+                let mut row = json!({"kind":kind, "time_us":event.time_us.to_string(),
+                    "elapsed_us":elapsed.to_string()});
+                if let Kind::Lost(n) = event.kind {
+                    row["count"] = json!(n);
+                } else {
+                    row["executor"] = json!(event.executor);
+                }
+                if let Some(task) = task {
+                    row["task"] = json!(task);
+                }
+                writeln!(out, "{row}")?;
+            } else if let Kind::Lost(n) = event.kind {
+                writeln!(out, "{} µs · lost {n} events", event.time_us)?;
+            } else {
+                write!(
+                    out,
+                    "{} µs · executor {} · {kind}",
+                    event.time_us, event.executor
+                )?;
+                if let Some(task) = task {
+                    write!(out, " 0x{task:08x}")?;
+                }
+                writeln!(out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn event_json(event: &WatchEvent) -> Json {
     match event {
         WatchEvent::Sample(sample) => json!({

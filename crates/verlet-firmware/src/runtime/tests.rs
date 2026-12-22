@@ -385,7 +385,17 @@ fn requests_outside_the_exposure_are_refused_before_any_slot_is_read() {
         (wire::PING, vec![0], status::MALFORMED),
         (wire::WRITE, vec![0; 18], status::NOT_EXPOSED),
         (wire::STATE, vec![0, 0], status::UNKNOWN),
-        (0x09, vec![], status::UNKNOWN),
+        // Unknown to a build without the `trace` feature.
+        (
+            wire::TRACE,
+            vec![0, 8],
+            if cfg!(feature = "trace") {
+                status::NOT_EXPOSED
+            } else {
+                status::UNKNOWN
+            },
+        ),
+        (0x0a, vec![], status::UNKNOWN),
         (0x7f, vec![], status::UNKNOWN),
     ] {
         assert_eq!(
@@ -932,6 +942,102 @@ fn a_frame_cut_short_by_a_lost_lease_is_followed_by_a_delimiter() {
         .collect();
     assert!(frames[0].is_err());
     assert_eq!(frames[1].as_ref().unwrap()[9], status::NO_SESSION);
+}
+
+/// Ten-byte records that count up, and the rewinds it was asked for.
+#[cfg(feature = "trace")]
+struct Records {
+    next: core::sync::atomic::AtomicU8,
+    rewinds: core::sync::atomic::AtomicU8,
+}
+
+#[cfg(feature = "trace")]
+impl Trace for Records {
+    fn drain(&self, rewind: bool, limit: u8, out: &mut [u8]) -> (usize, u8) {
+        use core::sync::atomic::Ordering::Relaxed;
+        self.rewinds.fetch_add(u8::from(rewind), Relaxed);
+        let count = (out.len() / 10).min(usize::from(limit));
+        for record in out.as_chunks_mut::<10>().0.iter_mut().take(count) {
+            record.fill(self.next.fetch_add(1, Relaxed));
+        }
+        (count * 10, count as u8)
+    }
+}
+
+#[cfg(feature = "trace")]
+fn records() -> &'static Records {
+    Box::leak(Box::new(Records {
+        next: 0.into(),
+        rewinds: 0.into(),
+    }))
+}
+
+/// The first sequence and the first byte of each record of a trace reply.
+#[cfg(feature = "trace")]
+fn trace(bench: &mut Bench, flags: u8, max: u8) -> (u32, Vec<u8>) {
+    let reply = bench.done(wire::TRACE, &[flags, max]);
+    let mut head = Reader(&reply);
+    let (first, count) = (head.u32().unwrap(), head.u8().unwrap());
+    assert_eq!(head.0.len(), usize::from(count) * 10);
+    (first, head.0.iter().step_by(10).copied().collect())
+}
+
+#[cfg(feature = "trace")]
+#[test]
+fn a_trace_request_takes_one_bounded_batch_and_numbers_it() {
+    let source = records();
+    let mut bench = bench_with::<4, 1024>(Config {
+        trace: Some(source),
+        ..config()
+    });
+    bench.hello();
+    for body in [vec![], vec![0], vec![2, 8], vec![0, 8, 0]] {
+        assert_eq!(
+            bench.request(wire::TRACE, &body),
+            (status::MALFORMED, vec![])
+        );
+    }
+    assert_eq!(trace(&mut bench, 0, 3), (0, vec![0, 1, 2]));
+    assert_eq!(trace(&mut bench, 0, 0), (3, vec![]));
+    // A message holds 235 bytes of records, whatever the host asks for.
+    let (first, batch) = trace(&mut bench, wire::TRACE_REWIND, 255);
+    assert_eq!((first, batch.len(), batch[0]), (3, 23, 3));
+    assert_eq!(trace(&mut bench, 0, 1), (26, vec![26]));
+    assert_eq!(source.rewinds.load(Relaxed), 1);
+
+    // The count continues in the next lease, and a read still works.
+    bench.port.link_down();
+    bench.hello();
+    assert_eq!(trace(&mut bench, 0, 1), (27, vec![27]));
+    let read = bench.done(wire::READ, &[&[1][..], &handles(&[TICKS_H])].concat());
+    assert_eq!(read.len(), 12);
+}
+
+#[cfg(feature = "trace")]
+#[test]
+fn trace_replies_stay_inside_what_the_link_has_left() {
+    let mut bench = bench_with::<4, 1024>(Config {
+        // 1,125 bytes per second for trace, with no set subscribed.
+        link: Link::bytes_per_second(1_000),
+        trace: Some(records()),
+        ..config()
+    });
+    bench.hello();
+    // One whole frame at first, and nothing more at the same instant.
+    assert_eq!(trace(&mut bench, 0, 255).1.len(), 23);
+    assert_eq!(trace(&mut bench, 0, 255), (23, vec![]));
+    // 112 bytes later: a 20-byte envelope and nine records.
+    bench.ticks(100);
+    assert_eq!(trace(&mut bench, 0, 255).1.len(), 9);
+
+    // A set that takes the whole budget leaves trace the 125-byte reserve.
+    COUNT.publish(1);
+    bench.subscribe(0, 25, &[COUNT_H]);
+    assert_eq!(trace(&mut bench, 0, 255).1.len(), 0);
+    bench.ticks(1_000);
+    assert_eq!(trace(&mut bench, 0, 255).1.len(), 10);
+    // The samples kept their 25-tick period meanwhile.
+    assert_eq!(bench.of(1).len(), 41);
 }
 
 #[test]

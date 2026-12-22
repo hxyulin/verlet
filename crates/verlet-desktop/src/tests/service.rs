@@ -29,8 +29,15 @@ mod board;
 
 #[cfg(unix)]
 #[test]
-fn joined_serial_tab_plots_target_samples_and_detects_a_pulled_cable() {
-    let mut board = board::Board::start();
+fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
+    use verlet_embassy::trace::{Kind, Label, Profiler};
+    use verlet_firmware::runtime::Config;
+
+    let profiler = Box::leak(Box::new(Profiler::<1, 16>::new()));
+    let mut board = board::Board::with_config(Config {
+        trace: Some(profiler),
+        ..Config::DEFAULT
+    });
     with_service(|cli, desktop| {
         let attached = cli
             .attach(
@@ -55,6 +62,46 @@ fn joined_serial_tab_plots_target_samples_and_detects_a_pulled_cable() {
         assert_eq!(desk.active().error, None);
         until(&mut desk, |w| w.rows[0].live.total >= 3);
         let peer = cli.open(attached.id).unwrap();
+        assert!(crate::tasks::available(&desk.active().work.session));
+        desk.toggle_tasks();
+        desk.start_tasks();
+        profiler.label(
+            7,
+            &Label {
+                name: "control",
+                period_us: Some(1000),
+                deadline_us: Some(100),
+            },
+        );
+        for (time, kind) in [
+            (1, Kind::Spawn(7)),
+            (10, Kind::Ready(7)),
+            (20, Kind::PollBegin(7)),
+            (140, Kind::PollEnd(7)),
+        ] {
+            profiler.record(Some(time), 1, kind);
+        }
+        let start = Instant::now();
+        loop {
+            desk.sync_tasks();
+            let trace = desk.active().tasks.as_ref().unwrap();
+            assert_eq!(trace.error, None);
+            if let Some(lanes) = trace.panel.lanes()
+                && lanes.rows.iter().any(|row| row.stats.poll_us == 120)
+            {
+                assert_eq!(lanes.rows[0].label(), "control");
+                assert_eq!(lanes.rows[0].stats.deadline_misses, 1);
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "task trace timeout"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(peer.trace().err().unwrap().code(), "busy");
+        let samples = desk.active().work.rows[0].live.total;
+        until(&mut desk, |w| w.rows[0].live.total > samples);
         let status = peer.status().unwrap().link.unwrap();
         assert_eq!(status.info.boot_id, board::BOOT_ID);
         assert!(matches!(

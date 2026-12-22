@@ -107,6 +107,21 @@ for task in PROFILER.tasks() {
 while let Some(event) = PROFILER.pop_event() { /* verlet_trace::Event */ }
 ```
 
+Or let the host on the link take the events. Give the profiler to the
+runtime and keep the link task's own events out of the ring:
+
+```rust
+let runtime = Runtime::new(&CATALOG, Config { trace: Some(&PROFILER), ..config });
+let link = link(port, rx, tx).unwrap();
+PROFILER.mute(link.id());
+spawner.spawn(link);
+```
+
+The host asks for one batch at a time with `Session::drain_trace`. The
+board sends nothing unasked. A reply is one message of about 30 events,
+and its size never exceeds what the link has left beside the subscribed
+samples: the unsubscribed sample budget and half of the 20% reserve.
+
 | Item | Use |
 | --- | --- |
 | `profiler!` | Defines the static `Profiler` and the eight link symbols. Once per image |
@@ -117,6 +132,8 @@ while let Some(event) = PROFILER.pop_event() { /* verlet_trace::Event */ }
 | `Profiler::pop_event`, `drain_events` | The event ring, oldest first, as `verlet_trace::Event` |
 | `Profiler::counters` | Events overwritten, tasks without a table slot, polls nested too deep to time |
 | `Profiler::record`, `label` | Feed a profiler by hand, for a host test or another executor |
+| `Profiler::mute` | Keeps one task's events out of the ring, and each executor batch that polls only it |
+| `impl Trace for Profiler` | The source for `Config::trace`: labels and events in the `verlet_trace::wire` encoding |
 
 - **Elapsed is not CPU time.** `poll_elapsed` is wall time from poll begin
   to poll end, interrupts included. `poll_exclusive` subtracts the polls of
@@ -127,7 +144,10 @@ while let Some(event) = PROFILER.pop_event() { /* verlet_trace::Event */ }
   enforced. Compare it with `wake_interval`.
 - **Loss is explicit.** A full ring overwrites its oldest event. The next
   read starts with one `Kind::Lost(count)`. Statistics do not use the ring
-  and lose nothing.
+  and lose nothing. A host that drains 5,000 events per second from a
+  1 kHz task needs a ring for its longest pause between two requests.
+- **A muted task is invisible to the host.** Its polls look like idle
+  time there. Its statistics on the board stay complete.
 - **Task IDs are raw.** An ID is the address of the task's storage and is
   reused after the task ends. A label belongs to one lifetime.
 - Every hook takes one critical section, reads the clock and scans the task
@@ -146,8 +166,8 @@ The `trace` module documentation defines each duration.
 | `examples/h723-usart`, flash | 26,192 B | Vector table through the load image of `.data`, including alignment, LTO, `opt-level = "s"` |
 | `examples/h723-usart`, RAM | 5,512 B | `.data` and `.bss`, with a `Runtime<4, 1024>` and both tasks |
 | Its three receive error counters | 496 B flash, 36 B RAM | Included above. Mirrors, catalog rows and the wrapper |
-| `examples/h723-usart --features profile`, flash | +2,088 B | 28,280 B in all. The hooks and one label |
-| `examples/h723-usart --features profile`, RAM | +7,476 B | 12,988 B in all. A `Profiler<4, 256>` in `.bss` |
+| `examples/h723-usart --features profile`, flash | +4,216 B | 30,408 B in all. The hooks, one label and the trace request |
+| `examples/h723-usart --features profile`, RAM | +25,988 B | 31,500 B in all. A `Profiler<4, 1024>` in `.bss` |
 | One profiled task | 192 B RAM | A row of the statistics table, on `thumbv7em` |
 | One captured event | 24 B RAM | A slot of the event ring |
 | The profiler's fixed part | 560 B RAM | Eight open polls and the counters |

@@ -29,6 +29,25 @@ fn serial_options_are_checked_before_the_service_starts() {
         &["--serial", "unused", "--chip", "board", "capabilities"],
         &["--serial", "unused", "capabilities", "--catalog"],
         &["--serial", "unused", "sessions"],
+        &["trace", "-o", "tasks.mcap"],
+        &[
+            "--serial",
+            "unused",
+            "trace",
+            "-o",
+            "tasks.mcap",
+            "--duration-ms",
+            "0",
+        ],
+        &[
+            "--serial",
+            "unused",
+            "trace",
+            "-o",
+            "tasks.mcap",
+            "--session",
+            "00000000-0000-0000-0000-000000000000-1",
+        ],
         &[
             "--serial",
             "unused",
@@ -46,6 +65,84 @@ fn serial_options_are_checked_before_the_service_starts() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn task_replay_preserves_target_time_loss_and_failure_without_a_session() {
+    use verlet_recording::{
+        TraceWriter,
+        verlet_trace::{Event, Kind, TaskInfo},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.mcap");
+    let mut writer = TraceWriter::create(&path, "bench").unwrap();
+    writer
+        .task(TaskInfo {
+            task: 7,
+            name: "control",
+            period_us: Some(1000),
+            deadline_us: Some(250),
+        })
+        .unwrap();
+    for kind in [Kind::Ready(7), Kind::Lost(4)] {
+        writer
+            .event(Event {
+                time_us: u64::MAX,
+                executor: 3,
+                kind,
+            })
+            .unwrap();
+    }
+    writer
+        .finish_with_failure("disconnected", "cable removed")
+        .unwrap();
+
+    let service = Service::idle();
+    let args = ["replay", path.to_str().unwrap(), "--tasks", "--instant"];
+    let rows = lines(&service.success(&[&args[..], &["--jsonl"]].concat()));
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0], json!({"kind":"trace", "target":"bench"}));
+    assert_eq!(rows[1]["name"], "control");
+    assert_eq!(rows[1]["deadline_us"], 250);
+    assert_eq!(rows[2]["kind"], "ready");
+    assert_eq!(rows[2]["task"], 7);
+    assert_eq!(rows[2]["executor"], 3);
+    assert_eq!(rows[2]["time_us"], u64::MAX.to_string());
+    assert_eq!(rows[2]["elapsed_us"], rows[1]["elapsed_us"]);
+    assert_eq!(rows[3]["kind"], "lost");
+    assert_eq!(rows[3]["count"], 4);
+    assert_eq!(rows[4]["code"], "disconnected");
+    // A file with just the trace needs no channel selection.
+    let text = service.success(&[
+        "replay",
+        path.to_str().unwrap(),
+        "--instant",
+        "--count",
+        "1",
+    ]);
+    assert!(text.contains("control") && text.contains("ready 0x00000007"));
+    assert!(!text.contains("lost"));
+}
+
+#[test]
+fn trace_requires_a_serial_source_and_never_overwrites_a_file() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.mcap");
+    let args = [
+        "trace",
+        "--session",
+        &id,
+        "-o",
+        path.to_str().unwrap(),
+        "--json",
+    ];
+    service.error(&args, 1, "trace_unsupported");
+    assert!(!path.exists());
+    std::fs::write(&path, b"keep").unwrap();
+    service.error(&args, 1, "io_error");
+    assert_eq!(std::fs::read(path).unwrap(), b"keep");
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(0);

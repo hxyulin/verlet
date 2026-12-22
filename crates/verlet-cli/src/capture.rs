@@ -210,8 +210,97 @@ fn interrupted() -> bool {
 }
 
 #[derive(Debug, clap::Args)]
+pub(super) struct Trace {
+    /// Existing serial session, instead of --serial PORT
+    #[arg(long, value_name = "ID")]
+    pub session: Option<SessionId>,
+    /// New MCAP file to create on this machine
+    #[arg(short, long, value_name = "FILE")]
+    pub output: PathBuf,
+    /// Stop after this many milliseconds of host time (default until Ctrl-C)
+    #[arg(long, value_name = "MS")]
+    duration_ms: Option<NonZeroU64>,
+    /// Print the final event, label and loss counts as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+impl Trace {
+    pub(super) fn run(
+        &self,
+        session: &verlet_daemon::Session,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        use verlet_recording::{TraceRecord, TraceWriter};
+
+        let mut trace = session.trace()?;
+        let start = Instant::now();
+        let duration = self.duration_ms.map(|ms| Duration::from_millis(ms.get()));
+        // Firmware without a profiler rejects the first request. Wait for
+        // that reply before creating the file.
+        let mut batch = trace.read()?;
+        let mut writer = TraceWriter::create(&self.output, session.target().id.as_str())?;
+        loop {
+            let idle = batch.is_empty();
+            for record in batch {
+                let result = match record {
+                    TraceRecord::Event(event) => writer.event(event),
+                    TraceRecord::Task(task) => writer.task(task.info()),
+                };
+                if let Err(error) = result {
+                    if matches!(error, verlet_recording::Error::Limit) {
+                        writer.finish()?;
+                    }
+                    return Err(error.into());
+                }
+            }
+            writer.flush()?;
+            if idle {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if interrupted() || duration.is_some_and(|d| start.elapsed() >= d) {
+                break;
+            }
+            batch = match trace.read() {
+                Ok(records) => records,
+                Err(error) => {
+                    writer.finish_with_failure(error.code(), error.message())?;
+                    return Err(error.into());
+                }
+            };
+        }
+        let stats = writer.finish()?;
+        if self.json {
+            writeln!(
+                out,
+                "{}",
+                json!({
+                    "file": self.output.to_string_lossy(),
+                    "events": stats.events.to_string(),
+                    "labels": stats.tasks.to_string(),
+                    "lost": stats.lost.to_string()
+                })
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{} events, {} labels, {} lost in {}",
+                stats.events,
+                stats.tasks,
+                stats.lost,
+                self.output.display()
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, clap::Args)]
 pub(super) struct Replay {
     file: PathBuf,
+    /// Choose task events in a recording that also holds signal watches
+    #[arg(long)]
+    tasks: bool,
     /// Start at this offset on the recorder clock
     #[arg(long, default_value_t = 0)]
     from_ms: u64,
@@ -230,6 +319,49 @@ pub(super) struct Replay {
 }
 
 impl Replay {
+    fn replay_tasks(
+        &self,
+        trace: &verlet_recording::Trace,
+        from: u64,
+        wait: impl Fn(u64) -> bool,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        if self.jsonl {
+            writeln!(out, "{}", json!({"kind":"trace", "target":trace.target()}))?;
+        } else {
+            writeln!(out, "Task trace · {}", trace.target())?;
+        }
+        out.flush()?;
+        let mut count = 0;
+        for (elapsed, records) in trace.batches_from(from) {
+            if !wait(elapsed) {
+                return Ok(());
+            }
+            for record in records {
+                output::write_trace_record(out, record, elapsed, self.jsonl)?;
+                if matches!(record, verlet_recording::TraceRecord::Event(_)) {
+                    count += 1;
+                    if self.count.is_some_and(|n| count >= n.get()) {
+                        return Ok(out.flush()?);
+                    }
+                }
+            }
+            out.flush()?;
+        }
+        if let Some((code, message)) = trace.failure() {
+            if self.jsonl {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"kind":"failure","code":code,"message":message})
+                )?;
+            } else {
+                writeln!(out, "{code} · {message}")?;
+            }
+        }
+        Ok(())
+    }
+
     fn change(&self, out: &mut impl Write, change: &Change) -> Result<(), CliError> {
         if self.jsonl {
             writeln!(out, "{}", output::change_json(change))?;
@@ -243,10 +375,33 @@ impl Replay {
         if !(0.01..=100.).contains(&self.speed) {
             return Err(CliError::Arguments("speed must be between 0.01 and 100"));
         }
-        let recording = Recording::open(&self.file)?;
+        let recording = if self.tasks {
+            Recording::open_trace(&self.file)?
+        } else {
+            Recording::any_from_reader(std::io::BufReader::new(std::fs::File::open(&self.file)?))?
+        };
         let from = self.from_ms.saturating_mul(1000);
         if from > recording.duration_us() {
             return Err(CliError::Arguments("offset exceeds recording duration"));
+        }
+        let start = Instant::now();
+        // Returns false once interrupted.
+        let wait = |elapsed_us: u64| {
+            if !self.instant {
+                let due = Duration::from_micros(elapsed_us - from).div_f64(self.speed);
+                while let Some(delay) = due.checked_sub(start.elapsed()) {
+                    if interrupted() {
+                        return false;
+                    }
+                    std::thread::sleep(delay.min(Duration::from_millis(50)));
+                }
+            }
+            !interrupted()
+        };
+        if let Some(trace) = recording.trace()
+            && (self.tasks || recording.streams().is_empty())
+        {
+            return self.replay_tasks(trace, from, wait, out);
         }
         for (index, s) in recording.streams().iter().enumerate() {
             if self.jsonl {
@@ -268,20 +423,6 @@ impl Replay {
             }
         }
         out.flush()?;
-        let start = Instant::now();
-        // Returns false once interrupted.
-        let wait = |elapsed_us: u64| {
-            if !self.instant {
-                let due = Duration::from_micros(elapsed_us - from).div_f64(self.speed);
-                while let Some(delay) = due.checked_sub(start.elapsed()) {
-                    if interrupted() {
-                        return false;
-                    }
-                    std::thread::sleep(delay.min(Duration::from_millis(50)));
-                }
-            }
-            !interrupted()
-        };
         let events = recording.seek(from);
         let first = recording.seek(0).len() - events.len();
         // Recorded writes print in file order. Replay has no session to send them to.

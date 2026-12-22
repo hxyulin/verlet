@@ -50,6 +50,7 @@ part of the [hardware plan](#implementation-order).
 | `Runtime`, `Sampler`, `Port`, `FramedPort` | `verlet_firmware::runtime` | Done, read-only |
 | `HELLO`, `DESCRIBE`, `READ`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PING`, `SAMPLE` | `runtime::wire`, `runtime::port` | Done |
 | `WRITE`, `STATE` | | Not implemented. `WRITE` answers status 5, `STATE` status 1 |
+| `TRACE` | `runtime::Trace`, `Session::drain_trace` | Done behind the `trace` feature of `verlet-firmware`. Status 5 without a profiler in `Config::trace`, status 1 without the feature |
 | COBS and CRC-16 framing | `runtime::frame` | Done. The three byte examples in this document are unit tests |
 | Host link | `verlet_core::link` | `link` supports a byte pipe. `serial` adds a host serial port |
 | Session binding | `verlet_core::link::attach` | Done. Each exposed ID gets a `runtime` binding with the target clock |
@@ -442,6 +443,7 @@ identifiers, fragmentation and integrity check and never sees COBS.
 | `0x06` | `PING` | Empty | `time_us u64`, `rx_errors u16`, `n u8`, then `stream u16`, `dropped u32` per active set |
 | `0x07` | `WRITE` | Stage 2 | Stage 2 |
 | `0x08` | `STATE` | Stage 2 | Stage 2 |
+| `0x09` | `TRACE` | `flags u8`, `max u8` | `first u32`, `count u8`, then [records](#task-trace) |
 | `0xC0` | `SAMPLE` | `stream u16`, `sequence u32`, `time_us u64`, values | No reply |
 
 | Status | Meaning |
@@ -607,6 +609,47 @@ number of lost samples.
 - Firmware expires the active lease even when the reader stalls. Use
   a wrapping 32-bit monotonic deadline with bounded comparison on MCUs
   without 64-bit atomics. Recheck before publishing a reconfiguration.
+
+### Task trace
+
+A board that profiles its tasks answers `TRACE` with scheduler events and
+task labels. The host asks for each batch. The board never sends a record
+unasked, so a host that stops asking costs the link nothing.
+
+- **Request.** `flags` bit 0 asks for the label of every known task
+  before the events. The other bits are zero. `max` bounds the records
+  of the reply.
+- **Reply.** `first` counts the records of all earlier replies, modulo
+  2^32, across leases. A host that sees a later `first` than it expects
+  missed that many records in a reply that never arrived. `count` records
+  follow, in the encoding of `verlet_trace::wire`. A reply is one message,
+  at most 235 bytes of records. `count` zero means nothing is queued or
+  the link has no room now.
+- **Rate.** The port gives trace the sample budget no set has subscribed
+  and half of the reserve, which is an eighth of the budget. On an 8N1
+  line at 921,600 baud that is 82,944 bytes per second with no
+  subscription and 9,216 with a full budget. The allowance covers the
+  whole frame, never accumulates beyond one frame and is unlimited for
+  `Link::UNMETERED`. Samples within the budget keep their room.
+- **Loss.** The profiler ring overwrites its oldest events and reports
+  them as one `Lost` event with the count. The host adds a `Lost` event
+  for the records of a missing reply and asks for the labels again.
+- **Labels.** A task record follows the `Spawn` event of its task. A
+  label that changes while the task runs comes before the next event.
+  The profiler sends up to 37 bytes of the UTF-8 name so the record
+  fits even the smallest message with both period and deadline present.
+- **Time.** Event times share the clock of the samples. Events from
+  before the firmware started that clock carry time zero.
+- **Compatibility.** Firmware without the `trace` feature answers status
+  1, as every earlier version does. Firmware with the feature and no
+  profiler answers status 5. `HELLO` is unchanged, so an older host
+  attaches as before. The host reports both statuses as
+  `trace_unsupported`.
+
+`Session::drain_trace(limit)` returns up to `limit` records, at most 512,
+and makes one request per message. `Session::rewind_trace` makes the next
+call start with every label, for a reader that starts on a session
+another reader has drained. One reader per session takes the records.
 
 ## Byte-stream framing
 
@@ -1115,6 +1158,28 @@ Run on the H723 bench image first, then on a Fleet board.
    [SWD block read could not guarantee](swd-performance.md#timing-and-consistency).
 6. **Reset.** Reset the board during a watch on each transport.
 7. **Stage 2.** Tune one gain over USART while a probe watches the slot.
+
+#### UART task trace testing backlog
+
+The virtual serial tests exercise the firmware budget. They cannot measure
+UART timing, DMA overruns or the effect of profiling on the control loop.
+Use the [H723 USART example](../crates/verlet-embassy/examples/h723-usart/README.md)
+with a USB serial adapter. The example starts at the base of flash and
+would overwrite a resident bootloader.
+
+- [ ] At 921,600 baud, watch `loop.period` at 100 Hz for 30 seconds with
+  profiling off. Repeat with `--features profile` and the desktop's
+  **Tasks** reader running. Compare median and worst tick intervals,
+  watch gaps and the three `telemetry.rx` counters.
+- [ ] Stop the desktop reader, keep the watch running and
+  [capture a task trace](guide.md#capture-an-embassy-task-trace) with the CLI.
+  Check that replay shows the `control` task, the muted link task stays
+  hidden and the recorded loss count matches the CLI summary.
+- [ ] Rebuild with `BAUD` set to 115,200 and match the host rate.
+  Under overload, check that the watch continues and the timeline marks
+  dropped events. Record the delivered event rate and loss count.
+- [ ] Unplug the adapter during capture. Verify the partial MCAP opens
+  with a disconnect diagnostic. Reconnect and start a new capture.
 
 ## Implementation order
 

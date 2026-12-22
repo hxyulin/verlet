@@ -16,7 +16,7 @@ description = "Embassy task that serves the Verlet firmware runtime over a USART
 # `#[verlet_embassy::task]`.
 macros = ["dep:verlet-embassy-macros"]
 # Task profiling. Enable `trace` on `embassy-executor` too.
-trace = ["dep:critical-section", "dep:verlet-trace"]
+trace = ["dep:critical-section", "dep:verlet-trace", "verlet-firmware/trace"]
 
 [dependencies]
 critical-section = { version = "1.2", optional = true }
@@ -33,7 +33,12 @@ critical-section = { version = "1.2", features = ["std"] }
 embassy-executor = { version = "0.10.0", features = ["trace"] }
 embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }
 tempfile.workspace = true
+verlet-core = { workspace = true, features = ["link"] }
 verlet-recording.workspace = true
+
+[[test]]
+name = "trace_link"
+required-features = ["trace"]
 
 [[test]]
 name = "trace_recording"

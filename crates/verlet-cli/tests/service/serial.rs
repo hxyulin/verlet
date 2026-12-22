@@ -1,10 +1,148 @@
 //! A real OS serial path with the firmware runtime at the other end.
 use super::{Mcp, Service, lines};
 use serde_json::{Value, json};
+use verlet_embassy::trace::{Kind, Label, Profiler};
+use verlet_firmware::runtime::Config;
 
 #[path = "../../../verlet-core/tests/support/board.rs"]
 #[allow(dead_code)]
 mod board;
+
+// Overflow a small ring before the host attaches. The retained events
+// contain a complete second poll, but the original spawn is gone.
+fn profiled_board() -> (board::Board, &'static Profiler<1, 4>) {
+    let profiler = Box::leak(Box::new(Profiler::<1, 4>::new()));
+    profiler.label(
+        24,
+        &Label {
+            name: "control",
+            period_us: Some(1000),
+            deadline_us: Some(300),
+        },
+    );
+    for (at, kind) in [
+        (1, Kind::Spawn(24)),
+        (10, Kind::Ready(24)),
+        (20, Kind::PollBegin(24)),
+        (30, Kind::PollEnd(24)),
+        (100, Kind::Ready(24)),
+        (300, Kind::PollBegin(24)),
+        (420, Kind::PollEnd(24)),
+    ] {
+        profiler.record(Some(at), 8, kind);
+    }
+    let board = board::Board::with_config(Config {
+        trace: Some(profiler),
+        ..Config::DEFAULT
+    });
+    (board, profiler)
+}
+
+#[test]
+fn a_serial_trace_reaches_mcap_and_replays_after_detach() {
+    let service = Service::started(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let (board, profiler) = profiled_board();
+    let id = service.success(&["attach", "--serial", &board.path, "--target", "bench"]);
+    let id = id.trim();
+    let path = dir.path().join("scheduler.mcap");
+    let file = path.to_str().unwrap();
+    let captured: Value = serde_json::from_str(&service.success(&[
+        "trace",
+        "--session",
+        id,
+        "--duration-ms",
+        "350",
+        "-o",
+        file,
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(captured["events"], "5");
+    assert_eq!(captured["labels"], "1");
+    assert_eq!(captured["lost"], "3");
+    service.success(&["read", "loop.ticks", "--session", id]);
+    // A new reader on the same attachment gets the task's label again
+    // even though it never sees the spawn or the first reader's events.
+    for (at, kind) in [
+        (510, Kind::Ready(24)),
+        (530, Kind::PollBegin(24)),
+        (610, Kind::PollEnd(24)),
+    ] {
+        profiler.record(Some(at), 8, kind);
+    }
+    let next = dir.path().join("next.mcap");
+    service.success(&[
+        "trace",
+        "--session",
+        id,
+        "--duration-ms",
+        "100",
+        "-o",
+        next.to_str().unwrap(),
+    ]);
+    let next = verlet_recording::Recording::open_trace(next).unwrap();
+    let next = next.trace().unwrap().timeline();
+    assert_eq!(next.lanes[0].name.as_deref(), Some("control"));
+    assert_eq!(next.lanes[0].stats().poll_us, 80);
+    assert!(next.losses.is_empty());
+    service.success(&["detach", id]);
+    let recording = verlet_recording::Recording::open_trace(&path).unwrap();
+    let trace = recording.trace().unwrap();
+    assert_eq!(trace.target(), "bench");
+    let timeline = trace.timeline();
+    assert_eq!(timeline.malformed, 0);
+    assert_eq!(timeline.lanes.len(), 1);
+    let lane = &timeline.lanes[0];
+    assert_eq!(lane.name.as_deref(), Some("control"));
+    assert_eq!(lane.stats().wait_us, 200);
+    assert_eq!(lane.stats().poll_us, 120);
+    assert_eq!(lane.stats().deadline_misses, 1);
+    let rows = lines(&service.success(&["replay", file, "--tasks", "--instant", "--jsonl"]));
+    assert_eq!(
+        rows.iter().find(|r| r["kind"] == "lost").unwrap()["count"],
+        3
+    );
+}
+
+#[test]
+fn unplugging_a_private_trace_preserves_the_captured_prefix() {
+    use std::time::{Duration, Instant};
+    let service = Service::started(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut board, _) = profiled_board();
+    let path = dir.path().join("unplugged.mcap");
+    let child = service
+        .command(&[
+            "--serial",
+            &board.path,
+            "trace",
+            "-o",
+            path.to_str().unwrap(),
+            "--duration-ms",
+            "10000",
+            "--json",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "trace did not start"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    board.unplug();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let fault: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let recording = verlet_recording::Recording::open_trace(path).unwrap();
+    let trace = recording.trace().unwrap();
+    assert_eq!(trace.records().len(), 6);
+    assert_eq!(trace.failure().unwrap().0, fault["code"].as_str().unwrap());
+}
 
 #[test]
 fn serial_firmware_serves_cli_mcp_and_recording_through_one_port() {
@@ -28,6 +166,22 @@ fn serial_firmware_serves_cli_mcp_and_recording_through_one_port() {
         ]);
         assert!(!duplicate.status.success());
         let id = attached["session"].as_str().unwrap();
+        let unsupported = dir.path().join("no-profiler.mcap");
+        service.error(
+            &[
+                "trace",
+                "--session",
+                id,
+                "-o",
+                unsupported.to_str().unwrap(),
+                "--duration-ms",
+                "50",
+                "--json",
+            ],
+            1,
+            "trace_unsupported",
+        );
+        assert!(!unsupported.exists());
         let stats = json(&["diagnostics", "--session", id]);
         assert_eq!(stats["link"]["entries"], 2);
         assert_eq!(stats["link"]["boot_id"], board::BOOT_ID.to_string());

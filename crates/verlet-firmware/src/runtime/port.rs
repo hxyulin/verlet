@@ -62,6 +62,14 @@ pub(crate) struct PortState {
     /// Changes whenever queued output becomes invalid.
     generation: u32,
     switch: Option<Switch>,
+    /// Trace records sent in every earlier reply, across leases.
+    #[cfg(feature = "trace")]
+    trace_next: u32,
+    /// Framed bytes the next trace reply may use, as of `trace_time_us`.
+    #[cfg(feature = "trace")]
+    trace_credit: u32,
+    #[cfg(feature = "trace")]
+    trace_time_us: u64,
     reply_len: u8,
     out_len: u8,
     out_is_reply: bool,
@@ -85,6 +93,12 @@ impl PortState {
             rx_errors: 0,
             generation: 0,
             switch: None,
+            #[cfg(feature = "trace")]
+            trace_next: 0,
+            #[cfg(feature = "trace")]
+            trace_credit: 0,
+            #[cfg(feature = "trace")]
+            trace_time_us: 0,
             reply_len: 0,
             out_len: 0,
             out_is_reply: false,
@@ -371,6 +385,8 @@ impl Port<'_> {
                 wire::SUBSCRIBE => self.subscribe(head, body),
                 wire::UNSUBSCRIBE => self.unsubscribe(head, body),
                 wire::PING => self.ping(head, body, now_us),
+                #[cfg(feature = "trace")]
+                wire::TRACE => self.trace(head, body, now_us),
                 // Checked writes are a later stage. No row binds one here.
                 wire::WRITE => status::NOT_EXPOSED,
                 _ => status::UNKNOWN,
@@ -627,6 +643,57 @@ impl Port<'_> {
                     out.u16(set.stream).u32(shared.dropped.load(Relaxed));
                 }
             });
+        status::DONE
+    }
+
+    /// Hands out profiler records, at most one message and never faster
+    /// than the link can carry them next to the subscribed samples.
+    #[cfg(feature = "trace")]
+    fn trace(&mut self, head: (u8, u32, u32), body: &[u8], now_us: u64) -> u8 {
+        let Some(source) = self.config.trace else {
+            return status::NOT_EXPOSED;
+        };
+        let &[flags, max] = body else {
+            return status::MALFORMED;
+        };
+        if flags & !wire::TRACE_REWIND != 0 {
+            return status::MALFORMED;
+        }
+        // Bytes per second: the sample budget no set has taken, and half of
+        // what the link keeps back for requests and replies.
+        let budget = u64::from(self.config.link.budget);
+        let taken: u64 = self.sets.iter().map(|set| u64::from(set.cost)).sum();
+        let rate = budget.saturating_sub(taken) + budget / 8;
+        let limit = self.limit();
+        let state = &mut *self.state;
+        let elapsed = now_us.saturating_sub(state.trace_time_us);
+        let gained = elapsed.saturating_mul(rate) / 1_000_000;
+        if self.config.link.budget == u32::MAX {
+            state.trace_credit = MAX_FRAME as u32;
+        } else if gained != 0 {
+            // A burst is one frame. A slow link keeps the fraction it earned.
+            let credit = gained.saturating_add(u64::from(state.trace_credit));
+            state.trace_credit = credit.min(MAX_FRAME as u64) as u32;
+            state.trace_time_us = now_us;
+        }
+        let at = REPLY_HEADER + wire::TRACE_HEADER;
+        let fixed = at + MAX_FRAME - MAX_MESSAGE;
+        let room = (state.trace_credit as usize)
+            .saturating_sub(fixed)
+            .min(limit - at);
+        let (len, count) = source.drain(
+            flags & wire::TRACE_REWIND != 0,
+            max,
+            &mut state.reply[at..at + room],
+        );
+        let len = len.min(room);
+        state.trace_credit = state.trace_credit.saturating_sub((fixed + len) as u32);
+        let first = state.trace_next;
+        state.trace_next = first.wrapping_add(u32::from(count));
+        write_reply(&mut state.reply[..at], head, status::DONE, |out| {
+            out.u32(first).u8(count);
+        });
+        state.reply_len = (at + len) as u8;
         status::DONE
     }
 }

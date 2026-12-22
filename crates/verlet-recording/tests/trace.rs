@@ -48,33 +48,57 @@ fn records() -> Vec<TraceRecord> {
     ]
 }
 
-/// Writes the records as two batches. Returns the counts and a recorder
-/// offset in microseconds that lies between the batches.
-fn write(path: &std::path::Path) -> (TraceStats, u64) {
-    let clock = std::time::Instant::now();
-    let mut between = 0;
+/// Writes the records as two batches with distinct recorder timestamps.
+fn write(path: &std::path::Path) -> TraceStats {
     let mut writer = TraceWriter::create(path, "bench").unwrap();
     for (n, record) in records().into_iter().enumerate() {
         match record {
             TraceRecord::Event(event) => writer.event(event).unwrap(),
             TraceRecord::Task(task) => writer.task(task.info()).unwrap(),
         }
-        // Split after the eighth record. The first batch is no later than
-        // this offset and the second is at least a millisecond after it.
         if n == 7 {
             writer.flush().unwrap();
-            between = clock.elapsed().as_micros() as u64 + 1000;
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
     }
-    (writer.finish().unwrap(), between)
+    writer.finish().unwrap()
+}
+
+#[test]
+fn a_disconnect_preserves_the_last_batch_and_reports_the_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("partial.mcap");
+    let mut writer = TraceWriter::create(&path, "bench").unwrap();
+    let event = Event {
+        time_us: 123,
+        executor: 42,
+        kind: Kind::PollStart,
+    };
+    writer.event(event).unwrap();
+    let stats = writer
+        .finish_with_failure("disconnected", "port closed")
+        .unwrap();
+    assert_eq!(stats.events, 1);
+    let recording = Recording::open_trace(&path).unwrap();
+    let trace = recording.trace().unwrap();
+    assert_eq!(trace.records(), &[TraceRecord::Event(event)]);
+    assert_eq!(trace.failure(), Some(("disconnected", "port closed")));
+
+    let path = directory.path().join("no-diagnostic.mcap");
+    let mut writer = TraceWriter::create(&path, "bench").unwrap();
+    writer.event(event).unwrap();
+    writer.finish_with_failure("", "").unwrap();
+    let recording = Recording::open_trace(path).unwrap();
+    let trace = recording.trace().unwrap();
+    assert_eq!(trace.records(), &[TraceRecord::Event(event)]);
+    assert_eq!(trace.failure().unwrap().0, "trace_interrupted");
 }
 
 #[test]
 fn events_and_labels_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trace.mcap");
-    let (stats, between) = write(&path);
+    let stats = write(&path);
     assert_eq!(
         stats,
         TraceStats {
@@ -107,8 +131,17 @@ fn events_and_labels_round_trip() {
     assert_eq!(trace.failure(), None);
     assert_eq!(trace.records(), records());
     assert_eq!(trace.seek(0), records());
+    // Use the file's clock. Time spent creating the writer is not recorded.
+    let (first, batch) = trace.batches_from(0).next().unwrap();
+    assert_eq!(batch, &records()[..8]);
+    assert_eq!(trace.seek(first), records());
+    let between = first + 1;
     assert_eq!(trace.seek(between), &records()[8..]);
     assert!(trace.seek(u64::MAX).is_empty());
+    let batches: Vec<_> = trace.batches_from(between).collect();
+    assert_eq!(batches.len(), 1);
+    assert!(batches[0].0 >= between);
+    assert_eq!(batches[0].1, &records()[8..]);
 
     // The file rebuilds the lanes that the live events give.
     let mut reducer = Reducer::new();

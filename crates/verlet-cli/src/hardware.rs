@@ -511,6 +511,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Desktop(_)
         | Command::Mcp { .. }
         | Command::Replay(_)
+        | Command::Trace(_)
         | Command::Probes { .. }
         | Command::Peripherals(_)
         | Command::Symbols { .. }

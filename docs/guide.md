@@ -291,6 +291,29 @@ can also count as a link fault, so avoid adding the two counts together.
   a one-shot command, the board can keep its lease for three seconds.
   A new attachment retries for up to 3.5 seconds.
 
+### Capture an Embassy task trace
+
+Build the [H723 example](../crates/verlet-embassy/examples/h723-usart/README.md#task-profile)
+with `--features profile`. Use a matching build of Verlet. On a dedicated
+serial link, capture five seconds and inspect the first 20 scheduler events.
+
+```sh
+verlet --serial /dev/ttyUSB0 trace -o tasks.mcap --duration-ms 5000
+verlet replay tasks.mcap --instant --count 20
+verlet-desktop tasks.mcap
+```
+
+For an attached board, use `verlet trace --session "$session" -o tasks.mcap`.
+Press Ctrl-C to finish the file. The command runs in the foreground and
+writes the file on the CLI host. One reader at a time can drain a task
+trace. Stop the desktop task reader before starting CLI capture on the
+same session. Signal watches can continue.
+
+Check the reported lost count before interpreting queue latency or missed
+deadlines. The board can produce events faster than the link carries them.
+The [task timeline](task-timeline.md) excludes interrupted spans from its
+timing statistics.
+
 ## Try the mock target
 
 Build with the `mock` feature and select `--mock` explicitly. The demo needs

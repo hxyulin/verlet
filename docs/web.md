@@ -34,6 +34,21 @@ Playback uses recorder time to place each chart window. The chart measures
 intervals on the signal's original clock. Two devices can report different
 times for samples that the recorder received together.
 
+## Inspect tasks
+
+A recording with a [task trace](recording.md#task-traces) adds the
+[task timeline](task-timeline.md#shared-view) below the chart. A file with
+only a trace shows the timeline alone. The footer lists the number of
+tasks and trace records, the target and the lost events.
+
+The white line follows the playhead: the newest task event that the
+recorder had written by that position. Scroll to zoom, drag to pan and
+Shift-drag to measure. Click a task for its statistics.
+
+The timeline is the same RXUI widget as in the desktop and needs WebGPU.
+Without it, the page says so and still replays the signals. The browser
+has no live task trace.
+
 ## Build
 
 Run from the repository root. The desktop and browser crates share one
@@ -87,7 +102,7 @@ URLs or pairing tokens.
 ## What the desktop and browser share
 
 Both hosts compile [verlet-ui](../crates/verlet-ui/src/lib.rs) for plot
-drawing, sample history and measurements. The desktop owns docking, saved
+drawing, sample history, measurements and the task timeline. The desktop owns docking, saved
 workspaces, formula editing and local daemon connections. The browser
 opens files as bytes. Its WebGPU canvas uses the shared chart for replay
 and for the single live signal selected in `verlet serve`.

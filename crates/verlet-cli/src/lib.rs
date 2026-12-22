@@ -230,6 +230,8 @@ enum Command {
     },
     /// Record independent watches to a new MCAP file
     Record(capture::Record),
+    /// Capture task scheduling events from a serial session to MCAP
+    Trace(capture::Trace),
     /// List, inspect or stop MCAP writers on a shared session
     Recordings(capture::Recordings),
     /// Replay a Verlet MCAP file offline
@@ -535,6 +537,19 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         args.run(cli.hardware.only_chip()?, out)?;
         return Ok(out.flush()?);
     }
+    if let Command::Trace(args) = &cli.command {
+        if args.session.is_some() == cli.serial.is_some() {
+            return Err(CliError::Arguments(
+                "trace requires either --serial PORT or --session ID",
+            ));
+        }
+        if args.output.try_exists()? {
+            return Err(
+                io::Error::new(io::ErrorKind::AlreadyExists, "recording already exists").into(),
+            );
+        }
+        install_interrupt_handler()?;
+    }
     if let Some(port) = &cli.serial {
         service::serial(cli, port, out)?;
         return Ok(out.flush()?);
@@ -653,6 +668,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
     let uses_service = matches!(
         cli.command,
         Command::Daemon { .. }
+            | Command::Trace(_)
             | Command::Record(capture::Record {
                 session: Some(_),
                 ..
@@ -715,6 +731,8 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         | Command::Watch {
             session: Some(id), ..
         } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
+        Command::Trace(args) => service::open(args.session.expect("checked in dispatch"))
+            .and_then(|session| args.run(&session, out)),
         Command::Record(args) => args.start(out),
         Command::Recordings(args) => args.run(out),
         Command::Write {
@@ -986,6 +1004,7 @@ fn run_live(
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Recordings(_)
+        | Command::Trace(_)
         | Command::Serve(_)
         | Command::Daemon { .. } => {
             return Err(CliError::Arguments("command uses the shared service"));

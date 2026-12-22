@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use verlet_firmware::runtime::frame::{self, Decoder, MAX_FRAME};
 use verlet_firmware::runtime::wire::{self, Reader, flags, ops, status};
+use verlet_trace::wire::{Codec, Record};
+use verlet_trace::{Event, Kind};
 
 use crate::{Limits, Role, ScalarType, Value};
 
@@ -181,6 +183,28 @@ impl Entry {
     }
 }
 
+/// Records one [`Client::drain_trace`] call returns at most.
+pub const TRACE_BATCH: u16 = 512;
+
+/// One record of the task profiler on the device, in the order observed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceRecord {
+    /// A scheduler observation on the target clock.
+    Event(Event),
+    /// The label of a task ID. It names the lifetime that is open when it
+    /// arrives, or else the next one.
+    Task {
+        /// Opaque task ID, as in the events.
+        task: u32,
+        /// The name as sent by the firmware, possibly shortened.
+        name: String,
+        /// Intended interval between activations, in microseconds.
+        period_us: Option<u32>,
+        /// Declared relative deadline, in microseconds.
+        deadline_us: Option<u32>,
+    },
+}
+
 /// Counters for a status display. None of them moves a watch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
@@ -282,6 +306,16 @@ pub struct Client<P> {
     renewed: Duration,
     closed: Option<LinkError>,
     diagnostics: Diagnostics,
+    /// Trace records received and not yet handed out.
+    trace: VecDeque<TraceRecord>,
+    /// The sequence the next trace reply starts with.
+    trace_next: Option<u32>,
+    /// The next request asks for every label again.
+    trace_rewind: bool,
+    /// Time of the newest event received.
+    trace_time_us: u64,
+    /// The status with which the device refused to serve a trace.
+    trace_refused: Option<u8>,
 }
 
 impl<P: Pipe> Client<P> {
@@ -323,6 +357,11 @@ impl<P: Pipe> Client<P> {
             renewed: started,
             closed: None,
             diagnostics: Diagnostics::default(),
+            trace: VecDeque::new(),
+            trace_next: None,
+            trace_rewind: true,
+            trace_time_us: 0,
+            trace_refused: None,
         };
         let info = client.request(wire::HELLO, &[wire::VERSION])?;
         client.info = parse_info(&info).ok_or(LinkError::Protocol("malformed hello reply"))?;
@@ -604,6 +643,109 @@ impl<P: Pipe> Client<P> {
             Some(values) if reply.is_empty() => Ok(values),
             _ => Err(self.close(LinkError::Protocol("malformed read reply"))),
         }
+    }
+
+    /// Takes up to `limit` records of the device's task profiler, oldest
+    /// first, and at most [`TRACE_BATCH`]. Empty when the device has none.
+    ///
+    /// Each request moves one message of records, about 30 events. The
+    /// call stops at `limit`, at the first reply without a record or at a
+    /// failure after the first record. The device also sends no more than
+    /// the link has left beside the subscribed samples, so a call can
+    /// return fewer records than are queued.
+    ///
+    /// A [`Kind::Lost`] stands for the events the device overwrote before
+    /// they were asked for, and for the records of a reply that never
+    /// arrived. After the latter the device sends every label again. So it
+    /// does on the first call of an attachment and after
+    /// [`Client::rewind_trace`].
+    ///
+    /// # Errors
+    /// [`LinkError::Refused`] with unknown or not exposed, on every call,
+    /// for a device without a profiler on this link. A fatal error ends
+    /// the attachment.
+    pub fn drain_trace(&mut self, limit: u16) -> Result<Vec<TraceRecord>, LinkError> {
+        self.check_open()?;
+        if let Some(code) = self.trace_refused {
+            return Err(LinkError::Refused(code));
+        }
+        let limit = usize::from(limit.min(TRACE_BATCH));
+        let mut records = Vec::new();
+        while records.len() < limit {
+            if let Some(record) = self.trace.pop_front() {
+                records.push(record);
+                continue;
+            }
+            match self.fetch_trace(limit - records.len()) {
+                Ok(0) => break,
+                Ok(_) => {}
+                // The records already taken left the device for good.
+                Err(_) if !records.is_empty() => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(records)
+    }
+
+    /// Makes the next [`Client::drain_trace`] start with the label of
+    /// every task the device knows. A reader that starts late calls it.
+    pub fn rewind_trace(&mut self) {
+        self.trace_rewind = true;
+    }
+
+    /// One trace request for up to `want` records. Returns how many
+    /// records it queued, a loss marker included.
+    fn fetch_trace(&mut self, want: usize) -> Result<usize, LinkError> {
+        let want = want.min(usize::from(u8::MAX)) as u8;
+        let flags = u8::from(self.trace_rewind) * wire::TRACE_REWIND;
+        let reply = match self.request(wire::TRACE, &[flags, want]) {
+            Ok(reply) => reply,
+            Err(LinkError::Refused(code @ (status::UNKNOWN | status::NOT_EXPOSED))) => {
+                self.trace_refused = Some(code);
+                return Err(LinkError::Refused(code));
+            }
+            Err(error) => return Err(error),
+        };
+        self.trace_rewind = false;
+        let mut body = Reader(&reply);
+        let (Some(first), Some(count)) = (body.u32(), body.u8()) else {
+            return Err(self.close(LinkError::Protocol("malformed trace reply")));
+        };
+        let (mut codec, mut rest) = (Codec::new(), body.0);
+        let batch: Option<Vec<_>> = (0..count).map(|_| codec.decode(&mut rest)).collect();
+        let Some(batch) = batch.filter(|_| rest.is_empty() && count <= want) else {
+            return Err(self.close(LinkError::Protocol("malformed trace record")));
+        };
+        let mut times = batch.iter().filter_map(|record| match record {
+            Record::Event(event) => Some(event.time_us),
+            Record::Task(_) => None,
+        });
+        let (oldest, newest) = (times.next(), times.next_back());
+        let missed = self
+            .trace_next
+            .map_or(0, |expected| first.wrapping_sub(expected));
+        if missed != 0 {
+            // A reply did not arrive. Its labels are gone with its events.
+            self.trace.push_back(TraceRecord::Event(Event {
+                time_us: oldest.unwrap_or(self.trace_time_us),
+                executor: 0,
+                kind: Kind::Lost(missed),
+            }));
+            self.trace_rewind = true;
+        }
+        self.trace_next = Some(first.wrapping_add(u32::from(count)));
+        self.trace_time_us = newest.or(oldest).unwrap_or(self.trace_time_us);
+        self.trace
+            .extend(batch.into_iter().map(|record| match record {
+                Record::Event(event) => TraceRecord::Event(event),
+                Record::Task(info) => TraceRecord::Task {
+                    task: info.task,
+                    name: info.name.into(),
+                    period_us: info.period_us,
+                    deadline_us: info.deadline_us,
+                },
+            }));
+        Ok(usize::from(count) + usize::from(missed != 0))
     }
 
     /// The status the device would give for these handles.

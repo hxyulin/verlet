@@ -4,5 +4,7 @@
 Thumbs.db
 !crates/verlet-recording/tests/fixtures/*.mcap
 !/docs/examples/pi-gain-step.mcap
+!/docs/examples/tasks.mcap
+!/docs/examples/tasks-and-watches.mcap
 
 /crates/verlet/target

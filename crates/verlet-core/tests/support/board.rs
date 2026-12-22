@@ -34,7 +34,7 @@ pub const BOOT_ID: u64 = 0xb007_0000_0000_0002;
 /// Microseconds per control tick. `loop.ticks` counts them.
 pub const TICK_US: u64 = 1_000;
 
-fn firmware(catalog: &'static Catalog) -> (Sampler<'static>, FramedPort<'static>) {
+fn firmware(catalog: &'static Catalog, config: Config) -> (Sampler<'static>, FramedPort<'static>) {
     // Leaked boxes stand in for the firmware's static storage.
     let identity: &'static Identity = Box::leak(Box::new(Identity::empty()));
     let mailbox = Box::leak(Box::new(BootMailbox::empty()));
@@ -44,7 +44,7 @@ fn firmware(catalog: &'static Catalog) -> (Sampler<'static>, FramedPort<'static>
         Config {
             tick_us: TICK_US as u32,
             identity: Some(identity),
-            ..Config::DEFAULT
+            ..config
         },
     )));
     let (sampler, port) = runtime.split();
@@ -69,6 +69,16 @@ impl Board {
 
     /// Samples the supplied firmware mirrors on the same 1 ms tick.
     pub fn with_catalog(catalog: &'static Catalog) -> Self {
+        Self::launch(catalog, Config::DEFAULT)
+    }
+
+    /// Keep the board identity and sample clock, with optional link features.
+    #[allow(dead_code)] // Only some test binaries need a profiler.
+    pub fn with_config(config: Config) -> Self {
+        Self::launch(&CATALOG, config)
+    }
+
+    fn launch(catalog: &'static Catalog, config: Config) -> Self {
         static ONE: Mutex<()> = Mutex::new(());
         let one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let (mut cable, host) = TTYPort::pair().unwrap();
@@ -80,7 +90,7 @@ impl Board {
         let flags = (Arc::clone(&mute), Arc::clone(&stop));
         let thread = thread::spawn(move || {
             let (mute, stop) = flags;
-            let (mut sampler, mut port) = firmware(catalog);
+            let (mut sampler, mut port) = firmware(catalog, config);
             let started = Instant::now();
             let mut ticks = 0_u32;
             let mut buffer = [0; 256];

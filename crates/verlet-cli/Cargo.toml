@@ -44,7 +44,9 @@ verlet-core = { workspace = true, features = ["mock"] }
 verlet-daemon = { workspace = true, features = ["mock"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
 serialport = { version = "4.10", default-features = false }
+verlet-embassy = { path = "../verlet-embassy", features = ["trace"] }
 verlet-firmware.workspace = true
 
 [lints]

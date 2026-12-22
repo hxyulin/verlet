@@ -80,6 +80,8 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::Attach(_)
             | B::Detach(_)
             | B::LinkedRecording(_)
+            | B::OpenTrace(_)
+            | B::ReadTrace(_)
             | B::AddProbeSignals(_)
             | B::Write(_)
             | B::Invoke(_)
@@ -242,6 +244,8 @@ mod tests {
                 token: Vec::new(),
             }),
             B::LinkedRecording(recording.clone()),
+            B::OpenTrace(pb::OpenTrace { handle: 4 }),
+            B::ReadTrace(pb::Resource { id: 1 }),
             B::AddProbeSignals(pb::AddProbeSignals::default()),
             B::Write(call.clone()),
             B::Invoke(call.clone()),

@@ -124,7 +124,7 @@ support. The published alpha predates it.
 | Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
 | Save a tuning baseline, compare values and restore selected changes | [Parameter sets](docs/parameter-sets.md) |
 | Publish signals and tune parameters from Rust firmware | [Firmware SDK](docs/firmware-sdk.md) |
-| Profile Embassy tasks and replay execution events | [Executor hooks](crates/verlet-embassy/README.md#task-profiling) · [Task timelines](docs/task-timeline.md) |
+| Profile Embassy tasks and replay execution events | [Executor hooks](crates/verlet-embassy/README.md#task-profiling) · [Capture over serial](docs/guide.md#capture-an-embassy-task-trace) · [Task timelines](docs/task-timeline.md) |
 | Inspect a transition or joint pose | [States](docs/states.md) · [Model](docs/model.md) |
 | Share a session between Rust clients | [Rust examples](docs/guide.md#mock-a-target-in-rust) · [Runtime](docs/runtime.md) |
 

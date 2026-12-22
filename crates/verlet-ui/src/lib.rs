@@ -8,6 +8,7 @@ pub mod measure;
 pub mod plot;
 mod snapshot;
 pub mod style;
+pub mod tasks;
 pub mod tracks;
 pub mod viewer;
 

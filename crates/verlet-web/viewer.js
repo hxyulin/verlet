@@ -10,7 +10,7 @@ const error = byId("error");
 const notice = byId("notice");
 const fallback = byId("fallback");
 const seconds = us => (us / 1e6).toFixed(6) + " s";
-let replay, chart, Replay, frame, start;
+let replay, chart, tasks, Replay, mountTasks, frame, start;
 
 function stop() {
   cancelAnimationFrame(frame);
@@ -26,7 +26,7 @@ function showError(reason) {
 // Draw the same reduced trace once per selection or resize. Only the cursor
 // moves during playback. A WebGPU canvas cannot switch to a 2D context.
 function drawFallback() {
-  if (!replay || fallback.hidden) return;
+  if (!replay || !signal.length || fallback.hidden) return;
   const canvas = fallback.querySelector("canvas");
   const width = canvas.clientWidth, height = canvas.clientHeight;
   canvas.width = Math.round(width * devicePixelRatio);
@@ -68,17 +68,42 @@ function withoutChart(reason) {
   if (replay) display(seek.valueAsNumber);
 }
 
-function display(us) {
+// The task timeline has no Canvas 2D fallback. Signals keep working.
+function withoutTasks(reason) {
+  console.warn("Task timeline unavailable", reason);
+  tasks?.free();
+  tasks = undefined;
+  showTasks();
+}
+
+const TASKS_NOTICE = "The task timeline needs WebGPU. Open this recording in the desktop app to see its tasks.";
+
+function showTasks() {
+  const traced = Boolean(replay?.has_tasks());
+  byId("tasks").hidden = !traced || !tasks;
+  // Leave a notice about the plot in place.
+  const missing = traced && !tasks;
+  if (missing) notice.textContent = TASKS_NOTICE;
+  if (missing || notice.textContent === TASKS_NOTICE) notice.hidden = !missing;
+}
+
+function display(us, newFile = false) {
   seek.value = Math.round(us);
   const time = seek.valueAsNumber;
   seek.setAttribute("aria-valuetext", seconds(time));
   byId("time").textContent = seconds(time) + " / " + seconds(replay.duration_us());
   byId("value").textContent = replay.readout(time);
   if (!fallback.hidden) byId("cursor").style.left = 100 * time / Math.max(1, replay.duration_us()) + "%";
+  // On a file change, let hidden canvases release the previous recording.
   try {
-    chart?.draw(replay, time);
+    if (signal.length || newFile) chart?.draw(replay, time);
   } catch (e) {
     withoutChart(e);
+  }
+  try {
+    if (replay.has_tasks() || newFile) tasks?.draw(replay, time);
+  } catch (e) {
+    withoutTasks(e);
   }
 }
 
@@ -126,12 +151,24 @@ async function load(source) {
     }
     if (source.size > 128 * 1024 * 1024) throw Error("Choose a recording up to 128 MiB.");
     const next = new Replay(new Uint8Array(await source.arrayBuffer()));
+    // Signal-only recordings need just one RXUI canvas and GPU device.
+    if (next.has_tasks() && !tasks) {
+      try {
+        tasks = await mountTasks();
+      } catch (e) {
+        withoutTasks(e);
+      }
+    }
     stop();
     replay?.free();
     replay = next;
     signal.replaceChildren(...replay.labels().map(name => new Option(name)));
     byId("fileName").textContent = source.name || "PI demo · Motor speed";
     byId("summary").textContent = replay.summary();
+    // A file can hold signals, a task trace or both.
+    byId("signals").hidden = !signal.length;
+    byId("taskSummary").textContent = signal.length ? replay.task_summary() : "";
+    showTasks();
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
     seek.max = replay.duration_us();
@@ -139,8 +176,8 @@ async function load(source) {
     seek.disabled = play.disabled = replay.duration_us() === 0;
     drawFallback();
     // Start the bundled example at the speed peak highlighted on the homepage.
-    display(source.name ? 0 : 2_810_000);
-    signal.focus();
+    display(source.name ? 0 : 2_810_000, true);
+    (signal.length ? signal : play).focus();
   } catch (e) {
     showError(e);
   } finally {
@@ -159,6 +196,7 @@ try {
   const wasm = await import("./verlet_web.js");
   await wasm.default();
   Replay = wasm.Replay;
+  mountTasks = wasm.mount_tasks;
   byId("loading").hidden = true;
   if (location.hash === "#example") await load();
   else open.disabled = example.disabled = false;

@@ -1,7 +1,8 @@
 use super::{
-    C, Ui, charts::Board, dot, grow, heading, ink, line, mono, panel, quiet, small, spacer,
+    C, Ui, charts::Board, dot, grow, heading, ink, line, mono, panel, quiet, small, spacer, toggle,
 };
 use crate::{
+    Desk,
     charts::{Edit, SignalId},
     docking::Panel,
     media::Playback,
@@ -11,6 +12,7 @@ use rxui::{
     TextOverflow, button, choice, column, label, segmented, slider, text_input,
 };
 use std::time::Instant;
+use verlet_ui::style::count;
 
 fn seconds(us: u64) -> String {
     format!("{}.{:03}", us / 1_000_000, (us / 1000) % 1000)
@@ -29,40 +31,78 @@ impl Playback {
         if playing {
             cx.request_animation_frame();
         }
-        let body = super::docked(cx, &self.charts.document.dock, |panel| match panel {
-            Panel::Browser => self.browser(cx),
-            Panel::Analysis => {
-                Board::Replay(self, pos).view(cx, line().gap(4.).child(heading("Replay")), changes)
-            }
-            Panel::Watches => unreachable!("replay layouts only contain Browser and Analysis"),
-        });
-        let diagnostic = error.map(str::to_owned).or_else(|| {
-            self.recording.streams().iter().find_map(|s| {
-                s.failure
-                    .as_ref()
-                    .map(|(_, e)| format!("{} ended with {e}", s.id))
+        // A file can hold signals, a task trace or both.
+        let signals = !self.tracks.is_empty();
+        let tasks = self.tasks.as_ref().filter(|t| t.show || !signals);
+        let mut content = panel();
+        if signals {
+            let dock = super::docked(cx, &self.charts.document.dock, |panel| match panel {
+                Panel::Browser => self.browser(cx),
+                Panel::Analysis => Board::Replay(self, pos).view(
+                    cx,
+                    line().gap(4.).child(heading("Replay")),
+                    changes,
+                ),
+                Panel::Watches => unreachable!("replay layouts only contain Browser and Analysis"),
+            });
+            content = match tasks {
+                Some(_) => content.child(grow(column().fill_width()).child(dock)),
+                None => content.child(dock),
+            };
+        }
+        if let Some(tasks) = tasks {
+            // The recorder position maps to the newest task event by then.
+            let timeline = tasks
+                .panel
+                .view_at(cx, Desk::task_panel, self.task_time(pos));
+            content = content.child(
+                grow(column().fill_width())
+                    .min_height(190.)
+                    .border_top(1.)
+                    .border_color(C::Divider)
+                    .key("replay-tasks")
+                    .child(timeline),
+            );
+        }
+        let trace = self.recording.trace();
+        let diagnostic = error
+            .map(str::to_owned)
+            .or_else(|| {
+                self.recording.streams().iter().find_map(|s| {
+                    s.failure
+                        .as_ref()
+                        .map(|(_, e)| format!("{} ended with {e}", s.id))
+                })
             })
-        });
+            .or_else(|| {
+                let (_, message) = trace?.failure()?;
+                Some(format!("Task trace ended with {message}"))
+            });
+        let mut counts = Vec::new();
+        if !self.recording.streams().is_empty() {
+            counts.push(count(self.recording.streams().len() as u64, "stream"));
+            counts.push(count(self.recording.seek(0).len() as u64, "event"));
+        }
+        if let Some(trace) = trace {
+            counts.push(format!(
+                "{} from {}",
+                count(trace.records().len() as u64, "task record"),
+                trace.target()
+            ));
+        }
         let mut status = line()
             .height(26.)
             .padding_x(16.)
             .fill_width()
             .background(C::Surface)
             .child(small("Replay   ·   Read only"))
-            .child(small(format!(
-                "{} streams   ·   {} events",
-                self.recording.streams().len(),
-                self.recording.seek(0).len()
-            )));
+            .child(small(counts.join("   ·   ")));
         if let Some(text) = diagnostic {
             status = status.child(grow(small(text).color(C::Danger)));
         } else {
             status = status.child(spacer()).child(small(self.name.clone()));
         }
-        panel()
-            .child(body)
-            .child(self.timeline(cx, pos, playing))
-            .child(status)
+        content.child(self.timeline(cx, pos, playing)).child(status)
     }
 
     fn browser(&self, cx: Ui<'_, '_>) -> Element {
@@ -177,6 +217,22 @@ impl Playback {
                     })),
             )
             .child(spacer())
+            .children(
+                // Signals and tasks share the height. Hide the tasks for room.
+                self.tasks
+                    .as_ref()
+                    .filter(|_| !self.tracks.is_empty())
+                    .map(|tasks| {
+                        toggle("Tasks", tasks.show)
+                            .key("toggle-replay-tasks")
+                            .accessibility_label("Task timeline")
+                            .on_click(cx.listener(|app, _, _| {
+                                if let Some(tasks) = &mut app.playback().tasks {
+                                    tasks.show = !tasks.show;
+                                }
+                            }))
+                    }),
+            )
             .child(
                 quiet(format!("In  {}", seconds(self.begin)))
                     .key("loop-in")

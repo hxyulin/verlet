@@ -2,6 +2,7 @@
 use super::{Client, Error, Inner, Release, Session, pb, reply, request};
 use crate::operations::signature;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use verlet_core::{CapabilityId, Descriptor, Operation, Value, probe::FirmwareIdentity};
 use verlet_recording::ChangeKind;
 use verlet_wire as wire;
@@ -322,6 +323,66 @@ impl Session {
                 }))?
                 .0,
         ))
+    }
+
+    /// Reserve the firmware task trace for this reader. Reading begins on
+    /// the first call to [`Trace::read`]. Ordinary watches stay independent.
+    ///
+    /// # Errors
+    /// Returns `busy` if another reader holds the trace, or an error if the
+    /// attachment does not use a serial link or the daemon lacks support.
+    pub fn trace(&self) -> Result<Trace, Error> {
+        let open = request::Body::OpenTrace(pb::OpenTrace {
+            handle: self.handle,
+        });
+        Ok(Trace {
+            resource: self.inner.acquire(open)?.0,
+            retry: None,
+        })
+    }
+}
+
+/// A single consumer of the target's event ring. Drop it to release the slot.
+pub struct Trace {
+    resource: Resource,
+    retry: Option<(Instant, Duration)>,
+}
+
+impl Trace {
+    /// Fetch one bounded batch in observation order. An empty batch means
+    /// no events were available within the link's current byte budget.
+    /// After an empty reply, reads return empty for 5 to 100 ms to let
+    /// a slow link accumulate enough credit for a complete record.
+    ///
+    /// # Errors
+    /// Fails on unsupported firmware, disconnect or a malformed reply.
+    /// A failed read can have consumed events. End the capture on error.
+    pub fn read(&mut self) -> Result<Vec<verlet_recording::TraceRecord>, Error> {
+        if self.retry.is_some_and(|(at, _)| Instant::now() < at) {
+            return Ok(Vec::new());
+        }
+        let read = request::Body::ReadTrace(pb::Resource {
+            id: self.resource.id,
+        });
+        let reply::Body::Trace(batch) = self.resource.inner.call(read)? else {
+            return Err(Error::malformed());
+        };
+        // Even an empty TRACE reply spends a frame header. Polling faster
+        // than the reserve refills can otherwise starve the ring forever.
+        self.retry = batch.records.is_empty().then(|| {
+            let delay = self.retry.map_or(Duration::from_millis(5), |(_, last)| {
+                (last * 2).min(Duration::from_millis(100))
+            });
+            (Instant::now() + delay, delay)
+        });
+        if batch.records.len() > usize::from(verlet_core::link::TRACE_BATCH) {
+            return Err(Error::malformed());
+        }
+        batch
+            .records
+            .into_iter()
+            .map(|record| record.try_into().map_err(|_| Error::malformed()))
+            .collect()
     }
 }
 

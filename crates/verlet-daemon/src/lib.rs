@@ -23,7 +23,7 @@ pub use verlet_wire::session::{PROTOCOL, pb};
 use std::{fmt, str::FromStr};
 
 pub use client::operations::{
-    CheckedWrite, JournalEntry, ParameterSnapshot, WriteJournal, WritePermit,
+    CheckedWrite, JournalEntry, ParameterSnapshot, Trace, WriteJournal, WritePermit,
 };
 pub use client::{
     Attach, Attached, Client, Observation, Session, SessionStatus, SessionSummary, Swd, Watch,

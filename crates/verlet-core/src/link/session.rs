@@ -1,11 +1,15 @@
 //! Turns a device catalog into session capabilities with a `runtime` source.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::client::{Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink};
+use verlet_firmware::runtime::wire::status;
+
+use super::client::{
+    Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink, TraceRecord,
+};
 use crate::owner::{Producer, SessionOwner};
 use crate::provider::{Driver, Plan, StreamHandle};
 use crate::{
@@ -38,6 +42,22 @@ impl<P: Pipe> Link<P> {
             let _ = client.unwatch(id);
         }
         client
+    }
+}
+
+/// The trace calls of a link, without the type of its pipe.
+trait Tracer: Send + Sync {
+    fn drain(&self, limit: u16) -> Result<Vec<TraceRecord>, LinkError>;
+    fn rewind(&self);
+}
+
+impl<P: Pipe> Tracer for Link<P> {
+    fn drain(&self, limit: u16) -> Result<Vec<TraceRecord>, LinkError> {
+        self.client().drain_trace(limit)
+    }
+
+    fn rewind(&self) {
+        self.client().rewind_trace();
     }
 }
 
@@ -77,10 +97,20 @@ pub struct Status {
 }
 
 /// The status every session handle of one link shares.
-#[derive(Debug)]
 pub(crate) struct Report {
     info: Info,
     diagnostics: Mutex<Diagnostics>,
+    /// A session handle must not keep the pipe open.
+    trace: Weak<dyn Tracer>,
+}
+
+impl std::fmt::Debug for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Report")
+            .field("info", &self.info)
+            .field("diagnostics", &self.diagnostics)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -93,6 +123,56 @@ impl Session {
             info: report.info.clone(),
             diagnostics: diagnostics.clone(),
         })
+    }
+
+    fn tracer(&self) -> Result<Arc<dyn Tracer>, Error> {
+        let report = self.link.as_ref().ok_or(Error::TraceUnsupported)?;
+        let tracer = report.trace.upgrade();
+        tracer.ok_or(Error::Source(SourceError::Disconnected))
+    }
+
+    /// Takes up to `limit` records of the target's task profiler, oldest
+    /// first: scheduler events on the target clock and the labels of
+    /// tasks. `limit` is capped at [`TRACE_BATCH`](super::TRACE_BATCH), and
+    /// zero asks the target nothing. The result is empty when the target
+    /// has no record.
+    ///
+    /// The target sends nothing on its own. Each call makes requests on
+    /// the link this session reads and watches through, about one per 30
+    /// events, and ends at `limit`, at the first reply without a record
+    /// or at a failure after the first record. The device also holds
+    /// records back when the link has no room beside the subscribed
+    /// samples, so fewer than `limit` does not prove the target is idle.
+    ///
+    /// Loss is a record: an event of kind `Lost` counts the events the
+    /// target overwrote before a call took them, and the records of a
+    /// reply that did not arrive. A task label follows the `Spawn` of its
+    /// task. The first call on a link starts with every label the target
+    /// knows, and so does the call after [`Session::rewind_trace`].
+    ///
+    /// The records leave the target with the call. Use one reader per
+    /// session.
+    ///
+    /// # Errors
+    /// [`Error::TraceUnsupported`] for a session without a firmware link
+    /// and for firmware without a profiler on the link, older firmware
+    /// included. [`Error::Source`] if no reply arrives or the link ended.
+    pub fn drain_trace(&self, limit: u16) -> Result<Vec<TraceRecord>, Error> {
+        self.tracer()?.drain(limit).map_err(|error| match error {
+            LinkError::Refused(status::UNKNOWN | status::NOT_EXPOSED) => Error::TraceUnsupported,
+            error => Error::Source(source_error(error)),
+        })
+    }
+
+    /// Makes the next [`Session::drain_trace`] start with the label of
+    /// every task the target knows. A reader that starts on a session
+    /// another reader has drained calls it once. It sends nothing.
+    ///
+    /// # Errors
+    /// As for [`Session::drain_trace`], without the link failures.
+    pub fn rewind_trace(&self) -> Result<(), Error> {
+        self.tracer()?.rewind();
+        Ok(())
     }
 }
 
@@ -130,9 +210,11 @@ pub fn attach<P: Pipe + 'static>(pipe: P, target: Target) -> Result<Attached<P>,
         stopped: Mutex::default(),
         waiting: AtomicUsize::new(0),
     });
+    let tracer: Arc<dyn Tracer> = link.clone();
     let report = Arc::new(Report {
         info: info.clone(),
         diagnostics: Mutex::default(),
+        trace: Arc::downgrade(&tracer),
     });
     let mut owner = SessionOwner::new(target, Driver::Uncached(Instant::now()));
     owner.session.link = Some(Arc::clone(&report));

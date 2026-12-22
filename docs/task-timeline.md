@@ -4,8 +4,8 @@ A task trace shows when each async task waited and when it ran.
 [Embassy hooks](../crates/verlet-embassy/README.md#task-profiling) capture
 events in firmware. The host can save them to [MCAP](recording.md#task-traces)
 and rebuild task lanes. The [executor test](../crates/verlet-embassy/tests/trace_recording.rs)
-connects those APIs in one process. Live transfer and the
-[shared timeline view](#shared-view) are still planned.
+connects those APIs in one process. The [shared timeline view](#shared-view)
+draws the lanes in the desktop and in the browser.
 
 ## Events
 
@@ -111,86 +111,131 @@ The reducer never panics and never reorders events.
 
 ## Shared view
 
-This section is a proposal for `verlet-ui`, the RXUI crate that desktop and
-browser both mount. It adds no dependency on a probe, a daemon or a file.
+`verlet_ui::tasks` is the RXUI timeline that the [desktop](desktop.md#inspect-tasks)
+and the [browser](web.md#inspect-tasks) both mount. It depends on no probe,
+daemon or file.
 
 ### Data flow
 
-1. `Recording::trace` returns the records of a file. A live session will
-   deliver the same `TraceRecord` values over a future transport.
-2. `verlet_ui::tasks::Lanes::new(&Timeline)` builds the view model once per
-   timeline: rows, a sorted span index per row, and statistics.
-3. `tasks::view(&Lanes, Window, cursor)` returns an `Element`. The parent
-   owns the window and the cursor, as it does for charts.
+1. `Recording::trace` returns the records of a file. A live daemon session
+   delivers the same `TraceRecord` values in batches from
+   `verlet_daemon::Trace::read`.
+2. `tasks::Lanes::new(&Timeline)` builds the view model once per timeline:
+   rows, a span index per row and statistics. `Lanes::of(&Trace)` reduces
+   a recorded trace first.
+3. `tasks::Panel` holds the lanes, the time window, the cursor, the
+   selected row and the measure range. `Panel::open` shows a finished
+   trace. `Panel::feed` replaces the lanes of a live one and keeps the
+   selection.
+4. `Panel::view(cx, get)` returns an `Element`. `get` is a function from
+   the host's root view to its panel, so the panel's listeners work in any
+   host. `Panel::view_at` also takes the playhead of the frame, for a host
+   that computes its position while it draws.
 
 ### Rows
 
-- One group per executor, in ID order, with a header row that draws the
-  executor's batches as a thin bar.
+- One group per executor, in ID order. Its header row draws the executor's
+  batches as a thin bar and shows the number of tasks.
 - One row per task, keyed by executor, task ID and name. All generations
   of a key share the row, so a task that restarts every cycle does not add
   rows. A lane with no label shows its ID in hex.
-- Rows keep first-seen order. The header toggles a sort by total poll time.
-- A filter field matches the name, as the track list does today.
+- Rows keep first-seen order. **By poll time** sorts each group by total
+  poll time.
+- The filter field matches the label, without case.
+- Each row shows its share of the trace spent in polls.
+- The view draws the first 256 matching rows and says how many it left out.
 
 ### Drawing
 
-Each row is one custom-drawn strip, 18 px high, drawn with `ShapeDraw::rect`
-like the plot's gap washes.
+Each row is one custom-drawn strip, 18 px high.
 
 - Poll: a filled rectangle in the row's `style::ink` color.
-- Wait: a rectangle of the same color at 30% opacity and half height.
-  Keep the poll visible below a wait that starts during that poll.
-- Incomplete span: the same shape with a faded right edge.
+- Wait: a rectangle of the same color at 30% opacity in the lower third.
+  A poll stays visible below a wait that starts during that poll.
+- Incomplete span: the same shape, fading out over its last 12 px.
 - Lifetime: a 1 px baseline from `start_us` to `end_us`. A lane with
   `spawned` unset starts with a dashed stub. A lane with `ended` set ends
   with a tick.
-- Loss: a hatched band across all rows of all executors, labelled with the
-  count.
-- Deadline miss: a warning-color marker at the end of the poll.
+- Loss: a hatched band across all rows of all executors. The time axis
+  labels it with the count.
+- Deadline miss: a 3 px warning-color marker at the end of the poll.
 
 The view draws at most one rectangle per pixel column per row. Spans that
-fall into one column merge into a single rectangle with the poll share as
-its opacity. A row finds its visible spans by binary search on the start
-time, so drawing costs O(visible columns) per row.
+fall into one column merge into a single rectangle with the covered share
+as its opacity, never below 30%. A row finds its visible spans by binary
+search, so drawing costs O(visible columns) per row.
 
 ### Time axis and cursor
 
-- The horizontal axis is target time in microseconds. The view reuses
-  `plot::Window`, `chart::ticks` and `chart::span_label`.
-- Pan, zoom and the cursor line follow the chart contract in
-  [charts.md](charts.md). The cursor readout names the span under it: kind,
-  start, duration and whether it is complete.
-- Charts of streams on the `target` clock share the window when both use
-  the same target epoch. The view offers this only when the trace
-  declaration and the stream declare the same target. Otherwise the
-  timeline has its own window.
-- A recording maps the recorder position to target time through
-  `Trace::seek`: the batch written at or before the position gives the
-  newest event time. This matches `Tracks::window` for streams and assumes
-  no fixed offset between host and target clocks.
+The horizontal axis is target time in microseconds.
 
-### Statistics panel
+| Input | Action |
+| --- | --- |
+| Scroll | Zoom about the pointer, down to 20 µs. |
+| Shift-scroll or horizontal scroll | Pan. |
+| Drag | Pan. |
+| Shift-drag | Place a measure range. |
+| **Measure** | Place a range over the middle half of the window, or clear it. |
+| Left and right arrows | Pan by a tenth of the window. |
+| `+` and `-` | Zoom about the center. |
+| Home or **Fit** | Show the whole trace. |
+| Escape | Clear the measure range. |
+| Click a row | Select it for the statistics. |
+
+The readout names the span under the pointer: task, kind, start, duration
+and whether it is incomplete. Inside a loss it adds the lost count.
+
+A recording maps the recorder position to target time through
+`tasks::playhead`: the newest event of the batches written at or before
+the position. The timeline draws that time as the playhead. It assumes no
+fixed offset between host and target clocks. The timeline keeps its own
+window. It does not yet share one with charts on the `target` clock.
+
+### Statistics
 
 Selecting a row shows `Lane::stats` summed over the row's generations:
 poll count, total, mean and maximum, wait mean and maximum, longest
-response, deadline misses and the number of incomplete spans. With a
-measure range active, the panel restricts the sums to spans inside it and
-adds utilization: poll time divided by the range.
+response, deadline misses for a row with a deadline, and the number of
+incomplete spans. With a measure range, the sums cover the spans that lie
+inside it, and the panel adds utilization: poll time divided by the range.
 
-A footer shows `Timeline::malformed` and the total lost count when either
+The footer shows `Timeline::malformed` and the total lost count when either
 is nonzero.
 
 ### Live mode
 
-The live client keeps one `Reducer` and a bounded record buffer. On each
-frame with new records it pushes them, clones the reducer, calls `finish`
-and rebuilds `Lanes`. When the buffer exceeds its bound, the client drops
-the oldest half and replays the rest into a new reducer. The replay starts
-as a late attach, which the reducer handles.
+`tasks::Live` keeps a bounded record buffer. `Live::timeline` reduces the
+buffer for the next `Panel::feed`. At the limit, the buffer drops its
+oldest half and keeps the labels of tasks that are still open. The rest
+then reduces as a late attach. `Live::dropped` counts the records that
+left.
 
-### Out of scope for the first view
+With **Live** on, the window follows the newest event and keeps its span,
+one second at first. Zoom changes the span. Pan or **Fit** turn it off.
 
+The desktop reads a daemon session on a worker thread, with a limit of
+200,000 records. See [Inspect tasks](desktop.md#inspect-tasks).
+
+### Checks
+
+```sh
+cargo test -p verlet-ui tasks
+cargo test -p verlet-ui native_controls_pan -- --ignored
+```
+
+The second command renders the timeline off screen and drives pan, zoom,
+selection and measurement through RXUI input. It needs a GPU and system
+fonts. Set `VERLET_UI_DUMP` to a path to keep the frame as raw RGBA.
+
+[tasks.mcap](examples/tasks.mcap) holds one second of four tasks on two
+executors, with deadline misses, a restarting task, a task with no label
+and one loss of 27 events. [tasks-and-watches.mcap](examples/tasks-and-watches.mcap)
+adds a 50 Hz watch of one signal.
+
+### Not implemented
+
+- A window shared with charts on the `target` clock.
 - Wake arrows. No event names the waker.
 - Interrupt rows and run time without preemption.
 - Editing task labels. They come from firmware.
+- The browser's Canvas 2D fallback. The timeline needs WebGPU.

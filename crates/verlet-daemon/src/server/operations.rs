@@ -2,6 +2,7 @@
 //! mutex across target I/O, including the fresh read of a checked write.
 use super::{Conn, Error, MAX_RESOURCES, pb, reply};
 use crate::operations::signature;
+use std::sync::{Arc, Mutex};
 use verlet_core::{
     CapabilityId, CheckedWrite, Descriptor, Operation, ParameterSnapshot, Session, Value,
     WriteJournal,
@@ -16,6 +17,14 @@ pub(super) enum Resource {
         baseline: ParameterSnapshot,
     },
     Journal(WriteJournal),
+    Trace(Arc<TraceReader>),
+}
+
+// Keep the permit alive through an in-flight read even if its connection
+// closes. Parallel requests on the same resource must not race for bytes.
+pub(super) struct TraceReader {
+    session: Mutex<Session>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 fn input(
@@ -50,7 +59,7 @@ impl Conn {
         if state.resources.len() >= MAX_RESOURCES {
             return Err(Error::new(
                 "busy",
-                "too many open edits, permits or journal readers",
+                "too many open edits, permits or readers",
             ));
         }
         state.next_resource += 1;
@@ -173,6 +182,50 @@ impl Conn {
             .map(reply::Body::Resource)
     }
 
+    pub(super) fn open_trace(&self, handle: u64) -> Result<reply::Body, Error> {
+        let session = self.session(handle)?;
+        if session.target().connection.device != verlet_core::Device::Serial {
+            return Err(verlet_core::Error::TraceUnsupported.into());
+        }
+        let core = session.id().expect("managed session");
+        let slot = self
+            .shared
+            .lock()
+            .sessions
+            .values()
+            .find(|attachment| attachment.core == core)
+            .map(|attachment| Arc::clone(&attachment.trace))
+            .ok_or_else(|| Error::new("disconnected", "session closed"))?;
+        let permit = slot
+            .try_acquire_owned()
+            .map_err(|_| Error::new("busy", "this session already has a task trace reader"))?;
+        session.rewind_trace()?;
+        self.store(Resource::Trace(Arc::new(TraceReader {
+            session: Mutex::new(session),
+            _permit: permit,
+        })))
+        .map(reply::Body::Resource)
+    }
+
+    pub(super) fn read_trace(&self, key: u64) -> Result<reply::Body, Error> {
+        let reader = match self.lock().resources.get(&key) {
+            Some(Resource::Trace(reader)) => Arc::clone(reader),
+            _ => return Err(Error::invalid("unknown task trace reader")),
+        };
+        let session = reader
+            .session
+            .try_lock()
+            .map_err(|_| Error::new("busy", "a trace read is already in progress"))?;
+        // Yield the serial driver between batches so samples, reads and
+        // lease renewals can run even on a continuously busy target.
+        let records = session
+            .drain_trace(super::BATCH_EVENTS as u16)?
+            .into_iter()
+            .map(trace_record)
+            .collect();
+        Ok(reply::Body::Trace(wire::pb::TraceRecords { records }))
+    }
+
     pub(super) fn poll_journal(&self, key: u64) -> Result<reply::Body, Error> {
         let (closed, event) = match self.lock().resources.get_mut(&key) {
             Some(Resource::Journal(reader)) => (reader.is_closed(), reader.poll()),
@@ -185,4 +238,24 @@ impl Conn {
             event: event.as_ref().map(wire::journal),
         }))
     }
+}
+
+fn trace_record(record: verlet_core::TraceRecord) -> wire::pb::TraceRecord {
+    use verlet_core::TraceRecord as Live;
+    use verlet_recording::{TraceRecord, TraceTask};
+    match record {
+        Live::Event(event) => TraceRecord::Event(event),
+        Live::Task {
+            task,
+            name,
+            period_us,
+            deadline_us,
+        } => TraceRecord::Task(TraceTask {
+            task,
+            name,
+            period_us,
+            deadline_us,
+        }),
+    }
+    .into()
 }

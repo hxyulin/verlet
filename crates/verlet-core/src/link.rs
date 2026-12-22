@@ -13,6 +13,12 @@
 //! session for every client of the runtime. Checked writes are a later
 //! stage.
 //!
+//! A board that profiles its tasks also hands out scheduler events and
+//! task labels. [`Session::drain_trace`] takes one bounded batch at a time
+//! through the same driver, between the reads and the samples.
+//!
+//! [`Session::drain_trace`]: crate::Session::drain_trace
+//!
 //! [`Session`]: crate::Session
 //! [`Runtime::attach_link`]: crate::Runtime::attach_link
 
@@ -22,6 +28,9 @@ mod runtime;
 pub mod serial;
 mod session;
 
-pub use client::{Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink, fresh_lease};
+pub use client::{
+    Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink, TRACE_BATCH, TraceRecord,
+    fresh_lease,
+};
 pub(crate) use session::Report;
 pub use session::{Attached, Status, attach};

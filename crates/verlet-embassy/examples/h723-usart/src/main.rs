@@ -4,9 +4,10 @@
 //! PA9 is TX and PA10 is RX. Change the peripheral, the pins and the DMA
 //! channels in `main` for another board.
 //!
-//! The `profile` feature records both tasks in `PROFILER`. The control task
-//! is named, with its period and deadline. The link task is unchanged and
-//! is recorded under its raw ID.
+//! The `profile` feature records both tasks in `PROFILER` and lets the host
+//! on the link take the events. The control task is named, with its period
+//! and deadline. The link task keeps its statistics on the board. Its events
+//! stay out of the ring, so serving the host queues nothing new.
 
 #![no_std]
 #![no_main]
@@ -47,9 +48,10 @@ fn report(error: &usart::Error) -> Option<Report> {
     }
 }
 
-// Two tasks and `main`, and the last 256 scheduler events.
+// Two tasks and `main`. The control tick queues five events per
+// millisecond, so the ring holds 200 ms between two requests of the host.
 #[cfg(feature = "profile")]
-verlet::profiler!(static PROFILER: tasks = 4, events = 256);
+verlet::profiler!(static PROFILER: tasks = 4, events = 1024);
 
 static NOTIFY: Notify = Notify::new();
 
@@ -85,12 +87,17 @@ async fn main(spawner: Spawner) {
             tick_us: TICK_US,
             link: Link::serial(BAUD),
             wake: Some(wake),
+            #[cfg(feature = "profile")]
+            trace: Some(&PROFILER),
             ..Config::DEFAULT
         },
     ));
     let (sampler, port) = runtime.split();
 
-    spawner.spawn(link(FramedPort::new(port), rx, tx).unwrap());
+    let link = link(FramedPort::new(port), rx, tx).unwrap();
+    #[cfg(feature = "profile")]
+    PROFILER.mute(link.id());
+    spawner.spawn(link);
     spawner.spawn(control(sampler).unwrap());
 }
 

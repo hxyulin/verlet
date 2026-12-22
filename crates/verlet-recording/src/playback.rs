@@ -38,6 +38,8 @@ enum Need {
     Streams,
     Buses,
     Trace,
+    /// Watch streams or a task trace.
+    Any,
 }
 
 #[derive(Default)]
@@ -101,6 +103,17 @@ impl Recording {
     /// Applies the same validation and playback limits as [`Self::open_trace`].
     pub fn trace_from_reader(source: impl std::io::Read) -> Result<Self, Error> {
         Self::read(source, Need::Trace)
+    }
+
+    /// Decode a completed file that holds watch streams, a [trace](Self::trace)
+    /// or both, from a stream or in-memory byte slice. A viewer that shows
+    /// both uses this instead of trying [`Self::from_reader`] and then
+    /// [`Self::trace_from_reader`].
+    ///
+    /// # Errors
+    /// Applies the same validation and playback limits as [`Self::open`].
+    pub fn any_from_reader(source: impl std::io::Read) -> Result<Self, Error> {
+        Self::read(source, Need::Any)
     }
 
     fn read(source: impl std::io::Read, need: Need) -> Result<Self, Error> {
@@ -285,6 +298,8 @@ impl Recording {
             (Need::Buses, _) => return Err(Error::Invalid("no bus capture")),
             (Need::Trace, Some(start)) if trace.is_some() => start,
             (Need::Trace, _) => return Err(Error::Invalid("no task trace")),
+            (Need::Any, Some(start)) if !streams.is_empty() || trace.is_some() => start,
+            (Need::Any, _) => return Err(Error::Invalid("no Verlet streams or task trace")),
         };
         Ok(Self {
             streams,

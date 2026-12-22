@@ -165,6 +165,21 @@ For serial sessions, `Session::status()?.link` returns the device limits,
 reported identity and host and device counters. Reading the cached status
 sends no traffic to the board. See the [serial commands](guide.md#connect-over-serial).
 
+`Session::trace()` reserves one task reader on a serial attachment.
+`Trace::read()` fetches a bounded batch of `verlet_recording::TraceRecord`
+values. An empty batch means there was no data or no room in the current
+link budget. After an empty reply the client gives the board 5 to 100 ms
+to refill its budget. Reads during that interval return an empty batch
+locally. A loss event counts overwritten entries or missing replies.
+A read can consume entries even if its reply is lost. End the capture
+on a read error.
+
+The daemon grants `OpenTrace` to one client at a time. A second reader
+gets `busy`. Dropping the reader or disconnecting releases the reservation
+after any in-flight `ReadTrace` finishes. A slow client holds no unbounded
+queue in the daemon. Signal watches remain independent. The read-only
+browser gateway excludes both requests because they consume the trace.
+
 For SWD sessions, `Session::probe_diagnostics` returns the owning daemon’s
 [driver and acquisition counters](probe-rs.md#probe-diagnostics). The request
 uses an open handle and observes all active sources on that session. It
@@ -288,7 +303,7 @@ and builds for `wasm32-unknown-unknown`. `verlet_daemon::pb` and
 | Watches per connection | 64 | `watch` fails with `busy`. |
 | Stream messages queued per connection | 32 | The drain thread stops taking frames. The core cursor of that reader falls behind and reports a `buffer_overrun` gap. |
 | Frames queued per watch in the client | 1024 | The client drops the newest frames and reports one `buffer_overrun` gap. |
-| Baselines, permits and journal readers per connection | 256 combined | New requests return `busy` until a resource is released. |
+| Baselines, permits, journal readers and trace readers per connection | 256 combined | New requests return `busy` until a resource is released. |
 | Recording jobs | 8 concurrent, 64 retained across sessions | A ninth writer gets `busy`. New jobs evict the oldest finished entry when full. |
 | Idle exit | 10 s | The daemon exits when it has no session, no connection and no attach in progress. |
 

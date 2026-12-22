@@ -28,6 +28,14 @@ pub const UNSUBSCRIBE: u8 = 0x05;
 pub const PING: u8 = 0x06;
 pub const WRITE: u8 = 0x07;
 pub const STATE: u8 = 0x08;
+/// `flags u8, max u8` asks for up to `max` profiler records. The reply is
+/// `first u32, count u8` and the records. `first` counts the records of
+/// every earlier reply, so a host sees a reply that never arrived.
+pub const TRACE: u8 = 0x09;
+/// Flag of a [`TRACE`] request: send every task label again first.
+pub const TRACE_REWIND: u8 = 1;
+/// `first u32, count u8` ahead of the records of a [`TRACE`] reply.
+pub const TRACE_HEADER: usize = 5;
 /// Set in the kind of every message from the device.
 pub const REPLY: u8 = 0x80;
 /// Never a request, so no reply can alias [`SAMPLE`].

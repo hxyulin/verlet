@@ -28,7 +28,7 @@
   h2 { font-size: 21px; font-weight: 550; margin: 0; }
   #empty p { line-height: 1.6; margin: 8px auto 22px; max-width: 36ch; }
   #notice, #error { color: #ffbf72; }
-  #fileName, #summary, #value { overflow-wrap: anywhere; }
+  #fileName, #summary, #taskSummary, #value { overflow-wrap: anywhere; }
   .rail { padding: 12px 14px; border: 1px solid #363639; border-radius: 8px 8px 0 0;
     background: linear-gradient(#28282a,#212123); }
   select { max-width: 100%; min-width: 0; text-overflow: ellipsis; background: #1c1c1e; }
@@ -36,6 +36,9 @@
   canvas { width: 100%; height: clamp(220px,45vh,530px); display: block; }
   /* One chart per unit under the signal toggles. */
   #chart { height: clamp(360px,64vh,760px); outline-offset: -2px; }
+  /* One 18 px strip per task. Rows beyond the height scroll on the canvas. */
+  #tasks { height: clamp(220px,36vh,460px); outline-offset: -2px; border-top: 1px solid #363639; }
+  #signals:not([hidden]) + #tasks { border-top: 0; margin-top: 12px; }
   #fallback { position: relative; background:
     linear-gradient(90deg,#333437 1px,transparent 1px) 0 0 / 12.5% 100%,
     linear-gradient(#333437 1px,transparent 1px) 0 50% / 100% 20%; }
@@ -58,22 +61,25 @@
   <noscript>Enable JavaScript to replay a recording in this browser.</noscript>
   <div id="empty">
     <h2>Replay a recording</h2>
-    <p>Choose a Verlet MCAP file to compare its signals. Your data stays in this browser.</p>
+    <p>Choose a Verlet MCAP file to compare its signals and tasks. Your data stays in this browser.</p>
     <button id="example" disabled>Try example</button>
     <p id="loading" role="status">Loading viewer…</p>
   </div>
   <div id="viewer" hidden>
     <p id="fileName"></p>
-    <div class="rail">
-      <label for="signal">Signal</label>
-      <select id="signal" aria-label="Signal"></select>
-      <span id="value" aria-label="Recorded value"></span>
+    <div id="signals">
+      <div class="rail">
+        <label for="signal">Signal</label>
+        <select id="signal" aria-label="Signal"></select>
+        <span id="value" aria-label="Recorded value"></span>
+      </div>
+      <canvas id="chart" role="application" aria-describedby="summary" aria-label="Recorded signals over source time. The Signal menu and transport below read the same recording."></canvas>
+      <div id="fallback" hidden>
+        <canvas role="img" aria-describedby="summary" aria-label="Recorded signal over elapsed time"></canvas>
+        <span id="cursor"></span>
+      </div>
     </div>
-    <canvas id="chart" role="application" aria-describedby="summary" aria-label="Recorded signals over source time. The Signal menu and transport below read the same recording."></canvas>
-    <div id="fallback" hidden>
-      <canvas role="img" aria-describedby="summary" aria-label="Recorded signal over elapsed time"></canvas>
-      <span id="cursor"></span>
-    </div>
+    <canvas id="tasks" role="application" aria-describedby="taskSummary" aria-label="Task timeline over target time. The transport below places its playhead." hidden></canvas>
     <section aria-label="Transport">
       <button id="play">Play</button>
       <select id="speed" aria-label="Playback speed">
@@ -87,6 +93,7 @@
       <span id="time"></span>
     </section>
     <footer><p id="summary"></p><span>Recorder time</span></footer>
+    <footer><p id="taskSummary"></p></footer>
   </div>
 </main>
 <script type="module" src="./viewer.js"></script>

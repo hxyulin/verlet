@@ -72,6 +72,7 @@ impl Stop {
 
 struct Attachment {
     core: verlet_core::SessionId,
+    trace: Arc<Semaphore>,
     target: verlet_core::Target,
     access: Access,
     keep: bool,
@@ -338,6 +339,7 @@ impl Shared {
             number,
             Attachment {
                 core,
+                trace: Arc::new(Semaphore::new(1)),
                 target,
                 access,
                 keep,
@@ -801,6 +803,8 @@ impl Conn {
             B::Permit(_) => self.issue_permit(),
             B::Journal(open) => self.open_journal(open.handle),
             B::PollJournal(resource) => self.poll_journal(resource.id),
+            B::OpenTrace(open) => self.open_trace(open.handle),
+            B::ReadTrace(resource) => self.read_trace(resource.id),
             B::Release(resource) => {
                 let released = self.lock().resources.remove(&resource.id);
                 drop(released);

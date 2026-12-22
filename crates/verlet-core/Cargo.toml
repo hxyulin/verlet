@@ -15,7 +15,7 @@ mock = []
 elf = ["dep:verlet-firmware", "dep:serde", "dep:serde_json", "dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
 probe-rs = ["dep:verlet-firmware", "dep:probe-rs", "dep:probe-rs-target"]
 # The host side of the firmware runtime, over any byte pipe.
-link = ["dep:verlet-firmware"]
+link = ["dep:verlet-firmware", "dep:verlet-trace"]
 # A host serial port as the byte pipe of a link.
 serial = ["link", "dep:serialport"]
 # The pinned driver provides independent block and scattered reads.
@@ -23,6 +23,7 @@ probe-rs-batch = ["probe-rs"]
 
 [dependencies]
 verlet-firmware = { workspace = true, optional = true }
+verlet-trace = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 object = { workspace = true, optional = true, features = ["compression"] }

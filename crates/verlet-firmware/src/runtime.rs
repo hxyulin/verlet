@@ -16,7 +16,9 @@
 //!
 //! [`expose!`](crate::expose) lists what a host may use. Nothing else is
 //! reachable. This stage serves reads and subscriptions. Writes are not
-//! implemented, and no row can expose one.
+//! implemented, and no row can expose one. With the `trace` feature, a
+//! `Trace` in the [`Config`] also hands profiler records to a host that
+//! asks for them.
 //!
 //! ```
 //! use verlet_firmware::runtime::{Config, FramedPort, Link, Runtime};
@@ -105,6 +107,21 @@ impl Link {
     }
 }
 
+/// A profiler whose records a host takes in batches. `verlet-embassy`
+/// implements it for its `Profiler`.
+///
+/// The port calls it in the transport context, once per `TRACE` request.
+/// The byte format belongs to the source and the host. `verlet-trace`
+/// defines the one both use.
+#[cfg(feature = "trace")]
+pub trait Trace: Sync {
+    /// Writes up to `limit` whole records at the front of `out`, oldest
+    /// first, and returns their bytes and their number. A record that does
+    /// not fit stays queued. With `rewind`, the label of every known task
+    /// comes first. It must not wait.
+    fn drain(&self, rewind: bool, limit: u8, out: &mut [u8]) -> (usize, u8);
+}
+
 /// How one [`Runtime`] samples and what its link carries.
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -125,6 +142,11 @@ pub struct Config {
     /// The build and boot ID the image publishes for a probe. `HELLO`
     /// reports them once the control task has started. Zeros without one.
     pub identity: Option<&'static crate::swd::Identity>,
+    /// The profiler a host may drain. `None` answers the request as not
+    /// exposed. The field exists with the `trace` feature only, so build
+    /// a `Config` from [`Config::DEFAULT`].
+    #[cfg(feature = "trace")]
+    pub trace: Option<&'static dyn Trace>,
 }
 
 impl Config {
@@ -136,6 +158,8 @@ impl Config {
         max_message: wire::MAX_MESSAGE as u8,
         wake: None,
         identity: None,
+        #[cfg(feature = "trace")]
+        trace: None,
     };
 }
 

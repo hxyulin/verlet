@@ -4226,6 +4226,7 @@ dependencies = [
  "verlet-daemon",
  "verlet-inspect",
  "verlet-recording",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

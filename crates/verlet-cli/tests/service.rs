@@ -153,9 +153,22 @@ fn only_attach_starts_the_service() {
     );
     service.error(&["detach", stale, "--json"], 1, "unknown_session");
 
-    // Nothing above started a service. The attach does, from this binary.
-    let attached: Value =
-        serde_json::from_str(&service.success(&["--mock", "attach", "--json"])).unwrap();
+    // The first attach spawns a daemon. Captured stdout and stderr must
+    // reach EOF before we detach, even though the daemon is still alive.
+    let mut attach = service.command(&["--mock", "attach", "--json"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(attach.output());
+    });
+    let output = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("attach did not close its output pipes while the daemon was running")
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let attached: Value = serde_json::from_slice(&output.stdout).unwrap();
     let id = attached["session"].as_str().expect("session ID").to_owned();
     assert_eq!(attached["target"], "sim-1");
     assert_eq!(attached["access"], "user");

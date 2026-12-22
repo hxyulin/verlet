@@ -40,6 +40,8 @@ pub enum Interface {
     Debug,
     /// The firmware runtime, which describes and streams its own signals.
     Runtime,
+    /// A receive-only byte stream without a runtime protocol.
+    Console,
 }
 
 /// How data reaches the session.
@@ -49,12 +51,12 @@ pub enum Transport {
     InProcess,
     /// Serial Wire Debug.
     Swd,
-    /// Framed runtime messages over a USART.
+    /// Serial bytes over a USART or USB serial port.
     Usart,
 }
 
 wire_names!(Device, Probe => "probe", Mock => "mock", Serial => "serial");
 
-wire_names!(Interface, Debug => "debug", Virtual => "virtual", Runtime => "runtime");
+wire_names!(Interface, Debug => "debug", Virtual => "virtual", Runtime => "runtime", Console => "console");
 
 wire_names!(Transport, Swd => "swd", InProcess => "in-process", Usart => "usart");

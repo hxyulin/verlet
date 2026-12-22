@@ -4,15 +4,24 @@
 //! control. One [`SerialPort`] holds a port: a second [`open`] of the same
 //! device fails with [`PortError::Busy`], in this process and in any other.
 
+use crate::byte_history::History;
+use crate::owner::SessionOwner;
+use crate::provider::Driver;
+use crate::{
+    Connection, ConsoleChunk, Device, Error, Interface, Runtime, RuntimeError, SERIAL_CHUNK_BYTES,
+    Session, SessionId, Target, TargetId, Transport,
+};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::Pipe;
 
-/// The baud rate a client uses unless its user chooses one.
+/// Default line rate for a receive-only console.
+pub const CONSOLE_BAUD: u32 = 115_200;
+/// Default line rate for the firmware runtime.
 pub const DEFAULT_BAUD: u32 = 921_600;
 /// The slowest rate [`open`] accepts.
 pub const MIN_BAUD: u32 = 1_200;
@@ -90,6 +99,7 @@ pub fn validate(path: &str, baud: u32) -> Result<(), PortError> {
 
 /// The ports this process has open, by their device identity.
 static CLAIMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static RELEASED: Condvar = Condvar::new();
 
 /// Holds one port for one owner within this process. The operating system
 /// lock only covers other processes on every platform.
@@ -98,7 +108,14 @@ struct Claim(String);
 impl Claim {
     fn take(path: &str) -> Result<Self, PortError> {
         let key = device_key(path)?;
-        let mut claimed = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
+        // Detach can return while the previous worker finishes a read. Allow
+        // a short handoff without retrying device opens or sending any data.
+        let claimed = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut claimed, _) = RELEASED
+            .wait_timeout_while(claimed, Duration::from_millis(50), |ports| {
+                ports.contains(&key)
+            })
+            .unwrap_or_else(|e| e.into_inner());
         if !claimed.insert(key.clone()) {
             return Err(PortError::Busy(path.into()));
         }
@@ -112,6 +129,7 @@ impl Drop for Claim {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.0);
+        RELEASED.notify_all();
     }
 }
 
@@ -187,6 +205,13 @@ impl fmt::Debug for SerialPort {
 /// missing device, one that is not a serial port, one that is in use and
 /// any refusal by the operating system.
 pub fn open(path: &str, baud: u32) -> Result<SerialPort, PortError> {
+    let port = open_port(path, baud)?;
+    // Bytes from before this owner belong to no request of its own.
+    let _ = port.port.clear(serialport::ClearBuffer::Input);
+    Ok(port)
+}
+
+fn open_port(path: &str, baud: u32) -> Result<SerialPort, PortError> {
     validate(path, baud)?;
     let claim = Claim::take(path)?;
     let port = serialport::new(path, line_rate(&claim.0, baud))
@@ -202,8 +227,6 @@ pub fn open(path: &str, baud: u32) -> Result<SerialPort, PortError> {
             serialport::ErrorKind::Io(io::ErrorKind::NotFound) => PortError::NotFound(path.into()),
             _ => PortError::Io(format!("{path}: {error}")),
         })?;
-    // Bytes from before this owner belong to no request of its own.
-    let _ = port.clear(serialport::ClearBuffer::Input);
     Ok(SerialPort {
         port,
         timeout: WRITE_TIMEOUT,
@@ -266,6 +289,84 @@ impl Pipe for SerialPort {
 
     fn elapsed(&self) -> Duration {
         self.opened.elapsed()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Console {
+    pub(crate) baud: u32,
+    history: Mutex<History>,
+}
+
+impl Runtime {
+    /// Open an exclusive, receive-only 8N1 console. The worker keeps reading
+    /// while clients come and go. It never sends a handshake or any payload.
+    ///
+    /// # Errors
+    /// Returns a port error for invalid settings, a missing port or a busy one.
+    pub fn attach_serial_console(
+        &self,
+        id: TargetId,
+        path: &str,
+        baud: u32,
+    ) -> Result<SessionId, RuntimeError> {
+        validate(path, baud).map_err(RuntimeError::Port)?;
+        let path = path.to_owned();
+        self.start_worker(move |_| {
+            let mut port = open_port(&path, baud).map_err(RuntimeError::Port)?;
+            let target = Target {
+                id,
+                connection: Connection {
+                    device: Device::Serial,
+                    interface: Interface::Console,
+                    transport: Transport::Usart,
+                },
+            };
+            let mut owner = SessionOwner::new(target, Driver::Uncached(Instant::now()));
+            let console = Arc::new(Console {
+                baud,
+                history: Mutex::default(),
+            });
+            owner.session.serial_console = Some(console.clone());
+            Ok((owner.open()?, move || {
+                let mut buffer = [0; SERIAL_CHUNK_BYTES];
+                while owner.session.shared.check_open().is_ok() {
+                    // Bound the time until detach can close an idle port.
+                    match port.read(&mut buffer, Duration::from_millis(10)) {
+                        Ok(0) => continue,
+                        Ok(n) => console
+                            .history
+                            .lock()
+                            .expect("serial history poisoned")
+                            .push(&buffer[..n]),
+                        Err(_) => break,
+                    }
+                }
+                drop(owner);
+            }))
+        })
+    }
+}
+
+impl Session {
+    /// Read retained serial bytes without touching the port. Start at zero
+    /// and advance to the returned offset plus byte count.
+    ///
+    /// # Errors
+    /// The session closed, is not a console, or the cursor is past its tail.
+    pub fn read_serial(&self, cursor: u64) -> Result<ConsoleChunk, Error> {
+        self.shared.check_open()?;
+        let console = self.serial_console.as_ref().ok_or(Error::InvalidMetadata(
+            "a raw serial console session is required",
+        ))?;
+        console
+            .history
+            .lock()
+            .expect("serial history poisoned")
+            .read(cursor, SERIAL_CHUNK_BYTES)
+            .ok_or(Error::InvalidMetadata(
+                "serial cursor past the end of the stream",
+            ))
     }
 }
 

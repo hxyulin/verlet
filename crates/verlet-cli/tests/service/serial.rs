@@ -349,3 +349,81 @@ fn serial_firmware_serves_cli_mcp_and_recording_through_one_port() {
         assert_eq!(json(&["sessions"]), json!([]));
     }
 }
+
+#[test]
+fn raw_serial_console_shares_bytes_with_no_handshake() {
+    use serialport::{SerialPort as _, TTYPort};
+    use std::io::Write as _;
+
+    let (mut cable, host) = TTYPort::pair().unwrap();
+    let path = host.name().unwrap();
+    drop(host);
+    let service = Service::started(&[]);
+    let id = service.success(&["attach", "--serial", &path, "--console"]);
+    let id = id.trim();
+    cable.write_all(b"boot\r\n\x00\xff").unwrap();
+    let map: Value = serde_json::from_str(&service.success(&[
+        "capabilities",
+        "--session",
+        id,
+        "--map",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(map["target"]["interface"], "console");
+    assert_eq!(map["capabilities"], json!([]));
+    assert_eq!(
+        map["actions"],
+        json!([{"action":"read_serial","baud":115200,"status":"available","effects":[],"sharing":"shared","history_bytes":65536,"max_read_bytes":4096}])
+    );
+    let mut mcp = Mcp::start(&service, id);
+    let status = mcp.ok("session_status", json!({}));
+    assert_eq!(status["actions"][0]["access"], "inspect_only");
+    mcp.close();
+    let diag: Value =
+        serde_json::from_str(&service.success(&["diagnostics", "--session", id, "--json"]))
+            .unwrap();
+    assert_eq!(diag["console"]["baud"], 115200);
+    let args = [
+        "console",
+        "--session",
+        id,
+        "--duration-ms",
+        "40",
+        "--format",
+        "raw",
+    ];
+    let raw = service.run(&args);
+    assert!(raw.status.success(), "{raw:?}");
+    assert_eq!(raw.stdout, b"boot\r\n\x00\xff");
+    let rows = lines(&service.success(&[&args[..], &["--jsonl"]].concat()));
+    assert_eq!(rows[0]["offset"], 0);
+    let bytes: Vec<_> = rows
+        .iter()
+        .flat_map(|r| {
+            r["bytes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b.as_u64().unwrap() as u8)
+        })
+        .collect();
+    assert_eq!(bytes, raw.stdout);
+    assert_eq!(cable.bytes_to_read().unwrap(), 0);
+    service.success(&["detach", id]);
+
+    // A private invocation also opens a quiet port without waiting for a reply.
+    assert_eq!(
+        service.success(&[
+            "console",
+            "--serial",
+            &path,
+            "--baud",
+            "57600",
+            "--duration-ms",
+            "25"
+        ]),
+        ""
+    );
+    assert_eq!(cable.bytes_to_read().unwrap(), 0);
+}

@@ -107,16 +107,18 @@ Debug attachment can halt the processor and clear breakpoints.
 
 Read text, raw bytes or `defmt` logs alongside a RAM watch on the same
 probe with the [RTT console](docs/guide.md#read-an-rtt-console). The
-[desktop RTT tab](docs/desktop.md#read-an-rtt-console) can join a CLI session
+[desktop Console tab](docs/desktop.md#read-an-rtt-console) can join a CLI session
 or open the probe directly. Build from this checkout for RTT support.
 
 For a running attachment, `verlet capabilities --session <id> --map` shows
 [signals, consoles, task tracing and diagnostics](docs/guide.md#inspect-a-session-map)
 without starting a reader.
 
-Firmware can also [stream over a serial port](docs/guide.md#connect-over-serial).
-The board supplies the typed catalog. Build from this checkout for serial
-support. The published alpha predates it.
+For a [raw serial console](docs/guide.md#read-a-raw-serial-console), run
+`verlet console --serial /dev/ttyUSB0` or choose **Connect → Serial → Raw console**.
+For [typed signals over serial](docs/guide.md#connect-over-serial), the
+board supplies a catalog through the Verlet runtime. Build from this
+checkout for either mode. The published alpha predates serial support.
 
 ## Documentation
 

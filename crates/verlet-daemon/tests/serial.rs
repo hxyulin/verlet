@@ -655,7 +655,7 @@ fn invalid_serial_requests_fail_closed_on_both_sides_of_the_socket() {
     assert!(client.sessions().unwrap().is_empty());
 }
 
-/// The attach request as a daemon from before serial attachments reads it.
+/// The attach request as a daemon from before raw consoles reads it.
 #[derive(Clone, PartialEq, prost::Message)]
 struct OldRequest {
     #[prost(uint64, tag = "1")]
@@ -674,6 +674,8 @@ struct OldAttach {
     mock: Option<pb::Mock>,
     #[prost(message, optional, tag = "4")]
     swd: Option<pb::Swd>,
+    #[prost(message, optional, tag = "5")]
+    serial: Option<pb::Serial>,
 }
 
 /// A daemon that answers every attach request with `answer`.
@@ -750,7 +752,26 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
     };
     assert_eq!(failure(no_target.clone()), "invalid_request");
 
-    // The old schema sees no target at all in a serial request.
+    // A runtime-only daemon must never send a handshake for a raw console.
+    let missing = no_target.clone();
+    let (stream, daemon) = old_daemon(move |attach| {
+        assert!(attach.mock.is_none() && attach.swd.is_none() && attach.serial.is_none());
+        missing.clone()
+    });
+    let client = Client::over(stream).unwrap();
+    let raw = Attach::SerialConsole {
+        target: "bench".parse().unwrap(),
+        path: "/dev/ttyUSB0".into(),
+        baud: 115200,
+    };
+    assert_eq!(
+        code(client.attach(raw, Access::User, false)),
+        "unsupported_target"
+    );
+    drop(client);
+    assert_eq!(daemon.join().unwrap().len(), 1);
+
+    // A daemon predating serial support sees neither mock nor SWD.
     let (stream, daemon) = old_daemon(move |attach| {
         assert_eq!((&attach.mock, &attach.swd), (&None, &None));
         no_target.clone()

@@ -56,6 +56,7 @@ message Request {
     OpenTrace open_trace = 22;
     Resource read_trace = 23;
     ReadRtt read_rtt = 24;
+    ReadSerial read_serial = 25;
     StartRecording start_recording = 40;
     GetRecordings recordings = 41;
     StopRecording stop_recording = 42;
@@ -76,6 +77,8 @@ message Attach {
     Serial serial = 5;
     // Distinct target so older daemons cannot ignore the requested console.
     RttProbe rtt = 6;
+    // Older daemons must refuse this target instead of sending a runtime handshake.
+    Serial serial_console = 7;
   }
 }
 
@@ -96,13 +99,18 @@ message RttProbe {
   uint64 address = 2;
 }
 
+message ReadSerial {
+  uint64 handle = 1;
+  uint64 cursor = 2;
+}
+
 message ReadRtt {
   uint64 handle = 1;
   uint32 channel = 2;
   uint64 cursor = 3;
 }
 
-message RttChunk {
+message ConsoleChunk {
   uint64 offset = 1;
   bytes data = 2;
 }
@@ -239,7 +247,8 @@ message Reply {
     ProbeDiagnostics diagnostics = 10;
     SessionStatus status = 21;
     verlet.v1.TraceRecords trace = 22;
-    RttChunk rtt = 24;
+    ConsoleChunk rtt = 24;
+    ConsoleChunk serial = 25;
     verlet.v1.Value result = 11;
     CheckedWrite checked = 12;
     Parameter parameter = 13;
@@ -271,6 +280,7 @@ message SessionObservations {
   RttObservations rtt = 1;
   // Present for an attachment with a task trace reader.
   TraceObservations trace = 2;
+  optional uint32 serial_baud = 3;
 }
 
 // Each list holds at most 32 distinct channel indices below 32.

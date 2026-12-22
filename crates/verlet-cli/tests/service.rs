@@ -30,6 +30,8 @@ fn serial_options_are_checked_before_the_service_starts() {
         &["--serial", "unused", "attach", "--baud", "0"],
         &["--serial", "unused", "attach", "--baud", "12000001"],
         &["--serial", "unused", "attach", "--mock"],
+        &["attach", "--console"],
+        &["attach", "--serial", "unused", "--rtt", "--console"],
         &["--serial", "unused", "--chip", "board", "capabilities"],
         &["--serial", "unused", "capabilities", "--catalog"],
         &["--serial", "unused", "sessions"],
@@ -63,6 +65,21 @@ fn serial_options_are_checked_before_the_service_starts() {
         &["--serial", "unused", "probes"],
     ] {
         service.error(&[args, &["--json"]].concat(), 2, "invalid_arguments");
+    }
+    for args in [
+        &["console"][..],
+        &["console", "--serial", "unused", "--chip", "board"],
+        &["console", "--serial", "unused", "--format", "defmt"],
+        &[
+            "console",
+            "--serial",
+            "unused",
+            "--session",
+            "00000000-0000-0000-0000-000000000000-1",
+        ],
+        &["console", "--serial", "unused", "--channel", "0"],
+    ] {
+        service.error(&[args, &["--jsonl"]].concat(), 2, "invalid_arguments");
     }
     assert!(
         verlet_daemon::Client::connect(&verlet_daemon::Endpoint::named(&*service.endpoint))

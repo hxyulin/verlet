@@ -57,6 +57,8 @@ impl SessionOwner {
                 probe: None,
                 #[cfg(feature = "link")]
                 link: None,
+                #[cfg(feature = "serial")]
+                serial_console: None,
                 shared: Shared(Arc::new(ConnectionState {
                     state: Mutex::new(state),
                     schedule: Condvar::new(),

@@ -1,7 +1,8 @@
 //! SEGGER RTT on a 32-bit little-endian target. Only the managed worker
 //! touches the ring. A reader behind the tail gets history without USB I/O.
 
-use std::collections::{BTreeMap, VecDeque};
+use crate::byte_history::History;
+use std::collections::BTreeMap;
 
 use super::{BootCheck, Memory, ProbeMemory, Ram};
 use crate::{Error, Session, SourceError, Value};
@@ -10,18 +11,10 @@ const HEADER: u64 = 24;
 const DESCRIPTOR: u64 = 24;
 const MAX_CHANNELS: u32 = crate::RTT_CHANNEL_LIMIT;
 const TURN: usize = crate::RTT_MAX_DRAIN_BYTES;
+#[cfg(test)]
 const HISTORY: usize = crate::RTT_HISTORY_BYTES;
 
-/// Bytes from one up channel. Offsets count bytes consumed by this
-/// attachment, independent of the target's wrapping read index.
-#[derive(Debug, PartialEq, Eq)]
-pub struct RttChunk {
-    /// First returned byte. A value greater than the requested cursor means
-    /// that the intervening bytes expired from host history.
-    pub offset: u64,
-    /// Empty at the current tail. Pass offset + length on the next poll.
-    pub bytes: Vec<u8>,
-}
+pub use crate::ConsoleChunk as RttChunk;
 
 impl ProbeMemory {
     /// Permit console reads to advance up-channel read offsets at this
@@ -200,8 +193,7 @@ pub(crate) struct RttStreams(BTreeMap<u32, Stream>);
 struct Stream {
     ring: Option<Ring>,
     uncertain: bool,
-    end: u64,
-    history: VecDeque<u8>,
+    history: History,
 }
 
 impl RttStreams {
@@ -213,22 +205,13 @@ impl RttStreams {
         cursor: u64,
     ) -> Result<RttChunk, SourceError> {
         let stream = self.0.entry(channel).or_default();
-        if cursor > stream.end {
-            return Err(invalid("RTT cursor past the end of this channel"));
-        }
-        if cursor == stream.end {
+        if cursor == stream.history.end() {
             stream.drain(session, memory, channel)?;
         }
-        let start = stream.end - stream.history.len() as u64;
-        let offset = cursor.max(start);
-        let bytes = stream
+        stream
             .history
-            .iter()
-            .skip((offset - start) as usize)
-            .take(TURN)
-            .copied()
-            .collect();
-        Ok(RttChunk { offset, bytes })
+            .read(cursor, TURN)
+            .ok_or_else(|| invalid("RTT cursor past the end of this channel"))
     }
 }
 /// What one drain attempt learned about the control block.
@@ -339,10 +322,7 @@ impl Stream {
         memory.write(current.cursor_address, &Value::U32(ring.read as u32))?;
         self.uncertain = false;
         self.ring = Some(ring);
-        self.end += count;
-        let discard = (self.history.len() + bytes.len()).saturating_sub(HISTORY);
-        self.history.drain(..discard);
-        self.history.extend(bytes);
+        self.history.push(&bytes);
         Ok(())
     }
 }

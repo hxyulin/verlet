@@ -350,6 +350,7 @@ pub fn status(session: &verlet_core::Session, trace_busy: bool) -> pb::SessionSt
         firmware: session.firmware_status().map(firmware_status),
         link: session.link_status().map(link_status),
         observations: Some(Box::new(pb::SessionObservations {
+            serial_baud: facts.serial_baud,
             rtt: facts.rtt.map(|rtt| pb::RttObservations {
                 up_count: rtt.up_count(),
                 validated: rtt.validated().collect(),
@@ -407,7 +408,19 @@ fn parse_observations(
     let trace = seen
         .trace
         .map(|trace| TraceAccess::new(trace.supported, trace.busy));
-    Ok(crate::Observations { rtt, trace })
+    let serial_baud = seen.serial_baud;
+    if let Some(baud) = serial_baud {
+        use verlet_core::link::serial::{MAX_BAUD, MIN_BAUD};
+        if !(MIN_BAUD..=MAX_BAUD).contains(&baud) || rtt_enabled || rtt.is_some() || trace.is_some()
+        {
+            return Err(Error::malformed());
+        }
+    }
+    Ok(crate::Observations {
+        rtt,
+        trace,
+        serial_baud,
+    })
 }
 
 #[test]
@@ -415,6 +428,7 @@ fn observations_survive_the_socket_and_reject_unbounded_lists() {
     use verlet_core::{ActionReason, RttAccess, TraceAccess};
 
     let rtt = |up_count, validated: &[u32], blocked: &[u32]| pb::SessionObservations {
+        serial_baud: None,
         rtt: Some(pb::RttObservations {
             up_count,
             validated: validated.to_vec(),
@@ -443,6 +457,7 @@ fn observations_survive_the_socket_and_reject_unbounded_lists() {
     }
 
     let trace = |supported, busy| pb::SessionObservations {
+        serial_baud: None,
         rtt: None,
         trace: Some(pb::TraceObservations { supported, busy }),
     };
@@ -790,6 +805,7 @@ fn a_reply_without_observations_claims_only_what_it_proves() {
     // A current daemon knows that RTT is off and says so.
     let current = parse_session_status(pb::SessionStatus {
         observations: Some(Box::new(pb::SessionObservations {
+            serial_baud: None,
             rtt: Some(pb::RttObservations::default()),
             trace: None,
         })),

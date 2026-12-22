@@ -114,6 +114,17 @@ fn native_serial_connection_validates_before_starting_a_service() {
         d.setup.as_ref().unwrap().serial_target(),
         Ok(verlet_daemon::Attach::Serial { baud: 921600, .. })
     )));
+    assert!(ui.click("serial-console").unwrap());
+    assert!(ui.read(|d| matches!(
+        d.setup.as_ref().unwrap().serial_target(),
+        Ok(verlet_daemon::Attach::SerialConsole { baud: 115200, .. })
+    )));
+    crate::tests::frame(&mut ui, "serial-setup", [840, 600]);
+    assert!(ui.click("serial-runtime").unwrap());
+    assert!(ui.read(|d| matches!(
+        d.setup.as_ref().unwrap().serial_target(),
+        Ok(verlet_daemon::Attach::Serial { baud: 921600, .. })
+    )));
     assert!(ui.click("serial-baud").unwrap());
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("0".into())).unwrap();
@@ -1174,11 +1185,11 @@ fn rtt_attach(req: Request) -> Desk {
     desk
 }
 
-fn wait_rtt(desk: &mut Desk, done: impl Fn(&crate::rtt::Console) -> bool) {
+fn wait_console(desk: &mut Desk, done: impl Fn(&crate::console::Console) -> bool) {
     let start = std::time::Instant::now();
     loop {
-        desk.sync_rtt();
-        let c = desk.active().rtt.as_ref().unwrap();
+        desk.sync_console();
+        let c = desk.active().console.as_ref().unwrap();
         if done(c) {
             return;
         }
@@ -1211,28 +1222,28 @@ fn rtt_address_requires_opt_in_and_matches_the_selected_image() {
 fn rtt_local_console_decodes_defmt_and_replays_hex_on_restart() {
     let mut desk = rtt_desk("rtt-direct");
     let id = desk.active().work.id;
-    let c = desk.active().rtt.as_mut().unwrap();
+    let c = desk.active().console.as_mut().unwrap();
     assert!(!c.running());
     c.channel = "32".into();
-    desk.toggle_rtt();
-    let c = desk.active().rtt.as_mut().unwrap();
+    desk.toggle_console();
+    let c = desk.active().console.as_mut().unwrap();
     assert!(!c.running() && c.error.is_some());
     c.channel = "0".into();
-    desk.toggle_rtt();
-    wait_rtt(&mut desk, |c| c.bytes == 4);
+    desk.toggle_console();
+    wait_console(&mut desk, |c| c.bytes == 4);
     assert_eq!(
-        desk.active().rtt.as_ref().unwrap().copy_text(),
+        desk.active().console.as_ref().unwrap().copy_text(),
         "INFO speed=42\n"
     );
-    desk.toggle_rtt();
-    wait_rtt(&mut desk, |c| !c.running());
-    desk.active().rtt.as_mut().unwrap().format = crate::rtt::Format::Hex;
-    desk.toggle_rtt();
-    wait_rtt(&mut desk, |c| c.bytes == 4);
+    desk.toggle_console();
+    wait_console(&mut desk, |c| !c.running());
+    desk.active().console.as_mut().unwrap().format = crate::console::Format::Hex;
+    desk.toggle_console();
+    wait_console(&mut desk, |c| c.bytes == 4);
     desk.disconnect(id);
-    wait_rtt(&mut desk, |c| !c.running());
+    wait_console(&mut desk, |c| !c.running());
     assert_eq!(
-        desk.active().rtt.as_ref().unwrap().copy_text(),
+        desk.active().console.as_ref().unwrap().copy_text(),
         "00000000  00 2a 7b 00\n"
     );
 }
@@ -1243,6 +1254,99 @@ fn console_row(desk: &mut Desk) -> String {
     let rows = tab.session_map(&actions);
     let row = rows.iter().find(|r| r.entry == Entry::Console).unwrap();
     row.summary.clone()
+}
+
+#[cfg(unix)]
+fn with_serial_console(test: impl FnOnce(Desk, verlet_daemon::Session, &mut serialport::TTYPort)) {
+    use serialport::SerialPort as _;
+    crate::tests::service::with_service(|cli, desktop| {
+        let (mut cable, host) = serialport::TTYPort::pair().unwrap();
+        let path = host.name().unwrap();
+        drop(host);
+        let attached = cli
+            .attach(
+                verlet_daemon::Attach::SerialConsole {
+                    target: "bench".parse().unwrap(),
+                    path,
+                    baud: 115200,
+                },
+                verlet_daemon::Access::User,
+                true,
+            )
+            .unwrap();
+        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(session).unwrap();
+        test(desk, cli.open(attached.id).unwrap(), &mut cable);
+        cli.detach(attached.id).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn serial_console_joins_a_running_capture_and_stop_only_stops_the_view() {
+    use std::io::Write as _;
+    with_serial_console(|mut desk, peer, cable| {
+        assert_eq!(console_row(&mut desk), "Serial · ready");
+        assert!(desk.active().work.nodes.is_empty());
+        assert_eq!(peer.trace().err().unwrap().code(), "trace_unsupported");
+        cable.write_all(b"hello\n").unwrap();
+        desk.toggle_console();
+        wait_console(&mut desk, |c| c.bytes == 6);
+        assert_eq!(
+            desk.active().console.as_ref().unwrap().copy_text(),
+            "hello\n"
+        );
+        desk.toggle_console();
+        wait_console(&mut desk, |c| !c.running());
+        cable.write_all(&[0xff]).unwrap();
+        desk.active().console.as_mut().unwrap().format = crate::console::Format::Hex;
+        desk.toggle_console();
+        wait_console(&mut desk, |c| c.bytes == 7);
+        assert!(
+            desk.active()
+                .console
+                .as_ref()
+                .unwrap()
+                .copy_text()
+                .contains("ff")
+        );
+        assert_eq!(peer.read_serial(0).unwrap().bytes, b"hello\n\xff");
+        desk.toggle_console();
+        wait_console(&mut desk, |c| !c.running());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_raw_serial_console() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    use std::io::Write as _;
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    with_serial_console(|desk, _, cable| {
+        let size = [1180, 780];
+        let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+        ui.painter_mut().fonts_mut().load_system_fonts();
+        ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+        ui.render().unwrap();
+        assert!(ui.element("map-tasks").unwrap().is_none());
+        assert!(ui.click("map-console").unwrap());
+        assert!(ui.element("rtt-channel").unwrap().is_none());
+        let bytes = b"boot complete\r\nready\r\n";
+        cable.write_all(bytes).unwrap();
+        assert!(ui.click("rtt-start").unwrap());
+        let root = ui.entity().clone();
+        ui.runtime().update(|cx| {
+            root.update(cx, |desk, _| {
+                wait_console(desk, |c| c.bytes == bytes.len() as u64)
+            })
+        });
+        ui.render().unwrap();
+        crate::tests::frame(&mut ui, "serial-console", size);
+        assert!(ui.click("rtt-start").unwrap());
+    });
 }
 
 #[test]
@@ -1276,7 +1380,7 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
         // Any look at the control block would have recorded its header.
         assert_eq!(access.up_count(), None);
         assert_eq!(access.channels().count(), 0);
-        let console = tab.rtt.as_ref().unwrap();
+        let console = tab.console.as_ref().unwrap();
         assert_eq!(console.readiness(&actions), Availability::Unknown);
         assert_eq!(console.control(true, &actions), Control::Start);
     }
@@ -1286,8 +1390,8 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
     assert!(offsets(&mut desk).iter().all(|v| *v == Value::U32(0)));
 
     // An explicit read checks its own channel and reports the count.
-    desk.toggle_rtt();
-    wait_rtt(&mut desk, |c| c.bytes == 4);
+    desk.toggle_console();
+    wait_console(&mut desk, |c| c.bytes == 4);
     until(
         &mut desk,
         |w| matches!(w.rows[0].live.events.last(), Some(WatchEvent::Sample(s)) if s.value == Value::U32(4)),
@@ -1306,20 +1410,20 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
     tab.open_entry(Entry::Console);
     tab.open_entry(Entry::Signals);
     assert!(!tab.map.show);
-    assert!(tab.work.charts.document.dock.visible(Panel::Rtt));
-    let console = tab.rtt.as_ref().unwrap();
+    assert!(tab.work.charts.document.dock.visible(Panel::Console));
+    let console = tab.console.as_ref().unwrap();
     assert!(console.running());
     assert_eq!((console.bytes, console.channel.as_str()), (4, "0"));
     assert_eq!(console.control(true, &actions), Control::Stop);
     assert_eq!(console.copy_text(), "INFO speed=42\n");
 
     // The observed count refuses an index that the host itself accepts.
-    desk.toggle_rtt();
-    wait_rtt(&mut desk, |c| !c.running());
-    desk.active().rtt.as_mut().unwrap().channel = "2".into();
+    desk.toggle_console();
+    wait_console(&mut desk, |c| !c.running());
+    desk.active().console.as_mut().unwrap().channel = "2".into();
     assert_eq!(console_row(&mut desk), "RTT up · blocked");
-    desk.toggle_rtt();
-    let console = desk.active().rtt.as_mut().unwrap();
+    desk.toggle_console();
+    let console = desk.active().console.as_mut().unwrap();
     assert!(!console.running());
     assert_eq!(
         console.error.as_deref(),
@@ -1367,7 +1471,7 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
         assert_eq!(access.channel_availability(1), Availability::Available);
         assert_eq!(access.channel_availability(0), Availability::Unknown);
         // The desktop's own reader was never started and holds no cursor.
-        let console = desk.active().rtt.as_ref().unwrap();
+        let console = desk.active().console.as_ref().unwrap();
         assert!(!console.running() && console.bytes == 0);
         desk.disconnect(SessionId::Service(attached.id));
         assert_eq!(console_row(&mut desk), "RTT up · blocked");
@@ -1387,13 +1491,13 @@ fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
-        let c = desk.active().rtt.as_mut().unwrap();
+        let c = desk.active().console.as_mut().unwrap();
         c.channel = "1".into();
-        desk.toggle_rtt();
-        wait_rtt(&mut desk, |c| c.bytes == 3);
-        assert_eq!(desk.active().rtt.as_ref().unwrap().copy_text(), "ok\n");
+        desk.toggle_console();
+        wait_console(&mut desk, |c| c.bytes == 3);
+        assert_eq!(desk.active().console.as_ref().unwrap().copy_text(), "ok\n");
         desk.disconnect(SessionId::Service(attached.id));
-        wait_rtt(&mut desk, |c| !c.running());
+        wait_console(&mut desk, |c| !c.running());
         let other = cli.open(attached.id).unwrap();
         assert_eq!(other.read_rtt(1, 0).unwrap().bytes, b"ok\n");
     });
@@ -1420,12 +1524,12 @@ fn native_rtt_console() {
     assert!(ui.click("rtt-start").unwrap());
     let root = ui.entity().clone();
     ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| wait_rtt(desk, |c| c.bytes == 4)));
+        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
     crate::tests::frame(&mut ui, "rtt", size);
     assert!(ui.click("rtt-freeze").unwrap());
-    assert!(ui.read(|d| d.tabs[0].rtt.as_ref().unwrap().frozen));
+    assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().frozen));
     assert!(ui.click("rtt-clear").unwrap());
-    assert!(ui.read(|d| d.tabs[0].rtt.as_ref().unwrap().copy_text().is_empty()));
+    assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().copy_text().is_empty()));
     assert!(ui.click("rtt-start").unwrap());
 }
 
@@ -1492,11 +1596,11 @@ fn native_session_map() {
         })
     });
     assert!(ui.click("session-map-open").unwrap());
-    assert!(ui.read(|d| d.tabs[0].work.charts.document.dock.visible(Panel::Rtt)));
+    assert!(ui.read(|d| d.tabs[0].work.charts.document.dock.visible(Panel::Console)));
     assert!(!ui.semantics("rtt-start").unwrap().unwrap().disabled);
     assert!(ui.click("rtt-start").unwrap());
     ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| wait_rtt(desk, |c| c.bytes == 4)));
+        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
     ui.render().unwrap();
     assert_eq!(label(&mut ui, "map-console"), "Console, RTT up · reading");
     crate::tests::frame(&mut ui, "session-map-reading", size);
@@ -1505,8 +1609,8 @@ fn native_session_map() {
     assert!(ui.click("rtt-start").unwrap());
     ui.runtime().update(|cx| {
         root.update(cx, |desk, _| {
-            wait_rtt(desk, |c| !c.running());
-            desk.active().rtt.as_mut().unwrap().channel = "2".into();
+            wait_console(desk, |c| !c.running());
+            desk.active().console.as_mut().unwrap().channel = "2".into();
         })
     });
     crate::tests::frame(&mut ui, "session-map-blocked", size);
@@ -1520,7 +1624,7 @@ fn native_session_map() {
     crate::tests::frame(&mut ui, "session-map-light", size);
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.click("rtt-start").unwrap();
-    assert!(ui.read(|d| !d.tabs[0].rtt.as_ref().unwrap().running()));
+    assert!(ui.read(|d| !d.tabs[0].console.as_ref().unwrap().running()));
 
     // The probe row leads to the transfer counters.
     assert!(ui.click("map-probe").unwrap());
@@ -1570,8 +1674,8 @@ fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
                 .visible(crate::docking::Panel::Watches)
         );
         until(&mut desk, |w| w.rows[0].live.total > 0);
-        desk.toggle_rtt();
-        wait_rtt(&mut desk, |c| c.bytes == 4);
+        desk.toggle_console();
+        wait_console(&mut desk, |c| c.bytes == 4);
         until(&mut desk, |w| {
             w.rows[0]
                 .live
@@ -1579,10 +1683,10 @@ fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
                 .iter()
                 .any(|e| matches!(e, WatchEvent::Sample(s) if s.value == Value::U32(4)))
         });
-        desk.toggle_rtt();
-        wait_rtt(&mut desk, |c| !c.running());
+        desk.toggle_console();
+        wait_console(&mut desk, |c| !c.running());
         assert_eq!(
-            desk.active().rtt.as_ref().unwrap().copy_text(),
+            desk.active().console.as_ref().unwrap().copy_text(),
             "INFO speed=42\n"
         );
     });

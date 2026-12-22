@@ -60,8 +60,11 @@ impl Setup {
                             choice(
                                 index,
                                 format!(
-                                    "{} · {} · #{}",
-                                    s.target.id, s.target.connection.transport, s.id.number
+                                    "{} · {} · {} · #{}",
+                                    s.target.id,
+                                    s.target.connection.transport,
+                                    s.target.connection.interface,
+                                    s.id.number
                                 ),
                             )
                         }))
@@ -96,7 +99,20 @@ impl Setup {
         } else {
             "/dev/ttyUSB0"
         };
-        let mut form = column().fill_width().gap(10.).child(
+        let mut modes = line().gap(4.);
+        for (name, key, raw) in [
+            ("Verlet runtime", "serial-runtime", false),
+            ("Raw console", "serial-console", true),
+        ] {
+            modes = modes.child(toggle(name, self.serial_console == raw).key(key).on_click(
+                cx.listener(move |app, _, _| {
+                    let setup = app.setup.as_mut().unwrap();
+                    setup.serial_console = raw;
+                    setup.error = None;
+                }),
+            ));
+        }
+        let mut form = column().fill_width().gap(10.).child(modes).child(
             line()
                 .fill_width()
                 .gap(8.)
@@ -114,8 +130,14 @@ impl Setup {
                         cx,
                         "serial-baud",
                         "Serial baud rate",
-                        |s| &mut s.baud,
-                        &self.baud,
+                        |s| {
+                            if s.serial_console {
+                                &mut s.console_baud
+                            } else {
+                                &mut s.runtime_baud
+                            }
+                        },
+                        self.baud(),
                     )
                     .width(100.),
                 ),
@@ -127,7 +149,11 @@ impl Setup {
             line()
                 .key("serial-actions")
                 .fill_width()
-                .child(small("Read-only · Private service"))
+                .child(small(if self.serial_console {
+                    "Receive only · No handshake"
+                } else {
+                    "Sends a Verlet runtime handshake"
+                }))
                 .child(spacer())
                 .child(
                     button("Connect")

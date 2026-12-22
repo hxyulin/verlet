@@ -73,7 +73,7 @@ impl Reader {
     fn run(
         &self,
         session: Session,
-        channel: u32,
+        channel: Option<u32>,
         format: Format,
         table: Option<Arc<Table>>,
         wake: &impl Fn(),
@@ -84,10 +84,10 @@ impl Reader {
         let mut dirty = false;
         let mut published = None::<Instant>;
         while !self.stop.load(Ordering::Acquire) {
-            let chunk = session.read_rtt(channel, cursor)?;
+            let chunk = session.read_console(channel, cursor)?;
             if cursor != 0 && chunk.offset != cursor {
                 return Err(format!(
-                    "RTT history overrun. Lost {} bytes.",
+                    "Console history overrun. Lost {} bytes.",
                     chunk.offset - cursor
                 ));
             }
@@ -146,8 +146,14 @@ impl Reader {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Source {
+    Rtt { address: u64 },
+    Serial { baud: u32 },
+}
+
 pub struct Console {
-    pub address: u64,
+    pub source: Source,
     pub channel: String,
     pub format: Format,
     pub table: Option<Arc<Table>>,
@@ -171,9 +177,17 @@ impl Console {
         expected: Option<verlet_core::Identity>,
     ) -> Self {
         let image = image.filter(|i| i.check_rtt(address, expected).is_ok());
+        Self::from_source(Source::Rtt { address }, image)
+    }
+
+    pub fn serial(baud: u32) -> Self {
+        Self::from_source(Source::Serial { baud }, None)
+    }
+
+    fn from_source(source: Source, image: Option<&Image>) -> Self {
         let table = image.and_then(|i| i.defmt.as_ref().ok()?.clone());
         Self {
-            address,
+            source,
             channel: "0".into(),
             format: if table.is_some() {
                 Format::Defmt
@@ -207,7 +221,10 @@ impl Console {
         if self.running() {
             return Ok(());
         }
-        let channel = self.selected()?;
+        let channel = match self.source {
+            Source::Rtt { .. } => Some(self.selected()?),
+            Source::Serial { .. } => None,
+        };
         let format = self.format;
         let table = if format == Format::Defmt {
             Some(
@@ -221,7 +238,7 @@ impl Console {
         let reader = Arc::new(Reader::default());
         let worker = reader.clone();
         std::thread::Builder::new()
-            .name("verlet-rtt".into())
+            .name("verlet-console".into())
             .spawn(move || {
                 let update = || {
                     if let Some(wake) = &wake {
@@ -305,11 +322,11 @@ impl Drop for Console {
 }
 
 impl Desk {
-    pub fn toggle_rtt(&mut self) {
+    pub fn toggle_console(&mut self) {
         let wake = self.inspect_wake.clone();
         let tab = self.active();
         let actions = tab.work.session.actions();
-        if let Some(console) = &mut tab.rtt {
+        if let Some(console) = &mut tab.console {
             // The owner checks the channel again on every read.
             match console.control(tab.connected, &actions) {
                 Control::Stop => console.stop(),
@@ -323,9 +340,9 @@ impl Desk {
         }
     }
 
-    pub fn sync_rtt(&mut self) {
+    pub fn sync_console(&mut self) {
         for tab in &mut self.tabs {
-            if let Some(console) = &mut tab.rtt {
+            if let Some(console) = &mut tab.console {
                 if !tab.connected {
                     console.stop();
                 }
@@ -334,10 +351,12 @@ impl Desk {
         }
     }
 
-    pub fn pick_rtt_elf(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn pick_console_elf(&mut self, cx: &mut rxui::Context<'_, Self>) {
         let tab = self.active();
         let view = tab.work.charts.document.view_id;
-        let Some(console) = &mut tab.rtt else { return };
+        let Some(console) = &mut tab.console else {
+            return;
+        };
         let picker = cx.pick_file(
             rxui::FileDialog::new().title("Open defmt ELF"),
             move |app, result, cx| {
@@ -348,7 +367,9 @@ impl Desk {
                 else {
                     return;
                 };
-                let Some(console) = &mut tab.rtt else { return };
+                let Some(console) = &mut tab.console else {
+                    return;
+                };
                 console.picker = None;
                 let path = match result {
                     Ok(Some(path)) => path,
@@ -358,12 +379,14 @@ impl Desk {
                         return;
                     }
                 };
-                let address = console.address;
+                let source = console.source;
                 let expected = tab.work.session.firmware_status().map(|s| s.expected);
                 console.loading = Some(cx.spawn_blocking(
                     move || {
                         let image = Image::indexed(path)?;
-                        image.check_rtt(address, expected)?;
+                        if let Source::Rtt { address } = source {
+                            image.check_rtt(address, expected)?;
+                        }
                         let name = image.label();
                         let table = image.defmt?.ok_or("No defmt table in this ELF")?;
                         Ok((name, table))
@@ -373,7 +396,7 @@ impl Desk {
                             .tabs
                             .iter_mut()
                             .find(|t| t.work.charts.document.view_id == view)
-                            .and_then(|t| t.rtt.as_mut())
+                            .and_then(|t| t.console.as_mut())
                         else {
                             return;
                         };

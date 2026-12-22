@@ -46,6 +46,7 @@ arguments, result, sharing rule and possible effects.
 | Action | When to include it | What execution does |
 | --- | --- | --- |
 | `read_rtt_up` | An SWD attachment that can report RTT configuration | Reads bytes by channel and cursor. Readers share 64 KiB of host history per active channel. A tail request can drain up to 512 bytes and advance the target's read offset. |
+| `read_serial` | A raw serial console attachment | Reports the baud rate and reads up to 4096 bytes by cursor from the shared 64 KiB history. The owner receives independently of reader requests. |
 | `start_task_trace` | A serial runtime attachment with a trace reader API | Reserves the single daemon reader. Reading consumes structured task records. The first device reply establishes profiler support. |
 | `inspect_probe` | Probe diagnostics are present | Shows the owner's clock and transfer counters. |
 | `inspect_link` | Runtime link status is present | Shows the negotiated limits and link counters. |
@@ -201,5 +202,5 @@ rules.
 
 ## Scope
 
-The map runs on the host and needs no firmware changes. Raw serial console
-mode, RTT down-channel writes, console recording and SWO remain future work.
+The map runs on the host and needs no firmware changes. Serial
+transmit, RTT down-channel writes, console recording and SWO remain future work.

@@ -222,6 +222,11 @@ pub(crate) fn action_json(action: &SessionAction) -> Json {
     if let Some(sharing) = action.sharing() {
         row["sharing"] = json!(sharing.to_string());
     }
+    if let SessionAction::ReadSerial { baud, .. } = action {
+        row["baud"] = json!(baud);
+        row["history_bytes"] = json!(verlet_core::CONSOLE_HISTORY_BYTES);
+        row["max_read_bytes"] = json!(verlet_core::SERIAL_CHUNK_BYTES);
+    }
     if let SessionAction::ReadRttUp(rtt) = action {
         row["channel_limit"] = json!(verlet_core::RTT_CHANNEL_LIMIT);
         row["history_bytes"] = json!(verlet_core::RTT_HISTORY_BYTES);
@@ -285,6 +290,9 @@ pub(crate) fn write_map(
             write!(out, "  {}", reason.explanation())?;
         }
         writeln!(out)?;
+        if let SessionAction::ReadSerial { baud, .. } = action {
+            writeln!(out, "    {baud} baud  ·  8N1  ·  receive only")?;
+        }
         let SessionAction::ReadRttUp(rtt) = action else {
             continue;
         };
@@ -874,6 +882,7 @@ mod tests {
             probe: true,
             link: true,
             firmware: Some(true),
+            serial_baud: None,
             closed: false,
         };
         let rows =

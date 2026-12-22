@@ -3,13 +3,13 @@
 #[cfg(any(feature = "mock", test))]
 use verlet_core::demo;
 mod capture;
+mod console;
 mod desktop;
 mod hardware;
 mod mcp;
 mod operations;
 mod output;
 mod peripherals;
-mod rtt;
 mod serve;
 mod serve_assets;
 mod service;
@@ -46,10 +46,10 @@ struct Cli {
     target: Option<TargetId>,
     #[command(flatten)]
     hardware: hardware::Hardware,
-    /// Read the firmware catalog over a serial port without a probe or ELF
+    /// Use a serial port for the firmware runtime or a receive-only console
     #[arg(long, global = true, value_name = "PORT")]
     serial: Option<String>,
-    /// Serial baud rate (default 921600)
+    /// Serial baud rate (default 115200 for console, 921600 for runtime)
     #[arg(long, global = true, value_name = "RATE", value_parser = parse_baud)]
     baud: Option<u32>,
     /// Use the built-in sim-1 demo or attach the pi-demo controller
@@ -134,6 +134,9 @@ enum Command {
     },
     /// Attach a target in the shared service and print its session ID
     Attach {
+        /// Receive raw serial bytes without sending a firmware handshake
+        #[arg(long, requires = "serial", conflicts_with = "rtt")]
+        console: bool,
         /// Allow RTT up-channel reads to advance target read offsets
         #[arg(long)]
         rtt: bool,
@@ -145,7 +148,9 @@ enum Command {
         json: bool,
     },
     /// Stream an RTT up channel over SWD (advances its read offset in target RAM)
-    Rtt(rtt::Console),
+    Rtt(console::Rtt),
+    /// Receive raw serial logs from --serial PORT or a session opened with attach --console
+    Console(console::Stream),
     /// Close a session of the shared service for every client
     Detach {
         /// Session ID from `verlet attach` or `verlet sessions`
@@ -351,6 +356,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 enum CliError {
     Edit(&'static str, String),
     Rtt(String),
+    Console(String),
     Parameter(Box<verlet_inspect::ParameterReply>),
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
@@ -404,6 +410,7 @@ impl CliError {
         match self {
             Self::Edit(code, _) => code,
             Self::Rtt(_) => "rtt_error",
+            Self::Console(_) => "console_error",
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
@@ -424,7 +431,9 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edit(_, message) | Self::Rtt(message) => f.write_str(message),
+            Self::Edit(_, message) | Self::Rtt(message) | Self::Console(message) => {
+                f.write_str(message)
+            }
             Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
@@ -538,11 +547,14 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+    if let Command::Console(args) = &cli.command {
+        return console::serial(cli, args, out);
+    }
     if matches!(
         cli.command,
         Command::Rtt(_) | Command::Attach { rtt: true, .. }
     ) {
-        return rtt::run(cli, out);
+        return console::rtt(cli, out);
     }
     // A chip description is local data. Answer before any device, port or
     // service code can run.
@@ -1021,6 +1033,7 @@ fn run_live(
         }
         Command::Attach { .. }
         | Command::Rtt(_)
+        | Command::Console(_)
         | Command::AddSignals { .. }
         | Command::Detach { .. }
         | Command::Sessions { .. }

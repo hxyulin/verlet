@@ -50,6 +50,15 @@ pub enum Attach {
     Identified(Swd, verlet_core::Identity),
     /// Exposed operations from a resolved firmware SDK catalog.
     Sdk(Swd<verlet_core::probe::SdkSignal>),
+    /// Exclusive receive-only serial port. No firmware protocol is sent.
+    SerialConsole {
+        /// Name shown in discovery.
+        target: TargetId,
+        /// Device path on the daemon host.
+        path: String,
+        /// 8N1 line rate in baud.
+        baud: u32,
+    },
     /// The firmware runtime behind a serial port of the daemon host. The
     /// board supplies the catalog, so this needs no ELF and no probe. The
     /// daemon opens the port for this attachment alone, at 8 data bits, no
@@ -560,7 +569,11 @@ impl Client {
         keep: bool,
         rtt: Option<u64>,
     ) -> Result<Attached, Error> {
-        let serial = matches!(target, Attach::Serial { .. });
+        let serial = match target {
+            Attach::Serial { .. } => Some(verlet_core::Interface::Runtime),
+            Attach::SerialConsole { .. } => Some(verlet_core::Interface::Console),
+            _ => None,
+        };
         let target = match target {
             Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
                 name: "pi-demo".into(),
@@ -579,15 +592,20 @@ impl Client {
             Attach::Sdk(s) => {
                 pb::attach::Target::Swd(convert::swd(&s, vec![], convert::sdk_signals(&s.signals)))
             }
-            Attach::Serial { target, path, baud } => {
-                let serial = pb::Serial {
+            Attach::Serial { target, path, baud }
+            | Attach::SerialConsole { target, path, baud } => {
+                let port = pb::Serial {
                     target: target.to_string(),
                     path,
                     baud,
                 };
                 // Refuse here what the daemon would refuse, before it starts.
-                convert::serial(&serial)?;
-                pb::attach::Target::Serial(serial)
+                convert::serial(&port)?;
+                if serial == Some(verlet_core::Interface::Console) {
+                    pb::attach::Target::SerialConsole(port)
+                } else {
+                    pb::attach::Target::Serial(port)
+                }
             }
         };
         let target = if let Some(address) = rtt {
@@ -619,7 +637,9 @@ impl Client {
             }
             // A daemon from before serial attachments decodes no target.
             Err(e)
-                if serial && e.code() == "invalid_request" && e.message() == "missing target" =>
+                if serial.is_some()
+                    && e.code() == "invalid_request"
+                    && e.message() == "missing target" =>
             {
                 return Err(self.no_serial());
             }
@@ -634,7 +654,10 @@ impl Client {
             target: convert::parse_target(attached.target)?,
         };
         // Never hand out a session that reached the board another way.
-        if serial && attached.target.connection.device != verlet_core::Device::Serial {
+        if let Some(interface) = serial
+            && (attached.target.connection.device != verlet_core::Device::Serial
+                || attached.target.connection.interface != interface)
+        {
             let _ = self.detach(attached.id);
             return Err(self.no_serial());
         }
@@ -645,7 +668,7 @@ impl Client {
         Error::new(
             "unsupported_target",
             format!(
-                "the running daemon is build {} and cannot attach a serial port. Stop it and retry",
+                "the running daemon is build {} and cannot attach the requested serial interface. Stop it and retry",
                 self.inner.build
             ),
         )
@@ -808,6 +831,8 @@ pub struct SessionStatus {
 /// Owner facts for the session map that the other status fields lack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Observations {
+    /// Baud when the worker owns a receive-only port.
+    pub serial_baud: Option<u32>,
     /// Present for an SWD attachment, whether or not RTT is enabled.
     pub rtt: Option<verlet_core::RttAccess>,
     /// Present for an attachment with a task trace reader.
@@ -830,10 +855,13 @@ impl SessionStatus {
                 self.rtt_address
                     .filter(|_| route.transport == Transport::Swd)
                     .map(|_| RttAccess::unchecked()),
-                (route.device == Device::Serial).then(TraceAccess::default),
+                (route.device == Device::Serial
+                    && route.interface == verlet_core::Interface::Runtime)
+                    .then(TraceAccess::default),
             ),
         };
         let mut facts = SessionFacts {
+            serial_baud: self.observations.as_ref().and_then(|o| o.serial_baud),
             rtt,
             trace,
             probe: self.probe.is_some(),
@@ -953,13 +981,36 @@ impl Session {
         let reply::Body::Rtt(chunk) = self.inner.call(request::Body::ReadRtt(req))? else {
             return Err(Error::malformed());
         };
+        Self::console_chunk(chunk, cursor, verlet_core::RTT_MAX_DRAIN_BYTES)
+    }
+
+    /// Read the serial console history from an absolute byte cursor.
+    ///
+    /// # Errors
+    /// Reports an incorrect session type, future cursor or closed connection.
+    pub fn read_serial(&self, cursor: u64) -> Result<verlet_core::ConsoleChunk, Error> {
+        let req = pb::ReadSerial {
+            handle: self.handle,
+            cursor,
+        };
+        let reply::Body::Serial(chunk) = self.inner.call(request::Body::ReadSerial(req))? else {
+            return Err(Error::malformed());
+        };
+        Self::console_chunk(chunk, cursor, verlet_core::SERIAL_CHUNK_BYTES)
+    }
+
+    fn console_chunk(
+        chunk: pb::ConsoleChunk,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<verlet_core::ConsoleChunk, Error> {
         if chunk.offset < cursor
-            || chunk.data.len() > 512
+            || chunk.data.len() > limit
             || chunk.offset.checked_add(chunk.data.len() as u64).is_none()
         {
             return Err(Error::malformed());
         }
-        Ok(verlet_core::probe::RttChunk {
+        Ok(verlet_core::ConsoleChunk {
             offset: chunk.offset,
             bytes: chunk.data,
         })

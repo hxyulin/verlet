@@ -9,7 +9,8 @@ pub enum Panel {
     Browser,
     Analysis,
     Watches,
-    Rtt,
+    #[serde(alias = "rtt")]
+    Console,
 }
 
 impl Panel {
@@ -18,7 +19,7 @@ impl Panel {
             Self::Browser => "Browser",
             Self::Analysis => "Analysis",
             Self::Watches => "Watches",
-            Self::Rtt => "RTT",
+            Self::Console => "Console",
         }
     }
 
@@ -27,7 +28,7 @@ impl Panel {
     }
 
     pub fn from_key(key: &Key) -> Self {
-        [Self::Browser, Self::Analysis, Self::Watches, Self::Rtt]
+        [Self::Browser, Self::Analysis, Self::Watches, Self::Console]
             .into_iter()
             .find(|panel| matches!(key, Key::String(name) if name.as_ref() == panel.title()))
             .expect("dock keys come from Panel")
@@ -89,14 +90,14 @@ impl Panels {
     }
 
     pub fn reset(&mut self) {
-        let rtt = self.tree.group_for(&Panel::Rtt.key()).is_some();
+        let console = self.tree.group_for(&Panel::Console.key()).is_some();
         *self = Self::new(self.mode);
-        self.set_rtt(rtt, false);
+        self.set_console(console, false);
     }
 
     // Restoring a panel position never authorizes an RTT cursor write.
-    pub fn set_rtt(&mut self, enabled: bool, console_only: bool) {
-        let key = Panel::Rtt.key();
+    pub fn set_console(&mut self, enabled: bool, console_only: bool) {
+        let key = Panel::Console.key();
         if !enabled {
             self.tree.remove(&key);
             return;
@@ -112,9 +113,9 @@ impl Panels {
             let tabs = self.tree.node(group).unwrap().tabs().unwrap();
             self.tree
                 .insert(group, tabs.panels().len(), key)
-                .expect("new RTT tab");
+                .expect("new console tab");
             if console_only {
-                self.show(Panel::Rtt);
+                self.show(Panel::Console);
             }
         }
     }
@@ -319,7 +320,7 @@ impl Saved {
         tree.group_for(&Panel::Analysis.key())?;
         let browser = tree.group_for(&Panel::Browser.key())?;
         if tree.group_for(&Panel::Watches.key()).is_some() != (mode == Mode::Live)
-            || mode == Mode::Replay && tree.group_for(&Panel::Rtt.key()).is_some()
+            || mode == Mode::Replay && tree.group_for(&Panel::Console.key()).is_some()
             || self.collapsed && tree.node(browser)?.tabs()?.panels().len() != 1
         {
             return None;
@@ -341,17 +342,17 @@ mod tests {
     #[test]
     fn rtt_position_survives_save_but_requires_an_enabled_session() {
         let mut live = Panels::default();
-        live.set_rtt(true, false);
+        live.set_console(true, false);
         assert!(live.visible(Panel::Watches));
-        live.show(Panel::Rtt);
+        live.show(Panel::Console);
         let mut data = toml::Table::new();
         live.save(&mut data).unwrap();
         let mut restored = Panels::load(Mode::Live, &data);
-        restored.set_rtt(true, false);
-        assert!(restored.visible(Panel::Rtt));
+        restored.set_console(true, false);
+        assert!(restored.visible(Panel::Console));
         restored.reset();
-        assert!(restored.tree.group_for(&Panel::Rtt.key()).is_some());
-        restored.set_rtt(false, false);
+        assert!(restored.tree.group_for(&Panel::Console.key()).is_some());
+        restored.set_console(false, false);
         assert_eq!(restored.snapshot(), Panels::default().snapshot());
         assert!(live.snapshot().restore(Mode::Replay).is_none());
     }

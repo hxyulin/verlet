@@ -3,8 +3,8 @@
 //! the view can ask every frame.
 use crate::{
     Session, Tab,
+    console::{Console, Format, Source},
     docking::Panel,
-    rtt::{Console, Format},
     tasks::Trace,
 };
 use verlet_core::{Availability, RTT_CHANNEL_LIMIT, RttAccess, SessionAction};
@@ -29,6 +29,13 @@ impl Actions {
 
     pub fn has(&self, entry: Entry) -> bool {
         self.get(entry).is_some()
+    }
+
+    pub fn serial_baud(&self) -> Option<u32> {
+        match self.get(Entry::Console)? {
+            SessionAction::ReadSerial { baud, .. } => Some(*baud),
+            _ => None,
+        }
     }
 
     pub fn rtt(&self) -> Option<&RttAccess> {
@@ -66,7 +73,7 @@ impl Entry {
     /// A newer owner can report an action that this desktop has no row for.
     fn of(action: &SessionAction) -> Option<Self> {
         Some(match action {
-            SessionAction::ReadRttUp(_) => Self::Console,
+            SessionAction::ReadRttUp(_) | SessionAction::ReadSerial { .. } => Self::Console,
             SessionAction::StartTaskTrace(_) => Self::Tasks,
             SessionAction::InspectProbe => Self::Probe,
             SessionAction::InspectLink => Self::Link,
@@ -155,6 +162,9 @@ impl Console {
     /// What the owner knows about the channel in the input. An older daemon
     /// reports an address without observations. Its channels stay unchecked.
     pub fn readiness(&self, actions: &Actions) -> Availability {
+        if matches!(self.source, Source::Serial { .. }) {
+            return actions.readiness(Entry::Console);
+        }
         match (self.selected(), actions.rtt()) {
             (Ok(channel), Some(access)) => access.channel_availability(channel),
             _ => Availability::Unknown,
@@ -162,7 +172,11 @@ impl Console {
     }
 
     pub fn control(&self, connected: bool, actions: &Actions) -> Control {
-        let inputs = self.selected().and_then(|_| {
+        let inputs = match self.source {
+            Source::Rtt { .. } => self.selected().map(|_| ()),
+            Source::Serial { .. } => Ok(()),
+        }
+        .and_then(|_| {
             if self.loading.is_some() || self.picker.is_some() {
                 Err("Wait for the ELF to load".into())
             } else if self.format == Format::Defmt && self.table.is_none() {
@@ -264,7 +278,7 @@ impl Tab {
         if actions.has(Entry::Console) {
             // Without a control block address there is no console to open,
             // only the owner's refusal to show.
-            let (state, tone) = match &self.rtt {
+            let (state, tone) = match &self.console {
                 Some(console) => match console.control(self.connected, actions) {
                     Control::Stop => ("reading", Tone::Good),
                     Control::Start => match console.readiness(actions) {
@@ -275,7 +289,12 @@ impl Tab {
                 },
                 None => ("blocked", Tone::Warn),
             };
-            rows.push(row(Entry::Console, format!("RTT up · {state}"), tone));
+            let source = if actions.serial_baud().is_some() {
+                "Serial"
+            } else {
+                "RTT up"
+            };
+            rows.push(row(Entry::Console, format!("{source} · {state}"), tone));
         }
         if actions.has(Entry::Tasks) {
             let (summary, tone) = match self.trace_control(actions) {
@@ -338,10 +357,17 @@ impl Tab {
                 ));
                 detail.open = Some("Open parameters");
             }
-            Entry::Console => match &self.rtt {
+            Entry::Console => match &self.console {
                 Some(console) => {
                     let control = console.control(self.connected, actions);
-                    if let Ok(channel) = console.selected() {
+                    if let Source::Serial { baud } = console.source {
+                        detail
+                            .lines
+                            .push(format!("{baud} baud · 8N1 · Receive only"));
+                        detail.lines.push(
+                            "The session keeps receiving while this reader is stopped.".into(),
+                        );
+                    } else if let Ok(channel) = console.selected() {
                         detail.lines.extend(match &control {
                             Control::Stop => Some(format!("Reading channel {channel}.")),
                             Control::Blocked(_) => None,
@@ -354,7 +380,7 @@ impl Tab {
                         });
                     }
                     detail.refusal = control.blocked().map(str::to_owned);
-                    if detail.refusal.is_none() {
+                    if detail.refusal.is_none() && matches!(console.source, Source::Rtt { .. }) {
                         if let Some(n) = actions.rtt().and_then(RttAccess::up_count) {
                             detail.lines.push(count(n.into(), "up channel"));
                         }
@@ -363,7 +389,7 @@ impl Tab {
                                 .into(),
                         );
                     }
-                    if !self.work.charts.document.dock.visible(Panel::Rtt) {
+                    if !self.work.charts.document.dock.visible(Panel::Console) {
                         detail.open = Some("Open console");
                     }
                 }
@@ -449,8 +475,8 @@ impl Tab {
                 self.parameters.show = entry == Entry::Parameters;
             }
             Entry::Console => {
-                if self.rtt.is_some() {
-                    self.work.charts.document.dock.show(Panel::Rtt);
+                if self.console.is_some() {
+                    self.work.charts.document.dock.show(Panel::Console);
                 }
             }
             Entry::Tasks => {

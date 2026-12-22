@@ -83,6 +83,7 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::OpenTrace(_)
             | B::ReadTrace(_)
             | B::ReadRtt(_)
+            | B::ReadSerial(_)
             | B::AddProbeSignals(_)
             | B::Write(_)
             | B::Invoke(_)
@@ -248,6 +249,7 @@ mod tests {
             B::OpenTrace(pb::OpenTrace { handle: 4 }),
             B::ReadTrace(pb::Resource { id: 1 }),
             B::ReadRtt(pb::ReadRtt::default()),
+            B::ReadSerial(pb::ReadSerial::default()),
             B::AddProbeSignals(pb::AddProbeSignals::default()),
             B::Write(call.clone()),
             B::Invoke(call.clone()),

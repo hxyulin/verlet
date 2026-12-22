@@ -33,18 +33,18 @@ example, a session can have an empty catalog and still provide RTT logs.
 | --- | --- | --- |
 | Signals and parameters | Probe memory, serial runtime or mock, depending on the operation | `Session::discovery()` lists descriptors and bindings. Check read, subscribe and write separately. |
 | [RTT console](desktop.md#read-an-rtt-console) | Probe → SWD → RTT up channel | `read_rtt_up` reports opt-in and channel readiness. The first read checks the channel and can advance its read offset in RAM. |
+| [Raw console](desktop.md#read-a-raw-serial-console) | Serial → UART adapter or USB CDC port | `read_serial` reads retained bytes by cursor. The owner receives continuously. |
 | [Task trace](desktop.md#inspect-tasks) | Serial → Verlet runtime | The first trace request checks profiler support. The daemon allows one reader per session. |
 | [Probe diagnostics](probe-rs.md) | Probe → SWD | Session status reports transfer statistics and the probe clock. |
 | [Serial diagnostics](guide.md#connect-over-serial) | Serial → Verlet runtime | Session status reports the negotiated link and counters. |
 
-RTT is the only console today. The worker keeps one byte history per up
-channel. Readers choose text, hex or `defmt` independently. Only `defmt`
-needs a matching ELF to decode the bytes.
+The owner keeps one byte history per RTT up channel or raw serial port.
+Readers choose text, hex or `defmt` independently. Only `defmt` needs a
+matching ELF to decode the bytes.
 
-USART can carry different protocols. **Connect → Serial** sends binary
-Verlet requests, so it needs a port running the firmware runtime. A future
-raw serial console should open in receive mode without sending a handshake.
-Give one session owner exclusive access to the port in either mode.
+**Connect → Serial** offers two modes. **Verlet runtime** sends binary
+requests for the firmware catalog and typed data. **Raw console** receives
+bytes without a handshake. One session owns the port in either mode.
 
 ## One tree, multiple bindings
 
@@ -53,7 +53,7 @@ path, a schema and operations. A binding says how to perform one operation, what
 and which source declared it. The same ID can have several bindings. Matching labels alone
 never establish equivalence.
 
-This design example includes proposed serial console and SWO support.
+This design example includes proposed SWO support.
 
 ```text
 stm32h723

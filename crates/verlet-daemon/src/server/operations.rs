@@ -184,7 +184,7 @@ impl Conn {
 
     pub(super) fn open_trace(&self, handle: u64) -> Result<reply::Body, Error> {
         let session = self.session(handle)?;
-        if session.target().connection.device != verlet_core::Device::Serial {
+        if session.target().connection.interface != verlet_core::Interface::Runtime {
             return Err(verlet_core::Error::TraceUnsupported.into());
         }
         let core = session.id().expect("managed session");

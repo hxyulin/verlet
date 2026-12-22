@@ -58,6 +58,7 @@ part of the [hardware plan](#implementation-order).
 | Session binding | `verlet_core::link::attach` | Done. Each exposed ID gets a `runtime` binding with the target clock |
 | CLI, desktop, daemon, MCAP | [Serial guide](guide.md#connect-over-serial) | One daemon session owns the port |
 | `verlet-embassy` | [Crate example](../crates/verlet-embassy/src/lib.rs) | USART task with split async receive and transmit |
+| Raw serial console | [CLI and daemon](guide.md#read-a-raw-serial-console), [desktop](desktop.md#read-a-raw-serial-console) | Receive-only UART or USB CDC serial port. No firmware runtime required |
 | RTT console | [CLI and daemon](guide.md#read-an-rtt-console), [desktop](desktop.md#read-an-rtt-console) | Up channels, text, raw bytes and defmt |
 | USB, bidirectional RTT runtime, CAN adapter | | Not implemented |
 
@@ -1155,6 +1156,15 @@ Run on the H723 bench image first, then on a Fleet board.
    [SWD block read could not guarantee](swd-performance.md#timing-and-consistency).
 6. **Reset.** Reset the board during a watch on each transport.
 7. **Stage 2.** Tune one gain over USART while a probe watches the slot.
+
+#### Raw serial console testing backlog
+
+- [ ] Send numbered lines through a UART adapter at 115200 and 921600 baud.
+  [Attach a raw console](guide.md#read-a-raw-serial-console), join from the
+  desktop and compare both readers with the source. Check the host TX pin
+  for unexpected bytes and note any reset on open.
+- [ ] Repeat with a USB CDC port. Unplug during capture and reconnect.
+  Verify a fresh attachment starts with an empty host history.
 
 #### UART task trace testing backlog
 

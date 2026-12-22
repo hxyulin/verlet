@@ -132,6 +132,7 @@ fn map_lists_the_catalog_then_the_actions_the_owner_reports() {
         probe: true,
         link: true,
         firmware: Some(true),
+        serial_baud: None,
         closed: false,
     });
     assert_eq!(

@@ -236,3 +236,64 @@ fn invalid_ports_and_rates_publish_nothing() {
     }
     assert!(retired(&runtime));
 }
+
+#[test]
+fn raw_console_has_one_receiver_and_never_negotiates_a_link() {
+    use serialport::{SerialPort as _, TTYPort};
+    use std::io::Write as _;
+    use verlet_core::{CONSOLE_HISTORY_BYTES, SessionAction};
+
+    let (mut cable, host) = TTYPort::pair().unwrap();
+    let path = host.name().unwrap();
+    drop(host);
+    let runtime = Runtime::new();
+    let open = || runtime.attach_serial_console("logs".parse().unwrap(), &path, 115200);
+    let sid = open().unwrap();
+    let first = runtime.client().open(sid).unwrap();
+    let second = runtime.client().open(sid).unwrap();
+    assert_eq!(first.target().connection.interface, Interface::Console);
+    assert_eq!(first.discovery().count(), 0);
+    assert_eq!(
+        first.capability_map().actions,
+        [SessionAction::ReadSerial {
+            baud: 115200,
+            closed: false
+        }]
+    );
+    assert!(first.read_serial(0).unwrap().bytes.is_empty());
+    assert!(first.read_serial(1).is_err());
+    assert!(first.drain_trace(1).is_err());
+    assert_eq!(code(open()), "port_busy");
+    assert_eq!(
+        code(runtime.attach_serial("other".parse().unwrap(), &path, DEFAULT_BAUD)),
+        "port_busy"
+    );
+    assert_eq!(cable.bytes_to_read().unwrap(), 0);
+
+    // Feed in small blocks, keeping one reader current while the other lags.
+    let mut cursor = 0;
+    for i in 0..=CONSOLE_HISTORY_BYTES / 1024 {
+        cable.write_all(&[i as u8; 1024]).unwrap();
+        let end = cursor + 1024;
+        eventually("reader caught up", || {
+            let chunk = first.read_serial(cursor).unwrap();
+            assert_eq!(chunk.offset, cursor);
+            assert!(chunk.bytes.iter().all(|&b| b == i as u8));
+            cursor += chunk.bytes.len() as u64;
+            cursor == end
+        });
+    }
+    let late = second.read_serial(0).unwrap();
+    assert_eq!(late.offset, 1024);
+    assert_eq!(late.bytes[0], 1);
+    assert_eq!(first.read_serial(0).unwrap(), late);
+    assert_eq!(cable.bytes_to_read().unwrap(), 0);
+    runtime.detach(sid).unwrap();
+    // Reopen before the previous worker has necessarily finished its last read.
+    let fresh = runtime.client().open(open().unwrap()).unwrap();
+    assert!(first.read_serial(0).is_err());
+    assert!(fresh.read_serial(0).unwrap().bytes.is_empty());
+    drop(cable);
+    eventually("lost console retired", || retired(&runtime));
+    assert!(fresh.read_serial(0).is_err());
+}

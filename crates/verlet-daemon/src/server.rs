@@ -379,6 +379,12 @@ impl Shared {
                 rtt.swd.ok_or_else(|| Error::invalid("missing RTT probe"))?,
                 Some(rtt.address),
             ),
+            pb::attach::Target::SerialConsole(serial) => {
+                let target = convert::serial(&serial)?;
+                Ok(self
+                    .runtime
+                    .attach_serial_console(target, &serial.path, serial.baud)?)
+            }
             pb::attach::Target::Serial(serial) => {
                 let target = convert::serial(&serial)?;
                 Ok(self
@@ -759,9 +765,16 @@ impl Conn {
                 let job = self.shared.lock().jobs.find(core, &r.job)?;
                 job.status(true).map(reply::Body::Recording)
             }),
+            B::ReadSerial(r) => self.session(r.handle).and_then(|session| {
+                let chunk = session.read_serial(r.cursor)?;
+                Ok(reply::Body::Serial(pb::ConsoleChunk {
+                    offset: chunk.offset,
+                    data: chunk.bytes,
+                }))
+            }),
             B::ReadRtt(r) => self.session(r.handle).and_then(|session| {
                 let chunk = session.read_rtt(r.channel, r.cursor)?;
-                Ok(reply::Body::Rtt(pb::RttChunk {
+                Ok(reply::Body::Rtt(pb::ConsoleChunk {
                     offset: chunk.offset,
                     data: chunk.bytes,
                 }))

@@ -13,7 +13,7 @@ cargo run -p verlet-desktop
 cargo run -p verlet-desktop -- firmware.elf
 ```
 
-For a [serial board](guide.md#connect-over-serial), choose **Connect → Serial**.
+For a [serial board](guide.md#connect-over-serial), choose **Connect → Serial → Verlet runtime**.
 Enter the port and the firmware baud rate, then choose **Connect**.
 The desktop opens a private, read-only service session and shows the
 catalog from the board. Pick a signal to read or watch. Close the tab to
@@ -82,7 +82,7 @@ signals opens on this view. Expand a row to see its details, the reason a
 control is blocked, or a shortcut to its panel. Click again to collapse it.
 
 - **Signals** and **Parameters** lead to the existing browsers.
-- **Console** shows readiness for the selected RTT channel. **Tasks**
+- **Console** shows the raw serial stream or the selected RTT channel. **Tasks**
   shows whether the session's trace reader is free.
 - **Probe**, **Link** and **Firmware** show the diagnostics the owner
   collects for this attachment.
@@ -92,13 +92,26 @@ Opening the [map](session-map.md) leaves the target untouched.
 client starts a task trace, this window disables **Start** until that
 client stops. The window doing the capture keeps its **Stop** button.
 
+## Read a raw serial console
+
+Choose **Connect → Serial → Raw console**, enter the port, check the baud
+rate (115200 by default) and choose **Connect**. For an existing
+[CLI capture](guide.md#read-a-raw-serial-console), use **Connect → Join session**.
+
+Open **Console** and choose **Text**, **Hex** or **defmt**, then **Start**.
+For defmt, supply the matching ELF with **ELF…**. The port carries no
+firmware identity. The daemon receives bytes from connection time, even
+while the panel is stopped. Each **Start** replays the last 64 KiB and
+then follows the stream. **Stop** ends only this reader. Close a private
+session or detach a CLI attachment to release the port.
+
 ## Read an RTT console
 
 In **Connect → SWD**, enable **RTT** and open the running firmware ELF.
 Verlet uses its `_SEGGER_RTT` symbol. If the symbol is absent, enter the
 control block address in RAM. The [firmware must initialize RTT](guide.md#read-an-rtt-console).
 
-Load the SDK catalog or select fields as usual. The **RTT** tab appears
+Load the SDK catalog or select fields as usual. The **Console** tab appears
 beside **Watches**. For a plain image without a build identity, choose
 **Console only** to open RTT in the main pane without selecting any signals.
 You can also [join a CLI session](#share-a-probe-with-the-cli) created with
@@ -375,7 +388,7 @@ measurement rules and exclusions.
 
 ## Arrange panels
 
-Drag a **Browser**, **Analysis**, **Watches** or **RTT** tab by its title. Drop on the
+Drag a **Browser**, **Analysis**, **Watches** or **Console** tab by its title. Drop on the
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
 Press Escape during a drag to cancel. The session bar stays above the panels.

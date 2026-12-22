@@ -1,5 +1,4 @@
-//! RTT is a byte stream. The daemon owns the target cursor, while each
-//! console owns its output format, ELF and incremental decoder.
+//! RTT and raw serial share one output path. Each reader owns its cursor and decoder.
 
 use std::io::Write;
 use std::num::NonZeroU64;
@@ -14,16 +13,22 @@ use verlet_daemon::{Access, SessionId};
 use super::{Cli, CliError, Command, INTERRUPTED, hardware, install_interrupt_handler, service};
 
 #[derive(Debug, Args)]
-pub(super) struct Console {
-    /// Reuse an attachment created with 'attach --rtt'
-    #[arg(long)]
-    session: Option<SessionId>,
+pub(super) struct Rtt {
+    #[command(flatten)]
+    stream: Stream,
     /// Control block in RAM if the firmware lacks _SEGGER_RTT
     #[arg(long, conflicts_with = "session", value_parser = hardware::address)]
     rtt_address: Option<u64>,
     /// Zero-based up channel
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..i64::from(verlet_core::RTT_CHANNEL_LIMIT)))]
     channel: u32,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct Stream {
+    /// Reuse a running console session
+    #[arg(long)]
+    session: Option<SessionId>,
     /// Use raw for byte-exact capture. Defmt requires the matching --elf
     #[arg(long, value_enum, default_value_t = Format::Text)]
     format: Format,
@@ -58,7 +63,62 @@ fn resolve(image: Option<&[u8]>, address: Option<u64>) -> Result<u64, CliError> 
     }
 }
 
-pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+fn table(
+    format: Format,
+    image: Option<&[u8]>,
+    error: fn(String) -> CliError,
+) -> Result<Option<Table>, CliError> {
+    if format != Format::Defmt {
+        return Ok(None);
+    }
+    let bytes = image.ok_or(CliError::Arguments("defmt requires the matching --elf"))?;
+    let table = Table::parse(bytes)
+        .map_err(error)?
+        .ok_or(CliError::Arguments("no defmt table in this ELF"))?;
+    Ok(Some(table))
+}
+
+pub(super) fn serial(cli: &Cli, args: &Stream, out: &mut impl Write) -> Result<(), CliError> {
+    #[cfg(any(feature = "mock", test))]
+    if cli.mock {
+        return Err(CliError::Arguments("console cannot use --mock"));
+    }
+    if args.session.is_some() == cli.serial.is_some() {
+        return Err(CliError::Arguments(
+            "console requires either --serial PORT or --session ID",
+        ));
+    }
+    if args.session.is_some() && (cli.baud.is_some() || cli.target.is_some()) {
+        return Err(CliError::Arguments(
+            "console --session takes no --baud or --target",
+        ));
+    }
+    cli.hardware.check_console_options()?;
+    if args.format != Format::Defmt && !cli.hardware.elf.is_empty() {
+        return Err(CliError::Arguments(
+            "serial console accepts --elf only for defmt",
+        ));
+    }
+    let image = cli.hardware.elf.console_image()?;
+    let table = table(args.format, image.as_deref(), CliError::Console)?;
+    install_interrupt_handler()?;
+    let session = if let Some(port) = &cli.serial {
+        let target = service::serial_target(cli, port, true)?;
+        let client = service::connect_or_start()?;
+        let attached = client.attach(target, Access::Private, false)?;
+        client.open(attached.id)?
+    } else {
+        service::open(args.session.expect("one console source"))?
+    };
+    if session.target().connection.interface != verlet_core::Interface::Console {
+        return Err(CliError::Arguments(
+            "console needs a serial session opened with attach --console",
+        ));
+    }
+    stream(&session, args, None, table.as_ref(), out)
+}
+
+pub(super) fn rtt(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     #[cfg(any(feature = "mock", test))]
     if cli.mock {
         return Err(CliError::Arguments("RTT cannot use --mock"));
@@ -66,7 +126,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     if cli.serial.is_some() || cli.baud.is_some() {
         return Err(CliError::Arguments("RTT cannot use serial options"));
     }
-    let image = cli.hardware.elf.rtt_image()?;
+    let image = cli.hardware.elf.console_image()?;
     let image = image.as_deref();
     let target = |address| cli.hardware.rtt_target(cli.target.clone(), image, address);
     let args = match &cli.command {
@@ -82,19 +142,10 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Rtt(args) => args,
         _ => unreachable!("RTT commands"),
     };
-    let table = if args.format == Format::Defmt {
-        let bytes = image.ok_or(CliError::Arguments("defmt requires the matching --elf"))?;
-        Some(
-            Table::parse(bytes)
-                .map_err(CliError::Rtt)?
-                .ok_or(CliError::Arguments("no defmt table in this ELF"))?,
-        )
-    } else {
-        None
-    };
+    let table = table(args.stream.format, image, CliError::Rtt)?;
     install_interrupt_handler()?;
-    let session = if let Some(id) = args.session {
-        cli.hardware.check_rtt_session()?;
+    let session = if let Some(id) = args.stream.session {
+        cli.hardware.check_console_options()?;
         if cli.target.is_some() || (image.is_some() && table.is_none()) {
             return Err(CliError::Arguments(
                 "RTT --session accepts --elf only for defmt and no --target",
@@ -119,21 +170,42 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         let attached = client.attach_rtt(spec, Access::Private, false, address)?;
         client.open(attached.id)?
     };
-    let mut output = Output::new(args, table.as_ref());
+    stream(
+        &session,
+        &args.stream,
+        Some(args.channel),
+        table.as_ref(),
+        out,
+    )
+}
+
+fn stream(
+    session: &verlet_daemon::Session,
+    args: &Stream,
+    channel: Option<u32>,
+    table: Option<&Table>,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let mut output = Output::new(args, channel, table);
     let start = Instant::now();
     let mut cursor = 0;
     while !INTERRUPTED.load(Ordering::Relaxed) {
-        let chunk = session.read_rtt(args.channel, cursor)?;
+        let chunk = match channel {
+            Some(index) => session.read_rtt(index, cursor)?,
+            None => session.read_serial(cursor)?,
+        };
         if cursor == 0 {
             // A new console joins at the oldest retained byte.
             cursor = chunk.offset;
         }
         if chunk.offset != cursor {
             // Never concatenate data across an overrun, especially for binary captures.
-            return Err(CliError::Rtt(format!(
-                "RTT history overrun: lost {} bytes",
-                chunk.offset - cursor
-            )));
+            let lost = chunk.offset - cursor;
+            return Err(if channel.is_some() {
+                CliError::Rtt(format!("RTT history overrun: lost {lost} bytes"))
+            } else {
+                CliError::Console(format!("serial history overrun: lost {lost} bytes"))
+            });
         }
         if chunk.bytes.is_empty() {
             std::thread::sleep(Duration::from_millis(5));
@@ -154,27 +226,35 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
 }
 
 struct Output<'a> {
-    args: &'a Console,
+    args: &'a Stream,
+    channel: Option<u32>,
     decoder: Option<Decoder<'a>>,
     utf8: Text,
 }
 
 impl<'a> Output<'a> {
-    fn new(args: &'a Console, table: Option<&'a Table>) -> Self {
+    fn new(args: &'a Stream, channel: Option<u32>, table: Option<&'a Table>) -> Self {
         Self {
             args,
+            channel,
             decoder: table.map(Table::decoder),
             utf8: Text::default(),
         }
     }
 
+    fn record(channel: Option<u32>, mut row: serde_json::Value) -> serde_json::Value {
+        if let Some(channel) = channel {
+            row["channel"] = json!(channel);
+        }
+        row
+    }
+
     fn push(&mut self, out: &mut impl Write, offset: u64, bytes: &[u8]) -> Result<(), CliError> {
-        let channel = self.args.channel;
         match self.args.format {
             Format::Raw if self.args.jsonl => writeln!(
                 out,
                 "{}",
-                json!({"channel": channel, "offset": offset, "bytes": bytes})
+                Self::record(self.channel, json!({"offset": offset, "bytes": bytes}))
             )?,
             Format::Raw => out.write_all(bytes)?,
             Format::Text => {
@@ -185,21 +265,31 @@ impl<'a> Output<'a> {
             Format::Defmt => {
                 let decoder = self.decoder.as_mut().expect("defmt preflight");
                 for frame in decoder.push(bytes) {
-                    match (self.args.jsonl, frame.map_err(CliError::Rtt)?) {
+                    match (
+                        self.args.jsonl,
+                        frame.map_err(if self.channel.is_some() {
+                            CliError::Rtt
+                        } else {
+                            CliError::Console
+                        })?,
+                    ) {
                         (false, Some(log)) => writeln!(out, "{log}")?,
                         (false, None) => writeln!(out, "[malformed defmt frame]")?,
                         (true, Some(log)) => writeln!(
                             out,
                             "{}",
-                            json!({
-                                "channel": channel, "level": log.level,
-                                "timestamp": log.timestamp, "message": log.message,
-                            })
+                            Self::record(
+                                self.channel,
+                                json!({
+                                    "level": log.level,
+                                    "timestamp": log.timestamp, "message": log.message,
+                                })
+                            )
                         )?,
                         (true, None) => writeln!(
                             out,
                             "{}",
-                            json!({"channel": channel, "error": "malformed_defmt_frame"})
+                            Self::record(self.channel, json!({"error": "malformed_defmt_frame"}))
                         )?,
                     }
                 }
@@ -214,7 +304,7 @@ impl<'a> Output<'a> {
                 writeln!(
                     out,
                     "{}",
-                    json!({"channel": self.args.channel, "offset": offset, "text": text})
+                    Self::record(self.channel, json!({"offset": offset, "text": text}))
                 )?;
             } else {
                 write!(out, "{text}")?;
@@ -235,14 +325,12 @@ mod tests {
     use super::*;
     const IMAGE: &[u8] = include_bytes!("../tests/fixtures/rtt/rtt.elf");
 
-    fn console(format: Format, jsonl: bool) -> Console {
-        Console {
+    fn console(format: Format, jsonl: bool) -> Stream {
+        Stream {
             session: None,
-            channel: 0,
             format,
             jsonl,
             duration_ms: None,
-            rtt_address: None,
         }
     }
 
@@ -258,12 +346,12 @@ mod tests {
     fn raw_is_byte_exact_and_text_joins_split_codepoints() {
         let mut out = vec![];
         let args = console(Format::Raw, false);
-        Output::new(&args, None)
+        Output::new(&args, Some(0), None)
             .push(&mut out, 0, &[0xff, 0, 1, 0x80])
             .unwrap();
         assert_eq!(out, [0xff, 0, 1, 0x80]);
         let args = console(Format::Text, false);
-        let mut output = Output::new(&args, None);
+        let mut output = Output::new(&args, Some(0), None);
         out.clear();
         output.push(&mut out, 0, b"23\xc2").unwrap();
         assert_eq!(out, b"23");
@@ -282,7 +370,7 @@ mod tests {
         .unwrap();
         let table = Table::parse(&image).unwrap().unwrap();
         let args = console(Format::Defmt, true);
-        let mut decoder = Output::new(&args, Some(&table));
+        let mut decoder = Output::new(&args, Some(0), Some(&table));
         let mut out = vec![];
         // rzCOBS for little-endian frame index 0 and a u8 argument.
         decoder.push(&mut out, 0, &[0, 42]).unwrap();

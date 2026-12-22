@@ -9,6 +9,34 @@ use verlet_daemon::{Access, Attach, Client, Endpoint, Limits, Server, SessionId,
 
 use super::{Cli, CliError, Command, output, symbols};
 
+pub(super) fn serial_target(cli: &Cli, port: &str, console: bool) -> Result<Attach, CliError> {
+    use verlet_core::link::serial::{CONSOLE_BAUD, DEFAULT_BAUD};
+    if port.trim().is_empty() {
+        return Err(CliError::Arguments("--serial requires a port name"));
+    }
+    #[cfg(unix)]
+    let path = std::path::absolute(port)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| CliError::Arguments("the serial path must be UTF-8"))?;
+    #[cfg(not(unix))]
+    let path = port.to_owned();
+    let target = cli.target.clone().unwrap_or("board".parse()?);
+    Ok(if console {
+        Attach::SerialConsole {
+            target,
+            path,
+            baud: cli.baud.unwrap_or(CONSOLE_BAUD),
+        }
+    } else {
+        Attach::Serial {
+            target,
+            path,
+            baud: cli.baud.unwrap_or(DEFAULT_BAUD),
+        }
+    })
+}
+
 /// A short-lived command owns a private connection. Only explicit attach
 /// keeps the port open for other clients after the command exits.
 pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), CliError> {
@@ -23,21 +51,11 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
             "--serial accepts no probe, memory or ELF options",
         ));
     }
-    if port.trim().is_empty() {
-        return Err(CliError::Arguments("--serial requires a port name"));
-    }
-    #[cfg(unix)]
-    let path = std::path::absolute(port)?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| CliError::Arguments("the serial path must be UTF-8"))?;
-    #[cfg(not(unix))]
-    let path = port.to_owned();
-    let target = Attach::Serial {
-        target: cli.target.clone().unwrap_or("board".parse()?),
-        path,
-        baud: cli.baud.unwrap_or(verlet_core::link::serial::DEFAULT_BAUD),
-    };
+    let target = serial_target(
+        cli,
+        port,
+        matches!(cli.command, Command::Attach { console: true, .. }),
+    )?;
     match &cli.command {
         Command::Attach { json, .. } => return attach(target, *json, out),
         Command::Serve(args) if args.session.is_none() => return args.run(Some(target), out),
@@ -60,7 +78,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         _ => {
             return Err(CliError::Arguments(
-                "use --serial with attach, capabilities, read, watch, record, trace or serve, without --session or --catalog",
+                "use --serial with console, attach, capabilities, read, watch, record, trace or serve, without --session or --catalog",
             ));
         }
     }
@@ -295,6 +313,26 @@ pub(super) fn diagnostics(
 
     let live = if let Some(id) = id {
         let session = open(id)?;
+        if session.target().connection.interface == verlet_core::Interface::Console {
+            let baud = session
+                .status()?
+                .observations
+                .and_then(|o| o.serial_baud)
+                .ok_or_else(|| io::Error::other("serial console status unavailable"))?;
+            if json {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"session":id.to_string(),"console":{"baud":baud,"receive_only":true}})
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Serial console  ·  {baud} baud  ·  8N1  ·  receive only"
+                )?;
+            }
+            return Ok(());
+        }
         if session.target().connection.transport == verlet_core::Transport::Usart {
             let status = session
                 .status()?

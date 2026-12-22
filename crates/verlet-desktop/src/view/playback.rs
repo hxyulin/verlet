@@ -43,7 +43,7 @@ impl Playback {
                     line().gap(4.).child(heading("Replay")),
                     changes,
                 ),
-                Panel::Watches | Panel::Rtt => {
+                Panel::Watches | Panel::Console => {
                     unreachable!("replay layouts only contain Browser and Analysis")
                 }
             });

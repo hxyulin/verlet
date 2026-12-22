@@ -63,8 +63,12 @@ macro_rules! wire_names {
 }
 
 mod binding;
+#[cfg(any(feature = "serial", feature = "probe-rs"))]
+mod byte_history;
 mod capability;
 mod catalog;
+#[cfg(any(feature = "serial", feature = "probe-rs"))]
+pub use byte_history::ConsoleChunk;
 #[cfg(feature = "console")]
 pub mod console;
 #[cfg(feature = "mock")]
@@ -112,8 +116,9 @@ pub use journal::{CheckedEvidence, Observed, WriteEvent, WriteJournal, WriteObse
 #[cfg(feature = "link")]
 pub use link::TraceRecord;
 pub use map::{
-    ActionReason, Effect, RTT_CHANNEL_LIMIT, RTT_HISTORY_BYTES, RTT_MAX_DRAIN_BYTES, RttAccess,
-    SessionAction, SessionFacts, SessionMap, Sharing, TraceAccess,
+    ActionReason, CONSOLE_HISTORY_BYTES, Effect, RTT_CHANNEL_LIMIT, RTT_HISTORY_BYTES,
+    RTT_MAX_DRAIN_BYTES, RttAccess, SERIAL_CHUNK_BYTES, SessionAction, SessionFacts, SessionMap,
+    Sharing, TraceAccess,
 };
 pub use memory::{GuardMode, MemoryGuard, MemoryRead, MemoryType, Tag};
 pub use mock::{MockHandlers, MockSignal, MockStream, MockTarget};
@@ -144,7 +149,12 @@ mod wire_tests {
             assert!("".parse::<T>().is_err());
         }
         check(&[Device::Mock, Device::Probe, Device::Serial]);
-        check(&[Interface::Debug, Interface::Virtual, Interface::Runtime]);
+        check(&[
+            Interface::Debug,
+            Interface::Virtual,
+            Interface::Runtime,
+            Interface::Console,
+        ]);
         check(&[Transport::Swd, Transport::InProcess, Transport::Usart]);
         check(&[
             Operation::Read,

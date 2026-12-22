@@ -6,9 +6,15 @@ can share a probe, add signals, watch, tune parameters and start background
 [MCAP recordings](recording.md#record-a-shared-session). The daemon also
 supports declared procedures and independent write journals.
 
-For a [serial attachment](guide.md#connect-over-serial), the daemon owns
+For a [serial runtime attachment](guide.md#connect-over-serial), the daemon owns
 the port and the firmware lease. Open the same session ID for reads,
 watches and recording jobs. The board advertises its own read-only catalog.
+
+For a [raw serial console](guide.md#read-a-raw-serial-console), use
+`Attach::SerialConsole`. The daemon opens the port without a handshake and
+retains 64 KiB. Call `Session::read_serial(0)`, then pass the returned
+offset plus the byte count on each subsequent call. An empty chunk means
+the reader has caught up. A jump in offset means older bytes expired.
 
 The [desktop](desktop.md#share-a-probe-with-the-cli) can join CLI sessions
 or create private service attachments. Direct SWD connections still use an
@@ -20,7 +26,7 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | Question | Decision |
 | --- | --- |
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
-| What crosses the socket | Attach, open, catalog, read, watch, write, journal, RTT reads and recording jobs. |
+| What crosses the socket | Attach, open, catalog, read, watch, write, journal, console reads and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
 | Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The CLI uses the daemon for RTT. The desktop can read RTT directly or through the daemon. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
@@ -165,11 +171,11 @@ error that the daemon saw, because the core error type has no public
 constructor. Keep I/O behind one small byte-frame transport so a WebSocket
 can replace the socket.
 
-For serial sessions, `Session::status()?.link` returns the device limits,
+For serial runtime sessions, `Session::status()?.link` returns the device limits,
 reported identity and host and device counters. Reading the cached status
 sends no traffic to the board. See the [serial commands](guide.md#connect-over-serial).
 
-`Session::trace()` reserves one task reader on a serial attachment.
+`Session::trace()` reserves one task reader on a serial runtime attachment.
 `Trace::read()` fetches a bounded batch of `verlet_recording::TraceRecord`
 values. An empty batch means there was no data or no room in the current
 link budget. After an empty reply the client gives the board 5 to 100 ms
@@ -415,8 +421,8 @@ history types today and needs that dependency removed first.
 
 The [serial driver](runtime.md) lives under the session owner in
 `verlet-core`. An attach request names the target, host port and baud
-rate. Readers share the session's catalog and watches. USB and RTT
-transports are planned.
+rate. The selected interface determines whether readers share a runtime
+catalog and watches or a raw console history.
 
 The firmware [exchange](firmware-sdk.md#carry-requests-over-your-own-transport)
 returns a revision and a tick. When the host connects to it, the journal

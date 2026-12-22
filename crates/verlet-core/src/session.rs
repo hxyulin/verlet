@@ -97,6 +97,8 @@ pub struct Session {
     pub(crate) probe: Option<Arc<crate::probe::ProbeCatalog>>,
     #[cfg(feature = "link")]
     pub(crate) link: Option<Arc<crate::link::Report>>,
+    #[cfg(feature = "serial")]
+    pub(crate) serial_console: Option<Arc<crate::link::serial::Console>>,
 }
 
 impl Session {

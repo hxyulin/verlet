@@ -3,15 +3,16 @@
 use super::{C, Tab, Ui, dot, grow, line, mono, quiet, small, spacer, toggle};
 use crate::{
     actions::{Actions, Control},
-    rtt::Format,
+    console::{Format, Source},
 };
 use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input, virtual_list};
 
 impl Tab {
-    pub(super) fn rtt_view(&self, cx: Ui<'_, '_>, actions: &Actions) -> Element {
-        let Some(console) = &self.rtt else {
+    pub(super) fn console_view(&self, cx: Ui<'_, '_>, actions: &Actions) -> Element {
+        let Some(console) = &self.console else {
             return column();
         };
+        let serial = matches!(console.source, Source::Serial { .. });
         let running = console.running();
         let busy = console.loading.is_some() || console.picker.is_some();
         let control = console.control(self.connected, actions);
@@ -20,15 +21,16 @@ impl Tab {
             cx,
             quiet(if running { "Stop" } else { "Start" })
                 .key("rtt-start")
-                .accessibility_label(if running {
-                    "Stop RTT console"
-                } else {
-                    "Start RTT console"
-                })
+                .accessibility_label(format!(
+                    "{} {} console",
+                    if running { "Stop" } else { "Start" },
+                    if serial { "serial" } else { "RTT" }
+                ))
                 .disabled(control.blocked().is_some())
-                .on_click(cx.listener(|app, _, _| app.toggle_rtt())),
+                .on_click(cx.listener(|app, _, _| app.toggle_console())),
             match &control {
                 Control::Blocked(reason) => reason,
+                Control::Start if serial => "Read retained bytes and follow the serial port",
                 Control::Start => "A read advances the read offset in target RAM",
                 Control::Stop => "Stops this reader. Other readers keep theirs.",
             },
@@ -42,21 +44,24 @@ impl Tab {
             .border_bottom(1.)
             .border_color(C::Divider)
             .child(dot(if running { C::Success } else { C::TextMuted }))
-            .child(start)
-            .child(small("Up"))
-            .child(
+            .child(start);
+        if let Source::Serial { baud } = console.source {
+            controls = controls.child(small(format!("{baud} baud")));
+        } else {
+            controls = controls.child(small("Up")).child(
                 text_input(console.channel.clone())
                     .width(42.)
                     .key("rtt-channel")
                     .accessibility_label("RTT up channel")
                     .disabled(running)
                     .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
-                        if let Some(c) = &mut app.active().rtt {
+                        if let Some(c) = &mut app.active().console {
                             c.channel.clone_from(&e.value);
                             c.error = None;
                         }
                     })),
             );
+        }
         for (format, label) in [
             (Format::Text, "Text"),
             (Format::Hex, "Hex"),
@@ -67,7 +72,7 @@ impl Tab {
                     .key(format!("rtt-{label}"))
                     .disabled(running || busy)
                     .on_click(cx.listener(move |app, _, _| {
-                        if let Some(c) = &mut app.active().rtt {
+                        if let Some(c) = &mut app.active().console {
                             c.format = format;
                             c.error = None;
                         }
@@ -80,7 +85,7 @@ impl Tab {
                     .key("rtt-elf")
                     .accessibility_label("Select defmt firmware ELF")
                     .disabled(running || busy)
-                    .on_click(cx.listener(|app, _, cx| app.pick_rtt_elf(cx))),
+                    .on_click(cx.listener(|app, _, cx| app.pick_console_elf(cx))),
             );
         }
         controls = controls
@@ -89,10 +94,10 @@ impl Tab {
             .child(
                 toggle("Freeze", console.frozen)
                     .key("rtt-freeze")
-                    .accessibility_description("Hold the display while continuing to read RTT")
+                    .accessibility_description("Hold the display while continuing to read bytes")
                     .disabled(!running)
                     .on_click(cx.listener(|app, _, _| {
-                        if let Some(c) = &mut app.active().rtt {
+                        if let Some(c) = &mut app.active().console {
                             c.frozen = !c.frozen;
                             c.sync();
                         }
@@ -101,9 +106,9 @@ impl Tab {
             .child(
                 quiet("Copy")
                     .key("rtt-copy")
-                    .accessibility_label("Copy visible RTT history in time order")
+                    .accessibility_label("Copy visible console history in time order")
                     .on_click(cx.listener(|app, _, cx| {
-                        if let Some(c) = &mut app.active().rtt
+                        if let Some(c) = &mut app.active().console
                             && let Err(e) = cx.write_clipboard_text(c.copy_text())
                         {
                             c.error = Some(e.to_string());
@@ -114,7 +119,7 @@ impl Tab {
                 quiet("Clear")
                     .key("rtt-clear")
                     .on_click(cx.listener(|app, _, _| {
-                        if let Some(c) = &mut app.active().rtt {
+                        if let Some(c) = &mut app.active().console {
                             c.clear();
                         }
                     })),
@@ -145,7 +150,10 @@ impl Tab {
                 Control::Start if console.format == Format::Defmt => {
                     small(console.elf.clone().unwrap_or_default())
                 }
-                Control::Start => small(format!("RTT at {:#010x}", console.address)),
+                Control::Start => match console.source {
+                    Source::Rtt { address } => small(format!("RTT at {address:#010x}")),
+                    Source::Serial { .. } => small("Start to read the serial console."),
+                },
             };
             return panel.child(status.padding(10.).text_overflow(TextOverflow::Ellipsis));
         }

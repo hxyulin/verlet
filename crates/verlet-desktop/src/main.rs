@@ -18,7 +18,7 @@ mod rig;
 mod scope;
 mod session;
 use session::{Session, SessionId};
-mod rtt;
+mod console;
 mod sharing;
 mod states;
 mod tasks;
@@ -152,7 +152,7 @@ struct Tab {
     error: Option<String>,
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
-    rtt: Option<rtt::Console>,
+    console: Option<console::Console>,
     map: actions::Map,
 }
 
@@ -161,17 +161,21 @@ impl Tab {
         Ok(Self::from_workspace(Workspace::new(session, pump)?))
     }
     fn from_workspace(mut work: Workspace) -> Self {
-        let rtt = work.session.rtt_address().map(|address| {
-            rtt::Console::new(
-                address,
-                work.board.as_ref().and_then(|b| b.image.as_deref()),
-                work.session.firmware_status().map(|s| s.expected),
-            )
-        });
+        let console = if let Some(baud) = work.session.actions().serial_baud() {
+            Some(console::Console::serial(baud))
+        } else {
+            work.session.rtt_address().map(|address| {
+                console::Console::new(
+                    address,
+                    work.board.as_ref().and_then(|b| b.image.as_deref()),
+                    work.session.firmware_status().map(|s| s.expected),
+                )
+            })
+        };
         work.charts
             .document
             .dock
-            .set_rtt(rtt.is_some(), work.nodes.is_empty());
+            .set_console(console.is_some(), work.nodes.is_empty());
         // A session without signals still has a console or diagnostics.
         let map = actions::Map {
             show: work.nodes.is_empty(),
@@ -195,7 +199,7 @@ impl Tab {
             read_task: None,
             error: None,
             tasks: None,
-            rtt,
+            console,
             map,
         };
         if let Some(row) = tab.work.rows.first() {
@@ -500,7 +504,7 @@ impl Desk {
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
-            if let Some(console) = &mut tab.rtt {
+            if let Some(console) = &mut tab.console {
                 console.stop();
             }
             if let Some(trace) = &mut tab.tasks {
@@ -578,7 +582,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     desk.inspect_requests();
                     desk.sync_parameters();
                     desk.sync_tasks();
-                    desk.sync_rtt();
+                    desk.sync_console();
                 });
             }
         })

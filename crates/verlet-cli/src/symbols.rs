@@ -286,10 +286,10 @@ impl ElfArgs {
             && self.unit.is_none()
     }
 
-    pub fn rtt_image(&self) -> Result<Option<Vec<u8>>, CliError> {
+    pub fn console_image(&self) -> Result<Option<Vec<u8>>, CliError> {
         if !self.is_empty() && !self.sdk() {
             return Err(CliError::Arguments(
-                "RTT takes --elf without a symbol selection",
+                "a console takes --elf without a symbol selection",
             ));
         }
         Ok(self

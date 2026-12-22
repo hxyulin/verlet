@@ -5,6 +5,7 @@ Run the commands from the repository root. Rustup selects the pinned toolchain.
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
 - [Browse STM32 peripherals offline](#browse-peripherals-offline)
 - [Inspect a layout](#inspect-a-hardware-layout), [search firmware](#discover-signals-in-firmware) or [read a board](#read-and-watch-a-board)
+- [Read a raw serial console](#read-a-raw-serial-console) or [read RTT over SWD](#read-an-rtt-console)
 - [Connect over serial](#connect-over-serial) or [share a board with the desktop](desktop.md#share-a-probe-with-the-cli)
 - [Try the mock CLI](#try-the-mock-target) or [use structured output](#use-the-cli-from-a-script)
 - [Choose a Rust API and pin a revision](api.md)
@@ -228,7 +229,7 @@ Omit `--unit` when the unit is unknown.
 
 ## Read an RTT console
 
-Use the [desktop RTT tab](desktop.md#read-an-rtt-console) or build the CLI
+Use the [desktop Console tab](desktop.md#read-an-rtt-console) or build the CLI
 from this checkout. Firmware must initialize a SEGGER RTT
 control block in probe-visible RAM. For Rust firmware, calling
 `rtt_target::rtt_init_defmt!(rtt_target::ChannelMode::NoBlockSkip, 1024);`
@@ -282,6 +283,45 @@ verlet detach "$id"
   lost-byte count. An external reader, changed descriptor or reset can
   invalidate the cursor. Detach and reconnect after a firmware restart.
 
+## Read a raw serial console
+
+Use a UART adapter or a USB CDC device that appears as a serial port.
+Build the CLI and daemon from this checkout. The console defaults to
+115200 baud, 8 data bits, no parity, one stop bit and no flow control.
+Verlet sends no handshake or data. Opening a port can still change control
+lines such as DTR or RTS and reset some boards.
+
+Read text until Ctrl+C, save five seconds of binary data, or decode
+`defmt` with the matching firmware ELF.
+
+```sh
+verlet console --serial /dev/ttyUSB0
+verlet console --serial /dev/ttyUSB0 --baud 921600 --format raw --duration-ms 5000 > boot.bin
+verlet console --serial /dev/ttyUSB0 --format defmt --elf firmware.elf
+```
+
+Each command opens a private session. To keep receiving between commands
+and [join from the desktop](desktop.md#read-a-raw-serial-console), attach
+once and share the session ID.
+
+```sh
+session=$(verlet attach --serial /dev/ttyUSB0 --console)
+verlet capabilities --session "$session" --map
+verlet console --session "$session" --format raw --jsonl --duration-ms 1000
+verlet detach "$session"
+```
+
+- The daemon starts receiving at attach and retains the last 64 KiB.
+  Readers start at the oldest retained byte and advance independently in
+  chunks of up to 4096 bytes. If a reader falls behind, it stops and
+  reports the bytes lost from host history. There is no device loss counter.
+- `--jsonl` emits text fragments, raw byte arrays or decoded frames.
+  There is one stream per port, so rows omit the RTT channel number.
+  The port supplies no firmware identity. Check the ELF before decoding.
+- Choose the mode before opening the port. The daemon gives one session
+  exclusive access. Plain `attach --serial` starts the binary runtime
+  handshake. Use `--console` for logs and detach before changing modes.
+
 ## Connect over serial
 
 Use a dedicated port running the [Verlet firmware protocol](firmware-runtime.md#implementation-status).
@@ -330,7 +370,7 @@ verlet read telemetry.rx.overruns telemetry.rx.framing telemetry.rx.noise --sess
 An overrun can come from the USART or the DMA ring. One failed read
 can also count as a link fault, so avoid adding the two counts together.
 
-### Serial session behavior
+### Serial runtime session behavior
 
 - `diagnostics --session` and MCP `session_status` show the same cached
   `link` data. The host counts bad frames and stale messages. The board
@@ -609,8 +649,8 @@ verlet capabilities --session "$id" --map --json
 
 The [map](session-map.md) contains the session ID, target, typed
 `capabilities` and session `actions`. The capabilities array has the same
-format as `capabilities --json`. An RTT-only session can have an empty array
-and still offer `read_rtt_up`. The map requires `--session`. Use `--check`
+format as `capabilities --json`. A console can have an empty array and still
+offer `read_rtt_up` or `read_serial`. The map requires `--session`. Use `--check`
 and `--catalog` separately.
 
 - **Unknown** means the session lacks evidence. For example, the first

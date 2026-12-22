@@ -93,8 +93,10 @@ pub struct Setup {
     pub rtt: bool,
     pub rtt_address: String,
     pub page: ConnectionPage,
+    pub serial_console: bool,
     pub port: String,
-    pub baud: String,
+    pub runtime_baud: String,
+    pub console_baud: String,
     pub service: bool,
     pub sessions: Vec<verlet_daemon::SessionSummary>,
     pub join: Option<usize>,
@@ -131,8 +133,10 @@ impl Default for Setup {
             rtt: false,
             rtt_address: String::new(),
             page: ConnectionPage::Swd,
+            serial_console: false,
             port: String::new(),
-            baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
+            runtime_baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
+            console_baud: verlet_core::link::serial::CONSOLE_BAUD.to_string(),
             service: false,
             sessions: vec![],
             join: None,
@@ -173,6 +177,14 @@ pub fn parse_address(text: &str) -> Result<u64, String> {
 }
 
 impl Setup {
+    pub fn baud(&self) -> &str {
+        if self.serial_console {
+            &self.console_baud
+        } else {
+            &self.runtime_baud
+        }
+    }
+
     fn serial_target(&self) -> Result<verlet_daemon::Attach, String> {
         let port = self.port.trim();
         if port.is_empty() {
@@ -183,17 +195,19 @@ impl Setup {
             return Err("Enter the full serial port path".into());
         }
         let baud = self
-            .baud
+            .baud()
             .trim()
             .parse::<u32>()
             .map_err(|_| "Enter a positive baud rate")?;
         verlet_core::link::serial::validate(port, baud).map_err(|e| e.to_string())?;
-        Ok(verlet_daemon::Attach::Serial {
-            target: "board"
-                .parse()
-                .map_err(|e: verlet_core::Error| e.to_string())?,
-            path: port.to_owned(),
-            baud,
+        let target = "board"
+            .parse()
+            .map_err(|e: verlet_core::Error| e.to_string())?;
+        let path = port.to_owned();
+        Ok(if self.serial_console {
+            verlet_daemon::Attach::SerialConsole { target, path, baud }
+        } else {
+            verlet_daemon::Attach::Serial { target, path, baud }
         })
     }
 

@@ -254,7 +254,17 @@ impl Session {
         }
     }
 
-    pub fn read_rtt(&self, channel: u32, cursor: u64) -> Result<core::probe::RttChunk, String> {
+    pub fn read_console(
+        &self,
+        channel: Option<u32>,
+        cursor: u64,
+    ) -> Result<core::ConsoleChunk, String> {
+        let Some(channel) = channel else {
+            return match self {
+                Self::Local(s) => s.read_serial(cursor).map_err(|e| e.to_string()),
+                Self::Service(s) => s.handle.read_serial(cursor).map_err(|e| e.to_string()),
+            };
+        };
         match self {
             Self::Local(s) => s.read_rtt(channel, cursor).map_err(|e| e.to_string()),
             Self::Service(s) => s

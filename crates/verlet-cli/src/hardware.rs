@@ -83,10 +83,10 @@ impl Hardware {
         })
     }
 
-    pub(super) fn check_rtt_session(&self) -> Result<(), CliError> {
+    pub(super) fn check_console_options(&self) -> Result<(), CliError> {
         if self.chip.is_some() || !self.no_probe_options() {
             return Err(CliError::Arguments(
-                "RTT --session takes no probe or memory options",
+                "a console session takes no probe or memory options",
             ));
         }
         Ok(())
@@ -561,6 +561,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Mcp { .. }
         | Command::Replay(_)
         | Command::Rtt(_)
+        | Command::Console(_)
         | Command::Trace(_)
         | Command::Probes { .. }
         | Command::Peripherals(_)

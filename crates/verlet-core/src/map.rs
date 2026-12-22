@@ -7,8 +7,12 @@ use crate::{Availability, Binding, Capability, Session, Target};
 
 /// Up-channel indices the host accepts. The firmware can have fewer.
 pub const RTT_CHANNEL_LIMIT: u32 = 32;
+/// Capacity in bytes retained per console stream.
+pub const CONSOLE_HISTORY_BYTES: usize = 64 * 1024;
+/// Maximum number of serial bytes returned in one poll.
+pub const SERIAL_CHUNK_BYTES: usize = 4096;
 /// Host history that the readers of one active up channel share.
-pub const RTT_HISTORY_BYTES: usize = 64 * 1024;
+pub const RTT_HISTORY_BYTES: usize = CONSOLE_HISTORY_BYTES;
 /// Most target bytes that one read at the tail drains.
 pub const RTT_MAX_DRAIN_BYTES: usize = 512;
 
@@ -38,6 +42,13 @@ where
 pub enum SessionAction {
     /// Read bytes of an RTT up channel by channel and cursor.
     ReadRttUp(RttAccess),
+    /// Read the host history of a receive-only serial port.
+    ReadSerial {
+        /// Configured line rate in baud.
+        baud: u32,
+        /// The port has closed.
+        closed: bool,
+    },
     /// Reserve the single task trace reader and consume its records.
     StartTaskTrace(TraceAccess),
     /// Show the owner's SWD clock and transfer counters.
@@ -53,6 +64,7 @@ impl SessionAction {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ReadRttUp(_) => "read_rtt_up",
+            Self::ReadSerial { .. } => "read_serial",
             Self::StartTaskTrace(_) => "start_task_trace",
             Self::InspectProbe => "inspect_probe",
             Self::InspectLink => "inspect_link",
@@ -71,6 +83,7 @@ impl SessionAction {
     pub fn reason(&self) -> Option<ActionReason> {
         match self {
             Self::ReadRttUp(rtt) => rtt.reason(),
+            Self::ReadSerial { closed, .. } => closed.then_some(ActionReason::SessionClosed),
             Self::StartTaskTrace(trace) => trace.reason(),
             Self::InspectProbe | Self::InspectLink | Self::InspectFirmware => None,
         }
@@ -79,7 +92,7 @@ impl SessionAction {
     /// How readers share the action. `None` for a passive inspection.
     pub fn sharing(&self) -> Option<Sharing> {
         match self {
-            Self::ReadRttUp(_) => Some(Sharing::Shared),
+            Self::ReadRttUp(_) | Self::ReadSerial { .. } => Some(Sharing::Shared),
             Self::StartTaskTrace(_) => Some(Sharing::Exclusive),
             Self::InspectProbe | Self::InspectLink | Self::InspectFirmware => None,
         }
@@ -90,7 +103,10 @@ impl SessionAction {
         match self {
             Self::ReadRttUp(_) => &[Effect::AdvanceTargetReadOffset],
             Self::StartTaskTrace(_) => &[Effect::ConsumeTraceRecords],
-            Self::InspectProbe | Self::InspectLink | Self::InspectFirmware => &[],
+            Self::InspectProbe
+            | Self::InspectLink
+            | Self::InspectFirmware
+            | Self::ReadSerial { .. } => &[],
         }
     }
 }
@@ -439,6 +455,8 @@ pub struct SessionFacts {
     /// RTT configuration of an SWD attachment. `None` for other routes
     /// and for an owner that cannot report it.
     pub rtt: Option<RttAccess>,
+    /// Line rate of a receive-only serial console.
+    pub serial_baud: Option<u32>,
     /// Present for an attachment with a task trace reader.
     pub trace: Option<TraceAccess>,
     /// Probe diagnostics are present.
@@ -486,6 +504,10 @@ impl SessionFacts {
         ];
         rtt.map(SessionAction::ReadRttUp)
             .into_iter()
+            .chain(self.serial_baud.map(|baud| SessionAction::ReadSerial {
+                baud,
+                closed: self.closed,
+            }))
             .chain(trace.map(SessionAction::StartTaskTrace))
             .chain(
                 inspect
@@ -514,6 +536,10 @@ impl Session {
             if let Some(status) = self.firmware_status() {
                 facts.monitor(status.health);
             }
+        }
+        #[cfg(feature = "serial")]
+        {
+            facts.serial_baud = self.serial_console.as_ref().map(|s| s.baud);
         }
         #[cfg(feature = "link")]
         {
@@ -686,6 +712,7 @@ mod tests {
     fn actions_keep_declaration_order_and_omit_unrelated_ones() {
         assert!(SessionFacts::default().actions().is_empty());
         let all = SessionFacts {
+            serial_baud: None,
             rtt: Some(RttAccess::unchecked()),
             trace: Some(TraceAccess::default()),
             probe: true,

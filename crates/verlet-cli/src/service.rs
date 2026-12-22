@@ -7,10 +7,77 @@ use serde_json::json;
 use verlet_core::{CapabilityId, Selector, SessionState, WatchOptions};
 use verlet_daemon::{Access, Attach, Client, Endpoint, Limits, Server, SessionId, Stop};
 
-use super::{CliError, output, symbols};
+use super::{Cli, CliError, Command, output, symbols};
 
-/// Only an attach starts the service. Every other command needs a session
-/// that a running service already holds.
+/// A short-lived command owns a private connection. Only explicit attach
+/// keeps the port open for other clients after the command exits.
+pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), CliError> {
+    #[cfg(any(feature = "mock", test))]
+    if cli.mock {
+        return Err(CliError::Arguments(
+            "--serial cannot be combined with --mock",
+        ));
+    }
+    if !cli.hardware.is_empty() {
+        return Err(CliError::Arguments(
+            "--serial accepts no probe, memory or ELF options",
+        ));
+    }
+    if port.trim().is_empty() {
+        return Err(CliError::Arguments("--serial requires a port name"));
+    }
+    #[cfg(unix)]
+    let path = std::path::absolute(port)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| CliError::Arguments("the serial path must be UTF-8"))?;
+    #[cfg(not(unix))]
+    let path = port.to_owned();
+    let target = Attach::Serial {
+        target: cli.target.clone().unwrap_or("board".parse()?),
+        path,
+        baud: cli.baud.unwrap_or(verlet_core::link::serial::DEFAULT_BAUD),
+    };
+    match &cli.command {
+        Command::Attach { json } => return attach(target, *json, out),
+        Command::Serve(args) if args.session.is_none() => return args.run(Some(target), out),
+        Command::Capabilities {
+            session: None,
+            catalog: false,
+            ..
+        }
+        | Command::Read { session: None, .. }
+        | Command::Watch { session: None, .. } => {}
+        Command::Record(args) if args.session.is_none() => {
+            if args.output.try_exists()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "recording already exists",
+                )
+                .into());
+            }
+        }
+        _ => {
+            return Err(CliError::Arguments(
+                "use --serial with attach, capabilities, read, watch, record or serve, without --session or --catalog",
+            ));
+        }
+    }
+    let client = connect_or_start()?;
+    let attached = client.attach(target, Access::Private, false)?;
+    let session = client.open(attached.id)?;
+    match &cli.command {
+        Command::Record(args) => args.foreground(&session, out),
+        command => super::run_remote(command, &session, out),
+    }
+}
+
+pub(super) fn connect_or_start() -> Result<Client, CliError> {
+    Ok(Client::connect_or_start(&Endpoint::from_env(), || {
+        verlet_daemon::launch_current("daemon")
+    })?)
+}
+
 fn running() -> Result<Option<Client>, CliError> {
     Ok(Client::connect(&Endpoint::from_env())?)
 }
@@ -50,9 +117,7 @@ pub(super) fn daemon(idle_ms: u64, fake_probes: bool) -> Result<(), CliError> {
 
 /// Create a session that stays until `verlet detach`.
 pub(super) fn attach(target: Attach, json: bool, out: &mut impl Write) -> Result<(), CliError> {
-    let client = Client::connect_or_start(&Endpoint::from_env(), || {
-        verlet_daemon::launch_current("daemon")
-    })?;
+    let client = connect_or_start()?;
     let attached = client.attach(target, Access::User, true)?;
     if json {
         let mut row = output::targets_json(std::iter::once(&attached.target))[0].take();
@@ -81,12 +146,11 @@ pub(super) fn detach(id: SessionId, json: bool, out: &mut impl Write) -> Result<
 }
 
 pub(super) fn capabilities(
-    id: SessionId,
+    session: &verlet_daemon::Session,
     check: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let session = open(id)?;
     let entries: Vec<_> = session.discovery().collect();
     super::capabilities(out, &session.target().id, &entries, json)?;
     if check {
@@ -158,6 +222,29 @@ pub(super) fn probe_json(d: &verlet_core::probe::ProbeDiagnostics) -> serde_json
     })
 }
 
+pub(super) fn link_json(status: &verlet_core::link::Status) -> serde_json::Value {
+    let info = &status.info;
+    let d = &status.diagnostics;
+    json!({
+        "entries": info.entries,
+        "catalog_hash": format!("{:08x}", info.catalog_hash),
+        "tick_us": info.tick_us,
+        "boot_id": (info.boot_id != 0).then(|| info.boot_id.to_string()),
+        "build_id": (info.build_id != [0; 20]).then(|| verlet_core::elf::hex(&info.build_id)),
+        "sets": info.sets,
+        "set_handles": info.set_handles,
+        "queue_bytes": info.queue,
+        "max_message": info.max_message,
+        "bad_frames": d.bad_frames.to_string(),
+        "stale_messages": d.stale_messages.to_string(),
+        "device_time_us": d.device_time_us.map(|t| t.to_string()),
+        "device_rx_errors": d.device_rx_errors,
+        "device_dropped": d.device_dropped.iter().map(|(stream, count)| json!({
+            "stream": stream, "count": count
+        })).collect::<Vec<_>>(),
+    })
+}
+
 pub(super) fn diagnostics(
     id: Option<SessionId>,
     json: bool,
@@ -165,9 +252,46 @@ pub(super) fn diagnostics(
 ) -> Result<(), CliError> {
     use verlet_core::probe::ProbeDriver;
 
-    let live = id
-        .map(|id| -> Result<_, CliError> { Ok((id, open(id)?.probe_diagnostics()?)) })
-        .transpose()?;
+    let live = if let Some(id) = id {
+        let session = open(id)?;
+        if session.target().connection.transport == verlet_core::Transport::Usart {
+            let status = session
+                .status()?
+                .link
+                .ok_or_else(|| io::Error::other("serial status unavailable"))?;
+            if json {
+                let object = json!({"session": id.to_string(), "link": link_json(&status)});
+                writeln!(out, "{object}")?;
+            } else {
+                let info = status.info;
+                let d = status.diagnostics;
+                writeln!(
+                    out,
+                    "USART  ·  {} entries  ·  {} µs tick  ·  {} sets of {} handles",
+                    info.entries, info.tick_us, info.sets, info.set_handles
+                )?;
+                writeln!(
+                    out,
+                    "Host: {} bad frames, {} stale messages",
+                    d.bad_frames, d.stale_messages
+                )?;
+                if let Some(time) = d.device_time_us {
+                    writeln!(
+                        out,
+                        "Device at {time} µs: {} receive errors",
+                        d.device_rx_errors
+                    )?;
+                    for (stream, count) in d.device_dropped {
+                        writeln!(out, "Stream {stream}: {count} dropped")?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        Some((id, session.probe_diagnostics()?))
+    } else {
+        None
+    };
     if json {
         let object = match &live {
             Some((id, d)) => {
@@ -274,14 +398,13 @@ pub(super) fn sessions(json: bool, out: &mut impl Write) -> Result<(), CliError>
 }
 
 pub(super) fn read(
-    id: SessionId,
+    session: &verlet_daemon::Session,
     ids: &[&CapabilityId],
     batch: bool,
     select: &[Selector],
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let session = open(id)?;
     // Finish all reads before writing any output.
     let observations = if batch {
         session.read_many(&ids.iter().copied().cloned().collect::<Vec<_>>())?
@@ -302,7 +425,7 @@ pub(super) fn read(
 }
 
 pub(super) fn watch(
-    id: SessionId,
+    session: &verlet_daemon::Session,
     capability: &CapabilityId,
     select: &[Selector],
     options: WatchOptions,
@@ -310,7 +433,6 @@ pub(super) fn watch(
     jsonl: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let session = open(id)?;
     let subscription = session.watch_with(capability, select, options)?;
     // During blocking RPCs leave Ctrl-C to the OS. Once subscribed the
     // timed receive loop can stop cleanly and release the watch.

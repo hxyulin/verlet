@@ -1,9 +1,9 @@
 # Host session runtime
 
-The [Rust runtime](../crates/verlet-core/src/runtime.rs) manages mock and SWD
-connections within one process. It schedules polls and generated frames,
-and delivers external frames. The CLI uses this runtime for live commands.
-Cross-process sharing is planned.
+The [Rust runtime](../crates/verlet-core/src/runtime.rs) manages mock, SWD
+and serial connections within one process. It schedules polls and generated
+frames and delivers external frames. The [daemon](daemon.md) shares a
+runtime across processes.
 [Firmware runtime exposure](firmware.md#what-happens-at-runtime)
 still determines which operations firmware offers.
 
@@ -59,6 +59,13 @@ after handoff and `None` on a direct target. For [SWD](probe-rs.md), pass a vali
 `ProbeLayout`, selector, clock and mode to `Runtime::attach_probe`. Use
 `SwdSpeed::Auto` and `AttachMode::MemAp` for the desktop and CLI defaults.
 The direct `ProbeTarget` API remains synchronous.
+
+With the `serial` feature, `Runtime::attach_serial(target, path, baud)`
+opens the port and discovers the board's catalog on a worker thread.
+For a custom byte pipe, enable `link` and use `Runtime::attach_link`.
+The worker renews the lease while a session is open, even between
+watches. See the [serial guide](guide.md#connect-over-serial) for a CLI
+session that shares this worker across clients.
 
 `Runtime::add_probe_signal(id, signal)` validates and appends a RAM declaration
 under the same session ID. It returns a current session handle. New opens

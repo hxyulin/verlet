@@ -22,6 +22,55 @@ pub(crate) fn with_service(test: impl FnOnce(Client, Client)) {
     worker.join().unwrap();
 }
 
+#[cfg(unix)]
+#[path = "../../../verlet-core/tests/support/board.rs"]
+#[allow(dead_code)]
+mod board;
+
+#[cfg(unix)]
+#[test]
+fn joined_serial_tab_plots_target_samples_and_detects_a_pulled_cable() {
+    let mut board = board::Board::start();
+    with_service(|cli, desktop| {
+        let attached = cli
+            .attach(
+                Attach::Serial {
+                    target: "bench".parse().unwrap(),
+                    path: board.path.clone(),
+                    baud: 921_600,
+                },
+                Access::User,
+                true,
+            )
+            .unwrap();
+        let session = Remote::open(desktop, attached.id, false).unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(session).unwrap();
+        let nodes = &desk.active().work.nodes;
+        assert!(!nodes.iter().any(|n| n.path == "loop.hidden"));
+        let index = nodes.iter().position(|n| n.path == "loop.ticks").unwrap();
+        desk.active().select(index);
+        desk.watch(index, true);
+        assert_eq!(desk.active().error, None);
+        until(&mut desk, |w| w.rows[0].live.total >= 3);
+        let peer = cli.open(attached.id).unwrap();
+        let status = peer.status().unwrap().link.unwrap();
+        assert_eq!(status.info.boot_id, board::BOOT_ID);
+        assert!(matches!(
+            peer.read(&"loop.ticks".parse().unwrap())
+                .unwrap()
+                .reading()
+                .value,
+            Value::U32(_)
+        ));
+        board.unplug();
+        until(&mut desk, |w| w.session.closed());
+        desk.refresh();
+        assert!(!desk.active().connected);
+    });
+}
+
 fn joined(cli: &Client, desktop: Client) -> (Desk, verlet_daemon::Session) {
     let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
     let session = Remote::open(desktop, attached.id, false).unwrap();

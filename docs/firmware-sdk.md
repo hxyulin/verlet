@@ -4,6 +4,12 @@
 in firmware stable IDs, types and units. A debug probe reads them through
 the matching ELF. The crate assumes no chip, board or runtime.
 
+To serve values over a serial port, add a
+[runtime catalog](firmware-runtime.md#implementation-status) with `expose!`.
+Only explicitly listed operations are available over the link. Use the
+[Embassy adapter](../crates/verlet-embassy/src/lib.rs) or drive the byte
+port yourself. The serial path supports reads and subscriptions.
+
 Start with three macros. Each one binds every operation it declares, so the
 host can use what it lists.
 

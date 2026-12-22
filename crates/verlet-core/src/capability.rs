@@ -24,9 +24,11 @@ pub enum Source {
     Mock,
     /// A typed value read from target RAM.
     Memory,
+    /// A value the firmware runtime serves over a cable.
+    Runtime,
 }
 
-wire_names!(Source, Memory => "memory", Mock => "mock");
+wire_names!(Source, Memory => "memory", Mock => "mock", Runtime => "runtime");
 
 /// Readiness of one operation through one source.
 #[derive(Debug, Clone, PartialEq, Eq)]

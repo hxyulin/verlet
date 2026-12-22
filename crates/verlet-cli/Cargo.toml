@@ -35,12 +35,16 @@ verlet-daemon.workspace = true
 ctrlc.workspace = true
 clap.workspace = true
 serde_json.workspace = true
-verlet-core = { workspace = true, features = ["probe-rs-batch", "elf"] }
+verlet-core = { workspace = true, features = ["probe-rs-batch", "elf", "serial"] }
 
 [dev-dependencies]
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 verlet-daemon = { workspace = true, features = ["mock"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+serialport = { version = "4.10", default-features = false }
+verlet-firmware.workspace = true
 
 [lints]
 workspace = true

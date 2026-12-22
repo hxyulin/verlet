@@ -63,6 +63,12 @@ jobs:
           cargo check --locked -p verlet-firmware --target thumbv6m-none-eabi
           sh crates/verlet-firmware/tests/fixtures/generate.sh
           cargo test --locked -p verlet-firmware --test round_trip
+      - name: Build the Embassy USART example for Cortex-M7
+        if: runner.os == 'Linux'
+        working-directory: crates/verlet-embassy/examples/h723-usart
+        run: |
+          cargo fmt --check
+          cargo build --release --locked
       - name: Check the portable protocol without host dependencies
         if: runner.os == 'Linux'
         run: |

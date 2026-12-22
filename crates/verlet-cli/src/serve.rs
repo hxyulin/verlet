@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use verlet_core::probe::Health;
-use verlet_daemon::{Access, Attach, Client, Endpoint, Session, SessionId, relay};
+use verlet_daemon::{Access, Attach, Endpoint, Session, SessionId, relay};
 
 use super::{CliError, service};
 use crate::serve_assets::Assets;
@@ -81,9 +81,7 @@ impl Serve {
         let session = match (self.session, target) {
             (Some(id), None) => service::open(id)?,
             (None, Some(target)) => {
-                let client = Client::connect_or_start(&endpoint, || {
-                    verlet_daemon::launch_current("daemon")
-                })?;
+                let client = service::connect_or_start()?;
                 // Browsers open the session from their own connections, so it
                 // has user access. Without keep it ends with this connection,
                 // which the session handle holds open.

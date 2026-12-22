@@ -30,11 +30,13 @@ stage any fixes that a hook makes.
 | Crate | Responsibility |
 | --- | --- |
 | [verlet](crates/verlet) | CLI installation and Rust API exports |
-| [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery and probe access |
+| [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery, probe access and the firmware link client |
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
-| [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations and RAM mirrors for firmware |
+| [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations, RAM mirrors and the read-only telemetry runtime |
+| [verlet-embassy](crates/verlet-embassy) | Async USART adapter for the firmware runtime |
 | [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
 | [verlet-wire](crates/verlet-wire) | The recording and session Protobuf schemas with their conversions, also for WebAssembly |
+| [verlet-can](crates/verlet-can) | Virtual CAN bus, passive frame capture and TOML signal descriptions |
 | [verlet-recording](crates/verlet-recording) | MCAP capture and offline replay |
 | [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |

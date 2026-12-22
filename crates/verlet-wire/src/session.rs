@@ -220,6 +220,26 @@ mod tests {
             },
         };
         assert_eq!(parse_target(Some(target(&probe))).unwrap(), probe);
+        let serial = Target {
+            id: "bench".parse().unwrap(),
+            connection: Connection {
+                device: Device::Serial,
+                interface: Interface::Runtime,
+                transport: Transport::Usart,
+            },
+        };
+        let wire = target(&serial);
+        assert_eq!(
+            (&*wire.device, &*wire.interface, &*wire.transport),
+            ("serial", "runtime", "usart")
+        );
+        assert_eq!(parse_target(Some(wire.clone())).unwrap(), serial);
+        // A name this build does not know is no target at all.
+        let unknown = pb::Target {
+            transport: "usb-bulk".into(),
+            ..wire
+        };
+        assert!(parse_target(Some(unknown)).is_err());
         assert!(parse_target(None).is_err());
     }
 }

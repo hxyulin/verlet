@@ -1,0 +1,27 @@
+[package]
+name = "verlet-embassy"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+readme = "README.md"
+keywords = ["embedded", "no-std", "embassy", "telemetry", "uart"]
+categories = ["embedded", "no-std", "asynchronous"]
+include = ["src/**", "README.md", "LICENSE-*"]
+description = "Embassy task that serves the Verlet firmware runtime over a USART byte stream"
+
+[dependencies]
+embassy-futures = "0.1.2"
+embassy-sync = "0.8.0"
+embassy-time = "0.5.1"
+embedded-io-async = "0.7.0"
+verlet-firmware.workspace = true
+
+[dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }
+
+[lints]
+workspace = true

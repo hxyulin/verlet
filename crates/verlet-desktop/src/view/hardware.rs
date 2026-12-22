@@ -1,6 +1,6 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
 use super::{C, Desk, Ui, dialog_header, grow, heading, line, mono, quiet, small, spacer, toggle};
-use crate::hardware::{Action, Setup};
+use crate::hardware::{Action, ConnectionPage, Setup};
 use rxui::{
     ChoiceEvent, Element, IntoElement, Key, Overlay, TextChangeEvent, TextOverflow, button, choice,
     column, modal, select_keyed, text_input,
@@ -40,6 +40,101 @@ impl Setup {
                 *get(s) = e.value.clone();
                 s.error = None;
             }))
+    }
+
+    fn session_form(&self, cx: Ui<'_, '_>) -> Element {
+        let mut row = line().gap(8.).fill_width().child(
+            quiet("Refresh")
+                .key("refresh-sessions")
+                .on_click(cx.listener(|app, _, cx| app.list_sessions(cx))),
+        );
+        if let Some(i) = self.join
+            && let Some(session) = self.sessions.get(i)
+        {
+            let id = session.id;
+            row = row
+                .child(grow(
+                    select_keyed(cx, "service-sessions")
+                        .accessibility_label("Running service sessions")
+                        .options(self.sessions.iter().enumerate().map(|(index, s)| {
+                            choice(
+                                index,
+                                format!(
+                                    "{} · {} · #{}",
+                                    s.target.id, s.target.connection.transport, s.id.number
+                                ),
+                            )
+                        }))
+                        .selected(i)
+                        .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
+                            if let Key::Integer(i) = e.key {
+                                app.setup.as_mut().unwrap().join = Some(i as usize)
+                            }
+                        }))
+                        .into_element(),
+                ))
+                .child(
+                    quiet("Join")
+                        .key("join-service")
+                        .on_click(cx.listener(move |app, _, cx| app.join_service(id, cx))),
+                );
+        } else {
+            row = row.child(small("No shared sessions"));
+        }
+        let mut body = column().gap(8.).fill_width().child(row);
+        if let Some(error) = &self.error {
+            body = body.child(small(error.clone()).color(C::Danger).selectable(true));
+        }
+        body
+    }
+
+    fn serial_form(&self, cx: Ui<'_, '_>) -> Element {
+        let hint = if cfg!(windows) {
+            "COM3"
+        } else if cfg!(target_os = "macos") {
+            "/dev/cu.usbserial-…"
+        } else {
+            "/dev/ttyUSB0"
+        };
+        let mut form = column().fill_width().gap(10.).child(
+            line()
+                .fill_width()
+                .gap(8.)
+                .child(small("Port"))
+                .child(grow(self.input(
+                    cx,
+                    "serial-port",
+                    hint,
+                    |s| &mut s.port,
+                    &self.port,
+                )))
+                .child(small("Baud"))
+                .child(
+                    self.input(
+                        cx,
+                        "serial-baud",
+                        "Serial baud rate",
+                        |s| &mut s.baud,
+                        &self.baud,
+                    )
+                    .width(100.),
+                ),
+        );
+        if let Some(error) = &self.error {
+            form = form.child(small(error.clone()).color(C::Danger).selectable(true));
+        }
+        form.child(
+            line()
+                .key("serial-actions")
+                .fill_width()
+                .child(small("Read-only · Private service"))
+                .child(spacer())
+                .child(
+                    button("Connect")
+                        .key("connect-serial")
+                        .on_click(cx.listener(|app, _, cx| app.connect_serial(cx))),
+                ),
+        )
     }
 
     fn connection(&self, cx: Ui<'_, '_>) -> Element {
@@ -144,39 +239,14 @@ impl Setup {
         let mut ownership = line().gap(6.).fill_width().child(
             toggle("Use the Verlet service", self.service)
                 .key("use-service")
-                .on_click(cx.listener(|app, _, cx| {
-                    let enabled = !app.setup.as_ref().unwrap().service;
-                    app.service_mode(enabled, cx)
+                .on_click(cx.listener(|app, _, _| {
+                    let setup = app.setup.as_mut().unwrap();
+                    setup.service = !setup.service;
+                    setup.error = None;
                 })),
         );
         if self.service {
-            if let Some(i) = self.join
-                && let Some(row) = self.sessions.get(i)
-            {
-                let id = row.id;
-                ownership = ownership
-                    .child(grow(
-                        select_keyed(cx, "service-sessions")
-                            .accessibility_label("Running service sessions")
-                            .options(self.sessions.iter().enumerate().map(|(index, s)| {
-                                choice(index, format!("{} · #{}", s.target.id, s.id.number))
-                            }))
-                            .selected(i)
-                            .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
-                                if let Key::Integer(i) = e.key {
-                                    app.setup.as_mut().unwrap().join = Some(i as usize)
-                                }
-                            }))
-                            .into_element(),
-                    ))
-                    .child(
-                        quiet("Join")
-                            .key("join-service")
-                            .on_click(cx.listener(move |app, _, cx| app.join_service(id, cx))),
-                    );
-            } else {
-                ownership = ownership.child(small("New connections are private to this desktop."));
-            }
+            ownership = ownership.child(small("Private to this desktop"));
         }
         body = body.child(ownership);
         if self.mode == AttachMode::Debug {
@@ -483,15 +553,42 @@ impl Setup {
             self.selected.is_none() || bulk && n == 0
         };
         let target = self.browser.target;
-        let title = if self.rebind.is_some() {
+        let choose_transport = !adding && self.restore.is_none() && self.rebind.is_none();
+        let page = if choose_transport {
+            self.page
+        } else {
+            ConnectionPage::Swd
+        };
+        let title = if choose_transport {
+            "Connect"
+        } else if self.rebind.is_some() {
             "Rebind signal"
         } else if adding {
             "Add signals"
         } else {
             "Connect probe"
         };
+        let mut header = dialog_header().child(heading(title));
+        if choose_transport && self.busy.is_none() && self.picker.is_none() {
+            for (name, key, choice) in [
+                ("SWD", "transport-swd", ConnectionPage::Swd),
+                ("Serial", "transport-serial", ConnectionPage::Serial),
+                ("Join session", "transport-join", ConnectionPage::Join),
+            ] {
+                header = header.child(toggle(name, page == choice).key(key).on_click(cx.listener(
+                    move |app, _, cx| {
+                        let setup = app.setup.as_mut().unwrap();
+                        setup.page = choice;
+                        setup.error = None;
+                        if choice == ConnectionPage::Join {
+                            app.list_sessions(cx);
+                        }
+                    },
+                )));
+            }
+        }
         let mut content = column().fill_width().padding(14.).gap(10.).child(
-            dialog_header().child(heading(title)).child(spacer()).child(
+            header.child(spacer()).child(
                 quiet("Cancel")
                     .key("cancel-probe")
                     .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
@@ -499,6 +596,10 @@ impl Setup {
         );
         if self.busy.is_some() || self.picker.is_some() {
             content = content.child(small("Opening…"));
+        } else if page == ConnectionPage::Join {
+            content = content.child(self.session_form(cx));
+        } else if page == ConnectionPage::Serial {
+            content = content.child(self.serial_form(cx));
         } else {
             if !adding && self.rebind.is_none() {
                 content = content.child(self.connection(cx));
@@ -558,7 +659,11 @@ impl Setup {
         }
         modal(content)
             .accessibility_label(title)
-            .width(if bulk && !collapsed { 890. } else { 614. })
+            .width(if page == ConnectionPage::Swd && bulk && !collapsed {
+                890.
+            } else {
+                614.
+            })
             .key("probe-setup")
             .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }

@@ -44,13 +44,19 @@ builds without the host dependencies. The repository pins a newer toolchain
 for development. Core always provides `MockTarget` for deterministic tests.
 The `mock` feature adds the demo fixtures and simulated probe attachment.
 
+The [serial runtime](guide.md#connect-over-serial) requires a checkout
+newer than `0.1.0-alpha` on both ends. Enable `serial` on `verlet` or
+`verlet-core` for `Runtime::attach_serial`. Use `link` alone for a custom
+byte pipe. The [Embassy adapter](../crates/verlet-embassy/README.md)
+runs on the board.
+
 ## Which API owns what
 
 | Need | Entry point | Lifetime |
 | --- | --- | --- |
 | Declare a signal or parameter | [`verlet-firmware`](firmware-sdk.md) | ELF declarations describe the build. A mirror or parameter belongs to the running firmware. |
 | Inspect declarations and types | [`Catalog`](capabilities.md) and [`Descriptor`](types.md) | A declaration can exist without a live binding. |
-| Attach a probe or mock | [`Runtime`](runtime.md) | The owner attaches once. Clients open that session by ID. |
+| Attach a serial board, probe or mock | [`Runtime`](runtime.md) | The owner attaches once. Clients open that session by ID. |
 | Consume values | [`Session`](sessions.md) and [`Watch`](subscriptions.md) | Each watch owns a cursor. Compatible readers share acquisition. |
 | Replay an observation | [`Recording`](recording.md) | Replay owns the recorded catalog and never opens the target. |
 | Join a session in another process | [`verlet-daemon`](daemon.md#as-built) | The daemon instance scopes the session ID. Its first client supports discovery, reads and watches. |

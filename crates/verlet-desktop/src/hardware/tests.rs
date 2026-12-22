@@ -90,6 +90,41 @@ fn preflight_rejects_invalid_requests_offline() {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_serial_connection_validates_before_starting_a_service() {
+    use rxui::{
+        TestUi,
+        TextInputEvent::{Insert, SelectAll},
+        drawing::GraphicsContext,
+    };
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    desk.setup = Some(Setup::default());
+    let mut ui = TestUi::new(&graphics, [840, 600], desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.click("transport-serial").unwrap());
+    assert!(ui.element("submit-probe").unwrap().is_none());
+    assert!(ui.click("connect-serial").unwrap());
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
+    assert!(ui.click("serial-port").unwrap());
+    ui.text_input(Insert("/dev/virtual".into())).unwrap();
+    assert!(ui.read(|d| matches!(
+        d.setup.as_ref().unwrap().serial_target(),
+        Ok(verlet_daemon::Attach::Serial { baud: 921600, .. })
+    )));
+    assert!(ui.click("serial-baud").unwrap());
+    ui.text_input(SelectAll).unwrap();
+    ui.text_input(Insert("0".into())).unwrap();
+    assert!(ui.click("connect-serial").unwrap());
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
+    assert!(ui.click("transport-swd").unwrap());
+    assert!(ui.element("serial-port").unwrap().is_none());
+    assert!(ui.click("cancel-probe").unwrap());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_probe_preflight() {
     use rxui::{TestUi, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();

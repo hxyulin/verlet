@@ -80,6 +80,8 @@ pub struct Identity {
 }
 
 mod journal;
+#[cfg(feature = "link")]
+pub mod link;
 mod memory;
 mod mock;
 mod owner;
@@ -132,16 +134,16 @@ mod wire_tests {
             }
             assert!("".parse::<T>().is_err());
         }
-        check(&[Device::Mock, Device::Probe]);
-        check(&[Interface::Debug, Interface::Virtual]);
-        check(&[Transport::Swd, Transport::InProcess]);
+        check(&[Device::Mock, Device::Probe, Device::Serial]);
+        check(&[Interface::Debug, Interface::Virtual, Interface::Runtime]);
+        check(&[Transport::Swd, Transport::InProcess, Transport::Usart]);
         check(&[
             Operation::Read,
             Operation::Subscribe,
             Operation::Write,
             Operation::Invoke,
         ]);
-        check(&[Source::Memory, Source::Mock]);
+        check(&[Source::Memory, Source::Mock, Source::Runtime]);
         check(&[Acquisition::Poll, Acquisition::Stream]);
         check(&[ClockSource::Host, ClockSource::Target]);
         check(&[SessionState::Running, SessionState::Closing]);

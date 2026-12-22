@@ -1,0 +1,105 @@
+//! Serves two loop measurements over USART1 at 921,600 baud, 8N1.
+//!
+//! PA9 is TX and PA10 is RX. Change the peripheral, the pins and the DMA
+//! channels in `main` for another board.
+
+#![no_std]
+#![no_main]
+
+use embassy_executor::Spawner;
+use embassy_stm32::mode::Async;
+use embassy_stm32::usart::{self, RingBufferedUartRx, Uart, UartTx};
+use embassy_stm32::{bind_interrupts, dma, peripherals};
+use embassy_time::{Duration, Ticker};
+use panic_halt as _;
+use static_cell::StaticCell;
+use verlet_embassy::{Notify, now_us, serve};
+use verlet_firmware::runtime::{Config, FramedPort, Link, Runtime, Sampler};
+
+const BAUD: u32 = 921_600;
+const TICK_US: u32 = 1_000;
+
+bind_interrupts!(struct Irqs {
+    USART1 => usart::InterruptHandler<peripherals::USART1>;
+    DMA1_STREAM0 => dma::InterruptHandler<peripherals::DMA1_CH0>;
+    DMA1_STREAM1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
+});
+
+verlet_firmware::capabilities! {
+    "loop.ticks": u32 { roles: [signal], operations: [read, subscribe],
+        mirror: static TICKS [read, subscribe], }
+    "loop.period": u32 { roles: [signal], unit: "us", operations: [read, subscribe],
+        mirror: static PERIOD [read, subscribe], }
+}
+
+// What a host on the cable may use.
+verlet_firmware::expose! {
+    static CATALOG;
+    "loop.ticks": [read, subscribe];
+    "loop.period": [read, subscribe];
+}
+
+static NOTIFY: Notify = Notify::new();
+
+/// Runs in the control tick after it queues a record.
+fn wake() {
+    NOTIFY.signal();
+}
+
+static RUNTIME: StaticCell<Runtime<4, 1024>> = StaticCell::new();
+/// 2.7 ms of input at 921,600 baud.
+static RX_RING: StaticCell<[u8; 256]> = StaticCell::new();
+
+#[embassy_executor::main]
+async fn main(spawner: Spawner) {
+    let p = embassy_stm32::init(Default::default());
+
+    let mut config = usart::Config::default();
+    config.baudrate = BAUD;
+    let uart = Uart::new(
+        p.USART1, p.PA10, p.PA9, p.DMA1_CH0, p.DMA1_CH1, Irqs, config,
+    )
+    .unwrap();
+    let (tx, rx) = uart.split();
+    let rx = rx.into_ring_buffered(RX_RING.init([0; 256]));
+
+    let runtime = RUNTIME.init(Runtime::new(
+        &CATALOG,
+        Config {
+            tick_us: TICK_US,
+            link: Link::serial(BAUD),
+            wake: Some(wake),
+            ..Config::DEFAULT
+        },
+    ));
+    let (sampler, port) = runtime.split();
+
+    spawner.spawn(link(FramedPort::new(port), rx, tx).unwrap());
+    spawner.spawn(control(sampler).unwrap());
+}
+
+/// Moves frames between the runtime and the USART.
+#[embassy_executor::task]
+async fn link(
+    mut port: FramedPort<'static>,
+    mut rx: RingBufferedUartRx<'static>,
+    mut tx: UartTx<'static, Async>,
+) -> ! {
+    serve(&mut port, &mut rx, &mut tx, &NOTIFY).await
+}
+
+/// The 1 kHz control tick. It publishes, then samples as its last step.
+#[embassy_executor::task]
+async fn control(mut sampler: Sampler<'static>) -> ! {
+    let mut ticker = Ticker::every(Duration::from_micros(TICK_US as u64));
+    let (mut ticks, mut last) = (0u32, now_us());
+    loop {
+        ticker.next().await;
+        let now = now_us();
+        ticks = ticks.wrapping_add(1);
+        TICKS.publish(ticks);
+        PERIOD.publish((now - last) as u32);
+        last = now;
+        sampler.sample(now);
+    }
+}

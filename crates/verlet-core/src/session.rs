@@ -95,6 +95,8 @@ pub struct Session {
     pub(crate) shared: Shared,
     #[cfg(feature = "probe-rs")]
     pub(crate) probe: Option<Arc<crate::probe::ProbeCatalog>>,
+    #[cfg(feature = "link")]
+    pub(crate) link: Option<Arc<crate::link::Report>>,
 }
 
 impl Session {

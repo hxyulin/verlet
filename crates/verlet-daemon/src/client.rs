@@ -50,6 +50,18 @@ pub enum Attach {
     Identified(Swd, verlet_core::Identity),
     /// Exposed operations from a resolved firmware SDK catalog.
     Sdk(Swd<verlet_core::probe::SdkSignal>),
+    /// The firmware runtime behind a serial port of the daemon host. The
+    /// board supplies the catalog, so this needs no ELF and no probe. The
+    /// daemon opens the port for this attachment alone, at 8 data bits, no
+    /// parity, one stop bit and no flow control.
+    Serial {
+        /// Name of the board in discovery.
+        target: TargetId,
+        /// A device path such as `/dev/ttyUSB0`, or a name such as `COM3`.
+        path: String,
+        /// Line rate in baud. Clients default to 921,600.
+        baud: u32,
+    },
 }
 
 /// Memory declarations and the probe to read them through. The daemon
@@ -523,6 +535,7 @@ impl Client {
     /// Reports invalid declarations, a busy probe and device failures with
     /// the codes of the in-process runtime. `keep` requires user access.
     pub fn attach(&self, target: Attach, access: Access, keep: bool) -> Result<Attached, Error> {
+        let serial = matches!(target, Attach::Serial { .. });
         let target = match target {
             Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
                 name: "pi-demo".into(),
@@ -541,21 +554,55 @@ impl Client {
             Attach::Sdk(s) => {
                 pb::attach::Target::Swd(convert::swd(&s, vec![], convert::sdk_signals(&s.signals)))
             }
+            Attach::Serial { target, path, baud } => {
+                let serial = pb::Serial {
+                    target: target.to_string(),
+                    path,
+                    baud,
+                };
+                // Refuse here what the daemon would refuse, before it starts.
+                convert::serial(&serial)?;
+                pb::attach::Target::Serial(serial)
+            }
         };
         let attach = pb::Attach {
             access: access.to_string(),
             keep,
             target: Some(target),
         };
-        let reply::Body::Attached(attached) = self.inner.call(request::Body::Attach(attach))?
-        else {
+        let reply = match self.inner.call(request::Body::Attach(attach)) {
+            // A daemon from before serial attachments decodes no target.
+            Err(e)
+                if serial && e.code() == "invalid_request" && e.message() == "missing target" =>
+            {
+                return Err(self.no_serial());
+            }
+            other => other?,
+        };
+        let reply::Body::Attached(attached) = reply else {
             return Err(Error::malformed());
         };
-        Ok(Attached {
+        let attached = Attached {
             id: convert::session_id(attached.session).map_err(|_| Error::malformed())?,
             token: Token(attached.token.try_into().map_err(|_| Error::malformed())?),
             target: convert::parse_target(attached.target)?,
-        })
+        };
+        // Never hand out a session that reached the board another way.
+        if serial && attached.target.connection.device != verlet_core::Device::Serial {
+            let _ = self.detach(attached.id);
+            return Err(self.no_serial());
+        }
+        Ok(attached)
+    }
+
+    fn no_serial(&self) -> Error {
+        Error::new(
+            "unsupported_target",
+            format!(
+                "the running daemon is build {} and cannot attach a serial port. Stop it and retry",
+                self.inner.build
+            ),
+        )
     }
 
     /// Close an attachment for every client. Only its administrator can, or
@@ -696,13 +743,15 @@ fn locate(
     Ok((entry, binding))
 }
 
-/// Cached probe data from the session owner. Both fields are absent for a demo.
+/// Cached data from the session owner. Every field is absent for a demo.
 #[derive(Clone, Debug)]
 pub struct SessionStatus {
     /// Transfer statistics and actual clock.
     pub probe: Option<verlet_core::probe::ProbeDiagnostics>,
     /// Most recent identity check.
     pub firmware: Option<verlet_core::probe::FirmwareStatus>,
+    /// Identity and counters of a firmware link. Absent for other sessions.
+    pub link: Option<verlet_core::link::Status>,
 }
 
 /// One catalog snapshot of a daemon session. Dropping it leaves its watches
@@ -790,6 +839,7 @@ impl Session {
         Ok(SessionStatus {
             probe: s.probe.map(convert::parse_diagnostics).transpose()?,
             firmware: s.firmware.map(convert::parse_status).transpose()?,
+            link: s.link.map(convert::parse_link_status).transpose()?,
         })
     }
 

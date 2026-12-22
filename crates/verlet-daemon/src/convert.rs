@@ -335,6 +335,146 @@ pub fn status(session: &verlet_core::Session) -> pb::SessionStatus {
     pb::SessionStatus {
         probe: session.probe_diagnostics().map(diagnostics),
         firmware: session.firmware_status().map(firmware_status),
+        link: session.link_status().map(link_status),
+    }
+}
+
+/// A serial attachment, validated on both sides of the socket. This opens
+/// no device.
+pub fn serial(serial: &pb::Serial) -> Result<verlet_core::TargetId, Error> {
+    let target = serial.target.parse()?;
+    verlet_core::link::serial::validate(&serial.path, serial.baud)
+        .map_err(|e| Error::new(e.code(), e.to_string()))?;
+    Ok(target)
+}
+
+fn link_status(s: verlet_core::link::Status) -> pb::LinkStatus {
+    let (info, d) = (s.info, s.diagnostics);
+    pb::LinkStatus {
+        boot_id: info.boot_id,
+        build_id: info.build_id.to_vec(),
+        catalog_hash: info.catalog_hash,
+        entries: info.entries.into(),
+        tick_us: info.tick_us,
+        max_message: info.max_message.into(),
+        sets: info.sets.into(),
+        set_handles: info.set_handles.into(),
+        queue: info.queue.into(),
+        lease_tick: info.tick,
+        lease_time_us: info.time_us,
+        bad_frames: d.bad_frames,
+        stale_messages: d.stale_messages,
+        device_time_us: d.device_time_us,
+        device_rx_errors: d.device_rx_errors.into(),
+        device_dropped: d
+            .device_dropped
+            .into_iter()
+            .map(|(stream, count)| pb::StreamDrops {
+                stream: stream.into(),
+                count,
+            })
+            .collect(),
+    }
+}
+
+pub fn parse_link_status(s: pb::LinkStatus) -> Result<verlet_core::link::Status, Error> {
+    fn narrow<T: TryFrom<u32>>(value: u32) -> Result<T, Error> {
+        T::try_from(value).map_err(|_| Error::malformed())
+    }
+    Ok(verlet_core::link::Status {
+        info: verlet_core::link::Info {
+            max_message: narrow(s.max_message)?,
+            sets: narrow(s.sets)?,
+            set_handles: narrow(s.set_handles)?,
+            queue: narrow(s.queue)?,
+            entries: narrow(s.entries)?,
+            catalog_hash: s.catalog_hash,
+            tick_us: s.tick_us,
+            tick: s.lease_tick,
+            time_us: s.lease_time_us,
+            boot_id: s.boot_id,
+            build_id: s.build_id.try_into().map_err(|_| Error::malformed())?,
+        },
+        diagnostics: verlet_core::link::Diagnostics {
+            bad_frames: s.bad_frames,
+            stale_messages: s.stale_messages,
+            device_time_us: s.device_time_us,
+            device_rx_errors: narrow(s.device_rx_errors)?,
+            device_dropped: s
+                .device_dropped
+                .into_iter()
+                .map(|d| Ok((narrow(d.stream)?, d.count)))
+                .collect::<Result<_, Error>>()?,
+        },
+    })
+}
+
+#[test]
+fn link_status_survives_the_socket_and_rejects_values_out_of_range() {
+    use verlet_core::link::{Diagnostics, Info, Status};
+
+    let status = Status {
+        info: Info {
+            max_message: 250,
+            sets: 4,
+            set_handles: 32,
+            queue: 1024,
+            entries: 5,
+            catalog_hash: 0xdead_beef,
+            tick_us: 1_000,
+            tick: 250,
+            time_us: 250_000,
+            boot_id: 0xb007,
+            build_id: [7; 20],
+        },
+        diagnostics: Diagnostics {
+            bad_frames: 3,
+            stale_messages: 2,
+            device_time_us: Some(9_000_000),
+            device_rx_errors: 1,
+            device_dropped: vec![(4, 12)],
+        },
+    };
+    let wire = link_status(status.clone());
+    assert_eq!(parse_link_status(wire.clone()).unwrap(), status);
+    for broken in [
+        pb::LinkStatus {
+            build_id: vec![7; 19],
+            ..wire.clone()
+        },
+        pb::LinkStatus {
+            sets: 256,
+            ..wire.clone()
+        },
+        pb::LinkStatus {
+            device_rx_errors: 1 << 16,
+            ..wire
+        },
+    ] {
+        assert_eq!(
+            parse_link_status(broken).unwrap_err().code(),
+            "invalid_message"
+        );
+    }
+}
+
+#[test]
+fn a_serial_attachment_is_validated_without_opening_a_port() {
+    let serial = |target: &str, path: &str, baud| pb::Serial {
+        target: target.into(),
+        path: path.into(),
+        baud,
+    };
+    assert!(self::serial(&serial("bench", "/dev/ttyUSB0", 921_600)).is_ok());
+    for (request, code) in [
+        (serial("", "/dev/ttyUSB0", 921_600), "invalid_metadata"),
+        (serial("bench", "", 921_600), "invalid_port"),
+        (serial("bench", "/dev/tty\0", 921_600), "invalid_port"),
+        (serial("bench", "/dev/ttyUSB0", 0), "invalid_baud"),
+        (serial("bench", "/dev/ttyUSB0", 13_000_000), "invalid_baud"),
+    ] {
+        let error = self::serial(&request).unwrap_err();
+        assert_eq!(error.code(), code, "{request:?}");
     }
 }
 

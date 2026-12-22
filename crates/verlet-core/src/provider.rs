@@ -1,7 +1,7 @@
 //! Private operation plans. Only the live connection holds executable code.
 
 use std::sync::Arc;
-#[cfg(any(test, feature = "probe-rs"))]
+#[cfg(any(test, feature = "probe-rs", feature = "link"))]
 use std::time::Instant;
 
 use crate::mock::{MockDriver, MockSnapshot};
@@ -20,7 +20,7 @@ use crate::{
 pub(crate) enum Driver {
     Mock(MockDriver),
     /// Acquire a fresh observation per request on a monotonic host clock.
-    #[cfg(any(test, feature = "probe-rs"))]
+    #[cfg(any(test, feature = "probe-rs", feature = "link"))]
     Uncached(Instant),
 }
 
@@ -28,7 +28,7 @@ impl Driver {
     pub fn mock_mut(&mut self) -> &mut MockDriver {
         match self {
             Self::Mock(driver) => driver,
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Uncached(_) => unreachable!("only a mock owner drives virtual time"),
         }
     }
@@ -36,7 +36,7 @@ impl Driver {
     pub fn now(&self) -> u64 {
         match self {
             Self::Mock(driver) => driver.now(),
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Uncached(origin) => elapsed_us(*origin),
         }
     }
@@ -44,7 +44,7 @@ impl Driver {
     pub fn invalidate(&mut self) {
         match self {
             Self::Mock(driver) => driver.invalidate(),
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Uncached(_) => {}
         }
     }
@@ -52,7 +52,7 @@ impl Driver {
     pub fn forget(&mut self, id: &CapabilityId) {
         match self {
             Self::Mock(driver) => driver.forget(id),
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Uncached(_) => {}
         }
     }
@@ -60,7 +60,7 @@ impl Driver {
     pub fn reserve(&mut self, entry: &Arc<Entry>, sample: &Sampler) -> Snapshot {
         match self {
             Self::Mock(driver) => Snapshot::Mock(driver.reserve(entry, sample)),
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Uncached(origin) => {
                 Snapshot::Direct(*origin, Arc::clone(entry), Arc::clone(sample))
             }
@@ -76,29 +76,32 @@ impl Driver {
     }
 }
 
-#[cfg(any(test, feature = "probe-rs"))]
+#[cfg(any(test, feature = "probe-rs", feature = "link"))]
 fn elapsed_us(origin: Instant) -> u64 {
     micros_between(origin, Instant::now())
 }
 
-#[cfg(any(test, feature = "probe-rs"))]
+#[cfg(any(test, feature = "probe-rs", feature = "link"))]
 fn micros_between(origin: Instant, end: Instant) -> u64 {
     u64::try_from(end.duration_since(origin).as_micros()).unwrap_or(u64::MAX)
 }
 
 pub(crate) enum Snapshot {
     Mock(MockSnapshot),
-    #[cfg(any(test, feature = "probe-rs"))]
+    #[cfg(any(test, feature = "probe-rs", feature = "link"))]
     Direct(Instant, Arc<Entry>, Sampler),
     #[cfg(feature = "probe-rs")]
     Memory(Instant, Arc<Entry>, Arc<RamRead>),
+    /// A read whose reply carries the target's own time.
+    #[cfg(feature = "link")]
+    Timed(Arc<Entry>, TimedRead),
 }
 
 impl Snapshot {
     pub fn observe(&self, operation: Operation) -> Result<(u64, Arc<Value>), Error> {
         match self {
             Self::Mock(snapshot) => snapshot.observe(operation),
-            #[cfg(any(test, feature = "probe-rs"))]
+            #[cfg(any(test, feature = "probe-rs", feature = "link"))]
             Self::Direct(origin, entry, sample) => {
                 let result = sample(elapsed_us(*origin));
                 settle(*origin, entry, operation, result, Instant::now())
@@ -107,6 +110,16 @@ impl Snapshot {
             Self::Memory(origin, entry, read) => {
                 let result = read.sample();
                 settle(*origin, entry, operation, result, Instant::now())
+            }
+            #[cfg(feature = "link")]
+            Self::Timed(entry, read) => {
+                let (time_us, result) = match read() {
+                    Ok((time_us, value)) => (time_us, Ok(value)),
+                    Err(error) => (0, Err(error)),
+                };
+                let observation = Observation::validate(result, entry.output(operation)?);
+                let value = observation.value(&entry.capability.id, operation)?;
+                Ok((time_us, Arc::clone(value)))
             }
         }
     }
@@ -135,7 +148,7 @@ impl Snapshot {
     }
 }
 
-#[cfg(any(test, feature = "probe-rs"))]
+#[cfg(any(test, feature = "probe-rs", feature = "link"))]
 fn settle(
     origin: Instant,
     entry: &Entry,
@@ -182,6 +195,9 @@ pub(crate) struct RouteId(pub usize);
 
 pub(crate) type Handler<I, O, E> = Arc<dyn Fn(I) -> Result<O, E> + Send + Sync>;
 pub(crate) type Sampler = Handler<u64, Value, SourceError>;
+/// One observation with the target time at which the device took it.
+#[cfg(feature = "link")]
+pub(crate) type TimedRead = Arc<dyn Fn() -> Result<(u64, Value), SourceError> + Send + Sync>;
 pub(crate) type Start =
     Arc<dyn Fn(Producer, Schedule) -> Result<StreamHandle, Error> + Send + Sync>;
 
@@ -219,6 +235,9 @@ pub(crate) enum Plan {
         sample: Sampler,
     },
     Poll(Sampler),
+    /// A read on the target clock, answered by a firmware runtime.
+    #[cfg(feature = "link")]
+    Timed(TimedRead),
     #[cfg(feature = "probe-rs")]
     MemoryRead(Arc<RamRead>),
     #[cfg(feature = "probe-rs")]
@@ -234,6 +253,10 @@ pub(crate) enum Plan {
 
 impl Plan {
     pub fn matches(&self, binding: &Binding) -> bool {
+        #[cfg(feature = "link")]
+        if let Self::Timed(_) = self {
+            return binding.operation == Operation::Read && binding.subscription.is_none();
+        }
         #[cfg(feature = "probe-rs")]
         match self {
             Self::MemoryWrite(_) | Self::ParameterWrite(_) => {

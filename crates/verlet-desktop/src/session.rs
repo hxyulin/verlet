@@ -77,7 +77,7 @@ impl Remote {
         self.link.owner
     }
 
-    fn status(&self) -> std::sync::MutexGuard<'_, service::SessionStatus> {
+    pub(crate) fn status(&self) -> std::sync::MutexGuard<'_, service::SessionStatus> {
         self.link.status.lock().unwrap()
     }
 

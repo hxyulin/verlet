@@ -1,0 +1,27 @@
+//! The host side of the firmware runtime, over any byte pipe.
+//!
+//! A board that links `verlet_firmware::runtime` describes and streams its
+//! own signals. [`attach`] needs no ELF and no probe: it takes a lease,
+//! reads the typed catalog from the board and returns a [`Session`] source
+//! whose reads and watches carry target time.
+//!
+//! The driver owns one [`Pipe`]. With the `serial` feature, [`serial::open`]
+//! makes one from a host serial port. There is no USB or RTT pipe yet. The
+//! owner of an [`Attached`] link calls [`Attached::service`] in a loop, or
+//! [`Attached::serve`] once, which receives samples and renews the lease.
+//! [`Runtime::attach_link`] does that on a worker thread and publishes the
+//! session for every client of the runtime. Checked writes are a later
+//! stage.
+//!
+//! [`Session`]: crate::Session
+//! [`Runtime::attach_link`]: crate::Runtime::attach_link
+
+mod client;
+mod runtime;
+#[cfg(feature = "serial")]
+pub mod serial;
+mod session;
+
+pub use client::{Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink, fresh_lease};
+pub(crate) use session::Report;
+pub use session::{Attached, Status, attach};

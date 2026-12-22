@@ -4,6 +4,9 @@
 //! embedding the library without the CLI. For bare-metal targets, depend
 //! directly on the `verlet-firmware` crate.
 //!
+//! The `serial` feature enables `Runtime::attach_serial` without the CLI.
+//! For a custom byte pipe, use the `link` feature and `core::link::Pipe`.
+//!
 //! ```
 //! use verlet::{CapabilityId, MockSignal, MockTarget, Unit, Value};
 //!

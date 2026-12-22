@@ -1,8 +1,8 @@
 # Run Verlet without the desktop
 
-`verlet serve` opens a read-only live viewer on the probe host. The
+`verlet serve` opens a read-only live viewer on the machine connected to the board. The
 browser, CLI and [MCP adapter](#mcp-session-tools) share the same
-[daemon session](daemon.md). The daemon owns the probe and schedules
+[daemon session](daemon.md). The daemon owns the probe or serial port and schedules
 acquisition. No desktop process or account on a hosted service is required.
 
 The [public web app](https://hxyulin.github.io/verlet/app/) replays files.
@@ -33,6 +33,14 @@ matching the board. Read the [attachment notes](probe-rs.md) first.
 
 ```sh
 verlet --chip STM32H723VG --probe "$probe" --elf app.elf serve
+```
+
+A board with the [firmware runtime](guide.md#connect-over-serial) can
+also feed the viewer directly. The command releases the serial session
+when you stop the server.
+
+```sh
+verlet serve --serial /dev/ttyUSB0 --baud 921600
 ```
 
 ### Keep a session running

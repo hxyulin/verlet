@@ -14,6 +14,40 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+#[path = "service/serial.rs"]
+mod serial;
+
+#[test]
+fn serial_options_are_checked_before_the_service_starts() {
+    let service = Service::idle();
+    for args in [
+        &["--baud", "115200", "capabilities"][..],
+        &["--serial", "unused", "attach", "--baud", "0"],
+        &["--serial", "unused", "attach", "--baud", "12000001"],
+        &["--serial", "unused", "attach", "--mock"],
+        &["--serial", "unused", "--chip", "board", "capabilities"],
+        &["--serial", "unused", "capabilities", "--catalog"],
+        &["--serial", "unused", "sessions"],
+        &[
+            "--serial",
+            "unused",
+            "read",
+            "speed",
+            "--memory",
+            "speed:u32:0x20000000",
+        ],
+        &["--serial", "unused", "probes"],
+    ] {
+        service.error(&[args, &["--json"]].concat(), 2, "invalid_arguments");
+    }
+    assert!(
+        verlet_daemon::Client::connect(&verlet_daemon::Endpoint::named(&*service.endpoint))
+            .unwrap()
+            .is_none()
+    );
+}
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// One isolated endpoint, and the service this test started on it by hand.

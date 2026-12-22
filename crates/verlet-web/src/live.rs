@@ -1227,6 +1227,7 @@ mod tests {
             missed: 0,
         };
         let status = pb::SessionStatus {
+            link: None,
             probe: Some(pb::ProbeDiagnostics {
                 sources: vec![
                     stats("motor.state", 100, Some(99)),

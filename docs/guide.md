@@ -4,6 +4,7 @@ Run the commands from the repository root. Rustup selects the pinned toolchain.
 
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
 - [Inspect a layout](#inspect-a-hardware-layout), [search firmware](#discover-signals-in-firmware) or [read a board](#read-and-watch-a-board)
+- [Connect over serial](#connect-over-serial) or [share a board with the desktop](desktop.md#share-a-probe-with-the-cli)
 - [Try the mock CLI](#try-the-mock-target) or [use structured output](#use-the-cli-from-a-script)
 - [Choose a Rust API and pin a revision](api.md)
 - [Mock a target in Rust](#mock-a-target-in-rust) or [share a session](#share-a-managed-session)
@@ -199,6 +200,58 @@ artifact, definition, member path, address and match state. A live
 [SDK identity](firmware-identity.md) produces `verified`. Legacy images
 remain `unverified` and require a manual check.
 Omit `--unit` when the unit is unknown.
+
+## Connect over serial
+
+Use a dedicated port running the [Verlet firmware protocol](firmware-runtime.md#implementation-status).
+A console, a defmt stream or an existing SWD-only build cannot answer the
+catalog request. Opening the port sends binary requests. No ELF is needed.
+
+Build matching versions of the CLI and desktop from this checkout.
+Replace the port with your device path, such as `/dev/cu.usbserial-A1`
+on macOS, `/dev/ttyUSB0` on Linux or `COM3` on Windows. Both ends must
+use the same baud rate, 8 data bits, no parity, one stop bit and no flow
+control. The default is 921600. Use `--baud 115200` for a slower board.
+
+For a quick check, run a single command.
+
+```sh
+verlet --serial /dev/ttyUSB0 capabilities --json
+```
+
+For repeated commands, attach once. Replace `loop.ticks` with an ID from
+the catalog. The example assumes a 1 ms control tick and a signal exposed
+for both reading and subscribing.
+
+```sh
+session=$(verlet attach --serial /dev/ttyUSB0 --baud 921600 --target bench)
+verlet capabilities --session "$session" --check
+verlet diagnostics --session "$session" --json
+verlet read loop.ticks --session "$session" --json
+verlet watch loop.ticks --session "$session" --rate 100 --count 5 --jsonl
+verlet record loop.ticks --session "$session" --rate 100 --count 500 -o bench.mcap
+verlet recordings --session "$session"
+```
+
+Use `verlet-desktop --session "$session"`, `verlet serve --session "$session"`
+or `verlet mcp --session "$session"` to use the same session from another
+client. The daemon owns the port. When the recording is complete and all
+clients are done, run `verlet detach "$session"`.
+
+- `diagnostics --session` and MCP `session_status` show the same cached
+  `link` data. The host counts bad frames and stale messages. The board
+  reports receive errors and drops per active stream on each heartbeat.
+  Until the first reply, `device_time_us` is null.
+- A direct `--serial` read, watch, catalog query or recording opens a
+  private session for that command. A direct recording waits for the MCAP
+  footer. With `--session`, recording starts a background job.
+- The firmware controls which values are visible. Watches use the target
+  clock. Choose a rate that divides the control tick frequency exactly.
+  The device can reject a subscription if it exceeds the serial budget.
+- Serial is read-only. Memory addresses, ELF, probe options, `--mock` and
+  `--session` cannot be combined with `--serial`. After a disconnect or
+  a one-shot command, the board can keep its lease for three seconds.
+  A new attachment retries for up to 3.5 seconds.
 
 ## Try the mock target
 

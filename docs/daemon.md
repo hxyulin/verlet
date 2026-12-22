@@ -6,8 +6,12 @@ can share a probe, add signals, watch, tune parameters and start background
 [MCAP recordings](recording.md#record-a-shared-session). The daemon also
 supports declared procedures and independent write journals.
 
+For a [serial attachment](guide.md#connect-over-serial), the daemon owns
+the port and the firmware lease. Open the same session ID for reads,
+watches and recording jobs. The board advertises its own read-only catalog.
+
 The [desktop](desktop.md#share-a-probe-with-the-cli) can join CLI sessions
-or create private service attachments. Direct connections still use an
+or create private service attachments. Direct SWD connections still use an
 in-process runtime. Agents can inspect a session with [read-only MCP
 tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the same session.
 
@@ -18,7 +22,7 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
 | What crosses the socket | Attach, open, catalog, read, watch, write, journal and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
-| Without a daemon | Everything works as it does today. The daemon is opt-in until a later, separate decision to make it the default. |
+| Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
 
 ## Two protocols, two owners
@@ -156,6 +160,10 @@ and `WriteEvent`. An error is the stable code and the message of the core
 error that the daemon saw, because the core error type has no public
 constructor. Keep I/O behind one small byte-frame transport so a WebSocket
 can replace the socket.
+
+For serial sessions, `Session::status()?.link` returns the device limits,
+reported identity and host and device counters. Reading the cached status
+sends no traffic to the board. See the [serial commands](guide.md#connect-over-serial).
 
 For SWD sessions, `Session::probe_diagnostics` returns the owning daemon’s
 [driver and acquisition counters](probe-rs.md#probe-diagnostics). The request
@@ -376,10 +384,10 @@ history types today and needs that dependency removed first.
 
 ### Firmware transport
 
-The transport is a driver and a provider under the session owner in
-`verlet-core`. The daemon hosts it without protocol changes. Attach names a
-connection kind, and USB or serial join SWD there. The daemon is what lets
-one open port serve several clients.
+The [serial driver](runtime.md) lives under the session owner in
+`verlet-core`. An attach request names the target, host port and baud
+rate. Readers share the session's catalog and watches. USB and RTT
+transports are planned.
 
 The firmware [exchange](firmware-sdk.md#carry-requests-over-your-own-transport)
 returns a revision and a tick. When the host connects to it, the journal

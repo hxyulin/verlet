@@ -27,6 +27,8 @@ pub enum Device {
     Mock,
     /// An external debug probe.
     Probe,
+    /// A serial port of the host, such as a USB serial adapter.
+    Serial,
 }
 
 /// Device function used by a session.
@@ -36,6 +38,8 @@ pub enum Interface {
     Virtual,
     /// The debug interface on a probe.
     Debug,
+    /// The firmware runtime, which describes and streams its own signals.
+    Runtime,
 }
 
 /// How data reaches the session.
@@ -45,10 +49,12 @@ pub enum Transport {
     InProcess,
     /// Serial Wire Debug.
     Swd,
+    /// Framed runtime messages over a USART.
+    Usart,
 }
 
-wire_names!(Device, Probe => "probe", Mock => "mock");
+wire_names!(Device, Probe => "probe", Mock => "mock", Serial => "serial");
 
-wire_names!(Interface, Debug => "debug", Virtual => "virtual");
+wire_names!(Interface, Debug => "debug", Virtual => "virtual", Runtime => "runtime");
 
-wire_names!(Transport, Swd => "swd", InProcess => "in-process");
+wire_names!(Transport, Swd => "swd", InProcess => "in-process", Usart => "usart");

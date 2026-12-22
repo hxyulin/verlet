@@ -2380,6 +2380,7 @@ dependencies = [
  "rustc-demangle",
  "serde",
  "serde_json",
+ "serialport",
  "sha2",
  "verlet-firmware",
 ]

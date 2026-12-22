@@ -378,6 +378,12 @@ impl Shared {
                     .runtime
                     .attach_probe(p.layout, p.selector, p.speed, p.mode)?)
             }
+            pb::attach::Target::Serial(serial) => {
+                let target = convert::serial(&serial)?;
+                Ok(self
+                    .runtime
+                    .attach_serial(target, &serial.path, serial.baud)?)
+            }
         }
     }
 }

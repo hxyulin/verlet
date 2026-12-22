@@ -29,6 +29,7 @@ impl Evidence {
     pub(super) fn can_write(&self, session: &Session) -> bool {
         match session.target().connection.device {
             Device::Mock => true,
+            Device::Serial => false,
             Device::Probe => {
                 self.spec.info.write_binding.as_deref() == Some("swd-parameter")
                     && self.snapshot.revision().is_some()

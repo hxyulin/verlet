@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "h723-usart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "h723-usart"
+test = false
+bench = false
+
+[dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.7"
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-stm32 = { version = "0.6.0", features = ["stm32h723vg", "memory-x", "time-driver-any"] }
+embassy-time = { version = "0.5.1", features = ["tick-hz-1_000_000"] }
+panic-halt = "1"
+static_cell = "2.1"
+verlet-embassy = { path = "../.." }
+verlet-firmware = { path = "../../../verlet-firmware" }
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = true
+opt-level = "s"
+panic = "abort"

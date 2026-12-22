@@ -27,6 +27,8 @@ cli = ["dep:verlet-cli"]
 mock = ["verlet-core/mock", "verlet-cli?/mock"]
 elf = ["verlet-core/elf"]
 probe-rs = ["verlet-core/probe-rs"]
+link = ["verlet-core/link"]
+serial = ["link", "verlet-core/serial"]
 
 [dependencies]
 verlet-cli = { version = "=0.1.0-alpha", path = "../verlet-cli", optional = true }

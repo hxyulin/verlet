@@ -67,7 +67,20 @@ message Attach {
   oneof target {
     Mock mock = 3;
     Swd swd = 4;
+    // A daemon older than this field sees no target and refuses the request.
+    Serial serial = 5;
   }
+}
+
+// A serial port of the daemon host with a firmware runtime behind it. The
+// board supplies the catalog, so there is no ELF and no probe. The daemon
+// opens the port for one attachment and validates the fields before that.
+message Serial {
+  string target = 1;
+  // A device path such as /dev/ttyUSB0, or a name such as COM3.
+  string path = 2;
+  // 8 data bits, no parity, one stop bit and no flow control. 1200 to 12000000.
+  uint32 baud = 3;
 }
 
 // A target the daemon builds itself. Mock builds support "demo" and "pi-demo".
@@ -217,6 +230,41 @@ message Done {}
 message SessionStatus {
   ProbeDiagnostics probe = 1;
   FirmwareStatus firmware = 2;
+  // Present for a session on a firmware link.
+  LinkStatus link = 3;
+}
+
+// What the board reported when the lease started, and counters as of the
+// daemon's last service turn of the link.
+message LinkStatus {
+  // Zero if the board publishes none.
+  uint64 boot_id = 1;
+  // 20 bytes. Zeros if the board publishes none.
+  bytes build_id = 2;
+  uint32 catalog_hash = 3;
+  uint32 entries = 4;
+  // Zero disables subscriptions.
+  uint32 tick_us = 5;
+  uint32 max_message = 6;
+  uint32 sets = 7;
+  uint32 set_handles = 8;
+  uint32 queue = 9;
+  // Control ticks and target time at which the lease started.
+  uint32 lease_tick = 10;
+  uint64 lease_time_us = 11;
+  // Frames the host dropped and valid messages it could not place.
+  uint64 bad_frames = 12;
+  uint64 stale_messages = 13;
+  // Target time of the last lease renewal. Absent before the first one.
+  optional uint64 device_time_us = 14;
+  uint32 device_rx_errors = 15;
+  repeated StreamDrops device_dropped = 16;
+}
+
+// Observations one active stream dropped on the device.
+message StreamDrops {
+  uint32 stream = 1;
+  uint32 count = 2;
 }
 
 message FirmwareStatus {

@@ -55,6 +55,8 @@ impl SessionOwner {
                 entries: Arc::default(),
                 #[cfg(feature = "probe-rs")]
                 probe: None,
+                #[cfg(feature = "link")]
+                link: None,
                 shared: Shared(Arc::new(ConnectionState {
                     state: Mutex::new(state),
                     schedule: Condvar::new(),
@@ -472,6 +474,11 @@ impl Shared {
             }
             let (clock, snapshot) = match &live.plans[route.0] {
                 Plan::Read { clock, sample } => (*clock, live.driver.reserve(entry, sample)),
+                #[cfg(feature = "link")]
+                Plan::Timed(read) => (
+                    ClockSource::Target,
+                    Snapshot::Timed(Arc::clone(entry), Arc::clone(read)),
+                ),
                 #[cfg(feature = "probe-rs")]
                 Plan::MemoryRead(read) => {
                     (ClockSource::Host, live.driver.reserve_memory(entry, read))

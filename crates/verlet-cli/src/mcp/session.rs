@@ -417,6 +417,9 @@ impl Shared {
         if let Some(probe) = &status.probe {
             result["probe"] = service::probe_json(probe);
         }
+        if let Some(link) = &status.link {
+            result["link"] = service::link_json(link);
+        }
         Ok(result)
     }
 
@@ -541,7 +544,7 @@ impl ServerHandler for Adapter {
         Ok(ListToolsResult::with_all_items(vec![
             tool(
                 STATUS,
-                "Report the session's target. A probe session adds cached firmware health, identity and probe statistics. Sends nothing to the target.",
+                "Report the session's target. Includes cached probe or serial link diagnostics when available. Sends nothing to the target.",
                 json!({}),
                 &[],
                 false,

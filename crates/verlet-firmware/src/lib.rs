@@ -55,6 +55,11 @@
 //! The [`exchange`] module carries the same checked replacement of a
 //! [`Parameter`] from a transport of your own to the control tick. The host
 //! has no binding for it.
+//!
+//! The [`runtime`] module serves values to a host on a cable, with no ELF
+//! and no probe. [`expose!`] lists the IDs that host may read and subscribe
+//! to. With section garbage collection, an ID outside that list adds no
+//! flash.
 
 #![no_std]
 
@@ -65,6 +70,7 @@ mod declaration;
 pub mod exchange;
 mod mirror;
 mod parameter;
+pub mod runtime;
 mod signals;
 mod snapshot;
 pub mod swd;
@@ -77,5 +83,7 @@ pub mod __private {
     pub use crate::declaration::{
         Declaration, bounds, bytes, check_ids, range, swd_bytes, swd_len,
     };
+    pub use crate::runtime::catalog::names::{bound, exposed, role};
+    pub use crate::runtime::catalog::{Exposed, Slot};
     pub use crate::signals::check_index;
 }

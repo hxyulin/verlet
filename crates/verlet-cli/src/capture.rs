@@ -68,6 +68,38 @@ impl Record {
             self.count,
             interrupted,
         )?;
+        self.print_stats(stats, out)
+    }
+
+    /// A one-shot serial capture owns its daemon connection until the MCAP
+    /// writer has finalized the file, including on Ctrl-C.
+    pub(super) fn foreground(
+        &self,
+        session: &verlet_daemon::Session,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        super::install_interrupt_handler()?;
+        let mut job =
+            session.start_recording(&self.output, self.requests(&Origins::new()), self.count)?;
+        while matches!(job.state, RecordingState::Running) {
+            if interrupted() {
+                job = session.stop_recording(job.id)?;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            job = session.recording(job.id)?;
+        }
+        if let RecordingState::Failed(error) = job.state {
+            return Err(error.into());
+        }
+        self.print_stats(job.stats, out)
+    }
+
+    fn print_stats(
+        &self,
+        stats: verlet_recording::Stats,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
         if self.json {
             writeln!(
                 out,

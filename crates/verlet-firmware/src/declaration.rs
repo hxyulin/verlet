@@ -330,6 +330,10 @@ macro_rules! capabilities {
             #[cfg_attr(target_os = "none", unsafe(export_name = concat!("verlet.", $id)))]
             $vis static $name: $crate::Mirror<$ty> = $crate::Mirror::new();
         )?
+        $crate::__runtime_mirror! {
+            [$id] [$ty] [$($unit)?] [$($role)*]
+            $([$name] [$exposed $($more_exposed)*])?
+        }
     )*
     };
 }

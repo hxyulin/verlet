@@ -1,4 +1,4 @@
-//! Offline signal selection and the lifetime of a desktop SWD session.
+//! Offline signal selection and the lifetime of desktop hardware sessions.
 use crate::{Desk, Session, SessionId, Tab, Workspace, model, tree};
 use rxui::{Context, FileDialog, Task};
 mod declaration;
@@ -55,7 +55,17 @@ pub struct Restore {
     pub total: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionPage {
+    Swd,
+    Serial,
+    Join,
+}
+
 pub struct Setup {
+    pub page: ConnectionPage,
+    pub port: String,
+    pub baud: String,
     pub service: bool,
     pub sessions: Vec<verlet_daemon::SessionSummary>,
     pub join: Option<usize>,
@@ -89,6 +99,9 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            page: ConnectionPage::Swd,
+            port: String::new(),
+            baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
             service: false,
             sessions: vec![],
             join: None,
@@ -129,6 +142,30 @@ pub fn parse_address(text: &str) -> Result<u64, String> {
 }
 
 impl Setup {
+    fn serial_target(&self) -> Result<verlet_daemon::Attach, String> {
+        let port = self.port.trim();
+        if port.is_empty() {
+            return Err("Enter a serial port".into());
+        }
+        #[cfg(unix)]
+        if !std::path::Path::new(port).is_absolute() {
+            return Err("Enter the full serial port path".into());
+        }
+        let baud = self
+            .baud
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Enter a positive baud rate")?;
+        verlet_core::link::serial::validate(port, baud).map_err(|e| e.to_string())?;
+        Ok(verlet_daemon::Attach::Serial {
+            target: "board"
+                .parse()
+                .map_err(|e: verlet_core::Error| e.to_string())?,
+            path: port.to_owned(),
+            baud,
+        })
+    }
+
     fn refresh(&mut self, probes: Vec<ProbeSelector>) {
         self.selected = self
             .selected
@@ -397,13 +434,8 @@ impl Board {
         sdk: bool,
         service: bool,
     ) -> Result<Pending, String> {
-        use verlet_daemon::{Client, Endpoint};
         if service {
-            let client = Client::connect_or_start(&Endpoint::from_env(), || {
-                verlet_daemon::launch_current("--daemon")
-            })
-            .map_err(|e| e.to_string())?;
-            return self.attach_with(client, entries, sdk);
+            return self.attach_with(service_client()?, entries, sdk);
         }
         let id = runtime
             .attach_probe(layout, self.selector.clone(), self.speed, self.mode)
@@ -506,39 +538,78 @@ impl Request {
     }
 }
 
+fn service_client() -> Result<verlet_daemon::Client, String> {
+    verlet_daemon::Client::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
+        verlet_daemon::launch_current("--daemon")
+    })
+    .map_err(|e| e.to_string())
+}
+
 impl Desk {
-    pub fn service_mode(&mut self, on: bool, cx: &mut Context<'_, Self>) {
+    pub fn list_sessions(&mut self, cx: &mut Context<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
-        setup.service = on;
         setup.error = None;
-        if on && setup.restore.is_none() {
-            self.scan_probes(cx);
-        }
+        setup.busy = Some(cx.spawn_blocking(Session::list, |app, result, _| {
+            let Some(setup) = &mut app.setup else { return };
+            setup.busy = None;
+            setup.sessions.clear();
+            match result.map_err(|e| e.to_string()).and_then(|s| s) {
+                Ok(sessions) => setup.sessions = sessions,
+                Err(e) => setup.error = Some(e),
+            }
+            setup.join = (!setup.sessions.is_empty()).then_some(0);
+        }));
     }
 
     pub fn join_service(&mut self, id: verlet_daemon::SessionId, cx: &mut Context<'_, Self>) {
+        self.open_service(move || Session::join(id), cx);
+    }
+
+    pub fn connect_serial(&mut self, cx: &mut Context<'_, Self>) {
+        let setup = self.setup.as_mut().unwrap();
+        let target = match setup.serial_target() {
+            Ok(target) => target,
+            Err(e) => {
+                setup.error = Some(e);
+                return;
+            }
+        };
+        self.open_service(
+            move || {
+                let client = service_client()?;
+                let attached = client
+                    .attach(target, verlet_daemon::Access::Private, false)
+                    .map_err(|e| e.to_string())?;
+                crate::session::Remote::open(client, attached.id, true)
+            },
+            cx,
+        );
+    }
+
+    fn open_service(
+        &mut self,
+        open: impl FnOnce() -> Result<Session, String> + Send + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
-        setup.busy = Some(cx.spawn_blocking(
-            move || Session::join(id),
-            |app, result, _| {
-                if app.setup.is_none() {
-                    return;
+        setup.busy = Some(cx.spawn_blocking(open, |app, result, _| {
+            if app.setup.is_none() {
+                return;
+            }
+            let outcome = result
+                .map_err(|e| e.to_string())
+                .and_then(|s| s)
+                .and_then(|s| app.accept_service(s));
+            match outcome {
+                Ok(()) => app.setup = None,
+                Err(e) => {
+                    let setup = app.setup.as_mut().unwrap();
+                    setup.busy = None;
+                    setup.error = Some(e);
                 }
-                let outcome = result
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| s)
-                    .and_then(|s| app.accept_service(s));
-                match outcome {
-                    Ok(()) => app.setup = None,
-                    Err(e) => {
-                        let setup = app.setup.as_mut().unwrap();
-                        setup.busy = None;
-                        setup.error = Some(e);
-                    }
-                }
-            },
-        ));
+            }
+        }));
     }
 
     pub fn accept_service(&mut self, session: Session) -> Result<(), String> {
@@ -565,29 +636,14 @@ impl Desk {
     pub fn scan_probes(&mut self, cx: &mut Context<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
-        let list = setup.service && setup.restore.is_none();
-        setup.busy = Some(cx.spawn_blocking(
-            move || {
-                let sessions = if list { Session::list() } else { Ok(vec![]) };
-                (ProbeSelector::list(), sessions)
-            },
-            |app, result, _| {
-                let Some(s) = &mut app.setup else { return };
-                s.busy = None;
-                match result {
-                    Ok((probes, sessions)) => {
-                        s.refresh(probes);
-                        s.sessions.clear();
-                        match sessions {
-                            Ok(v) => s.sessions = v,
-                            Err(e) => s.error = Some(e),
-                        }
-                        s.join = (!s.sessions.is_empty()).then_some(0);
-                    }
-                    Err(e) => s.error = Some(e.to_string()),
-                }
-            },
-        ));
+        setup.busy = Some(cx.spawn_blocking(ProbeSelector::list, |app, result, _| {
+            let Some(setup) = &mut app.setup else { return };
+            setup.busy = None;
+            match result {
+                Ok(probes) => setup.refresh(probes),
+                Err(e) => setup.error = Some(e.to_string()),
+            }
+        }));
     }
 
     pub fn add_signal(&mut self) {

@@ -172,6 +172,17 @@ impl Identity {
         core::array::from_fn(|i| self.0[i].load(core::sync::atomic::Ordering::Acquire))
     }
 
+    /// The boot ID and build ID words, once a control task has published them.
+    pub(crate) fn published(&self) -> Option<(u64, [u32; 5])> {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed};
+        if self.0[0].load(Acquire) != wire::IDENTITY_MAGIC {
+            return None;
+        }
+        let word = |i: usize| self.0[i].load(Relaxed);
+        let boot = u64::from(word(2)) | u64::from(word(3)) << 32;
+        Some((boot, core::array::from_fn(|i| word(4 + i))))
+    }
+
     #[cfg(target_has_atomic = "32")]
     fn matches(&self, request: &[AtomicU32]) -> bool {
         let lo = self.0[2].load(Relaxed);
@@ -525,6 +536,14 @@ macro_rules! swd_parameters {
                 #[unsafe(export_name = concat!("verlet-declaration.", $id))]
                 static DECLARATION: [u8; $crate::__private::swd_len(TEXT, BOUNDS)] =
                     $crate::__private::swd_bytes(TEXT, BOUNDS);
+                // The cable runtime serves the active value. Writes stay with the probe.
+                $crate::__runtime_row! {
+                    [$id] [$($unit)?]
+                    [$crate::__private::role::parameter | $crate::__private::role::signal]
+                    [$crate::__private::bound::read | $crate::__private::bound::subscribe]
+                    [$crate::__private::Slot::Parameter(&$slot)]
+                    [BOUNDS]
+                }
             };
         )+
     };

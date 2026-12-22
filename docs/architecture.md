@@ -149,6 +149,13 @@ the runtime advertises and handles for each capability. The
 [firmware resource limits](firmware.md#firmware-resource-limits) cover flash,
 queue capacity and the time available on a control tick.
 
+The [firmware runtime](firmware-runtime.md#implementation-status) exposes
+typed scalar reads and watches over a byte pipe. The host and firmware
+tests use an in-memory pipe with USART framing. The
+[serial driver](guide.md#connect-over-serial) runs on a daemon worker.
+Firmware can use the [Embassy task](firmware-runtime.md#embassy-integration). [Passive CAN inspection](can.md#stage-1-status)
+captures and decodes a virtual bus independently of the runtime.
+
 ### Sharing a subscription
 
 Rust clients in one process can [share a subscription](subscriptions.md).

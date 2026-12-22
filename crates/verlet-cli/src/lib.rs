@@ -44,6 +44,12 @@ struct Cli {
     target: Option<TargetId>,
     #[command(flatten)]
     hardware: hardware::Hardware,
+    /// Read the firmware catalog over a serial port without a probe or ELF
+    #[arg(long, global = true, value_name = "PORT")]
+    serial: Option<String>,
+    /// Serial baud rate (default 921600)
+    #[arg(long, global = true, value_name = "RATE", value_parser = parse_baud)]
+    baud: Option<u32>,
     /// Use the built-in sim-1 demo or attach the pi-demo controller
     #[cfg(any(feature = "mock", test))]
     #[arg(long, global = true)]
@@ -80,7 +86,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show the local probe driver or inspect a live SWD session
+    /// Show the local probe driver or inspect a live SWD or serial session
     Diagnostics {
         /// Session ID from a running service. Omit to check this binary offline
         #[arg(long)]
@@ -95,7 +101,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show the configured operations and bindings without attaching
+    /// Show operations and bindings from a layout, serial device or session
     Capabilities {
         /// Refresh the live catalog from a session of the shared service
         #[arg(long, conflicts_with = "catalog")]
@@ -277,6 +283,14 @@ fn path(select: &Option<FieldPath>) -> &[Selector] {
 
 #[derive(Debug, Clone)]
 struct FieldPath(Vec<Selector>);
+
+fn parse_baud(text: &str) -> Result<u32, String> {
+    use verlet_core::link::serial::{MAX_BAUD, MIN_BAUD};
+    text.parse::<u32>()
+        .ok()
+        .filter(|baud| (MIN_BAUD..=MAX_BAUD).contains(baud))
+        .ok_or_else(|| format!("choose a baud rate from {MIN_BAUD} to {MAX_BAUD}"))
+}
 
 fn parse_clock(text: &str) -> Result<ClockSource, &'static str> {
     match text {
@@ -496,6 +510,13 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+    if let Some(port) = &cli.serial {
+        service::serial(cli, port, out)?;
+        return Ok(out.flush()?);
+    }
+    if cli.baud.is_some() {
+        return Err(CliError::Arguments("--baud requires --serial"));
+    }
     if matches!(
         cli.command,
         Command::Write { .. }
@@ -661,11 +682,14 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         #[cfg(not(any(feature = "mock", test)))]
         Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
         Command::Capabilities {
-            session: Some(id),
-            check,
-            json,
-            ..
-        } => service::capabilities(*id, *check, *json, out),
+            session: Some(id), ..
+        }
+        | Command::Read {
+            session: Some(id), ..
+        }
+        | Command::Watch {
+            session: Some(id), ..
+        } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
         Command::Record(args) => args.start(out),
         Command::Recordings(args) => args.run(out),
         Command::Write {
@@ -690,26 +714,40 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         Command::Sessions { json } => service::sessions(*json, out),
         Command::Detach { session, json } => service::detach(*session, *json, out),
         Command::Serve(args) => args.run(None, out),
+        _ => unreachable!("checked above"),
+    };
+    Some(result.and_then(|()| Ok(out.flush()?)))
+}
+
+fn run_remote(
+    command: &Command,
+    session: &verlet_daemon::Session,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        Command::Capabilities { check, json, .. } => {
+            service::capabilities(session, *check, *json, out)
+        }
         Command::Read {
             id,
             additional,
             batch,
             select,
-            session: Some(session),
             json,
+            ..
         } => {
             let ids: Vec<_> = std::iter::once(id).chain(additional).collect();
-            service::read(*session, &ids, *batch, path(select), *json, out)
+            service::read(session, &ids, *batch, path(select), *json, out)
         }
         Command::Watch {
             id,
             select,
             options,
-            session: Some(session),
             count,
             jsonl,
+            ..
         } => service::watch(
-            *session,
+            session,
             id,
             path(select),
             options.options(),
@@ -717,9 +755,8 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
             *jsonl,
             out,
         ),
-        _ => unreachable!("checked above"),
-    };
-    Some(result.and_then(|()| Ok(out.flush()?)))
+        _ => unreachable!("expected a remote read, watch or catalog"),
+    }
 }
 
 fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Write) -> ExitCode {

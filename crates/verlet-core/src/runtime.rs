@@ -61,6 +61,18 @@ pub enum RuntimeError {
     WorkerPanicked(SessionId),
     /// No more attachment IDs are available.
     IdExhausted,
+    /// The firmware runtime behind a link refused or never answered.
+    #[cfg(feature = "link")]
+    Link(crate::link::LinkError),
+    /// A serial port did not open.
+    #[cfg(feature = "serial")]
+    Port(crate::link::serial::PortError),
+}
+
+impl From<Error> for RuntimeError {
+    fn from(error: Error) -> Self {
+        Self::Target(error)
+    }
 }
 
 impl RuntimeError {
@@ -74,6 +86,10 @@ impl RuntimeError {
             Self::WorkerStart(_) => "worker_start_failed",
             Self::WorkerPanicked(_) => "worker_panicked",
             Self::IdExhausted => "session_id_exhausted",
+            #[cfg(feature = "link")]
+            Self::Link(error) => error.code(),
+            #[cfg(feature = "serial")]
+            Self::Port(error) => error.code(),
         }
     }
 }
@@ -88,6 +104,10 @@ impl fmt::Display for RuntimeError {
             Self::WorkerStart(kind) => write!(f, "could not start acquisition worker: {kind}"),
             Self::WorkerPanicked(id) => write!(f, "acquisition worker for session {id} panicked"),
             Self::IdExhausted => f.write_str("session IDs exhausted"),
+            #[cfg(feature = "link")]
+            Self::Link(error) => error.fmt(f),
+            #[cfg(feature = "serial")]
+            Self::Port(error) => error.fmt(f),
         }
     }
 }
@@ -96,6 +116,10 @@ impl std::error::Error for RuntimeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Target(error) => Some(error),
+            #[cfg(feature = "link")]
+            Self::Link(error) => Some(error),
+            #[cfg(feature = "serial")]
+            Self::Port(error) => Some(error),
             _ => None,
         }
     }
@@ -200,7 +224,7 @@ impl Runtime {
     /// The factory and its returned loop both run on the device thread.
     pub(crate) fn start_worker<S, F>(&self, setup: S) -> Result<SessionId, RuntimeError>
     where
-        S: FnOnce(&dyn Fn() -> bool) -> Result<(Session, F), Error> + Send + 'static,
+        S: FnOnce(&dyn Fn() -> bool) -> Result<(Session, F), RuntimeError> + Send + 'static,
         F: FnOnce(),
     {
         let local = self
@@ -245,7 +269,7 @@ impl Runtime {
                 let (session, run) = match result {
                     Ok(started) => started,
                     Err(error) => {
-                        let _ = reply.send(Err(RuntimeError::Target(error)));
+                        let _ = reply.send(Err(error));
                         return;
                     }
                 };

@@ -13,7 +13,19 @@ cargo run -p verlet-desktop
 cargo run -p verlet-desktop -- firmware.elf
 ```
 
-1. Choose **Connect** to list probes. Opening an ELF at startup indexes it
+For a [serial board](guide.md#connect-over-serial), choose **Connect → Serial**.
+Enter the port and the firmware baud rate, then choose **Connect**.
+The desktop opens a private, read-only service session and shows the
+catalog from the board. Pick a signal to read or watch. Close the tab to
+release the port. Hover over **Private service** or **Joined service** in
+the status bar to see the control tick, frame errors and sample drops.
+
+For an existing CLI attachment, choose **Connect → Join session** and
+select the running target. This works for both serial and SWD.
+
+For a new SWD connection, follow these steps.
+
+1. Choose **Connect → SWD** to list probes. Opening an ELF at startup indexes it
    offline. Use **Refresh** when ready to enumerate USB probes.
 2. Select the probe and enter the exact probe-rs chip name, for example
    `STM32H723VG`. The default [MEM-AP attachment](probe-rs.md) avoids
@@ -65,7 +77,7 @@ the clock again to collapse it. Watches and recording continue throughout.
 
 ## Share a probe with the CLI
 
-By default the desktop opens the probe itself. **Connect → Use the Verlet service**
+By default the desktop opens the probe itself. **Connect → SWD → Use the Verlet service**
 changes that choice for this connection. It does not change an open tab or
 save consent in a workspace. The status bar identifies a service tab.
 Hover over the label to see its session ID.
@@ -75,7 +87,7 @@ Hover over the label to see its session ID.
   attachment. Closing its last tab releases the probe. Use this path for
   offline ELF selection, hardware workspace restore and adding symbols.
 - **Joined service** opens a running session created with `verlet attach`.
-  Choose a target and **Join**. **Refresh** updates the list. Closing or
+  Choose **Connect → Join session**, select the target and choose **Join**. **Refresh** updates the list. Closing or
   disconnecting the desktop leaves the CLI session running. The tab shows
   the catalog as it was when you joined. It does not have the owner's ELF.
   Close and rejoin to see signals added by another client.

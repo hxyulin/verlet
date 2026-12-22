@@ -885,6 +885,25 @@ impl View for Desk {
             }
             bottom = bottom.child(small(format!("{active} active")));
             if let crate::Session::Service(s) = &tab.work.session {
+                let mut detail = format!("Session {}", s.handle.id());
+                if let Some(link) = &s.status().link {
+                    let d = &link.diagnostics;
+                    detail.push_str(&format!(
+                        "\nUSART · {} entries · {} µs tick\n{} bad frames · {} stale messages",
+                        link.info.entries, link.info.tick_us, d.bad_frames, d.stale_messages,
+                    ));
+                    if d.device_time_us.is_some() {
+                        let dropped = d
+                            .device_dropped
+                            .iter()
+                            .map(|&(_, n)| u64::from(n))
+                            .sum::<u64>();
+                        detail.push_str(&format!(
+                            "\nDevice · {} receive errors · {dropped} dropped on active streams",
+                            d.device_rx_errors
+                        ));
+                    }
+                }
                 bottom = bottom.child(rule()).child(rxui::tooltip(
                     cx,
                     small(if s.owner() {
@@ -892,7 +911,7 @@ impl View for Desk {
                     } else {
                         "Joined service"
                     }),
-                    format!("Session {}", s.handle.id()),
+                    detail,
                 ));
             }
             if let Some(mode) = tab
@@ -990,7 +1009,7 @@ impl View for Desk {
             .child(
                 match &self.error {
                     Some(error) => small(error.clone()).color(C::Danger),
-                    None => small("Connect a probe or open a file."),
+                    None => small("Connect a device or open a file."),
                 }
                 .selectable(true),
             );

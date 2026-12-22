@@ -37,6 +37,7 @@ stage any fixes that a hook makes.
 | [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
 | [verlet-wire](crates/verlet-wire) | The recording and session Protobuf schemas with their conversions, also for WebAssembly |
 | [verlet-can](crates/verlet-can) | Virtual CAN bus, passive frame capture and TOML signal descriptions |
+| [verlet-chip](crates/verlet-chip) | Offline peripheral lookup and the generator for chip descriptions |
 | [verlet-recording](crates/verlet-recording) | MCAP capture and offline replay |
 | [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
 | [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |

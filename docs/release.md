@@ -53,7 +53,12 @@ match the workspace alpha version. Use a new version and tag for corrections.
 Publish the matching RXUI dependencies first. Review each version and dry run.
 The workspace requires exact prerelease versions. Keep the standalone
 `crates/verlet` manifest in sync. Cargo can publish the workspace in dependency
-order. Wait for its packages to appear in the index before publishing `verlet`.
+order. If publishing individually, publish `verlet-chip` before `verlet-cli`.
+Wait for the workspace packages to appear in the index before publishing `verlet`.
+
+Before shipping a new chip description, review the
+[source and redistribution terms](../crates/verlet-chip/README.md#where-the-data-comes-from).
+The CLI embeds the description in each binary.
 
 ```sh
 cargo publish --locked --workspace

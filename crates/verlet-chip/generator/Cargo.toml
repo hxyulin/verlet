@@ -1,0 +1,17 @@
+# Converts the metadata of one published stm32-metapac release into a
+# Verlet chip description. Kept out of the workspace so that host builds
+# never download the PAC.
+[workspace]
+
+[package]
+name = "verlet-chip-generator"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+stm32h723vg = ["stm32-metapac/stm32h723vg"]
+
+[dependencies]
+serde_json = "1"
+stm32-metapac = { version = "=21.0.0", default-features = false, features = ["metadata"] }

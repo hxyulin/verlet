@@ -8,6 +8,7 @@ mod hardware;
 mod mcp;
 mod operations;
 mod output;
+mod peripherals;
 mod serve;
 mod serve_assets;
 mod service;
@@ -80,6 +81,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Browse a chip's peripherals, pin routes and register layouts offline
+    Peripherals(peripherals::Peripherals),
     /// List probe selectors without attaching to a target
     Probes {
         /// Print a JSON array
@@ -337,6 +340,7 @@ enum CliError {
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
     Elf(verlet_core::elf::Error),
+    Chip(verlet_chip::Error),
     Runtime(RuntimeError),
     /// The shared service reported a failure, with the code of the in-process API.
     Service(verlet_daemon::Error),
@@ -389,6 +393,7 @@ impl CliError {
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
             Self::Recording(_) => "recording_error",
             Self::Elf(error) => error.code(),
+            Self::Chip(error) => error.code(),
             Self::Runtime(error) => error.code(),
             Self::Service(error) => error.code(),
             Self::Stopped(_) => "unknown_session",
@@ -408,6 +413,7 @@ impl fmt::Display for CliError {
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
             Self::Elf(error) => error.fmt(f),
+            Self::Chip(error) => error.fmt(f),
             Self::Runtime(error) => fmt::Display::fmt(error, f),
             Self::Service(error) => fmt::Display::fmt(error, f),
             Self::Stopped(reason) => f.write_str(reason),
@@ -444,6 +450,12 @@ impl From<verlet_recording::Error> for CliError {
 impl From<verlet_core::elf::Error> for CliError {
     fn from(error: verlet_core::elf::Error) -> Self {
         Self::Elf(error)
+    }
+}
+
+impl From<verlet_chip::Error> for CliError {
+    fn from(error: verlet_chip::Error) -> Self {
+        Self::Chip(error)
     }
 }
 
@@ -510,6 +522,19 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+    // A chip description is local data. Answer before any device, port or
+    // service code can run.
+    if let Command::Peripherals(args) = &cli.command {
+        #[cfg(any(feature = "mock", test))]
+        let mock = cli.mock;
+        #[cfg(not(any(feature = "mock", test)))]
+        let mock = false;
+        if mock || cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
+            return Err(CliError::Arguments(peripherals::ONLY_CHIP));
+        }
+        args.run(cli.hardware.only_chip()?, out)?;
+        return Ok(out.flush()?);
+    }
     if let Some(port) = &cli.serial {
         service::serial(cli, port, out)?;
         return Ok(out.flush()?);
@@ -949,6 +974,7 @@ fn run_live(
         Command::Write { .. }
         | Command::WriteRam { .. }
         | Command::Probes { .. }
+        | Command::Peripherals(_)
         | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));
         }

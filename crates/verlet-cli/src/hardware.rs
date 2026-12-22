@@ -18,7 +18,7 @@ pub(super) struct Hardware {
     /// Exact probe selector from 'verlet probes'
     #[arg(long, global = true, value_name = "SELECTOR")]
     probe: Option<ProbeSelector>,
-    /// Exact chip name from the probe-rs target registry
+    /// Exact chip name for probe-rs or the offline peripheral catalog
     #[arg(long, global = true)]
     chip: Option<String>,
     /// SWD clock in kHz. Omit to try 4000, then 2000, 1000 and 400 on unsupported speed
@@ -83,10 +83,24 @@ impl Hardware {
         })
     }
 
+    /// The chip of an offline lookup that takes no other hardware option.
+    pub(super) fn only_chip(&self) -> Result<&str, CliError> {
+        match self.chip.as_deref() {
+            Some(chip) if self.empty_except_chip() => Ok(chip),
+            Some(_) => Err(CliError::Arguments(super::peripherals::ONLY_CHIP)),
+            None => Err(CliError::Arguments(
+                "peripherals needs an exact --chip, such as STM32H723VG",
+            )),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
+        self.chip.is_none() && self.empty_except_chip()
+    }
+
+    fn empty_except_chip(&self) -> bool {
         self.elf.is_empty()
             && self.probe.is_none()
-            && self.chip.is_none()
             && self.speed_khz.is_none()
             && self.attach.is_none()
             && self.signals.is_empty()
@@ -498,6 +512,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Mcp { .. }
         | Command::Replay(_)
         | Command::Probes { .. }
+        | Command::Peripherals(_)
         | Command::Symbols { .. }
         | Command::Detach { .. }
         | Command::Recordings(_)

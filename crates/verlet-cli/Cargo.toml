@@ -30,6 +30,7 @@ prost.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio.workspace = true
 verlet-inspect = { workspace = true, features = ["clap"] }
+verlet-chip.workspace = true
 verlet-recording.workspace = true
 verlet-daemon.workspace = true
 ctrlc.workspace = true

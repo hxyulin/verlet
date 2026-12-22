@@ -4491,6 +4491,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-chip"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "verlet-cli"
 version = "0.1.0-alpha"
 dependencies = [
@@ -4506,6 +4515,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "verlet-chip",
  "verlet-core",
  "verlet-daemon",
  "verlet-firmware",

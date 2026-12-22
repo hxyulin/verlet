@@ -56,6 +56,13 @@ jobs:
           cargo run --locked --features mock -- --mock capabilities
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
+      - name: Reproduce the H723 peripheral catalog
+        if: runner.os == 'Linux'
+        working-directory: crates/verlet-chip
+        run: |
+          cargo fmt --manifest-path generator/Cargo.toml --check
+          cargo run --locked --manifest-path generator/Cargo.toml --features stm32h723vg > "$RUNNER_TEMP/h723.jsonl"
+          cmp data/stm32h723vg.jsonl "$RUNNER_TEMP/h723.jsonl"
       - name: Check firmware without compare-and-swap and rebuild the Arm images
         if: runner.os == 'Linux'
         run: |

@@ -27,7 +27,7 @@ pub use history::{
 };
 pub use operations::{
     AnalysisQuery, Applied, ChartEdit, Command, Destination, Frequency, Peak, Proposal, Report,
-    Signal, Signals, Spectrum, Statistics,
+    Signal, Signals, Spectrum, Statistics, Step,
 };
 pub use parameters::{
     Attempt, Change, EditId, Outcome, Parameter, ParameterAction, ParameterField, ParameterReply,

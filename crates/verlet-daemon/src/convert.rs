@@ -6,6 +6,7 @@ use verlet_core::probe::{
     AttachMode, MemorySignal, ProbeDiagnostics, ProbeDriver, ProbeLayout, ProbeMemory,
     ProbeSelector, ReadStats, SampleStats, SwdSpeed,
 };
+use verlet_core::stm32::{Associations, Problem, ProblemKind};
 use verlet_core::{ClockSource, MemoryGuard, MemoryRead, Tag};
 // Targets, catalog rows and readings convert without the probe types.
 pub use verlet_wire::session::{capability, parse_capability, parse_target, reading, target};
@@ -189,7 +190,63 @@ pub fn swd<S>(
         signals,
         sdk,
         identified: None,
+        stm32: None,
     }
+}
+
+/// `None` for an image without STM32 metadata.
+pub fn stm32(a: &Associations) -> Option<pb::Stm32> {
+    (!a.is_empty()).then(|| pb::Stm32 {
+        parts: a.part().map(str::to_owned).into_iter().collect(),
+        instances: a
+            .instances()
+            .iter()
+            .map(|i| pb::Stm32Instance {
+                name: i.name.clone(),
+                metrics: i
+                    .metrics
+                    .iter()
+                    .map(|m| pb::Stm32Metric {
+                        key: m.key.as_str().into(),
+                        capability: m.signal.to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        problems: a
+            .problems()
+            .iter()
+            .map(|p| pb::Stm32Problem {
+                kind: p.kind.to_string(),
+                resource: p.resource.clone(),
+                message: p.message.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// Bad content becomes a problem in the result. It never fails a session.
+pub fn parse_stm32(a: Option<pb::Stm32>) -> Associations {
+    let a = a.unwrap_or_default();
+    Associations::new(
+        a.parts,
+        a.instances
+            .into_iter()
+            .map(|i| {
+                let metrics = i.metrics.into_iter().map(|m| (m.key, m.capability));
+                (i.name, metrics.collect())
+            })
+            .collect(),
+        a.problems
+            .into_iter()
+            .map(|p| Problem {
+                // A later version can report a kind this one does not know.
+                kind: p.kind.parse().unwrap_or(ProblemKind::Malformed),
+                resource: p.resource,
+                message: p.message,
+            })
+            .collect(),
+    )
 }
 
 pub fn sdk_signals(signals: &[verlet_core::probe::SdkSignal]) -> Vec<pb::SdkSignal> {
@@ -281,13 +338,15 @@ pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
         if !swd.signals.is_empty() || swd.identified.is_some() {
             return Err(Error::invalid("cannot combine SDK and manual declarations"));
         }
-        memory.sdk_layout(
-            target,
-            swd.sdk
-                .into_iter()
-                .map(parse_sdk)
-                .collect::<Result<_, _>>()?,
-        )?
+        memory
+            .sdk_layout(
+                target,
+                swd.sdk
+                    .into_iter()
+                    .map(parse_sdk)
+                    .collect::<Result<_, _>>()?,
+            )?
+            .with_stm32(parse_stm32(swd.stm32))
     };
     Ok(Probe {
         layout,

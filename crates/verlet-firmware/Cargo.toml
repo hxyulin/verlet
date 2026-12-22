@@ -16,6 +16,9 @@ description = "Capability declarations, scalar mirrors and writable parameters f
 # Lets a host on the link take profiler records: `runtime::Trace` and
 # `Config::trace`. Without it the runtime holds no code or state for them.
 trace = []
+# `stm32::chip!` and `stm32::peripherals!`. They add ELF metadata for the host
+# and no code, RAM or dependency.
+stm32 = []
 
 [dev-dependencies]
 object.workspace = true

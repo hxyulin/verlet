@@ -88,7 +88,7 @@ verlet desktop snapshot <share-id> --chart 1 --json
   to add fields from an ELF. Replay tracks already have keys.
 - **Watch** subscribes to one new live path at the requested rate, resumes
   live display and plots it. The path must identify exactly one subscribable
-  field. When paths collide, choose the field in the desktop Browser.
+  field. When paths collide, [name the signal by capability](#name-one-of-several-signals).
   The reply gives its key and chart ID. Existing watches keep their settings.
   A new watch does not join a recording in progress.
 - **Plot** and **formula** create a chart unless you pass `--chart` to add an
@@ -121,26 +121,36 @@ verlet desktop formula <share-id> --key residual --expression 'measured - comman
 A timeout or disconnect can lose the reply to an applied edit. Inspect the
 tab before retrying. The client never retries a command automatically.
 
-### Proposed tree integration
+### Name one of several signals
 
-The [capability tree](capability-tree.md) needs one change to desktop
-control before agents can address every live field. Today a new watch
-takes a display path. Two entries can legitimately display the same text.
-
-For example, these two proposed watch references both display as
-`motor.state.speed`. The watch command already implies Subscribe.
+Two entries of the [capability tree](capability-tree.md) can display the
+same path. For example, both of these display as `motor.state.speed`.
 
 | Capability ID | Selectors |
 | --- | --- |
 | `motor.state` | Field `speed` |
-| `motor.state.speed` | None |
+| `raw.speed` | None |
 
-Return the capability ID and typed selectors with each live result, even
-before the field has a chart key. Let a new watch take that pair or a
-unique path. Reject ambiguous paths and requests mixing both forms.
-Resolve the choice against the selected share before starting the watch.
-An existing watch still uses its workspace key. Replay still uses track
-keys. This proposal adds no permission to read, subscribe or write.
+Each live result from `signals` carries `capability` and, for a field or
+element, `select`. Pass that pair to `watch`. It names exactly one signal,
+even before the signal has a chart key.
+
+```sh
+verlet desktop watch <share-id> --capability motor.state --select speed --hz 100
+```
+
+The text listing ends each line with these arguments. MCP takes the typed
+steps from the listing unchanged.
+
+```json
+{"share_id":"<share-id>","capability":"bank.motors","select":[{"index":3},{"field":"speed"}],"rate_hz":50}
+```
+
+A watch takes either form, never both. A path that several signals display
+is rejected. A signal that already has a watch keeps it. Use its key with
+`plot`, or [prepare a change](#prepare-an-action-for-review). Replay
+tracks have keys and no capability. The reference adds no permission to
+read, subscribe or write.
 
 ### Edit a chart
 
@@ -224,7 +234,7 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_get_snapshot` | Required `share_id`, optional integer `chart_id` | The current snapshot. Pass a chart ID to capture its history. |
 | `desktop_get_history` | `share_id`, `capture_id`, `chart_id`, `key`. Optional `start_us`, `end_us`, `limit` | Typed observations from the captured window |
 | `desktop_analyze` | Same capture and bounds as history, without `limit` | Measurements, frequency estimate and spectral peaks |
-| `desktop_list_signals` | `share_id`, optional `search` and `offset` | Catalog paths, keys, types, units and binding IDs |
+| `desktop_list_signals` | `share_id`, optional `search` and `offset` | Catalog paths, capability IDs, selectors, keys, types, units and binding IDs |
 | `desktop_list_parameters` | `share_id` | Live parameter fields, limits, units and access |
 | `desktop_read_parameter` | `share_id`, `id` | Active value and an edit ID when writable |
 | `desktop_apply_parameter` | `share_id`, `id`, `edit_id`, `changes` | Explicitly apply a complete live value and check readback |
@@ -243,7 +253,7 @@ the absolute path to the built executable if the host cannot find it.
 | `desktop_focus` | `share_id`, optional `chart_id` | Maximize a chart or show all charts |
 | `desktop_freeze`, `desktop_resume` | `share_id` | Pause or resume the selected view |
 | `desktop_cursors` | `share_id`, `chart_id`, `key`, `a_us`, `b_us` | Set measurement cursors |
-| `desktop_watch` | `share_id`, `path`, `rate_hz`, optional `binding` | Start a new live watch and plot it |
+| `desktop_watch` | `share_id`, `rate_hz`, and either `path` or `capability` with optional `select`. Optional `binding` | Start a new live watch and plot it |
 | `desktop_plot` | `share_id`, `key`, optional `chart_id` | Create a chart or add an overlay |
 | `desktop_formula` | `share_id`, `key`, `expression`, optional `chart_id`, `driver`, `previous` | Define and plot a formula |
 

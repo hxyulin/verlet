@@ -21,6 +21,7 @@ bin-dir = "{ bin }{ binary-ext }"
 mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]
+verlet-chip.workspace = true
 verlet-daemon.workspace = true
 verlet-inspect.workspace = true
 verlet-recording.workspace = true

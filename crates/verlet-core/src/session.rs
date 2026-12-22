@@ -7,6 +7,7 @@ mod checked_tests;
 use crate::journal::{CheckedEvidence, Observed, WriteJournal, WriteObservation};
 use crate::owner::{Attachment, Sent, Shared, SubscriptionId};
 use crate::provider::RouteId;
+use crate::stm32::Associations;
 use crate::subscription::{HistoryEntry, Record, Timing};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Descriptor, Error,
@@ -93,6 +94,8 @@ pub struct Session {
     pub(crate) target: Target,
     pub(crate) entries: Arc<Vec<Arc<Entry>>>,
     pub(crate) shared: Shared,
+    /// Stated by a mock. A probe session keeps its own.
+    pub(crate) mock_chip: Option<Arc<(String, Associations)>>,
     #[cfg(feature = "probe-rs")]
     pub(crate) probe: Option<Arc<crate::probe::ProbeCatalog>>,
     #[cfg(feature = "link")]
@@ -110,6 +113,27 @@ impl Session {
     /// Returns the target this session has open.
     pub fn target(&self) -> &Target {
         &self.target
+    }
+
+    /// The exact chip this probe session was opened for, or the chip that a
+    /// mock stands for. `None` for other sessions.
+    pub fn chip(&self) -> Option<&str> {
+        #[cfg(feature = "probe-rs")]
+        if let Some(probe) = &self.probe {
+            return Some(&probe.chip);
+        }
+        Some(&self.mock_chip.as_ref()?.0)
+    }
+
+    /// STM32 peripherals declared by the image behind this probe session or by
+    /// a mock, checked against this catalog. `None` whenever
+    /// [`chip`](Self::chip) is.
+    pub fn stm32(&self) -> Option<&Associations> {
+        #[cfg(feature = "probe-rs")]
+        if let Some(probe) = &self.probe {
+            return Some(&probe.stm32);
+        }
+        Some(&self.mock_chip.as_ref()?.1)
     }
 
     /// Lists the catalog as it was when this session opened.

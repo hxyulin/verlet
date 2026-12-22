@@ -1,6 +1,7 @@
 use super::*;
 use rxui::{Context, FileDialog};
 use std::path::PathBuf;
+use verlet_core::tree::NodeRef;
 
 #[derive(Clone, Copy)]
 pub enum FileAction {
@@ -299,12 +300,7 @@ impl Desk {
         if sets.busy() || !tab.connected || !review.legacy || !review.current(&tab.work.session) {
             return;
         }
-        let Some((index, row)) = panel
-            .rows
-            .iter_mut()
-            .enumerate()
-            .find(|(_, r)| r.spec.info.id == id)
-        else {
+        let Some(row) = panel.rows.iter_mut().find(|r| r.spec.info.id == id) else {
             return;
         };
         let Some(diff) = review
@@ -321,7 +317,8 @@ impl Desk {
         }
         sets.review = None;
         sets.show = false;
-        panel.expanded = Some(index);
-        panel.search.clear();
+        row.open = true;
+        let at = NodeRef::capability(row.spec.id.clone());
+        tab.show(&at);
     }
 }

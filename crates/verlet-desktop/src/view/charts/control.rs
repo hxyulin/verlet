@@ -9,10 +9,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     time::Instant,
 };
-use verlet_core::WatchOptions;
+use verlet_core::{WatchOptions, tree::NodeRef};
 use verlet_desktop::derived::Alignment;
 use verlet_inspect::{
-    Applied, ChartEdit, Code, Command, Destination, Error, ShareId, Signal, Signals,
+    Applied, ChartEdit, Code, Command, Destination, Error, ShareId, Signal, Signals, Step,
     snapshot::{Time, ViewId},
 };
 
@@ -193,6 +193,8 @@ impl Desk {
         let signal =
             |slot: Option<usize>, path: &str, d: &verlet_core::Descriptor, bindings| Signal {
                 path: path.into(),
+                capability: None,
+                select: vec![],
                 key: slot.and_then(|i| keys.get(&SignalId::Raw(i)).cloned()),
                 ty: d.ty.to_string(),
                 unit: d.unit.as_ref().map(ToString::to_string),
@@ -206,7 +208,12 @@ impl Desk {
                 .filter_map(|at| {
                     let path = w.tree_index().path(&at)?;
                     let (descriptor, bindings) = w.subscription(&at)?;
-                    Some(signal(w.signal_slot(&at), &path, descriptor, bindings))
+                    let mut signal = signal(w.signal_slot(&at), &path, descriptor, bindings);
+                    if let NodeRef::Value { capability, select } = &at {
+                        signal.capability = Some(capability.to_string());
+                        signal.select = select.iter().map(Into::into).collect();
+                    }
+                    Some(signal)
                 })
                 .collect(),
             Active::Replay(p) => p
@@ -406,13 +413,16 @@ impl Desk {
             }
             Command::Watch {
                 path,
+                capability,
+                select,
                 rate_hz,
                 binding,
             } => {
                 if !matches!(active, Active::Live(_)) {
                     return Err(invalid("Only live tabs can add a watch"));
                 }
-                result.key = self.add_catalog_watch(path, *rate_hz, binding.as_deref())?;
+                let at = self.watch_target(path.as_deref(), capability.as_deref(), select)?;
+                result.key = self.add_catalog_watch(&at, *rate_hz, binding.as_deref())?;
                 result.chart_id = self.charts().list().last().map(|c| c.id.0);
                 self.show_chart_page();
             }
@@ -448,9 +458,47 @@ impl Desk {
         Ok(result)
     }
 
+    /// The one signal in the selected tab that a watch request names. A path
+    /// is only a label, so it has to be unique.
+    fn watch_target(
+        &self,
+        path: Option<&str>,
+        capability: Option<&str>,
+        select: &[Step],
+    ) -> Result<NodeRef, Error> {
+        let work = &self.tabs[self.current].work;
+        let unknown = || invalid("Choose a subscribable signal from signals");
+        match (path, capability) {
+            (Some(path), None) if select.is_empty() => {
+                let mut matches = work.signals_at(path).into_iter().filter(|at| {
+                    work.tree_index().path(at).as_deref() == Some(path)
+                        && work.subscription(at).is_some()
+                });
+                let at = matches.next().ok_or_else(unknown)?;
+                if matches.next().is_some() {
+                    return Err(invalid(
+                        "Several signals display this path. Use the capability and select from signals.",
+                    ));
+                }
+                Ok(at)
+            }
+            (None, Some(id)) => {
+                let at = NodeRef::Value {
+                    capability: id.parse().map_err(|_| unknown())?,
+                    select: select.iter().map(Into::into).collect(),
+                };
+                work.subscription(&at).ok_or_else(unknown)?;
+                Ok(at)
+            }
+            _ => Err(invalid(
+                "Name the signal by path, or by capability with select",
+            )),
+        }
+    }
+
     fn add_catalog_watch(
         &mut self,
-        path: &str,
+        at: &NodeRef,
         rate_hz: u32,
         binding: Option<&str>,
     ) -> Result<Option<String>, Error> {
@@ -458,33 +506,17 @@ impl Desk {
         if !tab.connected || self.count() >= MAX_ROWS {
             return Err(invalid("Reconnect the tab or free a watch row"));
         }
-        let at = {
-            let work = &tab.work;
-            let mut matches = work.signals_at(path).into_iter().filter(|at| {
-                work.tree_index().path(at).as_deref() == Some(path)
-                    && work.subscription(at).is_some()
-            });
-            let at = matches
-                .next()
-                .ok_or_else(|| invalid("Choose a subscribable path from signals"))?;
-            if matches.next().is_some()
-                || work
-                    .signal_slot(&at)
-                    .is_some_and(|slot| work.row(slot).is_some())
-            {
-                return Err(invalid(
-                    "Path is ambiguous or already watched. Plot existing watches by key.",
-                ));
-            }
-            at
-        };
+        let slot = tab.work.signal_slot(at);
+        if slot.is_some_and(|slot| tab.work.row(slot).is_some()) {
+            return Err(invalid("Already watched. Plot it by key."));
+        }
         let mut options = WatchOptions::new(rate_hz);
         if let Some(binding) = binding {
             options = options.binding(binding.parse().map_err(|_| invalid("Invalid binding ID"))?);
         }
         let work = &mut self.tabs[self.current].work;
         let index = work
-            .ensure_signal(&at)
+            .ensure_signal(at)
             .ok_or_else(|| invalid("Signal unavailable"))?;
         work.watch(index, options, true, &self.pump)
             .map_err(invalid)?;
@@ -577,8 +609,69 @@ mod tests {
         let (mut desk, id, share) = signals_desk(board);
         let page = desk.signal_page(id, share, None, 0).unwrap();
         assert_eq!(page.signals.len(), 2);
-        assert!(desk.add_catalog_watch("wheel.count", 100, None).is_err());
+        let watch =
+            |path: Option<&str>, capability: Option<&str>, select: &[Step]| Command::Watch {
+                path: path.map(Into::into),
+                capability: capability.map(Into::into),
+                select: select.to_vec(),
+                rate_hz: 100,
+                binding: None,
+            };
+        // A path is a label. The error says what to send instead.
+        let error = desk
+            .control(id, share, watch(Some("wheel.count"), None, &[]))
+            .unwrap_err();
+        assert!(error.message.contains("capability"), "{}", error.message);
+        let field = [Step::Field("count".into())];
+        for command in [
+            watch(None, None, &[]),
+            watch(Some("wheel.count"), Some("left"), &[]),
+            watch(Some("wheel.count"), None, &field),
+            watch(None, None, &field),
+            watch(None, Some("left"), &field),
+            watch(None, Some("missing"), &[]),
+            watch(None, Some("not an id"), &[]),
+        ] {
+            assert!(
+                desk.control(id, share, command.clone()).is_err(),
+                "{command:?}"
+            );
+        }
         assert!(desk.active().work.rows.is_empty());
+
+        // Each listed reference starts its own watch, before either has a key.
+        let mut keys = vec![];
+        for signal in &page.signals {
+            assert!(signal.key.is_none() && signal.path == "wheel.count");
+            let id_text = signal.capability.as_deref();
+            let command = watch(None, id_text, &signal.select);
+            let applied = desk.control(id, share, command.clone()).unwrap();
+            assert_eq!(applied.command, command);
+            keys.push(applied.key.unwrap());
+            let work = &desk.active().work;
+            let row = work.nodes[work.rows.last().unwrap().node].signal.as_ref();
+            assert_eq!(Some(row.unwrap().id.as_str()), id_text);
+            // A second request for it is refused, not retuned.
+            let error = desk.control(id, share, command).unwrap_err();
+            assert!(error.message.contains("Already watched"));
+        }
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(desk.active().work.rows.len(), 2);
+        let listed = desk.signal_page(id, share, None, 0).unwrap().signals;
+        assert_eq!(
+            listed
+                .iter()
+                .map(|s| s.key.clone().unwrap())
+                .collect::<Vec<_>>(),
+            keys
+        );
+        for key in &keys {
+            let plot = Command::Plot {
+                key: key.clone(),
+                chart_id: None,
+            };
+            desk.control(id, share, plot).unwrap();
+        }
     }
 
     #[test]
@@ -607,7 +700,15 @@ mod tests {
         let path = "axes[1][0]";
         let page = desk.signal_page(id, share, Some(path.into()), 0).unwrap();
         assert_eq!(page.signals.len(), 2);
-        assert!(desk.add_catalog_watch(path, 100, None).is_err());
+        assert!(desk.watch_target(Some(path), None, &[]).is_err());
+        // The typed forms keep the literal index apart from the selection.
+        let typed = |s: &Signal| {
+            desk.watch_target(None, s.capability.as_deref(), &s.select)
+                .unwrap()
+        };
+        assert_eq!(page.signals[0].select, [Step::Index(1), Step::Index(0)],);
+        assert_eq!(page.signals[1].select, [Step::Index(0)]);
+        assert_ne!(typed(&page.signals[0]), typed(&page.signals[1]));
         assert!(desk.active().work.rows.is_empty());
     }
 
@@ -674,7 +775,7 @@ mod tests {
         assert_eq!(desk.active().work.nodes.len(), before);
         assert_eq!(reads.load(Ordering::Relaxed), 0);
         assert!(
-            desk.add_catalog_watch("drive.axes[2][98].speed", 100, None)
+            desk.watch_target(Some("drive.axes[2][98].speed"), None, &[])
                 .is_err()
         );
         let key = desk
@@ -682,7 +783,9 @@ mod tests {
                 id,
                 share,
                 Command::Watch {
-                    path: path.into(),
+                    path: Some(path.into()),
+                    capability: None,
+                    select: vec![],
                     rate_hz: 100,
                     binding: None,
                 },
@@ -690,7 +793,8 @@ mod tests {
             .unwrap()
             .key
             .unwrap();
-        desk.active().filter("no visible fields".into());
+        desk.active()
+            .narrow("no visible fields".into(), Default::default());
         desk.control(
             id,
             share,
@@ -936,7 +1040,9 @@ mod tests {
                 id,
                 share,
                 Command::Watch {
-                    path: "motor.state.speed".into(),
+                    path: Some("motor.state.speed".into()),
+                    capability: None,
+                    select: vec![],
                     rate_hz: 10,
                     binding: None
                 }
@@ -1001,17 +1107,23 @@ mod tests {
                 chart_id: Some(chart),
             },
             Command::Watch {
-                path: "motor.state.speed".into(),
+                path: Some("motor.state.speed".into()),
+                capability: None,
+                select: vec![],
                 rate_hz: 25,
                 binding: None,
             },
             Command::Watch {
-                path: "drive.status.mode".into(),
+                path: Some("drive.status.mode".into()),
+                capability: None,
+                select: vec![],
                 rate_hz: 0,
                 binding: None,
             },
             Command::Watch {
-                path: "0x20000000".into(),
+                path: Some("0x20000000".into()),
+                capability: None,
+                select: vec![],
                 rate_hz: 100,
                 binding: None,
             },

@@ -101,6 +101,7 @@ mod schema;
 #[cfg(any(feature = "elf", feature = "probe-rs"))]
 mod sdk_storage;
 mod session;
+pub mod stm32;
 mod subscription;
 mod target;
 pub mod tree;

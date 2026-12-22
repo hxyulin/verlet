@@ -6,7 +6,7 @@ baseline and reviewing changes issue no writes. Only **Apply** sends them.
 
 ## The bench workflow
 
-1. In **Parameters → Sets**, choose **Capture baseline**. Name it, select
+1. Choose **Sets** in the Browser, then **Capture baseline**. Name it, select
    parameters or groups, and choose **Capture**. Verlet reads fresh values
    through the shared session. Your drafts stay in the editor.
 2. Choose **Save as** to write a new file. A partial read leaves the old

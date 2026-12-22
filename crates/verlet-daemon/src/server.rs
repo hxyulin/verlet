@@ -799,6 +799,12 @@ impl Conn {
                 let mut remaining = frame::MAX_MESSAGE - 64;
                 let offset = c.offset.unwrap_or(0) as usize;
                 let mut page = pb::Catalog::default();
+                // A client that takes one unpaged reply predates these.
+                if c.offset == Some(0) {
+                    page.chip = session.chip().map(str::to_owned);
+                    page.stm32 = session.stm32().and_then(convert::stm32);
+                    remaining -= page.encoded_len();
+                }
                 for (cap, bindings) in session.discovery().skip(offset) {
                     let row = convert::capability(cap, bindings);
                     let bytes = prost::encoding::message::encoded_len(1, &row);

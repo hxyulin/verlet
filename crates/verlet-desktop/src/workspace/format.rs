@@ -111,30 +111,7 @@ pub struct Request {
     pub memory: Option<crate::hardware::Memory>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Step {
-    Field(String),
-    Index(usize),
-}
-
-impl From<&Selector> for Step {
-    fn from(s: &Selector) -> Self {
-        match s {
-            Selector::Field(f) => Self::Field(f.clone()),
-            Selector::Index(i) => Self::Index(*i),
-        }
-    }
-}
-
-impl From<&Step> for Selector {
-    fn from(s: &Step) -> Self {
-        match s {
-            Step::Field(f) => Self::Field(f.clone()),
-            Step::Index(i) => Self::Index(*i),
-        }
-    }
-}
+pub use verlet_inspect::Step;
 
 impl Request {
     pub fn new(

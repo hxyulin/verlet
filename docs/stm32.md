@@ -1,9 +1,11 @@
 # STM32 peripherals and firmware diagnostics
 
 The [H723 example](../crates/verlet-embassy/examples/h723-usart/README.md)
-publishes driver diagnostics. The CLI browses the STM32H723VG offline.
-The STM32 declaration macros, ELF associations, desktop browser and live
-register reads below are proposals.
+publishes driver diagnostics and declares which USART they belong to.
+The CLI and the desktop [Browser](desktop.md#browse-peripherals) show those
+declarations beside an offline description of the STM32H723VG. Nothing here
+has run on a board. [Live register reads](#register-access-is-a-separate-decision)
+remain a proposal.
 
 When live samples go missing, did the board's USART driver report errors,
 did the firmware drop samples, or did the host reject a frame? The last two
@@ -22,10 +24,10 @@ Keep those sources visible in the UI. A possible pin route cannot establish
 how the board is wired. A driver counter says what the driver reported.
 None of those facts imply a debugger may read the peripheral registers.
 
-## SDK sketch
+## Firmware declarations
 
-Add an optional `stm32` feature to [`verlet-firmware`](firmware-sdk.md).
-It defaults to off and adds no dependencies. The macros emit names and
+Turn on the `stm32` feature of [`verlet-firmware`](firmware-sdk.md). It
+defaults to off and adds no dependencies. The macros emit names and
 references to existing signals. They need no HAL, peripheral access crate
 (PAC) or per-chip feature. Keep any future HAL integrations that need
 dependencies outside the portable SDK.
@@ -35,10 +37,10 @@ instance next to its driver setup. The driver keeps ownership of the
 peripheral, interrupt handlers and DMA buffers.
 
 ```rust
-// Proposed, once per firmware image.
+// Once per firmware image.
 verlet_firmware::stm32::chip!("STM32H723VG");
 
-// Existing SDK. The RX task is the sole publisher.
+// The RX task is the sole publisher.
 verlet_firmware::capabilities! {
     "telemetry.rx.overruns": u32 {
         roles: [signal], operations: [read, subscribe],
@@ -54,7 +56,7 @@ verlet_firmware::capabilities! {
     }
 }
 
-// Proposed, alongside the driver.
+// Alongside the driver.
 verlet_firmware::stm32::peripherals! {
     USART1 {
         rx_overrun: "telemetry.rx.overruns",
@@ -64,6 +66,10 @@ verlet_firmware::stm32::peripherals! {
 }
 ```
 
+`chip!` takes the whole part as `--chip` does. A family name does not
+compile, and neither does a part name shorter than 11 characters such as
+`STM32N645`. A block can be empty to declare an instance without metrics.
+
 The application chooses the signal ID. Moving telemetry to USART3 should
 change the board declaration without breaking a chart. USART1 groups
 resources. It consumes no capability ID, signature or stream slot. Keep
@@ -71,7 +77,7 @@ physical references scoped to a target and exact part.
 
 ### Capture driver observations
 
-Wrap the concrete RX half in the H723 example before passing it to
+The H723 example wraps the concrete RX half before passing it to
 [`serve`](../crates/verlet-embassy/src/lib.rs). At this boundary
 [Embassy 0.6.0](https://github.com/embassy-rs/embassy/blob/84444a19eb57d978e3c09fcdc8e60cdd7278eb03/embassy-stm32/src/usart/mod.rs#L1996-L2000)
 still has the specific USART error. The generic `embedded_io` error kind
@@ -108,14 +114,18 @@ STM32 feature.
   grew by 496 bytes of flash and 36 bytes of static RAM, including
   12 bytes for the mirrors. This includes the receive wrapper and
   exposure of all three counters. It excludes stack and host traffic.
+- The declarations add nothing to the image. With and without them, the
+  loadable segments of the example are identical: 26,188 bytes in the file
+  and 31,676 bytes in memory. `.verlet.ext` holds 208 bytes in the ELF.
 
 ### ELF contract
 
 The [current reader](../crates/verlet-core/src/elf/firmware.rs) checks
-each `.verlet` row strictly. Leave those rows alone. Emit newline-terminated
-JSON records in `.verlet.ext.stm32` input sections. Extend the existing
-[linker script](../crates/verlet-firmware/verlet.x) with one non-loadable
-output section, `.verlet.ext 0 (INFO) : { KEEP(*(.verlet.ext.*)) }`.
+each `.verlet` row strictly, so those rows stay as they are. The macros emit
+newline-terminated JSON records in `.verlet.ext.stm32` input sections. The
+[linker script](../crates/verlet-firmware/verlet.x) collects them in one
+non-loadable output section, `.verlet.ext 0 (INFO) : { KEEP(*(.verlet.ext.*)) }`.
+A host that predates the section ignores it.
 The output section name is vendor-neutral. Each record names its domain
 and version so the host can dispatch records independently of link order.
 
@@ -124,48 +134,60 @@ and version so the host can dispatch records independently of link order.
 {"domain":"stm32","v":1,"instance":"USART1","metrics":{"rx_overrun":"telemetry.rx.overruns","rx_framing":"telemetry.rx.framing","rx_noise":"telemetry.rx.noise"}}
 ```
 
-Require exactly one chip record when there are STM32 instances. Use a
-unique exported symbol per chip declaration and per instance to catch
-duplicates at link time. Validate again on the host. A missing extension
-is normal. Reject malformed associations independently of the base
-catalog. No record can supply a pointer, register address or access grant.
+An image with STM32 instances needs exactly one chip record. Each chip
+declaration and each instance exports a unique symbol, so a duplicate fails
+to link. The [host reader](../crates/verlet-core/src/elf/stm32.rs) validates
+again and reads at most 64 KiB. A missing extension is normal. A malformed
+association never affects the base catalog. No record can supply a pointer,
+register address or access grant.
 
 ### Validation boundary
 
-Check identifier syntax, duplicate metric keys and capability ID syntax
-in the macro. Accept snake_case metric keys. Decode recognized keys into
-typed host variants scoped to the peripheral kind. For USART, the three
-keys above require readable `u32` signals. Preserve other keys as
-`Custom` with their original spelling and the linked signal's type.
-This lets a driver add a metric without waiting for an SDK release.
+The macro checks identifier syntax, duplicate metric keys and capability ID
+syntax. Metric keys are snake_case. The host decodes recognized keys into
+[typed variants](../crates/verlet-core/src/stm32.rs) scoped to the peripheral
+kind. For USART, UART and LPUART, the three keys above require readable `u32`
+signals. Other keys stay `Custom` with their original spelling and the linked
+signal's type. This lets a driver add a metric without waiting for an SDK
+release.
 
-Resolve IDs after linking across modules. Report missing IDs, wrong types,
-conflicting parts and instances absent from a known part in
-`verlet capabilities --check`. Preserve ordinary reads when extension
-validation fails. Without a chip description, mark instance validation
-unchecked and still validate the signal references.
+The host resolves IDs after linking, across modules. A failed check becomes a
+problem and the signals keep working. `verlet capabilities --check` exits 1
+and names the resource of each one.
 
-Use the exact part from the build. Start host validation with an H723VG
-fixture based on the [metadata version used by the example](../crates/verlet-embassy/examples/h723-usart/Cargo.lock).
+| Kind | Cause | What is set aside |
+| --- | --- | --- |
+| `malformed_association` | A record does not parse or breaks a limit | The record, or the metric it names |
+| `unsupported_version` | A newer SDK wrote the record | The record |
+| `missing_part` | Instances without `chip!` | Every instance |
+| `conflicting_parts` | Two different chip records | Every instance |
+| `part_mismatch` | `--chip` or the attached chip names another part | Every instance |
+| `duplicate_instance` | An instance appears twice | All its copies |
+| `duplicate_metric` | A key appears twice in an instance | All its copies |
+| `unknown_instance` | The part has no such peripheral | The instance |
+| `unknown_capability` | No signal has that ID | The metric |
+| `wrong_type` | A USART key names anything but a readable `u32` | The metric |
+| `invalid_catalog` | The `.verlet` catalog itself is invalid | Every instance |
+
+Without a chip description, an instance is `unchecked` and its signal
+references are still validated.
+
+The host uses the exact part from the build. The first description covers the
+H723VG with the [metadata version used by the example](../crates/verlet-embassy/examples/h723-usart/Cargo.lock).
 For this part `stm32-metapac` 21.0.0 describes USART1 RX on PA10 and TX
 on PA9, both with alternate function 7. Its DMA entries name DMAMUX1
 requests 41 and 42 respectively. Those request numbers are distinct from
-the channels allocated by the application. Validate what the description
-can establish. Show incomplete mappings as unchecked. Record the source
-version with the fixture and review redistribution before shipping a
-database.
+the channels allocated by the application. Show incomplete mappings as
+unchecked. Review redistribution before shipping descriptions of more parts.
 
 Keep pin and DMA assignments out of the first ELF format. Repeating
 `Uart::new` arguments in a second macro invites drift. Add declared routes
 only when they can share an input with driver setup or be checked against
 it. Checking that PA9 is *possible* cannot prove this build selected it.
 
-Use a typed host representation for part, instance, pin, direction,
-DMA channel, metric kind and capability ID. Preserve unknown identifiers
-for display. Ignore unsupported extension versions with a diagnostic.
-Never feed an unrecognized resource to the memory planner. A different
-explicit chip selection blocks the overlay. For a serial connection with
-no matching build identity, show only live signals and link diagnostics.
+No resource reaches the memory planner, recognized or not. A different
+explicit chip selection blocks the overlay. A serial connection shows only
+live signals and link diagnostics, because it proves no matching build.
 
 ## Host catalog
 
@@ -180,11 +202,11 @@ and format version. Only the generator depends on the PAC. The host
 reads the bundled description without a network connection. The firmware
 and portable session API need no database or per-chip Cargo features.
 
-Load the instance index first. Each instance names a register block by
-kind, version and block name. Parse a block on first expansion and cache
-it within that description. Reuse the symbol browser's 64-row pages and
-bounded search. Expanding, searching, hovering and restoring a workspace
-must work with the probe unplugged.
+Opening a description loads the instance index. Each instance names a
+register block by kind, version and block name. A block is parsed on first
+expansion and cached within that description. Search returns pages of 64
+rows. Expanding, searching, hovering and restoring a workspace work with the
+probe unplugged.
 
 | Available input | Browser shows |
 | --- | --- |
@@ -199,45 +221,34 @@ a description must never silently reassign a saved metric.
 
 ## Client behavior
 
-Show **Peripherals** in the existing browser when a part or an annotated
-ELF is available. Start with resources declared by this build. Expanding
-a node or searching is an offline operation. Let users inspect the other
-resources on the selected chip separately. Keep possible routes in a
-collapsed group. No extra panel is required.
+The desktop Browser shows a [**Peripherals** branch](desktop.md#browse-peripherals)
+for a probe session. Instances declared by this build come first. The other
+resources of the chip sit in a branch of their own, and possible routes stay
+collapsed. Expanding a node or searching reads nothing from the target.
 
-```text
-USART1
-  Driver overrun reports    telemetry.rx.overruns    u32
-  Framing errors            telemetry.rx.framing     u32
-  Noise errors              telemetry.rx.noise       u32
-  Possible routes
-  Registers
-```
+Selecting a metric shows the controls of its signal. Read, watch and plot
+go through its normal capability ID, so moving the driver to another
+instance leaves charts and watches alone. The sample time is when the
+counter was observed. It cannot locate the interrupt that caused the
+increment. Do not add the driver count to the link error count. One incident
+can appear in both.
 
-Selecting a metric takes the user to the existing signal. Read, watch,
-record, edit a chart and inspect history through its normal capability ID.
-Keep the selected binding and clock. The sample time is when the counter
-was observed. It cannot locate the interrupt that caused the increment.
-Do not add the driver count to the link error count. One incident can
-appear in both.
-
-The [offline CLI](guide.md#browse-peripherals-offline) already lists chip
-resources. Supplying an ELF to this command is a later step.
+The [CLI](guide.md#browse-peripherals-offline) prints the same listing for a
+chip, an ELF or a daemon session.
 
 ```sh
-# What does this chip offer?
 verlet --chip STM32H723VG peripherals USART1 --json
-
-# Proposed lookup of a build's declarations
-verlet --elf app.elf --chip STM32H723VG peripherals --json
+verlet --elf app.elf peripherals --json
+verlet peripherals --session "$session" --json
 ```
 
-An annotated row would add declaration status, validation status and
-links to typed capability IDs to the chip description.
-Keep the part description on the host. The daemon can later return the
-validated associations with the catalog for desktop, CLI and MCP. A client
-without a matching build should still work with the ordinary scalar
-catalog. Never join by a coincidentally matching signal name.
+The part description stays on the host. The daemon returns the validated
+associations with the [catalog](daemon.md), so a shared session lists the
+same peripherals as a local one. The associations travel only with an attach
+that uses the firmware's SDK declarations. A raw-symbol, restored or serial
+session keeps its ordinary signals and lists no declared instance. The
+session MCP does not return associations yet. Nothing joins by a coincidentally
+matching signal name.
 
 ## Register access is a separate decision
 
@@ -285,6 +296,8 @@ Require a bench test of the access policy before enabling this path.
 Defer register writes, debug freeze controls and fault injection.
 
 ## Implementation order and acceptance tests
+
+Steps 1 to 4 are done. Steps 5 and 6 are open.
 
 1. **Driver counters.** Exercise the existing SDK in the H723 example
    before changing metadata. Inject successes, overrun, framing, noise,

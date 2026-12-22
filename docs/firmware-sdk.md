@@ -251,6 +251,33 @@ DTCM, collect `.bss.verlet.*` there first. Your startup code must then zero that
 region before the first `publish`. On a core with a data cache, put mirrors in
 memory the cache does not cover. See [scalar mirrors on Cortex-M7](probe-rs.md#scalar-mirrors-on-cortex-m7).
 
+## Name the peripherals of an STM32
+
+The optional `stm32` feature records which part an image is for and which
+signals report on each peripheral. It adds no dependency, flash or RAM.
+
+```rust
+// Once per image.
+verlet_firmware::stm32::chip!("STM32H723VG");
+
+// Next to the driver. The IDs are signals declared anywhere in the image.
+verlet_firmware::stm32::peripherals! {
+    USART1 {
+        rx_overrun: "telemetry.rx.overruns",
+        rx_framing: "telemetry.rx.framing",
+        rx_noise: "telemetry.rx.noise",
+    }
+}
+```
+
+On a USART, UART or LPUART these three keys need a readable `u32`. Any other
+snake_case key keeps its spelling and accepts every signal type. The macros
+grant no operation, so a signal keeps the reads and subscriptions it had.
+The image fails to link if it names two parts or declares an instance twice.
+
+List the result with [`verlet --elf "$ELF" peripherals`](guide.md#see-what-a-build-declares).
+See [STM32 diagnostics](stm32.md) for the record format and the checks.
+
 ## Find signals from the host
 
 Inspect the catalog without a probe. The motor example declares five
@@ -280,7 +307,7 @@ cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" watch motor.speed --ra
 
 In the desktop connection dialog choose **Load N SDK signals**. The live
 catalog starts with only the published operations and no active watches.
-`motor.kp` appears read-only in **Parameters**. Its declaration includes
+`motor.kp` appears read-only in the Browser. Its declaration includes
 `write`, but the mirror publishes only `read`. The speed mirror also allows
 `subscribe`. The polling ceiling is a host limit.
 
@@ -323,6 +350,10 @@ An unbound operation is declared in the catalog only. In SDK firmware, declare i
 
 With `--json` the same rows arrive as one object on standard error:
 `{"code":"check_failed","message":…,"operations":[{"id":…,"operation":…,"status":…,"reason":…}]}`.
+The check covers [STM32 associations](#name-the-peripherals-of-an-stm32) too.
+Each problem adds a line that names its resource, such as
+`USART1.rx_noise: no signal telemetry.rx.noise`. With `--json` the object
+gains `"associations":[{"kind":…,"resource":…,"message":…}]`.
 An ELF needs `--chip`, because an address stays `unknown` without a memory
 map. `--check` excludes `--catalog`. Malformed metadata, an unsafe ID or a
 dotted prefix conflict fails the command before any listing, with or
@@ -382,7 +413,7 @@ the `write` of `motor.kp` are examples.
 - `verlet capabilities` lists them without a `via` route. A capability with
   some bound operations marks the rest `(unbound)`.
 - `read`, `watch`, `record` and `write` fail for them, and the desktop
-  offers no live control. `motor.kp` appears read-only in **Parameters**.
+  offers no live control. `motor.kp` appears read-only in the Browser.
 - [`verlet capabilities --check`](#check-an-image-in-ci) reports each one
   and exits nonzero.
 
@@ -673,6 +704,10 @@ alternatives and non-finite bounds. Limits apply only to the write input.
 Older rows without limits still load. Hosts that predate the field reject
 unrecognized metadata, so update the host before loading a new ELF.
 
+STM32 associations go to a separate section, `.verlet.ext`. Their
+[record format](stm32.md#elf-contract) has its own version, and a bad record
+cannot reject the catalog.
+
 ## Check a change
 
 The tests read checked-in images of the motor example, so they run without an
@@ -685,8 +720,8 @@ sh crates/verlet-firmware/tests/fixtures/generate.sh
 cargo test -p verlet-firmware
 ```
 
-The script builds five images covering the baseline, declarations, mirrors,
-a parameter queue and SWD. Linux CI checks the SDK on Cortex-M0, rebuilds the images
+The script builds eight images covering the baseline, declarations, mirrors,
+a parameter queue, SWD, identity, direct signals and STM32 associations. Linux CI checks the SDK on Cortex-M0, rebuilds the images
 for Cortex-M7 and runs the round-trip tests against those fresh images.
 The tests compare loadable segments and declarations. Debug symbols can
 vary across builds. These offline images have no vector table or startup code.

@@ -7,7 +7,7 @@ use crate::{
     docking::Panel,
     tasks::Trace,
 };
-use verlet_core::{Availability, RTT_CHANNEL_LIMIT, RttAccess, SessionAction};
+use verlet_core::{Availability, RTT_CHANNEL_LIMIT, RttAccess, SessionAction, tree::ActionKey};
 use verlet_ui::style::count;
 
 pub const DISCONNECTED: &str = "The session is disconnected. Reconnect, then start again.";
@@ -24,7 +24,13 @@ impl From<Vec<SessionAction>> for Actions {
 
 impl Actions {
     pub fn get(&self, entry: Entry) -> Option<&SessionAction> {
-        self.0.iter().find(|a| Entry::of(a) == Some(entry))
+        self.0
+            .iter()
+            .find(|a| Entry::from(ActionKey::of(a)) == entry)
+    }
+
+    pub fn into_vec(self) -> Vec<SessionAction> {
+        self.0
     }
 
     pub fn has(&self, entry: Entry) -> bool {
@@ -57,11 +63,9 @@ impl Actions {
     }
 }
 
-/// One row of the session map. The catalog rows lead to their own browser.
+/// One row of the Browser's Session branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    Signals,
-    Parameters,
     Console,
     Tasks,
     Probe,
@@ -69,41 +73,27 @@ pub enum Entry {
     Firmware,
 }
 
-impl Entry {
-    /// A newer owner can report an action that this desktop has no row for.
-    fn of(action: &SessionAction) -> Option<Self> {
-        Some(match action {
-            SessionAction::ReadRttUp(_) | SessionAction::ReadSerial { .. } => Self::Console,
-            SessionAction::StartTaskTrace(_) => Self::Tasks,
-            SessionAction::InspectProbe => Self::Probe,
-            SessionAction::InspectLink => Self::Link,
-            SessionAction::InspectFirmware => Self::Firmware,
-            _ => return None,
-        })
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Signals => "Signals",
-            Self::Parameters => "Parameters",
-            Self::Console => "Console",
-            Self::Tasks => "Tasks",
-            Self::Probe => "Probe",
-            Self::Link => "Link",
-            Self::Firmware => "Firmware",
+impl From<ActionKey> for Entry {
+    fn from(key: ActionKey) -> Self {
+        match key {
+            ActionKey::RttUp { .. } | ActionKey::Serial => Self::Console,
+            ActionKey::TaskTrace => Self::Tasks,
+            ActionKey::Probe => Self::Probe,
+            ActionKey::Link => Self::Link,
+            ActionKey::Firmware => Self::Firmware,
         }
     }
+}
 
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Signals => "map-signals",
-            Self::Parameters => "map-parameters",
-            Self::Console => "map-console",
-            Self::Tasks => "map-tasks",
-            Self::Probe => "map-probe",
-            Self::Link => "map-link",
-            Self::Firmware => "map-firmware",
-        }
+/// The row name of a session action. The console names its stream.
+pub fn title(key: ActionKey) -> &'static str {
+    match key {
+        ActionKey::RttUp { .. } => "RTT console",
+        ActionKey::Serial => "Serial console",
+        ActionKey::TaskTrace => "Tasks",
+        ActionKey::Probe => "Probe",
+        ActionKey::Link => "Link",
+        ActionKey::Firmware => "Firmware",
     }
 }
 
@@ -190,18 +180,18 @@ impl Console {
 }
 
 /// How a row reads at a glance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
+    #[default]
     Plain,
     Good,
     Warn,
     Bad,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Row {
-    pub entry: Entry,
-    pub summary: String,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub text: String,
     pub tone: Tone,
 }
 
@@ -217,25 +207,14 @@ pub struct Detail {
 
 fn state(readiness: &Availability) -> (&'static str, Tone) {
     match readiness {
-        Availability::Unknown => ("Unchecked", Tone::Plain),
-        Availability::Available => ("Ready", Tone::Plain),
-        Availability::Blocked(_) => ("Blocked", Tone::Warn),
-        Availability::Unsupported(_) => ("Unsupported", Tone::Warn),
+        Availability::Unknown => ("unchecked", Tone::Plain),
+        Availability::Available => ("ready", Tone::Plain),
+        Availability::Blocked(_) => ("blocked", Tone::Warn),
+        Availability::Unsupported(_) => ("unsupported", Tone::Warn),
     }
-}
-
-/// Which row the Browser shows in full.
-#[derive(Default)]
-pub struct Map {
-    pub show: bool,
-    pub selected: Option<Entry>,
 }
 
 impl Tab {
-    fn signals(&self) -> usize {
-        self.work.signal_count()
-    }
-
     /// A timeline that is closed has no reader, so the owner's facts decide.
     pub fn trace_control(&self, actions: &Actions) -> Control {
         control(
@@ -246,113 +225,60 @@ impl Tab {
         )
     }
 
-    /// The map in display order. An action that this route cannot provide
-    /// has no row.
-    pub fn session_map(&self, actions: &Actions) -> Vec<Row> {
-        let row = |entry, summary: String, tone| Row {
-            entry,
-            summary,
-            tone,
-        };
-        let watched = self.work.rows.iter().filter(|r| r.running()).count();
-        let mut rows = vec![row(
-            Entry::Signals,
-            match (self.signals(), watched) {
-                (0, _) => "None declared".into(),
-                (n, 0) => n.to_string(),
-                (n, w) => format!("{n} · {w} watched"),
-            },
-            Tone::Plain,
-        )];
-        if !self.parameters.rows.is_empty() {
-            rows.push(row(
-                Entry::Parameters,
-                self.parameters.rows.len().to_string(),
-                Tone::Plain,
-            ));
-        }
-        if actions.has(Entry::Console) {
-            // Without a control block address there is no console to open,
-            // only the owner's refusal to show.
-            let (state, tone) = match &self.console {
-                Some(console) => match console.control(self.connected, actions) {
-                    Control::Stop => ("reading", Tone::Good),
-                    Control::Start => match console.readiness(actions) {
-                        Availability::Available => ("ready", Tone::Plain),
-                        _ => ("unchecked", Tone::Plain),
+    /// The state of one session action at a glance.
+    pub fn session_summary(&self, entry: Entry, actions: &Actions) -> Summary {
+        let session = &self.work.session;
+        let (text, tone) = match entry {
+            Entry::Console => {
+                // Without a control block address there is no console to open,
+                // only the owner's refusal to show.
+                let (state, tone) = match &self.console {
+                    Some(console) => match console.control(self.connected, actions) {
+                        Control::Stop => ("reading", Tone::Good),
+                        Control::Start => match console.readiness(actions) {
+                            Availability::Available => ("ready", Tone::Plain),
+                            _ => ("unchecked", Tone::Plain),
+                        },
+                        Control::Blocked(_) => ("blocked", Tone::Warn),
                     },
-                    Control::Blocked(_) => ("blocked", Tone::Warn),
-                },
-                None => ("blocked", Tone::Warn),
-            };
-            let source = if actions.serial_baud().is_some() {
-                "Serial"
-            } else {
-                "RTT up"
-            };
-            rows.push(row(Entry::Console, format!("{source} · {state}"), tone));
-        }
-        if actions.has(Entry::Tasks) {
-            let (summary, tone) = match self.trace_control(actions) {
-                Control::Stop => ("Capturing", Tone::Good),
-                // A closed session blocks Start whatever the owner last reported.
-                Control::Blocked(_) if !self.connected => ("Blocked", Tone::Warn),
-                Control::Start | Control::Blocked(_) => state(&actions.readiness(Entry::Tasks)),
-            };
-            rows.push(row(Entry::Tasks, summary.into(), tone));
-        }
-        for entry in [Entry::Probe, Entry::Link, Entry::Firmware] {
-            if !actions.has(entry) {
-                continue;
+                    None => ("blocked", Tone::Warn),
+                };
+                (state.into(), tone)
             }
-            let session = &self.work.session;
-            let (summary, tone) = match entry {
-                _ if actions.refusal(entry).is_some() => ("Blocked".into(), Tone::Warn),
-                Entry::Probe => (
-                    session.probe_diagnostics().map_or_else(String::new, |p| {
-                        format!("{} · {} kHz", mode(p.mode), p.speed_khz)
-                    }),
-                    Tone::Plain,
-                ),
-                Entry::Link => (
-                    session.link_status().map_or_else(String::new, |l| {
-                        format!("{} entries · {} µs tick", l.info.entries, l.info.tick_us)
-                    }),
-                    Tone::Plain,
-                ),
-                _ => self
-                    .firmware()
-                    .map_or((String::new(), Tone::Plain), |f| (f.label.into(), f.tone)),
-            };
-            rows.push(row(entry, summary, tone));
-        }
-        rows
+            Entry::Tasks => {
+                let (state, tone) = match self.trace_control(actions) {
+                    Control::Stop => ("capturing", Tone::Good),
+                    // A closed session blocks Start whatever the owner last reported.
+                    Control::Blocked(_) if !self.connected => ("blocked", Tone::Warn),
+                    Control::Start | Control::Blocked(_) => state(&actions.readiness(entry)),
+                };
+                (state.into(), tone)
+            }
+            _ if actions.refusal(entry).is_some() => ("blocked".into(), Tone::Warn),
+            Entry::Probe => (
+                session.probe_diagnostics().map_or_else(String::new, |p| {
+                    format!("{} · {} kHz", mode(p.mode), p.speed_khz)
+                }),
+                Tone::Plain,
+            ),
+            Entry::Link => (
+                session.link_status().map_or_else(String::new, |l| {
+                    format!("{} entries · {} µs tick", l.info.entries, l.info.tick_us)
+                }),
+                Tone::Plain,
+            ),
+            Entry::Firmware => self
+                .firmware()
+                .map_or((String::new(), Tone::Plain), |f| (f.label.into(), f.tone)),
+        };
+        Summary { text, tone }
     }
 
-    /// Everything the map knows about one row, from cached state.
+    /// Everything the owner reported about one action, from cached state.
     pub fn session_detail(&self, entry: Entry, actions: &Actions) -> Detail {
         let mut detail = Detail::default();
         let session = &self.work.session;
         match entry {
-            Entry::Signals => match self.signals() {
-                0 => detail
-                    .lines
-                    .push("This session declares no signals.".into()),
-                n => {
-                    detail.lines.push(format!(
-                        "{} in this handle's catalog.",
-                        count(n as u64, "signal")
-                    ));
-                    detail.open = Some("Browse signals");
-                }
-            },
-            Entry::Parameters => {
-                detail.lines.push(format!(
-                    "{} in this handle's catalog.",
-                    count(self.parameters.rows.len() as u64, "parameter")
-                ));
-                detail.open = Some("Open parameters");
-            }
             Entry::Console => match &self.console {
                 Some(console) => {
                     let control = console.control(self.connected, actions);
@@ -465,11 +391,6 @@ impl Tab {
     /// Runs the button that [`session_detail`](Self::session_detail) names.
     pub fn open_entry(&mut self, entry: Entry) {
         match entry {
-            Entry::Signals | Entry::Parameters => {
-                self.map.show = false;
-                self.show_symbols = false;
-                self.parameters.show = entry == Entry::Parameters;
-            }
             Entry::Console => {
                 if self.console.is_some() {
                     self.work.charts.document.dock.show(Panel::Console);
@@ -485,7 +406,7 @@ impl Tab {
         }
     }
 
-    /// The state of the build identity check, for the status bar and the map.
+    /// The state of the build identity check, for the status bar and the Browser.
     pub fn firmware(&self) -> Option<Firmware> {
         use verlet_core::{elf::hex, probe::Health};
         let status = self.work.session.firmware_status()?;

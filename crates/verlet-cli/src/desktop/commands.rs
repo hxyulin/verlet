@@ -69,11 +69,19 @@ pub enum Controls {
         b_us: u64,
     },
     /// Subscribe to a catalog signal in the selected live tab and plot it
+    #[command(group(clap::ArgGroup::new("signal").required(true).args(["path", "capability"])))]
     Watch {
         #[command(flatten)]
         tab: Tab,
+        /// Display path, if no other signal shares it
         #[arg(long)]
-        path: String,
+        path: Option<String>,
+        /// Capability ID as listed by `desktop signals`
+        #[arg(long, value_name = "ID")]
+        capability: Option<String>,
+        /// Field or element below the capability, such as speed or [0].speed
+        #[arg(long, value_name = "PATH", value_parser = crate::parse_path, requires = "capability", conflicts_with = "path")]
+        select: Option<crate::FieldPath>,
         #[arg(long)]
         hz: u32,
         #[arg(long)]
@@ -171,12 +179,20 @@ impl Controls {
             Self::Watch {
                 tab,
                 path,
+                capability,
+                select,
                 hz,
                 binding,
             } => (
                 tab,
                 Command::Watch {
                     path: path.clone(),
+                    capability: capability.clone(),
+                    select: select
+                        .iter()
+                        .flat_map(|path| &path.0)
+                        .map(Into::into)
+                        .collect(),
                     rate_hz: *hz,
                     binding: binding.clone(),
                 },

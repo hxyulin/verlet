@@ -14,8 +14,10 @@ cargo run --locked -p verlet-desktop --features mock
 
 ## Edit an SDK parameter
 
-Choose **Load N SDK signals** with the matching ELF and open **Parameters**.
-Select a parameter, read its value, change the draft and choose **Apply**.
+Choose **Load N SDK signals** with the matching ELF. Select a parameter in the
+**Browser** and choose **Edit**. This reads the current value. Change the
+draft and choose **Apply**. Selecting a row reads nothing. The menu above the
+search field narrows the tree to **Parameters**.
 The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also
 serve edits through the shared CLI and MCP tools.
@@ -59,10 +61,10 @@ the initialization state of a static cell or whether the compiler reloads it.
 
 1. In **Connect** or **Symbols**, select one direct scalar in the ELF.
    Alternatively enter a verified address, ID and scalar type in **Address**.
-2. Choose **Enable RAM edit**. This opens **Parameters** without a store
-   or a new watch. An existing read-only ID keeps its access. Use a new ID
+2. Choose **Enable RAM edit**. This selects the parameter in the Browser without a
+   store or a new watch. An existing read-only ID keeps its access. Use a new ID
    for the edit if you already watch the field.
-3. Select the parameter to read it. Edit the draft and choose **Apply**.
+3. Choose **Edit** to read the value. Change the draft and choose **Apply**.
    **Restore** stages the previous value. Choose **Apply** again to send it.
 
 Write access lasts for that session. Saving a hardware workspace does not
@@ -104,12 +106,12 @@ offsets, type overrides and overlapping writable ranges are unsupported.
 
 ## Edit beside the plot
 
-1. Choose **+ → PI tuning demo**. The browser opens **Parameters** at `motor.config`.
+1. Choose **+ → PI tuning demo**. The Browser selects `motor.config`.
    The plots show measured speed and a 10 rad/s command. The simulated
    plant starts from rest every 1.5 seconds.
-2. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
+2. Choose **Edit record** to read the gains. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
    pressing Enter, moving focus and undoing a text edit leave the controller
-   alone. **Discard** resets the draft to the last observed value.
+   alone. **Discard** drops the draft and closes the editor.
 3. Choose **Apply**. Verlet sends one complete record. **Verified** means
    the target acknowledged it and a fresh read matched both gains. Watch
    the next complete step to see the change in overshoot, or
@@ -117,7 +119,8 @@ offsets, type overrides and overlapping writable ranges are unsupported.
 4. **Restore previous** stages the entire configuration from before the
    last acknowledged write. Review both fields and choose **Apply** to send it.
 
-Switch between **Signals** and **Parameters** without losing edits. Search by
+Select other rows, filter or search without losing edits. A row with a
+draft shows the number of edited fields. Search by
 capability ID, path or field. **Refresh** reads the whole active value.
 Freezing the chart leaves the controller and parameter editor live. Replay
 and offline tabs have no write destination. Saving a workspace saves layout,

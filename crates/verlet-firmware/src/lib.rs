@@ -60,6 +60,10 @@
 //! and no probe. [`expose!`] lists the IDs that host may read and subscribe
 //! to. With section garbage collection, an ID outside that list adds no
 //! flash.
+//!
+//! The `stm32` feature adds the `stm32` module. It names the part and the
+//! peripheral instance that a driver's signals describe. It has no code and
+//! no dependency on a chip crate.
 
 #![no_std]
 
@@ -73,6 +77,8 @@ mod parameter;
 pub mod runtime;
 mod signals;
 mod snapshot;
+#[cfg(feature = "stm32")]
+pub mod stm32;
 pub mod swd;
 
 pub use mirror::{Mirror, Scalar};

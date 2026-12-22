@@ -43,6 +43,15 @@ verlet_firmware::capabilities! {
     }
 }
 
+// Names the part, and the timer that a driver would take the speed from.
+#[cfg(feature = "stm32")]
+verlet_firmware::stm32::chip!("STM32H723VG");
+#[cfg(feature = "stm32")]
+verlet_firmware::stm32::peripherals! {
+    TIM1 { speed: "motor.speed", saturated: "motor.saturated" }
+    ADC1 {}
+}
+
 #[cfg(feature = "state")]
 use core::sync::atomic::{AtomicU32, Ordering};
 

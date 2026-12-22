@@ -19,7 +19,7 @@ impl Desk {
 }
 
 impl Sets {
-    pub(super) fn pane(
+    pub(in crate::view) fn pane(
         &self,
         tab: Option<&Tab>,
         cx: Ui<'_, '_>,

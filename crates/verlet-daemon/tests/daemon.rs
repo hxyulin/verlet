@@ -1086,14 +1086,17 @@ fn sdk_layout_rejects_invalid_wire_routes_before_attach() {
     };
     let attach = |signal| {
         client.attach(
-            Attach::Sdk(Swd {
-                target: "test".parse().unwrap(),
-                chip: "STM32H723VG".into(),
-                probe: "1209:4853:daemon-sdk".parse().unwrap(),
-                speed: SwdSpeed::Auto,
-                mode: AttachMode::MemAp,
-                signals: vec![signal],
-            }),
+            Attach::Sdk(
+                Swd {
+                    target: "test".parse().unwrap(),
+                    chip: "STM32H723VG".into(),
+                    probe: "1209:4853:daemon-sdk".parse().unwrap(),
+                    speed: SwdSpeed::Auto,
+                    mode: AttachMode::MemAp,
+                    signals: vec![signal],
+                },
+                Default::default(),
+            ),
             Access::Private,
             false,
         )
@@ -1148,6 +1151,103 @@ fn sdk_layout_rejects_invalid_wire_routes_before_attach() {
         session.read(&id("pid.kp")).unwrap().reading().value,
         Value::F32(0.)
     );
+}
+
+#[test]
+fn declared_peripherals_match_a_local_session_and_never_fail_an_attach() {
+    use verlet_core::stm32::{Associations, ProblemKind};
+    use verlet_core::{Capability, Descriptor, Role, ScalarType, Signature};
+    use verlet_core::{probe::ProbeMemory, probe::SdkSignal};
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let signals = vec![SdkSignal {
+        capability: Capability::new(
+            id("rx.overruns"),
+            vec![Role::Signal],
+            vec![Signature::Read(Descriptor::scalar(ScalarType::U32))],
+        ),
+        ty: MemoryType::U32,
+        address: 0x2400_0000,
+        direct: false,
+        mailbox: None,
+        identity: None,
+    }];
+    let declared = |part: &str| {
+        let metrics = [("rx_overrun", "rx.overruns"), ("rx_noise", "rx.noise")];
+        let metrics = metrics.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec();
+        Associations::new(vec![part.into()], vec![("USART1".into(), metrics)], vec![])
+    };
+    let mut probe = 0;
+    let mut check = |stm32: Associations| {
+        probe += 1;
+        let swd = Swd {
+            target: "board".parse().unwrap(),
+            chip: "STM32H723VG".into(),
+            probe: format!("1209:4853:stm32-{probe}").parse().unwrap(),
+            speed: SwdSpeed::Auto,
+            mode: AttachMode::MemAp,
+            signals: signals.clone(),
+        };
+        let layout = ProbeMemory::new(&swd.chip)
+            .unwrap()
+            .sdk_layout(swd.target.clone(), signals.clone())
+            .unwrap()
+            .with_stm32(stm32.clone());
+        let runtime = verlet_core::Runtime::new();
+        let sid = runtime
+            .attach_mock_probe(
+                layout,
+                format!("1209:4853:local-{probe}").parse().unwrap(),
+                SwdSpeed::Auto,
+                AttachMode::MemAp,
+            )
+            .unwrap();
+        let local = runtime.client().open(sid).unwrap();
+
+        let attached = client
+            .attach(Attach::Sdk(swd, stm32), Access::User, false)
+            .unwrap();
+        let shared = host.client().open(attached.id).unwrap();
+        assert_eq!(shared.stm32(), local.stm32());
+        assert_eq!(
+            (shared.chip(), local.chip()),
+            (Some("STM32H723VG"), Some("STM32H723VG"))
+        );
+        shared.read(&id("rx.overruns")).unwrap();
+        // The associations survive a catalog that grew.
+        let extra = MemorySignal {
+            id: id("extra"),
+            read: MemoryRead::at(0x2400_0100, MemoryType::U32),
+            unit: None,
+            max_rate_hz: None,
+        };
+        client
+            .open(attached.id)
+            .unwrap()
+            .add_probe_signals(&[extra])
+            .unwrap();
+        let grown = client.open(attached.id).unwrap();
+        assert_eq!(grown.stm32(), local.stm32());
+        local.stm32().unwrap().clone()
+    };
+
+    let seen = check(declared("STM32H723VG"));
+    assert_eq!(seen.instances()[0].metrics.len(), 1);
+    assert_eq!(seen.problems()[0].kind, ProblemKind::UnknownCapability);
+
+    let seen = check(declared("STM32F407VG"));
+    assert_eq!(seen.instances(), []);
+    assert_eq!(seen.problems()[0].kind, ProblemKind::PartMismatch);
+
+    assert!(check(Associations::default()).is_empty());
+
+    // Another kind of session has no chip, and that is different from a
+    // probe session without declarations.
+    let board = MockTarget::new("mock".parse().unwrap());
+    let (sid, _) = host.server.attach_mock(board, Access::User).unwrap();
+    let mock = host.client().open(sid).unwrap();
+    assert!(mock.chip().is_none() && mock.stm32().is_none());
 }
 
 #[path = "daemon/operations.rs"]

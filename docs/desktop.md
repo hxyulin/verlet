@@ -42,7 +42,7 @@ For a new SWD connection, follow these steps.
    address use **Connect & plot**. Verlet checks the reads before attachment.
    **Firmware unverified** means the board has supplied no build identity.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
-   and the last heartbeat check. Use **Parameters → Sets** to
+   and the last heartbeat check. Use **Sets** in the Browser to
    [save, compare and restore tuning values](parameter-sets.md).
 5. Choose **Symbols** on a live probe tab to add more fields or an address.
    **Review selection** lists all checked fields, including filtered ones.
@@ -57,7 +57,8 @@ Choose **Browse symbols** to inspect other fields in the same ELF.
 The inspector identifies [direct fields and mirrors](signal-declarations.md)
 alongside the address. Open the matching ELF with full debug information.
 Unavailable direct fields leave the other signals usable.
-For one selected scalar, **Enable RAM edit** opens [Parameters](parameter-tuning.md#edit-a-scalar-in-ram).
+For one selected scalar, **Enable RAM edit** adds a [parameter](parameter-tuning.md#edit-a-scalar-in-ram)
+and selects it in the Browser.
 This grants direct write access for the current session, including to
 shared clients. Only **Apply** sends the edit.
 
@@ -77,27 +78,46 @@ the clock again to collapse it. Watches and recording continue throughout.
 
 ## Find a live signal
 
-Use Cmd/Ctrl+F in **Signals**. Search by capability ID or display path.
-Search finds record fields inside collapsed branches. Choose **Show more**
-after 200 matches to load the next results. For an array, expand a page
+The **Browser** lists signals, parameters, procedures and session actions
+in one tree. The menu above the search field narrows it to **Signals**,
+**Parameters** or **Session**. A value can appear under several filters.
+
+Use Cmd/Ctrl+F and search by capability ID or display path. Search finds
+record fields inside collapsed branches. Down selects the first match.
+Choose **Show more** after 200 matches to load the next results. For an array, expand a page
 of 64 elements or enter an index directly, such as
 `motors[83].speed`. With a variable-length array the declared bound tells
 you which indices are possible. A particular sample can be shorter.
 
-Two signals can share the same display path. Check the capability ID
-before selecting **Watch** or **Plot**. The [capability tree](capability-tree.md)
-keeps each field attached to its declaration. Hiding a branch or changing
-the search leaves its watches and chart history in place.
+Select a row to see its controls below the tree. Browsing never reads the
+target. **Read once**, **Edit**, **Watch** and **Plot** each start the work
+they name. **Routes** lists the bindings of every operation.
+
+Two signals can share the same display path. Their rows then show the
+capability ID. The copy button at the bottom of the details gives the exact
+reference that the CLI takes, such as `motor.state --select speed`. The
+[capability tree](capability-tree.md) keeps each field attached to its declaration. Hiding a branch or changing
+the search or filter leaves its watches, chart history and drafts in place.
+Clearing the search restores the open branches, the scroll position and
+the selected row, unless you chose another row.
+
+| Key | Effect |
+| --- | --- |
+| Up, Down, Home, End, letters | Move through the rows |
+| Right, Left | Open or close a branch |
+| Enter | Move from a row to its details |
+| Escape | Leave the details, or clear the search. Drafts stay. |
 
 ## Inspect a session map
 
-Choose the **Session map** info icon in **Browser**. A session without
-signals opens on this view. Expand a row to see its details, the reason a
-control is blocked, or a shortcut to its panel. Click again to collapse it.
+The **Session** branch at the end of the tree lists what this connection
+offers besides values. Select a row to see its details, the reason a control
+is blocked, or a shortcut to its panel. A session without signals opens on
+its console row.
 
-- **Signals** and **Parameters** lead to the existing browsers.
-- **Console** shows the raw serial stream or the selected RTT channel. **Tasks**
-  shows whether the session's trace reader is free.
+- **RTT console** and **Serial console** show whether **Start** can run and
+  whether this window is reading. **Tasks** shows whether the session's
+  trace reader is free.
 - **Probe**, **Link** and **Firmware** show the diagnostics the owner
   collects for this attachment.
 
@@ -105,6 +125,31 @@ Opening the [map](session-map.md) leaves the target untouched.
 **Unchecked** means the first **Start** will ask the device. If another
 client starts a task trace, this window disables **Start** until that
 client stops. The window doing the capture keeps its **Stop** button.
+
+## Browse peripherals
+
+A probe session on an STM32H723VG adds a **Peripherals** branch to the
+Browser. It appears under the **All** filter, between the signals and
+**Session**. A session whose firmware
+[declares its peripherals](firmware-sdk.md#name-the-peripherals-of-an-stm32)
+lists those instances first and opens their metrics.
+
+- A metric such as **Driver overrun reports** is a link to a signal. Select it
+  to read, watch or plot that signal. The watch belongs to the signal, so it
+  also shows at the signal's own row.
+- **Possible routes** holds the pins and DMA requests that the chip offers the
+  instance. It does not say which ones this board or build uses.
+- **Interrupts** names each vector and its number.
+- **Registers** shows each register's offset, access and fields. It has no
+  value, because the desktop does not read peripheral registers.
+- A problem row names a declaration that failed a check. The signals still work.
+
+Searching for a pin, an instance or a register finds chip resources next to
+signals. Browsing the branch reads nothing from the target.
+
+Declared instances need a session that was connected with **Load N SDK
+signals**. A restored workspace or a raw-symbol session shows the chip
+resources only. Serial sessions and replays have no Peripherals branch.
 
 ## Read a raw serial console
 
@@ -171,8 +216,7 @@ cargo run --locked -p verlet-desktop -- --session "$session"
 target/debug/verlet detach "$session"
 ```
 
-While the window is open, plot `motor.state.speed` and edit `motor.config`
-in **Parameters**. From a second terminal use `verlet sessions` to find
+While the window is open, plot `motor.state.speed` and edit `motor.config`. From a second terminal use `verlet sessions` to find
 the ID and `verlet journal --session ID --jsonl` to follow new writes.
 Use matching builds for the client and service. An older running daemon
 may lack the session status request.
@@ -199,7 +243,7 @@ angles for the [Model view](model.md). It opens no USB devices. The two plots sh
 Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
 When no tabs are open, both demos appear directly in the empty window.
 When the first complete trial appears, choose **Pin trial** below the
-speed chart. Edit the gains in **Parameters** and choose **Apply**. The
+speed chart. Choose **Edit record** on `motor.config`, change a gain and choose **Apply**. The
 [comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows
 the reference and the latest complete trial. The standard demo exposes
 read-only gains.
@@ -220,7 +264,7 @@ Focus a chart for its visible trace names, clock and time span. Each trace's
 description includes its sample or gap information when available. The
 Watches table shows the latest live values even when the chart is frozen.
 
-- Use Cmd/Ctrl+F to search the open browser. Try `config.kp` and **Read once**,
+- Use Cmd/Ctrl+F to search the Browser. Try `config.kp` and **Read once**,
   or `sim.counter` and **Plot** to see an exact 64-bit counter.
 - Select a watch name to edit its binding and rate. Choose **Apply**.
   Try `mock` at 50 Hz on speed to compare host polling with target telemetry.
@@ -603,9 +647,8 @@ See the [model view](model.md), the [chart controls](charts.md) and
 
 ## Design and future work
 
-The [capability tree proposal](capability-tree.md) brings live signals,
-parameters and session actions into one browser. A console-only session
-can open with no signals. See
+The [capability tree](capability-tree.md) describes the model behind the
+Browser and the work that remains. See
 [hardware workspaces and the symbol browser](hardware-workspaces.md)
 for offline setup, rebuild review and bulk selection. The following
 layout also describes planned features such as a pointer editor.
@@ -620,44 +663,42 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 | Area | Interaction |
 | --- | --- |
 | Session bar | Open an ELF, connect or disconnect, see the selected target, transport and match state. |
-| Browser | Switch between **Signals**, **Parameters** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
+| Browser | Filter and search the live tree. Read, edit, watch or plot the selected row in its details. **Symbols** switches to the ELF and back. **Address** opens the manual memory form. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
-| Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open the inspector. |
-| Inspector | Open on demand for the selected tree item or watch. Show the declaration, live route, memory interpretation and full diagnostic. |
+| Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open its details in the Browser. |
 
-The inspector moves with the browser. Use
-the system theme, tabular digits and monospaced addresses. Label traces by
+Use the system theme, tabular digits and monospaced addresses. Label traces by
 name and unit. Show focus, gaps and connection state without relying on color.
 
-**Keyboard.** Cmd/Ctrl+O opens firmware. Cmd/Ctrl+F focuses the current browser
-search. Arrow keys navigate the tree. Enter inspects. Use the focused
-Watch or Plot action to subscribe. Space freezes or resumes a focused plot.
-Escape closes the inspector or cancels a pending edit. Keep native text
-editing shortcuts in text fields.
+**Keyboard.** Cmd/Ctrl+O opens firmware. Cmd/Ctrl+F focuses the Browser
+search. [Find a live signal](#find-a-live-signal) lists the tree keys.
+Space freezes or resumes a focused plot. Text fields keep the native
+editing shortcuts.
 
 ## Discovery and inspection
 
-The two browsers answer different questions. Capabilities show what a live
-session offers through `Session::discovery`. Symbols show what the selected
+The Browser and Symbols answer different questions. The Browser shows what a
+live session offers through `Session::discovery`. Symbols show what the selected
 [ELF](elf.md) contains. An ELF entry never grants a live operation.
 
-### Proposed browser walkthrough
+### Browser walkthrough
 
-Use the [PI demo](#run-the-mock-window) to check the interaction before
-trying hardware. Keep the plot visible throughout.
+Use the [PI demo](#run-the-mock-window) to try the interaction before
+connecting hardware. The plot stays visible throughout.
 
-1. Select `motor.state.speed`. The inspector shows the type, unit and
-   available actions. Choose **Plot**. If the field is already watched,
-   reuse that watch and its rate.
-2. Search for `kp`. Keep both matches under their parents. The trial
-   observation `state.trial_kp` is watchable. The setting `config.kp`
-   leads to the editor for the whole `motor.config` record.
-3. Change `kp` in the draft. Keep `ki` visible. Cancel and check that the
-   gains did not change. Repeat with **Apply** and compare the next trial
-   with the previous one. The existing checked write handles conflicts.
-4. Clear search. Restore the expanded branches and scroll position.
-   Filtering, editing and clearing the query must leave the speed watch
-   and its history intact.
+1. Select `motor.state.speed`. The details show its type, unit and controls.
+   The demo already plots it, so the button reads **Apply** and the rate
+   comes from the running watch.
+2. Search for `kp`. Both matches appear under their parents. The trial
+   observation `state.trial_kp` can be watched. The setting `config.kp`
+   offers **Edit record** for the whole `motor.config` record.
+3. Choose **Edit record**. This reads the current gains. Change `kp` and
+   check that `ki` stays visible. **Discard** closes the editor and leaves
+   the gains alone. Repeat with **Apply** and compare the next trial with
+   the previous one.
+4. Press Escape to leave the details and again to clear the search. The
+   branches and scroll position from before the search return. The speed
+   watch and its history are intact.
 
 ### Browser rules
 

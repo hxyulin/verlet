@@ -19,6 +19,7 @@ identity = ["swd"]
 state = []
 direct = ["state"]
 watch = []
+stm32 = ["verlet-firmware/stm32"]
 
 [dependencies]
 verlet-firmware = { path = "../.." }

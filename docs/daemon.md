@@ -335,6 +335,10 @@ queue cannot delay a reply. No queue grows without a bound.
 - `verlet attach` takes a mock, an exact SWD layout or resolved firmware
   SDK declarations. The CLI parses the ELF. The daemon validates chip
   access, storage, operation schemas and identity before publishing.
+  [STM32 associations](stm32.md#validation-boundary) travel with the
+  declarations and return with the catalog. The daemon checks them again
+  against the attached chip. A bad one becomes a problem in the catalog and
+  never fails the attach. An older daemon drops them.
   Rust clients can attach a resolved guarded layout. Its scalar type and
   tag conditions travel together in `GuardedScalar`. The ordinary type
   field stays empty so older daemons reject the declaration.

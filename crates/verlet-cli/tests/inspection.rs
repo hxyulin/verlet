@@ -7,11 +7,29 @@ use std::{
     time::Duration,
 };
 use verlet_inspect::{
-    Capture, ChartHistory, Kind, Listing, Output, Query, Scope, Server, View,
+    Capture, ChartHistory, Kind, Listing, Output, Query, Scope, Server, Signal, Step, View,
     snapshot::{Chart, Clock, Event, Observation, Page, Scalar, Schema, Snapshot, Source, Window},
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_verlet");
+
+/// Two signals that display one path.
+fn colliding() -> Vec<Signal> {
+    [
+        ("motor.state", vec![Step::Field("speed".into())]),
+        ("raw.speed", vec![]),
+    ]
+    .map(|(id, select)| Signal {
+        path: "motor.state.speed".into(),
+        capability: Some(id.into()),
+        select,
+        key: None,
+        ty: "f32".into(),
+        unit: None,
+        bindings: vec!["mock".into()],
+    })
+    .into()
+}
 
 #[test]
 fn cli_and_both_mcp_versions_inspect_the_same_share() {
@@ -215,7 +233,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                         Query::Signals { share_id, .. } => {
                             Output::Signals(verlet_inspect::Signals {
                                 share_id,
-                                signals: vec![],
+                                signals: colliding(),
                                 next_offset: None,
                             })
                         }
@@ -343,6 +361,23 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             json!({"chart_id":7,"edit":{"kind":"color","key":"speed","color":"#f80"}}),
         ),
         ("show", vec!["states"], json!({"destination":"states"})),
+        (
+            "watch",
+            vec!["--path", "motor.speed", "--hz", "50"],
+            json!({"path":"motor.speed","rate_hz":50}),
+        ),
+        (
+            "watch",
+            vec![
+                "--capability",
+                "bank.motors",
+                "--select",
+                "[3].speed",
+                "--hz",
+                "50",
+            ],
+            json!({"capability":"bank.motors","select":[{"index":3},{"field":"speed"}],"rate_hz":50}),
+        ),
         ("seek", vec!["1500000"], json!({"position_us":"1500000"})),
         ("undo", vec![], json!({})),
         (
@@ -431,8 +466,25 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             String::from_utf8_lossy(&page.stderr)
         );
         let page: Value = serde_json::from_slice(&page.stdout).unwrap();
-        assert_eq!(page["signals"], json!([]));
+        assert_eq!(page["signals"], json!(colliding()));
     }
+    // The text form ends with the arguments that watch this one signal.
+    let text = Command::new(BIN)
+        .args(["desktop", "signals", &share_id.to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    let ends: Vec<_> = text
+        .lines()
+        .map(|l| &l[l.find("--capability").unwrap()..])
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            "--capability motor.state --select 'speed'",
+            "--capability raw.speed"
+        ]
+    );
     let edit = verlet_inspect::EditId::default();
     let cli = Command::new(BIN)
         .args([
@@ -642,7 +694,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             "tools/call",
             json!({"name":"desktop_list_signals","arguments":{"share_id":share_id}}),
         );
-        assert_eq!(page["structuredContent"]["signals"], json!([]));
+        assert_eq!(page["structuredContent"]["signals"], json!(colliding()));
         let list = rpc("tools/call", json!({"name":"desktop_list_views"}));
         assert!(
             list["structuredContent"]["views"]
@@ -684,6 +736,25 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     }
     tx.send(false).unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+fn a_desktop_watch_names_one_signal_one_way() {
+    for args in [
+        &[][..],
+        &["--path", "a", "--capability", "a"],
+        &["--path", "a", "--select", "speed"],
+        &["--select", "speed"],
+        &["--capability", "a", "--select", "speed["],
+    ] {
+        let out = Command::new(BIN)
+            .args(["desktop", "watch", "00000000-0000-0000-0000-000000000000"])
+            .args(["--hz", "10", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
 }
 
 #[test]

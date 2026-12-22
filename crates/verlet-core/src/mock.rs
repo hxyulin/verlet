@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use crate::owner::{Producer, SessionOwner};
 use crate::provider::{Driver, Handler, Observation, Plan, Sampler, StreamHandle};
 use crate::session::Entry;
+use crate::stm32::Associations;
 use crate::{
     Acquisition, Availability, Binding, BindingId, CallError, Capability, CapabilityId, Catalog,
     ClockSource, Connection, Descriptor, Device, Error, Interface, MAX_RATE_HZ, Operation, Role,
@@ -363,6 +364,21 @@ impl MockTarget {
         handlers: MockHandlers,
     ) -> Result<(), Error> {
         self.register(Declaration::mock(capability, handlers), expose)
+    }
+
+    /// States the chip this mock stands for and the peripherals its signals
+    /// report on. They are names only. No probe or register access follows.
+    ///
+    /// Call it after registering the signals. The associations are checked
+    /// against the chip and the exposed catalog, and whatever fails becomes a
+    /// [`Problem`](crate::stm32::Problem). Sessions opened later see them.
+    pub fn set_chip(&mut self, chip: impl Into<String>, associations: Associations) {
+        let chip = chip.into();
+        let session = &mut self.owner.session;
+        let checked = associations
+            .check_chip(&chip)
+            .check_signals(|id| session.entry(id).ok().map(|e| &e.capability));
+        session.mock_chip = Some(Arc::new((chip, checked)));
     }
 
     fn register(&mut self, mut entry: Declaration, expose: &[Operation]) -> Result<(), Error> {

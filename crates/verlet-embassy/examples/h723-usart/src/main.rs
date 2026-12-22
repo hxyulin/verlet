@@ -28,6 +28,8 @@ use verlet_embassy as verlet;
 use verlet_embassy::{Notify, now_us, serve};
 use verlet_firmware::runtime::{Config, FramedPort, Link, Runtime, Sampler};
 
+verlet_firmware::stm32::chip!("STM32H723VG");
+
 const BAUD: u32 = 921_600;
 const TICK_US: u32 = 1_000;
 
@@ -36,6 +38,16 @@ bind_interrupts!(struct Irqs {
     DMA1_STREAM0 => dma::InterruptHandler<peripherals::DMA1_CH0>;
     DMA1_STREAM1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
 });
+
+// Names the driver whose errors the three counters report. Move this block
+// with the driver. The signal IDs stay the same.
+verlet_firmware::stm32::peripherals! {
+    USART1 {
+        rx_overrun: "telemetry.rx.overruns",
+        rx_framing: "telemetry.rx.framing",
+        rx_noise: "telemetry.rx.noise",
+    }
+}
 
 /// The driver errors that have a counter. `Overrun` covers the USART
 /// overrun flag and a full DMA ring. The driver reports both the same way.

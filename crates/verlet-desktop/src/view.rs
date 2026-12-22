@@ -11,6 +11,7 @@ mod symbols;
 mod tasks;
 pub(crate) use charts::{Editor, Inspection};
 mod bench;
+mod browser;
 mod parameters;
 mod playback;
 mod workspace;
@@ -24,11 +25,11 @@ use crate::{
 };
 use rxui::{
     ButtonVariant, ChoiceEvent, DockEvent, Element, FontWeight, Icon, IntoElement, Key, KeyInput,
-    KeyboardKey, TabContentPolicy, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
-    TreeProposal, View, ViewContext, button, choice, column, dock, dock_panel, icon, icon_button,
-    label, row, select_keyed,
+    KeyboardKey, TabContentPolicy, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C, View,
+    ViewContext, button, choice, column, dock, dock_panel, icon, icon_button, label, row,
+    select_keyed,
     taffy::prelude::{AlignItems, JustifyContent},
-    text_input, virtual_list, virtual_tree,
+    text_input, virtual_list,
 };
 use verlet_core::{Limits, WatchEvent};
 use verlet_ui::style::{grow, heading, line, mono, panel, quiet, rule, small, spacer, toggle};
@@ -376,7 +377,7 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
                     .fill_width()
                     .fill_height()
                     .scroll_y()
-                    .child(content.min_height(340.)),
+                    .child(content.min_height(browser::HEIGHT)),
                 Panel::Analysis => column()
                     .fill_width()
                     .fill_height()
@@ -781,11 +782,9 @@ impl View for Desk {
                         && tab.show_symbols
                         && tab.connected
                     {
-                        s.symbol_panel(cx, tab.modes(cx, Mode::Symbols), self.search_focus.clone())
-                    } else if tab.map.show && !tab.parameters.show {
-                        tab.session_browser(cx, actions)
+                        s.symbol_panel(cx, tab.browser_header(cx, true), self.search_focus.clone())
                     } else {
-                        tab.browser(cx, self.search_focus.clone())
+                        tab.browser(cx, self.search_focus.clone(), actions)
                     }
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
@@ -942,394 +941,6 @@ impl View for Desk {
     }
 }
 
-/// What the browser pane lists. Every mode shows the same switch in the same place.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
-    Signals,
-    Parameters,
-    Symbols,
-    Session,
-}
-
-impl Tab {
-    pub(super) fn modes(&self, cx: Ui<'_, '_>, current: Mode) -> Element {
-        let parameters = !self.parameters.rows.is_empty();
-        let symbols = self.work.board.is_some() && self.connected;
-        let mut modes = line().fill_width().gap(2.);
-        // One icon keeps the map a click away without widening a narrow pane.
-        let mut map = icon_button(Icon::INFO)
-            .key("session-map")
-            .accessibility_label("Session map")
-            .accessibility_checked(current == Mode::Session)
-            .on_click(cx.listener(move |app, _, _| {
-                let tab = app.active();
-                tab.map.show = current != Mode::Session;
-                tab.show_symbols = false;
-                tab.parameters.show = false;
-            }));
-        if current == Mode::Session {
-            map = map.background(C::RowSelected).color(C::Text);
-        }
-        let map = rxui::tooltip(cx, map, "Session map · console, tasks and diagnostics");
-        if !parameters && !symbols {
-            return modes
-                .child(heading(if current == Mode::Session {
-                    "Session"
-                } else {
-                    "Signals"
-                }))
-                .child(spacer())
-                .child(map)
-                .child(browser_button(cx));
-        }
-        modes = modes.child(
-            toggle("Signals", current == Mode::Signals)
-                // Existing automation names the way back by the pane it leaves.
-                .key(match current {
-                    Mode::Signals | Mode::Session => "signals",
-                    Mode::Parameters => "param-signals",
-                    Mode::Symbols => "show-capabilities",
-                })
-                .on_click(cx.listener(|app, _, _| {
-                    let tab = app.active();
-                    tab.show_symbols = false;
-                    tab.parameters.show = false;
-                    tab.map.show = false;
-                })),
-        );
-        if parameters {
-            modes = modes.child(
-                toggle("Parameters", current == Mode::Parameters)
-                    .key("parameters")
-                    .on_click(cx.listener(|app, _, cx| {
-                        let tab = app.active();
-                        tab.show_symbols = false;
-                        tab.map.show = false;
-                        let p = &mut tab.parameters;
-                        p.show = true;
-                        if p.expanded.is_none() && p.rows.len() == 1 {
-                            app.read_parameter(0, cx);
-                        }
-                    })),
-            );
-        }
-        if symbols {
-            modes = modes.child(
-                toggle("Symbols", current == Mode::Symbols)
-                    .key("add-memory")
-                    .on_click(cx.listener(|app, _, _| {
-                        app.active().show_symbols = true;
-                        app.active().map.show = false;
-                        if app.active().symbols.is_some() {
-                            return;
-                        }
-                        app.add_signal();
-                        if app.setup.as_ref().is_some_and(|s| s.image.is_some()) {
-                            let setup = app.setup.take();
-                            app.active().symbols = setup;
-                        }
-                    })),
-            );
-        }
-        modes.child(spacer()).child(map).child(browser_button(cx))
-    }
-
-    const SIGNAL_HEIGHT: f32 = 24.;
-
-    fn reveal_signal(&self, cx: &mut rxui::Context<'_, Desk>) {
-        if let Some(key) = self.browse.state.active() {
-            let _ = self
-                .browse
-                .state
-                .reveal(key, &self.scroll, Self::SIGNAL_HEIGHT, cx);
-        }
-    }
-
-    fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
-        if self.parameters.show {
-            return self.parameter_browser(cx, focus);
-        }
-        let height = Self::SIGNAL_HEIGHT;
-        let change = cx.listener(move |app, proposal: &TreeProposal, cx| {
-            let tab = app.active();
-            if proposal
-                .accept(&mut tab.browse.state, &tab.scroll, height, cx)
-                .unwrap_or(false)
-            {
-                tab.settle_tree();
-                // A page request replaces the active row. Keep the new one in view.
-                tab.reveal_signal(cx);
-            }
-        });
-        let tree = virtual_tree(
-            &self.browse.state,
-            height,
-            &self.scroll,
-            cx,
-            change,
-            |_, node, _| {
-                let name = label(node.label.clone())
-                    .font_size(13.)
-                    .text_overflow(TextOverflow::Ellipsis);
-                let (at, ty, hint) = match self.browse.item(&node.key) {
-                    Some(crate::browse::Item::Node { at, ty, hint }) => (at, ty, hint),
-                    Some(crate::browse::Item::More { .. }) => {
-                        return line().child(small(node.label.clone()).color(C::Accent));
-                    }
-                    None => return small(node.label.clone()),
-                };
-                let Some(ty) = ty else {
-                    let mut item = line()
-                        .fill_width()
-                        .gap(5.)
-                        .padding_right(19.)
-                        .child(icon(Icon::FOLDER).size(14., 14.).color(C::TextMuted))
-                        .child(grow(name.font_weight(FontWeight::SEMIBOLD)));
-                    if let Some(hint) = hint {
-                        item = item.child(mono(hint.clone()).font_size(11.).color(C::TextMuted));
-                    }
-                    return item;
-                };
-                let mut item = line().fill_width().gap(6.).padding_right(19.);
-                if let Some(r) = self.work.signal_slot(at).and_then(|i| self.work.row(i)) {
-                    item = item.child(watch_icon(r));
-                }
-                item.child(grow(name))
-                    .child(mono(ty.clone()).font_size(11.).color(C::TextMuted))
-            },
-        )
-        .fill_width()
-        .fill_height()
-        .accessibility_label("Signals");
-        let mut area = grow(column().fill_width().padding_x(6.));
-        area = if self.browse.state.rows().is_empty() {
-            area.child(small("No matching signals").padding(10.))
-        } else {
-            area.child(tree)
-        };
-        panel()
-            .background(C::Surface)
-            .child(
-                column()
-                    .padding(10.)
-                    .gap(6.)
-                    .fill_width()
-                    .child(self.modes(cx, Mode::Signals))
-                    .child(
-                        text_input(self.search.clone())
-                            .key("search")
-                            .placeholder("Find signal")
-                            .accessibility_label("Search signals")
-                            .focus_handle(focus)
-                            .fill_width()
-                            .on_change(cx.listener(|app, e: &TextChangeEvent, cx| {
-                                let tab = app.active();
-                                tab.filter(e.value.clone());
-                                let _ = tab.scroll.scroll_to(cx, [0., 0.]);
-                            })),
-                    ),
-            )
-            .child(area)
-            .child(self.inspector(cx))
-    }
-
-    fn inspector(&self, cx: Ui<'_, '_>) -> Element {
-        let mut pane = column()
-            .fill_width()
-            .gap(8.)
-            .padding(12.)
-            .border_top(1.)
-            .border_color(C::Divider);
-        let Some(index) = self.selected else {
-            let path = self
-                .browse
-                .selected()
-                .and_then(|at| self.work.tree_index().path(at));
-            return match path {
-                Some(path) => pane
-                    .child(heading(path).selectable(true))
-                    .child(small("Expand to select a field.")),
-                None => pane.child(small("Select a signal to inspect it.")),
-            };
-        };
-        let node = &self.work.nodes[index];
-        let name = heading(node.path.clone()).selectable(true);
-        let Some(signal) = &node.signal else {
-            return pane.child(name).child(small("Expand to select a field."));
-        };
-        let unit = signal
-            .descriptor
-            .unit
-            .as_ref()
-            .map(|u| format!(" · {u}"))
-            .unwrap_or_default();
-        let meta = format!("{}{unit}", signal.descriptor.ty);
-        let mut summary = line()
-            .fill_width()
-            .gap(4.)
-            .child(
-                small("Inspector")
-                    .font_size(11.)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(spacer())
-            .child(mono(meta).font_size(11.).color(C::TextMuted));
-        if signal.readable {
-            summary = summary.child(
-                quiet("Read once")
-                    .padding_x(1.)
-                    .font_size(11.)
-                    .key("read")
-                    .disabled(!self.connected || self.read_task.is_some())
-                    .on_click(cx.listener(move |app, _, cx| app.read(index, cx))),
-            );
-        }
-        pane = pane.child(summary).child(name);
-        // Two signals can display one path. The ID and selectors name this one.
-        if self.work.signals_at(&node.path).len() > 1 {
-            let mut reference = signal.id.to_string();
-            for (i, step) in signal.selection.iter().enumerate() {
-                if i == 0 {
-                    reference.push_str(" --select ");
-                } else if matches!(step, verlet_core::Selector::Field(_)) {
-                    reference.push('.');
-                }
-                reference.push_str(&step.to_string());
-            }
-            pane = pane.child(mono(reference).selectable(true));
-        }
-        if let Some(reason) = &node.stale {
-            return pane.child(small(reason.clone()).color(C::Danger));
-        }
-        if let Some(origin) = self
-            .work
-            .board
-            .as_ref()
-            .and_then(|b| b.origins.get(&signal.id))
-        {
-            let address = format!("{:#x}", origin.read.address);
-            let label = origin
-                .sdk_label()
-                .map_or_else(|| address.clone(), |source| format!("{address} · {source}"));
-            pane = pane.child(mono(label).selectable(true));
-            if let Some(details) = &origin.details {
-                let full = &details.full;
-                pane = pane.child(rxui::tooltip(
-                    cx,
-                    small(full.to_owned())
-                        .text_overflow(TextOverflow::Ellipsis)
-                        .selectable(true),
-                    full.to_owned(),
-                ));
-            }
-        }
-        if let Some(limits) = signal.descriptor.limits {
-            pane = pane.child(small(match limits {
-                Limits::F32Either(a, b) => format!("Choices   {a} or {b}"),
-                Limits::F32(min, max) => format!("Range   {min} to {max}"),
-                Limits::U64(min, max) => format!("Range   {min} to {max}"),
-            }));
-        }
-        if let Some(result) = &self.reading {
-            pane = pane.child(mono(result.clone()).selectable(true));
-        }
-        if signal.routes.is_empty() {
-            return pane.child(small("Read only"));
-        }
-        let binding = select_keyed(cx, ("route", index))
-            .accessibility_label("Binding")
-            .option(choice(0usize, "Automatic"))
-            .options(
-                signal
-                    .routes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| choice(i + 1, r.to_string())),
-            )
-            .selected(
-                signal
-                    .routes
-                    .iter()
-                    .position(|r| Some(r) == self.route.as_ref())
-                    .map_or(0, |i| i + 1),
-            )
-            .on_change(cx.listener(move |app, e: &ChoiceEvent, _| {
-                if let Key::Integer(i) = e.key {
-                    let tab = app.active();
-                    tab.route = tab.work.nodes[index]
-                        .signal
-                        .as_ref()
-                        .and_then(|s| (i as usize).checked_sub(1).and_then(|n| s.routes.get(n)))
-                        .cloned();
-                }
-            }));
-        // One route leaves nothing to choose. Automatic already resolves to it.
-        let binding = match signal.routes.as_slice() {
-            [only] => small(only.to_string())
-                .text_overflow(TextOverflow::Ellipsis)
-                .accessibility_label(format!("Binding {only}")),
-            _ => binding.into_element(),
-        };
-        pane = pane.child(
-            line()
-                .fill_width()
-                .gap(5.)
-                .child(grow(binding))
-                .child(
-                    text_input(self.rate.clone())
-                        .key("rate")
-                        .accessibility_label("Rate in hertz")
-                        .width(60.)
-                        .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
-                            app.active().rate = e.value.clone()
-                        })),
-                )
-                .child(small("Hz")),
-        );
-        if let Some(row) = self.work.row(index) {
-            let route = if self.route.as_ref() == Some(&row.binding) {
-                String::new()
-            } else {
-                format!("{}  ·  ", row.binding)
-            };
-            pane = pane.child(small(format!(
-                "{route}{}  ·  {} clock",
-                row.acquisition, row.clock
-            )));
-            if let Some(error) = &row.failure {
-                pane = pane.child(
-                    line()
-                        .gap(4.)
-                        .child(watch_icon(row))
-                        .child(grow(small(error.clone()).color(C::Danger))),
-                );
-            }
-        }
-        let action = match self.work.row(index) {
-            Some(r) if r.running() => "Apply",
-            Some(_) => "Restart",
-            None => "Watch",
-        };
-        pane.child(
-            line()
-                .fill_width()
-                .child(
-                    grow(button(action))
-                        .key("watch")
-                        .disabled(!self.connected)
-                        .on_click(cx.listener(move |app, _, _| app.watch(index, false))),
-                )
-                .child(
-                    grow(button("Plot").leading_icon(style::CHART.clone()))
-                        .key("plot")
-                        .variant(ButtonVariant::Primary)
-                        .disabled(!self.connected)
-                        .on_click(cx.listener(move |app, _, _| app.watch(index, true))),
-                ),
-        )
-    }
-}
-
 impl Tab {
     fn table(&self, cx: Ui<'_, '_>) -> Element {
         let header = line()
@@ -1406,13 +1017,9 @@ impl Tab {
                                 app.change_panels(|dock| dock.show(Panel::Browser));
                                 let tab = app.active();
                                 tab.show_symbols = false;
-                                tab.parameters.show = false;
-                                tab.map.show = false;
-                                if !tab.search.is_empty() {
-                                    tab.filter(String::new());
-                                }
+                                tab.parameters.sets.show = false;
                                 tab.select(idx);
-                                tab.reveal_signal(cx);
+                                tab.reveal_row(cx);
                             })),
                         // Type, binding and rate rarely change. The inspector edits them.
                         format!(

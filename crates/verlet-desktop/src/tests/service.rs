@@ -268,7 +268,15 @@ fn native_service_parameter_editor_checks_the_value_seen_by_another_connection()
             .unwrap();
         ui.painter_mut().fonts_mut().load_system_fonts();
         ui.render().unwrap();
-        assert!(ui.click("parameters").unwrap());
+        let root = ui.entity().clone();
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                let id = "motor.config".parse().unwrap();
+                d.active().show(&NodeRef::capability(id))
+            })
+        });
+        ui.render().unwrap();
+        assert!(ui.click("param-edit").unwrap());
         finish(&mut ui);
         ui.render().unwrap();
         assert!(ui.click("param-0-0").unwrap());

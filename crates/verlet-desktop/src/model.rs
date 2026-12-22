@@ -1,6 +1,6 @@
 mod scalars;
 
-use crate::{Session, SessionId};
+use crate::{Session, SessionId, browse::Filter, peripherals::Peripherals};
 use crate::{
     charts::{Charts, Edit, SignalId, Source},
     plot::Window,
@@ -11,9 +11,9 @@ use std::{
     sync::Arc,
 };
 use verlet_core::{
-    Acquisition, Availability, BindingId, Capability, CapabilityId, ClockSource, Descriptor,
-    Operation, Selector, Type, WatchOptions,
-    tree::{Content, NodeRef, Tree},
+    Acquisition, Availability, Binding, BindingId, Capability, CapabilityId, ClockSource,
+    Descriptor, Operation, Role, Selector, SessionAction, Type, WatchOptions,
+    tree::{self, ActionKey, Content, NodeRef, Tree},
 };
 use verlet_desktop::derived::{Domain, End};
 pub use verlet_ui::Snapshot;
@@ -45,6 +45,12 @@ pub struct Signal {
     pub routes: Vec<BindingId>,
 }
 
+/// Whether the Parameters filter lists a declaration. The editor can still
+/// refuse it, for example without a readable baseline.
+fn is_parameter(capability: &Capability) -> bool {
+    capability.signature(Operation::Write).is_some() || capability.roles.contains(&Role::Parameter)
+}
+
 /// The schema that a watch or a single read returns for a declaration.
 fn primary(capability: &Capability) -> Option<&Descriptor> {
     let output = |op| capability.signature(op).and_then(|s| s.output());
@@ -66,8 +72,9 @@ struct Summary {
     keep: HashMap<String, Keep>,
     /// Catalog paths with a signal declared below them.
     hosts: HashSet<String>,
+    /// Catalog paths with a parameter declared below them.
+    tunable: HashSet<String>,
     signals: bool,
-    scalars: usize,
 }
 
 fn components(path: &str) -> usize {
@@ -83,17 +90,6 @@ fn without_indices(path: &str) -> String {
             !digit
         })
         .collect()
-}
-
-fn scalars(descriptor: &Descriptor) -> usize {
-    match &descriptor.ty {
-        Type::Record { fields, .. } => fields
-            .iter()
-            .fold(0, |n, f| n.saturating_add(scalars(&f.value))),
-        Type::Array { element, length } => length.maximum().saturating_mul(scalars(element)),
-        Type::Scalar(_) => 1,
-        Type::InvocationId => 0,
-    }
 }
 
 impl Summary {
@@ -140,15 +136,16 @@ impl Summary {
         let mut summary = Self::default();
         let mut found = Vec::new();
         for (capability, _) in session.discovery() {
+            let path = &capability.path;
+            let above = || path.match_indices('.').map(|(i, _)| path[..i].to_owned());
+            if is_parameter(capability) {
+                summary.tunable.extend(above());
+            }
             let Some(descriptor) = primary(capability) else {
                 continue;
             };
             summary.signals = true;
-            summary.scalars = summary.scalars.saturating_add(scalars(descriptor));
-            let path = &capability.path;
-            summary
-                .hosts
-                .extend(path.match_indices('.').map(|(i, _)| path[..i].to_owned()));
+            summary.hosts.extend(above());
             leaves(descriptor, &mut path.clone(), 0, &mut found);
         }
         let paths: Vec<_> = found.iter().map(|(path, _)| path.as_str()).collect();
@@ -263,7 +260,9 @@ pub struct Workspace {
     pub nodes: Vec<Node>,
     index: Tree,
     slots: HashMap<NodeRef, Index>,
-    summary: Summary,
+    summary: Box<Summary>,
+    /// Chip and build resources, for a probe session.
+    pub peripherals: Option<Box<Peripherals>>,
     pub rows: Vec<Row>,
     pub frozen: bool,
     pub span: u64,
@@ -277,14 +276,15 @@ pub struct Workspace {
 impl Workspace {
     pub fn empty(session: impl Into<Session>) -> Result<Self, String> {
         let session = session.into();
-        Ok(Self {
+        let mut workspace = Self {
             id: session.id().ok_or("Expected a managed session")?,
             board: None,
             trigger: Default::default(),
             nodes: Vec::new(),
             index: Tree::new(session.discovery()),
             slots: HashMap::new(),
-            summary: Summary::new(&session),
+            summary: Box::new(Summary::new(&session)),
+            peripherals: Peripherals::new(&session).map(Box::new),
             session,
             rows: vec![],
             frozen: false,
@@ -294,7 +294,9 @@ impl Workspace {
             charts: Charts::default(),
             compare: Default::default(),
             dragging: None,
-        })
+        };
+        workspace.sync_actions();
+        Ok(workspace)
     }
 
     pub fn new(session: impl Into<Session>, pump: &Pump) -> Result<Self, String> {
@@ -387,11 +389,12 @@ impl Workspace {
             return None;
         }
         let bindings = self.index.bindings(&capability.id);
-        let ready = |op| {
-            bindings
-                .iter()
-                .filter(move |b| b.operation == op && b.status == Availability::Available)
-        };
+        let ready = |b: &Binding| b.status == Availability::Available;
+        // A read follows the first route. A later one cannot run in its place.
+        let readable = bindings
+            .iter()
+            .find(|b| b.operation == Operation::Read)
+            .is_some_and(ready);
         let read = capability
             .signature(Operation::Read)
             .and_then(|s| s.output());
@@ -403,41 +406,95 @@ impl Workspace {
                 id: capability.id.clone(),
                 selection: select.clone(),
                 descriptor: field.clone(),
-                readable: ready(Operation::Read).next().is_some()
-                    && read.is_some_and(|d| d.select(select).ok() == Some(field)),
-                routes: ready(Operation::Subscribe).map(|b| b.id.clone()).collect(),
+                readable: readable && read.is_some_and(|d| d.select(select).ok() == Some(field)),
+                routes: bindings
+                    .iter()
+                    .filter(|b| b.operation == Operation::Subscribe && ready(b))
+                    .map(|b| b.id.clone())
+                    .collect(),
             }),
             path,
             stale: None,
         })
     }
 
-    /// Whether the Signals browser lists a row: a signal, part of one, or a
-    /// path with a signal below it.
-    pub fn shows(&self, at: &NodeRef) -> bool {
-        match at {
-            NodeRef::Group(path) => self.summary.hosts.contains(path),
-            NodeRef::Value { capability, select } => {
-                self.descriptor(at).is_some()
-                    || select.is_empty()
-                        && matches!(
-                            self.index.node(at).map(|n| n.content),
-                            Some(Content::Value { capability: c, .. })
-                                if c.id == *capability && self.summary.hosts.contains(&c.path)
-                        )
+    /// Whether a row is what the filter asks for, beyond leading to one.
+    pub fn matches(&self, filter: Filter, at: &NodeRef) -> bool {
+        match (filter, at) {
+            // The Console panel picks the channel.
+            (_, NodeRef::Action(ActionKey::RttUp { channel: Some(_) })) => false,
+            (Filter::All, _) => self.index.node(at).is_some(),
+            (Filter::Session, _) => {
+                matches!(at, NodeRef::SessionGroup | NodeRef::Action(_))
+                    && self.index.node(at).is_some()
             }
-            NodeRef::SessionGroup | NodeRef::Action(_) => false,
+            (Filter::Signals, _) => self.descriptor(at).is_some(),
+            (Filter::Parameters, _) => matches!(
+                self.index.node(at).map(|n| n.content),
+                Some(Content::Value { capability, .. }) if is_parameter(capability)
+            ),
         }
+    }
+
+    /// The catalog paths that lead to a match. `None` if every path does.
+    fn hosts(&self, filter: Filter) -> Option<&HashSet<String>> {
+        match filter {
+            Filter::Signals => Some(&self.summary.hosts),
+            Filter::Parameters => Some(&self.summary.tunable),
+            Filter::All | Filter::Session => None,
+        }
+    }
+
+    /// Whether the Browser lists a row: a match, or a path to one.
+    pub fn shows(&self, filter: Filter, at: &NodeRef) -> bool {
+        self.matches(filter, at)
+            || self.hosts(filter).is_some_and(|hosts| match at {
+                NodeRef::Group(path) => hosts.contains(path),
+                NodeRef::Value { select, .. } if select.is_empty() => matches!(
+                    self.index.node(at).map(|n| n.content),
+                    Some(Content::Value { capability, .. }) if hosts.contains(&capability.path)
+                ),
+                _ => false,
+            })
+    }
+
+    /// Whether the filter leaves rows below this one.
+    pub fn branches(&self, filter: Filter, node: &tree::Node<'_>) -> bool {
+        node.expandable
+            && match (&node.content, &node.at) {
+                (Content::Action(_), _) => false,
+                (
+                    Content::Value {
+                        capability,
+                        operations,
+                    },
+                    NodeRef::Value { select, .. },
+                ) => {
+                    self.hosts(filter)
+                        .is_none_or(|h| select.is_empty() && h.contains(&capability.path))
+                        || self.matches(filter, &node.at)
+                            && operations
+                                .iter()
+                                .filter_map(|o| o.selected)
+                                .any(|d| matches!(d.ty, Type::Record { .. } | Type::Array { .. }))
+                }
+                _ => true,
+            }
+    }
+
+    /// Adopts the owner's current session actions. Returns whether the set
+    /// of rows changed. Readiness alone does not change it.
+    pub fn sync_actions(&mut self) -> bool {
+        let actions = self.session.actions().into_vec();
+        let keys = |a: &[SessionAction]| a.iter().map(ActionKey::of).collect::<Vec<_>>();
+        let changed = keys(&actions) != keys(self.index.actions());
+        self.index.set_actions(actions);
+        changed
     }
 
     /// Whether any declaration can be watched or read.
     pub fn has_signals(&self) -> bool {
         self.summary.signals
-    }
-
-    /// Scalars across every signal schema, counted without listing them.
-    pub fn signal_count(&self) -> usize {
-        self.summary.scalars
     }
 
     /// Every scalar signal that displays `path`, parents before the
@@ -484,7 +541,9 @@ impl Workspace {
     /// the descriptor of its history and cannot start a new watch.
     pub fn refresh_catalog(&mut self) {
         self.index = Tree::new(self.session.discovery());
-        self.summary = Summary::new(&self.session);
+        self.sync_actions();
+        *self.summary = Summary::new(&self.session);
+        self.peripherals = Peripherals::new(&self.session).map(Box::new);
         for slot in 0..self.nodes.len() {
             let current = self.signal_at(&self.nodes[slot].at);
             let held = self.row(slot).is_some();

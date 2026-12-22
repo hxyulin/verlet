@@ -99,7 +99,7 @@ impl Action {
                     return Ok(());
                 }
                 for s in page.signals {
-                    writeln!(
+                    write!(
                         out,
                         "{}  {}  {}  {}  {}",
                         s.path,
@@ -108,6 +108,15 @@ impl Action {
                         s.key.as_deref().unwrap_or("—"),
                         s.bindings.join(", ")
                     )?;
+                    // Ready to paste into `desktop watch`.
+                    if let Some(id) = &s.capability {
+                        write!(out, "  --capability {id}")?;
+                        let select: Vec<_> = s.select.iter().map(Into::into).collect();
+                        if !select.is_empty() {
+                            write!(out, " --select '{}'", crate::output::path_text(&select))?;
+                        }
+                    }
+                    writeln!(out)?;
                 }
                 if let Some(next) = page.next_offset {
                     writeln!(out, "More signals with --page-offset {next}")?;

@@ -90,6 +90,12 @@ jobs:
             (map(.id) | sort) == ["telemetry.rx.framing", "telemetry.rx.noise", "telemetry.rx.overruns"] and
             all(.types == ["u32"] and (.bindings | map(.operation) | sort) == ["read", "subscribe"])
           ' "$RUNNER_TEMP/h723.json"
+          cargo run --locked -p verlet-cli -- --elf "$elf" peripherals USART1 --json > "$RUNNER_TEMP/h723-usart1.json"
+          jq -e '
+            .firmware == {part: "STM32H723VG", problems: []} and
+            .instance.declared and .instance.validation == "valid" and
+            (.instance.metrics | map(.key) | sort) == ["rx_framing", "rx_noise", "rx_overrun"]
+          ' "$RUNNER_TEMP/h723-usart1.json"
       - name: Link the H723 example with Embassy task profiling
         if: runner.os == 'Linux'
         working-directory: crates/verlet-embassy/examples/h723-usart

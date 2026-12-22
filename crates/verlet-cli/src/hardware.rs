@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 
 use clap::Args;
 use serde_json::json;
+use verlet_core::elf::ElfIndex;
 use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed};
 use verlet_core::{CheckedWrite, MemoryRead, MemoryType, Runtime, ScalarType};
 
@@ -122,22 +123,23 @@ impl Hardware {
                     ));
                 }
                 memory.sdk_layout(target.clone(), sdk.clone())?;
-                return Ok(verlet_daemon::Attach::Sdk(self.swd(target, chip, sdk)?));
+                return Ok(verlet_daemon::Attach::Sdk(
+                    self.swd(target, chip, sdk)?,
+                    index.stm32().clone(),
+                ));
             }
         }
         memory.layout(target.clone(), signals.clone())?;
         Ok(verlet_daemon::Attach::Swd(self.swd(target, chip, signals)?))
     }
 
-    /// The chip of an offline lookup that takes no other hardware option.
-    pub(super) fn only_chip(&self) -> Result<&str, CliError> {
-        match self.chip.as_deref() {
-            Some(chip) if self.empty_except_chip() => Ok(chip),
-            Some(_) => Err(CliError::Arguments(super::peripherals::ONLY_CHIP)),
-            None => Err(CliError::Arguments(
-                "peripherals needs an exact --chip, such as STM32H723VG",
-            )),
+    /// The chip and image of an offline lookup, which takes no other option.
+    pub(super) fn offline(&self) -> Result<(Option<&str>, Option<ElfIndex>), CliError> {
+        if !self.no_probe_options() || !(self.elf.is_empty() || self.elf.sdk()) {
+            return Err(CliError::Arguments(super::peripherals::OFFLINE));
         }
+        let image = self.elf.sdk().then(|| self.elf.open()).transpose()?;
+        Ok((self.chip.as_deref(), image))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -267,7 +269,12 @@ fn sdk_capabilities(
         )?;
     }
     if check {
-        super::check(&entries)?;
+        let mut stm32 = index.stm32().clone();
+        if let Some(chip) = &hw.chip {
+            stm32 = stm32.check_chip(chip);
+        }
+        let (_, stm32) = super::peripherals::describe(stm32)?;
+        super::check(&entries, &stm32)?;
     }
     Ok(())
 }
@@ -433,7 +440,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 return Err(CliError::Arguments("no live SDK declarations in this ELF"));
             }
             memory.sdk_layout(target.clone(), sdk.clone())?;
-            verlet_daemon::Attach::Sdk(hw.swd(target, chip, sdk)?)
+            verlet_daemon::Attach::Sdk(hw.swd(target, chip, sdk)?, index.stm32().clone())
         } else {
             memory.layout(target.clone(), signals.clone())?;
             verlet_daemon::Attach::Swd(hw.swd(target, chip, signals)?)
@@ -528,7 +535,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 .collect::<Vec<_>>();
             capabilities(out, &layout.target().id, &entries, *json)?;
             if *check {
-                super::check(&entries)?;
+                super::check(&entries, &Default::default())?;
             }
             return Ok(());
         }

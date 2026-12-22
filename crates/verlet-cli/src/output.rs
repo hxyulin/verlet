@@ -441,16 +441,22 @@ fn write_fields(out: &mut impl Write, descriptor: &Descriptor, prefix: &str) -> 
 }
 
 fn selected_label(cap: &Capability, path: &[Selector]) -> String {
-    let mut label = cap.id.to_string();
-    for (i, step) in path.iter().enumerate() {
-        if i == 0 {
-            label.push_str(" --select ");
-        } else if matches!(step, Selector::Field(_)) {
-            label.push('.');
-        }
-        label.push_str(&step.to_string());
+    if path.is_empty() {
+        return cap.id.to_string();
     }
-    label
+    format!("{} --select {}", cap.id, path_text(path))
+}
+
+/// Selectors as `--select` parses them.
+pub fn path_text(path: &[Selector]) -> String {
+    let mut text = String::new();
+    for (i, step) in path.iter().enumerate() {
+        if i > 0 && matches!(step, Selector::Field(_)) {
+            text.push('.');
+        }
+        text.push_str(&step.to_string());
+    }
+    text
 }
 
 /// Reads embed the type table. Watches send it once in a separate schema record.

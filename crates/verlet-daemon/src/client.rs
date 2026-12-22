@@ -48,8 +48,12 @@ pub enum Attach {
     Swd(Swd),
     /// Memory reads that require a matching firmware publication.
     Identified(Swd, verlet_core::Identity),
-    /// Exposed operations from a resolved firmware SDK catalog.
-    Sdk(Swd<verlet_core::probe::SdkSignal>),
+    /// Exposed operations from a resolved firmware SDK catalog, and the
+    /// peripherals that the same image declares. The daemon checks both again.
+    Sdk(
+        Swd<verlet_core::probe::SdkSignal>,
+        verlet_core::stm32::Associations,
+    ),
     /// Exclusive receive-only serial port. No firmware protocol is sent.
     SerialConsole {
         /// Name shown in discovery.
@@ -589,8 +593,10 @@ impl Client {
                 wire.identified = Some(convert::identified(&s.signals, id));
                 pb::attach::Target::Swd(wire)
             }
-            Attach::Sdk(s) => {
-                pb::attach::Target::Swd(convert::swd(&s, vec![], convert::sdk_signals(&s.signals)))
+            Attach::Sdk(s, stm32) => {
+                let mut wire = convert::swd(&s, vec![], convert::sdk_signals(&s.signals));
+                wire.stm32 = convert::stm32(&stm32);
+                pb::attach::Target::Swd(wire)
             }
             Attach::Serial { target, path, baud }
             | Attach::SerialConsole { target, path, baud } => {
@@ -729,6 +735,7 @@ impl Client {
             handle: opened.handle,
             target: convert::parse_target(opened.target)?,
             entries: Arc::from([]),
+            probe: None,
         };
         let mut entries = Vec::new();
         let mut offset = 0;
@@ -742,6 +749,9 @@ impl Client {
                 return Err(Error::malformed());
             };
             let next = catalog_next(offset, &page)?;
+            if let Some(chip) = page.chip.filter(|_| offset == 0) {
+                session.probe = Some((chip, convert::parse_stm32(page.stm32)));
+            }
             for row in page.capabilities {
                 let (capability, bindings) = convert::parse_capability(row)?;
                 entries.push(Entry {
@@ -775,8 +785,8 @@ fn catalog_next(offset: u32, page: &pb::Catalog) -> Result<Option<u32>, Error> {
 #[test]
 fn catalog_pages_require_a_bounded_forward_step() {
     let mut page = pb::Catalog {
-        capabilities: vec![],
         next: Some(0),
+        ..pb::Catalog::default()
     };
     assert!(catalog_next(0, &page).is_err());
     page.capabilities.push(pb::Capability::default());
@@ -884,6 +894,7 @@ pub struct Session {
     handle: u64,
     target: verlet_core::Target,
     entries: Arc<[Entry]>,
+    probe: Option<(String, verlet_core::stm32::Associations)>,
 }
 
 impl std::fmt::Debug for Session {
@@ -910,6 +921,18 @@ impl Session {
         self.entries
             .iter()
             .map(|e| (&e.capability, e.bindings.as_slice()))
+    }
+
+    /// The exact chip of a probe session, or the chip that a mock stands for.
+    /// `None` for other sessions and from a daemon that does not report it.
+    pub fn chip(&self) -> Option<&str> {
+        Some(&self.probe.as_ref()?.0)
+    }
+
+    /// STM32 peripherals declared by the attached image or mock, as the daemon
+    /// checked them. `None` whenever [`chip`](Self::chip) is.
+    pub fn stm32(&self) -> Option<&verlet_core::stm32::Associations> {
+        Some(&self.probe.as_ref()?.1)
     }
 
     /// The catalog of this handle with the actions of its attachment.

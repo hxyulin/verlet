@@ -107,7 +107,7 @@ pub const fn swd_bytes<const N: usize>(text: &str, bounds: Option<crate::swd::Bo
     row
 }
 
-const fn equal(a: &str, b: &str) -> bool {
+pub(crate) const fn equal(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut i = 0;
     while i < a.len() && i < b.len() && a[i] == b[i] {
@@ -139,7 +139,7 @@ const fn check_names(names: &[&str], allowed: &[&str], message: &str) {
 
 /// The ID becomes part of a symbol and a section name. Keep it to bytes
 /// that every linker script, shell and host path accepts unquoted.
-const fn check_id(id: &[u8]) {
+pub(crate) const fn check_id(id: &[u8]) {
     let mut start = true;
     let mut i = 0;
     while i < id.len() {

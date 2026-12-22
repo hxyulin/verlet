@@ -1,10 +1,10 @@
 # Shared capability tree
 
-The shared index powers the CLI text tree and the desktop's live signal
-browser. The [unified Browser](#desktop-browser) below is the next design
-step. Today the desktop still has separate Signals, Parameters and Session
-views. The [PI controller walkthrough](desktop.md#proposed-browser-walkthrough)
-describes the proposed interaction.
+The shared index powers the CLI text tree and the desktop's
+[Browser](#desktop-browser). The Browser shows signals, parameters,
+procedures and session actions in one tree. The
+[PI controller walkthrough](desktop.md#browser-walkthrough) shows it in use.
+[Further clients](#rollout) remain to be done.
 
 The tree is a view. The [typed catalog](capabilities.md) and the
 [session map](session-map.md) stay the sources of truth. The tree adds no
@@ -39,7 +39,7 @@ This arrangement exposed three problems.
 
 Saved workspaces already store `capability`, `select` and `binding`. The
 CLI and MCP already address a field as an ID with a selection. The session
-map already lists actions without touching the target. The proposal keeps
+map already lists actions without touching the target. The tree keeps
 all three.
 
 ## Identity
@@ -177,7 +177,7 @@ capabilities. Rebuild the index once for the new snapshot. Keep selection
 and expansion by reference. If a selection disappears, focus the nearest
 surviving ancestor. A new ID at the old path is a different value.
 
-The desktop currently uses `SignalId::Raw(index)` in charts, formulas and
+The desktop uses `SignalId::Raw(index)` in charts, formulas and
 recordings. Assign a stable slot per signal reference within each tab.
 Keep visible row order separate from those slots. Never recycle a slot
 while the tab has a watch, history, formula or pending request that uses
@@ -211,12 +211,10 @@ request that started it, even if the user has moved to another row.
 
 ### No device reads on navigation
 
-Building, expanding, searching, filtering and selecting in the signal tree
-use only catalog metadata and cached session facts. These actions never
-call a provider, acquire a subscription or move a cursor. The unified
-Browser will extend this rule to Parameters. The current parameter editor
-still reads its baseline on expansion. Display a value
-only if the client already has a compatible observation. Mark stale data
+Building, expanding, searching, filtering and selecting use only catalog
+metadata and cached session facts. These actions never call a provider,
+acquire a subscription or move a cursor. The rule covers parameters too,
+including a session with a single one. Display a value only if the client already has a compatible observation. Mark stale data
 after disconnect.
 
 | Explicit control | Effect |
@@ -234,18 +232,17 @@ target read offset. Opening either panel leaves the reader stopped.
 
 ## Desktop Browser
 
-Keep one dockable Browser and the existing dark theme. The default view
-shows capabilities and a Session branch for the actions this connection
-offers. With a console-only attachment, expand Session and focus Console.
-No empty Signals branch is needed. **Symbols** stays separate because an
-ELF entry grants no live operation.
+One dockable Browser replaces the Signals, Parameters and Session modes.
+The default view shows capabilities and a Session branch for the actions
+this connection offers. A console-only attachment opens on its console row.
+**Symbols** stays separate because an ELF entry grants no live operation.
 
 The following example shows a probe session with two different values
 named `speed`. Only the duplicate names need a qualifier.
 
 ```text
-Browser                         All ▾
-[ Search                            ]
+All ▾   Symbols
+[ Search                     ]   Sets
 ▾ motor
   ▾ state                  MotorState
     ● speed · motor.state   12.4 rad/s
@@ -256,23 +253,35 @@ Browser                         All ▾
       ki                        0.10
     home                    Procedure
 ▾ Session
-    RTT                     unchecked
-    Probe                    4000 kHz
+    RTT console             unchecked
+    Probe           MEM-AP · 4000 kHz
 ─────────────────────────────────────
-motor.config › kp          f32  0–100
-Read once                 Edit record
+motor.config.kp                   f32
+0 to 100
+Read once   Edit record
+motor.config --select kp         copy
+▸ Routes
 ```
 
-**Rows.** Keep the 24 px height. Use a chevron for expansion and a dot for
-an active watch. Show a cached value or type on the right. Put binding,
-rate, bounds and operation names in details. A short status word replaces
+**Peripherals.** A probe session whose chip has a description, or whose image
+declares STM32 instances, gains a [Peripherals branch](desktop.md#browse-peripherals)
+before Session under **All**. Its rows are chip resources and not
+capabilities. A metric row refers to a signal by exact capability ID and
+shows that signal's details. The [resource index](../crates/verlet-desktop/src/peripherals.rs)
+is separate from the capability tree and performs no I/O.
+
+**Rows.** Each row is 24 px high. A chevron marks a branch and an icon
+an active watch. The right side shows a cached value or the type. A parameter
+with a draft shows its number of edits. Binding, rate, bounds and operation
+names are in the details. The name keeps its width and the right side gives
+way first. A short status word replaces
 the type when it explains why the selected action cannot run. Expose full
 names, state and disabled reasons to assistive technology. Retain visible
 keyboard focus and test contrast in both themes.
 
-**Search and filter.** Cmd/Ctrl+F selects the search text. Down moves to
-the first match. Show matches with their ancestors. Keep the filter in
-one menu beside the Browser title.
+**Search and filter.** Cmd/Ctrl+F focuses the search field. Down moves to
+the first match. Matches appear with their ancestors. One menu above the
+search field holds the filter.
 
 - **All** includes procedures, read-only and unavailable entries.
 - **Signals** includes readable or subscribable values.
@@ -281,15 +290,16 @@ one menu beside the Browser title.
 
 A value can match several filters. It keeps the same identity, draft and
 watch. Preserve pre-search expansion and scroll position. When a filter
-hides the selected row, keep its draft, hide its controls and move focus
-to a visible match. Restore the old selection on clear unless the user
-chose another row.
+hides the selected row, keep its draft, hide its controls and select a
+visible match. Restore the old selection on clear unless the user
+chose another row or used a control of the match.
 
 **Details.** Use the lower part of the Browser for one selected row.
-Show its exact ID and selectors with a copy action. Show compatible
-controls first. Put routes, other operations, full symbol names and
-disabled reasons behind disclosure. Keep the plot visible when the
-user edits a gain. See the [PI walkthrough](desktop.md#proposed-browser-walkthrough).
+Its height is steady so that the selected row stays in view. Compatible
+controls come first, with the reason beside any that cannot run. The exact
+ID and selectors follow with a copy button. **Routes** discloses every
+binding, other operations and full symbol names. The plot stays visible
+while a gain is edited. See the [PI walkthrough](desktop.md#browser-walkthrough).
 
 **Keyboard.** RXUI uses printable characters for type-ahead. Reserve them
 for navigation. Text inputs keep their native editing keys.
@@ -314,9 +324,10 @@ validation warning. Keep sets, pinned trials and comparison in the
 existing tuning tools. Opening the Parameters filter performs no read,
 including when only one record exists.
 
-**Procedures and actions.** Open an argument form before invoking, even
-for an empty argument list. Validate locally before enabling **Invoke**.
-Opening Console or Tasks reveals the existing panel. **Start** and
+**Procedures and actions.** A procedure shows its input, result and
+state. It cannot be invoked from the desktop yet. When it can, open an
+argument form first, even for an empty argument list, and validate locally
+before enabling **Invoke**. Opening Console or Tasks reveals the existing panel. **Start** and
 **Stop** stay in that panel. Diagnostics use the owner's cached facts.
 
 **Readiness.** Unavailable entries stay discoverable. Check each operation
@@ -342,14 +353,13 @@ execute it. The session MCP and web gateway keep their current limits.
 2. **Lazy desktop.** The Signals tree pages children and searches across
    collapsed branches. Workspace restore, formulas, chart inputs and
    automation resolve signals independently of visible rows.
+3. **One Browser.** Filters and shared details replace the modes. Navigation
+   reads nothing. The parameter editor and the console and task panels are
+   the existing ones. [Desktop watch references](desktop-ipc.md#name-one-of-several-signals)
+   let agents address colliding paths.
 
-Planned work continues with the desktop interaction above.
+One phase remains.
 
-3. **One Browser.** Replace modes with filters and the shared details
-   pane. Remove reads on navigation in the same change. Reuse the current
-   parameter editor and console and task panels. Extend
-   [desktop watch references](desktop-ipc.md#proposed-tree-integration)
-   so agents can address colliding paths.
 4. **Further clients.** Add procedure details when a desktop invocation
    flow exists. Use the same index for the web viewer's permitted catalog.
    Extend MCP traversal separately if clients need field-level results.
@@ -379,7 +389,11 @@ first page. Verify that an unexpanded workspace input restores, clearing
 search restores the previous folds and a changed schema cannot retarget a
 watch.
 
-For the unified Browser, use a counting daemon fixture to check that navigation,
-including parameter expansion and type-ahead, produces zero target reads.
-Test the PI edit and cancel flow, duplicate-path automation, a console-only
-session, keyboard focus, disconnect and both theme variants.
+For the Browser, the [counting fixture](../crates/verlet-desktop/src/tests/browser.rs)
+checks that navigation, including parameter rows and type-ahead, makes zero
+provider calls and that **Edit** makes one. Further tests cover the PI edit and
+cancel flow, duplicate-path automation, a console-only session, keyboard
+focus, disconnect and both theme variants. The
+[peripheral tests](../crates/verlet-desktop/src/tests/peripherals.rs) check
+that expanding, searching and selecting chip resources makes zero provider
+calls and leaves running watches alone.

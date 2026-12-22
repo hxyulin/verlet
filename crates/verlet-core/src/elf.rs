@@ -25,6 +25,7 @@ mod firmware;
 pub use firmware::{FirmwareCapability, FirmwareRead, Mirror, SignalSource};
 mod layout;
 mod names;
+mod stm32;
 mod storage;
 mod tags;
 #[cfg(test)]
@@ -307,6 +308,7 @@ pub struct ElfIndex {
     debug: DebugInfo,
     roots: Vec<Symbol>,
     firmware: Result<Vec<FirmwareCapability>, String>,
+    stm32: crate::stm32::Associations,
     definitions: HashMap<Definition, usize>,
     qualified: HashMap<String, Vec<usize>>,
     linkage: HashMap<Vec<u8>, Vec<usize>>,
@@ -420,6 +422,7 @@ impl ElfIndex {
             debug,
             roots,
             firmware: Ok(Vec::new()),
+            stm32: Default::default(),
             definitions: HashMap::new(),
             qualified: HashMap::new(),
             linkage: HashMap::new(),
@@ -451,6 +454,7 @@ impl ElfIndex {
         }
         // Raw DWARF browsing remains independent of SDK metadata.
         index.firmware = firmware::load(&file, &index).map_err(|e| e.to_string());
+        index.stm32 = stm32::load(&file, &index);
         Ok(index)
     }
 

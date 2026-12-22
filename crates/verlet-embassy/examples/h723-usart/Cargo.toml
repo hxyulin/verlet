@@ -25,7 +25,7 @@ embedded-io-async = "0.7.0"
 panic-halt = "1"
 static_cell = "2.1"
 verlet-embassy = { path = "../..", features = ["macros"] }
-verlet-firmware = { path = "../../../verlet-firmware" }
+verlet-firmware = { path = "../../../verlet-firmware", features = ["stm32"] }
 
 [profile.release]
 codegen-units = 1

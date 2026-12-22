@@ -1,7 +1,7 @@
-//! The Signals browser and the slot table over a catalog with colliding
+//! The Browser rows and the slot table over a catalog with colliding
 //! paths and arrays far larger than one page. Every source counts its calls.
 use super::*;
-use crate::browse::{Item, MORE};
+use crate::browse::{Filter, Item, MORE};
 use rxui::{Key, TreeCommand};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verlet_core::{
@@ -138,13 +138,14 @@ fn row_at(tab: &Tab, at: &NodeRef) -> Key {
 }
 
 /// What a pointer or key does: propose, accept, then settle.
-fn command(tab: &mut Tab, command: TreeCommand) {
+pub(crate) fn command(tab: &mut Tab, command: TreeCommand) {
+    let before = tab.browse.row();
     let state = &mut tab.browse.state;
     let proposal = state
         .propose(command, Default::default(), 1, Duration::ZERO)
         .expect("visible row");
     assert!(state.apply(&proposal));
-    tab.settle_tree();
+    tab.settle_tree(before.as_ref());
 }
 
 fn fold(tab: &mut Tab, label: &str, open: bool) {
@@ -224,10 +225,6 @@ fn colliding_paths_keep_a_row_and_a_slot_per_declaration() {
         // A scalar with a declaration below it is a signal and a branch.
         let gate = row(&tab, "gate");
         assert!(tab.browse.state.data().node(&gate).unwrap().branch);
-        assert!(matches!(
-            tab.browse.item(&gate),
-            Some(Item::Node { ty: Some(ty), .. }) if ty == "u64"
-        ));
         click(&mut tab, "gate");
         assert_eq!(selected_path(&tab), Some("gate"));
         click(&mut tab, "level");
@@ -343,7 +340,7 @@ fn search_continues_after_two_hundred_matches_without_reading_the_device() {
         .collect();
     let bank = Descriptor::record("Bank", fields);
     let mut tab = tab(&runtime, target(&reads, vec![("bank", "bank", bank)]));
-    tab.filter("counter".into());
+    tab.narrow("counter".into(), Filter::All);
     let rows = labels(&tab);
     assert_eq!(rows.len(), 1 + HITS + 1);
     assert_eq!(rows.last().unwrap(), MORE);
@@ -361,7 +358,6 @@ fn arrays_open_one_page_per_request() {
     // Records start open. No array lists an element until asked.
     assert!(labels(&tab).iter().any(|l| l == "current"));
     assert_eq!(elements(&tab), 0);
-    assert_eq!(tab.work.signal_count(), 7 + SAMPLES + 2 * MOTORS);
 
     fold(&mut tab, "samples", true);
     assert_eq!(elements(&tab), ARRAY_PAGE);
@@ -415,15 +411,15 @@ fn search_reaches_fields_that_no_branch_shows() {
     let before = labels(&tab);
 
     // A complete index names one element far outside the first page.
-    tab.filter("samples[70000]".into());
+    tab.narrow("samples[70000]".into(), Filter::All);
     assert_eq!(labels(&tab), ["wave", "samples", "[70000]"]);
     assert_eq!(selected_path(&tab), Some("wave.samples[70000]"));
-    tab.filter("MOTORS[150].pid.KP".into());
+    tab.narrow("MOTORS[150].pid.KP".into(), Filter::All);
     assert_eq!(selected_path(&tab), Some("bank.motors[150].pid.kp"));
     assert_eq!(labels(&tab), ["bank", "motors", "[150]", "pid", "kp"]);
 
     // Without an index the array stands for the field, with a hint.
-    tab.filter("kp".into());
+    tab.narrow("kp".into(), Filter::All);
     assert_eq!(labels(&tab), ["bank", "motors"]);
     assert_eq!(tab.selected, None);
     let hit = row(&tab, "motors");
@@ -436,7 +432,7 @@ fn search_reaches_fields_that_no_branch_shows() {
     assert_eq!(elements(&tab), ARRAY_PAGE);
 
     // A result inside a closed branch still shows, and a record lists its fields.
-    tab.filter("motor.state".into());
+    tab.narrow("motor.state".into(), Filter::All);
     assert_eq!(
         labels(&tab),
         [
@@ -454,13 +450,13 @@ fn search_reaches_fields_that_no_branch_shows() {
         .unwrap();
     assert_eq!(first.id.as_str(), "motor.state");
 
-    tab.filter("voltage est".into());
+    tab.narrow("voltage est".into(), Filter::All);
     assert_eq!(labels(&tab), ["bus", "voltage"]);
-    tab.filter("samples[100000]".into());
+    tab.narrow("samples[100000]".into(), Filter::All);
     assert!(labels(&tab).is_empty() && tab.selected.is_none());
 
     // Clearing the search restores the folds from before it.
-    tab.filter(String::new());
+    tab.narrow(String::new(), Filter::All);
     assert_eq!(labels(&tab), before);
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }
@@ -569,7 +565,7 @@ fn browsing_never_asks_the_target() {
         click(&mut tab, MORE);
     }
     for query in ["speed", "samples[99999]", "kp", "", "bus"] {
-        tab.filter(query.into());
+        tab.narrow(query.into(), Filter::All);
     }
     click(&mut tab, "voltage · adc.voltage");
     // A flat page for automation or a manual choice stops at its limit.
@@ -630,5 +626,22 @@ fn native_controls_for_paged_signals() {
     assert_eq!(selected.as_deref(), Some("wave.samples[64]"));
     assert_eq!(ui.read(|d| elements(&d.tabs[0])), 2 * ARRAY_PAGE);
     assert!(item(&mut ui, "[64]").is_some());
+    // A search starts at the top. Clearing it returns to the same rows.
+    // Nothing else in this window scrolls.
+    let top = |ui: &mut TestUi<Desk>| {
+        ui.render().unwrap();
+        ui.ui()
+            .semantics()
+            .map(|n| n.scroll_offset[1])
+            .fold(0., f32::max)
+    };
+    let before = top(&mut ui);
+    assert!(before > 0.);
+    assert!(ui.click("search").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("voltage".into()))
+        .unwrap();
+    assert_eq!(top(&mut ui), 0.);
+    key(&mut ui, KeyboardKey::Escape);
+    assert_eq!(top(&mut ui), before);
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }

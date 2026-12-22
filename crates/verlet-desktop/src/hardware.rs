@@ -518,6 +518,14 @@ impl Board {
         })
     }
 
+    /// What the open ELF declares about its peripherals.
+    fn stm32(&self) -> verlet_core::stm32::Associations {
+        self.image
+            .as_ref()
+            .map(|image| image.index.stm32().clone())
+            .unwrap_or_default()
+    }
+
     /// Open the probe in this process, or as a private attachment of the service.
     pub fn attach<'a>(
         &self,
@@ -552,7 +560,7 @@ impl Board {
                 .iter()
                 .filter_map(|c| c.sdk_signal())
                 .collect();
-            Attach::Sdk(self.swd(signals)?)
+            Attach::Sdk(self.swd(signals)?, self.stm32())
         } else {
             let (signals, identity) = memory(entries)?;
             let swd = self.swd(signals)?;
@@ -612,6 +620,13 @@ impl Request {
             .memory()
             .and_then(|m| m.layout_entries(chip.parse()?, self.signals()))
             .map_err(|e| e.to_string())?;
+        // Only the SDK catalog has the IDs that the image refers to. A raw
+        // read can carry the same name for something else.
+        let layout = if matches!(self.action, Action::Firmware) {
+            layout.with_stm32(self.board.stm32())
+        } else {
+            layout
+        };
         if !self.action.watches() {
             return Ok(layout);
         }
@@ -863,7 +878,6 @@ impl Desk {
             self.dismiss_picker();
             if !action.watches() {
                 self.active().show_symbols = false;
-                self.active().parameters.show = matches!(action, Action::EditRam);
             }
         } else {
             if action.watches() && request.items.len() > remaining {
@@ -899,7 +913,12 @@ impl Desk {
         }
         work.board = Some(Arc::new(request.board));
         let mut tab = Tab::from_workspace(work);
-        tab.parameters.show = matches!(request.action, Action::EditRam);
+        if matches!(request.action, Action::EditRam)
+            && let Some(row) = tab.parameters.rows.first()
+        {
+            let at = NodeRef::capability(row.spec.id.clone());
+            tab.show(&at);
+        }
         self.dashboard.offline = None;
         self.media.selected = None;
         self.current = self.tabs.len();
@@ -993,8 +1012,6 @@ impl Desk {
         }
         request.apply(&mut tab.work, &self.pump)?;
         let index = signal_index(&mut tab.work, &request.items[0].id)?;
-        tab.search.clear();
-        tab.browse.search(&tab.work, String::new());
         tab.select(index);
         Ok(())
     }

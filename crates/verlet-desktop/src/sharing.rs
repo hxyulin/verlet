@@ -374,7 +374,9 @@ mod tests {
                         .control(
                             other,
                             Command::Watch {
-                                path: mode.path.clone(),
+                                path: Some(mode.path.clone()),
+                                capability: None,
+                                select: vec![],
                                 rate_hz: 100,
                                 binding: Some("telemetry".into()),
                             },

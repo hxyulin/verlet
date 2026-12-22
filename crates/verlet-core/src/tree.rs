@@ -719,6 +719,17 @@ impl Tree {
     /// - A session action matches by its display path, such as
     ///   `Session.read_rtt_up`.
     pub fn search(&self, query: &str, range: Range<usize>) -> Page {
+        self.search_where(query, range, |_| true)
+    }
+
+    /// Like [`Self::search`], counting only the matches that `accept` keeps.
+    /// The range pages those, so a filter never leaves a page short.
+    pub fn search_where(
+        &self,
+        query: &str,
+        range: Range<usize>,
+        accept: impl Fn(&NodeRef) -> bool,
+    ) -> Page {
         let terms = terms(query);
         let mut pager = Pager::new(range);
         if terms.is_empty() {
@@ -730,10 +741,13 @@ impl Tree {
             for &entry in &self.paths[index].declarations {
                 let entry = &self.entries[entry];
                 Walk::new(entry, &terms).run(&mut |select, _| {
-                    pager.push(|| NodeRef::Value {
+                    let at = NodeRef::Value {
                         capability: entry.capability.id.clone(),
                         select,
-                    });
+                    };
+                    if accept(&at) {
+                        pager.push(|| at);
+                    }
                     !pager.done()
                 });
                 if pager.done() {
@@ -744,7 +758,10 @@ impl Tree {
         }
         for action in &self.actions {
             let key = ActionKey::of(action);
-            let matches = |key| contains_all(&action_path(action, key).to_lowercase(), &terms);
+            let matches = |key| {
+                contains_all(&action_path(action, key).to_lowercase(), &terms)
+                    && accept(&NodeRef::Action(key))
+            };
             if matches(key) {
                 pager.push(|| NodeRef::Action(key));
             } else if let SessionAction::ReadRttUp(rtt) = action {
@@ -1619,6 +1636,27 @@ mod tests {
         // The top level pages like any other list.
         let page = tree.children(None, 1..2);
         assert_eq!((page.items, page.more), (vec![at("short", &[])], true));
+    }
+
+    #[test]
+    fn a_filtered_search_pages_only_the_rows_it_keeps() {
+        let names: Vec<_> = (0..6).map(|i| format!("zone{i}.temp")).collect();
+        let catalog: Vec<_> = names.iter().map(|n| signal(n, n, float())).collect();
+        let tree = tree(&catalog);
+        let even = |at: &NodeRef| {
+            let NodeRef::Value { capability, .. } = at else {
+                return false;
+            };
+            ["zone0", "zone2", "zone4"]
+                .iter()
+                .any(|z| capability.as_str().starts_with(z))
+        };
+        let first = tree.search_where("temp", 0..2, even);
+        assert_eq!(first.items, [at("zone0.temp", &[]), at("zone2.temp", &[])]);
+        assert!(first.more);
+        let last = tree.search_where("temp", 2..4, even);
+        assert_eq!(last.items, [at("zone4.temp", &[])]);
+        assert!(!last.more);
     }
 
     #[test]

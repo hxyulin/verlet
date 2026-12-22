@@ -26,6 +26,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
+use verlet_core::stm32::{Associations, Problem};
 use verlet_core::{
     Binding, BindingId, Capability, CapabilityId, Client, ClockSource, Error, Reading, Receive,
     Runtime, RuntimeError, Selector, TargetId, WatchOptions,
@@ -370,12 +371,14 @@ enum CliError {
     AmbiguousTarget(TargetId),
     Arguments(&'static str),
     /// Declared operations that `capabilities --check` found unusable.
-    Check(Vec<Unusable>),
+    Check(Vec<Unusable>, Vec<Problem>),
     Io(io::Error),
 }
 
-fn check_message(rows: &[Unusable]) -> &'static str {
-    if rows.is_empty() {
+fn check_message(rows: &[Unusable], problems: &[Problem]) -> &'static str {
+    if rows.is_empty() && !problems.is_empty() {
+        "peripheral declarations that this image or chip does not support"
+    } else if rows.is_empty() {
         "no capabilities found. For SDK firmware, check that the linker kept the .verlet section"
     } else {
         "declared operations without an available binding"
@@ -422,7 +425,7 @@ impl CliError {
             Self::Stopped(_) => "unknown_session",
             Self::AmbiguousTarget(_) => "ambiguous_target",
             Self::Arguments(_) => "invalid_arguments",
-            Self::Check(_) => "check_failed",
+            Self::Check(..) => "check_failed",
             Self::Io(_) => "io_error",
         }
     }
@@ -444,8 +447,8 @@ impl fmt::Display for CliError {
             Self::Stopped(reason) => f.write_str(reason),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
-            Self::Check(rows) => {
-                f.write_str(check_message(rows))?;
+            Self::Check(rows, problems) => {
+                f.write_str(check_message(rows, problems))?;
                 for row in rows {
                     write!(f, "\n  {} {}: {}", row.id, row.operation, row.status())?;
                     if let Some(reason) = row.reason() {
@@ -454,6 +457,9 @@ impl fmt::Display for CliError {
                 }
                 if rows.iter().any(|row| row.binding.is_none()) {
                     write!(f, "\n{UNBOUND_ADVICE}")?;
+                }
+                for problem in problems {
+                    write!(f, "\n  {problem}")?;
                 }
                 Ok(())
             }
@@ -564,9 +570,9 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         #[cfg(not(any(feature = "mock", test)))]
         let mock = false;
         if mock || cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
-            return Err(CliError::Arguments(peripherals::ONLY_CHIP));
+            return Err(CliError::Arguments(peripherals::OFFLINE));
         }
-        args.run(cli.hardware.only_chip()?, out)?;
+        args.run(&cli.hardware, out)?;
         return Ok(out.flush()?);
     }
     if let Command::Trace(args) = &cli.command {
@@ -868,8 +874,8 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
                             "candidates": rows,
                         })
                     );
-                } else if let CliError::Check(rows) = &error {
-                    let message = check_message(rows);
+                } else if let CliError::Check(rows, problems) = &error {
+                    let message = check_message(rows, problems);
                     let rows: Vec<_> = rows
                         .iter()
                         .map(|row| {
@@ -883,11 +889,12 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
                             entry
                         })
                         .collect();
-                    let _ = writeln!(
-                        stderr,
-                        "{}",
-                        json!({"code": error.code(), "message": message, "operations": rows})
-                    );
+                    let mut row =
+                        json!({"code": error.code(), "message": message, "operations": rows});
+                    if !problems.is_empty() {
+                        row["associations"] = peripherals::problems(problems);
+                    }
+                    let _ = writeln!(stderr, "{row}");
                 } else {
                     print_json_error(stderr, error.code(), &error.to_string());
                 }
@@ -951,9 +958,10 @@ fn capabilities(
     }
 }
 
-/// Requires an available binding for every declared operation. Call after
-/// printing, so the listing is the same with and without `--check`.
-fn check(entries: &[(&Capability, &[Binding])]) -> Result<(), CliError> {
+/// Requires an available binding for every declared operation, and no problem
+/// with the peripherals the firmware declares. Call after printing, so the
+/// listing is the same with and without `--check`.
+fn check(entries: &[(&Capability, &[Binding])], stm32: &Associations) -> Result<(), CliError> {
     let mut rows = Vec::new();
     for &(capability, bindings) in entries {
         for signature in &capability.operations {
@@ -973,10 +981,10 @@ fn check(entries: &[(&Capability, &[Binding])]) -> Result<(), CliError> {
             }
         }
     }
-    if !entries.is_empty() && rows.is_empty() {
+    if !entries.is_empty() && rows.is_empty() && stm32.problems().is_empty() {
         Ok(())
     } else {
-        Err(CliError::Check(rows))
+        Err(CliError::Check(rows, stm32.problems().to_vec()))
     }
 }
 
@@ -1059,7 +1067,9 @@ fn run_live(
             let entries = session.discovery().collect::<Vec<_>>();
             capabilities(out, &session.target().id, &entries, *json)?;
             if *check {
-                self::check(&entries)?;
+                let (_, stm32) =
+                    peripherals::describe(session.stm32().cloned().unwrap_or_default())?;
+                self::check(&entries, &stm32)?;
             }
         }
         Command::Read {
@@ -1349,7 +1359,8 @@ mod tests {
                 Availability::Unsupported("no handler".into()),
             ),
         ];
-        let Err(CliError::Check(rows)) = check(&[(&capability, &bindings)]) else {
+        let none = Associations::default();
+        let Err(CliError::Check(rows, _)) = check(&[(&capability, &bindings)], &none) else {
             panic!("expected a failed check")
         };
         let rows: Vec<_> = rows.into_iter().map(|r| (r.operation, r.binding)).collect();
@@ -1360,16 +1371,16 @@ mod tests {
                 (Operation::Write, Some(blocked())),
             ]
         );
-        assert!(check(&[(&capability, &bindings[1..2])]).is_err());
+        assert!(check(&[(&capability, &bindings[1..2])], &none).is_err());
         let all = [
             route("rtt", Operation::Read, Availability::Available),
             route("rtt", Operation::Subscribe, Availability::Available),
             route("rtt", Operation::Write, Availability::Available),
         ];
-        assert!(check(&[(&capability, &all)]).is_ok());
+        assert!(check(&[(&capability, &all)], &none).is_ok());
 
         let mut err = Vec::new();
-        let status = finish(check(&[(&capability, &[])]), false, &mut err);
+        let status = finish(check(&[(&capability, &[])], &none), false, &mut err);
         assert_eq!(status, ExitCode::FAILURE);
         let text = String::from_utf8(err).unwrap();
         assert!(text.starts_with("error: declared operations without an available binding\n"));

@@ -5020,6 +5020,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_parser",
+ "verlet-chip",
  "verlet-core",
  "verlet-daemon",
  "verlet-embassy",

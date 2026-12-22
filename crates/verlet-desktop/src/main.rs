@@ -12,6 +12,7 @@ mod measure;
 mod media;
 mod model;
 mod parameters;
+mod peripherals;
 mod plot;
 mod reader;
 mod reference;
@@ -27,13 +28,17 @@ mod trigger;
 mod view;
 mod workspace;
 
+use browse::{At, Filter};
 use model::{Index, MAX_ROWS, Workspace};
 use reader::Pump;
 use rxui::{
     Application, ApplicationError, Context, Entity, FocusHandle, ScrollHandle, Task, WindowOptions,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
-use verlet_core::{BindingId, Runtime, WatchOptions};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use verlet_core::{
+    BindingId, Runtime, WatchOptions,
+    tree::{ActionKey, NodeRef},
+};
 
 /// Mode 2 becomes 3 while no frame arrives.
 #[cfg(any(feature = "mock", test))]
@@ -123,7 +128,11 @@ struct Tab {
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
     console: Option<console::Console>,
-    map: actions::Map,
+    tree_focus: FocusHandle,
+    details_focus: FocusHandle,
+    /// Where the unsearched list of each filter was scrolled, with the row
+    /// chosen then.
+    places: HashMap<Filter, ([f32; 2], Option<At>)>,
 }
 
 impl Tab {
@@ -146,11 +155,6 @@ impl Tab {
             .document
             .dock
             .set_console(console.is_some(), !work.has_signals());
-        // A session without signals still has a console or diagnostics.
-        let map = actions::Map {
-            show: !work.has_signals(),
-            selected: None,
-        };
         let mut tab = Self {
             parameters: parameters::Panel::new(&work.session),
             symbols: None,
@@ -170,28 +174,49 @@ impl Tab {
             error: None,
             tasks: None,
             console,
-            map,
+            tree_focus: FocusHandle::new(),
+            details_focus: FocusHandle::new(),
+            places: HashMap::new(),
         };
         if let Some(row) = tab.work.rows.first() {
             tab.select(row.node);
+        } else if !tab.work.has_signals()
+            && let Some(console) = tab
+                .work
+                .tree_index()
+                .actions()
+                .iter()
+                .map(ActionKey::of)
+                .find(|key| actions::Entry::from(*key) == actions::Entry::Console)
+        {
+            // A session without signals still has a console.
+            tab.show(&NodeRef::Action(console));
         }
         tab
     }
 
-    /// Shows a slot's row in the tree, opening the branches above it.
-    fn highlight(&mut self, index: Index) {
-        let at = self.work.nodes[index].at.clone();
-        self.browse.reveal(&self.work, &at);
+    /// Selects a row and opens the branches above it. A search or filter
+    /// that hides the row is cleared.
+    fn show(&mut self, at: &NodeRef) {
+        self.browse.reveal(&self.work, at);
+        if self.browse.selected() != Some(at) {
+            self.search.clear();
+            self.browse
+                .narrow(&self.work, String::new(), Filter::default());
+        }
+        self.follow_selection();
     }
 
     fn select(&mut self, index: Index) {
-        self.highlight(index);
+        let at = self.work.nodes[index].at.clone();
+        self.show(&at);
         self.inspect(Some(index));
     }
 
     /// Adopts a new discovery snapshot without renumbering any slot.
     fn refresh_catalog(&mut self) {
         let lineage = self.browse.lineage(&self.work);
+        self.places.clear();
         self.work.refresh_catalog();
         self.browse.refresh(&self.work, &lineage);
         // The tree moved off a row that the catalog dropped. Follow it.
@@ -204,11 +229,22 @@ impl Tab {
     }
 
     /// Adopts a fold, a page request or a selection that the tree accepted.
-    /// Selecting a scalar gives it a slot. Other rows have none.
-    fn settle_tree(&mut self) {
-        let selected = self.browse.settle(&self.work);
-        let slot = selected.and_then(|at| self.work.ensure_signal(&at));
-        self.inspect(slot);
+    fn settle_tree(&mut self, before: Option<&At>) {
+        self.browse.settle(&self.work, before);
+        self.follow_selection();
+    }
+
+    /// Points the details at the selected row. Selecting a scalar gives it a
+    /// slot. Other rows have none. This never asks the target.
+    fn follow_selection(&mut self) {
+        let slot = self
+            .browse
+            .subject(&self.work)
+            .and_then(|at| self.work.ensure_signal(&at));
+        // A fold keeps the row, its pending read and its unsaved rate.
+        if slot.is_none() || slot != self.selected {
+            self.inspect(slot);
+        }
     }
 
     fn inspect(&mut self, index: Option<Index>) {
@@ -227,19 +263,21 @@ impl Tab {
         self.route = row.and_then(|r| r.options.binding.clone());
     }
 
-    fn filter(&mut self, text: String) {
+    fn narrow(&mut self, text: String, filter: Filter) {
         self.search = text;
-        self.browse.search(&self.work, self.search.clone());
-        let first = self
-            .browse
-            .visible()
-            .find(|at| self.work.signal_at(at).is_some())
-            .cloned();
-        if let Some(index) = first.and_then(|at| self.work.ensure_signal(&at)) {
-            self.select(index)
-        } else {
-            self.inspect(None)
-        }
+        self.browse.narrow(&self.work, self.search.clone(), filter);
+        self.follow_selection();
+    }
+
+    /// The editor row of the declaration that owns a value.
+    fn parameter_at(&self, at: &NodeRef) -> Option<usize> {
+        let NodeRef::Value { capability, .. } = at else {
+            return None;
+        };
+        self.parameters
+            .rows
+            .iter()
+            .position(|r| r.spec.id == *capability)
     }
 }
 
@@ -334,6 +372,11 @@ impl Desk {
             for row in &mut tab.work.rows {
                 row.refresh();
             }
+            if tab.work.sync_actions() {
+                let lineage = tab.browse.lineage(&tab.work);
+                tab.browse.refresh(&tab.work, &lineage);
+                tab.follow_selection();
+            }
             if tab.connected
                 && tab.work.board.is_some()
                 && tab.work.rows.iter().any(|r| r.failure.is_some())
@@ -365,6 +408,7 @@ impl Desk {
     fn watch(&mut self, index: Index, plot: bool) {
         let available = self.count() < MAX_ROWS;
         let tab = &mut self.tabs[self.current];
+        tab.browse.choose();
         let result = (|| {
             if !available && tab.work.row(index).is_none() {
                 return Err(format!("Remove a row first (limit {MAX_ROWS})"));
@@ -392,6 +436,7 @@ impl Desk {
 
     fn read(&mut self, index: Index, cx: &mut Context<'_, Self>) {
         let tab = self.active();
+        tab.browse.choose();
         let Some(signal) = &tab.work.nodes[index].signal else {
             return;
         };
@@ -441,7 +486,7 @@ impl Desk {
                 let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
                 runtime.client().open(id).map_err(|e| e.to_string())
             },
-            move |app, outcome, cx| {
+            move |app, outcome, _| {
                 app.opening = None;
                 let result =
                     outcome
@@ -466,8 +511,8 @@ impl Desk {
                         app.current = app.tabs.len();
                         app.tabs.push(tab);
                         if tuning {
-                            app.active().parameters.show = true;
-                            app.read_parameter(0, cx);
+                            let gains = "motor.config".parse().expect("demo ID");
+                            app.active().show(&NodeRef::capability(gains));
                         }
                     }
                     Err(error) => app.error = Some(error),

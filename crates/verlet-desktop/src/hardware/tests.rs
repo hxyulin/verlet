@@ -1,12 +1,13 @@
 use super::*;
 use crate::{
     actions::Entry,
+    browse::Filter,
     media::{Job, Playback},
     reader::Pump,
     tests::until,
 };
 use std::time::Duration;
-use verlet_core::{Value, WatchEvent};
+use verlet_core::{Value, WatchEvent, tree::ActionKey};
 
 fn setup() -> Setup {
     let mut s = Setup {
@@ -881,7 +882,8 @@ fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
             .unwrap()
             .value
     };
-    assert!(ui.click("param-0").unwrap());
+    // The new parameter is selected. Only Edit reads the RAM.
+    assert!(ui.click("param-edit").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
     assert!(ui.click("param-0-0").unwrap());
@@ -932,6 +934,20 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
     assert_eq!(session.read(&id).unwrap().value, Value::F32(0.0));
 }
 
+/// Selects a parameter's row, then asks for its editor.
+fn edit_parameter(ui: &mut rxui::TestUi<Desk>, index: usize) {
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, _| {
+            let tab = desk.active();
+            let at = NodeRef::capability(tab.parameters.rows[index].spec.id.clone());
+            tab.show(&at);
+        })
+    });
+    ui.render().unwrap();
+    assert!(ui.click("param-edit").unwrap());
+}
+
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_sdk_limits_constrain_drafts_before_apply() {
@@ -956,8 +972,7 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
-    assert!(ui.click("parameters").unwrap());
-    assert!(ui.click("param-0").unwrap());
+    edit_parameter(&mut ui, 0);
     finish(&mut ui);
     ui.render().unwrap();
     let gain = ui.semantics("param-0-0").unwrap().unwrap();
@@ -971,7 +986,7 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
             disabled
         );
     }
-    assert!(ui.click("param-1").unwrap());
+    edit_parameter(&mut ui, 1);
     finish(&mut ui);
     ui.render().unwrap();
     // A zeroed simulated probe has an invalid direction. Do not coerce it.
@@ -1022,7 +1037,7 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
         )
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
-    for key in ["parameters", "parameter-sets", "set-review"] {
+    for key in ["parameter-sets", "set-review"] {
         ui.render().unwrap();
         assert!(ui.click(key).unwrap(), "{key}");
         finish(&mut ui);
@@ -1248,12 +1263,12 @@ fn rtt_local_console_decodes_defmt_and_replays_hex_on_restart() {
     );
 }
 
+const CONSOLE: NodeRef = NodeRef::Action(ActionKey::RttUp { channel: None });
+
 fn console_row(desk: &mut Desk) -> String {
     let tab = desk.active();
     let actions = tab.work.session.actions();
-    let rows = tab.session_map(&actions);
-    let row = rows.iter().find(|r| r.entry == Entry::Console).unwrap();
-    row.summary.clone()
+    tab.session_summary(Entry::Console, &actions).text
 }
 
 #[cfg(unix)]
@@ -1288,8 +1303,20 @@ fn with_serial_console(test: impl FnOnce(Desk, verlet_daemon::Session, &mut seri
 fn serial_console_joins_a_running_capture_and_stop_only_stops_the_view() {
     use std::io::Write as _;
     with_serial_console(|mut desk, peer, cable| {
-        assert_eq!(console_row(&mut desk), "Serial · ready");
+        assert_eq!(console_row(&mut desk), "ready");
         assert!(desk.active().work.nodes.is_empty());
+        // A console-only session opens on its console and starts nothing.
+        let serial = NodeRef::Action(ActionKey::Serial);
+        assert_eq!(desk.active().browse.selected(), Some(&serial));
+        assert!(!desk.active().console.as_ref().unwrap().running());
+        for filter in [Filter::Signals, Filter::Parameters] {
+            desk.active().narrow(String::new(), filter);
+            assert!(desk.active().browse.state.rows().is_empty());
+        }
+        for filter in [Filter::Session, Filter::All] {
+            desk.active().narrow(String::new(), filter);
+            assert_eq!(desk.active().browse.selected(), Some(&serial));
+        }
         assert_eq!(peer.trace().err().unwrap().code(), "trace_unsupported");
         cable.write_all(b"hello\n").unwrap();
         desk.toggle_console();
@@ -1331,8 +1358,9 @@ fn native_raw_serial_console() {
         ui.painter_mut().fonts_mut().load_system_fonts();
         ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
         ui.render().unwrap();
-        assert!(ui.element("map-tasks").unwrap().is_none());
-        assert!(ui.click("map-console").unwrap());
+        // The console is the only thing here, so it starts selected.
+        let serial = NodeRef::Action(ActionKey::Serial);
+        assert!(ui.read(|d| d.tabs[0].browse.selected() == Some(&serial)));
         assert!(ui.element("rtt-channel").unwrap().is_none());
         let bytes = b"boot complete\r\nready\r\n";
         cable.write_all(bytes).unwrap();
@@ -1373,8 +1401,11 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
     for _ in 0..50 {
         let tab = desk.active();
         let actions = tab.work.session.actions();
-        for row in tab.session_map(&actions) {
-            tab.session_detail(row.entry, &actions);
+        for action in tab.work.tree_index().actions().to_vec() {
+            let key = ActionKey::of(&action);
+            tab.show(&NodeRef::Action(key));
+            tab.session_summary(key.into(), &actions);
+            tab.session_detail(key.into(), &actions);
         }
         let access = actions.rtt().unwrap();
         // Any look at the control block would have recorded its header.
@@ -1384,7 +1415,7 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
         assert_eq!(console.readiness(&actions), Availability::Unknown);
         assert_eq!(console.control(true, &actions), Control::Start);
     }
-    assert_eq!(console_row(&mut desk), "RTT up · unchecked");
+    assert_eq!(console_row(&mut desk), "unchecked");
     let seen = desk.active().work.rows[0].live.total;
     until(&mut desk, |w| w.rows[0].live.total >= seen + 3);
     assert!(offsets(&mut desk).iter().all(|v| *v == Value::U32(0)));
@@ -1401,15 +1432,14 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
     assert_eq!(access.up_count(), Some(2));
     assert_eq!(access.channel_availability(0), Availability::Available);
     assert_eq!(access.channel_availability(1), Availability::Unknown);
-    assert_eq!(console_row(&mut desk), "RTT up · reading");
+    assert_eq!(console_row(&mut desk), "reading");
 
-    // A refresh and a change of Browser mode leave the reader alone.
+    // A refresh and a change of filter leave the reader alone.
     desk.refresh();
     let tab = desk.active();
-    tab.map.show = true;
+    tab.narrow(String::new(), Filter::Session);
     tab.open_entry(Entry::Console);
-    tab.open_entry(Entry::Signals);
-    assert!(!tab.map.show);
+    tab.narrow(String::new(), Filter::Signals);
     assert!(tab.work.charts.document.dock.visible(Panel::Console));
     let console = tab.console.as_ref().unwrap();
     assert!(console.running());
@@ -1421,7 +1451,7 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
     desk.toggle_console();
     wait_console(&mut desk, |c| !c.running());
     desk.active().console.as_mut().unwrap().channel = "2".into();
-    assert_eq!(console_row(&mut desk), "RTT up · blocked");
+    assert_eq!(console_row(&mut desk), "blocked");
     desk.toggle_console();
     let console = desk.active().console.as_mut().unwrap();
     assert!(!console.running());
@@ -1430,7 +1460,7 @@ fn session_map_reads_no_ram_and_reader_state_survives_a_refresh() {
         Some("The firmware has RTT up channels 0 to 1")
     );
     console.channel = "1".into();
-    assert_eq!(console_row(&mut desk), "RTT up · unchecked");
+    assert_eq!(console_row(&mut desk), "unchecked");
 }
 
 #[test]
@@ -1447,9 +1477,9 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
-        // A console-only session opens its Browser on the map.
-        assert!(desk.active().map.show);
-        assert_eq!(console_row(&mut desk), "RTT up · unchecked");
+        // A console-only session opens its Browser on the console.
+        assert_eq!(desk.active().browse.selected(), Some(&CONSOLE));
+        assert_eq!(console_row(&mut desk), "unchecked");
         let actions = desk.active().work.session.actions();
         assert_eq!(actions.rtt().unwrap().up_count(), None);
         assert!(actions.has(Entry::Probe) && !actions.has(Entry::Tasks));
@@ -1474,7 +1504,7 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
         let console = desk.active().console.as_ref().unwrap();
         assert!(!console.running() && console.bytes == 0);
         desk.disconnect(SessionId::Service(attached.id));
-        assert_eq!(console_row(&mut desk), "RTT up · blocked");
+        assert_eq!(console_row(&mut desk), "blocked");
     });
 }
 
@@ -1537,50 +1567,43 @@ fn native_rtt_console() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_session_map() {
     use crate::docking::Panel;
-    use rxui::{Checked, TestUi, drawing::GraphicsContext};
+    use rxui::{TestUi, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1180, 780];
     let mut ui = TestUi::new(&graphics, size, rtt_desk("rtt-map-render")).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
-    let label = |ui: &mut TestUi<Desk>, key: &str| {
-        let node = ui.semantics(key.to_owned()).unwrap().unwrap();
-        node.label.unwrap().to_owned()
+    let console = crate::browse::key(&CONSOLE);
+    let probe = crate::browse::key(&NodeRef::Action(ActionKey::Probe));
+    // What a screen reader finds inside a row: its title, then its state.
+    let texts = |ui: &mut TestUi<Desk>, key: &rxui::Key| {
+        let row = ui.semantics(key.clone()).unwrap().unwrap().id;
+        crate::tests::row_texts(ui, row)
     };
 
-    // No signal is declared, so the Browser opens on the map.
-    assert_eq!(label(&mut ui, "map-signals"), "Signals, None declared");
-    assert_eq!(label(&mut ui, "map-console"), "Console, RTT up · unchecked");
-    assert!(label(&mut ui, "map-probe").starts_with("Probe, MEM-AP"));
+    // No signal is declared, so the Browser opens on the console.
+    assert_eq!(texts(&mut ui, &console), ["RTT console", "unchecked"]);
+    assert_eq!(texts(&mut ui, &probe)[0], "Probe");
     // An SWD attachment has no serial task reader and no link.
-    assert!(ui.element("map-tasks").unwrap().is_none());
-    assert!(ui.element("map-link").unwrap().is_none());
+    ui.read(|d| {
+        let keys: Vec<_> = d.tabs[0]
+            .work
+            .tree_index()
+            .actions()
+            .iter()
+            .map(ActionKey::of)
+            .collect();
+        assert!(!keys.contains(&ActionKey::TaskTrace) && !keys.contains(&ActionKey::Link));
+        assert_eq!(d.tabs[0].browse.selected(), Some(&CONSOLE));
+        // Closed Peripherals of the H723, then Session and its actions.
+        assert_eq!(d.tabs[0].browse.state.rows().len(), 2 + keys.len());
+    });
     assert!(ui.element("tasks-toggle").unwrap().is_none());
-    let pane = ui.element("session-map-rows").unwrap().unwrap().bounds;
-    let row = ui.element("map-console").unwrap().unwrap().bounds;
-    assert!(
-        row.x >= pane.x && row.x + row.width <= pane.x + pane.width && row.height <= 26.,
-        "{row:?} in {pane:?}"
-    );
-
-    assert!(ui.click("map-console").unwrap());
     crate::tests::frame(&mut ui, "session-map", size);
-    let console = ui.semantics("map-console").unwrap().unwrap();
-    assert_eq!(console.checked, Some(Checked::True));
-    assert_eq!(console.expanded, Some(true));
-    let row = ui.element("map-console").unwrap().unwrap().bounds;
-    let detail = ui.element("session-map-detail").unwrap().unwrap().bounds;
-    let probe = ui.element("map-probe").unwrap().unwrap().bounds;
-    assert!((detail.y - row.y - row.height).abs() <= 1.);
-    assert!(detail.y + detail.height <= probe.y);
-    assert!(ui.click("map-console").unwrap());
-    assert!(ui.element("session-map-detail").unwrap().is_none());
-    assert_eq!(
-        ui.semantics("map-console").unwrap().unwrap().expanded,
-        Some(false)
-    );
-    assert!(ui.click("map-console").unwrap());
+    let row = ui.element(console.clone()).unwrap().unwrap().bounds;
+    let detail = ui.element("details").unwrap().unwrap().bounds;
+    assert!(row.height <= 24. && row.y + row.height <= detail.y);
     assert!(ui.element("session-map-reason").unwrap().is_none());
     // The console already has the pane. The row offers it once it is hidden.
     assert!(ui.element("session-map-open").unwrap().is_none());
@@ -1602,7 +1625,7 @@ fn native_session_map() {
     ui.runtime()
         .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
     ui.render().unwrap();
-    assert_eq!(label(&mut ui, "map-console"), "Console, RTT up · reading");
+    assert_eq!(texts(&mut ui, &console), ["RTT console", "reading"]);
     crate::tests::frame(&mut ui, "session-map-reading", size);
 
     // The first read saw two channels. Index 2 now explains itself.
@@ -1618,7 +1641,7 @@ fn native_session_map() {
     let start = ui.semantics("rtt-start").unwrap().unwrap();
     assert!(start.disabled);
     assert_eq!(start.description, Some(reason));
-    assert_eq!(label(&mut ui, "map-console"), "Console, RTT up · blocked");
+    assert_eq!(texts(&mut ui, &console), ["RTT console", "blocked"]);
     assert!(ui.element("session-map-reason").unwrap().is_some());
     ui.parts().1.set_theme(crate::view::themes().light).unwrap();
     crate::tests::frame(&mut ui, "session-map-light", size);
@@ -1627,24 +1650,13 @@ fn native_session_map() {
     assert!(ui.read(|d| !d.tabs[0].console.as_ref().unwrap().running()));
 
     // The probe row leads to the transfer counters.
-    assert!(ui.click("map-probe").unwrap());
+    assert!(ui.click(probe).unwrap());
     assert!(ui.element("probe-details").unwrap().is_none());
     assert!(ui.click("session-map-open").unwrap());
     assert!(ui.element("probe-details").unwrap().is_some());
     crate::tests::frame(&mut ui, "session-map-probe", size);
     assert!(ui.click("probe-diagnostics").unwrap());
     assert!(ui.element("probe-details").unwrap().is_none());
-
-    // The icon leaves the map and returns to it.
-    assert!(ui.click("session-map").unwrap());
-    assert!(ui.element("map-console").unwrap().is_none());
-    assert!(ui.element("search").unwrap().is_some());
-    assert!(ui.click("session-map").unwrap());
-    assert!(ui.element("map-console").unwrap().is_some());
-    assert_eq!(
-        ui.semantics("session-map").unwrap().unwrap().checked,
-        Some(Checked::True)
-    );
 }
 
 #[test]

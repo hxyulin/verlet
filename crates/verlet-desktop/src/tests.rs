@@ -33,6 +33,37 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
+/// What a screen reader finds inside an element, in order.
+pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: rxui::ElementId) -> Vec<String> {
+    let nodes: Vec<_> = ui
+        .ui()
+        .semantics()
+        .map(|n| {
+            (
+                n.id,
+                n.parent,
+                n.role,
+                n.label.or(n.value).map(str::to_owned),
+            )
+        })
+        .collect();
+    let below = |mut id| {
+        while let Some((_, parent, ..)) = nodes.iter().find(|n| n.0 == id) {
+            match *parent {
+                Some(p) if p == root => return true,
+                Some(p) => id = p,
+                None => return false,
+            }
+        }
+        false
+    };
+    nodes
+        .iter()
+        .filter(|n| n.2 == rxui::SemanticRole::Label && below(n.0))
+        .filter_map(|n| n.3.clone())
+        .collect()
+}
+
 pub(crate) fn finish(ui: &mut TestUi<Desk>) {
     let start = Instant::now();
     while ui.runtime().pending_tasks() > 0 {
@@ -136,6 +167,11 @@ fn native_parameter_edits_are_local_until_apply() {
             .value
     };
     let before = ui.read(gains);
+    // The demo opens on the record. Only Edit reads its baseline.
+    assert!(ui.element("param-0-0").unwrap().is_none());
+    assert!(ui.click("param-edit").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
     assert!(ui.click("param-0-0").unwrap());
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("1.8".into())).unwrap();
@@ -157,8 +193,9 @@ fn native_parameter_edits_are_local_until_apply() {
     assert!(ui.click("param-apply").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(gains), before);
-    assert!(ui.click("param-signals").unwrap());
-    assert!(ui.click("parameters").unwrap());
+    assert!(ui.click("param-discard").unwrap());
+    assert!(ui.element("param-0-0").unwrap().is_none());
+    assert!(ui.element("param-edit").unwrap().is_some());
 }
 
 #[test]
@@ -495,7 +532,7 @@ fn failed_rate_change_keeps_reader_and_a_valid_change_replaces_it() {
 fn search_preserves_selectors_and_exact_counter_values() {
     let mut desk = demo_desk();
     let tab = desk.active();
-    tab.filter("CONFIG.KP".into());
+    tab.narrow("CONFIG.KP".into(), Filter::All);
     let gain = tab.work.nodes[tab.selected.unwrap()]
         .signal
         .as_ref()
@@ -509,9 +546,9 @@ fn search_preserves_selectors_and_exact_counter_values() {
             .value,
         Value::F32(2.)
     );
-    tab.filter("missing".into());
+    tab.narrow("missing".into(), Filter::All);
     assert!(tab.selected.is_none());
-    tab.filter("sim.counter".into());
+    tab.narrow("sim.counter".into(), Filter::All);
     let idx = tab.selected.unwrap();
     desk.watch(idx, true);
     until(&mut desk, |w| w.row(idx).unwrap().live.latest().is_some());
@@ -1175,6 +1212,8 @@ fn native_controls_for_formula_edits() {
 
 mod aligned;
 pub(crate) mod browse;
+mod browser;
+mod peripherals;
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
@@ -1269,7 +1308,7 @@ fn native_controls_for_alignment() {
 fn watch_labels_use_the_whole_catalog_and_keep_original_names() {
     let mut desk = demo_desk();
     let tab = desk.active();
-    tab.filter("motor.state.speed".into());
+    tab.narrow("motor.state.speed".into(), Filter::All);
     for (name, short) in [
         ("motor.state.speed", "state.speed"),
         ("firmware.sim.speed", "sim.speed"),

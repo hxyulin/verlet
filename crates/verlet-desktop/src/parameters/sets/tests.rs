@@ -215,6 +215,9 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
+    assert!(ui.click("param-edit").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
     assert!(ui.click("param-0-0").unwrap());
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("1.8".into())).unwrap();
@@ -648,6 +651,7 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
         "set-pick-motor.config",
         "sets-confirm",
         "sets-close",
+        "param-edit",
         "param-0-0",
     ] {
         click(&mut ui, key);

@@ -30,7 +30,7 @@ channel can use different decoders. The CLI can have the matching ELF while
 the desktop is still asking for it. Neither changes the other reader's map.
 
 Catalog roles are hints. A signal with read and subscribe bindings stays
-one entry even when the UI also shows it under Parameters. A firmware ID
+one entry even when the Browser lists it under both filters. A firmware ID
 such as `console.rtt` cannot collide with a session action. Browser paths
 and shortened symbol names are display labels.
 
@@ -189,8 +189,8 @@ For RTT, `up_count` and `channels` describe observed channels. Look up the
 selected index before acting. A block on the whole route applies to every
 channel.
 
-**Desktop.** Open the [session map](desktop.md#inspect-a-session-map)
-from the Browser. The controls combine the owner's last observation with
+**Desktop.** The [Session branch](desktop.md#inspect-a-session-map)
+of the Browser lists the actions. The controls combine the owner's last observation with
 the selected channel, local decoder and current reader.
 
 **Session MCP.** Read `actions` from `session_status` without paging through
@@ -202,8 +202,8 @@ rules.
 
 ## Scope
 
-The [capability tree proposal](capability-tree.md) describes how clients
-can browse a map, select fields and present actions.
+The [capability tree](capability-tree.md) describes how clients browse a
+map, select fields and present actions.
 
 The map runs on the host and needs no firmware changes. Serial
 transmit, RTT down-channel writes, console recording and SWO remain future work.

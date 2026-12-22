@@ -106,25 +106,12 @@ fn console_start_follows_the_channel_in_the_input() {
 }
 
 #[test]
-fn map_lists_the_catalog_then_the_actions_the_owner_reports() {
+fn session_rows_follow_the_actions_the_owner_reports() {
     let mut desk = crate::tests::demo_desk();
     let tab = desk.active();
-    let entries = |tab: &Tab, actions: &Actions| {
-        tab.session_map(actions)
-            .iter()
-            .map(|r| r.entry)
-            .collect::<Vec<_>>()
-    };
     // A mock target has no attachment to act on.
-    let none = tab.work.session.actions();
-    assert_eq!(none, Actions::default());
-    let catalog = entries(tab, &none);
-    assert_eq!(catalog[0], Entry::Signals);
-    assert!(
-        catalog
-            .iter()
-            .all(|e| matches!(e, Entry::Signals | Entry::Parameters))
-    );
+    assert_eq!(tab.work.session.actions(), Actions::default());
+    assert!(tab.work.tree_index().actions().is_empty());
 
     let all = actions(SessionFacts {
         rtt: Some(RttAccess::disabled()),
@@ -135,44 +122,20 @@ fn map_lists_the_catalog_then_the_actions_the_owner_reports() {
         serial_baud: None,
         closed: false,
     });
-    assert_eq!(
-        entries(tab, &all)[catalog.len()..],
-        [
-            Entry::Console,
-            Entry::Tasks,
-            Entry::Probe,
-            Entry::Link,
-            Entry::Firmware
-        ]
-    );
-    let row = |entry| {
-        tab.session_map(&all)
-            .into_iter()
-            .find(|r| r.entry == entry)
-            .unwrap()
-    };
     // The probe was opened without RTT, so there is no console to open.
+    let console = tab.session_summary(Entry::Console, &all);
     assert_eq!(
-        (
-            row(Entry::Console).summary.as_str(),
-            row(Entry::Console).tone
-        ),
-        ("RTT up · blocked", Tone::Warn)
+        (console.text.as_str(), console.tone),
+        ("blocked", Tone::Warn)
     );
     let console = tab.session_detail(Entry::Console, &all);
     assert!(console.refusal.unwrap().contains("Reattach the probe"));
     assert_eq!(console.open, None);
     // Another client holds the trace. A local session cannot read one anyway.
-    assert_eq!(row(Entry::Tasks).summary, "Blocked");
+    assert_eq!(tab.session_summary(Entry::Tasks, &all).text, "blocked");
     let tasks = tab.session_detail(Entry::Tasks, &all);
     assert!(tasks.refusal.unwrap().contains("Another reader"));
     assert_eq!(tasks.open, None);
-
-    let signals = tab.session_detail(Entry::Signals, &none);
-    assert_eq!(signals.open, Some("Browse signals"));
-    tab.map.show = true;
-    tab.open_entry(Entry::Signals);
-    assert!(!tab.map.show && !tab.parameters.show);
 
     // A closed session keeps its last diagnostics and says they are old.
     tab.connected = false;

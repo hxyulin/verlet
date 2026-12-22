@@ -231,6 +231,20 @@ impl Session {
             Self::Service(s) => Box::new(s.handle.discovery()),
         }
     }
+    /// The chip of a probe session.
+    pub fn chip(&self) -> Option<&str> {
+        match self {
+            Self::Local(s) => s.chip(),
+            Self::Service(s) => s.handle.chip(),
+        }
+    }
+    /// Peripherals of the attached image, as the session owner checked them.
+    pub fn stm32(&self) -> Option<&core::stm32::Associations> {
+        match self {
+            Self::Local(s) => s.stm32(),
+            Self::Service(s) => s.handle.stm32(),
+        }
+    }
     pub fn bindings(&self, id: &CapabilityId) -> &[Binding] {
         self.discovery()
             .find(|(c, _)| c.id == *id)

@@ -217,7 +217,7 @@ impl ServerHandler for Adapter {
             ),
             scoped(
                 SIGNALS,
-                "List live catalog paths and bindings or replay tracks. Use key for plot and formula. Page with next_offset.",
+                "List live catalog signals and bindings or replay tracks. Use capability and select for watch, key for plot and formula. Several signals can share a path. Page with next_offset.",
                 json!({"search":{"type":"string"},"offset":chart}),
                 &[],
             ),
@@ -337,9 +337,13 @@ impl ServerHandler for Adapter {
             ),
             scoped(
                 "desktop_watch",
-                "Start polling or streaming a new catalog path in the selected live tab and plot it. This resumes live display and may increase probe traffic.",
-                json!({"path":text,"rate_hz":{"type":"integer","minimum":1,"maximum":4294967295_u64},"binding":text}),
-                &["path", "rate_hz"],
+                "Start polling or streaming a new catalog signal in the selected live tab and plot it. Name it by capability and select as listed, or by a path that no other signal shares. This resumes live display and may increase probe traffic.",
+                json!({"path":text,"capability":text,
+                    "select":{"type":"array","items":{"oneOf":[
+                        {"type":"object","properties":{"field":text},"required":["field"],"additionalProperties":false},
+                        {"type":"object","properties":{"index":chart},"required":["index"],"additionalProperties":false}]}},
+                    "rate_hz":{"type":"integer","minimum":1,"maximum":4294967295_u64},"binding":text}),
+                &["rate_hz"],
             ),
             scoped(
                 "desktop_plot",

@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use verlet_core::Selector;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,9 +88,43 @@ pub struct Signals {
     pub next_offset: Option<usize>,
 }
 
+/// One typed step below a capability, as `{"field":"speed"}` or `{"index":0}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Field(String),
+    Index(usize),
+}
+
+impl From<&Selector> for Step {
+    fn from(s: &Selector) -> Self {
+        match s {
+            Selector::Field(f) => Self::Field(f.clone()),
+            Selector::Index(i) => Self::Index(*i),
+        }
+    }
+}
+
+impl From<&Step> for Selector {
+    fn from(s: &Step) -> Self {
+        match s {
+            Step::Field(f) => Self::Field(f.clone()),
+            Step::Index(i) => Self::Index(*i),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signal {
+    /// The display path. Several signals can share one.
     pub path: String,
+    /// The declaration behind a live signal, which [`Command::Watch`] takes
+    /// with `select`. Absent for a recorded track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    /// Steps below the capability. Empty for the whole value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<Step>,
     pub key: Option<String>,
     pub ty: String,
     pub unit: Option<String>,
@@ -211,8 +246,15 @@ pub enum Command {
         a_us: Time,
         b_us: Time,
     },
+    /// Names a signal by a `path` that no other signal displays, or by
+    /// `capability` and `select`, which are always unique.
     Watch {
-        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        select: Vec<Step>,
         rate_hz: u32,
         binding: Option<String>,
     },
@@ -243,4 +285,36 @@ pub struct Applied {
     pub key: Option<String>,
     /// Actual snapped times, in A/B order.
     pub cursors_us: Option<[Time; 2]>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_watch_by_path_keeps_its_wire_form_and_a_reference_adds_typed_steps() {
+        let by_path = json!({"action":"watch","path":"motor.speed","rate_hz":50,"binding":null});
+        let command: Command = serde_json::from_value(by_path.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&command).unwrap(), by_path);
+        let typed = json!({"action":"watch","capability":"bank.motors",
+            "select":[{"index":3},{"field":"speed"}],"rate_hz":50,"binding":null});
+        let command = Command::Watch {
+            path: None,
+            capability: Some("bank.motors".into()),
+            select: vec![Step::Index(3), Step::Field("speed".into())],
+            rate_hz: 50,
+            binding: None,
+        };
+        assert_eq!(serde_json::to_value(&command).unwrap(), typed);
+        assert_eq!(serde_json::from_value::<Command>(typed).unwrap(), command);
+    }
+
+    #[test]
+    fn a_signal_from_an_older_desktop_has_no_reference() {
+        let old = json!({"path":"motor.speed","key":null,"ty":"f32","unit":null,"bindings":[]});
+        let signal: Signal = serde_json::from_value(old.clone()).unwrap();
+        assert!(signal.capability.is_none() && signal.select.is_empty());
+        assert_eq!(serde_json::to_value(&signal).unwrap(), old);
+    }
 }

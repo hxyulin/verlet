@@ -53,6 +53,7 @@ impl SessionOwner {
             session: Session {
                 target,
                 entries: Arc::default(),
+                mock_chip: None,
                 #[cfg(feature = "probe-rs")]
                 probe: None,
                 #[cfg(feature = "link")]

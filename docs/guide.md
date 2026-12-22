@@ -84,8 +84,8 @@ clock domains, file limits and failure handling.
 ## Browse peripherals offline
 
 Use a build from this checkout. The first bundled part is the STM32H723VG.
-The command reads a local chip description and opens no probe, port or
-daemon session. It needs only the chip name.
+With `--chip` or `--elf` the command reads local files and opens no probe,
+port or daemon session. It needs one of the two.
 
 ```sh
 verlet --chip STM32H723VG peripherals
@@ -102,8 +102,36 @@ Use the [driver counters](#connect-over-serial) for live diagnostics.
 
 Search across the chip or supply an instance to narrow the results. Each
 page holds up to 64 matches. With `--json`, pass `next_offset` to
-`--skip` to continue. See [STM32 diagnostics](stm32.md) for the data
-source and the proposed link to firmware declarations.
+`--skip` to continue. See [STM32 diagnostics](stm32.md) for the data source.
+
+### See what a build declares
+
+Firmware can [name its part and the signals each driver reports](firmware-sdk.md#name-the-peripherals-of-an-stm32).
+Pass its ELF to list those instances first. `--chip` is optional when the
+image names its part.
+
+```sh
+verlet --elf "$ELF" peripherals
+verlet --elf "$ELF" peripherals USART1 --json
+```
+
+```text
+Declared
+  USART1
+    Driver overrun reports  telemetry.rx.overruns
+    Framing errors          telemetry.rx.framing
+    Noise errors            telemetry.rx.noise
+```
+
+Read or watch a metric by the ID beside it. Pins, DMA requests and interrupts
+come from the chip description. They are options, not what this build
+configured. With `--json` a declared instance carries `declared`,
+`validation` and `metrics`. `validation` is `unchecked` when no description
+covers the part. `firmware.problems` lists declarations that failed a check.
+
+`verlet peripherals --session "$session"` lists the same for a session that
+was attached with the ELF's SDK declarations. It asks the daemon only and
+reads nothing from the target.
 
 ## Inspect a hardware layout
 

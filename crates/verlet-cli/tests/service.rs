@@ -1804,6 +1804,42 @@ fn rtt_requires_opt_in_and_a_bad_ring_leaves_the_session_usable() {
 }
 
 #[test]
+fn a_session_lists_the_peripherals_of_the_attached_image() {
+    use verlet_daemon::{Endpoint, Limits, Server, Stop};
+    let service = Service::idle();
+    let server = Server::new(Limits::default());
+    server.use_fake_probes();
+    let endpoint = Endpoint::named(&*service.endpoint);
+    let stop = Stop::default();
+    let signal = stop.clone();
+    let runner = std::thread::spawn(move || server.run(&endpoint, &signal));
+    service.wait_for_start();
+    let elf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-firmware/tests/fixtures/stm32.elf"
+    );
+    let swd = ["--chip", "STM32H723VG", "--probe", "1209:4853:peripherals"];
+    let id = service.success(&[&swd[..], &["--elf", elf, "attach"]].concat());
+    let session = ["--session", id.trim()];
+
+    // The client that lists has neither the chip nor the ELF.
+    for args in [
+        &["peripherals", "--json"][..],
+        &["peripherals", "TIM1", "--json"],
+        &["peripherals"],
+    ] {
+        assert_eq!(
+            service.success(&[args, &session].concat()),
+            service.success(&[&["--elf", elf], args].concat())
+        );
+    }
+    // Every association holds, and so does every binding of this session.
+    service.success(&[&["capabilities", "--check"][..], &session].concat());
+    stop.request();
+    runner.join().unwrap().unwrap();
+}
+
+#[test]
 fn the_session_map_follows_rtt_reads_and_leaves_the_cursor_alone() {
     use verlet_daemon::{Endpoint, Limits, Server, Stop};
     let service = Service::idle();

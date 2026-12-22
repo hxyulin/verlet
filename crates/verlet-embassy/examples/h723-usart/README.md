@@ -45,6 +45,14 @@ the driver returns counts nothing.
 - One incident can also appear in the link's own fault count. Do not add
   the two.
 
+`src/main.rs` names the part and associates the three counters with USART1.
+The [declaration](../../../../docs/stm32.md#firmware-declarations) leaves the
+loadable segments unchanged. List it from the release ELF without a board.
+
+```sh
+verlet --elf target/thumbv7em-none-eabihf/release/h723-usart peripherals USART1
+```
+
 ## Task profile
 
 The `profile` feature turns on the executor's trace callbacks and
@@ -78,7 +86,8 @@ cargo test -p verlet-embassy --test tap
 ```
 
 Change the peripheral, the pins and the DMA channels in `src/main.rs` for
-another board. The DMA buffers must sit in memory the DMA can reach. This
+another board. Rename the instance in `peripherals!` with them, and the part
+in `chip!` for another chip. The DMA buffers must sit in memory the DMA can reach. This
 image links all RAM into AXI SRAM, so they do. A board that enables the
 data cache needs them in a non-cacheable region.
 

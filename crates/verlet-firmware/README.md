@@ -55,6 +55,19 @@ field. `watch!` evaluates its expression once and writes one atomic slot.
 in probe-visible, non-cacheable RAM. A poll sees the latest value and can
 miss short pulses.
 
+## STM32 peripherals
+
+The `stm32` feature names the part of an image and the signals that report on
+each peripheral. The host lists them beside the pins, DMA requests, interrupts
+and registers of the chip. It adds no dependency, flash or RAM.
+
+```rust,ignore
+verlet_firmware::stm32::chip!("STM32H723VG");
+verlet_firmware::stm32::peripherals! {
+    USART1 { rx_overrun: "telemetry.rx.overruns" }
+}
+```
+
 ## Limits
 
 - A value is `bool`, `f32`, `u8`, `i8`, `u16`, `i16`, `u32` or `i32`, written

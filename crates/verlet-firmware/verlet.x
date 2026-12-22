@@ -6,4 +6,9 @@ SECTIONS
   {
     KEEP(*(.verlet));
   }
+  /* Optional records such as `stm32::peripherals!`. Each names its domain. */
+  .verlet.ext 0 (INFO) :
+  {
+    KEEP(*(.verlet.ext.*));
+  }
 }

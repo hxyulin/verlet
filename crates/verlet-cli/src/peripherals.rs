@@ -1,15 +1,17 @@
-//! Offline lookup in a chip description. Nothing here reaches a device.
+//! Offline lookup in a chip description, with the declarations of a firmware
+//! image or of the image behind a session. Nothing here reaches a device.
 
 use std::io::Write;
 
 use clap::Args;
 use serde_json::{Value as Json, json};
 use verlet_chip::{Array, Description, Field, Hit, Peripheral, Register};
+use verlet_core::stm32::{Associations, Instance, Problem};
+use verlet_daemon::SessionId;
 
-use super::CliError;
+use super::{CliError, hardware::Hardware};
 
-pub(super) const ONLY_CHIP: &str =
-    "peripherals reads a built-in chip description and accepts only --chip";
+pub(super) const OFFLINE: &str = "peripherals accepts only --chip, --elf or --session";
 
 #[derive(Debug, Args)]
 pub(super) struct Peripherals {
@@ -29,6 +31,9 @@ pub(super) struct Peripherals {
     /// Search results to skip. Each page holds 64
     #[arg(long, value_name = "N", requires = "search", default_value_t = 0)]
     skip: usize,
+    /// Use the chip and the declarations of a session
+    #[arg(long, value_name = "SESSION")]
+    session: Option<SessionId>,
     /// Print a JSON object
     #[arg(long)]
     json: bool,
@@ -43,6 +48,63 @@ fn array(array: &Array) -> Json {
         Array::Regular { len, stride } => json!({"len": len, "stride": stride}),
         Array::Offsets { offsets } => json!({"offsets": offsets}),
     }
+}
+
+/// The built-in description of the part, and the declarations checked against
+/// it. Without a description the instances stay unchecked.
+pub(super) fn describe(
+    stm32: Associations,
+) -> Result<(Option<Description>, Associations), CliError> {
+    let Some(part) = stm32.part() else {
+        return Ok((None, stm32));
+    };
+    match Description::builtin(part) {
+        Ok(d) => {
+            let stm32 = stm32.check_instances(|name| d.peripheral(name).is_ok());
+            Ok((Some(d), stm32))
+        }
+        Err(verlet_chip::Error::UnknownChip(_)) => Ok((None, stm32)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn problems(problems: &[Problem]) -> Json {
+    problems
+        .iter()
+        .map(|p| json!({"kind": p.kind.to_string(), "resource": p.resource, "message": p.message}))
+        .collect()
+}
+
+/// What the firmware says about one peripheral, beside what the chip offers.
+fn annotate(row: &mut Json, instance: Option<&Instance>, described: bool) {
+    row["declared"] = json!(instance.is_some());
+    if let Some(i) = instance {
+        row["validation"] = json!(if described { "valid" } else { "unchecked" });
+        row["metrics"] = i
+            .metrics
+            .iter()
+            .map(|m| json!({"key": m.key.as_str(), "capability": m.signal.as_str()}))
+            .collect();
+    }
+}
+
+fn metrics(instance: &Instance) -> Vec<Vec<String>> {
+    instance
+        .metrics
+        .iter()
+        .map(|m| vec![m.key.label().to_owned(), m.signal.to_string()])
+        .collect()
+}
+
+fn write_problems(out: &mut impl Write, stm32: &Associations) -> std::io::Result<()> {
+    if stm32.problems().is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "Problems")?;
+    for problem in stm32.problems() {
+        writeln!(out, "  {problem}")?;
+    }
+    Ok(())
 }
 
 /// Leave absent values out of an object.
@@ -321,9 +383,101 @@ fn print(out: &mut impl Write, indent: &str, rows: &[Vec<String>]) -> std::io::R
 }
 
 impl Peripherals {
-    pub(super) fn run(&self, chip: &str, out: &mut impl Write) -> Result<(), CliError> {
-        let description = Description::builtin(chip)?;
-        let d = &description;
+    pub(super) fn run(&self, hardware: &Hardware, out: &mut impl Write) -> Result<(), CliError> {
+        let (chip, stm32) = self.source(hardware)?;
+        let d = match (Description::builtin(&chip), &stm32) {
+            (Ok(d), _) => d,
+            // The declarations stand without a description. Everything else
+            // this command prints comes from one.
+            (Err(verlet_chip::Error::UnknownChip(_)), Some(stm32))
+                if self.search.is_none()
+                    && self.register.is_none()
+                    && self
+                        .instance
+                        .as_deref()
+                        .is_none_or(|name| stm32.instance(name).is_some()) =>
+            {
+                return self.undescribed(&chip, stm32, out);
+            }
+            (Err(e), _) => return Err(e.into()),
+        };
+        let stm32 = stm32.map(|s| s.check_instances(|name| d.peripheral(name).is_ok()));
+        self.described(&d, stm32.as_ref(), out)
+    }
+
+    /// The chip to look up, and what a build declares about it.
+    fn source(&self, hardware: &Hardware) -> Result<(String, Option<Associations>), CliError> {
+        if let Some(id) = self.session {
+            if !hardware.is_empty() {
+                return Err(CliError::Arguments(OFFLINE));
+            }
+            let session = super::service::open(id)?;
+            let chip = session.chip().ok_or(CliError::Arguments(
+                "this session has no chip. Attach one with --chip and --probe",
+            ))?;
+            return Ok((chip.to_owned(), session.stm32().cloned()));
+        }
+        let (chip, image) = hardware.offline()?;
+        let stm32 = image.map(|index| index.stm32().clone());
+        let part = stm32.as_ref().and_then(Associations::part);
+        let chip = chip.or(part).map(str::to_owned).ok_or({
+            CliError::Arguments(if stm32.is_some() {
+                "this ELF names no STM32 part. Add an exact --chip, such as STM32H723VG"
+            } else {
+                "peripherals needs an exact --chip, such as STM32H723VG"
+            })
+        })?;
+        let stm32 = stm32.map(|s| s.check_chip(&chip));
+        Ok((chip, stm32))
+    }
+
+    /// Declarations for a part that has no built-in description. They imply
+    /// no routes.
+    fn undescribed(
+        &self,
+        chip: &str,
+        stm32: &Associations,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        let shown = |i: &&Instance| self.instance.as_deref().is_none_or(|name| i.name == name);
+        let instances = stm32.instances().iter().filter(shown);
+        if self.json {
+            let rows = instances.map(|i| {
+                let mut row = json!({"name": i.name});
+                annotate(&mut row, Some(i), false);
+                row
+            });
+            let mut top = json!({
+                "chip": chip,
+                "firmware": {"part": stm32.part(), "problems": problems(stm32.problems())},
+            });
+            if self.instance.is_some() {
+                top["instance"] = rows.collect::<Vec<_>>().remove(0);
+            } else {
+                top["peripherals"] = rows.collect();
+            }
+            writeln!(out, "{top}")?;
+            return Ok(());
+        }
+        writeln!(out, "{chip}  no chip description")?;
+        let mut instances = instances.peekable();
+        if instances.peek().is_some() {
+            writeln!(out, "Declared, unchecked")?;
+        }
+        for i in instances {
+            writeln!(out, "  {}", i.name)?;
+            print(out, "    ", &metrics(i))?;
+        }
+        Ok(write_problems(out, stm32)?)
+    }
+
+    fn described(
+        &self,
+        d: &Description,
+        stm32: Option<&Associations>,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        let declared = |name: &str| stm32.and_then(|s| s.instance(name));
         let instance = self
             .instance
             .as_deref()
@@ -341,6 +495,9 @@ impl Peripherals {
                 "description_sha256": d.digest(),
             },
         });
+        if let Some(s) = stm32 {
+            top["firmware"] = json!({"part": s.part(), "problems": problems(s.problems())});
+        }
         if let Some(query) = &self.search {
             let page = d.search(instance, query, self.skip)?;
             if self.json {
@@ -368,16 +525,24 @@ impl Peripherals {
             return Ok(());
         }
         let Some(p) = instance else {
+            // What the build uses comes first.
+            let (used, offered): (Vec<_>, Vec<_>) = d
+                .peripherals()
+                .iter()
+                .partition(|p| declared(&p.name).is_some());
+            let all = used.iter().chain(&offered);
             if self.json {
-                top["peripherals"] = d
-                    .peripherals()
-                    .iter()
+                top["peripherals"] = all
                     .map(|p| {
-                        json!({
+                        let mut row = json!({
                             "name": p.name, "address": hex(p.address), "registers": block(p),
                             "pins": p.pins.len(), "dma_requests": p.dma.len(),
                             "interrupts": p.interrupts.len(),
-                        })
+                        });
+                        if stm32.is_some() {
+                            annotate(&mut row, declared(&p.name), true);
+                        }
+                        row
                     })
                     .collect();
                 writeln!(out, "{top}")?;
@@ -389,12 +554,26 @@ impl Peripherals {
                 "{} {}  {}",
                 source.package, source.version, source.checksum
             )?;
+            if !used.is_empty() {
+                writeln!(out, "Declared")?;
+            }
+            for p in &used {
+                writeln!(out, "  {}", p.name)?;
+                print(
+                    out,
+                    "    ",
+                    &metrics(declared(&p.name).expect("a used one")),
+                )?;
+            }
+            if let Some(s) = stm32 {
+                write_problems(out, s)?;
+            }
             let mut rows = vec![
                 ["NAME", "ADDRESS", "LAYOUT", "PINS", "DMA", "IRQ"]
                     .map(String::from)
                     .to_vec(),
             ];
-            for p in d.peripherals() {
+            for p in all {
                 let layout = p.registers.as_ref().map_or("-".into(), |r| {
                     format!("{}/{} {}", r.kind, r.version, r.block)
                 });
@@ -469,6 +648,9 @@ impl Peripherals {
                 .map(|i| interrupt(i, d.interrupt_number(&i.interrupt)))
                 .collect();
             row["layout"] = registers.iter().map(|r| register(p.address, r)).collect();
+            if stm32.is_some() {
+                annotate(&mut row, declared(&p.name), true);
+            }
             top["instance"] = row;
             writeln!(out, "{top}")?;
             return Ok(());
@@ -484,6 +666,9 @@ impl Peripherals {
             writeln!(out, "{title}")?;
             print(out, "  ", &rows)
         };
+        if let Some(i) = declared(&p.name) {
+            section("Declared metrics", metrics(i))?;
+        }
         section(
             "Possible pins",
             p.pins

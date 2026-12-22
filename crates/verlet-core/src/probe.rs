@@ -246,6 +246,8 @@ pub(crate) struct ProbeCatalog {
     link: std::sync::Weak<Mutex<Option<Link>>>,
     connection: Option<diagnostics::ConnectionStats>,
     signals: Vec<ProbeEntry>,
+    pub(crate) chip: String,
+    pub(crate) stm32: Arc<crate::stm32::Associations>,
 }
 
 fn block_boot_write(binding: &mut Binding) {
@@ -752,6 +754,8 @@ impl ProbeMemory {
             link: Arc::downgrade(&link),
             connection: None,
             signals: Vec::new(),
+            chip: self.chip.name.clone(),
+            stm32: Arc::default(),
         }));
         owner.session.append_memory(signals, false)?;
         Ok(ProbeLayout {
@@ -766,6 +770,18 @@ impl ProbeMemory {
 }
 
 impl ProbeLayout {
+    /// Attach the peripherals that the same image declares. They are checked
+    /// again here, against this chip and catalog, and cannot fail the layout.
+    #[must_use]
+    pub fn with_stm32(mut self, associations: crate::stm32::Associations) -> Self {
+        let session = &mut self.owner.session;
+        let checked = associations
+            .check_chip(&self.chip.name)
+            .check_signals(|id| session.entry(id).ok().map(|e| &e.capability));
+        Arc::make_mut(session.probe.as_mut().expect("probe layout")).stm32 = Arc::new(checked);
+        self
+    }
+
     /// The host's description of this target. This cannot verify firmware identity.
     pub fn target(&self) -> &Target {
         self.owner.session.target()

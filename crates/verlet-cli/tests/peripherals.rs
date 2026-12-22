@@ -264,7 +264,8 @@ fn unknown_names_and_other_hardware_options_are_refused() {
     // A lookup takes the chip alone. Nothing here may select a device.
     for extra in [
         vec!["--probe", "1234:5678"],
-        vec!["--elf", "app.elf"],
+        vec!["--elf", "app.elf", "--symbol", "app::TICKS"],
+        vec!["--session", "00000000-0000-0000-0000-000000000000-1"],
         vec!["--memory", "ticks:u32:0x20010000"],
         vec!["--target", "bench"],
         vec!["--serial", "/dev/null"],
@@ -276,10 +277,151 @@ fn unknown_names_and_other_hardware_options_are_refused() {
         args.extend(["USART1", "--json"]);
         let message = error(run(&args), 2, "invalid_arguments");
         assert!(
-            message.contains("accepts only --chip"),
+            message.contains("accepts only --chip, --elf or --session"),
             "{extra:?}: {message}"
         );
     }
     #[cfg(feature = "mock")]
     error(run(&["--mock", "--json"]), 2, "invalid_arguments");
+}
+
+const STM32: &[u8] = include_bytes!("../../verlet-firmware/tests/fixtures/stm32.elf");
+
+/// The motor example, with every match of a text replaced in place.
+fn image(edits: &[(&str, &str)]) -> tempfile::NamedTempFile {
+    let mut bytes = STM32.to_vec();
+    for (from, to) in edits {
+        assert_eq!(from.len(), to.len());
+        let mut found = 0;
+        for i in 0..bytes.len() - from.len() {
+            if bytes[i..].starts_with(from.as_bytes()) {
+                bytes[i..i + from.len()].copy_from_slice(to.as_bytes());
+                found += 1;
+            }
+        }
+        assert!(found > 0, "{from}");
+    }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), bytes).unwrap();
+    file
+}
+
+fn verlet(image: &tempfile::NamedTempFile, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_verlet"))
+        .arg("--elf")
+        .arg(image.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn listing(image: &tempfile::NamedTempFile, args: &[&str]) -> Value {
+    let output = verlet(image, args);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn an_image_puts_its_declared_peripherals_first_and_links_their_signals() {
+    let elf = image(&[]);
+    // The image names the part. Naming the same one again changes nothing.
+    let all = listing(&elf, &["peripherals", "--json"]);
+    assert_eq!(
+        all,
+        listing(&elf, &["--chip", "stm32h723vg", "peripherals", "--json"])
+    );
+    assert_eq!(
+        all["firmware"],
+        json!({"part": "STM32H723VG", "problems": []})
+    );
+    let rows = all["peripherals"].as_array().unwrap();
+    assert_eq!(rows.len(), 113);
+    assert_eq!(
+        (&rows[0]["name"], &rows[1]["name"]),
+        (&json!("ADC1"), &json!("TIM1"))
+    );
+    assert_eq!(rows[1]["declared"], true);
+    assert_eq!(rows[1]["validation"], "valid");
+    assert_eq!(
+        rows[1]["metrics"],
+        json!([
+            {"key": "speed", "capability": "motor.speed"},
+            {"key": "saturated", "capability": "motor.saturated"},
+        ])
+    );
+    assert_eq!(rows[2]["declared"], false);
+    assert!(rows[2].get("metrics").is_none());
+
+    let one = listing(&elf, &["peripherals", "TIM1", "--json"]);
+    assert_eq!(one["instance"]["metrics"], rows[1]["metrics"]);
+    assert!(!one["instance"]["pins"].as_array().unwrap().is_empty());
+
+    let table = verlet(&elf, &["peripherals"]);
+    let table = String::from_utf8(table.stdout).unwrap();
+    let declared = "Declared\n  ADC1\n  TIM1\n    speed      motor.speed\n    saturated  motor.saturated\nNAME";
+    assert!(table.contains(declared), "{table}");
+}
+
+#[test]
+fn a_part_without_a_description_lists_unchecked_declarations_only() {
+    let elf = image(&[(r#"STM32H723VG""#, r#"STM32H743VI""#)]);
+    let all = listing(&elf, &["peripherals", "--json"]);
+    assert_eq!(all["chip"], "STM32H743VI");
+    let rows = all["peripherals"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["validation"], "unchecked");
+    assert!(rows[1].get("pins").is_none() && rows[1].get("address").is_none());
+    let one = listing(&elf, &["peripherals", "TIM1", "--json"]);
+    assert_eq!(one["instance"], rows[1]);
+    for args in [
+        &["USART1"][..],
+        &["TIM1", "--register", "CR1"],
+        &["--search", "TIM"],
+    ] {
+        let args = [&["peripherals", "--json"], args].concat();
+        error(verlet(&elf, &args), 1, "unknown_chip");
+    }
+
+    // The selected chip wins over the image, and the overlay goes away.
+    let all = listing(&elf, &["--chip", "STM32H723VG", "peripherals", "--json"]);
+    assert_eq!(all["firmware"]["problems"][0]["kind"], "part_mismatch");
+    let rows = all["peripherals"].as_array().unwrap();
+    assert!(rows.len() == 113 && rows.iter().all(|row| row["declared"] == false));
+}
+
+#[test]
+fn check_reports_each_bad_association_and_keeps_the_listing() {
+    let check = &["--chip", "STM32H723VG", "capabilities", "--check", "--json"];
+    let good = verlet(&image(&[]), check);
+    let good_error: Value = serde_json::from_slice(&good.stderr).unwrap();
+    // The example declares operations that it never binds.
+    assert!(good_error.get("associations").is_none());
+
+    let elf = image(&[
+        (r#""speed":"motor.speed""#, r#""speed":"motor.spare""#),
+        (r#""instance":"ADC1""#, r#""instance":"ADC9""#),
+    ]);
+    let bad = verlet(&elf, check);
+    assert_eq!(bad.status.code(), Some(1));
+    let failure: Value = serde_json::from_slice(&bad.stderr).unwrap();
+    assert_eq!(failure["code"], "check_failed");
+    assert_eq!(failure["operations"], good_error["operations"]);
+    assert_eq!(
+        failure["associations"],
+        json!([
+            {"kind": "unknown_capability", "resource": "TIM1.speed", "message": "no signal motor.spare"},
+            {"kind": "unknown_instance", "resource": "ADC9", "message": "STM32H723VG has no such peripheral"},
+        ])
+    );
+    let text = verlet(&elf, &check[..4]);
+    let text = String::from_utf8(text.stderr).unwrap();
+    assert!(text.ends_with(
+        "\n  TIM1.speed: no signal motor.spare\n  ADC9: STM32H723VG has no such peripheral\n"
+    ));
+    assert_eq!(good.stdout, bad.stdout);
+
+    let without = image(&[(".verlet.ext", ".verlet.old")]);
+    let error = verlet(&without, &["peripherals", "--json"]);
+    assert_eq!(error.status.code(), Some(2));
+    assert_eq!(verlet(&without, check).stdout, good.stdout);
 }

@@ -11,6 +11,8 @@ const BASELINE: &[u8] = include_bytes!("fixtures/baseline.elf");
 const DECLARATIONS: &[u8] = include_bytes!("fixtures/declarations.elf");
 const MOTOR: &[u8] = include_bytes!("fixtures/motor.elf");
 const PARAMETERS: &[u8] = include_bytes!("fixtures/parameters.elf");
+/// `motor` with a chip and two peripherals declared.
+const STM32: &[u8] = include_bytes!("fixtures/stm32.elf");
 
 fn parse(image: &[u8]) -> object::File<'_> {
     object::File::parse(image).unwrap()
@@ -133,6 +135,115 @@ fn declarations_load_nothing_and_mirrors_cost_their_slots_and_stores() {
     // docs/firmware-sdk.md quotes these numbers.
     assert_eq!((flash(&baseline.0), baseline.1), (50, 0));
     assert_eq!((flash(&motor.0), motor.1), (106, 12));
+}
+
+/// Overwrites every match in place, so that offsets in the image hold.
+fn patched(image: &[u8], from: &str, to: &str) -> ElfIndex {
+    assert_eq!(from.len(), to.len());
+    let mut image = image.to_vec();
+    let found: Vec<_> = (0..image.len() - from.len())
+        .filter(|&i| image[i..].starts_with(from.as_bytes()))
+        .collect();
+    assert!(!found.is_empty(), "{from}");
+    for i in found {
+        image[i..i + from.len()].copy_from_slice(to.as_bytes());
+    }
+    ElfIndex::from_bytes(&image).unwrap()
+}
+
+#[test]
+fn stm32_declarations_load_nothing_and_leave_the_signal_rows_alone() {
+    let file = parse(STM32);
+    let section = file.section_by_name(".verlet.ext").unwrap();
+    let SectionFlags::Elf { sh_flags, .. } = section.flags() else {
+        panic!("expected ELF section flags");
+    };
+    assert!(!sh_flags.contains(SHF_ALLOC));
+    assert_eq!(footprint(STM32), footprint(MOTOR));
+    // All that a reader from before `.verlet.ext` looks at.
+    assert_eq!(declarations(STM32), declarations(MOTOR));
+}
+
+#[test]
+fn the_host_links_declared_peripherals_to_signals() {
+    let index = ElfIndex::from_bytes(STM32).unwrap();
+    let stm32 = index.stm32();
+    assert_eq!(stm32.part(), Some("STM32H723VG"));
+    assert_eq!(stm32.problems(), []);
+    let rows: Vec<_> = stm32
+        .instances()
+        .iter()
+        .map(|i| {
+            let metrics: Vec<_> = i
+                .metrics
+                .iter()
+                .map(|m| (m.key.as_str(), m.signal.as_str()))
+                .collect();
+            (i.name.as_str(), metrics)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("ADC1", vec![]),
+            (
+                "TIM1",
+                vec![("speed", "motor.speed"), ("saturated", "motor.saturated")]
+            ),
+        ]
+    );
+    assert!(ElfIndex::from_bytes(MOTOR).unwrap().stm32().is_empty());
+}
+
+#[test]
+fn a_bad_peripheral_record_leaves_every_signal_usable() {
+    use verlet_core::stm32::ProblemKind::*;
+    let row = r#""metrics":{"speed":"motor.speed""#;
+    for (from, to, kind, resource) in [
+        (
+            row,
+            r#""metrics":["speed","motor.speed""#,
+            Malformed,
+            "record 3",
+        ),
+        (
+            row,
+            r#""metrics":{"speed":"motor.spare""#,
+            UnknownCapability,
+            "TIM1.speed",
+        ),
+        (
+            r#""instance":"TIM1""#,
+            r#""instance":"tim1""#,
+            Malformed,
+            "tim1",
+        ),
+        (
+            r#""instance":"TIM1""#,
+            r#""instance":"ADC1""#,
+            DuplicateInstance,
+            "ADC1",
+        ),
+        (
+            r#""v":1,"chip""#,
+            r#""v":9,"chip""#,
+            UnsupportedVersion,
+            "record 1",
+        ),
+        ("STM32H723VG\"", "STM32h723vg\"", Malformed, "STM32h723vg"),
+    ] {
+        let index = patched(STM32, from, to);
+        assert_eq!(index.firmware().unwrap().len(), 5, "{to}");
+        let problem = &index.stm32().problems()[0];
+        assert_eq!((problem.kind, problem.resource.as_str()), (kind, resource));
+    }
+
+    // The other way round: no signal can be checked, and one problem says so.
+    let index = patched(STM32, r#""type":"i16""#, r#""type":"i17""#);
+    assert!(index.firmware().is_err());
+    assert_eq!(index.stm32().instances(), []);
+    let kinds: Vec<_> = index.stm32().problems().iter().map(|p| p.kind).collect();
+    assert_eq!(kinds, [InvalidCatalog]);
 }
 
 #[test]

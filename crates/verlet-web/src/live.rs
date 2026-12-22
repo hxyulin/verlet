@@ -921,6 +921,7 @@ mod tests {
         let page = pb::Catalog {
             capabilities: vec![row("motor.state", state(), 500), write_only],
             next: Some(2),
+            ..Default::default()
         };
         reply(live, id, pb::reply::Body::Catalog(page)).unwrap();
         let (id, body) = only(live);
@@ -932,6 +933,7 @@ mod tests {
         let page = pb::Catalog {
             capabilities: vec![row("level", Descriptor::scalar(ScalarType::I16), 1000)],
             next: None,
+            ..Default::default()
         };
         reply(live, id, pb::reply::Body::Catalog(page)).unwrap();
         assert!(live.ready());
@@ -1419,6 +1421,7 @@ mod tests {
         let page = pb::Catalog {
             capabilities: vec![unknown, row("a", wide.clone(), 10), row("b", wide, 10)],
             next: Some(3),
+            ..Default::default()
         };
         reply(&mut live, id, pb::reply::Body::Catalog(page)).unwrap();
         // The page stops asking once its list is full.

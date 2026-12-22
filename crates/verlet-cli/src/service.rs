@@ -182,7 +182,9 @@ pub(super) fn capabilities(
     let entries: Vec<_> = session.discovery().collect();
     super::capabilities(out, &session.target().id, &entries, json)?;
     if check {
-        super::check(&entries)?;
+        let (_, stm32) =
+            super::peripherals::describe(session.stm32().cloned().unwrap_or_default())?;
+        super::check(&entries, &stm32)?;
     }
     Ok(())
 }

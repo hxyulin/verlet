@@ -23,3 +23,4 @@ build parameters declarations,mirrors,parameters
 build swd swd
 build identity identity
 build signals identity,direct,watch
+build stm32 declarations,mirrors,stm32

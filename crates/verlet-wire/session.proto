@@ -130,6 +130,35 @@ message Swd {
   // Mutually exclusive with signals. An older daemon sees an empty layout.
   repeated SdkSignal sdk = 7;
   IdentifiedSignals identified = 8;
+  // Only with sdk. The daemon checks it against the chip and the signals.
+  // An older daemon ignores it.
+  Stm32 stm32 = 9;
+}
+
+// Peripherals that a firmware image declares, and what failed a check.
+// Names only: no address and no permission.
+message Stm32 {
+  repeated string parts = 1;
+  repeated Stm32Instance instances = 2;
+  repeated Stm32Problem problems = 3;
+}
+
+message Stm32Instance {
+  // Such as USART1.
+  string name = 1;
+  repeated Stm32Metric metrics = 2;
+}
+
+message Stm32Metric {
+  // A snake_case key such as rx_overrun. A client shows an unknown one as is.
+  string key = 1;
+  string capability = 2;
+}
+
+message Stm32Problem {
+  string kind = 1;
+  string resource = 2;
+  string message = 3;
 }
 
 message SdkSignal {
@@ -403,6 +432,11 @@ message Opened {
 message Catalog {
   repeated Capability capabilities = 1;
   optional uint32 next = 2;
+  // Set on the page at offset 0 of a probe session, or of a mock that stands
+  // for a chip. The exact chip name.
+  optional string chip = 3;
+  // Set beside chip if the attached image declares peripherals.
+  Stm32 stm32 = 4;
 }
 
 message Capability {

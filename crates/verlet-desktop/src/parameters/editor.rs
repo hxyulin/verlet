@@ -3,9 +3,6 @@ use rxui::{Context, Task};
 
 pub struct Panel {
     pub sets: sets::Sets,
-    pub show: bool,
-    pub search: String,
-    pub expanded: Option<usize>,
     pub rows: Vec<Row>,
     pub(super) lifetime: Arc<()>,
 }
@@ -14,9 +11,6 @@ impl Panel {
     pub fn new(session: &Session) -> Self {
         let mut panel = Self {
             sets: Default::default(),
-            show: false,
-            search: String::new(),
-            expanded: None,
             lifetime: Arc::new(()),
             rows: vec![],
         };
@@ -38,6 +32,7 @@ impl Panel {
                     draft: vec![],
                     task: None,
                     error: None,
+                    open: false,
                 }),
         );
     }
@@ -51,6 +46,8 @@ pub struct Row {
     pub draft: Vec<String>,
     task: Option<Task>,
     pub error: Option<String>,
+    /// The editor shows below the row. A draft outlives a closed editor.
+    pub open: bool,
 }
 
 fn evidence(s: &Option<ParameterSnapshot>) -> Option<(verlet_core::probe::FirmwareIdentity, u32)> {
@@ -105,6 +102,20 @@ impl Row {
             .map(|v| self.texts(v))
             .unwrap_or_default();
         self.error = None;
+    }
+    /// Fields whose draft differs from the baseline.
+    pub fn edits(&self) -> usize {
+        (0..self.draft.len()).filter(|&i| self.dirty(i)).count()
+    }
+    /// The last value read for one field, or for a scalar parameter.
+    pub fn value(&self, field: Option<&str>) -> Option<String> {
+        let i = self
+            .spec
+            .info
+            .fields
+            .iter()
+            .position(|f| f.field.as_deref() == field)?;
+        self.state.active.as_ref().map(|_| self.active(i))
     }
     pub fn restore(&mut self) {
         if let Some(old) = &self.state.previous {
@@ -218,8 +229,18 @@ impl Desk {
     }
 
     pub fn read_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
-        self.active().parameters.expanded = Some(index);
         self.run_parameter(index, false, cx);
+    }
+
+    /// Opens the editor on an existing draft, or on a baseline read now.
+    pub fn edit_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let tab = self.active();
+        tab.browse.choose();
+        let row = &mut tab.parameters.rows[index];
+        row.open = true;
+        if row.edits() == 0 {
+            self.read_parameter(index, cx);
+        }
     }
 
     pub fn apply_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {

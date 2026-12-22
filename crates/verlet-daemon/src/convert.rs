@@ -263,10 +263,19 @@ pub fn parse_signals(signals: Vec<pb::MemorySignal>) -> Result<Vec<MemorySignal>
 }
 
 /// Rebuild the layout from declarations. This opens no device.
-pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
-    let memory = ProbeMemory::new(&swd.chip)?;
+pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
+    let mut memory = ProbeMemory::new(&swd.chip)?;
+    if let Some(address) = rtt {
+        memory = memory.with_rtt(address)?;
+    }
     let target = swd.target.parse()?;
-    let layout = if swd.sdk.is_empty() {
+    let layout = if rtt.is_some()
+        && swd.sdk.is_empty()
+        && swd.signals.is_empty()
+        && swd.identified.is_none()
+    {
+        memory.layout(target, vec![])?
+    } else if swd.sdk.is_empty() {
         memory.layout_entries(target, entries(swd.signals, swd.identified)?)?
     } else {
         if !swd.signals.is_empty() || swd.identified.is_some() {

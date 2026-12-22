@@ -4,12 +4,12 @@ The host implements one open connection per `MockTarget` or [`ProbeTarget`](prob
 The [owner](../crates/verlet-core/src/owner.rs) and [operation plans](../crates/verlet-core/src/provider.rs)
 are private to `verlet-core`. The current probe driver serializes memory
 access in process. The [host runtime](runtime.md) manages probe and mock acquisition
-and client lifetimes in process. RTT and the local service are
-planned extensions.
+and client lifetimes in process. The [daemon](daemon.md) shares that runtime
+across clients, including [RTT consoles](guide.md#read-an-rtt-console).
 
 ## One owner per open interface
 
-A plot watches the `speed` field of `motor.state` through RTT. A recorder
+In the proposed typed RTT runtime, a plot watches the `speed` field of `motor.state`. A recorder
 watches the whole record through RTT at the same rate. The CLI reads a
 symbol through SWD. The two watches share one subscription. The symbol
 read uses another binding. All three use the same open probe.
@@ -64,8 +64,8 @@ work to the worker that is executing it.
 For example, a symbol read resolves to a memory range and a decoder. The
 driver reads the bytes using its probe handle. The provider decodes the
 bytes into a `Value`. The session checks the declared output and applies
-the selection. An RTT drain uses that same handle and sends decoded records
-to the stream producer. The driver never sees a field selector.
+the selection. An RTT console uses that same handle and sends bytes
+to each reader. The CLI decodes defmt frames locally. The driver never sees a field selector.
 
 Registration pairs each binding with one variant of the private `Plan` enum.
 A stream provider supplies a start callback that receives a producer,

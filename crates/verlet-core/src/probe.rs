@@ -35,9 +35,12 @@ mod link;
 mod mailbox;
 pub(crate) use mailbox::Port as SdkPort;
 mod ram;
+mod rtt;
 use link::Link;
 use ram::Ram;
 pub(crate) use ram::{Batch, Block, MAX_SCATTER_WORDS};
+pub use rtt::RttChunk;
+pub(crate) use rtt::RttStreams;
 
 /// Word access through one open memory interface.
 pub(crate) trait Memory {
@@ -234,6 +237,7 @@ pub const MAX_PROBE_SIGNALS: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeCatalog {
+    rtt: Option<u64>,
     monitor: Option<Arc<Monitor>>,
     ram: Ram,
     link: std::sync::Weak<Mutex<Option<Link>>>,
@@ -537,6 +541,8 @@ impl ProbeTarget {
 
 /// Validated signal definitions and memory map. Building this does no USB I/O.
 pub struct ProbeLayout {
+    #[cfg(feature = "mock")]
+    mock_ram: Vec<(u64, u32)>,
     owner: SessionOwner,
     chip: probe_rs::config::Target,
     port: u8,
@@ -553,6 +559,14 @@ impl std::fmt::Debug for ProbeLayout {
 }
 
 impl ProbeLayout {
+    /// Seed the sparse memory of a fake probe with address/word pairs.
+    /// A physical probe rejects a seeded layout before opening USB.
+    #[cfg(feature = "mock")]
+    pub fn with_mock_ram(mut self, words: Vec<(u64, u32)>) -> Self {
+        self.mock_ram = words;
+        self
+    }
+
     /// Drive the declared reads against a simulated [`MemoryDevice`].
     #[cfg(test)]
     pub(crate) fn into_owner(self) -> SessionOwner {
@@ -571,6 +585,7 @@ impl ProbeLayout {
 
 /// A chip and core selected from the probe registry, without a USB connection.
 pub struct ProbeMemory {
+    rtt: Option<u64>,
     ram: Ram,
     chip: probe_rs::config::Target,
     port: u8,
@@ -607,6 +622,7 @@ impl ProbeMemory {
         }
         Ok(Self {
             ram: Ram::new(&chip),
+            rtt: None,
             chip,
             port,
         })
@@ -689,7 +705,7 @@ impl ProbeMemory {
     /// ```
     ///
     /// # Errors
-    /// Rejects empty layouts, duplicate IDs, invalid rates, misalignment and
+    /// Rejects empty layouts without RTT, duplicate IDs, invalid rates, misalignment and
     /// bases outside readable RAM. Pointer destinations are checked at sample time.
     pub fn layout(self, id: TargetId, signals: Vec<MemorySignal>) -> Result<ProbeLayout, Error> {
         self.layout_entries(id, signals.into_iter().map(Into::into).collect())
@@ -704,7 +720,7 @@ impl ProbeMemory {
         id: TargetId,
         signals: Vec<ProbeEntry>,
     ) -> Result<ProbeLayout, Error> {
-        if signals.is_empty() {
+        if signals.is_empty() && self.rtt.is_none() {
             return Err(Error::InvalidMetadata("empty memory layout"));
         }
         let target = Target {
@@ -726,6 +742,7 @@ impl ProbeMemory {
             ));
         }
         owner.session.probe = Some(Arc::new(ProbeCatalog {
+            rtt: self.rtt,
             monitor: identity.map(|id| Arc::new(Monitor::new(id))),
             ram: self.ram,
             link: Arc::downgrade(&link),
@@ -734,6 +751,8 @@ impl ProbeMemory {
         }));
         owner.session.append_memory(signals, false)?;
         Ok(ProbeLayout {
+            #[cfg(feature = "mock")]
+            mock_ram: Vec::new(),
             owner,
             chip: self.chip,
             port: self.port,
@@ -808,6 +827,10 @@ impl ProbeLayout {
         let backend = probe.get_name();
         check()?;
         let mut access = Link::attach(lease, probe, self.chip, self.port, mode)?;
+        #[cfg(feature = "mock")]
+        if let Some(ram) = &mut access.simulated {
+            ram.extend(self.mock_ram);
+        }
         Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).connection =
             Some(diagnostics::ConnectionStats {
                 backend,
@@ -898,6 +921,10 @@ impl Runtime {
         speed_khz: impl Into<SwdSpeed>,
         mode: AttachMode,
     ) -> Result<SessionId, RuntimeError> {
+        #[cfg(feature = "mock")]
+        if !layout.mock_ram.is_empty() {
+            return Err(Error::InvalidMetadata("mock RAM on physical probe").into());
+        }
         self.attach_with(layout, selector, speed_khz, mode, ProbeSelector::open)
     }
 

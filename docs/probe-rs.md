@@ -127,8 +127,10 @@ the fake core. The probe still configures the debug port and access port.
 Switching to the MEM-AP after calling `Probe::attach` is too late. The
 session has already cleared breakpoints and will do so again on drop.
 The direct path gives up the high-level core, flashing and RTT APIs.
-Even consuming an [RTT up channel][rtt] can write a read pointer into RAM.
-Give those operations their own access checks when adding them.
+The [RTT console](guide.md#read-an-rtt-console) uses probe-rs memory
+transfers directly. Consuming an [RTT up channel][rtt] writes its read
+offset into RAM, so the attachment must opt in. See the
+[worker and ring checks](firmware-runtime.md#rtt-on-the-probe-verlet-already-owns).
 
 If a later operation requires a full `probe_rs::Session`, an opt-in
 breakpoint policy is feasible. Keep automatic cleanup as the upstream

@@ -21,6 +21,7 @@ bin-dir = "{ bin }{ binary-ext }"
 mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]
+defmt-decoder = "1.2"
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 # The serve gateway. It parses the request head itself and never speaks TLS.
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

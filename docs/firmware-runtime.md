@@ -4,7 +4,7 @@ The [serial link](guide.md#connect-over-serial) supports typed discovery,
 reads and subscriptions without an ELF. The firmware can run in a
 superloop or use the [Embassy adapter](#embassy-integration).
 [Implementation status](#implementation-status) separates available
-features from the plans for USB, RTT and active [CAN](can.md).
+features from the plans for USB, a bidirectional RTT runtime and active [CAN](can.md).
 
 The goal is a board that describes and streams its own signals. A host
 with a serial cable and no ELF can list typed signals, read them and watch
@@ -32,8 +32,10 @@ stage.
   selection. It sets the [Fleet H7 targets](firmware.md#fleet-h7-acceptance-targets).
   None of its macros exist.
 - Fleet firmware runs Embassy (executor 0.10, `embassy-stm32` 0.6,
-  `embassy-usb` 0.6) with a 1 kHz `Ticker`. It logs defmt over RTT up
-  channel 0 with `rtt-target` 0.6. Gimbal boards expose one vendor USB
+  `embassy-usb` 0.6) with a 1 kHz `Ticker`. Boards that initialize
+  `rtt-target` 0.6 can log defmt on RTT up channel 0. Check for
+  `_SEGGER_RTT` in the specific build. A defmt table alone does not
+  establish that the firmware runs an RTT logger. Gimbal boards expose one vendor USB
   interface to the vision PC. The tunnel infantry chassis exposes 97
   signals and 20 parameters over SWD. The inspected build does not include an updater.
   The DM-MC02 linker script caps the application at 384 KiB for a future one.
@@ -56,7 +58,8 @@ part of the [hardware plan](#implementation-order).
 | Session binding | `verlet_core::link::attach` | Done. Each exposed ID gets a `runtime` binding with the target clock |
 | CLI, desktop, daemon, MCAP | [Serial guide](guide.md#connect-over-serial) | One daemon session owns the port |
 | `verlet-embassy` | [Crate example](../crates/verlet-embassy/src/lib.rs) | USART task with split async receive and transmit |
-| USB, RTT, CAN adapter | | Not implemented |
+| RTT console | [CLI and daemon](guide.md#read-an-rtt-console) | Up channels, text, raw bytes and defmt |
+| USB, bidirectional RTT runtime, CAN adapter | | Not implemented |
 
 Run the firmware and host tests together.
 
@@ -94,7 +97,7 @@ the host client through an in-memory pipe with a virtual clock, in
 | 11 Reset | Passes | |
 | 12 Identity | Not done | The host reports the build and boot ID and matches no ELF |
 | 13 Daemon and recording | Virtual serial pair | CLI, MCP and a daemon recording share a serial port on Unix |
-| 14 RTT | Not done | |
+| 14 RTT | Console tests pass | Simulated RAM, multiple readers, wrapped and full rings, malformed descriptors and defmt frames |
 | 15 Stage 2 | Not done | |
 
 ### Differences from the proposal
@@ -894,8 +897,9 @@ the buffer pointer, size, write offset and read offset.
 
 ### Firmware
 
-Fleet calls `rtt_init_defmt!`, which creates up channel 0 only. Replace it
-with `rtt_init!` and add one channel in each direction.
+A firmware using `rtt_init_defmt!` already has up channel 0 for logs.
+For a future bidirectional runtime, replace it with `rtt_init!` and add one
+channel in each direction.
 
 ```rust
 let channels = rtt_target::rtt_init! {
@@ -924,40 +928,30 @@ rtt_target::set_defmt_channel(channels.up.0);
 
 ### Host
 
-The pinned probe-rs 0.32.0 RTT API takes a `&mut Core`. Verlet attaches
-through the [MEM-AP without a core](probe-rs.md#breakpoint-preservation),
-so it cannot call that API. The proposal reads the ring through the
-existing probe worker instead.
+The [console](guide.md#read-an-rtt-console) uses the existing probe worker.
+The pinned probe-rs 0.32.0 RTT API takes a `&mut Core`. Verlet can attach
+through [MEM-AP without a core](probe-rs.md#breakpoint-preservation), so
+[its ring reader](../crates/verlet-core/src/probe/rtt.rs) uses probe-rs
+for memory transfers and manages the cursors itself.
 
-1. Locate the control block from the ELF symbol `_SEGGER_RTT`, which
-   `rtt-target` exports. Without an ELF, take `--rtt-address`. Never scan
-   RAM by default, as for the identity block.
-2. Validate the ID, the channel counts and each buffer's address and size
-   against the chip's RAM map. Find the channels named `verlet`.
-3. One drain is one worker turn: read both offsets of the up channel,
-   read the new bytes in at most two block reads, then write the read
-   offset. A turn takes at most 512 bytes.
-4. A request is one turn: read the down channel's offsets, write the
-   bytes, then write the write offset.
-5. The worker rotates between queued requests, RAM polls and RTT turns,
-   so a busy stream cannot starve a read. The identity heartbeat check
-   continues unchanged.
+1. Resolve `_SEGGER_RTT` from the ELF or supply an explicit address. Only
+   `verlet rtt` and `attach --rtt` opt in to cursor stores.
+2. Check the signature, channel counts, descriptor span, selected buffer
+   and offsets against the chip's writable RAM. Channel 0 combines header
+   and descriptor in one block read. A name pointer is never dereferenced.
+3. Copy up to 512 bytes in one contiguous read or two across wraparound.
+   Recheck the descriptor, unread extent and any monitored boot identity.
+   Flush one aligned store to the read offset. Never retry an uncertain store.
+4. Serve other readers from [bounded history](daemon.md). Each drain uses
+   one request turn, alternating with due RAM polls. Empty CLI polls wait
+   5 ms. No background drain runs without readers.
 
-RTT makes the host write target RAM: the up channel's read offset, the
-down buffer and its write offset. These are stores to storage the firmware
-handed to the debugger. They are still stores. The session enables them
-only when the user attaches with `--rtt`. Require a verified RAM region
-for the control block and buffers, bounds-check offsets and pointer
-arithmetic, and revalidate on reset. Abort on changed descriptors.
-Keep partial writes pending across turns. The down ring has only 127
-usable bytes and cannot hold a maximum-size frame in one turn. An attachment without `--rtt` never updates RTT buffers or offsets.
+The console leaves flags and down channels unchanged. For the proposed
+runtime, add a down-channel turn that validates offsets, writes request
+bytes and then publishes the write offset. Keep partial requests pending
+across turns. A 128-byte down ring holds only 127 usable bytes.
 
-One probe has one owner. While Verlet holds the probe, `probe-rs attach`
-and a defmt printer cannot. Channel 0 keeps `NoBlockSkip`, so firmware
-logging discards output and never blocks. Forwarding channel 0 as a byte
-stream is a [later option](#decisions-needing-input).
-
-A 512-byte drain at 100 turns/s has a payload ceiling of 51.2 kB/s.
+For example, a 512-byte drain at 100 turns/s has a payload ceiling of 51.2 kB/s.
 That is the scheduling limit before transfers, offset reads, wraparound
 and polling. The [earlier measurements](swd-performance.md) used different
 transfer sizes. Measure the complete turn on each probe. Eight `f32`
@@ -1151,8 +1145,10 @@ Run on the H723 bench image first, then on a Fleet board.
 3. **USB.** Enumerate with the vision interface present. Run the vision
    PC and Verlet together. Check that the vision PC still accepts the
    device and that a stalled Verlet reader changes no vision timing.
-4. **RTT.** Watch one value at 1 kHz with `--rtt` while a RAM poll and the
-   identity check run on the same probe. Confirm the core never halts.
+4. **RTT.** Emit numbered defmt frames while a 1 kHz RAM watch and the
+   identity check run on the same probe. Measure missing frames, late polls
+   and throughput at 4 and 10 MHz SWD, then at 1 MHz and 400 kHz. Confirm
+   the core never halts. Test reset, reconnect and two console readers.
 5. **Coherence.** Publish a tick counter and a value derived from it in
    one set. Every sample must agree, which the
    [SWD block read could not guarantee](swd-performance.md#timing-and-consistency).
@@ -1204,8 +1200,7 @@ would overwrite a resident bootloader.
 - Before USB, confirm interface identity, host binding on Windows and
   whether the vision application tolerates a composite device. Verify
   that the bootloader can recover without this application.
-- Before RTT, review the proposed explicit opt-in to debugger stores and
-  decide whether simultaneous defmt forwarding is necessary.
+- Before bidirectional RTT, decide how to authorize down-channel writes.
 - Before shipping both SWD and cable tuning, decide which link may write
   on each product. Both must use the same revision and decision path.
 

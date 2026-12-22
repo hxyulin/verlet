@@ -98,7 +98,7 @@ struct Shared {
     limits: Limits,
     state: Mutex<State>,
     #[cfg(feature = "mock")]
-    fake_probes: AtomicBool,
+    fake_probes: Mutex<Option<Vec<(u64, u32)>>>,
 }
 
 /// Covers the whole interval from starting a device to publishing its session.
@@ -135,7 +135,7 @@ impl Server {
                 limits,
                 state: Mutex::default(),
                 #[cfg(feature = "mock")]
-                fake_probes: AtomicBool::new(false),
+                fake_probes: Mutex::default(),
             }),
         }
     }
@@ -163,7 +163,13 @@ impl Server {
     /// Serve SWD attachments from probe-rs's simulated core. No USB is opened.
     #[cfg(feature = "mock")]
     pub fn use_fake_probes(&self) {
-        self.shared.fake_probes.store(true, Ordering::Relaxed);
+        self.use_fake_probes_with_ram(Vec::new());
+    }
+
+    /// Give each simulated probe a fresh copy of these address/word pairs.
+    #[cfg(feature = "mock")]
+    pub fn use_fake_probes_with_ram(&self, words: Vec<(u64, u32)>) {
+        *self.shared.fake_probes.lock().expect("fake probe image") = Some(words);
     }
 
     /// Serve one connection on the current Tokio runtime until it closes.
@@ -368,18 +374,11 @@ impl Shared {
                     format!("this daemon has no mock target named {}", mock.name),
                 ))
             }
-            pb::attach::Target::Swd(swd) => {
-                let p = convert::probe(swd)?;
-                #[cfg(feature = "mock")]
-                if self.fake_probes.load(Ordering::Relaxed) {
-                    return Ok(self
-                        .runtime
-                        .attach_mock_probe(p.layout, p.selector, p.speed, p.mode)?);
-                }
-                Ok(self
-                    .runtime
-                    .attach_probe(p.layout, p.selector, p.speed, p.mode)?)
-            }
+            pb::attach::Target::Swd(swd) => self.probe(swd, None),
+            pb::attach::Target::Rtt(rtt) => self.probe(
+                rtt.swd.ok_or_else(|| Error::invalid("missing RTT probe"))?,
+                Some(rtt.address),
+            ),
             pb::attach::Target::Serial(serial) => {
                 let target = convert::serial(&serial)?;
                 Ok(self
@@ -387,6 +386,22 @@ impl Shared {
                     .attach_serial(target, &serial.path, serial.baud)?)
             }
         }
+    }
+
+    fn probe(&self, swd: pb::Swd, rtt: Option<u64>) -> Result<verlet_core::SessionId, Error> {
+        let p = convert::probe(swd, rtt)?;
+        #[cfg(feature = "mock")]
+        if let Some(words) = self.fake_probes.lock().expect("fake probe image").clone() {
+            return Ok(self.runtime.attach_mock_probe(
+                p.layout.with_mock_ram(words),
+                p.selector,
+                p.speed,
+                p.mode,
+            )?);
+        }
+        Ok(self
+            .runtime
+            .attach_probe(p.layout, p.selector, p.speed, p.mode)?)
     }
 }
 
@@ -735,6 +750,13 @@ impl Conn {
                 let core = session.id().expect("managed session");
                 let job = self.shared.lock().jobs.find(core, &r.job)?;
                 job.status(true).map(reply::Body::Recording)
+            }),
+            B::ReadRtt(r) => self.session(r.handle).and_then(|session| {
+                let chunk = session.read_rtt(r.channel, r.cursor)?;
+                Ok(reply::Body::Rtt(pb::RttChunk {
+                    offset: chunk.offset,
+                    data: chunk.bytes,
+                }))
             }),
             B::AddProbeSignals(a) => self.session(a.handle).and_then(|session| {
                 let id = session

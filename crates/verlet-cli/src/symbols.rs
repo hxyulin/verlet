@@ -286,6 +286,19 @@ impl ElfArgs {
             && self.unit.is_none()
     }
 
+    pub fn rtt_image(&self) -> Result<Option<Vec<u8>>, CliError> {
+        if !self.is_empty() && !self.sdk() {
+            return Err(CliError::Arguments(
+                "RTT takes --elf without a symbol selection",
+            ));
+        }
+        Ok(self
+            .elf
+            .as_ref()
+            .map(verlet_core::elf::read_image)
+            .transpose()?)
+    }
+
     pub fn open(&self) -> Result<ElfIndex, CliError> {
         Ok(ElfIndex::open(
             self.elf

@@ -106,6 +106,7 @@ pub enum Source {
         #[serde(default, with = "decimal")]
         duration_us: u64,
         playing: bool,
+        #[serde(deserialize_with = "crate::json_number")]
         speed: f64,
     },
     Offline {

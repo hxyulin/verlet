@@ -20,9 +20,9 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | Question | Decision |
 | --- | --- |
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
-| What crosses the socket | Attach, open, catalog, read, watch, write, journal and recording jobs. |
+| What crosses the socket | Attach, open, catalog, read, watch, write, journal, RTT reads and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
-| Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. |
+| Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The RTT console also uses the daemon. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
 
 ## Two protocols, two owners
@@ -328,6 +328,14 @@ queue cannot delay a reply. No queue grows without a bound.
   Rust clients can attach a resolved guarded layout. Its scalar type and
   tag conditions travel together in `GuardedScalar`. The ordinary type
   field stays empty so older daemons reject the declaration.
+- `Client::attach_rtt` adds a control block address to an SWD attachment.
+  Its separate wire target prevents older daemons from silently ignoring
+  the request. Call `Session::read_rtt(channel, cursor)` starting at zero,
+  then advance to `chunk.offset + chunk.bytes.len() as u64`. An empty
+  chunk means the reader is caught up. An offset above the request marks
+  expired history. The probe worker retains 64 KiB per active up channel
+  for at most 32 channels. Readers own their cursors. Only a tail request
+  drains target RAM. The browser gateway rejects this operation.
 - `Server::use_fake_probes`, behind the `mock` feature, serves SWD
   attachments from the simulated core of probe-rs. The tests use it. No
   test opens USB.

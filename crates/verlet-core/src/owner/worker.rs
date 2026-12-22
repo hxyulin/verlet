@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use super::{AcquisitionPass, disconnected};
 use super::{Active, Claim, Live, SessionOwner, SessionState, Shared, SubscriptionId};
 use crate::probe::{
-    Batch, Block, BootCheck, FirmwareIdentity, Memory, MemoryDevice, RamRead, SdkPort,
+    Batch, Block, BootCheck, FirmwareIdentity, Memory, MemoryDevice, RamRead, RttChunk, RttStreams,
+    SdkPort,
 };
 use crate::provider::{Plan, Snapshot};
 use crate::{Error, Operation, Session, SourceError, Value};
@@ -19,6 +20,7 @@ type Samples = Vec<(u64, Arc<Value>)>;
 type TransferResult = Result<Transfer, Error>;
 
 pub(super) enum Transfer {
+    Rtt(RttChunk),
     Samples(Samples),
     Parameter(crate::Observed, u32),
     Written,
@@ -34,6 +36,7 @@ impl Transfer {
 }
 
 pub(super) enum Request {
+    Rtt(u32, u64),
     One(Snapshot),
     Write(u64, Value),
     ReadParameter(SdkPort, FirmwareIdentity),
@@ -98,6 +101,7 @@ impl Poll {
 
 #[derive(Default)]
 struct Schedule {
+    rtt: RttStreams,
     last_poll: Option<SubscriptionId>,
     prefer_request: bool,
     /// Words of a failed batch, read one by one to isolate the bad source.
@@ -257,9 +261,22 @@ impl Interface {
 }
 
 impl Request {
-    fn run(self, session: &Session, memory: &mut dyn Memory) -> (Interface, TransferResult) {
+    fn run(
+        self,
+        session: &Session,
+        memory: &mut dyn Memory,
+        rtt: &mut RttStreams,
+    ) -> (Interface, TransferResult) {
         let shared = &session.shared;
         match self {
+            Self::Rtt(channel, cursor) => {
+                let result = rtt.read(session, memory, channel, cursor);
+                let interface = Interface::after(&result);
+                (
+                    interface,
+                    shared.check_loss(result.map(Transfer::Rtt).map_err(Error::Source)),
+                )
+            }
             Self::ReadParameter(port, firmware) => {
                 if session.firmware_identity() != Some(firmware) {
                     return (
@@ -453,7 +470,7 @@ impl SessionOwner {
             Work::Health => unreachable!(),
             Work::Poll(poll) => poll,
             Work::Request(request) => {
-                let (interface, result) = request.run(&self.session, memory);
+                let (interface, result) = request.run(&self.session, memory, &mut schedule.rtt);
                 let mut state = shared.lock();
                 if let Some(reply) = state
                     .live
@@ -521,6 +538,22 @@ impl Memory for Unavailable {
 }
 
 impl Shared {
+    pub(crate) fn read_rtt(&self, channel: u32, cursor: u64) -> Result<RttChunk, Error> {
+        let mut state = self.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        let queue = live
+            .queue
+            .as_mut()
+            .ok_or(Error::InvalidMetadata("RTT needs a managed probe"))?;
+        let reply = queue.submit(Request::Rtt(channel, cursor))?;
+        self.0.schedule.notify_one();
+        drop(state);
+        let Transfer::Rtt(chunk) = reply.recv().map_err(|_| disconnected())?? else {
+            unreachable!("RTT requests return bytes")
+        };
+        Ok(chunk)
+    }
+
     pub(crate) fn read_parameter(
         &self,
         port: SdkPort,

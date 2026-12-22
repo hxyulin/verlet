@@ -53,7 +53,9 @@ pub struct Statistics {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Frequency {
+    #[serde(deserialize_with = "crate::json_number")]
     pub hz: f64,
+    #[serde(deserialize_with = "crate::json_number")]
     pub period_us: f64,
     pub crossings: usize,
     pub partial: bool,
@@ -61,15 +63,20 @@ pub struct Frequency {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spectrum {
+    #[serde(deserialize_with = "crate::json_number")]
     pub sample_rate_hz: f64,
+    #[serde(deserialize_with = "crate::json_number")]
     pub resolution_hz: f64,
+    #[serde(default, deserialize_with = "crate::json_number")]
     pub fundamental_hz: Option<f64>,
     pub peaks: Vec<Peak>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peak {
+    #[serde(deserialize_with = "crate::json_number")]
     pub hz: f64,
+    #[serde(deserialize_with = "crate::json_number")]
     pub prominence_db: f64,
 }
 

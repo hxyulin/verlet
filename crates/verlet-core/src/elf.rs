@@ -325,15 +325,58 @@ fn extent(start: u64, len: u64) -> Result<Range<u64>, Error> {
     Ok(start..start.checked_add(len).ok_or(Problem::Overflow)?)
 }
 
+/// Read one bounded image for clients that also need the original ELF bytes.
+pub fn read_image(path: impl AsRef<Path>) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(Error::Io)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::Io)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Error::Limit);
+    }
+    Ok(bytes)
+}
+
+/// Resolve the RTT control block without requiring DWARF or scanning target RAM.
+/// A missing symbol requires an explicit address from the caller.
+pub fn rtt_address(image: &[u8]) -> Result<Option<u64>, Error> {
+    use object::ObjectSymbol;
+    let file = object::File::parse(image)?;
+    if !matches!(file, object::File::Elf32(_))
+        || !file.is_little_endian()
+        || file.architecture() != object::Architecture::Arm
+        || file.kind() != object::ObjectKind::Executable
+    {
+        return Err(Error::Malformed(
+            "RTT requires a 32-bit little-endian Arm executable",
+        ));
+    }
+    let mut symbols = file
+        .symbols()
+        .filter(|s| !s.is_undefined() && s.name_bytes().ok() == Some(b"_SEGGER_RTT"));
+    let Some(symbol) = symbols.next() else {
+        return Ok(None);
+    };
+    if symbols.next().is_some()
+        || !symbol.address().is_multiple_of(4)
+        || !matches!(
+            symbol.kind(),
+            object::SymbolKind::Data | object::SymbolKind::Unknown
+        )
+        || (symbol.size() != 0 && symbol.size() < 48)
+    {
+        return Err(Error::Malformed(
+            "ambiguous or invalid _SEGGER_RTT definition",
+        ));
+    }
+    Ok(Some(symbol.address()))
+}
+
 impl ElfIndex {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let mut bytes = Vec::new();
-        File::open(path)
-            .map_err(Error::Io)?
-            .take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(Error::Io)?;
-        Self::from_bytes(&bytes)
+        Self::from_bytes(&read_image(path)?)
     }
 
     /// Parse a snapshot in memory. The index owns its metadata and retains no file handles.

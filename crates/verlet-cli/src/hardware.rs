@@ -83,6 +83,52 @@ impl Hardware {
         })
     }
 
+    pub(super) fn check_rtt_session(&self) -> Result<(), CliError> {
+        if self.chip.is_some() || !self.no_probe_options() {
+            return Err(CliError::Arguments(
+                "RTT --session takes no probe or memory options",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn rtt_target(
+        &self,
+        target: Option<verlet_core::TargetId>,
+        image: Option<&[u8]>,
+        address: u64,
+    ) -> Result<verlet_daemon::Attach, CliError> {
+        if !self.view.is_empty() {
+            return Err(CliError::Arguments("RTT takes no memory view options"));
+        }
+        let chip = self.chip.as_deref().ok_or(CliError::Arguments(
+            "RTT requires --chip and --probe or --session",
+        ))?;
+        let target = target.unwrap_or("board".parse()?);
+        let memory = ProbeMemory::new(chip)?.with_rtt(address)?;
+        let mut signals = self.signals.clone();
+        signals.extend_from_slice(&self.memory);
+        if let Some(image) = image {
+            let index = verlet_core::elf::ElfIndex::from_bytes(image)?;
+            let sdk: Vec<_> = index
+                .firmware()?
+                .iter()
+                .filter_map(|item| item.sdk_signal())
+                .collect();
+            if !sdk.is_empty() {
+                if !signals.is_empty() {
+                    return Err(CliError::Arguments(
+                        "SDK signals cannot be mixed with manual layouts",
+                    ));
+                }
+                memory.sdk_layout(target.clone(), sdk.clone())?;
+                return Ok(verlet_daemon::Attach::Sdk(self.swd(target, chip, sdk)?));
+            }
+        }
+        memory.layout(target.clone(), signals.clone())?;
+        Ok(verlet_daemon::Attach::Swd(self.swd(target, chip, signals)?))
+    }
+
     /// The chip of an offline lookup that takes no other hardware option.
     pub(super) fn only_chip(&self) -> Result<&str, CliError> {
         match self.chip.as_deref() {
@@ -99,8 +145,11 @@ impl Hardware {
     }
 
     fn empty_except_chip(&self) -> bool {
-        self.elf.is_empty()
-            && self.probe.is_none()
+        self.elf.is_empty() && self.no_probe_options()
+    }
+
+    fn no_probe_options(&self) -> bool {
+        self.probe.is_none()
             && self.speed_khz.is_none()
             && self.attach.is_none()
             && self.signals.is_empty()
@@ -117,7 +166,7 @@ fn mode(text: &str) -> Result<AttachMode, &'static str> {
     }
 }
 
-fn address(text: &str) -> Result<u64, &'static str> {
+pub(super) fn address(text: &str) -> Result<u64, &'static str> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u64::from_str_radix(hex, 16),
         None => text.parse(),
@@ -391,7 +440,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         };
         return match &cli.command {
             Command::Serve(args) => args.run(Some(attach), out),
-            Command::Attach { json } => super::service::attach(attach, *json, out),
+            Command::Attach { json, .. } => super::service::attach(attach, *json, out),
             _ => unreachable!("checked above"),
         };
     }
@@ -511,6 +560,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Desktop(_)
         | Command::Mcp { .. }
         | Command::Replay(_)
+        | Command::Rtt(_)
         | Command::Trace(_)
         | Command::Probes { .. }
         | Command::Peripherals(_)

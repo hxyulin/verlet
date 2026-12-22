@@ -39,6 +39,15 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, io, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
+// defmt-decoder enables serde_json/arbitrary_precision for the whole build.
+// Serde buffers numbers inside tagged and untagged enums as private maps.
+// Let serde_json interpret that representation before decoding f64 or Option<f64>.
+fn json_number<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    input: D,
+) -> Result<T, D::Error> {
+    serde_json::from_value(serde_json::Value::deserialize(input)?).map_err(serde::de::Error::custom)
+}
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_REQUEST: usize = 16 * 1024;
 const MAX_REPLY: usize = 1024 * 1024;

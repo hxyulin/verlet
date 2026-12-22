@@ -105,6 +105,10 @@ We tested live reads and recording on an STM32H723VG with a J-Link OB.
 Review the [attachment behavior](docs/probe-rs.md) before connecting.
 Debug attachment can halt the processor and clear breakpoints.
 
+Use the [RTT console](docs/guide.md#read-an-rtt-console) to read text, raw
+bytes or `defmt` logs alongside a RAM watch on the same probe. Build from
+this checkout for RTT support.
+
 Firmware can also [stream over a serial port](docs/guide.md#connect-over-serial).
 The board supplies the typed catalog. Build from this checkout for serial
 support. The published alpha predates it.

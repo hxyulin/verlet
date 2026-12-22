@@ -535,6 +535,31 @@ impl Client {
     /// Reports invalid declarations, a busy probe and device failures with
     /// the codes of the in-process runtime. `keep` requires user access.
     pub fn attach(&self, target: Attach, access: Access, keep: bool) -> Result<Attached, Error> {
+        self.attach_inner(target, access, keep, None)
+    }
+
+    /// Attach an SWD target with an RTT console. Reading it may advance
+    /// target read offsets. No bytes are drained until a client polls.
+    ///
+    /// # Errors
+    /// Rejects non-probe targets, invalid addresses and failed attachments.
+    pub fn attach_rtt(
+        &self,
+        target: Attach,
+        access: Access,
+        keep: bool,
+        address: u64,
+    ) -> Result<Attached, Error> {
+        self.attach_inner(target, access, keep, Some(address))
+    }
+
+    fn attach_inner(
+        &self,
+        target: Attach,
+        access: Access,
+        keep: bool,
+        rtt: Option<u64>,
+    ) -> Result<Attached, Error> {
         let serial = matches!(target, Attach::Serial { .. });
         let target = match target {
             Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
@@ -565,12 +590,33 @@ impl Client {
                 pb::attach::Target::Serial(serial)
             }
         };
+        let target = if let Some(address) = rtt {
+            let pb::attach::Target::Swd(swd) = target else {
+                return Err(Error::invalid("RTT requires an SWD probe"));
+            };
+            pb::attach::Target::Rtt(pb::RttProbe {
+                swd: Some(swd),
+                address,
+            })
+        } else {
+            target
+        };
         let attach = pb::Attach {
             access: access.to_string(),
             keep,
             target: Some(target),
         };
         let reply = match self.inner.call(request::Body::Attach(attach)) {
+            Err(e)
+                if rtt.is_some()
+                    && e.code() == "invalid_request"
+                    && e.message() == "missing target" =>
+            {
+                return Err(Error::new(
+                    "unsupported_target",
+                    "the running daemon lacks RTT support. Stop it and retry",
+                ));
+            }
             // A daemon from before serial attachments decodes no target.
             Err(e)
                 if serial && e.code() == "invalid_request" && e.message() == "missing target" =>
@@ -822,6 +868,36 @@ impl Session {
             return Err(Error::malformed());
         };
         Ok(())
+    }
+
+    /// Read an RTT up channel. Start at cursor zero, then request the
+    /// returned offset plus byte count. A jump in offset indicates lost history.
+    ///
+    /// # Errors
+    /// Requires an RTT-enabled SWD session, a valid channel and a live device.
+    pub fn read_rtt(
+        &self,
+        channel: u32,
+        cursor: u64,
+    ) -> Result<verlet_core::probe::RttChunk, Error> {
+        let req = pb::ReadRtt {
+            handle: self.handle,
+            channel,
+            cursor,
+        };
+        let reply::Body::Rtt(chunk) = self.inner.call(request::Body::ReadRtt(req))? else {
+            return Err(Error::malformed());
+        };
+        if chunk.offset < cursor
+            || chunk.data.len() > 512
+            || chunk.offset.checked_add(chunk.data.len() as u64).is_none()
+        {
+            return Err(Error::malformed());
+        }
+        Ok(verlet_core::probe::RttChunk {
+            offset: chunk.offset,
+            bytes: chunk.data,
+        })
     }
 
     /// Fetch cached health and diagnostics without touching the target.

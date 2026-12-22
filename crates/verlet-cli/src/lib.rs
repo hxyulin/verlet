@@ -9,6 +9,7 @@ mod mcp;
 mod operations;
 mod output;
 mod peripherals;
+mod rtt;
 mod serve;
 mod serve_assets;
 mod service;
@@ -130,10 +131,18 @@ enum Command {
     },
     /// Attach a target in the shared service and print its session ID
     Attach {
+        /// Allow RTT up-channel reads to advance target read offsets
+        #[arg(long)]
+        rtt: bool,
+        /// RTT control block address if the ELF lacks _SEGGER_RTT
+        #[arg(long, requires = "rtt", value_parser = hardware::address)]
+        rtt_address: Option<u64>,
         /// Print a JSON object
         #[arg(long)]
         json: bool,
     },
+    /// Stream an RTT up channel over SWD (advances its read offset in target RAM)
+    Rtt(rtt::Console),
     /// Close a session of the shared service for every client
     Detach {
         /// Session ID from `verlet attach` or `verlet sessions`
@@ -338,6 +347,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 #[derive(Debug)]
 enum CliError {
     Edit(&'static str, String),
+    Rtt(String),
     Parameter(Box<verlet_inspect::ParameterReply>),
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
@@ -390,6 +400,7 @@ impl CliError {
     fn code(&self) -> &str {
         match self {
             Self::Edit(code, _) => code,
+            Self::Rtt(_) => "rtt_error",
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
@@ -410,7 +421,7 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edit(_, message) => f.write_str(message),
+            Self::Edit(_, message) | Self::Rtt(message) => f.write_str(message),
             Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
@@ -524,6 +535,12 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+    if matches!(
+        cli.command,
+        Command::Rtt(_) | Command::Attach { rtt: true, .. }
+    ) {
+        return rtt::run(cli, out);
+    }
     // A chip description is local data. Answer before any device, port or
     // service code can run.
     if let Command::Peripherals(args) = &cli.command {
@@ -644,7 +661,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             };
             return match &cli.command {
                 Command::Serve(args) => args.run(Some(target), out),
-                Command::Attach { json } => service::attach(target, *json, out),
+                Command::Attach { json, .. } => service::attach(target, *json, out),
                 _ => unreachable!("checked above"),
             };
         }
@@ -997,6 +1014,7 @@ fn run_live(
             return Err(CliError::Arguments("probe discovery requires no session"));
         }
         Command::Attach { .. }
+        | Command::Rtt(_)
         | Command::AddSignals { .. }
         | Command::Detach { .. }
         | Command::Sessions { .. }

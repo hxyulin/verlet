@@ -39,7 +39,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         baud: cli.baud.unwrap_or(verlet_core::link::serial::DEFAULT_BAUD),
     };
     match &cli.command {
-        Command::Attach { json } => return attach(target, *json, out),
+        Command::Attach { json, .. } => return attach(target, *json, out),
         Command::Serve(args) if args.session.is_none() => return args.run(Some(target), out),
         Command::Capabilities {
             session: None,
@@ -121,6 +121,14 @@ pub(super) fn daemon(idle_ms: u64, fake_probes: bool) -> Result<(), CliError> {
 pub(super) fn attach(target: Attach, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     let client = connect_or_start()?;
     let attached = client.attach(target, Access::User, true)?;
+    report_attach(attached, json, out)
+}
+
+pub(super) fn report_attach(
+    attached: verlet_daemon::Attached,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
     if json {
         let mut row = output::targets_json(std::iter::once(&attached.target))[0].take();
         row["session"] = json!(attached.id.to_string());

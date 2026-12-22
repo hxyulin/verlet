@@ -180,6 +180,10 @@ impl Service {
             .spawn()
             .expect("could not launch the service");
         self.daemon = Some(daemon);
+        self.wait_for_start();
+    }
+
+    fn wait_for_start(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         let endpoint = verlet_daemon::Endpoint::named(&*self.endpoint);
         while !matches!(verlet_daemon::Client::connect(&endpoint), Ok(Some(_))) {
@@ -1717,4 +1721,153 @@ fn mcp_session_refuses_writes_and_other_tools() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn rtt_requires_opt_in_and_a_bad_ring_leaves_the_session_usable() {
+    let service = Service::started(&["--fake-probes"]);
+    let swd = ["--chip", "STM32H723VG", "--probe", "1209:4853:cli-rtt"];
+    let manual = ["--memory", "word:u32:0x24000000"];
+    let id = service.success(&[&swd[..], &manual, &["attach"]].concat());
+    let id = id.trim();
+    let console = ["rtt", "--session", id, "--duration-ms", "1", "--jsonl"];
+    service.error(&console, 1, "invalid_metadata");
+    service.success(&["detach", id]);
+    let id = service.success(
+        &[
+            &swd[..],
+            &manual,
+            &["attach", "--rtt", "--rtt-address", "0x20000000"],
+        ]
+        .concat(),
+    );
+    let id = id.trim();
+    service.error(
+        &["rtt", "--session", id, "--duration-ms", "1", "--jsonl"],
+        1,
+        "sample_gap",
+    );
+    service.success(&["read", "word", "--session", id]);
+    service.success(&["detach", id]);
+    let elf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtt/rtt.elf");
+    let id = service.success(&[&swd[..], &["attach", "--rtt", "--elf", elf]].concat());
+    service.error(
+        &[
+            "rtt",
+            "--session",
+            id.trim(),
+            "--elf",
+            elf,
+            "--format",
+            "defmt",
+            "--duration-ms",
+            "1",
+            "--jsonl",
+        ],
+        1,
+        "sample_gap",
+    );
+    service.success(&["detach", id.trim()]);
+    service.error(
+        &[
+            &swd[..],
+            &["rtt", "--elf", elf, "--duration-ms", "1", "--jsonl"],
+        ]
+        .concat(),
+        1,
+        "sample_gap",
+    );
+    assert!(service.sessions().is_empty());
+}
+
+#[test]
+fn two_cli_readers_share_one_rtt_cursor_with_a_ram_watch() {
+    use verlet_daemon::{Endpoint, Limits, Server, Stop};
+    let service = Service::idle();
+    let server = Server::new(Limits::default());
+    // Up 0 contains a defmt frame, up 1 a UTF-8 line. Both cursors start at zero.
+    let base = 0x2000_0000;
+    let words = [
+        u32::from_le_bytes(*b"SEGG"),
+        u32::from_le_bytes(*b"ER R"),
+        u32::from_le_bytes(*b"TT\0\0"),
+        0,
+        2,
+        0,
+        0,
+        base + 80,
+        8,
+        4,
+        0,
+        0,
+        0,
+        base + 88,
+        8,
+        3,
+        0,
+        0,
+        0,
+        0,
+        u32::from_le_bytes([0, 42, 0x7b, 0]),
+        0,
+        u32::from_le_bytes(*b"ok\n\0"),
+        0,
+    ];
+    server.use_fake_probes_with_ram(
+        words
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| (u64::from(base) + i as u64 * 4, w))
+            .collect(),
+    );
+    let endpoint = Endpoint::named(&*service.endpoint);
+    let stop = Stop::default();
+    let signal = stop.clone();
+    let runner = std::thread::spawn(move || server.run(&endpoint, &signal));
+    service.wait_for_start();
+    let elf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtt/rtt.elf");
+    let id = service.success(&[
+        "--chip",
+        "STM32H723VG",
+        "--probe",
+        "1209:4853:rtt-ok",
+        "--elf",
+        elf,
+        "--memory",
+        "cursor:u32:0x20000028::100",
+        "attach",
+        "--rtt",
+    ]);
+    let id = id.trim();
+    let console = ["rtt", "--session", id, "--duration-ms", "10"];
+    let raw = service.run(&[&console[..], &["--format", "raw"]].concat());
+    assert!(raw.status.success(), "{raw:?}");
+    assert_eq!(raw.stdout, [0, 42, 0x7b, 0]);
+    let frames = service.success(
+        &[
+            &console[..],
+            &["--format", "defmt", "--elf", elf, "--jsonl"],
+        ]
+        .concat(),
+    );
+    assert_eq!(lines(&frames)[0]["message"], "speed=42");
+    assert_eq!(
+        service.success(&[&console[..], &["--channel", "1"]].concat()),
+        "ok\n"
+    );
+    let watch = service.success(&[
+        "watch",
+        "cursor",
+        "--session",
+        id,
+        "--rate",
+        "10",
+        "--count",
+        "1",
+        "--jsonl",
+    ]);
+    assert_eq!(lines(&watch).last().unwrap()["value"], 4, "{watch}");
+    service.success(&["detach", id]);
+    stop.request();
+    runner.join().unwrap().unwrap();
 }

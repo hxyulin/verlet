@@ -226,6 +226,60 @@ artifact, definition, member path, address and match state. A live
 remain `unverified` and require a manual check.
 Omit `--unit` when the unit is unknown.
 
+## Read an RTT console
+
+Build the CLI from this checkout. Firmware must initialize a SEGGER RTT
+control block in probe-visible RAM. For Rust firmware, calling
+`rtt_target::rtt_init_defmt!(rtt_target::ChannelMode::NoBlockSkip, 1024);`
+at startup creates a nonblocking defmt channel. Linking the logger alone
+does not initialize the channel.
+
+For one console, use the exact running ELF. This command starts a private
+daemon attachment and releases it on exit. Stop with Ctrl-C or set
+`--duration-ms` for a bounded capture.
+
+```sh
+verlet rtt --chip "$CHIP" --probe "$PROBE" --elf "$FIRMWARE" --format defmt
+```
+
+For a console alongside watches, attach once. Use the session ID from
+the first command in each terminal. An ELF with SDK signals makes them
+available to the same session. A plain RTT image can start with no signals.
+
+```sh
+id=$(verlet --chip "$CHIP" --probe "$PROBE" --elf "$FIRMWARE" attach --rtt)
+echo "$id"
+verlet rtt --session "$id" --elf "$FIRMWARE" --format defmt --jsonl
+# In another terminal, use the printed ID and a signal from your image.
+verlet capabilities --session "$id"
+verlet watch board.uptime --session "$id" --rate 10
+```
+
+The default is UTF-8 text on up channel 0. For example, read text on
+channel 1 or save five seconds of exact channel 0 bytes.
+
+```sh
+verlet rtt --session "$id" --channel 1
+verlet rtt --session "$id" --format raw --duration-ms 5000 > channel0.bin
+verlet detach "$id"
+```
+
+- `--jsonl` emits text chunks or raw byte arrays with a channel and byte
+  offset. Defmt emits a record per frame with level, timestamp and message.
+  The CLI reports malformed rzCOBS frames and resumes at the next frame.
+  Unframed defmt cannot resynchronize after corruption.
+- The CLI resolves `_SEGGER_RTT` from the ELF. If absent, supply a known
+  `--rtt-address 0x…` on the direct command or on `attach --rtt`. Verlet
+  never scans RAM. Defmt still needs the ELF for its format table.
+- **Reading advances the up channel's read offset in RAM.** An ordinary
+  attachment cannot drain RTT. Verlet leaves channel modes and down channels
+  alone. Avoid blocking firmware log modes, since the daemon only drains
+  while a client polls. The target can discard logs before the host sees them.
+- Each console starts at the oldest byte in the daemon's 64 KiB history
+  for that channel. A reader that falls behind this window stops with a
+  lost-byte count. An external reader, changed descriptor or reset can
+  invalidate the cursor. Detach and reconnect after a firmware restart.
+
 ## Connect over serial
 
 Use a dedicated port running the [Verlet firmware protocol](firmware-runtime.md#implementation-status).

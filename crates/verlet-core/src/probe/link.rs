@@ -51,7 +51,7 @@ pub(super) struct Link {
     // FakeProbe ignores stores and panics for subword writes. Keep a sparse
     // image for that backend only, including across memory port reopens.
     #[cfg(feature = "mock")]
-    simulated: Option<std::collections::HashMap<u64, u32>>,
+    pub(super) simulated: Option<std::collections::HashMap<u64, u32>>,
 }
 
 impl Link {

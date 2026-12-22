@@ -11,6 +11,10 @@ name = "h723-usart"
 test = false
 bench = false
 
+[features]
+# Profiles both tasks. Without it the image holds no profiling code.
+profile = ["embassy-executor/trace", "verlet-embassy/trace"]
+
 [dependencies]
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.7"
@@ -20,7 +24,7 @@ embassy-time = { version = "0.5.1", features = ["tick-hz-1_000_000"] }
 embedded-io-async = "0.7.0"
 panic-halt = "1"
 static_cell = "2.1"
-verlet-embassy = { path = "../.." }
+verlet-embassy = { path = "../..", features = ["macros"] }
 verlet-firmware = { path = "../../../verlet-firmware" }
 
 [profile.release]

@@ -53,7 +53,10 @@ match the workspace alpha version. Use a new version and tag for corrections.
 Publish the matching RXUI dependencies first. Review each version and dry run.
 The workspace requires exact prerelease versions. Keep the standalone
 `crates/verlet` manifest in sync. Cargo can publish the workspace in dependency
-order. If publishing individually, publish `verlet-chip` before `verlet-cli`.
+order. If publishing individually, publish `verlet-chip` before `verlet-cli`,
+`verlet-trace` before `verlet-recording`, and both `verlet-trace` and
+`verlet-embassy-macros` before `verlet-embassy`. Publish `verlet-ui` before
+`verlet-desktop` and `verlet-web`.
 Wait for the workspace packages to appear in the index before publishing `verlet`.
 
 Before shipping a new chip description, review the

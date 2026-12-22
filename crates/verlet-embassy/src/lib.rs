@@ -12,6 +12,8 @@
 //! | [`Notify`] | A static the control tick signals when it has queued a record |
 //! | [`serve`] | The body of the link task |
 //! | [`now_us`] | The clock for [`Sampler::sample`](verlet_firmware::runtime::Sampler::sample) |
+//! | `trace` | Task profiling from the executor's trace callbacks. Needs the `trace` feature |
+//! | `task` | `#[embassy_executor::task]` with a name, a period and a deadline for the profiler. Needs the `macros` feature |
 //!
 //! # Example
 //!
@@ -126,6 +128,58 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal}
 use embassy_time::{Duration, Instant, Timer};
 use embedded_io_async::{Error, ErrorKind, Read, Write};
 use verlet_firmware::runtime::{FramedPort, frame::MAX_FRAME};
+
+#[cfg(feature = "trace")]
+pub mod trace;
+
+/// Declares an Embassy task and names it for the profiler.
+///
+/// It takes what `#[embassy_executor::task]` takes, and expands to it. The
+/// crate that uses it depends on `embassy-executor` itself.
+///
+/// ```ignore
+/// use verlet_embassy as verlet;
+///
+/// #[verlet::task(name = "control", period_us = 1_000, deadline_us = 800, pool_size = 2)]
+/// async fn control(mut sampler: Sampler<'static>) -> ! { /* ... */ }
+///
+/// spawner.spawn(control(sampler).unwrap());
+/// ```
+///
+/// | Argument | Default | Meaning |
+/// | --- | --- | --- |
+/// | `name = "..."` | The function name | Label of every instance |
+/// | `period_us = expr` | None | Intended interval between wakes. Reported, not enforced |
+/// | `deadline_us = expr` | None | Longest time from a wake to the end of the poll that serves it |
+/// | `pool_size = expr` | 1 | Passed to `embassy_executor::task` |
+/// | `embassy_executor = path` | `::embassy_executor` | Passed to `embassy_executor::task` |
+/// | `verlet = path` | `::verlet_embassy` | This crate, if the dependency is renamed |
+///
+/// Without the `trace` feature the expansion is `#[embassy_executor::task]`
+/// on the unchanged function. The image holds no label.
+///
+/// With `trace`, the function you call wraps the Embassy task. It gets the
+/// spawn token, gives the token's ID and the label to the profiler, and
+/// returns the token. Spawning, `SpawnError::Busy` and the pool work as
+/// before. The image needs one `profiler!` to link.
+#[cfg(feature = "macros")]
+pub use verlet_embassy_macros::task;
+
+/// Picks one of the two expansions of `#[verlet::task]`.
+#[cfg(all(feature = "macros", feature = "trace"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __task {
+    (plain { $($plain:tt)* } traced { $($traced:tt)* }) => { $($traced)* };
+}
+
+/// Picks one of the two expansions of `#[verlet::task]`.
+#[cfg(all(feature = "macros", not(feature = "trace")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __task {
+    (plain { $($plain:tt)* } traced { $($traced:tt)* }) => { $($plain)* };
+}
 
 /// Bytes requested from one `rx.read`.
 const RX_CHUNK: usize = 64;

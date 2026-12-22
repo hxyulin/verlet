@@ -2440,8 +2440,13 @@ dependencies = [
  "thiserror",
  "verlet-can",
  "verlet-core",
+ "verlet-trace",
  "verlet-wire",
 ]
+
+[[package]]
+name = "verlet-trace"
+version = "0.1.0-alpha"
 
 [[package]]
 name = "verlet-wire"

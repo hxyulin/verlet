@@ -45,7 +45,30 @@ the driver returns counts nothing.
 - One incident can also appear in the link's own fault count. Do not add
   the two.
 
-The same file runs on the host against a scripted reader.
+## Task profile
+
+The `profile` feature turns on the executor's trace callbacks and
+`verlet_embassy::trace`. `PROFILER` then holds statistics for both tasks and
+the last 256 scheduler events.
+
+```sh
+cargo build --release --locked --features profile
+```
+
+| Task | Attribute | Reported as |
+| --- | --- | --- |
+| `control` | `#[verlet::task(period_us = TICK_US, deadline_us = TICK_US)]` | `control`, 1,000 us period, 1,000 us deadline |
+| `link` | `#[embassy_executor::task]`, unchanged | Its raw task ID |
+| `main` | `#[embassy_executor::main]`, unchanged | Its raw task ID. Ends after the two spawns |
+
+The feature adds 2,088 bytes of flash and 7,476 bytes of RAM. Nothing sends
+the profile to the host yet. Read `PROFILER` with a debugger. Without the
+feature the image is byte for byte the one that `#[embassy_executor::task]`
+on `control` builds.
+
+## Host test
+
+The receive wrapper runs on the host against a scripted reader.
 
 ```sh
 cargo test -p verlet-embassy --test tap

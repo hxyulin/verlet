@@ -10,6 +10,12 @@ Only explicitly listed operations are available over the link. Use the
 [Embassy adapter](../crates/verlet-embassy/src/lib.rs) or drive the byte
 port yourself. The serial path supports reads and subscriptions.
 
+For task timing, see the [Embassy adapter](../crates/verlet-embassy/README.md).
+Executor hooks observe ordinary Embassy tasks. The optional `#[verlet::task]`
+attribute adds a name and timing hints. Both paths use the same
+[execution events](../crates/verlet-trace/README.md). Enabling profiling
+does not automatically stream task events over the serial link.
+
 Start with three macros. Each one binds every operation it declares, so the
 host can use what it lists.
 

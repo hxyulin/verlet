@@ -3,6 +3,10 @@
 //!
 //! PA9 is TX and PA10 is RX. Change the peripheral, the pins and the DMA
 //! channels in `main` for another board.
+//!
+//! The `profile` feature records both tasks in `PROFILER`. The control task
+//! is named, with its period and deadline. The link task is unchanged and
+//! is recorded under its raw ID.
 
 #![no_std]
 #![no_main]
@@ -19,6 +23,7 @@ use panic_halt as _;
 use signals::{CATALOG, PERIOD, TICKS};
 use static_cell::StaticCell;
 use tap::{Report, Tap};
+use verlet_embassy as verlet;
 use verlet_embassy::{Notify, now_us, serve};
 use verlet_firmware::runtime::{Config, FramedPort, Link, Runtime, Sampler};
 
@@ -42,6 +47,10 @@ fn report(error: &usart::Error) -> Option<Report> {
     }
 }
 
+// Two tasks and `main`, and the last 256 scheduler events.
+#[cfg(feature = "profile")]
+verlet::profiler!(static PROFILER: tasks = 4, events = 256);
+
 static NOTIFY: Notify = Notify::new();
 
 /// Runs in the control tick after it queues a record.
@@ -56,6 +65,9 @@ static RX_RING: StaticCell<[u8; 256]> = StaticCell::new();
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(Default::default());
+    // The time driver runs from here on.
+    #[cfg(feature = "profile")]
+    verlet::trace::start_clock();
 
     let mut config = usart::Config::default();
     config.baudrate = BAUD;
@@ -93,7 +105,8 @@ async fn link(
 }
 
 /// The 1 kHz control tick. It publishes, then samples as its last step.
-#[embassy_executor::task]
+/// Each tick must end before the next one is due.
+#[verlet::task(period_us = TICK_US, deadline_us = TICK_US)]
 async fn control(mut sampler: Sampler<'static>) -> ! {
     let mut ticker = Ticker::every(Duration::from_micros(TICK_US as u64));
     let (mut ticks, mut last) = (0u32, now_us());

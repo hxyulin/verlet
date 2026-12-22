@@ -187,3 +187,52 @@ message CanState {
   optional uint32 tx_errors = 2;
   optional uint32 rx_errors = 3;
 }
+
+// A task trace has one channel, `/verlet/trace`. The channel starts with a
+// declaration and ends with an explicit completion. Every message between
+// them holds records.
+message TraceBatch {
+  oneof body {
+    TraceDeclaration start = 1;
+    TraceRecords records = 2;
+    Finish finish = 3;
+  }
+}
+message TraceDeclaration { string target = 1; }
+// Consecutive records in the order the target observed them.
+message TraceRecords { repeated TraceRecord records = 1; }
+message TraceRecord {
+  oneof body {
+    TraceEvent event = 1;
+    TraceTask task = 2;
+  }
+}
+// One scheduler observation. The time is the target's own clock and is
+// stored as reported, even when it moves backwards.
+message TraceEvent {
+  uint64 time_us = 1;
+  uint32 executor = 2;
+  TraceKind kind = 3;
+  // The task ID, or the number of dropped observations of a loss.
+  // Unused for poll_start and executor_idle.
+  uint32 value = 4;
+}
+enum TraceKind {
+  TRACE_KIND_UNSPECIFIED = 0;
+  TRACE_KIND_POLL_START = 1;
+  TRACE_KIND_EXECUTOR_IDLE = 2;
+  TRACE_KIND_SPAWN = 3;
+  TRACE_KIND_READY = 4;
+  TRACE_KIND_POLL_BEGIN = 5;
+  TRACE_KIND_POLL_END = 6;
+  TRACE_KIND_END = 7;
+  TRACE_KIND_LOST = 8;
+}
+// A label for the lifetime of a task ID that is open at this point of the
+// channel, or else for the next one.
+message TraceTask {
+  uint32 task = 1;
+  string name = 2;
+  optional uint32 period_us = 3;
+  optional uint32 deadline_us = 4;
+}

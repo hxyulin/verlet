@@ -43,6 +43,9 @@ jobs:
           prek-version: "0.6.1"
       - name: Test the workspace with all features
         run: cargo test --workspace --all-features --locked
+      - name: Test the Embassy task attribute without profiling
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p verlet-embassy --features macros --test task
       - name: Check the standalone CLI and Rust API
         if: runner.os == 'Linux'
         run: |
@@ -68,6 +71,7 @@ jobs:
         run: |
           rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
           cargo check --locked -p verlet-firmware --target thumbv6m-none-eabi
+          cargo check --locked -p verlet-trace --target thumbv6m-none-eabi
           sh crates/verlet-firmware/tests/fixtures/generate.sh
           cargo test --locked -p verlet-firmware --test round_trip
       - name: Build the Embassy USART example for Cortex-M7
@@ -86,6 +90,10 @@ jobs:
             (map(.id) | sort) == ["telemetry.rx.framing", "telemetry.rx.noise", "telemetry.rx.overruns"] and
             all(.types == ["u32"] and (.bindings | map(.operation) | sort) == ["read", "subscribe"])
           ' "$RUNNER_TEMP/h723.json"
+      - name: Link the H723 example with Embassy task profiling
+        if: runner.os == 'Linux'
+        working-directory: crates/verlet-embassy/examples/h723-usart
+        run: cargo build --release --locked --features profile
       - name: Check the portable protocol without host dependencies
         if: runner.os == 'Linux'
         run: |

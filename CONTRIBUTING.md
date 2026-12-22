@@ -33,7 +33,9 @@ stage any fixes that a hook makes.
 | [verlet-core](crates/verlet-core) | Typed capabilities, shared sessions, subscriptions, ELF discovery, probe access and the firmware link client |
 | [verlet-cli](crates/verlet-cli) | The `verlet` executable, human output, JSON and JSON Lines |
 | [verlet-firmware](crates/verlet-firmware) | `no_std` capability declarations, RAM mirrors and the read-only telemetry runtime |
-| [verlet-embassy](crates/verlet-embassy) | Async USART adapter for the firmware runtime |
+| [verlet-embassy](crates/verlet-embassy) | Async USART adapter and opt-in executor profiling |
+| [verlet-embassy-macros](crates/verlet-embassy-macros) | Optional task labels and timing hints for Embassy |
+| [verlet-trace](crates/verlet-trace) | Execution events shared by firmware and host timeline analysis |
 | [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
 | [verlet-wire](crates/verlet-wire) | The recording and session Protobuf schemas with their conversions, also for WebAssembly |
 | [verlet-can](crates/verlet-can) | Virtual CAN bus, passive frame capture and TOML signal descriptions |

@@ -1,0 +1,24 @@
+[package]
+name = "verlet-embassy-macros"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+readme = "README.md"
+keywords = ["embedded", "embassy", "profiling"]
+categories = ["embedded", "development-tools::procedural-macro-helpers"]
+include = ["src/**", "README.md", "LICENSE-*"]
+description = "The task attribute of verlet-embassy. Use it through that crate"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[lints]
+workspace = true

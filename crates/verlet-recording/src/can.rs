@@ -414,8 +414,8 @@ fn bus(declaration: CanDeclaration, topic: &str) -> Result<Bus, Error> {
 const EVENTS: u8 = 2;
 
 /// The field number of a message that holds exactly one length-delimited
-/// field, which is how every writer encodes a `CanBatch`.
-fn part(mut data: &[u8]) -> Option<u8> {
+/// field, which is how every writer encodes a `CanBatch` or `TraceBatch`.
+pub(crate) fn part(mut data: &[u8]) -> Option<u8> {
     let tag = *data.split_off_first()?;
     let len = prost::encoding::decode_varint(&mut data).ok()?;
     (tag & 0x87 == 2 && len == data.len() as u64).then_some(tag >> 3)

@@ -221,6 +221,39 @@ the channels. The writer currently records one bus per file. The reader
 also accepts files with both bus and watch channels. `Recording::open`,
 the CLI and the viewers still require a watch stream.
 
+### Task traces
+
+A file can hold one task trace: the scheduler events of a target and its
+task labels, from the [`verlet-trace`](task-timeline.md) crate.
+
+```rust
+use verlet_recording::{Recording, TraceWriter};
+
+let mut writer = TraceWriter::create("tasks.mcap", "bench")?;
+writer.task(info)?;    // a verlet_trace::TaskInfo
+writer.event(event)?;  // a verlet_trace::Event, in observation order
+writer.flush()?;       // after each read from the target
+writer.finish()?;
+
+let recording = Recording::open_trace("tasks.mcap")?;
+let trace = recording.trace().expect("a trace");
+let timeline = trace.timeline();
+```
+
+`TraceWriter` collects records into batches of up to 512 and writes each
+batch with the host time of the write. `flush` writes a partial batch.
+`finish` completes the file. A writer that is dropped without `finish`
+leaves a file that the reader rejects.
+
+`Trace::records` returns every event and label exactly as written.
+`Trace::seek` returns the records from the first batch written at or after
+a host offset. `Trace::timeline` runs the
+[reducer](task-timeline.md#reducer) over all records. Nothing connects
+`TraceWriter` to a live session yet, and the writer records one trace per
+file. The reader also accepts a file with a trace next to watch and bus
+channels. `Recording::open`, the CLI and the viewers still require a
+watch stream. They read such a file and ignore the trace.
+
 ## File contract
 
 The MCAP profile is `verlet.v1`. Each subscription gets a channel and the
@@ -262,6 +295,17 @@ Each [CAN channel](can.md#stage-1-status) uses `/verlet/can/<bus>` and
 descriptions and their hashes. Event batches follow, then a finish message.
 Bus events share the file's event and byte limits with watches and writes.
 
+A task trace uses `/verlet/trace` and `verlet.v1.TraceBatch`, at most once
+per file. A declaration names the target. Record batches follow, then a
+finish message. A record is an event or a task label. The file stores
+event times as the target reported them and does not require them to
+increase. The reader rejects an unknown event kind, a name over 256 bytes
+and a batch with no records or more than 4,096. Trace records share the
+file's event and byte limits with watches, writes and bus events.
+
+Builds before the trace channel reject a file that contains one. Files
+without a trace read as before.
+
 MCAP log time starts at Unix time and advances with a monotonic host clock.
 It marks when the recorder consumes an event. Scheduling and disk stalls
 can delay receipt. Publish time equals log time because the source clock has
@@ -280,6 +324,11 @@ event limit allows about 16 minutes 40 seconds without gaps.
 Recorded writes count against the same event, byte and frame limits. If a
 write is the event that does not fit, the first stream carries the
 `recording_limit` diagnostic.
+
+A trace record that does not fit makes `TraceWriter::event` return the
+limit error. `finish` then completes the file with the `recording_limit`
+diagnostic on the trace. A scheduler emits about four events per task
+poll, so 1,000 polls per second fill the event limit in about 8 minutes.
 
 When an event would exceed a limit, the recorder finishes the playable
 prefix and reports `recording_limit`. Invalid declarations fail before

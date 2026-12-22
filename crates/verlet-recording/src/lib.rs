@@ -2,10 +2,15 @@
 //!
 //! A file can also hold the raw events of CAN buses, one channel per bus.
 //! [`BusCapture`] writes them and [`Recording::buses`] returns them.
+//!
+//! A file can hold one task trace: the scheduler events of a target with
+//! its task labels. [`TraceWriter`] writes it and [`Recording::trace`]
+//! returns it.
 mod can;
 mod capture;
 mod change;
 mod playback;
+mod trace;
 /// The `verlet.v1` Protobuf forms of declarations, values and events, from
 /// [`verlet_wire`]. The session daemon sends the same messages that a
 /// recording stores. A fallible conversion returns [`verlet_wire::Error`],
@@ -21,6 +26,9 @@ pub use can::{Bus, BusCapture, BusStats};
 pub use capture::{Capture, Request, Stats};
 pub use change::Change;
 pub use playback::{Event, Recording};
+pub use trace::{Trace, TraceRecord, TraceStats, TraceTask, TraceWriter};
+/// The scheduler events and the reducer that rebuilds task lanes from them.
+pub use verlet_trace;
 pub use verlet_wire::{ChangeKind, Checked, Outcome, RecordedWrite, Stream};
 
 /// Capture or playback failure.

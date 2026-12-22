@@ -3,7 +3,7 @@
 //!
 //! ```
 //! use verlet_core::{Descriptor, ScalarType, Sample, Value, WatchEvent};
-//! use verlet_desktop::derived::{Number, Program};
+//! use verlet_ui::derived::{Number, Program};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let speed = Descriptor::scalar(ScalarType::F32).with_unit("rad/s".parse()?);
@@ -28,7 +28,7 @@
 //!
 //! ```
 //! use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
-//! use verlet_desktop::derived::{Alignment, Domain, End, Formula, Number, Program, Run, Snapshot};
+//! use verlet_ui::derived::{Alignment, Domain, End, Formula, Number, Program, Run, Snapshot};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let domain = Domain { run: Run::Recording(1), clock: ClockSource::Target };

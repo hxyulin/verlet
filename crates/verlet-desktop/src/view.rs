@@ -19,72 +19,24 @@ use crate::{
     plot::Color,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, DockEvent, Element, FontFamily, FontWeight, Icon, IntoElement, Key,
-    KeyInput, KeyboardKey, TabContentPolicy, TextAlign, TextChangeEvent, TextOverflow,
-    ThemeColor as C, TreeProposal, View, ViewContext, button, choice, column, dock, dock_panel,
-    icon, icon_button, label, row, select_keyed,
+    ButtonVariant, ChoiceEvent, DockEvent, Element, FontWeight, Icon, IntoElement, Key, KeyInput,
+    KeyboardKey, TabContentPolicy, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C,
+    TreeProposal, View, ViewContext, button, choice, column, dock, dock_panel, icon, icon_button,
+    label, row, select_keyed,
     taffy::prelude::{AlignItems, JustifyContent},
     text_input, virtual_list, virtual_tree,
 };
 use verlet_core::{Limits, WatchEvent};
+use verlet_ui::style::{grow, heading, line, mono, panel, quiet, rule, small, spacer, toggle};
 
 type Ui<'a, 'b> = &'a ViewContext<'b, Desk>;
 
-fn line() -> Element {
-    row().align_items(AlignItems::CENTER).gap(8.)
-}
-fn grow(e: Element) -> Element {
-    e.min_width(0.).min_height(0.).flex_basis(0.).flex_grow(1.)
-}
-fn spacer() -> Element {
-    grow(row())
-}
-fn small(text: impl Into<String>) -> Element {
-    label(text).font_size(12.).color(C::TextMuted)
-}
-fn heading(text: impl Into<String>) -> Element {
-    label(text).font_size(14.).font_weight(FontWeight::SEMIBOLD)
-}
-fn mono(text: impl Into<String>) -> Element {
-    label(text)
-        .font_weight(FontWeight::MEDIUM)
-        .font_family(FontFamily::Monospace)
-        .font_size(12.)
-}
-fn panel() -> Element {
-    column()
-        .fill_width()
-        .fill_height()
-        .min_height(0.)
-        .min_width(0.)
-        .clip()
-}
-fn quiet(text: impl Into<String>) -> Element {
-    button(text.into())
-        .variant(ButtonVariant::Quiet)
-        .font_size(12.)
-}
 fn dialog_header() -> Element {
     line()
         .fill_width()
         .height(36.)
         .border_bottom(1.)
         .border_color(C::Border)
-}
-
-fn toggle(text: impl Into<String>, selected: bool) -> Element {
-    let button = quiet(text)
-        .height(25.)
-        .padding_x(9.)
-        .accessibility_checked(selected);
-    if selected {
-        button
-            .background(C::RowSelected)
-            .color(C::Text)
-            .font_weight(FontWeight::SEMIBOLD)
-    } else {
-        button
-    }
 }
 
 fn dot(color: impl Into<rxui::StyleColor>) -> Element {
@@ -94,10 +46,6 @@ fn dot(color: impl Into<rxui::StyleColor>) -> Element {
         .background(color)
         .flex_shrink(0.)
 }
-fn rule() -> Element {
-    row().width(1.).height(16.).background(C::Divider)
-}
-
 fn watch_icon(r: &Row) -> Element {
     let (mark, color) = if r.failure.is_some() {
         (Icon::CIRCLE_X, C::Danger)

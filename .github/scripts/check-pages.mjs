@@ -8,6 +8,7 @@ import { Script } from "node:vm";
 const root = resolve(process.argv[2] ?? "target/pages");
 const read = name => readFileSync(resolve(root, name));
 const home = read("index.html").toString();
+assert.match(read("app/verlet_web.js").toString(), /SIL Open Font License, Version 1\.1/);
 // The homepage cursor runs inline. Loading it must not fetch the app or recording.
 assert.doesNotMatch(home, /<script\b[^>]*\bsrc\s*=|\.wasm\b|<link[^>]+preload/i);
 for (const [, source] of home.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {

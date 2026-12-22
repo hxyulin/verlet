@@ -23,17 +23,22 @@ use crate::{
     measure::Focus,
     media::Playback,
     model::Workspace,
-    plot::{Axis, Plot, Series, Window, nearest, visible},
+    plot::{Plot, Series, Window, nearest, visible},
     reader::WINDOW_US,
 };
 pub(crate) use formula::Editor;
 use rxui::{
     AnchorHandle, ButtonVariant, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey,
-    PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, custom, icon,
+    PointerButton, PointerInput, TextAlign, TextOverflow, WheelInput, button, column, icon,
     icon_button, row, taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
+pub(super) use verlet_ui::chart::span_label;
+use verlet_ui::{
+    chart::{body, fraction, labels, reading, readout, tick, ticks},
+    plot::held,
+};
 
 impl Desk {
     fn turn_page(&mut self, page: Page) {
@@ -398,12 +403,7 @@ impl<'a> Board<'a> {
         match (inspected, self) {
             (Some(us), _) => nearest(data.events(), us),
             (_, Self::Live(_)) => events.iter().next_back(),
-            (_, Self::Replay(..)) => view.playhead.and_then(|us| {
-                events
-                    .partition(|t| t <= us)
-                    .checked_sub(1)
-                    .and_then(|i| events.get(i))
-            }),
+            (_, Self::Replay(..)) => view.playhead.and_then(|us| held(events, us)),
         }
     }
 
@@ -443,16 +443,7 @@ impl<'a> Board<'a> {
         let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
         let mut readout = hover
             .filter(|_| self.charts().selection.is_none() && compact)
-            .map(|x| {
-                column()
-                    .gap(4.)
-                    .padding(8.)
-                    .radius(7.)
-                    .background(C::Raised)
-                    .border(1., C::Border)
-                    .elevation(rxui::Elevation::Popover)
-                    .child(small(format!("{} µs", window.at(x))))
-            });
+            .map(|x| readout(window.at(x)));
         for t in &c.traces {
             let signal = t.signal;
             if let Some((driver, reason)) = self.charts().missing(signal) {
@@ -589,20 +580,9 @@ impl<'a> Board<'a> {
                 if inspected.is_some()
                     && let Some(Event::Sample(v)) = event
                 {
-                    let value = mono(crate::measure::compact(v.value)).color(color);
+                    let value = verlet_ui::chart::value(v.value, color);
                     if let Some(panel) = readout.take() {
-                        readout = Some(
-                            panel.child(
-                                line()
-                                    .child(
-                                        small(name)
-                                            .color(color)
-                                            .max_width(100.)
-                                            .text_overflow(TextOverflow::Ellipsis),
-                                    )
-                                    .child(value),
-                            ),
-                        );
+                        readout = Some(panel.child(reading(name, color, value)));
                     } else {
                         entry = entry.child(value);
                     }
@@ -715,60 +695,40 @@ impl<'a> Board<'a> {
             .layout(|style| style.flex_wrap = rxui::taffy::prelude::FlexWrap::Wrap)
             .child(title)
             .child(actions);
-        let values = (!right).then(|| endpoint_labels(&plot));
-        let graph = grow(custom(plot))
-            .fill_height()
-            .clip()
-            .focusable(true)
-            .key(format!("chart-{}", id.0))
-            .accessibility_role(rxui::SemanticRole::Image)
-            .accessibility_label(format!("{chart_name} over time"))
-            .accessibility_description(format!(
-                "{}. {} ms, {clock} clock. Space toggles {}.",
-                if visible_names.is_empty() {
-                    "No visible traces".to_owned()
-                } else {
-                    visible_names.join(", ")
-                },
-                window.span as f64 / 1000.,
-                if matches!(self, Self::Live(_)) {
-                    "freeze"
-                } else {
-                    "playback"
-                },
-            ));
+        let describe = |graph: Element| {
+            graph
+                .key(format!("chart-{}", id.0))
+                .accessibility_role(rxui::SemanticRole::Image)
+                .accessibility_label(format!("{chart_name} over time"))
+                .accessibility_description(format!(
+                    "{}. {} ms, {clock} clock. Space toggles {}.",
+                    if visible_names.is_empty() {
+                        "No visible traces".to_owned()
+                    } else {
+                        visible_names.join(", ")
+                    },
+                    window.span as f64 / 1000.,
+                    if matches!(self, Self::Live(_)) {
+                        "freeze"
+                    } else {
+                        "playback"
+                    },
+                ))
+        };
         let active = |side| c.traces.iter().any(|t| t.side == side && c.visible(t));
         let primary = c
             .traces
             .iter()
             .find(|t| c.visible(t) && self.charts().missing(t.signal).is_none())
             .map(|t| (c.id, t.signal));
-        let mut canvas = grow(row().fill_height().clip())
-            .child(self.interact(cx, graph, clock, view, hover, primary));
-        if let (Some(x), Some(panel)) = (hover, readout) {
-            // Leave the crosshair unobstructed and pass drags/wheel events to the plot.
-            let layer = row()
-                .absolute()
-                .inset(0.)
-                .pointer_events(rxui::PointerEvents::None)
-                .align_items(rxui::taffy::prelude::AlignItems::FLEX_START);
-            let panel = panel.margin(12.);
-            canvas = canvas.child(if x < 0.5 {
-                layer.child(row().width_percent(x as f32)).child(panel)
-            } else {
-                layer
-                    .justify_content(JustifyContent::FLEX_END)
-                    .child(panel)
-                    .child(row().width_percent(1. - x as f32))
-            });
-        }
-        let mut body = grow(line().fill_width())
-            .child(labels(active(Side::Left), left_axis, TextAlign::Right))
-            .child(canvas);
-        body = body.child(
-            values.unwrap_or_else(|| labels(active(Side::Right), right_axis, TextAlign::Left)),
+        let body = body(
+            plot,
+            [active(Side::Left), active(Side::Right)],
+            !right,
+            hover.zip(readout),
+            |graph| self.interact(cx, describe(graph), clock, view, hover, primary),
         );
-        let ticks = ticks(window).padding_left(76.).padding_right(76.);
+        let ticks = ticks(window);
         let pins = self.pins(c, view, cx);
         let trials = self.trial_strip(c, cx);
         let extra = if offsets.is_empty() { 0. } else { 18. }
@@ -951,90 +911,8 @@ fn clock_tag(clock: ClockSource) -> Element {
         .child(small(format!("{clock} clock")))
 }
 
-fn ticks(window: Window) -> Element {
-    line()
-        .fill_width()
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=4).map(|i| {
-            let us = window.at(i as f64 / 4.);
-            mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
-        }))
-}
-
-pub(super) fn span_label(us: u64) -> String {
-    if us >= 1_000_000 {
-        format!("{:.3} s", us as f64 / 1_000_000.)
-    } else {
-        format!("{} ms", us as f64 / 1000.)
-    }
-}
-
-fn fraction(e: &PointerInput) -> f64 {
-    f64::from((e.local_position[0] / e.bounds.width.max(1.)).clamp(0., 1.))
-}
-
 fn unit(t: &Trace) -> String {
     t.unit
         .as_ref()
         .map_or_else(|| "?".into(), ToString::to_string)
-}
-
-/// Only a single-axis chart has a free right margin. Suppress colliding
-/// readings instead of shifting them away from their trace.
-fn endpoint_labels(plot: &Plot) -> Element {
-    let axis = plot.left;
-    let mut column = column().width(68.).fill_height().clip();
-    let mut positions: Vec<f32> = Vec::new();
-    for (sample, ink) in plot.endpoints() {
-        let Some(value) = sample.value.number(axis.base) else {
-            continue;
-        };
-        // Boolean endpoints sit on the frame. Keep the label inside the plot.
-        let y = (((axis.high - value) / (axis.high - axis.low)) as f32).clamp(0.06, 0.94);
-        if positions.iter().any(|p| (p - y).abs() < 0.1) {
-            continue;
-        }
-        positions.push(y);
-        column = column.child(
-            rxui::column()
-                .absolute()
-                .inset(0.)
-                .height_percent(y)
-                .justify_content(JustifyContent::FLEX_END)
-                .child(
-                    mono(tick(value))
-                        .color(ink)
-                        .text_align(TextAlign::Right)
-                        .flex_shrink(0.)
-                        .height(16.)
-                        .margin_y(-8.),
-                ),
-        );
-    }
-    column
-}
-
-fn labels(active: bool, axis: Axis, align: TextAlign) -> Element {
-    let labels = column()
-        .width(68.)
-        .fill_height()
-        .justify_content(JustifyContent::SPACE_BETWEEN);
-    if !active {
-        return labels;
-    }
-    labels.children(
-        [axis.high, (axis.high + axis.low) / 2., axis.low]
-            .map(|v| mono(tick(v)).color(C::TextMuted).text_align(align)),
-    )
-}
-
-fn tick(n: f64) -> String {
-    if n.abs() >= 1e5 || (n != 0. && n.abs() < 0.001) {
-        format!("{n:.1e}")
-    } else {
-        format!("{n:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into()
-    }
 }

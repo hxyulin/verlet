@@ -76,7 +76,8 @@ cargo run --locked -p verlet-desktop -- run.mcap
 
 [Replay a local MCAP in the browser](https://hxyulin.github.io/verlet/app/)
 or [try the PI demo](https://hxyulin.github.io/verlet/app/#example).
-The [viewer](docs/web.md) plots one field at a time and keeps your file on your machine.
+The [viewer](docs/web.md) keeps your file on your machine. The WebGPU build
+in this checkout can overlay signals and measure intervals with two cursors.
 
 ## Hardware
 

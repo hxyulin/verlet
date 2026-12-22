@@ -9,7 +9,13 @@
 use crate::{Limit, MAX_NODES, Signal, Trace, expand};
 use prost::Message as _;
 use std::{collections::VecDeque, rc::Rc};
-use verlet_core::{Availability, Descriptor, MAX_RATE_HZ, Operation, Selector, Signature, Value};
+use verlet_core::{
+    Availability, ClockSource, Descriptor, MAX_RATE_HZ, Operation, Selector, Signature, Value,
+};
+#[cfg(any(target_arch = "wasm32", test))]
+use verlet_core::{GapReason, Sample, ScalarType, Type, WatchEvent};
+#[cfg(any(target_arch = "wasm32", test))]
+use verlet_ui::{Snapshot, plot::Window, viewer::Feed};
 use verlet_wire::{
     Body,
     pb::Failure,
@@ -108,12 +114,6 @@ struct Wanted {
     label: String,
 }
 
-struct Active {
-    watch: u64,
-    // Describes the selected value, from the daemon's declaration.
-    descriptor: Descriptor,
-}
-
 enum Mark {
     Sample(Value),
     Missing { count: u64, reason: String },
@@ -128,12 +128,15 @@ struct Entry {
 
 #[derive(Default)]
 struct History {
+    // Keep the descriptor with its samples while the socket reconnects.
+    source: Option<(ClockSource, Descriptor)>,
     entries: VecDeque<Entry>,
     resumed: bool,
 }
 
 impl History {
     fn clear(&mut self) {
+        self.source = None;
         self.entries.clear();
     }
 
@@ -179,7 +182,7 @@ pub struct Live {
     handle: Option<u64>,
     loading: Option<Catalog>,
     ready: bool,
-    active: Option<Active>,
+    active: Option<u64>,
     sources: Vec<pb::SampleStats>,
     health: Option<String>,
     status_error: Option<String>,
@@ -192,7 +195,6 @@ pub struct Live {
     selection: u32,
     watch_error: Option<String>,
     history: History,
-    clock: String,
     window_us: u64,
     trace: Rc<Trace>,
     missing: u64,
@@ -220,7 +222,6 @@ impl Default for Live {
             selection: 0,
             watch_error: None,
             history: History::default(),
-            clock: String::new(),
             window_us: 10_000_000,
             trace: Rc::default(),
             missing: 0,
@@ -230,9 +231,51 @@ impl Default for Live {
 }
 
 impl Live {
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn trace(&self) -> Rc<Trace> {
-        self.trace.clone()
+    /// The window as the chart workspace plots it, on the watch's own clock.
+    /// Lost samples and reconnects become gaps that break the trace.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn feed(&self) -> Option<Feed> {
+        let wanted = self.wanted.as_ref()?;
+        let entries = &self.history.entries;
+        let end = entries.back()?.time_us;
+        let from = entries.partition_point(|e| end.saturating_sub(e.time_us) > self.window_us);
+        let events = entries
+            .range(from..)
+            .zip(0..)
+            .map(|(e, sequence)| match &e.mark {
+                Mark::Sample(value) => WatchEvent::Sample(Sample {
+                    sequence,
+                    time_us: e.time_us,
+                    value: value.clone(),
+                }),
+                Mark::Missing { count, reason } => WatchEvent::Gap {
+                    sequence,
+                    time_us: e.time_us,
+                    count: *count,
+                    reason: GapReason::Source(reason.clone()),
+                },
+                Mark::Resumed => WatchEvent::Gap {
+                    sequence,
+                    time_us: e.time_us,
+                    count: 0,
+                    reason: GapReason::Source("Reconnected".into()),
+                },
+            })
+            .collect();
+        let (clock, descriptor) = self.history.source.as_ref()?;
+        Some(Feed {
+            label: wanted
+                .label
+                .split(" · ")
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            unit: descriptor.unit.as_ref().map(ToString::to_string),
+            clock: *clock,
+            data: Snapshot::new(events),
+            window: Window::new(end, self.window_us, 0),
+            step: matches!(descriptor.ty, Type::Scalar(ScalarType::Bool)),
+        })
     }
 
     fn reset(&mut self) {
@@ -281,7 +324,7 @@ impl Live {
             clock: None,
         };
         if let Some(active) = self.active.take() {
-            self.unwatch(active.watch);
+            self.unwatch(active);
         }
         self.selection += 1;
         self.watch_error = None;
@@ -373,17 +416,14 @@ impl Live {
                     .declaration
                     .and_then(|d| verlet_wire::stream(d).ok())
                     .ok_or("The daemon sent an invalid declaration")?;
-                let clock = stream.clock.to_string();
-                if clock != self.clock {
-                    // Times on another clock do not share an axis.
+                let source = (stream.clock, stream.descriptor);
+                if self.history.source.as_ref() != Some(&source) {
+                    // Earlier samples can have a different time base, type or unit.
                     self.history.clear();
-                    self.clock = clock;
+                    self.history.source = Some(source);
                 }
                 self.history.resumed = true;
-                self.active = Some(Active {
-                    watch: watching.watch,
-                    descriptor: stream.descriptor,
-                });
+                self.active = Some(watching.watch);
             }
             (Pending::Watch(selection), Err(f)) => {
                 if selection == self.selection {
@@ -407,13 +447,18 @@ impl Live {
     }
 
     fn events(&mut self, events: pb::Events) -> Result<(), String> {
-        let Some(active) = self.active.as_ref().filter(|a| a.watch == events.watch) else {
+        if self.active != Some(events.watch) {
             return Ok(());
-        };
+        }
         for frame in events.frames {
+            let (_, descriptor) = self
+                .history
+                .source
+                .as_ref()
+                .ok_or("Missing watch declaration")?;
             // Keep the reason of a gap code this build does not know.
             let mark = match frame.body {
-                Some(Body::Sample(v)) => verlet_wire::decode(v, &active.descriptor)
+                Some(Body::Sample(v)) => verlet_wire::decode(v, descriptor)
                     .map(Mark::Sample)
                     .map_err(|_| "The daemon sent a sample that does not match its declaration")?,
                 Some(Body::Gap(gap)) => Mark::Missing {
@@ -432,7 +477,7 @@ impl Live {
     }
 
     fn end(&mut self, end: pb::End) {
-        if self.active.as_ref().is_some_and(|a| a.watch == end.watch) {
+        if self.active == Some(end.watch) {
             self.active = None;
             self.watch_error = Some(match end.error {
                 Some(f) => format!("The watch ended: {}", failure(&f)),
@@ -645,13 +690,12 @@ impl Live {
     /// Release this tab's watch, including one awaiting a reply.
     pub fn stop_watching(&mut self) {
         if let Some(active) = self.active.take() {
-            self.unwatch(active.watch);
+            self.unwatch(active);
         }
         self.selection += 1;
         self.wanted = None;
         self.watch_error = None;
         self.history.clear();
-        self.clock.clear();
         self.dirty = true;
     }
 
@@ -715,12 +759,11 @@ impl Live {
 
     /// The clock of the time axis, empty before the first watch.
     pub fn axis(&self) -> String {
-        let mut name = self.clock.clone();
-        if let Some(first) = name.get_mut(..1) {
-            first.make_ascii_uppercase();
-            name.push_str(" time");
+        match self.history.source.as_ref().map(|(clock, _)| clock) {
+            Some(ClockSource::Host) => "Host time".into(),
+            Some(ClockSource::Target) => "Target time".into(),
+            None => String::new(),
         }
-        name
     }
 
     /// The last failed watch or status request, empty when both work.
@@ -1020,6 +1063,19 @@ mod tests {
             );
         }
         assert_eq!(live.gap_x(), [0.9]);
+        // The chart workspace gets the same window as exact events.
+        let feed = live.feed().unwrap();
+        assert_eq!(feed.label, "motor.state.ticks");
+        assert_eq!(feed.clock, ClockSource::Host);
+        assert_eq!((feed.window.start, feed.window.span), (0, 10_000_000));
+        let events = &feed.data.events;
+        assert_eq!(events.len(), 4);
+        assert!(matches!(&events[1], WatchEvent::Sample(s) if s.value == Value::U64(base + 2)));
+        assert!(matches!(
+            &events[2],
+            WatchEvent::Gap { count: 4, time_us: 3_000_000, reason: GapReason::Source(r), .. }
+                if r == "late_poll"
+        ));
         assert_eq!(
             live.summary(),
             format!(
@@ -1039,6 +1095,40 @@ mod tests {
                 base + 1
             )
         );
+    }
+
+    #[test]
+    fn switching_or_stopping_a_watch_clears_the_plot_and_measurements() {
+        let mut live = Live::new();
+        let mut viewer = verlet_ui::viewer::Viewer::default();
+        open(&mut live);
+        let mut speed = Descriptor::scalar(ScalarType::F32);
+        speed.unit = Some(Unit::RadiansPerSecond);
+        live.watch(0, 100).unwrap();
+        watching(&mut live, 1, &speed);
+        events(&mut live, 1, vec![sample(100, Value::F32(1.5), &speed)]);
+        viewer.follow(live.feed());
+        viewer.toggle_measure();
+        assert!(viewer.measure().is_some());
+        live.disconnect();
+        assert_eq!(live.feed().unwrap().unit.as_deref(), Some("rad/s"));
+
+        live.watch(1, 100).unwrap();
+        viewer.follow(live.feed());
+        assert!(viewer.readings().is_empty());
+        assert!(viewer.measure().is_none());
+        assert!(live.axis().is_empty());
+
+        open(&mut live);
+        let ticks = Descriptor::scalar(ScalarType::U64);
+        watching(&mut live, 2, &ticks);
+        events(&mut live, 2, vec![sample(200, Value::U64(42), &ticks)]);
+        viewer.follow(live.feed());
+        assert_eq!(viewer.readings()[0].1.as_deref(), Some("42"));
+        live.stop_watching();
+        viewer.follow(live.feed());
+        assert!(viewer.readings().is_empty());
+        assert!(live.axis().is_empty());
     }
 
     #[test]

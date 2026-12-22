@@ -34,6 +34,8 @@
   select { max-width: 100%; min-width: 0; text-overflow: ellipsis; background: #1c1c1e; }
   #value { margin-left: auto; font: 600 19px ui-monospace, monospace; color: #86e4ba; }
   canvas { width: 100%; height: clamp(220px,45vh,530px); display: block; }
+  /* One chart per unit under the signal toggles. */
+  #chart { height: clamp(360px,64vh,760px); outline-offset: -2px; }
   #fallback { position: relative; background:
     linear-gradient(90deg,#333437 1px,transparent 1px) 0 0 / 12.5% 100%,
     linear-gradient(#333437 1px,transparent 1px) 0 50% / 100% 20%; }
@@ -56,7 +58,7 @@
   <noscript>Enable JavaScript to replay a recording in this browser.</noscript>
   <div id="empty">
     <h2>Replay a recording</h2>
-    <p>Choose a Verlet MCAP file to inspect a trace. Your data stays in this browser.</p>
+    <p>Choose a Verlet MCAP file to compare its signals. Your data stays in this browser.</p>
     <button id="example" disabled>Try example</button>
     <p id="loading" role="status">Loading viewer…</p>
   </div>
@@ -67,7 +69,7 @@
       <select id="signal" aria-label="Signal"></select>
       <span id="value" aria-label="Recorded value"></span>
     </div>
-    <canvas id="chart" tabindex="-1" role="img" aria-describedby="summary" aria-label="Recorded signal over elapsed time"></canvas>
+    <canvas id="chart" role="application" aria-describedby="summary" aria-label="Recorded signals over source time. The Signal menu and transport below read the same recording."></canvas>
     <div id="fallback" hidden>
       <canvas role="img" aria-describedby="summary" aria-label="Recorded signal over elapsed time"></canvas>
       <span id="cursor"></span>

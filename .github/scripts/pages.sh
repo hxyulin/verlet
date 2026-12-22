@@ -11,6 +11,12 @@ cp crates/verlet-web/index.html crates/verlet-web/viewer.js docs/assets/verlet.s
 cp docs/examples/pi-gain-step.mcap "$app/example.mcap"
 wasm-bindgen --target web --no-typescript --out-dir "$app" \
     "$target/wasm32-unknown-unknown/release/verlet_web.wasm"
+# Keep the license for the embedded font with both copies of the viewer.
+{
+    printf '\n/*! Source Sans 3\n'
+    cat crates/verlet-web/fonts/SourceSans3-OFL.md
+    printf '\n*/\n'
+} >> "$app/verlet_web.js"
 
 # The paired live client belongs to the CLI. Keep it outside the Pages artifact.
 dist="$target/web-dist"

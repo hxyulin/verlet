@@ -4580,6 +4580,7 @@ dependencies = [
  "verlet-firmware",
  "verlet-inspect",
  "verlet-recording",
+ "verlet-ui",
 ]
 
 [[package]]
@@ -4632,6 +4633,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-ui"
+version = "0.1.0-alpha"
+dependencies = [
+ "indexmap",
+ "pollster 0.4.0",
+ "rxui",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "verlet-core",
+ "verlet-inspect",
+ "verlet-recording",
+]
+
+[[package]]
 name = "verlet-web"
 version = "0.1.0-alpha"
 dependencies = [
@@ -4639,6 +4655,7 @@ dependencies = [
  "rxui",
  "verlet-core",
  "verlet-recording",
+ "verlet-ui",
  "verlet-wire",
  "wasm-bindgen",
  "wasm-bindgen-futures",

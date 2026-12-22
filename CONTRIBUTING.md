@@ -40,8 +40,9 @@ stage any fixes that a hook makes.
 | [verlet-chip](crates/verlet-chip) | Offline peripheral lookup and the generator for chip descriptions |
 | [verlet-recording](crates/verlet-recording) | MCAP capture and offline replay |
 | [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
-| [verlet-desktop](crates/verlet-desktop) | RXUI views, charts, calculations, analysis and saved workspaces |
-| [verlet-web](crates/verlet-web) | Local MCAP replay in the browser and the WebGPU plot |
+| [verlet-ui](crates/verlet-ui) | Shared RXUI plots, typed signal history, calculations and measurements |
+| [verlet-desktop](crates/verlet-desktop) | Native window, live sessions, tuning and saved workspaces |
+| [verlet-web](crates/verlet-web) | Browser replay, WebGPU canvas and the live session client |
 
 Keep board and robot conventions out of the core. Preserve exact values,
 units, clock domains and gaps across clients. For changes to the probe-rs

@@ -2,7 +2,6 @@
 use crate::{
     Desk, Session, SessionId, Tab,
     charts::{Charts, SignalId, Source},
-    model::Snapshot,
     plot::Window,
     reader::LIMIT,
     states::Timeline,
@@ -17,9 +16,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use verlet_core::{ClockSource, Descriptor, Selector, Type, WatchEvent, WatchOptions};
+use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
+pub use verlet_ui::tracks::Track;
+use verlet_ui::{
+    Snapshot,
+    tracks::{Tracks, project},
+};
 
 pub struct Job {
     pub session: SessionId,
@@ -243,43 +247,6 @@ impl Desk {
     }
 }
 
-pub struct Track {
-    pub stream: usize,
-    pub name: String,
-    pub label: String,
-    origin: Option<ElfNames>,
-    pub descriptor: Descriptor,
-    pub selection: Vec<Selector>,
-    cache: std::cell::RefCell<Option<(Window, Snapshot)>>,
-}
-
-// Origin metadata is optional and opaque to the MCAP reader. Only use it for display.
-#[derive(serde::Deserialize)]
-struct ElfNames {
-    source: String,
-    display_path: String,
-    full_path: String,
-}
-
-impl Track {
-    pub fn detail(&self) -> String {
-        match &self.origin {
-            Some(o) => format!("{}\n{}\n{}", self.name, o.display_path, o.full_path),
-            None => self.name.clone(),
-        }
-    }
-
-    pub fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || self.name.to_lowercase().contains(query)
-            || self.label.to_lowercase().contains(query)
-            || self.origin.as_ref().is_some_and(|o| {
-                o.display_path.to_lowercase().contains(query)
-                    || o.full_path.to_lowercase().contains(query)
-            })
-    }
-}
-
 /// Most observations read by one search for a state change.
 const SEARCH: usize = 50_000;
 
@@ -301,9 +268,7 @@ pub struct Playback {
     pub run: Run,
     pub name: String,
     pub path: PathBuf,
-    pub recording: Arc<Recording>,
-    pub tracks: Vec<Track>,
-    pub by_stream: Arc<[Vec<usize>]>,
+    index: Tracks,
     pub sha256: String,
     pub search: String,
     pub charts: Charts,
@@ -338,90 +303,34 @@ fn decode(path: &Path) -> Result<(Recording, String), String> {
     Ok((recording, verlet_core::elf::hex(&reader.1.finalize())))
 }
 
+// The decoded recording and its tracks are shared with the browser viewer.
+impl std::ops::Deref for Playback {
+    type Target = Tracks;
+    fn deref(&self) -> &Tracks {
+        &self.index
+    }
+}
+impl std::ops::DerefMut for Playback {
+    fn deref_mut(&mut self) -> &mut Tracks {
+        &mut self.index
+    }
+}
+
 impl Playback {
     pub fn open(path: &Path) -> Result<Self, String> {
         let (recording, sha256) = decode(path)?;
-        let mut by_stream = vec![vec![]; recording.streams().len()];
-        for (index, event) in recording.seek(0).iter().enumerate() {
-            by_stream[event.stream].push(index);
-        }
         static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
         let run = Run::Recording(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
-        Self::from_recording(path, run, Arc::new(recording), by_stream.into(), sha256)
+        Self::from_tracks(path, run, Tracks::new(Arc::new(recording))?, sha256)
     }
 
     pub fn another_view(&self) -> Result<Self, String> {
-        Self::from_recording(
-            &self.path,
-            self.run,
-            self.recording.clone(),
-            self.by_stream.clone(),
-            self.sha256.clone(),
-        )
+        let index = Tracks::indexed(self.recording.clone(), self.by_stream.clone())?;
+        Self::from_tracks(&self.path, self.run, index, self.sha256.clone())
     }
 
-    fn from_recording(
-        path: &Path,
-        run: Run,
-        recording: Arc<Recording>,
-        by_stream: Arc<[Vec<usize>]>,
-        sha256: String,
-    ) -> Result<Self, String> {
-        let mut tracks = vec![];
-        let mut budget = 4096;
-        for (index, s) in recording.streams().iter().enumerate() {
-            let mut name = s.path.clone();
-            for step in &s.selection {
-                if matches!(step, Selector::Field(_)) {
-                    name.push('.');
-                }
-                name.push_str(&step.to_string());
-            }
-            flatten(
-                &mut tracks,
-                index,
-                name,
-                &s.descriptor,
-                &mut vec![],
-                &mut budget,
-            )?;
-            if matches!(s.descriptor.ty, Type::Scalar(_))
-                && let Some(raw) = s.origin_json.as_deref()
-                && let Ok(origin) = serde_json::from_str::<ElfNames>(raw)
-                && origin.source == "elf"
-                && [&origin.display_path, &origin.full_path]
-                    .iter()
-                    .all(|p| !p.is_empty() && !p.contains(char::is_control))
-            {
-                tracks.last_mut().expect("scalar track").origin = Some(origin);
-            }
-        }
-        let paths: Vec<_> = tracks
-            .iter()
-            .map(|t| {
-                t.origin
-                    .as_ref()
-                    .map_or(t.name.as_str(), |o| o.display_path.as_str())
-            })
-            .collect();
-        let mut counts = std::collections::HashMap::new();
-        for &path in &paths {
-            *counts.entry(path).or_insert(0usize) += 1;
-        }
-        let labels: Vec<_> = verlet_core::short_labels(&paths)
-            .into_iter()
-            .zip(&tracks)
-            .map(|(label, t)| {
-                if counts.get(label).is_some_and(|&n| n > 1) {
-                    format!("{label} · stream {}", t.stream + 1)
-                } else {
-                    label.to_owned()
-                }
-            })
-            .collect();
-        for (track, label) in tracks.iter_mut().zip(labels) {
-            track.label = label;
-        }
+    fn from_tracks(path: &Path, run: Run, index: Tracks, sha256: String) -> Result<Self, String> {
+        let recording = &index.recording;
         let end = recording.duration_us();
         let span = end.clamp(100_000, 5_000_000);
         let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
@@ -433,9 +342,7 @@ impl Playback {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            recording,
-            tracks,
-            by_stream,
+            index,
             sha256,
             charts: Charts::default(),
             search: String::new(),
@@ -463,11 +370,8 @@ impl Playback {
     }
 
     pub fn release_hidden(&self) {
-        for (i, t) in self.tracks.iter().enumerate() {
-            if t.cache.borrow().is_some() && !self.charts.visible(SignalId::Raw(i)) {
-                t.cache.take();
-            }
-        }
+        self.index
+            .release(|i| self.charts.visible(SignalId::Raw(i)));
     }
 
     pub fn position(&self, now: Instant) -> u64 {
@@ -531,80 +435,8 @@ impl Playback {
         self.seek(us);
     }
 
-    // Align streams in the same source domain. The file timeline uses
-    // receipt time, so no offset between target and host clocks is assumed.
     pub fn window(&self, clock: ClockSource, pos: u64) -> (Window, Option<u64>) {
-        let all = self.recording.seek(0);
-        let mut current = None;
-        let mut first = u64::MAX;
-        let mut last = 0;
-        for (i, s) in self.recording.streams().iter().enumerate() {
-            let indices = &self.by_stream[i];
-            if s.clock != clock || indices.is_empty() {
-                continue;
-            }
-            first = first.min(all[indices[0]].observation.time_us());
-            last = last.max(all[indices[indices.len() - 1]].observation.time_us());
-            let end = indices.partition_point(|&j| all[j].elapsed_us <= pos);
-            if end > 0 {
-                current = current.max(Some(all[indices[end - 1]].observation.time_us()));
-            }
-        }
-        let start = current
-            .unwrap_or(first)
-            .saturating_sub(self.span / 2)
-            .min(last.saturating_sub(self.span))
-            .max(first.min(last));
-        (
-            Window {
-                start,
-                span: self.span,
-            },
-            current,
-        )
-    }
-
-    pub fn history(&self, track: &Track, window: Window) -> Snapshot {
-        if let Some((cached, data)) = &*track.cache.borrow()
-            && *cached == window
-        {
-            return data.clone();
-        }
-        let data = self.project(track, window, false);
-        track.cache.replace(Some((window, data.clone())));
-        data
-    }
-
-    /// The last observation of a track at or before a source timestamp.
-    pub fn event_at(&self, track: &Track, at: u64) -> Option<WatchEvent> {
-        let all = self.recording.seek(0);
-        let indices = &self.by_stream[track.stream];
-        let end = indices.partition_point(|&i| all[i].observation.time_us() <= at);
-        let event = &all[indices[end.checked_sub(1)?]].observation;
-        Some(project_event(event, &track.selection))
-    }
-
-    // One bracketing observation on each side lets a slower trace resolve
-    // cursor values at window boundaries without extrapolating.
-    pub fn measure_history(&self, track: &Track, window: Window) -> Snapshot {
-        self.project(track, window, true)
-    }
-
-    pub fn track_range(&self, track: &Track, window: Window) -> std::ops::Range<usize> {
-        let all = self.recording.seek(0);
-        let indices = &self.by_stream[track.stream];
-        let start = indices.partition_point(|&i| all[i].observation.time_us() < window.start);
-        let end = indices.partition_point(|&i| all[i].observation.time_us() <= window.at(1.));
-        start..end
-    }
-
-    fn project(&self, track: &Track, window: Window, bracket: bool) -> Snapshot {
-        let indices = &self.by_stream[track.stream];
-        let std::ops::Range { start, end } = self.track_range(track, window);
-        let pad = usize::from(bracket);
-        let indices = &indices
-            [start.saturating_sub(pad)..(end + pad).min(indices.len()).min(start + LIMIT + pad)];
-        project(&self.recording, indices, &track.selection)
+        self.index.window(clock, pos, self.span)
     }
 
     /// Find a state change beyond the visible window.
@@ -713,67 +545,4 @@ impl Projection {
         };
         (data, self.visible.clone())
     }
-}
-
-fn project_event(event: &WatchEvent, selection: &[Selector]) -> WatchEvent {
-    event
-        .select(selection)
-        .expect("track selection validated against the recording")
-}
-
-fn project(recording: &Recording, indices: &[usize], selection: &[Selector]) -> Snapshot {
-    let all = recording.seek(0);
-    Snapshot::new(
-        indices
-            .iter()
-            .map(|&i| project_event(&all[i].observation, selection))
-            .collect(),
-    )
-}
-
-fn flatten(
-    out: &mut Vec<Track>,
-    stream: usize,
-    name: String,
-    d: &Descriptor,
-    path: &mut Vec<Selector>,
-    budget: &mut usize,
-) -> Result<(), String> {
-    if *budget == 0 {
-        return Err("Recording exceeds 4096 display fields".into());
-    }
-    *budget -= 1;
-    match &d.ty {
-        Type::Record { fields, .. } => {
-            for f in fields {
-                path.push(Selector::Field(f.name.clone()));
-                flatten(
-                    out,
-                    stream,
-                    format!("{name}.{}", f.name),
-                    &f.value,
-                    path,
-                    budget,
-                )?;
-                path.pop();
-            }
-        }
-        Type::Array { element, length } => {
-            for i in 0..length.maximum() {
-                path.push(Selector::Index(i));
-                flatten(out, stream, format!("{name}[{i}]"), element, path, budget)?;
-                path.pop();
-            }
-        }
-        _ => out.push(Track {
-            stream,
-            name,
-            label: String::new(),
-            origin: None,
-            selection: path.clone(),
-            descriptor: d.clone(),
-            cache: Default::default(),
-        }),
-    }
-    Ok(())
 }

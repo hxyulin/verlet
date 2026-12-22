@@ -45,12 +45,7 @@ impl std::fmt::Display for SignalId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Left,
-    Right,
-}
+pub use verlet_ui::Side;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {

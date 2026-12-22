@@ -1,6 +1,7 @@
 //! Read-only views of Verlet data in the browser. [`Replay`] plays a local
 //! recording and opens no connection. [`Live`] follows one signal of a
-//! session that `verlet serve` relays.
+//! session that `verlet serve` relays. Both draw through the chart workspace
+//! that the desktop's charts are built from.
 
 #[cfg(target_arch = "wasm32")]
 mod chart;
@@ -8,9 +9,10 @@ mod live;
 
 pub use live::Live;
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use verlet_core::{Descriptor, Selector, Type, Value, WatchEvent};
 use verlet_recording::{Event, Recording};
+use verlet_ui::tracks::{Track, Tracks};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -84,33 +86,6 @@ fn expand(
         }
     }
     Ok(())
-}
-
-fn signals(recording: &Recording) -> Result<Vec<Signal>, String> {
-    let mut out = Vec::new();
-    let mut remaining = MAX_NODES;
-    for (i, stream) in recording.streams().iter().enumerate() {
-        let mut prefix = format!("{} · {}", i + 1, stream.path);
-        for step in &stream.selection {
-            append(&mut prefix, step);
-        }
-        expand(
-            i,
-            &stream.descriptor,
-            &prefix,
-            &mut Vec::new(),
-            &mut out,
-            &mut remaining,
-        )
-        .map_err(|limit| match limit {
-            Limit::Nodes => "Recording schema is too large for browser replay",
-            Limit::Signals => "This recording exceeds the viewer limit of 4096 signals",
-        })?;
-    }
-    if out.is_empty() {
-        return Err("This recording contains no scalar signals".into());
-    }
-    Ok(out)
 }
 
 fn value<'a>(event: &'a Event, path: &[Selector]) -> Option<&'a Value> {
@@ -245,14 +220,27 @@ impl Trace {
     }
 }
 
-/// A local recording and the currently selected field. Time is always recorder
-/// elapsed time, including when two streams use different device clocks.
+fn label(track: &Track) -> String {
+    let mut label = format!(
+        "{} · {} · {}",
+        track.stream + 1,
+        track.name,
+        track.descriptor.ty
+    );
+    if let Some(unit) = &track.descriptor.unit {
+        label.push_str(&format!(" · {unit}"));
+    }
+    label
+}
+
+/// A local recording and the field that the page's own controls read. The
+/// chart workspace shows more signals from the same tracks. The page's time
+/// is recorder elapsed time, including when two streams use different device
+/// clocks.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Replay {
-    file: Recording,
-    signals: Vec<Signal>,
+    tracks: Rc<Tracks>,
     selected: usize,
-    indices: Vec<usize>,
     trace: Rc<Trace>,
 }
 
@@ -260,6 +248,11 @@ impl Replay {
     /// Normalized chart coordinates. Missing points separate runs.
     pub fn points(&self) -> &[Option<[f32; 2]>] {
         &self.trace.points
+    }
+
+    // Recorder order within the selected field's stream.
+    fn indices(&self) -> &[usize] {
+        &self.tracks.by_stream[self.tracks.tracks[self.selected].stream]
     }
 }
 
@@ -275,12 +268,13 @@ impl Replay {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(bytes: &[u8]) -> Result<Replay, String> {
         let file = Recording::from_reader(bytes).map_err(|e| e.to_string())?;
-        let signals = signals(&file)?;
+        let tracks = Tracks::new(Arc::new(file))?;
+        if tracks.tracks.is_empty() {
+            return Err("This recording contains no scalar signals".into());
+        }
         let mut replay = Self {
-            file,
-            signals,
+            tracks: Rc::new(tracks),
             selected: 0,
-            indices: Vec::new(),
             trace: Rc::default(),
         };
         replay.select(0)?;
@@ -288,35 +282,29 @@ impl Replay {
     }
 
     pub fn labels(&self) -> Vec<String> {
-        self.signals.iter().map(|s| s.label.clone()).collect()
+        self.tracks.tracks.iter().map(label).collect()
     }
 
     pub fn duration_us(&self) -> f64 {
-        self.file.duration_us() as f64
+        self.tracks.recording.duration_us() as f64
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), String> {
-        let signal = self.signals.get(index).ok_or("Unknown signal")?;
+        let track = self.tracks.tracks.get(index).ok_or("Unknown signal")?;
         self.selected = index;
-        let events = self.file.seek(0);
-        self.indices.clear();
-        self.indices.extend(
-            events
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| (e.stream == signal.source).then_some(i)),
-        );
+        let file = &self.tracks.recording;
         self.trace = Rc::new(Trace::new(
-            events,
-            &self.indices,
-            &signal.path,
-            self.file.duration_us(),
+            file.seek(0),
+            &self.tracks.by_stream[track.stream],
+            &track.selection,
+            file.duration_us(),
         ));
         Ok(())
     }
 
     pub fn summary(&self) -> String {
-        let stream = &self.file.streams()[self.signals[self.selected].source];
+        let file = &self.tracks.recording;
+        let stream = &file.streams()[self.tracks.tracks[self.selected].stream];
         let mut s = format!(
             "{}   ·   {} Hz requested   ·   {}",
             self.trace.range, stream.rate_hz, stream.target
@@ -328,18 +316,17 @@ impl Replay {
     }
 
     pub fn readout(&self, us: f64) -> String {
-        let events = self.file.seek(0);
-        let end = self
-            .indices
-            .partition_point(|&i| events[i].elapsed_us <= us.round() as u64);
-        let Some(&index) = self.indices[..end].last() else {
+        let events = self.tracks.recording.seek(0);
+        let indices = self.indices();
+        let end = indices.partition_point(|&i| events[i].elapsed_us <= us.round() as u64);
+        let Some(&index) = indices[..end].last() else {
             return "Awaiting sample".into();
         };
         match &events[index].observation {
             WatchEvent::Gap { count, reason, .. } => format!("Gap · {count} missing ({reason})"),
             WatchEvent::Sample(sample) => sample
                 .value
-                .select(&self.signals[self.selected].path)
+                .select(&self.tracks.tracks[self.selected].selection)
                 .map_or_else(|_| "Field absent".into(), ToString::to_string),
         }
     }
@@ -353,12 +340,29 @@ mod tests {
     const EXAMPLE: &[u8] = include_bytes!("../../verlet-recording/tests/fixtures/v1-39359e3.mcap");
 
     #[test]
+    fn example_playhead_and_shared_chart_agree_on_the_recorded_peak() {
+        let mut replay =
+            Replay::new(include_bytes!("../../../docs/examples/pi-gain-step.mcap")).unwrap();
+        let mut viewer = verlet_ui::viewer::Viewer::default();
+        viewer.open(replay.tracks.clone());
+        for time in [2_810_000, 7_025_000] {
+            viewer.seek(time);
+            let values = viewer.readings();
+            assert_eq!(values.len(), 2);
+            for (index, (_, value)) in values.into_iter().enumerate() {
+                replay.select(index).unwrap();
+                assert_eq!(value, Some(replay.readout(time as f64)));
+            }
+        }
+    }
+
+    #[test]
     fn local_bytes_expand_record_fields_and_seek_on_recorder_time() {
         let mut replay = Replay::new(EXAMPLE).unwrap();
         assert_eq!(replay.labels().len(), 4);
         assert!(replay.labels()[0].contains("motor.state.speed · f32 · rad/s"));
         assert_eq!(replay.readout(0.), "Awaiting sample");
-        let t = replay.file.seek(0)[0].elapsed_us;
+        let t = replay.tracks.recording.seek(0)[0].elapsed_us;
         assert_eq!(replay.readout(t as f64), "8");
         assert_eq!(replay.readout(replay.duration_us()), "8.2");
         replay.select(1).unwrap();

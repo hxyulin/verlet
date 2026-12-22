@@ -328,6 +328,19 @@ impl<'a> Board<'a> {
                 .child(heading("No charts"))
                 .child(small("Choose + Chart or plot a signal from the browser."));
         }
+        // One shared clock is stated once. Only a mixed stack labels each chart.
+        let mut clocks = self.shown().map(|c| c.clock);
+        let shared = clocks
+            .next()
+            .filter(|first| clocks.all(|clock| clock == *first));
+        let toolbar = match shared {
+            Some(clock) => line()
+                .gap(10.)
+                .flex_shrink(0.)
+                .child(clock_tag(clock))
+                .child(toolbar),
+            None => toolbar,
+        };
         let mut root = panel().child(self.pages(cx, toolbar));
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
@@ -338,7 +351,7 @@ impl<'a> Board<'a> {
                 ClockSource::Target => &mut target,
             };
             let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
-            stack = stack.child(self.chart(cx, c, view, right, &anchor));
+            stack = stack.child(self.chart(cx, c, view, right, shared.is_none(), &anchor));
         }
 
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
@@ -398,6 +411,7 @@ impl<'a> Board<'a> {
         c: &Chart,
         view: Viewport,
         right: bool,
+        tag: bool,
         anchor: &AnchorHandle,
     ) -> Element {
         let id = c.id;
@@ -658,6 +672,9 @@ impl<'a> Board<'a> {
                 }
             }
         }
+        if tag {
+            title = title.child(clock_tag(clock));
+        }
         let title = title.child(rule()).child(legend);
         let mut actions = line().gap(4.).height(36.);
         if self.charts().maximized() == Some(id) {
@@ -770,7 +787,7 @@ impl<'a> Board<'a> {
             .fill_width()
             .flex_grow(f32::from(c.height))
             .flex_basis(0.)
-            .min_height(176. + extra + 44. * f32::from(c.height - 1))
+            .min_height(146. + extra + 44. * f32::from(c.height - 1))
             .gap(3.)
             .key(id.0)
             .child(header);
@@ -785,8 +802,13 @@ impl<'a> Board<'a> {
         if let Some(trials) = trials {
             chart = chart.child(trials);
         }
+        // The footer depends on pins and trace count, never on the pointer, so
+        // hovering cannot change the height of a chart.
+        if pins.is_none() && compact {
+            return chart;
+        }
         let mut footer = line()
-            .height(30.)
+            .height(26.)
             .fill_width()
             .border_top(1.)
             .border_color(C::Divider);
@@ -800,15 +822,9 @@ impl<'a> Board<'a> {
         if !compact && let Some(x) = hover {
             footer = footer.child(mono(format!("{} µs", window.at(x))));
         }
-        chart.child(
-            footer
-                .child(
-                    icon(style::CLOCK.clone())
-                        .size(14., 14.)
-                        .color(C::TextMuted),
-                )
-                .child(small(format!("{clock} clock"))),
-        )
+        chart
+            .min_height(172. + extra + 44. * f32::from(c.height - 1))
+            .child(footer)
     }
 
     fn interact(
@@ -927,6 +943,18 @@ impl<'a> Board<'a> {
             .on_pointer_up(cx.listener(|app, _, _| app.end_drag()))
             .on_pointer_cancel(cx.listener(|app, _, _| app.end_drag()))
     }
+}
+
+fn clock_tag(clock: ClockSource) -> Element {
+    line()
+        .gap(4.)
+        .flex_shrink(0.)
+        .child(
+            icon(style::CLOCK.clone())
+                .size(13., 13.)
+                .color(C::TextMuted),
+        )
+        .child(small(format!("{clock} clock")))
 }
 
 fn ticks(window: Window) -> Element {

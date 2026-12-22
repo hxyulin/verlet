@@ -240,6 +240,8 @@ struct Desk {
     error: Option<String>,
     search_focus: FocusHandle,
     changes: ScrollHandle,
+    #[cfg(any(feature = "mock", test))]
+    demos: bool,
 }
 
 impl Desk {
@@ -269,6 +271,8 @@ impl Desk {
             error: None,
             search_focus: FocusHandle::new(),
             changes: ScrollHandle::new(),
+            #[cfg(any(feature = "mock", test))]
+            demos: false,
         })
     }
 

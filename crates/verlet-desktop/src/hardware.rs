@@ -67,6 +67,10 @@ pub struct Setup {
     pub chip: String,
     pub image: Option<Arc<Image>>,
     pub manual: bool,
+    /// Shows the symbol tree beside an SDK catalog that could be loaded instead.
+    pub browse: bool,
+    /// Lists every catalog signal that cannot be read, with its reason.
+    pub reasons: bool,
     pub query: String,
     pub scroll: rxui::ScrollHandle,
     pub browser: browser::Browser,
@@ -93,6 +97,8 @@ impl Default for Setup {
             chip: String::new(),
             image: None,
             manual: true,
+            browse: false,
+            reasons: false,
             query: String::new(),
             scroll: rxui::ScrollHandle::new(),
             browser: browser::Browser::default(),

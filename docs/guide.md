@@ -24,7 +24,7 @@ To [capture a crossing](charts.md#capture-on-a-trigger), click the speed
 trace name, choose **Trigger…**, set the rising level to `10` and choose
 **Arm**. Choose **Live** to resume or **Rearm** to capture another crossing.
 
-Choose **Tune** to [compare PI gains](parameter-tuning.md#compare-with-a-pinned-trial).
+Choose **+ → PI tuning demo** to [compare PI gains](parameter-tuning.md#compare-with-a-pinned-trial).
 Pin a complete trial, apply a different gain and compare settling time and
 overshoot once the next complete trial appears.
 

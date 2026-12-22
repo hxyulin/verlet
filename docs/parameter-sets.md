@@ -171,7 +171,7 @@ verlet desktop parameter-set restore "$TAB" --attempt "$PLAN" --json
 Inspect the returned values and use the new plan ID with `apply` and
 explicit `--id` choices. To restore a saved file, use `preview` with that file.
 
-For example, on the mock Tune tab call `desktop_preview_parameter_set`
+For example, in the PI tuning demo call `desktop_preview_parameter_set`
 with the following arguments. Substitute the current share ID.
 
 ```json

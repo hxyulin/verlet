@@ -34,7 +34,8 @@ cargo run -p verlet-desktop -- firmware.elf
    the ELF fingerprint and physical path for selected fields.
 
 For [SDK firmware](firmware-sdk.md#find-signals-from-the-host), choose
-**Load SDK signals** to connect with the declared IDs, units and roles.
+**Load N SDK signals** to connect with the declared IDs, units and roles.
+Choose **Browse symbols** to inspect other fields in the same ELF.
 The inspector identifies [direct fields and mirrors](signal-declarations.md)
 alongside the address. Open the matching ELF with full debug information.
 Unavailable direct fields leave the other signals usable.
@@ -60,9 +61,10 @@ cargo run -p verlet-desktop --features mock
 The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
 as the CLI and adds `drive.status` for the [States view](states.md) and joint
 angles for the [Model view](model.md). It opens no USB devices. The two plots show fields from one
-100 Hz telemetry stream. Each **+ Demo** tab opens an independent session.
+100 Hz telemetry stream. Choose **+ → Demo** to open another independent session.
 
-Choose **Tune** for a separate [PI tuning demo](parameter-tuning.md).
+Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
+When no tabs are open, both demos appear directly in the empty window.
 When the first complete trial appears, choose **Pin trial** below the
 speed chart. Edit the gains in **Parameters** and choose **Apply**. The
 [comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows
@@ -396,9 +398,9 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 | Area | Interaction |
 | --- | --- |
 | Session bar | Open an ELF, connect or disconnect, see the selected target, transport and match state. |
-| Browser | Switch between **Capabilities** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
+| Browser | Switch between **Signals**, **Parameters** and **Symbols**. Search, expand, inspect or add a selection. **Address** opens the manual memory form. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
-| Watches | Show signal, exact value, unit, type, actual binding, requested rate and state. Toggle a trace, change rate, stop or remove a watch. |
+| Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open the inspector. |
 | Inspector | Open on demand for the selected tree item or watch. Show the declaration, live route, memory interpretation and full diagnostic. |
 
 The inspector moves with the browser. Use

@@ -131,6 +131,41 @@ fn native_controls_for_probe_preflight() {
 }
 
 #[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_connect_promotes_the_sdk_catalog_and_keeps_symbols_one_step_away() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
+    let mut s = setup();
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    desk.setup = Some(s);
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    crate::tests::frame(&mut ui, "connect-catalog", size);
+    assert!(!ui.semantics("load-mirrors").unwrap().unwrap().disabled);
+    for hidden in ["find-field", "submit-probe", "watch-fields", "edit-ram"] {
+        assert!(ui.element(hidden).unwrap().is_none(), "{hidden}");
+    }
+    assert!(ui.click("browse-symbols").unwrap());
+    crate::tests::frame(&mut ui, "connect-symbols", size);
+    for key in ["load-mirrors", "find-field", "submit-probe", "cancel-probe"] {
+        let b = ui.element(key).unwrap().unwrap().bounds;
+        assert!(b.y >= 0. && b.y + b.height <= 660., "{key}: {b:?}");
+    }
+    // Raw addresses keep their own RAM edit beside the address.
+    assert!(ui.click("manual").unwrap());
+    crate::tests::frame(&mut ui, "connect-address", size);
+    assert!(ui.element("load-mirrors").unwrap().is_none());
+    for key in ["address", "edit-ram", "submit-probe"] {
+        assert!(ui.element(key).unwrap().is_some(), "{key}");
+    }
+}
+
+#[test]
 fn mock_probe_desktop_session() {
     let s = Setup {
         image: Some(fixture()),

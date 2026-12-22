@@ -210,6 +210,7 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
+    assert!(ui.click("demos").unwrap());
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
@@ -228,7 +229,7 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
     ui.render().unwrap();
     assert!(ui.click("sets-read").unwrap());
     finish(&mut ui);
-    ui.render().unwrap();
+    crate::tests::frame(&mut ui, "sets-compare", [1180, 780]);
     assert!(ui.click("set-row-0").unwrap());
     assert!(ui.click("sets-changed").unwrap());
     assert!(ui.click("sets-close").unwrap());
@@ -623,6 +624,7 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
         finish(ui);
     };
     for key in [
+        "demos",
         "new-tuning",
         "parameter-sets",
         "sets-capture",
@@ -647,10 +649,15 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     let tuned = value();
     click(&mut ui, "parameter-sets");
     click(&mut ui, "set-restore");
+    // Probe and build facts open on request and never write.
+    click(&mut ui, "set-details");
+    assert!(ui.read(|d| d.tabs[d.current].parameters.sets.details));
     click(&mut ui, "set-select-0");
+    crate::tests::frame(&mut ui, "sets-review", [1180, 780]);
     assert_eq!(value(), tuned);
     assert!(journal.drain().is_empty());
     click(&mut ui, "set-apply");
+    crate::tests::frame(&mut ui, "sets-results", [1180, 780]);
     let restored = value();
     assert_ne!(restored, tuned);
     assert_eq!(journal.drain().len(), 1);

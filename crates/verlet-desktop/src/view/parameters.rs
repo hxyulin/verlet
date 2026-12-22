@@ -249,45 +249,39 @@ impl Tab {
         if !found {
             list = list.child(small("No matching parameters"))
         }
-        let mut header = line()
-            .gap(4.)
-            .fill_width()
-            .child(heading("Parameters"))
-            .child(
-                quiet("Sets")
-                    .key("parameter-sets")
-                    .padding_x(2.)
-                    .accessibility_label("Parameter sets")
-                    .on_click(cx.listener(|app, _, _| app.active().parameters.sets.show = true)),
-            )
-            .child(spacer())
-            .child(
-                quiet("Signals")
-                    .key("param-signals")
-                    .padding_x(2.)
-                    .on_click(cx.listener(|app, _, _| app.active().parameters.show = false)),
-            );
-        header = header.child(browser_button(cx));
         let mut pane = panel()
             .background(C::Surface)
             .padding(10.)
-            .gap(7.)
-            .child(header);
+            .gap(6.)
+            .child(self.modes(cx, Mode::Parameters));
         if !self.connected {
-            pane = pane.child(small("Disconnected"))
+            pane = pane.child(small("Disconnected").color(C::Warning))
         } else if self.work.frozen {
             pane = pane.child(small("Live parameters · plot frozen").color(C::Warning))
         }
         pane.child(
-            text_input(p.search.clone())
-                .key("param-search")
-                .placeholder("Find parameter")
-                .focus_handle(focus)
+            line()
                 .fill_width()
-                .accessibility_label("Search parameters")
-                .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
-                    app.active().parameters.search = e.value.clone()
-                })),
+                .gap(4.)
+                .child(grow(
+                    text_input(p.search.clone())
+                        .key("param-search")
+                        .placeholder("Find parameter")
+                        .focus_handle(focus)
+                        .accessibility_label("Search parameters")
+                        .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                            app.active().parameters.search = e.value.clone()
+                        })),
+                ))
+                .child(
+                    quiet("Sets")
+                        .key("parameter-sets")
+                        .padding_x(4.)
+                        .accessibility_label("Parameter sets")
+                        .on_click(
+                            cx.listener(|app, _, _| app.active().parameters.sets.show = true),
+                        ),
+                ),
         )
         .child(list)
     }

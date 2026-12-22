@@ -42,6 +42,72 @@ pub(crate) fn finish(ui: &mut TestUi<Desk>) {
     }
 }
 
+/// Renders a frame. VERLET_UI_FRAMES names a directory that keeps it as raw
+/// RGBA for visual review of a layout.
+pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
+    let pixels = ui.render().unwrap();
+    assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
+    if let Some(dir) = std::env::var_os("VERLET_UI_FRAMES") {
+        let file = format!("{name}-{}x{}.rgba", size[0], size[1]);
+        std::fs::write(std::path::Path::new(&dir).join(file), pixels).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| r.live.events.len() > 100)
+    });
+    let node = desk.active().work.rows[0].node;
+    let size = [760, 560];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    frame(&mut ui, "live", size);
+    let strip = ui.element("session-tabs").unwrap().unwrap().bounds;
+    let tab = ui.element("live-0").unwrap().unwrap().bounds;
+    assert!(
+        tab.x + tab.width <= strip.x + strip.width,
+        "{tab:?} in {strip:?}"
+    );
+    // Every watch action stays inside the window without horizontal scrolling.
+    for key in ["inspect", "state", "visible", "stop", "remove"] {
+        let b = ui
+            .element(format!("{key}-{node}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{key}"))
+            .bounds;
+        assert!(b.x >= 0. && b.x + b.width <= 760., "{key}: {b:?}");
+    }
+    // An open session keeps the demos in a menu.
+    assert!(ui.element("new").unwrap().is_none());
+    assert!(ui.click("demos").unwrap());
+    assert!(ui.semantics("demos").unwrap().unwrap().expanded == Some(true));
+    frame(&mut ui, "demo-menu", size);
+    assert!(ui.click("new-tuning").unwrap());
+    finish(&mut ui);
+    assert!(ui.read(|d| d.tabs.len() == 2 && d.current == 1 && !d.demos));
+    frame(&mut ui, "tuning", size);
+    // Closing every session brings the demos back to the empty state.
+    assert!(ui.click("close").unwrap());
+    assert!(ui.click("close").unwrap());
+    assert!(ui.read(|d| d.tabs.is_empty()));
+    frame(&mut ui, "empty", size);
+    assert!(ui.element("demos").unwrap().is_none());
+    assert!(ui.click("new").unwrap());
+    finish(&mut ui);
+    assert_eq!(ui.read(|d| d.tabs.len()), 1);
+}
+
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_parameter_edits_are_local_until_apply() {
@@ -56,6 +122,7 @@ fn native_parameter_edits_are_local_until_apply() {
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
+    assert!(ui.click("demos").unwrap());
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
@@ -245,7 +312,8 @@ fn native_controls_and_charts() {
     ui.click("read").unwrap();
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
-    ui.click("new").unwrap();
+    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("new").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.current), 1);
     ui.click("close").unwrap();

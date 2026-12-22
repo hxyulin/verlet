@@ -4,7 +4,7 @@ Use [parameter sets](parameter-sets.md) to save a baseline, review changes
 and restore selected values. Opening a set never writes to the board.
 Use the editor below to apply an individual change.
 
-The **Tune** tab runs a writable PI speed controller locally. The original
+The **PI tuning demo** runs a writable PI speed controller locally. The original
 **Demo** keeps its read-only gains and independent waveform. Both are
 available with the `mock` feature.
 
@@ -14,7 +14,7 @@ cargo run --locked -p verlet-desktop --features mock
 
 ## Edit an SDK parameter
 
-Choose **Load SDK signals** with the matching ELF and open **Parameters**.
+Choose **Load N SDK signals** with the matching ELF and open **Parameters**.
 Select a parameter, read its value, change the draft and choose **Apply**.
 The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also
@@ -104,7 +104,7 @@ offsets, type overrides and overlapping writable ranges are unsupported.
 
 ## Edit beside the plot
 
-1. Choose **Tune**. The left browser opens **Parameters** at `motor.config`.
+1. Choose **+ → PI tuning demo**. The browser opens **Parameters** at `motor.config`.
    The plots show measured speed and a 10 rad/s command. The simulated
    plant starts from rest every 1.5 seconds.
 2. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
@@ -132,7 +132,7 @@ before applying. **Discard** accepts the whole active record.
 ## Compare with a pinned trial
 
 A trial is one run from rest, 1.5 seconds long. The strip under the speed
-chart measures the latest complete trial. The Tune tab watches four more
+chart measures the latest complete trial. The demo watches four more
 fields of `motor.state` for it at 100 Hz, without plotting them.
 
 1. Wait for the **Latest** row. The trial that was running when the tab

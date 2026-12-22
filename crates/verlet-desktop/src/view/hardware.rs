@@ -150,6 +150,134 @@ impl Setup {
         body
     }
 
+    /// An attached session already loaded its catalog, so it goes straight to symbols.
+    fn browsing(&self) -> bool {
+        self.browse || self.session.is_some() || !self.browser.picks.is_empty()
+    }
+
+    /// Direct RAM writes belong beside the one address or field they target.
+    pub(super) fn ram_edit(&self, cx: Ui<'_, '_>) -> Option<Element> {
+        let picks = &self.browser.picks;
+        let one = self.manual || (picks.len() == 1 && picks[0].field.read.guards().is_empty());
+        (self.restore.is_none() && self.rebind.is_none() && one).then(|| {
+            rxui::tooltip(
+                cx,
+                quiet("Enable RAM edit")
+                    .key("edit-ram")
+                    .flex_shrink(0.)
+                    .disabled(self.selected.is_none())
+                    .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::EditRam, cx))),
+                "Opens Parameters. Apply writes directly to RAM for this session. Shared clients can apply edits too.",
+            )
+            .into_element()
+        })
+    }
+
+    fn catalog(&self, cx: Ui<'_, '_>, caps: &[verlet_core::elf::FirmwareCapability]) -> Element {
+        let n = caps.iter().filter(|c| c.read_binding().is_some()).count();
+        let writable = caps.iter().filter(|c| c.swd_mailbox().is_some()).count();
+        let unavailable: Vec<_> = caps
+            .iter()
+            .filter_map(|cap| cap.unavailable().map(|(_, r)| (&cap.declaration().id, r)))
+            .collect();
+        let guidance = if n == 0 {
+            small("No declared signal is readable over SWD.").color(C::Warning)
+        } else if self.probes.is_empty() {
+            small("No probe found. Plug one in, then Refresh.").color(C::Warning)
+        } else if self.selected.is_none() {
+            small("Choose a probe to load the catalog.").color(C::Warning)
+        } else {
+            small("Connects without starting watches.")
+        };
+        let mut block = column()
+            .fill_width()
+            .gap(6.)
+            .padding(10.)
+            .radius(8.)
+            .background(C::Raised)
+            .border(1., C::Border)
+            .child(
+                line()
+                    .fill_width()
+                    .gap(10.)
+                    .child(
+                        button(format!("Load {n} SDK signals"))
+                            .key("load-mirrors")
+                            .variant(rxui::ButtonVariant::Primary)
+                            .flex_shrink(0.)
+                            .disabled(n == 0 || self.selected.is_none())
+                            .on_click(
+                                cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
+                            ),
+                    )
+                    .child(grow(
+                        column()
+                            .gap(2.)
+                            .child(small(format!(
+                                "{} declared · {n} readable · {writable} writable",
+                                caps.len()
+                            )))
+                            .child(guidance),
+                    )),
+            );
+        match unavailable.as_slice() {
+            [] => {}
+            [(id, reason)] => {
+                block = block.child(
+                    small(format!("{id} unavailable · {reason}"))
+                        .color(C::Danger)
+                        .selectable(true),
+                );
+            }
+            [(id, reason), rest @ ..] => {
+                let open = self.reasons;
+                block = block.child(
+                    line()
+                        .fill_width()
+                        .child(grow(
+                            small(if open {
+                                format!("{} unavailable", rest.len() + 1)
+                            } else {
+                                format!("{id} unavailable · {reason}")
+                            })
+                            .color(C::Danger)
+                            .text_overflow(TextOverflow::Ellipsis),
+                        ))
+                        .child(
+                            quiet(if open {
+                                "Hide".to_owned()
+                            } else {
+                                format!("and {} more", rest.len())
+                            })
+                            .key("catalog-reasons")
+                            .flex_shrink(0.)
+                            .accessibility_label(format!(
+                                "{} unavailable signals and reasons",
+                                rest.len() + 1
+                            ))
+                            .accessibility_expanded(open)
+                            .on_click(cx.listener(|app, _, _| {
+                                let s = app.setup.as_mut().unwrap();
+                                s.reasons = !s.reasons;
+                            })),
+                        ),
+                );
+                if open {
+                    let mut list = column().fill_width().gap(3.).max_height(132.).scroll_y();
+                    for (id, reason) in &unavailable {
+                        list = list.child(
+                            small(format!("{id} · {reason}"))
+                                .flex_shrink(0.)
+                                .selectable(true),
+                        );
+                    }
+                    block = block.child(list);
+                }
+            }
+        }
+        block
+    }
+
     fn fields(&self, cx: Ui<'_, '_>) -> Element {
         let mut body = column().fill_width().gap(8.);
         let mut source =
@@ -192,36 +320,16 @@ impl Setup {
         } else {
             source = source.child(spacer());
         }
+        let mut catalog = None;
         if !self.manual
             && self.rebind.is_none()
             && let Some(image) = &self.image
         {
             match image.firmware() {
-                Ok(caps) if !caps.is_empty() => {
-                    let n = caps.iter().filter(|c| c.read_binding().is_some()).count();
-                    if let Some((id, reason)) = caps
-                        .iter()
-                        .find_map(|cap| cap.unavailable().map(|(_, r)| (&cap.declaration().id, r)))
-                    {
-                        body = body
-                            .child(small(format!("{id} unavailable · {reason}")).color(C::Danger));
-                    }
-                    let writable = caps.iter().filter(|c| c.swd_mailbox().is_some()).count();
-                    source = source.child(rxui::tooltip(
-                        cx,
-                        quiet(format!("Load {n} SDK signals"))
-                            .key("load-mirrors")
-                            .disabled(n == 0 || self.selected.is_none())
-                            .on_click(
-                                cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
-                            ),
-                        format!(
-                            "{} declared · {n} readable · {writable} writable. Connect without starting watches.",
-                            caps.len()
-                        ),
-                    ));
+                Ok(caps) if !caps.is_empty() => catalog = Some(self.catalog(cx, caps)),
+                Err(error) => {
+                    body = body.child(small(error).color(C::Danger).selectable(true));
                 }
-                Err(error) => body = body.child(small(error).color(C::Danger)),
                 _ => {}
             }
         }
@@ -234,6 +342,21 @@ impl Setup {
         }
         if self.rebind.is_none() {
             body = body.child(source);
+        }
+        let promoted = catalog.is_some();
+        body = body.children(catalog);
+        if promoted && !self.browsing() {
+            // The catalog covers the usual connection. Raw symbols stay one step away.
+            return body.child(
+                line().fill_width().child(spacer()).child(
+                    quiet("Browse symbols")
+                        .key("browse-symbols")
+                        .trailing_icon(rxui::Icon::CHEVRON_DOWN)
+                        .on_click(cx.listener(|app, _, _| {
+                            app.setup.as_mut().unwrap().browse = true;
+                        })),
+                ),
+            );
         }
         if self.manual {
             body = body.child(
@@ -262,7 +385,8 @@ impl Setup {
                                 }
                             }))
                             .width(98.),
-                    ),
+                    )
+                    .children(self.ram_edit(cx)),
             );
         } else if self.image.is_some() {
             let tree = self.symbol_tree(cx, None);
@@ -307,9 +431,14 @@ impl Setup {
             .map(|p| p.field.read.ty)
             .filter(|ty| self.rebind.is_some() && *ty != self.ty);
         let n = self.browser.picks.len();
-        let can_edit =
-            self.manual || (n == 1 && self.browser.picks[0].field.read.guards().is_empty());
         let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
+        // Loading the catalog is the only action until the symbol tree opens.
+        let collapsed = bulk
+            && !self.browsing()
+            && self
+                .image
+                .as_ref()
+                .is_some_and(|i| i.firmware().is_ok_and(|caps| !caps.is_empty()));
         let disabled = if self.rebind.is_some() {
             n != 1
         } else {
@@ -345,23 +474,17 @@ impl Setup {
             content = content.child(
                 line()
                     .fill_width()
-                    .child(if self.image.as_ref().is_some_and(|i| i.requires_identity()) && !self.manual {
-                        small("Requires matching firmware")
-                    } else {
-                        small("Firmware unverified").color(C::Warning)
-                    })
+                    .child(
+                        if self.image.as_ref().is_some_and(|i| i.requires_identity())
+                            && !self.manual
+                        {
+                            small("Requires matching firmware")
+                        } else {
+                            small("Firmware unverified").color(C::Warning)
+                        },
+                    )
                     .child(spacer())
-                    .child(if self.restore.is_none() && self.rebind.is_none() && can_edit {
-                        rxui::tooltip(cx,
-                            quiet("Enable RAM edit")
-                                .key("edit-ram")
-                                .disabled(disabled)
-                                .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::EditRam, cx))),
-                            "Opens Parameters. Apply writes directly to RAM for this session. Shared clients can apply edits too.")
-                    } else {
-                        rxui::row()
-                    })
-                    .child(if bulk {
+                    .child(if bulk && !collapsed {
                         quiet(format!("Watch {n}"))
                             .key("watch-fields")
                             .disabled(disabled)
@@ -369,7 +492,9 @@ impl Setup {
                     } else {
                         rxui::row()
                     })
-                    .child(
+                    .child(if collapsed {
+                        rxui::row()
+                    } else {
                         button(if let Some(r) = &self.restore {
                             format!("Connect {} of {}", r.ready, r.total)
                         } else if let Some(ty) = change_type {
@@ -389,13 +514,13 @@ impl Setup {
                             cx.listener(move |app, _, cx| {
                                 app.submit_probe(Action::Plot(target), cx)
                             }),
-                        ),
-                    ),
+                        )
+                    }),
             );
         }
         modal(content)
             .accessibility_label(title)
-            .width(if bulk { 890. } else { 614. })
+            .width(if bulk && !collapsed { 890. } else { 614. })
             .key("probe-setup")
             .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }

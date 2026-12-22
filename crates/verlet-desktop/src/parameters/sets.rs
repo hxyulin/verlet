@@ -24,6 +24,8 @@ pub struct Sets {
     pub search: String,
     pub changed_only: bool,
     pub expanded: Option<String>,
+    /// Shows the probe and build behind a review.
+    pub details: bool,
     pub baseline: Option<Document>,
     pub opened: Option<Document>,
     pub partial: Option<Observations>,

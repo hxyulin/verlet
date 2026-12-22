@@ -52,6 +52,7 @@ impl Sets {
                             sets.changed_only = false;
                             sets.search.clear();
                             sets.expanded = None;
+                            sets.details = false;
                         } else {
                             sets.show = false;
                         }
@@ -99,33 +100,42 @@ impl Sets {
                 return self.selection(pane, tab, cx, focus);
             }
         }
-        let mut actions = line().fill_width().gap(3.).child(
-            quiet("Open set…")
-                .key("sets-open")
-                .padding_x(3.)
-                .disabled(busy)
-                .on_click(
-                    cx.listener(move |app, _, cx| app.pick_set(offline, FileAction::Open, cx)),
-                ),
-        );
+        // Capture and Open start every flow, so they lead. Capture is the
+        // default until a set exists.
+        let mut start = wrap();
         if let Some(t) = tab {
-            actions = actions.child(
-                quiet("Capture baseline")
-                    .key("sets-capture")
-                    .padding_x(3.)
-                    .disabled(busy || !t.connected)
-                    .on_click(cx.listener(|app, _, _| {
-                        let s = app.sets_mut(false);
-                        s.selecting = true;
-                        s.message = None;
-                        s.search.clear();
-                        if s.name.is_empty() {
-                            s.name = "Baseline".to_owned();
-                        }
-                    })),
-            );
+            let capture = button("Capture baseline")
+                .key("sets-capture")
+                .font_size(12.)
+                .flex_grow(1.)
+                .disabled(busy || !t.connected)
+                .on_click(cx.listener(|app, _, _| {
+                    let s = app.sets_mut(false);
+                    s.selecting = true;
+                    s.message = None;
+                    s.search.clear();
+                    if s.name.is_empty() {
+                        s.name = "Baseline".to_owned();
+                    }
+                }));
+            start = start.child(if self.current().is_none() {
+                capture.variant(ButtonVariant::Primary)
+            } else {
+                capture
+            });
         }
-        pane = pane.child(actions);
+        pane = pane.child(
+            start.child(
+                button("Open set…")
+                    .key("sets-open")
+                    .font_size(12.)
+                    .flex_grow(1.)
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(move |app, _, cx| app.pick_set(offline, FileAction::Open, cx)),
+                    ),
+            ),
+        );
         let Some(doc) = self.current() else {
             return pane.child(small(if offline {
                 "Open two sets to compare their values."
@@ -133,21 +143,9 @@ impl Sets {
                 "Capture active values or open a saved set."
             }));
         };
-        let mut title = line()
-            .fill_width()
-            .gap(4.)
-            .child(grow(
-                heading(doc.name.clone()).text_overflow(TextOverflow::Ellipsis),
-            ))
-            .child(
-                quiet("Save as…")
-                    .key("sets-save")
-                    .padding_x(3.)
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |app, _, cx| app.pick_set(offline, FileAction::Save, cx)),
-                    ),
-            );
+        let mut title = line().fill_width().gap(4.).child(grow(
+            heading(doc.name.clone()).text_overflow(TextOverflow::Ellipsis),
+        ));
         if self.opened.is_some() && self.baseline.is_some() {
             title = title.child(
                 quiet("Baseline")
@@ -159,55 +157,65 @@ impl Sets {
             );
         }
         pane = pane.child(title).child(source(doc, "Set"));
-        let mut compare = line().fill_width().gap(3.);
-        if let Some(t) = tab {
-            compare = compare.child(
-                quiet(if busy { "Reading…" } else { "Read active" })
-                    .key("sets-read")
-                    .padding_x(3.)
-                    .disabled(busy || !t.connected)
+        let blocked = busy || tab.is_none_or(|t| !t.connected);
+        let restore = || {
+            button("Restore baseline…")
+                .key("set-restore")
+                .font_size(12.)
+                .disabled(blocked)
+                .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Restore, cx)))
+        };
+        // The one write path for the set on screen. Everything else is secondary.
+        if tab.is_some() {
+            if self.opened.is_some() {
+                pane = pane.child(
+                    button("Review set")
+                        .key("set-review")
+                        .font_size(12.)
+                        .fill_width()
+                        .variant(ButtonVariant::Primary)
+                        .disabled(blocked)
+                        .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Apply, cx))),
+                );
+            } else if self.baseline.is_some() {
+                pane = pane.child(restore().fill_width());
+            }
+        }
+        let secondary = |text: &str, key: &'static str| quiet(text).key(key).padding_x(4.);
+        let mut more = wrap();
+        if tab.is_some() {
+            more = more.child(
+                secondary(if busy { "Reading…" } else { "Read active" }, "sets-read")
+                    .disabled(blocked)
                     .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Compare, cx))),
             );
         }
-        compare = compare.child(
-            quiet("Compare file…")
-                .key("sets-compare")
-                .padding_x(3.)
-                .disabled(busy)
-                .on_click(
-                    cx.listener(move |app, _, cx| app.pick_set(offline, FileAction::Compare, cx)),
-                ),
-        );
-        pane = pane.child(compare);
-        if let Some(t) = tab {
-            let mut row = line().fill_width().gap(3.);
-            if self.opened.is_some() {
-                row = row.child(
-                    quiet("Review set")
-                        .key("set-review")
-                        .disabled(busy || !t.connected)
-                        .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Apply, cx))),
-                );
+        more = more
+            .child(
+                secondary("Compare file…", "sets-compare")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |app, _, cx| {
+                        app.pick_set(offline, FileAction::Compare, cx)
+                    })),
+            )
+            .child(secondary("Save as…", "sets-save").disabled(busy).on_click(
+                cx.listener(move |app, _, cx| app.pick_set(offline, FileAction::Save, cx)),
+            ));
+        if tab.is_some() {
+            if self.opened.is_some() && self.baseline.is_some() {
+                more = more.child(restore().variant(ButtonVariant::Quiet).padding_x(4.));
             }
-            if self.baseline.is_some() {
-                row = row.child(
-                    quiet("Restore baseline…")
-                        .key("set-restore")
-                        .disabled(busy || !t.connected)
-                        .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Restore, cx))),
-                );
-            }
-            pane = pane.child(row);
             if self.report.is_some() {
-                pane = pane.child(
-                    quiet("Last apply")
-                        .key("set-results")
+                more = more.child(
+                    secondary("Last apply", "set-results")
                         .disabled(busy)
                         .on_click(cx.listener(|app, _, _| app.sets_mut(false).results = true)),
                 );
             }
         }
+        pane = pane.child(more);
         if let Some(other) = &self.comparison {
+            let live = other.elapsed.is_some();
             let label = other.elapsed.map_or_else(
                 || other.doc.name.clone(),
                 |d| format!("Last read · {} ms", d.as_millis()),
@@ -215,25 +223,15 @@ impl Sets {
             pane = pane.child(source(&other.doc, &label));
             let a = doc.source.as_ref();
             let b = other.doc.source.as_ref();
-            let target = a.and_then(|s| s.target.as_ref()) != b.and_then(|s| s.target.as_ref());
-            let (build, same_build) = match (
-                a.and_then(|s| s.build_id.as_ref()),
-                b.and_then(|s| s.build_id.as_ref()),
-            ) {
-                (Some(a), Some(b)) if a == b => ("Same build", true),
-                (Some(_), Some(_)) => ("Different build", false),
-                _ => ("Build unconfirmed", false),
-            };
-            let note = if target {
-                format!("Target differs · {build}")
-            } else {
-                build.into()
-            };
-            pane = pane.child(small(note).color(if target || !same_build {
-                C::Warning
-            } else {
-                C::TextMuted
-            }));
+            let mut notes = wrap().gap(6.);
+            if a.and_then(|s| s.target.as_ref()) != b.and_then(|s| s.target.as_ref()) {
+                notes = notes.child(small("Target differs").color(C::Warning));
+            }
+            pane = pane.child(notes.child(build_note(
+                a.and_then(|s| s.build_id.as_deref()),
+                b.and_then(|s| s.build_id.as_deref()),
+                live,
+            )));
         }
         self.differences(pane, doc, offline, cx, focus)
     }
@@ -252,10 +250,16 @@ impl Sets {
             .map(|r| &r.active)
             .or(self.comparison.as_ref());
         let rows = doc.compare(comparison);
+        let other = if comparison.is_some_and(|c| c.elapsed.is_some()) {
+            "Active"
+        } else {
+            "Other"
+        };
         if comparison.is_some() {
             let changed = rows.iter().filter(|row| !row.unchanged()).count();
             pane = pane.child(
                 line()
+                    .fill_width()
                     .gap(3.)
                     .child(
                         toggle(format!("Changed {changed}"), self.changed_only)
@@ -270,11 +274,14 @@ impl Sets {
                             .on_click(cx.listener(move |app, _, _| {
                                 app.sets_mut(offline).changed_only = false
                             })),
-                    ),
+                    )
+                    .child(spacer())
+                    // One legend replaces a label on every value.
+                    .child(small(format!("{other} → Set")).font_size(11.)),
             );
         }
         pane = pane.child(self.filter(cx, offline, focus));
-        let mut list = grow(column().fill_width().gap(4.).scroll_y());
+        let mut list = grow(column().fill_width().gap(2.).scroll_y());
         let filter = self.search.trim().to_lowercase();
         let mut visible = false;
         for (i, row) in rows.iter().enumerate() {
@@ -284,78 +291,108 @@ impl Sets {
             visible = true;
             let expanded = self.expanded.as_deref() == Some(row.id);
             let id = row.id.to_owned();
-            let status = match row.decision {
-                Decision::Uncompared => "",
-                Decision::Unchanged => "Unchanged",
-                Decision::Changed => "Changed",
-                Decision::Missing => "Missing",
-                Decision::OnlyInComparison => "Only in comparison",
-                Decision::Incompatible => "Incompatible type or fields",
-                Decision::UnitChanged => "Unit changed",
-                Decision::OutsideLimits => "Outside live limits",
-                Decision::Unavailable(reason) => reason,
+            let (status, tone) = match row.decision {
+                Decision::Uncompared => ("", C::TextMuted),
+                Decision::Unchanged => ("Unchanged", C::TextMuted),
+                Decision::Changed => ("Changed", C::Text),
+                Decision::Missing => ("Missing", C::Warning),
+                Decision::OnlyInComparison => ("Only in comparison", C::TextMuted),
+                Decision::Incompatible => ("Incompatible type or fields", C::Warning),
+                Decision::UnitChanged => ("Unit changed", C::Warning),
+                Decision::OutsideLimits => ("Outside live limits", C::Warning),
+                Decision::Unavailable(reason) => (reason, C::Warning),
             };
-            let status = if row.bounds_changed {
-                format!("{status} · limits changed")
+            let (status, tone) = if row.bounds_changed {
+                (format!("{status} · limits changed"), C::Warning)
             } else {
-                status.to_owned()
+                (status.to_owned(), tone)
             };
+            let mut head = line().fill_width().gap(4.).height(24.);
             if let Some(review) = &self.review
                 && row.decision == Decision::Changed
+                && !review.legacy
             {
                 let key = id.clone();
-                if review.legacy {
-                    list = list.child(
-                        quiet("Stage in editor")
-                            .key(format!("set-stage-{i}"))
-                            .accessibility_label(format!("Stage {id} in editor"))
-                            .on_click(cx.listener(move |app, _, _| app.stage_set_entry(&key))),
-                    );
-                } else {
-                    let selected = review.selected.contains(row.id);
-                    list = list.child(
-                        toggle(if selected { "Selected" } else { "Select" }, selected)
-                            .key(format!("set-select-{i}"))
-                            .accessibility_label(format!("Select {id}"))
-                            .on_click(cx.listener(move |app, _, _| {
-                                if let Some(review) = &mut app.sets_mut(false).review
-                                    && !review.selected.remove(&key)
-                                {
-                                    review.selected.insert(key.clone());
-                                }
-                            })),
-                    );
-                }
+                let selected = review.selected.contains(row.id);
+                head = head.child(
+                    toggle(if selected { "✓" } else { "" }, selected)
+                        .key(format!("set-select-{i}"))
+                        .size(20., 20.)
+                        .padding(0.)
+                        .flex_shrink(0.)
+                        .border(1., C::Border)
+                        .accessibility_label(format!("Select {id}"))
+                        .on_click(cx.listener(move |app, _, _| {
+                            if let Some(review) = &mut app.sets_mut(false).review
+                                && !review.selected.remove(&key)
+                            {
+                                review.selected.insert(key.clone());
+                            }
+                        })),
+                );
             }
-            list = list.child(
-                quiet(row.id)
+            head = head.child(rxui::tooltip(
+                cx,
+                grow(quiet(row.id))
                     .key(format!("set-row-{i}"))
-                    .fill_width()
+                    .padding_x(2.)
+                    .height(24.)
+                    .color(C::Text)
+                    .text_align(TextAlign::Left)
+                    .text_overflow(TextOverflow::Ellipsis)
                     .accessibility_label(format!("{} {status}", row.id))
                     .accessibility_expanded(expanded)
-                    .on_click(cx.listener(move |app, _, _| {
-                        app.sets_mut(offline).expanded = (!expanded).then(|| id.clone())
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |app, _, _| {
+                            app.sets_mut(offline).expanded = (!expanded).then(|| id.clone())
+                        }
                     })),
-            );
-            if !status.is_empty() {
-                list = list.child(small(status).color(if row.unchanged() {
-                    C::TextMuted
+                if status.is_empty() {
+                    id.clone()
                 } else {
-                    C::Text
-                }));
+                    format!("{id}\n{status}")
+                },
+            ));
+            if self.review.as_ref().is_some_and(|r| r.legacy) && row.decision == Decision::Changed {
+                let key = id.clone();
+                head = head.child(
+                    quiet("Stage")
+                        .key(format!("set-stage-{i}"))
+                        .padding_x(4.)
+                        .flex_shrink(0.)
+                        .accessibility_label(format!("Stage {id} in editor"))
+                        .on_click(cx.listener(move |app, _, _| app.stage_set_entry(&key))),
+                );
             }
-            if let Some(other) = row.other {
-                let live = comparison.is_some_and(|c| c.elapsed.is_some());
-                list = list.child(values(
-                    if live { "Active" } else { "Other" },
-                    other,
-                    expanded,
-                ));
+            list = list.child(head);
+            // The arrow already says Changed and a lone value says Unchanged.
+            let plain = matches!(
+                row.decision,
+                Decision::Uncompared | Decision::Unchanged | Decision::Changed
+            ) && !row.bounds_changed;
+            if !plain {
+                list = list.child(small(status).color(tone).padding_left(2.));
             }
-            if let Some(saved) = row.saved {
-                list = list.child(values("Set", saved, expanded));
+            match (row.other, row.saved) {
+                (Some(from), Some(to)) if !expanded => {
+                    list = list.child(transition(
+                        cx,
+                        &from.value().to_string(),
+                        &to.value().to_string(),
+                        row.decision != Decision::Unchanged,
+                    ));
+                }
+                (from, to) => {
+                    if let Some(from) = from {
+                        list = list.child(values(other, from, expanded));
+                    }
+                    if let Some(to) = to {
+                        list = list.child(values("Set", to, expanded));
+                    }
+                }
             }
-            list = list.child(rule());
+            list = list.child(divider());
         }
         if !visible {
             list = list.child(small(if filter.is_empty() {
@@ -376,36 +413,71 @@ impl Sets {
     ) -> Element {
         let session = &tab.work.session;
         let target = session.target().id.as_str();
-        pane =
-            pane.child(heading(review.desired.name.clone()).text_overflow(TextOverflow::Ellipsis));
-        if let Some(board) = &tab.work.board {
-            pane = pane.child(small(format!("{target} · {}", board.selector)).selectable(true));
-        } else {
-            pane = pane.child(small(format!("{target} · mock")));
-        }
-        let duration = review.active.elapsed.unwrap_or_default().as_millis();
-        let build = if review.legacy {
-            "Legacy SWD · stage only"
-        } else if review.same_build {
-            "Same build"
-        } else if session.firmware_identity().is_some()
-            && review
-                .desired
-                .source
+        let set = review.desired.source.as_ref();
+        let build = set.and_then(|s| s.build_id.as_deref());
+        let board = session
+            .firmware_identity()
+            .map(|id| verlet_core::elf::hex(&id.build_id));
+        let details = self.details;
+        pane = pane
+            .child(heading(review.desired.name.clone()).text_overflow(TextOverflow::Ellipsis))
+            .child(
+                wrap()
+                    .gap(6.)
+                    .child(small(target))
+                    // A probe without a firmware catalog can only stage drafts.
+                    .child(if review.legacy {
+                        small("Legacy SWD · stage only").color(C::Warning)
+                    } else {
+                        build_note(build, board.as_deref(), true)
+                    })
+                    .child(spacer())
+                    .child(
+                        quiet(if details { "Hide details" } else { "Details" })
+                            .key("set-details")
+                            .padding_x(3.)
+                            .font_size(11.)
+                            .accessibility_label("Attachment details")
+                            .accessibility_expanded(details)
+                            .on_click(cx.listener(|app, _, _| {
+                                let sets = app.sets_mut(false);
+                                sets.details = !sets.details;
+                            })),
+                    ),
+            );
+        if details {
+            let probe = tab
+                .work
+                .board
                 .as_ref()
-                .is_some_and(|s| s.build_id.is_some())
-        {
-            "Different build"
-        } else {
-            "Build unconfirmed"
-        };
-        pane = pane.child(small(format!("{build} · read in {duration} ms")).color(
-            if review.same_build {
-                C::TextMuted
-            } else {
-                C::Warning
-            },
-        ));
+                .map_or_else(|| "mock".to_owned(), |b| b.selector.to_string());
+            let duration = review.active.elapsed.unwrap_or_default().as_millis();
+            let mut facts = column().fill_width().gap(2.).padding_left(2.);
+            for (name, value) in [
+                ("Probe", probe),
+                (
+                    "Set target",
+                    set.and_then(|s| s.target.clone())
+                        .unwrap_or_else(|| "not recorded".into()),
+                ),
+                (
+                    "Set build",
+                    build.map_or_else(|| "not recorded".into(), str::to_owned),
+                ),
+                ("Board build", board.unwrap_or_else(|| "unknown".into())),
+                ("Read", format!("{duration} ms")),
+            ] {
+                facts = facts.child(
+                    line()
+                        .fill_width()
+                        .gap(6.)
+                        .align_items(AlignItems::FLEX_START)
+                        .child(small(name).font_size(11.).width(68.).flex_shrink(0.))
+                        .child(grow(mono(value).font_size(11.).selectable(true))),
+                );
+            }
+            pane = pane.child(facts);
+        }
         if review.target_changed {
             pane = pane.child(source(&review.desired, "Different target").color(C::Warning));
         }
@@ -422,7 +494,22 @@ impl Sets {
             .iter()
             .filter(|id| !id.to_lowercase().contains(&filter))
             .count();
-        let mut actions = line().fill_width().gap(3.);
+        if count > 1 {
+            pane = pane.child(small("Sequential writes can span control ticks.").color(C::Warning));
+        }
+        pane = pane.child(
+            button(format!(
+                "Apply {count} change{}",
+                if count == 1 { "" } else { "s" }
+            ))
+            .key("set-apply")
+            .font_size(12.)
+            .fill_width()
+            .variant(ButtonVariant::Primary)
+            .disabled(count == 0 || hidden > 0 || self.busy())
+            .on_click(cx.listener(|app, _, cx| app.apply_set(cx))),
+        );
+        let mut actions = wrap();
         if review
             .desired
             .compare(Some(&review.active))
@@ -432,7 +519,7 @@ impl Sets {
             actions = actions.child(
                 quiet("Select compatible")
                     .key("set-compatible")
-                    .padding_x(3.)
+                    .padding_x(4.)
                     .on_click(cx.listener(|app, _, _| {
                         let sets = app.sets_mut(false);
                         if let Some(r) = &mut sets.review {
@@ -442,7 +529,7 @@ impl Sets {
             );
         }
         if count != 0 {
-            actions = actions.child(quiet("Clear").key("set-clear").padding_x(3.).on_click(
+            actions = actions.child(quiet("Clear").key("set-clear").padding_x(4.).on_click(
                 cx.listener(|app, _, _| {
                     if let Some(r) = &mut app.sets_mut(false).review {
                         r.selected.clear();
@@ -451,24 +538,16 @@ impl Sets {
             ));
         }
         if hidden > 0 {
-            pane = pane.child(
-                quiet(format!("Show {hidden} hidden selections"))
+            actions = actions.child(
+                quiet(format!("Show {hidden} hidden"))
                     .key("set-show-all")
+                    .padding_x(4.)
+                    .color(C::Warning)
+                    .accessibility_label(format!("Show {hidden} hidden selections"))
                     .on_click(cx.listener(|app, _, _| app.sets_mut(false).search.clear())),
             );
         }
-        if count > 1 {
-            pane = pane.child(small("Sequential writes can span control ticks.").color(C::Warning));
-        }
-        pane.child(actions).child(
-            button(format!(
-                "Apply {count} change{}",
-                if count == 1 { "" } else { "s" }
-            ))
-            .key("set-apply")
-            .disabled(count == 0 || hidden > 0 || self.busy())
-            .on_click(cx.listener(|app, _, cx| app.apply_set(cx))),
-        )
+        pane.child(actions)
     }
 
     fn results_pane(
@@ -480,50 +559,97 @@ impl Sets {
     ) -> Element {
         let n = report.verified();
         let disabled = self.busy() || !tab.connected;
-        pane = pane.child(heading(format!("{n} of {} verified", report.rows.len())));
-        if let Some(message) = &report.stopped {
-            pane = pane.child(small(message.clone()).color(C::Warning));
+        let failed = |outcome: &Outcome| {
+            matches!(
+                outcome,
+                Outcome::Rejected | Outcome::Conflict | Outcome::Applied | Outcome::Unknown
+            )
+        };
+        let failures = report.rows.iter().filter(|r| failed(&r.outcome)).count();
+        let mut summary = wrap()
+            .gap(6.)
+            .child(heading(format!("{n} of {} verified", report.rows.len())));
+        if failures > 0 {
+            summary = summary.child(small(format!("{failures} need attention")).color(C::Danger));
         }
+        pane = pane.child(summary);
+        if let Some(message) = &report.stopped {
+            pane = pane.child(small(message.clone()).color(C::Warning).selectable(true));
+        }
+        let mut actions = wrap();
         if n > 0 {
-            pane = pane.child(
+            actions = actions.child(
                 quiet("Undo last apply…")
                     .key("set-undo")
+                    .padding_x(4.)
                     .disabled(disabled)
                     .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Undo, cx))),
             );
         }
         if report.purpose != Purpose::Undo && report.stopped.is_some() {
-            pane = pane.child(
+            actions = actions.child(
                 quiet("Review remaining")
                     .key("set-remaining")
+                    .padding_x(4.)
                     .disabled(disabled)
                     .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Remaining, cx))),
             );
         }
-        let mut list = grow(column().fill_width().gap(4.).scroll_y());
-        for row in &report.rows {
+        pane = pane.child(actions);
+        let mut list = grow(column().fill_width().gap(2.).scroll_y());
+        // Rows that need a decision lead. The rest keep their apply order.
+        let ordered = report
+            .rows
+            .iter()
+            .filter(|r| failed(&r.outcome))
+            .chain(report.rows.iter().filter(|r| !failed(&r.outcome)));
+        for row in ordered {
             let (label, color) = match row.outcome {
                 Outcome::Verified => ("Verified", C::Success),
                 Outcome::Unchanged => ("Unchanged", C::TextMuted),
                 Outcome::NotSent => ("Not sent", C::TextMuted),
-                Outcome::Rejected => ("Rejected", C::Warning),
+                Outcome::Rejected => ("Rejected", C::Danger),
                 Outcome::Conflict => ("Conflict", C::Warning),
                 Outcome::Applied => ("Applied · unverified", C::Warning),
                 Outcome::Unknown => ("Unknown · may still apply", C::Danger),
                 Outcome::Pending => ("Pending", C::TextMuted),
             };
+            let id = &row.proposed.id;
             list = list
-                .child(mono(row.proposed.id.clone()).selectable(true))
-                .child(small(label).color(color))
-                .child(values("Before", &row.before, false))
-                .child(values("Requested", &row.proposed, false));
-            if let Some(observed) = &row.observed {
-                list = list.child(mono(format!("Observed   {observed}")).selectable(true));
+                .child(
+                    line()
+                        .fill_width()
+                        .gap(6.)
+                        .height(22.)
+                        .child(grow(rxui::tooltip(
+                            cx,
+                            mono(id.clone())
+                                .selectable(true)
+                                .text_overflow(TextOverflow::Ellipsis),
+                            id.clone(),
+                        )))
+                        .child(small(label).color(color).flex_shrink(0.)),
+                )
+                .child(transition(
+                    cx,
+                    &row.before.value().to_string(),
+                    &row.proposed.value().to_string(),
+                    true,
+                ));
+            // A verified readback equals the request. Anything else is evidence.
+            if row.outcome != Outcome::Verified
+                && let Some(observed) = &row.observed
+            {
+                list = list.child(
+                    mono(format!("Observed   {observed}"))
+                        .selectable(true)
+                        .text_overflow(TextOverflow::Ellipsis),
+                );
             }
             if let Some(message) = &row.message {
-                list = list.child(small(message.clone()).selectable(true));
+                list = list.child(small(message.clone()).color(color).selectable(true));
             }
-            list = list.child(rule());
+            list = list.child(divider());
         }
         pane.child(list)
     }
@@ -672,17 +798,83 @@ impl Sets {
     }
 }
 
+fn wrap() -> Element {
+    line()
+        .fill_width()
+        .gap(3.)
+        .layout(|style| style.flex_wrap = rxui::taffy::prelude::FlexWrap::Wrap)
+}
+
+fn divider() -> Element {
+    row()
+        .fill_width()
+        .height(1.)
+        .flex_shrink(0.)
+        .margin_y(3.)
+        .background(C::Divider)
+}
+
+/// A set without a build ID is ordinary and stays muted. Only a build that
+/// differs, or a board that reports none, warns.
+fn build_note(set: Option<&str>, other: Option<&str>, live: bool) -> Element {
+    let (text, warn) = match (set, other) {
+        (Some(a), Some(b)) if a == b => ("Same build", false),
+        (Some(_), Some(_)) => ("Different build", true),
+        (_, None) if live => ("Board build unknown", true),
+        (None, _) => ("Set has no build ID", false),
+        (_, None) => ("Compared set has no build ID", false),
+    };
+    small(text).color(if warn { C::Warning } else { C::TextMuted })
+}
+
 fn source(doc: &Document, label: &str) -> Element {
     let source = doc.source.as_ref();
     let target = source
         .and_then(|s| s.target.as_deref())
-        .unwrap_or("Unknown target");
-    let build = source
-        .and_then(|s| s.build_id.as_deref())
-        .unwrap_or("unverified");
-    small(format!("{label} · {target} · {build:.10}"))
+        .unwrap_or("unknown target");
+    let build = source.and_then(|s| s.build_id.as_deref());
+    // Ten hex digits identify a build. The accessible text keeps all of them.
+    let short = build.map_or_else(|| "no build ID".to_owned(), |id| format!("{id:.10}"));
+    small(format!("{label} · {target} · {short}"))
         .text_overflow(TextOverflow::Ellipsis)
-        .accessibility_description(format!("{target} · {build}"))
+        .accessibility_description(format!("{target} · {}", build.unwrap_or("no build ID")))
+}
+
+/// Both values on one line while they fit a narrow browser pane. Longer values
+/// take a line each, so neither is cut short while the other still has room.
+fn transition(cx: Ui<'_, '_>, from: &str, to: &str, changed: bool) -> Element {
+    let full = format!("{from} → {to}");
+    let value = |text: String, tone: C| {
+        rxui::tooltip(
+            cx,
+            mono(text.clone())
+                .color(tone)
+                .selectable(true)
+                .text_overflow(TextOverflow::Ellipsis),
+            text,
+        )
+    };
+    if !changed {
+        return row()
+            .fill_width()
+            .padding_left(2.)
+            .child(value(to.to_owned(), C::TextMuted));
+    }
+    if full.chars().count() <= 26 {
+        return line()
+            .fill_width()
+            .gap(6.)
+            .padding_left(2.)
+            .child(value(from.to_owned(), C::TextMuted))
+            .child(small("→").flex_shrink(0.))
+            .child(value(to.to_owned(), C::Text));
+    }
+    column()
+        .fill_width()
+        .gap(2.)
+        .padding_left(2.)
+        .child(value(from.to_owned(), C::TextMuted))
+        .child(value(format!("→ {to}"), C::Text))
 }
 
 fn values(label: &str, entry: &Entry, expanded: bool) -> Element {

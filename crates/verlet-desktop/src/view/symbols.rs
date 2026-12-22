@@ -16,28 +16,37 @@ use rxui::{
 const HEIGHT: f32 = 26.;
 
 impl Setup {
-    pub(super) fn symbol_panel(&self, cx: Ui<'_, '_>, focus: FocusHandle) -> Element {
-        let mut pane = panel().padding(8.).gap(7.).background(C::Surface).child(
-            line()
-                .fill_width()
-                .child(
-                    quiet("Capabilities")
-                        .key("show-capabilities")
-                        .on_click(cx.listener(|app, _, _| app.active().show_symbols = false)),
-                )
-                .child(spacer())
-                .child(quiet("Address").on_click(cx.listener(|app, _, _| {
-                    app.add_signal();
-                    app.setup.as_mut().unwrap().manual = true;
-                }))),
-        );
-        if let Some(image) = &self.image {
-            pane = pane.child(rxui::tooltip(
+    pub(super) fn symbol_panel(
+        &self,
+        cx: Ui<'_, '_>,
+        modes: Element,
+        focus: FocusHandle,
+    ) -> Element {
+        let mut pane = panel()
+            .padding(10.)
+            .gap(6.)
+            .background(C::Surface)
+            .child(modes);
+        let mut source = line().fill_width().gap(4.);
+        source = match &self.image {
+            Some(image) => source.child(grow(rxui::tooltip(
                 cx,
                 small(image.label()).text_overflow(TextOverflow::Ellipsis),
                 image.path.display().to_string(),
-            ));
-        }
+            ))),
+            None => source.child(spacer()),
+        };
+        pane = pane.child(
+            source.child(
+                quiet("Raw address…")
+                    .key("raw-address")
+                    .padding_x(3.)
+                    .on_click(cx.listener(|app, _, _| {
+                        app.add_signal();
+                        app.setup.as_mut().unwrap().manual = true;
+                    })),
+            ),
+        );
         pane = pane.child(self.symbol_tree(cx, Some(focus)));
         if let Some(e) = &self.error {
             pane = pane.child(small(e.clone()).color(C::Danger));
@@ -352,6 +361,7 @@ impl Setup {
                 .fill_width()
                 .child(heading(title))
                 .child(spacer())
+                .children(self.ram_edit(cx))
                 .child(quiet("Clear").key("clear-fields").on_click(
                     cx.listener(|app, _, _| app.setup.as_mut().unwrap().browser.picks.clear()),
                 )),

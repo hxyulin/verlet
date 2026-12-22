@@ -298,6 +298,36 @@ impl WatchWarning {
     }
 }
 
+#[cfg(any(feature = "mock", test))]
+impl Desk {
+    fn demo_buttons(&self, cx: Ui<'_, '_>, container: Element) -> Element {
+        let busy = self.opening.is_some();
+        container
+            .child(
+                quiet("Demo")
+                    .key("new")
+                    .accessibility_label("New demo session")
+                    .text_align(TextAlign::Left)
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| {
+                        app.demos = false;
+                        app.open(false, cx)
+                    })),
+            )
+            .child(
+                quiet("PI tuning demo")
+                    .key("new-tuning")
+                    .accessibility_label("New PI tuning demo")
+                    .text_align(TextAlign::Left)
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| {
+                        app.demos = false;
+                        app.open(true, cx)
+                    })),
+            )
+    }
+}
+
 impl Desk {
     fn change_panels(&mut self, change: impl FnOnce(&mut Panels)) {
         let charts = self.charts();
@@ -364,7 +394,8 @@ impl View for Desk {
         let mut top = line()
             .fill_width()
             .height(48.)
-            .padding_x(14.)
+            .gap(5.)
+            .padding_x(10.)
             .background(C::Surface)
             .border_bottom(1.)
             .border_color(C::Divider)
@@ -376,17 +407,20 @@ impl View for Desk {
         }) {
             top = top.child(browser_button(cx));
         }
-        let mut tabs = grow(line().scroll_x());
+        let mut tabs = grow(line().scroll_x()).key("session-tabs");
+        let tab_name = |tab: &'_ Tab| -> String {
+            let work = &tab.work;
+            let target = work.session.target().id.as_str();
+            work.charts.document.name().unwrap_or(target).to_owned()
+        };
         for (i, tab) in self.tabs.iter().enumerate() {
-            let title = format!(
-                "{}   ·   {}",
-                tab.work
-                    .charts
-                    .document
-                    .name()
-                    .unwrap_or(tab.work.session.target().id.as_str()),
-                tab.work.id
-            );
+            let name = tab_name(tab);
+            // The session ID only tells apart tabs that share a name or a session.
+            let title = if self.tabs.iter().filter(|t| tab_name(t) == name).count() > 1 {
+                format!("{name}   ·   {}", tab.work.id)
+            } else {
+                name
+            };
             let mut item = button(
                 line()
                     .child(dot(if tab.connected {
@@ -493,23 +527,28 @@ impl View for Desk {
                 .disabled(self.opening.is_some())
                 .on_click(cx.listener(|app, _, cx| app.pick_recording(cx))),
             );
+        let mut root = panel().background(C::Background);
+        // An empty window offers the demos itself. Otherwise they sit in a menu.
         #[cfg(any(feature = "mock", test))]
-        {
-            top = top
-                .child(
-                    quiet("Demo")
-                        .leading_icon(Icon::PLUS)
-                        .key("new")
-                        .disabled(self.opening.is_some())
-                        .on_click(cx.listener(|app, _, cx| app.open(false, cx))),
-                )
-                .child(
-                    quiet("Tune")
-                        .key("new-tuning")
-                        .accessibility_label("New PI tuning demo")
-                        .disabled(self.opening.is_some())
-                        .on_click(cx.listener(|app, _, cx| app.open(true, cx))),
+        if !self.tabs.is_empty() || self.bench().is_some() || self.media.selected.is_some() {
+            let anchor = rxui::AnchorHandle::new();
+            top = top.child(
+                icon_button(Icon::PLUS)
+                    .key("demos")
+                    .accessibility_label("Demo sessions")
+                    .accessibility_expanded(self.demos)
+                    .anchor_handle(anchor.clone())
+                    .on_click(cx.listener(|app, _, _| app.demos = !app.demos)),
+            );
+            if self.demos {
+                root = root.child(
+                    rxui::popover(anchor, self.demo_buttons(cx, column().fill_width().gap(1.)))
+                        .key("demo-menu")
+                        .width(190.)
+                        .placement(rxui::PopoverPlacement::BottomEnd)
+                        .on_dismiss(cx.listener(|app, _, _| app.demos = false)),
                 );
+            }
         }
         if let Some(job) = &self.media.job {
             top = top.child(
@@ -527,7 +566,6 @@ impl View for Desk {
                 })),
             );
         }
-        let mut root = panel().background(C::Background);
         if self.bench().is_some() || self.media.selected.is_some() || self.tabs.is_empty() {
             top = top.child(
                 quiet("Parameter sets")
@@ -651,7 +689,11 @@ impl View for Desk {
                                 && tab.show_symbols
                                 && tab.connected
                             {
-                                s.symbol_panel(cx, self.search_focus.clone())
+                                s.symbol_panel(
+                                    cx,
+                                    tab.modes(cx, Mode::Symbols),
+                                    self.search_focus.clone(),
+                                )
                             } else {
                                 tab.browser(cx, self.search_focus.clone())
                             }
@@ -661,22 +703,20 @@ impl View for Desk {
                     },
                 ));
             let active = tab.work.rows.iter().filter(|r| r.running()).count();
-            let target = tab.work.session.target().id.as_str();
-            let state = if tab.connected {
-                target.to_owned()
-            } else {
-                format!("{target} · Disconnected")
-            };
             let mut bottom = line()
                 .height(26.)
                 .fill_width()
                 .padding_x(12.)
                 .background(C::Surface)
                 .border_top(1.)
-                .border_color(C::Divider)
-                .child(small(state))
-                .child(rule())
-                .child(small(format!("{active} active")));
+                .border_color(C::Divider);
+            // The tab names the target. Only repeat a state the tab cannot show.
+            if !tab.connected {
+                bottom = bottom
+                    .child(small("Disconnected").color(C::Warning))
+                    .child(rule());
+            }
+            bottom = bottom.child(small(format!("{active} active")));
             if let Some(board) = &tab.work.board {
                 let speed = tab.work.session.probe_speed_khz().unwrap_or_default();
                 let mode = if board.mode == verlet_core::probe::AttachMode::Debug {
@@ -751,26 +791,96 @@ impl View for Desk {
                 }),
             );
         } else {
-            root = root.child(top).child(
-                grow(
-                    panel()
-                        .gap(10.)
-                        .align_items(AlignItems::CENTER)
-                        .justify_content(JustifyContent::CENTER),
-                )
-                .child(heading("No open sessions"))
-                .child(small(
-                    self.error
-                        .clone()
-                        .unwrap_or_else(|| "Connect a probe or open an MCAP recording.".into()),
-                )),
+            let empty = grow(
+                panel()
+                    .gap(10.)
+                    .align_items(AlignItems::CENTER)
+                    .justify_content(JustifyContent::CENTER),
+            )
+            .child(heading("No open sessions"))
+            .child(
+                match &self.error {
+                    Some(error) => small(error.clone()).color(C::Danger),
+                    None => small("Connect a probe or open an MCAP recording."),
+                }
+                .selectable(true),
             );
+            #[cfg(any(feature = "mock", test))]
+            let empty = empty.child(self.demo_buttons(cx, line().gap(4.)));
+            root = root.child(top).child(empty);
         }
         root
     }
 }
 
+/// What the browser pane lists. Every mode shows the same switch in the same place.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Signals,
+    Parameters,
+    Symbols,
+}
+
 impl Tab {
+    pub(super) fn modes(&self, cx: Ui<'_, '_>, current: Mode) -> Element {
+        let parameters = !self.parameters.rows.is_empty();
+        let symbols = self.work.board.is_some() && self.connected;
+        let mut modes = line().fill_width().gap(2.);
+        if !parameters && !symbols {
+            return modes
+                .child(heading("Signals"))
+                .child(spacer())
+                .child(browser_button(cx));
+        }
+        modes = modes.child(
+            toggle("Signals", current == Mode::Signals)
+                // Existing automation names the way back by the pane it leaves.
+                .key(match current {
+                    Mode::Signals => "signals",
+                    Mode::Parameters => "param-signals",
+                    Mode::Symbols => "show-capabilities",
+                })
+                .on_click(cx.listener(|app, _, _| {
+                    let tab = app.active();
+                    tab.show_symbols = false;
+                    tab.parameters.show = false;
+                })),
+        );
+        if parameters {
+            modes = modes.child(
+                toggle("Parameters", current == Mode::Parameters)
+                    .key("parameters")
+                    .on_click(cx.listener(|app, _, cx| {
+                        let tab = app.active();
+                        tab.show_symbols = false;
+                        let p = &mut tab.parameters;
+                        p.show = true;
+                        if p.expanded.is_none() && p.rows.len() == 1 {
+                            app.read_parameter(0, cx);
+                        }
+                    })),
+            );
+        }
+        if symbols {
+            modes = modes.child(
+                toggle("Symbols", current == Mode::Symbols)
+                    .key("add-memory")
+                    .on_click(cx.listener(|app, _, _| {
+                        app.active().show_symbols = true;
+                        if app.active().symbols.is_some() {
+                            return;
+                        }
+                        app.add_signal();
+                        if app.setup.as_ref().is_some_and(|s| s.image.is_some()) {
+                            let setup = app.setup.take();
+                            app.active().symbols = setup;
+                        }
+                    })),
+            );
+        }
+        modes.child(spacer()).child(browser_button(cx))
+    }
+
     fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
         if self.parameters.show {
             return self.parameter_browser(cx, focus);
@@ -822,7 +932,7 @@ impl Tab {
         )
         .fill_width()
         .fill_height()
-        .accessibility_label("Capabilities");
+        .accessibility_label("Signals");
         let mut area = grow(column().fill_width().padding_x(6.));
         area = if self.tree.rows().is_empty() {
             area.child(small("No matching signals").padding(10.))
@@ -836,48 +946,7 @@ impl Tab {
                     .padding(10.)
                     .gap(6.)
                     .fill_width()
-                    .child(
-                        line()
-                            .fill_width()
-                            .child(heading(if self.work.board.is_some() {
-                                "Capabilities"
-                            } else {
-                                "Signals"
-                            }))
-                            .child(spacer())
-                            .child(if !self.parameters.rows.is_empty() {
-                                quiet("Parameters")
-                                    .key("parameters")
-                                    .padding_x(3.)
-                                    .on_click(cx.listener(|app, _, cx| {
-                                        let p = &mut app.active().parameters;
-                                        p.show = true;
-                                        if p.expanded.is_none() && p.rows.len() == 1 {
-                                            app.read_parameter(0, cx);
-                                        }
-                                    }))
-                            } else {
-                                row()
-                            })
-                            .child(if self.work.board.is_some() && self.connected {
-                                quiet("Symbols").key("add-memory").padding_x(3.).on_click(
-                                    cx.listener(|app, _, _| {
-                                        app.active().show_symbols = true;
-                                        if app.active().symbols.is_some() {
-                                            return;
-                                        }
-                                        app.add_signal();
-                                        if app.setup.as_ref().is_some_and(|s| s.image.is_some()) {
-                                            let setup = app.setup.take();
-                                            app.active().symbols = setup;
-                                        }
-                                    }),
-                                )
-                            } else {
-                                row()
-                            })
-                            .child(browser_button(cx)),
-                    )
+                    .child(self.modes(cx, Mode::Signals))
                     .child(
                         text_input(self.search.clone())
                             .key("search")
@@ -1001,11 +1070,18 @@ impl Tab {
                         .cloned();
                 }
             }));
+        // One route leaves nothing to choose. Automatic already resolves to it.
+        let binding = match signal.routes.as_slice() {
+            [only] => small(only.to_string())
+                .text_overflow(TextOverflow::Ellipsis)
+                .accessibility_label(format!("Binding {only}")),
+            _ => binding.into_element(),
+        };
         pane = pane.child(
             line()
                 .fill_width()
                 .gap(5.)
-                .child(grow(binding.into_element()))
+                .child(grow(binding))
                 .child(
                     text_input(self.rate.clone())
                         .key("rate")
@@ -1084,13 +1160,10 @@ impl Tab {
             ))
             .child(
                 small("Latest")
-                    .width(153.)
+                    .width(132.)
                     .padding_right(8.)
                     .text_align(TextAlign::Right),
             )
-            .child(small("Type").width(32.))
-            .child(small("Binding").width(63.))
-            .child(small("Rate").width(51.))
             .child(small("State").width(76.))
             .child(row().width(74.));
         let table = virtual_list(self.work.rows.len(), 28., &self.table, cx, |i| {
@@ -1137,6 +1210,10 @@ impl Tab {
                         )
                         .key(format!("inspect-{idx}"))
                         .accessibility_label(format!("Inspect {}", node.path))
+                        .accessibility_description(format!(
+                            "{} · {} · {} Hz",
+                            desc.ty, r.binding, r.options.rate_hz
+                        ))
                         .text_align(TextAlign::Left)
                         .text_overflow(TextOverflow::Ellipsis)
                         .on_click(cx.listener(move |app, _, _| {
@@ -1151,7 +1228,11 @@ impl Tab {
                                 .set_expanded((0..tab.work.nodes.len()).map(Key::from));
                             tab.select(idx);
                         })),
-                        node.path.clone(),
+                        // Type, binding and rate rarely change. The inspector edits them.
+                        format!(
+                            "{}\n{} · {} · {} Hz · {}",
+                            node.path, desc.ty, r.binding, r.options.rate_hz, r.acquisition
+                        ),
                     )),
             ))
             .child(
@@ -1167,14 +1248,12 @@ impl Tab {
             .child(
                 mono(value)
                     .accessibility_label(format!("Latest value for {}", node.path))
-                    .width(153.)
+                    .width(132.)
+                    .text_overflow(TextOverflow::Ellipsis)
                     .padding_right(8.)
                     .text_align(TextAlign::Right)
                     .selectable(true),
             )
-            .child(small(desc.ty.to_string()).width(32.))
-            .child(small(r.binding.to_string()).width(63.))
-            .child(small(format!("{} Hz", r.options.rate_hz)).width(51.))
             .child(rxui::tooltip(
                 cx,
                 state_cell(r).key(format!("state-{idx}")),
@@ -1243,7 +1322,7 @@ impl Tab {
             .fill_width()
             .fill_height()
             .scroll_x()
-            .child(panel.min_width(680.).child(table))
+            .child(panel.min_width(440.).child(table))
     }
 
     fn plots(&self, cx: Ui<'_, '_>, changes: &rxui::ScrollHandle) -> Element {

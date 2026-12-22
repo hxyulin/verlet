@@ -58,9 +58,9 @@ fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
-        let nodes = &desk.active().work.nodes;
-        assert!(!nodes.iter().any(|n| n.path == "loop.hidden"));
-        let index = nodes.iter().position(|n| n.path == "loop.ticks").unwrap();
+        let work = &mut desk.active().work;
+        assert!(work.signals_at("loop.hidden").is_empty());
+        let index = work.slot_by_path("loop.ticks").unwrap();
         desk.active().select(index);
         desk.watch(index, true);
         assert_eq!(desk.active().error, None);
@@ -166,9 +166,7 @@ fn joined(cli: &Client, desktop: Client) -> (Desk, verlet_daemon::Session) {
     let index = desk
         .active()
         .work
-        .nodes
-        .iter()
-        .position(|n| n.path == "motor.state.speed")
+        .slot_by_path("motor.state.speed")
         .unwrap();
     desk.active().select(index);
     desk.watch(index, true);

@@ -233,11 +233,7 @@ pub struct Map {
 
 impl Tab {
     fn signals(&self) -> usize {
-        self.work
-            .nodes
-            .iter()
-            .filter(|n| n.signal.is_some())
-            .count()
+        self.work.signal_count()
     }
 
     /// A timeline that is closed has no reader, so the owner's facts decide.

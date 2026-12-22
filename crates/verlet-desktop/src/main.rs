@@ -2,6 +2,7 @@
 mod acquire;
 mod actions;
 mod analysis;
+mod browse;
 mod charts;
 mod docking;
 mod experiment;
@@ -26,11 +27,10 @@ mod trigger;
 mod view;
 mod workspace;
 
-use model::{Index, MAX_ROWS, Node, Workspace};
+use model::{Index, MAX_ROWS, Workspace};
 use reader::Pump;
 use rxui::{
-    Application, ApplicationError, Context, Entity, FocusHandle, Key, ScrollHandle, SelectionMode,
-    Task, TreeData, TreeNode, TreeState, WindowOptions,
+    Application, ApplicationError, Context, Entity, FocusHandle, ScrollHandle, Task, WindowOptions,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use verlet_core::{BindingId, Runtime, WatchOptions};
@@ -103,36 +103,6 @@ fn open_demo(runtime: &Runtime) -> Result<verlet_core::Session, String> {
     runtime.client().open(id).map_err(|e| e.to_string())
 }
 
-fn tree(nodes: &[Node], query: &str) -> TreeState {
-    let query = query.trim().to_lowercase();
-    let mut visible = vec![false; nodes.len()];
-    for (i, node) in nodes.iter().enumerate().rev() {
-        visible[i] |= node.path.to_lowercase().contains(&query);
-        if visible[i]
-            && let Some(parent) = node.parent
-        {
-            visible[parent] = true;
-        }
-    }
-    let data = nodes
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| visible[*i])
-        .map(|(i, n)| TreeNode {
-            key: i.into(),
-            parent: n.parent.map(Key::from),
-            label: n.name.clone(),
-            branch: n.signal.is_none(),
-        })
-        .collect();
-    let mut state = TreeState::new(
-        TreeData::new(data).expect("parent-first indexed tree"),
-        SelectionMode::Single,
-    );
-    state.set_expanded((0..nodes.len()).map(Key::from));
-    state
-}
-
 struct Tab {
     parameters: parameters::Panel,
     symbols: Option<hardware::Setup>,
@@ -140,7 +110,7 @@ struct Tab {
     show_diagnostics: bool,
     work: Workspace,
     connected: bool,
-    tree: TreeState,
+    browse: browse::Browse,
     scroll: ScrollHandle,
     table: ScrollHandle,
     search: String,
@@ -175,10 +145,10 @@ impl Tab {
         work.charts
             .document
             .dock
-            .set_console(console.is_some(), work.nodes.is_empty());
+            .set_console(console.is_some(), !work.has_signals());
         // A session without signals still has a console or diagnostics.
         let map = actions::Map {
-            show: work.nodes.is_empty(),
+            show: !work.has_signals(),
             selected: None,
         };
         let mut tab = Self {
@@ -186,7 +156,7 @@ impl Tab {
             symbols: None,
             show_symbols: false,
             show_diagnostics: false,
-            tree: tree(&work.nodes, ""),
+            browse: browse::Browse::new(&work),
             work,
             connected: true,
             scroll: ScrollHandle::new(),
@@ -208,15 +178,37 @@ impl Tab {
         tab
     }
 
+    /// Shows a slot's row in the tree, opening the branches above it.
     fn highlight(&mut self, index: Index) {
-        let key = Key::from(index);
-        self.tree
-            .set_selection([key.clone()], Some(key.clone()), Some(key));
+        let at = self.work.nodes[index].at.clone();
+        self.browse.reveal(&self.work, &at);
     }
 
     fn select(&mut self, index: Index) {
         self.highlight(index);
         self.inspect(Some(index));
+    }
+
+    /// Adopts a new discovery snapshot without renumbering any slot.
+    fn refresh_catalog(&mut self) {
+        let lineage = self.browse.lineage(&self.work);
+        self.work.refresh_catalog();
+        self.browse.refresh(&self.work, &lineage);
+        // The tree moved off a row that the catalog dropped. Follow it.
+        if let Some(index) = self.selected {
+            let at = &self.work.nodes[index].at;
+            if lineage.first() == Some(at) && self.browse.selected() != Some(at) {
+                self.inspect(None);
+            }
+        }
+    }
+
+    /// Adopts a fold, a page request or a selection that the tree accepted.
+    /// Selecting a scalar gives it a slot. Other rows have none.
+    fn settle_tree(&mut self) {
+        let selected = self.browse.settle(&self.work);
+        let slot = selected.and_then(|at| self.work.ensure_signal(&at));
+        self.inspect(slot);
     }
 
     fn inspect(&mut self, index: Option<Index>) {
@@ -237,17 +229,13 @@ impl Tab {
 
     fn filter(&mut self, text: String) {
         self.search = text;
-        self.tree = tree(&self.work.nodes, &self.search);
-        let first = (0..self.tree.rows().len()).find_map(|i| {
-            let Key::Integer(id) = self.tree.node(i).key else {
-                return None;
-            };
-            self.work.nodes[id as usize]
-                .signal
-                .as_ref()
-                .map(|_| id as usize)
-        });
-        if let Some(index) = first {
+        self.browse.search(&self.work, self.search.clone());
+        let first = self
+            .browse
+            .visible()
+            .find(|at| self.work.signal_at(at).is_some())
+            .cloned();
+        if let Some(index) = first.and_then(|at| self.work.ensure_signal(&at)) {
             self.select(index)
         } else {
             self.inspect(None)

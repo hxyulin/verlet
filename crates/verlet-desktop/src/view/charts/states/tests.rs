@@ -15,12 +15,12 @@ use verlet_recording::{Capture, Request};
 const TARGET: ClockSource = ClockSource::Target;
 const HOST: ClockSource = ClockSource::Host;
 
-fn node(w: &Workspace, path: &str) -> Index {
-    w.nodes.iter().position(|n| n.path == path).unwrap()
+fn node(w: &mut Workspace, path: &str) -> Index {
+    w.slot_by_path(path).unwrap()
 }
 
 fn watch(desk: &mut Desk, path: &str) -> Index {
-    let index = node(&desk.active().work, path);
+    let index = node(&mut desk.active().work, path);
     desk.active().select(index);
     desk.active().route = Some("telemetry".parse().unwrap());
     desk.watch(index, false);

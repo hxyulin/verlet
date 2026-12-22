@@ -239,7 +239,7 @@ fn partial_match_preserves_positions_and_allows_explicit_repair() {
     desk.rebind_workspace();
     let preview = desk.dashboard.preview.as_mut().unwrap();
     let i = preview.loaded.file.signals.get_index_of("current").unwrap();
-    preview.matches[i].choice = Ok(preview.alternatives(i).remove(0));
+    preview.matches[i].choice = Ok(preview.alternatives(i, "").remove(0));
     desk.apply_workspace();
     assert_eq!(desk.active().work.rows.len(), 2);
     assert!(desk.active().work.charts.document.missing.is_empty());
@@ -280,9 +280,9 @@ fn replay_requires_unique_stream_and_exact_metadata() {
             .unwrap()
             .contains("matching streams")
     );
-    assert_eq!(preview.alternatives(0).len(), 3);
+    assert_eq!(preview.alternatives(0, "").len(), 3);
     assert!(preview.matches[1].choice.is_err());
-    assert!(preview.alternatives(1).is_empty());
+    assert!(preview.alternatives(1, "").is_empty());
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn pinned_bindings_and_changed_rates_need_explicit_choices() {
     let index = review.loaded.file.signals.get_index_of("speed").unwrap();
     assert!(review.matches[index].choice.is_err());
     review.matches[index].choice = Ok(review
-        .alternatives(index)
+        .alternatives(index, "")
         .into_iter()
         .find(|c| c.label.contains("motor.state.speed"))
         .unwrap());
@@ -484,7 +484,7 @@ fn pinned_bindings_and_changed_rates_need_explicit_choices() {
         Preview::new(loaded, Destination::Replay(Playback::open(&path).unwrap())).unwrap();
     let index = preview.loaded.file.signals.get_index_of("current").unwrap();
     assert!(preview.matches[index].choice.is_err());
-    assert_eq!(preview.alternatives(index).len(), 1);
+    assert_eq!(preview.alternatives(index, "").len(), 1);
 }
 
 #[test]
@@ -634,7 +634,7 @@ fn missing_driver_keeps_all_results_and_one_rebind_repairs_the_chain() {
     let preview = desk.dashboard.preview.as_mut().unwrap();
     assert_eq!(preview.loaded.file.derived.len(), 2);
     let i = preview.loaded.file.signals.get_index_of("speed").unwrap();
-    preview.matches[i].choice = Ok(preview.alternatives(i).remove(0));
+    preview.matches[i].choice = Ok(preview.alternatives(i, "").remove(0));
     desk.apply_workspace();
     let w = &desk.active().work;
     assert_eq!(w.rows.len(), 2);
@@ -841,7 +841,7 @@ fn missing_secondary_lists_and_repairs_every_dependent_formula() {
     desk.rebind_workspace();
     let preview = desk.dashboard.preview.as_mut().unwrap();
     let i = preview.loaded.file.signals.get_index_of("command").unwrap();
-    preview.matches[i].choice = Ok(preview.alternatives(i).remove(0));
+    preview.matches[i].choice = Ok(preview.alternatives(i, "").remove(0));
     desk.apply_workspace();
     let w = &desk.active().work;
     assert_eq!(w.rows.len(), 2);
@@ -1020,4 +1020,89 @@ fn shared_multi_input_formula_preserves_sampling_and_native_undo() {
     );
     desk.active().work.charts.undo();
     assert_eq!(desk.board().unwrap().snapshot(path).unwrap().file, saved);
+}
+
+#[test]
+fn inputs_restore_by_id_and_selectors_without_listing_their_array() {
+    use crate::tests::browse::{declared, open, target, value};
+    use verlet_core::Selector;
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runtime = verlet_core::Runtime::new();
+    let pump = crate::reader::Pump::new(|| true).unwrap();
+    let speed = value(
+        "bank.motors",
+        vec![Selector::Index(150), Selector::Field("speed".into())],
+    );
+    let live = || Workspace::empty(open(&runtime, target(&reads, declared()))).unwrap();
+
+    // One tab plots an element far outside the first page and a formula of it.
+    let mut first = live();
+    let slot = first.ensure_signal(&speed).unwrap();
+    first
+        .watch(slot, WatchOptions::new(20), true, &pump)
+        .unwrap();
+    let draft = Definition {
+        id: first.charts.next_formula(),
+        key: "double".into(),
+        expression: "speed * 2".into(),
+        sampling: None,
+    };
+    let plan = first
+        .charts
+        .propose(&Active::Live(&first).inputs(), draft)
+        .unwrap();
+    first.charts.apply_formula(plan, "double", None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bank.verlet.toml");
+    let saved = Active::Live(&first).snapshot(&path).unwrap();
+    saved.save(path.clone(), None).unwrap();
+    let loaded = Loaded::open(path).unwrap();
+    let request = &loaded.file.signals["speed"];
+    assert_eq!(request.capability, "bank.motors");
+    assert_eq!(
+        request.select,
+        [Step::Index(150), Step::Field("speed".into())]
+    );
+
+    // Another tab has no slot and has never opened the array.
+    let mut catalog = declared();
+    let rpm = verlet_core::Descriptor::scalar(verlet_core::ScalarType::F32)
+        .with_unit(verlet_core::Unit::RadiansPerSecond);
+    catalog.push((
+        "spare",
+        "spare",
+        verlet_core::Descriptor::array(rpm, verlet_core::Length::Fixed(10_000)),
+    ));
+    let second = Workspace::empty(open(&runtime, target(&reads, catalog))).unwrap();
+    assert!(second.nodes.is_empty());
+    let mut preview = Preview::new(loaded, Destination::Live(second)).unwrap();
+    // Manual repair must search before truncating the choice list.
+    let choices = preview.alternatives(0, "spare[9000]");
+    assert_eq!(choices.len(), 1);
+    assert!(choices[0].label.starts_with("spare[9000]"));
+    assert!(preview.matches.iter().all(|m| m.choice.is_ok()));
+    assert_eq!(preview.matches[0].affected, ["double"]);
+    preview.restore(&pump, MAX_ROWS).unwrap();
+    let Destination::Live(w) = preview.target else {
+        panic!("live destination");
+    };
+    assert_eq!(w.nodes.len(), 1);
+    assert_eq!(w.nodes[0].at, speed);
+    assert_eq!(w.nodes[0].path, "bank.motors[150].speed");
+    assert_eq!(w.signal_slot(&speed), Some(0));
+    let rows: Vec<_> = w.rows.iter().map(|r| (r.node, r.options.rate_hz)).collect();
+    assert_eq!(rows, [(0, 20)]);
+    let input = SignalId::Raw(0);
+    assert_eq!(
+        w.charts.dependencies().collect::<Vec<_>>(),
+        [(input, "speed")]
+    );
+    let derived = w.charts.definitions().next().unwrap();
+    assert_eq!(
+        (derived.key.as_str(), derived.expression.as_str()),
+        ("double", "speed * 2")
+    );
+    let traces: Vec<_> = w.charts.list().iter().flat_map(|c| &c.traces).collect();
+    assert!(traces.iter().any(|t| t.signal == input));
+    assert!(traces.iter().any(|t| t.signal == derived.id));
 }

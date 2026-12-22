@@ -116,19 +116,27 @@ impl Compare {
     /// Watches the trial evidence beside the plotted response, without
     /// plotting it. Targets without a trial marker are left alone.
     pub fn watch(work: &mut Workspace, pump: &Pump) -> Result<(), String> {
-        let node = |path: &str| work.nodes.iter().position(|n| n.path == path);
-        let (Some(response), Some(command), Some(marker), Some(changed)) =
-            (node(RESPONSE), node(COMMAND), node(MARKER), node(CHANGED))
-        else {
-            return Ok(());
-        };
-        let Some(gains) = GAINS
-            .iter()
-            .map(|(_, path)| node(path))
+        // Check every path before allocating a slot for any of them.
+        let paths = [RESPONSE, COMMAND, MARKER, CHANGED]
+            .into_iter()
+            .chain(GAINS.iter().map(|(_, path)| *path));
+        let Some(nodes) = paths
+            .map(|path| work.signals_at(path).into_iter().next())
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(());
         };
+        let Some(nodes) = nodes
+            .iter()
+            .map(|at| work.ensure_signal(at))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(());
+        };
+        let [response, command, marker, changed] = nodes[..4] else {
+            return Ok(());
+        };
+        let gains = nodes[4..].to_vec();
         // The same binding and rate keep every field on one subscription.
         let Some(options) = work.row(response).map(|r| r.options.clone()) else {
             return Ok(());

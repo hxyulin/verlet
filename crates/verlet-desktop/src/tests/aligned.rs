@@ -105,7 +105,7 @@ fn live_workspace() -> (Runtime, Pump, Workspace) {
     let pump = Pump::new(|| true).unwrap();
     let mut w = Workspace::empty(runtime.client().open(sid).unwrap()).unwrap();
     for name in ["measured", "command"] {
-        let raw = w.nodes.iter().position(|node| node.path == name).unwrap();
+        let raw = w.slot_by_path(name).unwrap();
         w.watch(raw, WatchOptions::new(100), false, &pump).unwrap();
     }
     (runtime, pump, w)

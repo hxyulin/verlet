@@ -331,15 +331,11 @@ impl Desk {
                         })),
                 );
             }
-            let choices = review.alternatives(i);
+            let choices = review.alternatives(i, &query);
             if choices.is_empty() {
                 list = list.child(small("No other field matches the type, unit and clock."));
             }
-            for c in choices
-                .into_iter()
-                .filter(|c| c.label.to_lowercase().contains(&query))
-                .take(64)
-            {
+            for c in choices.into_iter().take(64) {
                 list = list.child(
                     quiet(c.label.clone())
                         .fill_width()

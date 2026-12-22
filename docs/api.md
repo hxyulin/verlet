@@ -56,6 +56,7 @@ runs on the board.
 | --- | --- | --- |
 | Declare a signal or parameter | [`verlet-firmware`](firmware-sdk.md) | ELF declarations describe the build. A mirror or parameter belongs to the running firmware. |
 | Inspect declarations and types | [`Catalog`](capabilities.md) and [`Descriptor`](types.md) | A declaration can exist without a live binding. |
+| Browse fields without reading a device | [`verlet_core::tree::Tree`](capability-tree.md) | Keep the index with its discovery snapshot. Address a field by capability ID and typed selectors. |
 | Attach a serial board, probe or mock | [`Runtime`](runtime.md) | The owner attaches once. Clients open that session by ID. |
 | Consume values | [`Session`](sessions.md) and [`Watch`](subscriptions.md) | Each watch owns a cursor. Compatible readers share acquisition. |
 | Replay an observation | [`Recording`](recording.md) | Replay owns the recorded catalog and never opens the target. |

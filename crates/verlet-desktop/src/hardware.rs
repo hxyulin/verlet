@@ -1,5 +1,5 @@
 //! Offline signal selection and the lifetime of desktop hardware sessions.
-use crate::{Desk, Session, SessionId, Tab, Workspace, model, tree};
+use crate::{Desk, Session, SessionId, Tab, Workspace, model};
 use rxui::{Context, FileDialog, Task};
 mod declaration;
 pub use declaration::{Declaration, Memory};
@@ -8,6 +8,7 @@ use verlet_core::{
     CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, WatchOptions,
     elf::{ElfIndex, SymbolId, SymbolQuery, Tag},
     probe::{AttachMode, MemorySignal, ProbeEntry, ProbeMemory, ProbeSelector, SwdSpeed},
+    tree::NodeRef,
 };
 
 pub const DEFAULT_POLL_HZ: u32 = 50;
@@ -922,8 +923,11 @@ impl Desk {
                 if !old.same_read(&item.origin) {
                     return Err(format!("{id} already identifies a different read"));
                 }
-                index = signal_index(&tab.work, id)?;
-                let signal = tab.work.nodes[index].signal.as_ref().expect("signal index");
+                let signal = tab
+                    .work
+                    .signal_at(&NodeRef::capability(id.clone()))
+                    .and_then(|node| node.signal)
+                    .ok_or_else(|| format!("Missing signal {id}"))?;
                 if signal.descriptor.unit != item.unit {
                     let unit = signal
                         .descriptor
@@ -945,7 +949,10 @@ impl Desk {
                         "{id} is already read only. Choose a new ID for the RAM edit."
                     ));
                 }
-                if let Some(row) = tab.work.row(index) {
+                let slot = tab.work.signal_slot(&NodeRef::capability(id.clone()));
+                // A plot check only compares slots, so an unused one can stay unallocated.
+                index = slot.unwrap_or(index);
+                if let Some(row) = slot.and_then(|i| tab.work.row(i)) {
                     if request.action.watches() && row.running() && row.options.rate_hz != item.rate
                     {
                         return Err(format!(
@@ -985,9 +992,9 @@ impl Desk {
                 Some(image.clone());
         }
         request.apply(&mut tab.work, &self.pump)?;
-        let index = signal_index(&tab.work, &request.items[0].id)?;
+        let index = signal_index(&mut tab.work, &request.items[0].id)?;
         tab.search.clear();
-        tab.tree = tree(&tab.work.nodes, "");
+        tab.browse.search(&tab.work, String::new());
         tab.select(index);
         Ok(())
     }
@@ -1023,23 +1030,17 @@ impl Desk {
             // The catalog is shared. Keep the ELF that this tab opened.
             let local = Arc::make_mut(tab.work.board.as_mut().expect("probe workspace"));
             local.origins.clone_from(&board.origins);
-            tab.work.nodes = model::discover(&session);
+            tab.refresh_catalog();
             tab.parameters.append(&session);
             if let Some(setup) = &mut tab.symbols {
                 setup.browser.refresh_existing(&tab.work);
-            }
-            tab.tree = tree(&tab.work.nodes, &tab.search);
-            if let Some(i) = tab.selected {
-                tab.highlight(i);
             }
         }
     }
 }
 
-fn signal_index(w: &Workspace, id: &CapabilityId) -> Result<usize, String> {
-    w.nodes
-        .iter()
-        .position(|n| n.signal.as_ref().is_some_and(|s| &s.id == id))
+fn signal_index(w: &mut Workspace, id: &CapabilityId) -> Result<usize, String> {
+    w.ensure_signal(&NodeRef::capability(id.clone()))
         .ok_or_else(|| format!("Missing signal {id}"))
 }
 

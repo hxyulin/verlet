@@ -256,12 +256,14 @@ pub struct Browser {
 impl Browser {
     pub(super) fn refresh_existing(&mut self, work: &crate::Workspace) {
         let board = work.board.as_ref().expect("probe workspace");
+        // Each probe entry declares one scalar, so the catalog lists them
+        // without a slot. Only a watched entry has one.
         self.existing = work
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| {
-                let signal = node.signal.as_ref()?;
+            .session
+            .discovery()
+            .filter_map(|(capability, _)| {
+                let at = verlet_core::tree::NodeRef::capability(capability.id.clone());
+                let signal = work.signal_at(&at)?.signal?;
                 let field = match &board.origins.get(&signal.id)?.memory {
                     super::Memory::Elf(sym) => Some((sym.symbol_id, sym.member.clone())),
                     super::Memory::Address { .. } => None,
@@ -270,7 +272,8 @@ impl Browser {
                     field,
                     name: signal.id.to_string(),
                     rate: work
-                        .row(index)
+                        .signal_slot(&at)
+                        .and_then(|index| work.row(index))
                         .map(|row| row.options.rate_hz.to_string())
                         .unwrap_or_default(),
                     unit: signal

@@ -1,27 +1,38 @@
+mod scalars;
+
 use crate::{Session, SessionId};
 use crate::{
     charts::{Charts, Edit, SignalId, Source},
     plot::Window,
     reader::{Buffer, Pump, WINDOW_US},
 };
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use verlet_core::{
-    Acquisition, Availability, BindingId, CapabilityId, ClockSource, Descriptor, Operation,
-    Selector, Type, WatchOptions,
+    Acquisition, Availability, BindingId, Capability, CapabilityId, ClockSource, Descriptor,
+    Operation, Selector, Type, WatchOptions,
+    tree::{Content, NodeRef, Tree},
 };
 use verlet_desktop::derived::{Domain, End};
 pub use verlet_ui::Snapshot;
 
 pub const MAX_ROWS: usize = 32;
 
-/// Index into a tab's immutable discovery snapshot. Search never renumbers it.
+/// A slot in a tab's signal table. Charts, formulas and recordings hold it
+/// as `SignalId::Raw`. Search, expansion and a new catalog never renumber it.
 pub type Index = usize;
 
+/// One scalar that this tab has selected, watched or restored.
 pub struct Node {
-    pub parent: Option<Index>,
-    pub name: String,
+    /// The catalog reference that the slot stands for.
+    pub at: NodeRef,
     pub path: String,
     pub signal: Option<Signal>,
+    /// Why the current catalog cannot serve this slot as it was captured.
+    /// The signal keeps the descriptor of its history.
+    pub stale: Option<String>,
 }
 
 pub struct Signal {
@@ -34,86 +45,160 @@ pub struct Signal {
     pub routes: Vec<BindingId>,
 }
 
-pub fn discover(session: &Session) -> Vec<Node> {
-    let mut nodes: Vec<Node> = Vec::new();
-    for (cap, bindings) in session.discovery() {
-        let output = |op| cap.signature(op).and_then(|s| s.output());
-        let Some(desc) = output(Operation::Subscribe).or_else(|| output(Operation::Read)) else {
-            continue;
-        };
-        let mut parent = None;
-        for part in cap.path.split('.') {
-            let index = nodes
-                .iter()
-                .position(|n| n.parent == parent && n.name == part)
-                .unwrap_or_else(|| add(&mut nodes, parent, part.to_owned()));
-            parent = Some(index);
-        }
-        let ready = |op| {
-            bindings
-                .iter()
-                .filter(move |b| b.operation == op && b.status == Availability::Available)
-        };
-        let mut pending = vec![(parent.expect("nonempty capability path"), Vec::new(), desc)];
-        while let Some((index, selection, field)) = pending.pop() {
-            let mut child = |name, selector, value| {
-                let mut steps = selection.clone();
-                steps.push(selector);
-                pending.push((add(&mut nodes, Some(index), name), steps, value));
-            };
-            match &field.ty {
-                Type::Record { fields, .. } => {
-                    for f in fields {
-                        child(f.name.clone(), Selector::Field(f.name.clone()), &f.value);
-                    }
-                }
-                Type::Array { element, length } => {
-                    for i in 0..length.maximum() {
-                        child(format!("[{i}]"), Selector::Index(i), element.as_ref());
-                    }
-                }
-                Type::Scalar(_) => {
-                    let readable = ready(Operation::Read).next().is_some()
-                        && output(Operation::Read)
-                            .is_some_and(|d| d.select(&selection).ok() == Some(field));
-                    nodes[index].signal = Some(Signal {
-                        label: String::new(),
-                        id: cap.id.clone(),
-                        selection,
-                        descriptor: field.clone(),
-                        readable,
-                        routes: ready(Operation::Subscribe).map(|b| b.id.clone()).collect(),
-                    });
-                }
-                Type::InvocationId => {}
-            }
-        }
-    }
-    let (paths, signals): (Vec<_>, Vec<_>) = nodes
-        .iter_mut()
-        .filter_map(|node| Some((node.path.as_str(), node.signal.as_mut()?)))
-        .unzip();
-    for (signal, label) in signals.into_iter().zip(verlet_core::short_labels(&paths)) {
-        signal.label = label.to_owned();
-    }
-    nodes
+/// The schema that a watch or a single read returns for a declaration.
+fn primary(capability: &Capability) -> Option<&Descriptor> {
+    let output = |op| capability.signature(op).and_then(|s| s.output());
+    output(Operation::Subscribe).or_else(|| output(Operation::Read))
 }
 
-fn add(nodes: &mut Vec<Node>, parent: Option<Index>, name: String) -> Index {
-    let path = parent.map_or_else(
-        || name.clone(),
-        |i| {
-            let separator = if name.starts_with('[') { "" } else { "." };
-            format!("{}{separator}{name}", nodes[i].path)
-        },
-    );
-    nodes.push(Node {
-        name,
-        path,
-        parent,
-        signal: None,
-    });
-    nodes.len() - 1
+enum Keep {
+    /// This many trailing path components tell the signal from all others.
+    Last(usize),
+    /// Another signal displays the same path. Only the ID tells them apart.
+    Shared(usize),
+}
+
+/// Facts about every signal of one discovery snapshot. Each schema node is
+/// visited once, so an array costs the same at any length.
+#[derive(Default)]
+struct Summary {
+    /// Label rule per display path, with the digits of each index removed.
+    keep: HashMap<String, Keep>,
+    /// Catalog paths with a signal declared below them.
+    hosts: HashSet<String>,
+    signals: bool,
+    scalars: usize,
+}
+
+fn components(path: &str) -> usize {
+    path.split('.').count()
+}
+
+fn without_indices(path: &str) -> String {
+    let mut inside = false;
+    path.chars()
+        .filter(|&c| {
+            let digit = inside && c != ']';
+            inside = c == '[' || digit;
+            !digit
+        })
+        .collect()
+}
+
+fn scalars(descriptor: &Descriptor) -> usize {
+    match &descriptor.ty {
+        Type::Record { fields, .. } => fields
+            .iter()
+            .fold(0, |n, f| n.saturating_add(scalars(&f.value))),
+        Type::Array { element, length } => length.maximum().saturating_mul(scalars(element)),
+        Type::Scalar(_) => 1,
+        Type::InvocationId => 0,
+    }
+}
+
+impl Summary {
+    fn new(session: &Session) -> Self {
+        // Elements of one array differ in the component that holds the
+        // index, so their labels keep everything from that component on.
+        fn leaves(
+            descriptor: &Descriptor,
+            path: &mut String,
+            array: usize,
+            found: &mut Vec<(String, usize)>,
+        ) {
+            let length = path.len();
+            match &descriptor.ty {
+                Type::Record { fields, .. } => {
+                    for field in fields {
+                        path.push('.');
+                        path.push_str(&field.name);
+                        leaves(&field.value, path, array, found);
+                        path.truncate(length);
+                    }
+                }
+                Type::Array { element, length: n } if n.maximum() > 0 => {
+                    path.push_str("[]");
+                    let array = if array == 0 && n.maximum() > 1 {
+                        components(path)
+                    } else {
+                        array
+                    };
+                    leaves(element, path, array, found);
+                    path.truncate(length);
+                }
+                Type::Scalar(_) => {
+                    let least = if array == 0 {
+                        1
+                    } else {
+                        components(path) + 1 - array
+                    };
+                    found.push((path.clone(), least));
+                }
+                Type::Array { .. } | Type::InvocationId => {}
+            }
+        }
+        let mut summary = Self::default();
+        let mut found = Vec::new();
+        for (capability, _) in session.discovery() {
+            let Some(descriptor) = primary(capability) else {
+                continue;
+            };
+            summary.signals = true;
+            summary.scalars = summary.scalars.saturating_add(scalars(descriptor));
+            let path = &capability.path;
+            summary
+                .hosts
+                .extend(path.match_indices('.').map(|(i, _)| path[..i].to_owned()));
+            leaves(descriptor, &mut path.clone(), 0, &mut found);
+        }
+        let paths: Vec<_> = found.iter().map(|(path, _)| path.as_str()).collect();
+        for ((path, least), label) in found.iter().zip(verlet_core::short_labels(&paths)) {
+            let keep = Keep::Last(components(label).max(*least));
+            summary
+                .keep
+                .entry(path.clone())
+                .and_modify(|keep| *keep = Keep::Shared(*least))
+                .or_insert(keep);
+        }
+        summary
+    }
+
+    fn label(&self, path: &str, capability: &Capability) -> String {
+        // A catalog path can spell an index of its own. Only the selection
+        // below it shares a rule across elements.
+        let (declared, selected) = path.split_at(capability.path.len().min(path.len()));
+        let suffix = |n: usize| {
+            path.rmatch_indices('.')
+                .nth(n - 1)
+                .map_or(path, |(i, _)| &path[i + 1..])
+        };
+        match self
+            .keep
+            .get(&format!("{declared}{}", without_indices(selected)))
+        {
+            Some(&Keep::Last(n)) => suffix(n).to_owned(),
+            Some(&Keep::Shared(n)) => format!("{} · {}", suffix(n), capability.id),
+            None => path.to_owned(),
+        }
+    }
+}
+
+/// The selectors that a display path spells below a declaration.
+fn selectors(mut rest: &str) -> Option<Vec<Selector>> {
+    let mut select = Vec::new();
+    while !rest.is_empty() {
+        if let Some(index) = rest.strip_prefix('[') {
+            let (digits, after) = index.split_once(']')?;
+            select.push(Selector::Index(digits.parse().ok()?));
+            rest = after;
+        } else {
+            let field = rest.strip_prefix('.')?;
+            let end = field.find(['.', '[']).unwrap_or(field.len());
+            select.push(Selector::Field(field[..end].to_owned()));
+            rest = &field[end..];
+        }
+    }
+    Some(select)
 }
 
 pub struct Row {
@@ -174,7 +259,11 @@ pub struct Workspace {
     pub board: Option<Arc<crate::hardware::Board>>,
     pub trigger: Box<crate::scope::Scope>,
     pub id: SessionId,
+    /// Signal slots in the order this tab first used them. Append only.
     pub nodes: Vec<Node>,
+    index: Tree,
+    slots: HashMap<NodeRef, Index>,
+    summary: Summary,
     pub rows: Vec<Row>,
     pub frozen: bool,
     pub span: u64,
@@ -192,7 +281,10 @@ impl Workspace {
             id: session.id().ok_or("Expected a managed session")?,
             board: None,
             trigger: Default::default(),
-            nodes: discover(&session),
+            nodes: Vec::new(),
+            index: Tree::new(session.discovery()),
+            slots: HashMap::new(),
+            summary: Summary::new(&session),
             session,
             rows: vec![],
             frozen: false,
@@ -207,24 +299,19 @@ impl Workspace {
 
     pub fn new(session: impl Into<Session>, pump: &Pump) -> Result<Self, String> {
         let mut workspace = Self::empty(session)?;
-        let second = if workspace
-            .nodes
-            .iter()
-            .any(|n| n.path == "motor.state.command")
-        {
-            "command"
-        } else {
+        let second = if workspace.signals_at("motor.state.command").is_empty() {
             "current"
+        } else {
+            "command"
         };
+        let state: CapabilityId = "motor.state"
+            .parse()
+            .map_err(|e: verlet_core::Error| e.to_string())?;
         for field in ["speed", second] {
             let index = workspace
-                .nodes
-                .iter()
-                .position(|n| {
-                    n.signal.as_ref().is_some_and(|s| {
-                        s.id.as_str() == "motor.state"
-                            && s.selection == [Selector::Field(field.into())]
-                    })
+                .ensure_signal(&NodeRef::Value {
+                    capability: state.clone(),
+                    select: vec![Selector::Field(field.into())],
                 })
                 .ok_or("Demo field unavailable")?;
             workspace.watch(
@@ -241,6 +328,186 @@ impl Workspace {
         workspace.charts = Charts::new(workspace.rows.iter().map(|r| workspace.source(r)));
         crate::reference::Compare::watch(&mut workspace, pump)?;
         Ok(workspace)
+    }
+
+    /// The capability index of this tab's discovery snapshot.
+    pub fn tree_index(&self) -> &Tree {
+        &self.index
+    }
+
+    /// The slot already allocated for a reference.
+    pub fn signal_slot(&self, at: &NodeRef) -> Option<Index> {
+        self.slots.get(at).copied()
+    }
+
+    /// The slot of a scalar signal, allocated on first use. The reference
+    /// resolves by ID and selectors, so no branch has to be open. `None`
+    /// unless a subscription or read returns a scalar there. A slot is
+    /// permanent: one that went stale is still returned, and
+    /// [`Self::watch`] reports why it cannot run.
+    pub fn ensure_signal(&mut self, at: &NodeRef) -> Option<Index> {
+        if let Some(&slot) = self.slots.get(at) {
+            // Nothing holds the old descriptor once the watch has gone.
+            if self.nodes[slot].stale.is_some()
+                && self.row(slot).is_none()
+                && let Some(node) = self.signal_at(at)
+            {
+                self.nodes[slot] = node;
+            }
+            return Some(slot);
+        }
+        let node = self.signal_at(at)?;
+        self.nodes.push(node);
+        self.slots.insert(at.clone(), self.nodes.len() - 1);
+        Some(self.nodes.len() - 1)
+    }
+
+    /// The schema node that a watch or a single read of `at` returns.
+    pub fn descriptor(&self, at: &NodeRef) -> Option<&Descriptor> {
+        let NodeRef::Value { select, .. } = at else {
+            return None;
+        };
+        let Content::Value { capability, .. } = self.index.node(at)?.content else {
+            return None;
+        };
+        primary(capability)?.select(select).ok()
+    }
+
+    /// What a slot for `at` would hold, without allocating one.
+    pub fn signal_at(&self, at: &NodeRef) -> Option<Node> {
+        let NodeRef::Value { select, .. } = at else {
+            return None;
+        };
+        let node = self.index.node(at)?;
+        let Content::Value { capability, .. } = node.content else {
+            return None;
+        };
+        let field = primary(capability)?.select(select).ok()?;
+        if !matches!(field.ty, Type::Scalar(_)) {
+            return None;
+        }
+        let bindings = self.index.bindings(&capability.id);
+        let ready = |op| {
+            bindings
+                .iter()
+                .filter(move |b| b.operation == op && b.status == Availability::Available)
+        };
+        let read = capability
+            .signature(Operation::Read)
+            .and_then(|s| s.output());
+        let path = self.index.path(at)?;
+        Some(Node {
+            at: at.clone(),
+            signal: Some(Signal {
+                label: self.summary.label(&path, capability),
+                id: capability.id.clone(),
+                selection: select.clone(),
+                descriptor: field.clone(),
+                readable: ready(Operation::Read).next().is_some()
+                    && read.is_some_and(|d| d.select(select).ok() == Some(field)),
+                routes: ready(Operation::Subscribe).map(|b| b.id.clone()).collect(),
+            }),
+            path,
+            stale: None,
+        })
+    }
+
+    /// Whether the Signals browser lists a row: a signal, part of one, or a
+    /// path with a signal below it.
+    pub fn shows(&self, at: &NodeRef) -> bool {
+        match at {
+            NodeRef::Group(path) => self.summary.hosts.contains(path),
+            NodeRef::Value { capability, select } => {
+                self.descriptor(at).is_some()
+                    || select.is_empty()
+                        && matches!(
+                            self.index.node(at).map(|n| n.content),
+                            Some(Content::Value { capability: c, .. })
+                                if c.id == *capability && self.summary.hosts.contains(&c.path)
+                        )
+            }
+            NodeRef::SessionGroup | NodeRef::Action(_) => false,
+        }
+    }
+
+    /// Whether any declaration can be watched or read.
+    pub fn has_signals(&self) -> bool {
+        self.summary.signals
+    }
+
+    /// Scalars across every signal schema, counted without listing them.
+    pub fn signal_count(&self) -> usize {
+        self.summary.scalars
+    }
+
+    /// Every scalar signal that displays `path`, parents before the
+    /// declarations below them. For fixed demo paths and old path-based
+    /// requests. A reference from the tree names one signal exactly.
+    pub fn signals_at(&self, path: &str) -> Vec<NodeRef> {
+        let mut found = Vec::new();
+        // A literal catalog segment can include an index. Try every
+        // declaration prefix, including `a[0]` as well as `a` in `a[0][1]`.
+        for end in path
+            .match_indices(['.', '['])
+            .map(|(i, _)| i)
+            .chain([path.len()])
+        {
+            let Some(group) = self.index.path_group(&path[..end]) else {
+                continue;
+            };
+            let Some(select) = selectors(&path[end..]) else {
+                continue;
+            };
+            for (capability, _) in group.declarations() {
+                let at = NodeRef::Value {
+                    capability: capability.id.clone(),
+                    select: select.clone(),
+                };
+                let scalar = |d: &Descriptor| matches!(d.ty, Type::Scalar(_));
+                if self.descriptor(&at).is_some_and(scalar) {
+                    found.push(at);
+                }
+            }
+        }
+        found
+    }
+
+    /// The slot of the first signal at a display path, for demo presets.
+    #[cfg(any(feature = "mock", test))]
+    pub fn slot_by_path(&mut self, path: &str) -> Option<Index> {
+        let at = self.signals_at(path).into_iter().next()?;
+        self.ensure_signal(&at)
+    }
+
+    /// Adopts the session's current discovery snapshot. Slots keep their
+    /// numbers. One whose field is gone or has another type or unit keeps
+    /// the descriptor of its history and cannot start a new watch.
+    pub fn refresh_catalog(&mut self) {
+        self.index = Tree::new(self.session.discovery());
+        self.summary = Summary::new(&self.session);
+        for slot in 0..self.nodes.len() {
+            let current = self.signal_at(&self.nodes[slot].at);
+            let held = self.row(slot).is_some();
+            let node = &mut self.nodes[slot];
+            let old = node.signal.as_mut().expect("slots hold scalars");
+            let reason = match current {
+                Some(new) => {
+                    let found = new.signal.as_ref().expect("resolved scalar");
+                    let same = found.descriptor.ty == old.descriptor.ty
+                        && found.descriptor.unit == old.descriptor.unit;
+                    if same || !held {
+                        *node = new;
+                        continue;
+                    }
+                    old.label = found.label.clone();
+                    "The catalog now declares another type or unit here. Remove the watch to use it."
+                }
+                None => "The catalog no longer has this field.",
+            };
+            old.readable = false;
+            old.routes.clear();
+            node.stale = Some(reason.into());
+        }
     }
 
     pub fn row(&self, index: Index) -> Option<&Row> {
@@ -273,7 +540,11 @@ impl Workspace {
         options: WatchOptions,
         pump: &Pump,
     ) -> Result<Row, String> {
-        let signal = self.nodes[index].signal.as_ref().ok_or("Select a scalar")?;
+        let node = &self.nodes[index];
+        if let Some(reason) = &node.stale {
+            return Err(reason.clone());
+        }
+        let signal = node.signal.as_ref().ok_or("Select a scalar")?;
         let watch = self
             .session
             .watch_with(&signal.id, &signal.selection, options.clone())

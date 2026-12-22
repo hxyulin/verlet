@@ -127,6 +127,15 @@ impl From<&Selector> for Step {
     }
 }
 
+impl From<&Step> for Selector {
+    fn from(s: &Step) -> Self {
+        match s {
+            Step::Field(f) => Self::Field(f.clone()),
+            Step::Index(i) => Self::Index(*i),
+        }
+    }
+}
+
 impl Request {
     pub fn new(
         id: &CapabilityId,

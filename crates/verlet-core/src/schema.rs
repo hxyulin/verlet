@@ -303,7 +303,7 @@ fn valid_field(name: &str) -> bool {
 }
 
 /// One step in an operation's result. A capability ID is always supplied separately.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Selector {
     /// Record member by schema name.
     Field(String),

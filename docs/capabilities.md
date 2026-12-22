@@ -24,6 +24,8 @@ invalidate the previous target's bindings and write permissions.
 Use [`verlet capabilities --session <id> --map`](guide.md#inspect-a-session-map)
 to see typed capabilities and session actions together. The
 [session map](session-map.md) explains how clients share the same model.
+The [capability tree](capability-tree.md) groups these entries
+for browsing and keeps their identities intact.
 
 The [CLI catalog](guide.md#use-the-cli-from-a-script) lists typed capabilities
 and their operation bindings. Other features live on the session. For
@@ -62,7 +64,7 @@ stm32h723
 │   ├── symbols.watch        blocked · matching ELF required
 │   └── trace.swo            UART unsupported · probe lacks this mode
 ├── streams
-│   ├── console              serial · read/write
+│   ├── console              serial · receive only
 │   └── logs                 RTT up 0 · read only
 └── firmware
     └── motor

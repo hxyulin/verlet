@@ -1,9 +1,9 @@
 //! Text and JSON forms of targets, capabilities and values.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use serde_json::{Value as Json, json};
+use verlet_core::tree::{PathGroup, Tree};
 use verlet_core::{
     Acquisition, Availability, Binding, Capability, ClockSource, Descriptor, Length, Limits,
     Observed, Reading, Receive, Schema, Selector, SessionAction, Signature, Target, TargetId, Type,
@@ -321,101 +321,89 @@ pub(crate) fn write_capabilities(
 }
 
 fn write_tree(out: &mut impl Write, entries: &[Entry<'_>]) -> io::Result<()> {
-    let mut root = Node::default();
-    for &(capability, bindings) in entries {
-        let mut node = &mut root;
-        for segment in capability.path.split('.') {
-            node = node.children.entry(segment).or_default();
-        }
-        node.entries.push((capability, bindings));
-    }
-    root.write_children(out, "")
+    let tree = Tree::new(entries.iter().copied());
+    write_children(out, tree.root(), "")
 }
 
 /// Paths group entries for display. Only the capability ID identifies an entry.
-#[derive(Default)]
-struct Node<'a> {
-    children: BTreeMap<&'a str, Node<'a>>,
-    entries: Vec<Entry<'a>>,
-}
-
-impl Node<'_> {
-    fn write_children(&self, out: &mut impl Write, prefix: &str) -> io::Result<()> {
-        let width = self
-            .children
-            .keys()
-            .map(|s| s.chars().count())
-            .max()
-            .unwrap_or_default();
-        for (index, (name, node)) in self.children.iter().enumerate() {
-            let (branch, indent) = if index + 1 == self.children.len() {
-                ("└── ", "    ")
-            } else {
-                ("├── ", "│   ")
-            };
-            if node.entries.is_empty() {
-                writeln!(out, "{prefix}{branch}{name}")?;
-            }
-            for (i, &(capability, bindings)) in node.entries.iter().enumerate() {
-                if i == 0 {
-                    write!(out, "{prefix}{branch}{name:<width$}")?;
-                } else {
-                    write!(out, "{prefix}{indent}{:width$}", "")?;
-                }
-                write!(out, "  {}", capability.id)?;
-                if let [Signature::Invoke { input, output }] = capability.operations.as_slice() {
-                    write!(out, " · {} → {}", input.ty, output.ty)?;
-                } else {
-                    let value = primary(capability);
-                    write!(out, " · {}", describe(value))?;
-                    if let Some(Signature::Write(input)) =
-                        capability.signature(verlet_core::Operation::Write)
-                        && input.limits.is_some()
-                        && input != value
-                    {
-                        write!(out, " · write {}", describe(input))?;
-                    }
-                }
-                for role in &capability.roles {
-                    write!(out, " · {role}")?;
-                }
-                for signature in &capability.operations {
-                    let op = signature.operation();
-                    if !bindings.iter().any(|b| b.operation == op) {
-                        write!(out, " · {op}")?;
-                        if !bindings.is_empty() {
-                            write!(out, " (unbound)")?;
-                        }
-                    }
-                }
-                for binding in bindings {
-                    if let Some(spec) = binding.subscription {
-                        write!(
-                            out,
-                            "\n{prefix}{indent}    subscribe via {} · {} · {} clock · up to {} Hz",
-                            binding.id, spec.acquisition, spec.clock, spec.max_rate_hz
-                        )?;
-                    } else {
-                        write!(out, " · {} via {}", binding.operation, binding.id)?;
-                    }
-                    if binding.status != Availability::Available {
-                        write!(out, " ({})", binding.status)?;
-                        if let Some(reason) = binding.status.reason() {
-                            write!(out, " {reason}")?;
-                        }
-                    }
-                }
-                writeln!(out)?;
-                let value = match capability.operations.as_slice() {
-                    [Signature::Invoke { input, .. }] => input,
-                    _ => primary(capability),
-                };
-                write_fields(out, value, &format!("{prefix}{indent}"))?;
-            }
-            node.write_children(out, &format!("{prefix}{indent}"))?;
+/// The shared index keeps declaration order. Text output sorts sibling names.
+fn write_children(out: &mut impl Write, group: PathGroup<'_>, prefix: &str) -> io::Result<()> {
+    let mut children: Vec<_> = group.children().collect();
+    children.sort_unstable_by_key(PathGroup::name);
+    let width = children
+        .iter()
+        .map(|child| child.name().chars().count())
+        .max()
+        .unwrap_or_default();
+    for (index, node) in children.iter().enumerate() {
+        let name = node.name();
+        let (branch, indent) = if index + 1 == children.len() {
+            ("└── ", "    ")
+        } else {
+            ("├── ", "│   ")
+        };
+        if node.declarations().next().is_none() {
+            writeln!(out, "{prefix}{branch}{name}")?;
         }
-        Ok(())
+        for (i, (capability, bindings)) in node.declarations().enumerate() {
+            if i == 0 {
+                write!(out, "{prefix}{branch}{name:<width$}")?;
+            } else {
+                write!(out, "{prefix}{indent}{:width$}", "")?;
+            }
+            write!(out, "  {}", capability.id)?;
+            if let [Signature::Invoke { input, output }] = capability.operations.as_slice() {
+                write!(out, " · {} → {}", input.ty, output.ty)?;
+            } else {
+                let value = primary(capability);
+                write!(out, " · {}", describe(value))?;
+                if let Some(Signature::Write(input)) =
+                    capability.signature(verlet_core::Operation::Write)
+                    && input.limits.is_some()
+                    && input != value
+                {
+                    write!(out, " · write {}", describe(input))?;
+                }
+            }
+            for role in &capability.roles {
+                write!(out, " · {role}")?;
+            }
+            for signature in &capability.operations {
+                let op = signature.operation();
+                if !bindings.iter().any(|b| b.operation == op) {
+                    write!(out, " · {op}")?;
+                    if !bindings.is_empty() {
+                        write!(out, " (unbound)")?;
+                    }
+                }
+            }
+            for binding in bindings {
+                if let Some(spec) = binding.subscription {
+                    write!(
+                        out,
+                        "\n{prefix}{indent}    subscribe via {} · {} · {} clock · up to {} Hz",
+                        binding.id, spec.acquisition, spec.clock, spec.max_rate_hz
+                    )?;
+                } else {
+                    write!(out, " · {} via {}", binding.operation, binding.id)?;
+                }
+                if binding.status != Availability::Available {
+                    write!(out, " ({})", binding.status)?;
+                    if let Some(reason) = binding.status.reason() {
+                        write!(out, " {reason}")?;
+                    }
+                }
+            }
+            writeln!(out)?;
+            let value = match capability.operations.as_slice() {
+                [Signature::Invoke { input, .. }] => input,
+                _ => primary(capability),
+            };
+            write_fields(out, value, &format!("{prefix}{indent}"))?;
+        }
+        write_children(out, *node, &format!("{prefix}{indent}"))?;
     }
+    Ok(())
 }
 
 fn describe(descriptor: &Descriptor) -> String {
@@ -967,6 +955,68 @@ mod tests {
         for id in ids {
             assert!(tree.contains(id), "missing {id} in {tree}");
         }
+    }
+
+    #[test]
+    fn the_shared_path_index_keeps_the_sorted_text_tree() {
+        use verlet_core::{Field, ScalarType};
+
+        let float = || Descriptor::scalar(ScalarType::F32);
+        let state = Descriptor::record(
+            "MotorState",
+            vec![Field::new("speed", float()), Field::new("current", float())],
+        );
+        let record = |id: &str, path: &str| {
+            MockSignal::structured(id.parse().unwrap(), state.clone(), |_| unreachable!())
+                .with_path(path)
+        };
+        let scalar = |id: &str, path: &str| {
+            MockSignal::u64(id.parse().unwrap(), Unit::Count, |time| time).with_path(path)
+        };
+        // Declared out of name order, with a shared path, a field and a
+        // declaration at one path, and a scalar above other declarations.
+        let mut target = MockTarget::new("bench".parse().unwrap());
+        for signal in [
+            scalar("zeta", "zeta"),
+            scalar("right.speed", "motors.speed"),
+            scalar("raw.speed", "motor.state.speed"),
+            record("motor.state", "motor.state"),
+            scalar("left.speed", "motors.speed"),
+            scalar("motor", "motor"),
+            scalar("alpha", "motor.alpha"),
+        ] {
+            target.add_signal(signal).unwrap();
+        }
+        let session = target.open().unwrap();
+        let visible: Vec<_> = session.discovery().collect();
+        let mut text = Vec::new();
+        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        // The text that the path-sorted tree printed before the shared index.
+        let expected = "\
+bench
+├── motor   motor · u64 · count · signal · read via mock
+│       {route}
+│   ├── alpha  alpha · u64 · count · signal · read via mock
+│   │       {route}
+│   └── state  motor.state · MotorState · signal · read via mock
+│           {route}
+│       ├── speed  f32
+│       └── current  f32
+│       └── speed  raw.speed · u64 · count · signal · read via mock
+│               {route}
+├── motors
+│   └── speed  right.speed · u64 · count · signal · read via mock
+│           {route}
+│              left.speed · u64 · count · signal · read via mock
+│           {route}
+└── zeta    zeta · u64 · count · signal · read via mock
+        {route}
+";
+        let route = "subscribe via mock · poll · target clock · up to 1000 Hz";
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            expected.replace("{route}", route)
+        );
     }
 
     #[test]

@@ -106,7 +106,7 @@ impl<'a> Board<'a> {
         }
         header = header.child(spacer());
         #[cfg(any(feature = "mock", test))]
-        if self.demo_signals().is_some() {
+        if self.demo_available() {
             header = header.child(
                 super::quiet("Demo signals")
                     .key("rig-demo")
@@ -448,15 +448,23 @@ impl<'a> Board<'a> {
             )
     }
 
+    /// Whether the open target or recording has every mock arm signal.
+    #[cfg(any(feature = "mock", test))]
+    fn demo_available(self) -> bool {
+        rig::demo::PRESETS.iter().all(|preset| match self {
+            Self::Live(w) => !w.signals_at(preset.path).is_empty(),
+            Self::Replay(p, _) => p.tracks.iter().any(|t| t.name == preset.path),
+        })
+    }
+
+    /// The mock arm signals. A live tab has them once binding the demo
+    /// arm gave each a slot.
     #[cfg(any(feature = "mock", test))]
     fn demo_signals(self) -> Option<[usize; 6]> {
         let mut found = [0; 6];
         for (slot, preset) in found.iter_mut().zip(&rig::demo::PRESETS) {
             *slot = match self {
-                Self::Live(w) => w
-                    .nodes
-                    .iter()
-                    .position(|n| n.signal.is_some() && n.path == preset.path)?,
+                Self::Live(w) => w.signal_slot(w.signals_at(preset.path).first()?)?,
                 Self::Replay(p, _) => p.tracks.iter().position(|t| t.name == preset.path)?,
             };
         }
@@ -529,6 +537,12 @@ impl Desk {
     #[cfg(any(feature = "mock", test))]
     fn bind_demo_arm(&mut self) {
         use rig::demo::{PRESETS, ROUTE};
+        if self.media.selected.is_none() && self.chart_board().demo_available() {
+            let work = &mut self.tabs[self.current].work;
+            for preset in &PRESETS {
+                work.slot_by_path(preset.path);
+            }
+        }
         let Some(signals) = self.chart_board().demo_signals() else {
             return;
         };

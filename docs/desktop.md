@@ -75,6 +75,20 @@ The panel shows driver and batching status, payload throughput, host read
 busy time and effective versus requested Hz for each shared watch. Click
 the clock again to collapse it. Watches and recording continue throughout.
 
+## Find a live signal
+
+Use Cmd/Ctrl+F in **Signals**. Search by capability ID or display path.
+Search finds record fields inside collapsed branches. Choose **Show more**
+after 200 matches to load the next results. For an array, expand a page
+of 64 elements or enter an index directly, such as
+`motors[83].speed`. With a variable-length array the declared bound tells
+you which indices are possible. A particular sample can be shorter.
+
+Two signals can share the same display path. Check the capability ID
+before selecting **Watch** or **Plot**. The [capability tree](capability-tree.md)
+keeps each field attached to its declaration. Hiding a branch or changing
+the search leaves its watches and chart history in place.
+
 ## Inspect a session map
 
 Choose the **Session map** info icon in **Browser**. A session without
@@ -577,7 +591,11 @@ the current time span, choose **Use … as default view** before saving.
 Open the file with **Open** or pass it as the
 desktop argument. Select a session or recording, review the matches, then
 choose **Apply in new tab**. Unresolved signals keep their places. Choose
-**Rebind** to select compatible fields.
+**Rebind** to select compatible fields. In a live session, search by
+path or enter an indexed field such as `motors[150].speed`. The search
+includes fields you have never expanded. Saved watches and formula
+inputs use the capability ID and selectors, so closing a branch has no
+effect on what the workspace restores.
 
 See [persistent workspaces](workspaces.md) for matching rules and examples.
 See the [model view](model.md), the [chart controls](charts.md) and
@@ -585,7 +603,9 @@ See the [model view](model.md), the [chart controls](charts.md) and
 
 ## Design and future work
 
-Opening a live session requires a first signal. See
+The [capability tree proposal](capability-tree.md) brings live signals,
+parameters and session actions into one browser. A console-only session
+can open with no signals. See
 [hardware workspaces and the symbol browser](hardware-workspaces.md)
 for offline setup, rebuild review and bulk selection. The following
 layout also describes planned features such as a pointer editor.
@@ -620,6 +640,26 @@ editing shortcuts in text fields.
 The two browsers answer different questions. Capabilities show what a live
 session offers through `Session::discovery`. Symbols show what the selected
 [ELF](elf.md) contains. An ELF entry never grants a live operation.
+
+### Proposed browser walkthrough
+
+Use the [PI demo](#run-the-mock-window) to check the interaction before
+trying hardware. Keep the plot visible throughout.
+
+1. Select `motor.state.speed`. The inspector shows the type, unit and
+   available actions. Choose **Plot**. If the field is already watched,
+   reuse that watch and its rate.
+2. Search for `kp`. Keep both matches under their parents. The trial
+   observation `state.trial_kp` is watchable. The setting `config.kp`
+   leads to the editor for the whole `motor.config` record.
+3. Change `kp` in the draft. Keep `ki` visible. Cancel and check that the
+   gains did not change. Repeat with **Apply** and compare the next trial
+   with the previous one. The existing checked write handles conflicts.
+4. Clear search. Restore the expanded branches and scroll position.
+   Filtering, editing and clearing the query must leave the speed watch
+   and its history intact.
+
+### Browser rules
 
 - Derive capability actions from operation signatures and binding status.
   A readable configuration can be inspected without offering a watch.

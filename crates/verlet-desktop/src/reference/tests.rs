@@ -259,7 +259,7 @@ fn the_tune_tab_pins_from_its_watch_rows() {
     assert!(!work.frozen && work.trigger.capture.is_none() && work.trigger.note.is_some());
 
     // Without the evidence rows there is nothing to compare.
-    let trial = work.nodes.iter().position(|n| n.path == MARKER).unwrap();
+    let trial = work.slot_by_path(MARKER).unwrap();
     work.remove(trial);
     assert!(work.compare.found(work).is_none());
     let mut demo = crate::tests::demo_desk();

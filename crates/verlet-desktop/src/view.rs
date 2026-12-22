@@ -1034,60 +1034,75 @@ impl Tab {
         modes.child(spacer()).child(map).child(browser_button(cx))
     }
 
+    const SIGNAL_HEIGHT: f32 = 24.;
+
+    fn reveal_signal(&self, cx: &mut rxui::Context<'_, Desk>) {
+        if let Some(key) = self.browse.state.active() {
+            let _ = self
+                .browse
+                .state
+                .reveal(key, &self.scroll, Self::SIGNAL_HEIGHT, cx);
+        }
+    }
+
     fn browser(&self, cx: Ui<'_, '_>, focus: rxui::FocusHandle) -> Element {
         if self.parameters.show {
             return self.parameter_browser(cx, focus);
         }
-        let height = 24.;
+        let height = Self::SIGNAL_HEIGHT;
         let change = cx.listener(move |app, proposal: &TreeProposal, cx| {
             let tab = app.active();
             if proposal
-                .accept(&mut tab.tree, &tab.scroll, height, cx)
+                .accept(&mut tab.browse.state, &tab.scroll, height, cx)
                 .unwrap_or(false)
             {
-                let selected = match tab.tree.active() {
-                    Some(Key::Integer(i)) => Some(*i as usize),
-                    _ => None,
-                };
-                tab.inspect(selected);
+                tab.settle_tree();
+                // A page request replaces the active row. Keep the new one in view.
+                tab.reveal_signal(cx);
             }
         });
         let tree = virtual_tree(
-            &self.tree,
+            &self.browse.state,
             height,
             &self.scroll,
             cx,
             change,
             |_, node, _| {
-                let Key::Integer(i) = node.key else {
-                    return small(node.label.clone());
-                };
-                let index = i as usize;
                 let name = label(node.label.clone())
                     .font_size(13.)
                     .text_overflow(TextOverflow::Ellipsis);
-                let Some(signal) = &self.work.nodes[index].signal else {
-                    return line()
+                let (at, ty, hint) = match self.browse.item(&node.key) {
+                    Some(crate::browse::Item::Node { at, ty, hint }) => (at, ty, hint),
+                    Some(crate::browse::Item::More { .. }) => {
+                        return line().child(small(node.label.clone()).color(C::Accent));
+                    }
+                    None => return small(node.label.clone()),
+                };
+                let Some(ty) = ty else {
+                    let mut item = line()
+                        .fill_width()
                         .gap(5.)
+                        .padding_right(19.)
                         .child(icon(Icon::FOLDER).size(14., 14.).color(C::TextMuted))
                         .child(grow(name.font_weight(FontWeight::SEMIBOLD)));
+                    if let Some(hint) = hint {
+                        item = item.child(mono(hint.clone()).font_size(11.).color(C::TextMuted));
+                    }
+                    return item;
                 };
                 let mut item = line().fill_width().gap(6.).padding_right(19.);
-                if let Some(r) = self.work.row(index) {
+                if let Some(r) = self.work.signal_slot(at).and_then(|i| self.work.row(i)) {
                     item = item.child(watch_icon(r));
                 }
-                item.child(grow(name)).child(
-                    mono(signal.descriptor.ty.to_string())
-                        .font_size(11.)
-                        .color(C::TextMuted),
-                )
+                item.child(grow(name))
+                    .child(mono(ty.clone()).font_size(11.).color(C::TextMuted))
             },
         )
         .fill_width()
         .fill_height()
         .accessibility_label("Signals");
         let mut area = grow(column().fill_width().padding_x(6.));
-        area = if self.tree.rows().is_empty() {
+        area = if self.browse.state.rows().is_empty() {
             area.child(small("No matching signals").padding(10.))
         } else {
             area.child(tree)
@@ -1126,7 +1141,16 @@ impl Tab {
             .border_top(1.)
             .border_color(C::Divider);
         let Some(index) = self.selected else {
-            return pane.child(small("Select a signal to inspect it."));
+            let path = self
+                .browse
+                .selected()
+                .and_then(|at| self.work.tree_index().path(at));
+            return match path {
+                Some(path) => pane
+                    .child(heading(path).selectable(true))
+                    .child(small("Expand to select a field.")),
+                None => pane.child(small("Select a signal to inspect it.")),
+            };
         };
         let node = &self.work.nodes[index];
         let name = heading(node.path.clone()).selectable(true);
@@ -1161,6 +1185,22 @@ impl Tab {
             );
         }
         pane = pane.child(summary).child(name);
+        // Two signals can display one path. The ID and selectors name this one.
+        if self.work.signals_at(&node.path).len() > 1 {
+            let mut reference = signal.id.to_string();
+            for (i, step) in signal.selection.iter().enumerate() {
+                if i == 0 {
+                    reference.push_str(" --select ");
+                } else if matches!(step, verlet_core::Selector::Field(_)) {
+                    reference.push('.');
+                }
+                reference.push_str(&step.to_string());
+            }
+            pane = pane.child(mono(reference).selectable(true));
+        }
+        if let Some(reason) = &node.stale {
+            return pane.child(small(reason.clone()).color(C::Danger));
+        }
         if let Some(origin) = self
             .work
             .board
@@ -1362,7 +1402,7 @@ impl Tab {
                                 "{} · {} · {} Hz",
                                 desc.ty, r.binding, r.options.rate_hz
                             ))
-                            .on_click(cx.listener(move |app, _, _| {
+                            .on_click(cx.listener(move |app, _, cx| {
                                 app.change_panels(|dock| dock.show(Panel::Browser));
                                 let tab = app.active();
                                 tab.show_symbols = false;
@@ -1371,9 +1411,8 @@ impl Tab {
                                 if !tab.search.is_empty() {
                                     tab.filter(String::new());
                                 }
-                                tab.tree
-                                    .set_expanded((0..tab.work.nodes.len()).map(Key::from));
                                 tab.select(idx);
+                                tab.reveal_signal(cx);
                             })),
                         // Type, binding and rate rarely change. The inspector edits them.
                         format!(

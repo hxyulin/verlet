@@ -377,11 +377,7 @@ mod tests {
         assert_eq!((w.span, w.charts.pinned), (5_000_000, None));
         // A watch that joined after the capture and ran on for longer than
         // one history must not pull the window off the capture.
-        let mode = w
-            .nodes
-            .iter()
-            .position(|n| n.path == "drive.status.mode")
-            .unwrap();
+        let mode = w.slot_by_path("drive.status.mode").unwrap();
         let telemetry = WatchOptions::new(100).binding("telemetry".parse().unwrap());
         w.watch(mode, telemetry, false, &desk.pump).unwrap();
         w.rows.last_mut().unwrap().live = Snapshot::new(Arc::new([WatchEvent::Sample(Sample {
@@ -523,11 +519,7 @@ mod tests {
             ["10", "", "1e300", "1e300"],
             "Before plus after must be more than 0 and at most 10000 ms.",
         );
-        let unwatched = w
-            .nodes
-            .iter()
-            .position(|n| n.path == "drive.status.enabled")
-            .unwrap();
+        let unwatched = w.slot_by_path("drive.status.enabled").unwrap();
         assert_eq!(
             w.arm(Draft::new(unwatched), pump).unwrap_err(),
             "Watch this signal before arming a trigger."

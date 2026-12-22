@@ -103,6 +103,7 @@ mod sdk_storage;
 mod session;
 mod subscription;
 mod target;
+pub mod tree;
 mod value;
 
 pub use binding::{Acquisition, Binding, ClockSource, SubscriptionSpec, WatchOptions};

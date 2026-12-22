@@ -1174,6 +1174,7 @@ fn native_controls_for_formula_edits() {
 }
 
 mod aligned;
+pub(crate) mod browse;
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
@@ -1183,11 +1184,7 @@ fn native_controls_for_alignment() {
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     let w = &mut desk.tabs[0].work;
-    let raw = w
-        .nodes
-        .iter()
-        .position(|n| n.path == "firmware.sim.speed")
-        .unwrap();
+    let raw = w.slot_by_path("firmware.sim.speed").unwrap();
     w.watch(raw, WatchOptions::new(50), false, &desk.pump)
         .unwrap();
     until(&mut desk, |w| w.row(raw).unwrap().live.total >= 8);
@@ -1278,7 +1275,8 @@ fn watch_labels_use_the_whole_catalog_and_keep_original_names() {
         ("firmware.sim.speed", "sim.speed"),
         ("motor.state.current", "current"),
     ] {
-        let node = tab.work.nodes.iter().find(|n| n.path == name).unwrap();
+        let slot = tab.work.slot_by_path(name).unwrap();
+        let node = &tab.work.nodes[slot];
         assert_eq!(node.signal.as_ref().unwrap().label, short);
     }
 }

@@ -81,12 +81,16 @@ verlet desktop snapshot <share-id> --chart 1 --json
   that tab to remain selected. Close any open dialog first. Offline tabs
   support selection and snapshots. Charts require a live or replay tab.
 - **Signals** lists up to 32 matching catalog paths or recorded tracks.
-  Pass `--page-offset` with `next_offset` to continue. The live list contains
-  subscribable paths already in the session. Use the desktop symbol browser
-  to bind additional ELF fields. Replay tracks already have keys.
+  Pass `--page-offset` with `next_offset` to continue. The live list covers
+  subscribable fields even inside collapsed branches. Listing a page leaves
+  the Browser and its selection alone. Use an indexed path such as
+  `motors[83].speed` to narrow the results. Use the desktop symbol browser
+  to add fields from an ELF. Replay tracks already have keys.
 - **Watch** subscribes to one new live path at the requested rate, resumes
-  live display and plots it. The reply gives its key and chart ID. Existing
-  watches keep their settings. A new watch does not join a recording in progress.
+  live display and plots it. The path must identify exactly one subscribable
+  field. When paths collide, choose the field in the desktop Browser.
+  The reply gives its key and chart ID. Existing watches keep their settings.
+  A new watch does not join a recording in progress.
 - **Plot** and **formula** create a chart unless you pass `--chart` to add an
   overlay. Use exact keys from the snapshot or signal list. Formula keys must
   be new. The desktop checks types, units, clocks and available axes before
@@ -116,6 +120,27 @@ verlet desktop formula <share-id> --key residual --expression 'measured - comman
 
 A timeout or disconnect can lose the reply to an applied edit. Inspect the
 tab before retrying. The client never retries a command automatically.
+
+### Proposed tree integration
+
+The [capability tree](capability-tree.md) needs one change to desktop
+control before agents can address every live field. Today a new watch
+takes a display path. Two entries can legitimately display the same text.
+
+For example, these two proposed watch references both display as
+`motor.state.speed`. The watch command already implies Subscribe.
+
+| Capability ID | Selectors |
+| --- | --- |
+| `motor.state` | Field `speed` |
+| `motor.state.speed` | None |
+
+Return the capability ID and typed selectors with each live result, even
+before the field has a chart key. Let a new watch take that pair or a
+unique path. Reject ambiguous paths and requests mixing both forms.
+Resolve the choice against the selected share before starting the watch.
+An existing watch still uses its workspace key. Replay still uses track
+keys. This proposal adds no permission to read, subscribe or write.
 
 ### Edit a chart
 

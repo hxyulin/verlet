@@ -1,4 +1,5 @@
 //! Apply local commands on the UI thread using the same models as native controls.
+
 use crate::{
     Desk, MAX_ROWS,
     charts::{ChartId, Definition, Edit, Inputs, Page, Plan, Sampling, SignalId, Source},
@@ -189,32 +190,24 @@ impl Desk {
             .collect();
         let search = search.unwrap_or_default().to_lowercase();
         let matches = |path: &str| search.is_empty() || path.to_lowercase().contains(&search);
-        let signal = |i, path: &str, d: &verlet_core::Descriptor, bindings| Signal {
-            path: path.into(),
-            key: keys.get(&SignalId::Raw(i)).cloned(),
-            ty: d.ty.to_string(),
-            unit: d.unit.as_ref().map(ToString::to_string),
-            bindings,
-        };
+        let signal =
+            |slot: Option<usize>, path: &str, d: &verlet_core::Descriptor, bindings| Signal {
+                path: path.into(),
+                key: slot.and_then(|i| keys.get(&SignalId::Raw(i)).cloned()),
+                ty: d.ty.to_string(),
+                unit: d.unit.as_ref().map(ToString::to_string),
+                bindings,
+            };
         const PAGE: usize = 32;
         let mut signals: Vec<_> = match active {
             Active::Live(w) => w
-                .nodes
-                .iter()
-                .enumerate()
-                .filter_map(|(i, n)| {
-                    let s = n.signal.as_ref()?;
-                    (!s.routes.is_empty() && matches(&n.path)).then(|| {
-                        signal(
-                            i,
-                            &n.path,
-                            &s.descriptor,
-                            s.routes.iter().map(ToString::to_string).collect(),
-                        )
-                    })
+                .subscriptions(&search, offset, PAGE + 1, None, |_| true)
+                .into_iter()
+                .filter_map(|at| {
+                    let path = w.tree_index().path(&at)?;
+                    let (descriptor, bindings) = w.subscription(&at)?;
+                    Some(signal(w.signal_slot(&at), &path, descriptor, bindings))
                 })
-                .skip(offset)
-                .take(PAGE + 1)
                 .collect(),
             Active::Replay(p) => p
                 .tracks
@@ -223,10 +216,10 @@ impl Desk {
                 .filter(|(_, t)| matches(&t.name))
                 .skip(offset)
                 .take(PAGE + 1)
-                .map(|(i, t)| signal(i, &t.name, &t.descriptor, vec![]))
+                .map(|(i, t)| signal(Some(i), &t.name, &t.descriptor, vec![]))
                 .collect(),
         };
-        let next_offset = (signals.len() > PAGE).then(|| offset + PAGE);
+        let next_offset = offset.checked_add(PAGE).filter(|_| signals.len() > PAGE);
         signals.truncate(PAGE);
         Ok(Signals {
             share_id,
@@ -465,28 +458,34 @@ impl Desk {
         if !tab.connected || self.count() >= MAX_ROWS {
             return Err(invalid("Reconnect the tab or free a watch row"));
         }
-        let w = &tab.work;
-        let mut indices = w
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| {
-                n.path == path && n.signal.as_ref().is_some_and(|s| !s.routes.is_empty())
-            })
-            .map(|(i, _)| i);
-        let index = indices
-            .next()
-            .ok_or_else(|| invalid("Choose a subscribable path from signals"))?;
-        if indices.next().is_some() || w.row(index).is_some() {
-            return Err(invalid(
-                "Path is ambiguous or already watched. Plot existing watches by key.",
-            ));
-        }
+        let at = {
+            let work = &tab.work;
+            let mut matches = work.signals_at(path).into_iter().filter(|at| {
+                work.tree_index().path(at).as_deref() == Some(path)
+                    && work.subscription(at).is_some()
+            });
+            let at = matches
+                .next()
+                .ok_or_else(|| invalid("Choose a subscribable path from signals"))?;
+            if matches.next().is_some()
+                || work
+                    .signal_slot(&at)
+                    .is_some_and(|slot| work.row(slot).is_some())
+            {
+                return Err(invalid(
+                    "Path is ambiguous or already watched. Plot existing watches by key.",
+                ));
+            }
+            at
+        };
         let mut options = WatchOptions::new(rate_hz);
         if let Some(binding) = binding {
             options = options.binding(binding.parse().map_err(|_| invalid("Invalid binding ID"))?);
         }
         let work = &mut self.tabs[self.current].work;
+        let index = work
+            .ensure_signal(&at)
+            .ok_or_else(|| invalid("Signal unavailable"))?;
         work.watch(index, options, true, &self.pump)
             .map_err(invalid)?;
         let key = Active::Live(work)
@@ -546,6 +545,182 @@ mod tests {
         media::Playback,
         tests::{demo_desk, sample_file},
     };
+
+    fn signals_desk(board: verlet_core::MockTarget) -> (Desk, ViewId, ShareId) {
+        use crate::reader::Pump;
+        use std::sync::Arc;
+        let runtime = Arc::new(verlet_core::Runtime::new());
+        let id = runtime.attach_mock(board).unwrap();
+        let session = runtime.client().open(id).unwrap();
+        let mut desk = Desk::new(runtime, Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(session.into()).unwrap();
+        let view = desk.selected_view_id().unwrap();
+        (
+            desk,
+            view,
+            "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn two_declared_ids_with_one_path_cannot_start_an_ambiguous_watch() {
+        use verlet_core::{MockSignal, MockTarget, Unit};
+        let mut board = MockTarget::new("bench".parse().unwrap());
+        for name in ["left", "right"] {
+            board
+                .add_signal(
+                    MockSignal::u64(name.parse().unwrap(), Unit::Count, |_| 1)
+                        .with_path("wheel.count"),
+                )
+                .unwrap();
+        }
+        let (mut desk, id, share) = signals_desk(board);
+        let page = desk.signal_page(id, share, None, 0).unwrap();
+        assert_eq!(page.signals.len(), 2);
+        assert!(desk.add_catalog_watch("wheel.count", 100, None).is_err());
+        assert!(desk.active().work.rows.is_empty());
+    }
+
+    #[test]
+    fn indexed_declaration_and_nested_field_cannot_alias_in_automation() {
+        use verlet_core::{Descriptor, Length, MockSignal, MockTarget, ScalarType};
+        let mut board = MockTarget::new("bench".parse().unwrap());
+        let row = Descriptor::array(Descriptor::scalar(ScalarType::U64), Length::Fixed(2));
+        for (name, path, shape) in [
+            (
+                "grid",
+                "axes",
+                Descriptor::array(row.clone(), Length::Fixed(2)),
+            ),
+            ("bank", "axes[1]", row),
+        ] {
+            board
+                .add_signal(
+                    MockSignal::structured(name.parse().unwrap(), shape, |_| {
+                        panic!("ambiguous watch must never reach the device")
+                    })
+                    .with_path(path),
+                )
+                .unwrap();
+        }
+        let (mut desk, id, share) = signals_desk(board);
+        let path = "axes[1][0]";
+        let page = desk.signal_page(id, share, Some(path.into()), 0).unwrap();
+        assert_eq!(page.signals.len(), 2);
+        assert!(desk.add_catalog_watch(path, 100, None).is_err());
+        assert!(desk.active().work.rows.is_empty());
+    }
+
+    #[test]
+    fn automation_pages_unexpanded_arrays_and_watches_by_exact_path() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use verlet_core::{
+            Descriptor, Field, Length, MockSignal, MockTarget, ScalarType, Selector, Value,
+        };
+        let mut board = MockTarget::new("bench".parse().unwrap());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let sample = Descriptor::record(
+            "Motor",
+            vec![Field::new("speed", Descriptor::scalar(ScalarType::U64))],
+        );
+        let motors = Descriptor::array(sample, Length::AtMost(1_000_000));
+        board
+            .add_signal(
+                MockSignal::structured(
+                    "motor_bank".parse().unwrap(),
+                    Descriptor::array(motors, Length::Fixed(2)),
+                    move |_| {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        let values = (0..100)
+                            .map(|n| Value::Record([("speed".into(), Value::U64(n))].into()))
+                            .collect();
+                        Ok(Value::Array(vec![
+                            Value::Array(vec![]),
+                            Value::Array(values),
+                        ]))
+                    },
+                )
+                .with_path("drive.axes"),
+            )
+            .unwrap();
+        let (mut desk, id, share) = signals_desk(board);
+        let before = desk.active().work.nodes.len();
+        assert!(before < 1000, "large array expanded during discovery");
+        let page = desk
+            .signal_page(id, share, Some("SpEEd".into()), 999_999)
+            .unwrap();
+        assert_eq!(page.next_offset, Some(1_000_031));
+        assert_eq!(page.signals[0].path, "drive.axes[0][999999].speed");
+        assert_eq!(page.signals[1].path, "drive.axes[1][0].speed");
+        let branch = desk
+            .signal_page(id, share, Some("axes[1]".into()), 98)
+            .unwrap();
+        assert_eq!(branch.signals[0].path, "drive.axes[1][98].speed");
+        assert_eq!(branch.next_offset, Some(130));
+        let path = "drive.axes[1][98].speed";
+        let page = desk.signal_page(id, share, Some(path.into()), 0).unwrap();
+        assert_eq!(page.signals.len(), 1);
+        assert!(page.signals[0].key.is_none());
+        assert!(
+            desk.signal_page(id, share, Some("current".into()), 0)
+                .unwrap()
+                .signals
+                .is_empty()
+        );
+        assert_eq!(desk.active().work.nodes.len(), before);
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        assert!(
+            desk.add_catalog_watch("drive.axes[2][98].speed", 100, None)
+                .is_err()
+        );
+        let key = desk
+            .control(
+                id,
+                share,
+                Command::Watch {
+                    path: path.into(),
+                    rate_hz: 100,
+                    binding: None,
+                },
+            )
+            .unwrap()
+            .key
+            .unwrap();
+        desk.active().filter("no visible fields".into());
+        desk.control(
+            id,
+            share,
+            Command::Formula {
+                key: "double_speed".into(),
+                expression: format!("{key} + {key}"),
+                chart_id: None,
+                driver: None,
+                previous: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            desk.desktop_snapshot(id).unwrap().formulas[0].key,
+            "double_speed"
+        );
+        let page = desk.signal_page(id, share, None, 1_000_098).unwrap();
+        assert_eq!(page.signals[0].key.as_ref(), Some(&key));
+        let w = &desk.active().work;
+        let selected = w.nodes[w.rows[0].node].signal.as_ref().unwrap();
+        assert_eq!(selected.id.as_str(), "motor_bank");
+        assert_eq!(
+            selected.selection,
+            [
+                Selector::Index(1),
+                Selector::Index(98),
+                Selector::Field("speed".into())
+            ]
+        );
+    }
 
     #[test]
     fn edits_use_native_undo_and_snapshot_colors_and_leave_readers_intact() {

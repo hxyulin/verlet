@@ -202,5 +202,8 @@ rules.
 
 ## Scope
 
+The [capability tree proposal](capability-tree.md) describes how clients
+can browse a map, select fields and present actions.
+
 The map runs on the host and needs no firmware changes. Serial
 transmit, RTT down-channel writes, console recording and SWO remain future work.

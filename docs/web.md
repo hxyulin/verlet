@@ -1,5 +1,8 @@
 # Browser replay
 
+Use **Open web app** on the [homepage](https://hxyulin.github.io/verlet/)
+or go straight to the [viewer](https://hxyulin.github.io/verlet/app/).
+
 Open a Verlet MCAP locally, select a signal and use the time slider to inspect
 its last observation at or before the cursor. Press **Play** to advance in
 recorder time. Switch speed during playback or pause and use the arrow keys
@@ -8,7 +11,9 @@ on the slider to move one microsecond at a time.
 The page reads the chosen file in memory. It opens no probe or daemon
 connection and sends no recording data to a server. The only requests load
 the viewer assets and, when you choose **Try example**, a bundled recording.
-The example lasts 55 ms and starts at 0.01× speed.
+The [PI demo](https://hxyulin.github.io/verlet/app/#example) opens at the
+11.53 rad/s peak marked on the homepage. The chart shows the full recording.
+Choose a field to inspect its values or press **Play** to continue from the peak.
 
 ## Build
 
@@ -26,22 +31,30 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/web-tools
 ```
 
-Build the WebAssembly module, generate the JavaScript bindings and copy the
-page and example into the same directory.
+Build the WebAssembly module and assemble the site. Node.js 22.12 or
+newer can run the optional check against the generated bindings.
 
 ```sh
 cargo build --locked --release --target wasm32-unknown-unknown -p verlet-web
-target/web-tools/bin/wasm-bindgen --target web --out-dir target/verlet-web \
-    target/wasm32-unknown-unknown/release/verlet_web.wasm
-cp crates/verlet-web/index.html crates/verlet-web/viewer.js target/verlet-web/
-cp crates/verlet-recording/tests/fixtures/v1-39359e3.mcap target/verlet-web/example.mcap
-python3 -m http.server --bind 127.0.0.1 --directory target/verlet-web 8000
+PATH="$PWD/target/web-tools/bin:$PATH" sh .github/scripts/pages.sh
+node .github/scripts/check-pages.mjs
+python3 -m http.server --bind 127.0.0.1 --directory target/pages 8000
 ```
 
-Visit [localhost](http://127.0.0.1:8000/). Choose **Try example** or open a
-[file recorded by Verlet](recording.md). RXUI draws the chart on a WebGPU
-canvas. If the canvas cannot start, the HTML controls, time cursor, exact
-readout and extrema remain available.
+Visit [localhost](http://127.0.0.1:8000/). Choose **Replay example** or
+open a [file recorded by Verlet](recording.md). RXUI draws the chart using
+WebGPU. Browsers without WebGPU draw the same trace with Canvas 2D.
+
+## GitHub Pages
+
+The [Pages workflow](../.github/workflows/pages.yml) builds the site on
+pull requests and publishes from `main` using GitHub Actions. It checks
+the project-relative links and decodes the bundled MCAP with the actual
+WebAssembly module before deployment.
+
+The [homepage](../site/index.html) uses HTML, inline CSS, SVG and the
+project logo. Only `app/` loads the Wasm viewer. The static site has no
+daemon connection. It accepts no recording URLs or pairing tokens.
 
 ## Scope
 

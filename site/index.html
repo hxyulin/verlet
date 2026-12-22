@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Watch embedded signals over SWD, tune firmware parameters and replay Verlet MCAP recordings locally in your browser.">
+  <title>Verlet · Real-time embedded debugging</title>
+  <link rel="icon" href="./verlet.svg" type="image/svg+xml">
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #f4f5f5;
+      --muted: #abadb4;
+      --line: #2b2d30;
+      --trace: #7fe8c2;
+      --second: #baa5ff;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+      font: 16px/1.5 system-ui, sans-serif;
+      background: #101011;
+      color: var(--ink);
+    }
+    * { box-sizing: border-box; }
+    body { max-width: 1296px; margin: auto; padding: 0 clamp(22px, 5vw, 72px); }
+    header, nav, .brand, .actions, figcaption, .resources a, footer, .key { display: flex; align-items: center; }
+    header, figcaption, footer { justify-content: space-between; }
+    header { height: 88px; border-bottom: 1px solid var(--line); }
+    a { text-decoration: none; color: inherit; }
+    a:hover { color: var(--trace); }
+    a:focus-visible { outline: 2px solid var(--trace); outline-offset: 5px; }
+    .brand { gap: 10px; font-size: 23px; font-weight: 670; letter-spacing: -.025em; }
+    .brand img { width: 34px; height: 34px; }
+    nav { gap: clamp(16px, 3vw, 38px); font-size: 14px; color: #c9cace; }
+    .hero { display: grid; grid-template-columns: 1fr 1.08fr; align-items: center;
+      gap: 5%; padding: clamp(78px, 12vh, 150px) 0; }
+    h1 { margin: 0; font-size: clamp(46px, 5.25vw, 72px); line-height: 1.04; font-weight: 590; letter-spacing: -.038em; }
+    h1 span { color: var(--trace); }
+    .intro p { font-size: clamp(16px, 1.45vw, 19px); margin: 24px 0 32px; max-width: 40ch; color: var(--muted); line-height: 1.6; }
+    .actions { gap: 12px; flex-wrap: wrap; }
+    .actions a { padding: 12px 19px; font-size: 15px; border: 1px solid #444548; border-radius: 7px; font-weight: 550; }
+    .actions a:hover { border-color: var(--trace); }
+    .actions .primary { background: var(--ink); border-color: transparent; color: #111; }
+    .primary:hover { background: var(--trace); }
+    .primary span { margin-left: 10px; }
+    figure { margin: 0; min-width: 0; }
+    figcaption, .key, footer { font: 13px/1.5 var(--mono); color: var(--muted); }
+    figcaption strong { font-weight: 500; color: var(--ink); }
+    .plot { width: 100%; display: block; margin: 14px 0; font: 13px var(--mono); }
+    .key { gap: 18px; }
+    .key span::before { content: ""; display: inline-block; margin: 0 7px 4px 0; width: 18px; border-top: 2px solid var(--trace); }
+    .key span + span::before { border-color: var(--second); border-top-style: dashed; }
+    .key a { margin-left: auto; color: var(--trace); }
+    .key a:hover { text-decoration: underline; }
+    .resources { display: grid; grid-template-columns: repeat(3, 1fr); border-block: 1px solid var(--line); padding: 32px 0; }
+    .resources a { flex-direction: column; align-items: start; padding: 0 clamp(18px, 3vw, 44px); }
+    .resources a:first-child { padding-left: 0; }
+    .resources a:last-child { padding-right: 0; }
+    .resources a + a { border-left: 1px solid var(--line); }
+    .resources strong { font-weight: 560; font-size: 17px; letter-spacing: -.02em; }
+    .resources strong::after { content: " ↗"; font-size: 14px; color: var(--muted); }
+    .resources p { margin: 7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.65; }
+    footer { padding: 26px 0; font-size: 12px; }
+    @media (max-width: 890px) {
+      body { max-width: 680px; }
+      header { height: 72px; }
+      .hero { grid-template-columns: 1fr; gap: 60px; padding: 52px 0; }
+      h1 { font-size: clamp(44px, 9vw, 64px); }
+      .intro p { max-width: 48ch; }
+      .resources { grid-template-columns: 1fr; gap: 24px; }
+      .resources a, .resources a + a { border: none; padding: 0; }
+    }
+    @media (max-width: 470px) {
+      .actions a { padding: 11px 13px; font-size: 14px; }
+      .key, figcaption { font-size: 11px; gap: 9px; }
+      .key span::before { width: 12px; margin-right: 4px; }
+      .key { flex-wrap: wrap; }
+      .plot { font-size: 16px; }
+      footer { font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="./verlet.svg" alt="">Verlet</div>
+    <nav aria-label="Project">
+      <a href="https://github.com/hxyulin/verlet/blob/main/docs/guide.md">Guide</a>
+      <a href="https://github.com/hxyulin/verlet">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero">
+      <div class="intro">
+        <h1>Embedded<br>debugging in<br><span>real time.</span></h1>
+        <p>Watch live signals over SWD and tune your firmware. Replay MCAP recordings locally in your browser.</p>
+        <div class="actions">
+          <a class="primary" href="./app/">Open web app <span aria-hidden="true">→</span></a>
+          <a href="https://github.com/hxyulin/verlet/releases">Download Verlet</a>
+        </div>
+      </div>
+      <figure>
+        <figcaption><strong>motor.state.speed</strong> PI demo · 100 Hz</figcaption>
+        <svg class="plot" viewBox="0 0 560 308" role="img" aria-labelledby="plot-title plot-desc">
+          <title id="plot-title">Motor speed during two simulated step responses</title>
+          <desc id="plot-desc">At a target of 10 radians per second, the run with proportional gain 0.5 peaks at 11.53. The run with gain 1.8 reaches the target with less overshoot.</desc>
+          <defs>
+            <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse" x="40" y="8">
+              <path d="M0 20V0H20" stroke="#252629" fill="none"/>
+            </pattern>
+            <linearGradient id="area" x2="0" y2="1">
+              <stop stop-color="#7fe8c2" stop-opacity=".16"/>
+              <stop offset="1" stop-color="#7fe8c2" stop-opacity="0"/>
+            </linearGradient>
+            <!-- Recorded speed in pi-gain-step.mcap, aligned at the start of trials 1 and 3. -->
+            <path id="baseline" d="M40 268 50 257 60 244 70 229 80 214 90 198 100 181 110 157 120 142 130 127 140 114 150 101 160 90 170 79 180 70 190 62 200 53 210 48 220 44 230 40 240 38 250 38 253 37 257 37 260 37 270 38 280 39 290 40 300 42 310 44 320 46 330 48 340 50 350 53 360 55 370 57 380 59 390 61 400 63 410 65 420 66 430 68 440 69 450 70 460 71 470 71 480 72 490 72 500 72 510 72 520 72 530 72 540 72"/>
+            <path id="candidate" d="M40 268 50 235 60 207 70 173 80 155 90 139 100 127 110 116 120 107 130 100 140 94 150 88 160 82 170 79 180 77 190 75 200 73 210 72 220 70 230 69 240 69 250 68 260 68 270 68 280 67 290 67 300 67 310 67 320 67 330 67 340 67 350 67 360 67 370 67 380 67 390 67 400 67 410 67 420 67 430 68 440 68 450 68 460 68 470 68 480 68 490 68 500 68 510 68 520 68 530 68 540 68"/>
+          </defs>
+          <path fill="url(#grid)" d="M40 8H540V268H40Z"/>
+          <path d="M40 68H540M40 168H540M40 268H540M40 8V268M207 8V268M373 8V268M540 8V268" stroke="#333437" fill="none"/>
+          <g fill="#a5a7ae" text-anchor="middle">
+            <text x="40" y="295">0</text><text x="207" y="295">0.5</text>
+            <text x="373" y="295">1.0</text><text x="540" y="295">1.5 s</text>
+            <text x="16" y="273">0</text><text x="16" y="173">5</text><text x="16" y="73">10</text>
+          </g>
+          <path fill="url(#area)" d="M40 268 50 257 60 244 70 229 80 214 90 198 100 181 110 157 120 142 130 127 140 114 150 101 160 90 170 79 180 70 190 62 200 53 210 48 220 44 230 40 240 38 250 38 253 37 257 37 260 37 270 38 280 39 290 40 300 42 310 44 320 46 330 48 340 50 350 53 360 55 370 57 380 59 390 61 400 63 410 65 420 66 430 68 440 69 450 70 460 71 470 71 480 72 490 72 500 72 510 72 520 72 530 72 540 72 L540 268H40Z"/>
+          <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+            <use href="#baseline" stroke="var(--trace)"/>
+            <use href="#candidate" stroke="var(--second)" stroke-dasharray="7 4"/>
+          </g>
+          <path d="M253 8V268" stroke="#7fe8c2" stroke-dasharray="3 4" opacity=".6"/>
+          <circle cx="253" cy="37.4" r="10" fill="#7fe8c2" opacity=".15"/>
+          <circle cx="253" cy="37.4" r="4.5" fill="#7fe8c2"/>
+          <text x="268" y="26" fill="var(--trace)">11.53 rad/s</text>
+        </svg>
+        <div class="key">
+          <span>Kp 0.5</span><span>Kp 1.8</span>
+          <a href="./app/#example">Replay example →</a>
+        </div>
+      </figure>
+    </div>
+    <div class="resources">
+      <a href="https://github.com/hxyulin/verlet/blob/main/docs/desktop.md">
+        <strong>Desktop</strong><p>Plot multiple signals, measure intervals and compare tuning runs.</p>
+      </a>
+      <a href="https://github.com/hxyulin/verlet/blob/main/docs/guide.md#share-a-session-between-cli-processes">
+        <strong>Command line</strong><p>Share a probe across terminals and record a session to MCAP.</p>
+      </a>
+      <a href="https://github.com/hxyulin/verlet/blob/main/docs/firmware-sdk.md">
+        <strong>Firmware SDK</strong><p>Declare typed signals and writable parameters in Rust firmware.</p>
+      </a>
+    </div>
+  </main>
+  <footer><span>Windows · macOS · Linux</span><a href="https://github.com/hxyulin/verlet#license">MIT / Apache-2.0</a></footer>
+</body>
+</html>

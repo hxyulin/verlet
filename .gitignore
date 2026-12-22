@@ -3,5 +3,6 @@
 .DS_Store
 Thumbs.db
 !crates/verlet-recording/tests/fixtures/*.mcap
+!/docs/examples/pi-gain-step.mcap
 
 /crates/verlet/target

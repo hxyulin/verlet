@@ -227,6 +227,15 @@ impl Replay {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Replay {
+    /// Normalized x/y pairs for the browser's 2D canvas. NaN pairs separate runs.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn trace_xy(&self) -> Vec<f32> {
+        self.points()
+            .iter()
+            .flat_map(|point| point.unwrap_or([f32::NAN; 2]))
+            .collect()
+    }
+
     /// Decode bytes with the same schema, CRC and size checks as desktop replay.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(bytes: &[u8]) -> Result<Replay, String> {
@@ -386,8 +395,13 @@ mod tests {
             1_000_000,
         );
         assert_eq!(trace.points.len(), 7);
-        for (i, p) in trace.points.iter().enumerate() {
-            assert_eq!(p.is_some(), i % 2 == 0);
+        let mut replay = Replay::new(EXAMPLE).unwrap();
+        replay.trace = Rc::new(trace);
+        let pairs = replay.trace_xy();
+        assert_eq!(pairs.len(), 14);
+        for (i, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(pair.iter().all(|n| n.is_nan()), i % 2 == 1);
+            assert_eq!(replay.points()[i].is_some(), i % 2 == 0);
         }
     }
 }

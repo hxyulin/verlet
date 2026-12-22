@@ -14,7 +14,7 @@
 [![Recording format](https://img.shields.io/badge/Recording-MCAP-10b981?style=flat-square)](docs/recording.md)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=flat-square)](#license)
 
-[Quick start](#quick-start) · [Hardware](#hardware) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
+[Website](https://hxyulin.github.io/verlet/) · [Open web app](https://hxyulin.github.io/verlet/app/) · [Quick start](#quick-start) · [Hardware](#hardware) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -74,8 +74,9 @@ cargo run --locked --features mock -- --mock record motor.state --rate 100 --cou
 cargo run --locked -p verlet-desktop -- run.mcap
 ```
 
-You can also [replay a local MCAP in the browser](docs/web.md). The viewer
-plots one field at a time and keeps the file on your machine.
+[Replay a local MCAP in the browser](https://hxyulin.github.io/verlet/app/)
+or [try the PI demo](https://hxyulin.github.io/verlet/app/#example).
+The [viewer](docs/web.md) plots one field at a time and keeps your file on your machine.
 
 ## Hardware
 

@@ -8,6 +8,7 @@ const speed = byId("speed");
 const seek = byId("seek");
 const error = byId("error");
 const notice = byId("notice");
+const fallback = byId("fallback");
 const seconds = us => (us / 1e6).toFixed(6) + " s";
 let replay, chart, Replay, frame, start;
 
@@ -22,12 +23,49 @@ function showError(reason) {
   error.hidden = false;
 }
 
+// Draw the same reduced trace once per selection or resize. Only the cursor
+// moves during playback. A WebGPU canvas cannot switch to a 2D context.
+function drawFallback() {
+  if (!replay || fallback.hidden) return;
+  const canvas = fallback.querySelector("canvas");
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  canvas.width = Math.round(width * devicePixelRatio);
+  canvas.height = Math.round(height * devicePixelRatio);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.strokeStyle = "#7fe8c2";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  const points = replay.trace_xy();
+  let startRun = true;
+  for (let i = 0; i < points.length; i += 2) {
+    if (Number.isNaN(points[i])) {
+      startRun = true;
+      continue;
+    }
+    const x = points[i] * width, y = (0.9 - points[i + 1] * 0.8) * height;
+    if (startRun) ctx.moveTo(x, y);
+    ctx.lineTo(x, y);
+    startRun = false;
+  }
+  ctx.stroke();
+}
+
 function withoutChart(reason) {
   byId("chart").hidden = true;
-  notice.textContent = "Plot unavailable. You can still inspect recorded values. " + reason;
-  notice.hidden = false;
+  console.warn("WebGPU unavailable", reason);
   chart?.free();
   chart = undefined;
+  if (!fallback.querySelector("canvas").getContext("2d")) {
+    notice.textContent = "Plot unavailable. You can still inspect recorded values.";
+    notice.hidden = false;
+    return;
+  }
+  fallback.hidden = false;
+  new ResizeObserver(drawFallback).observe(fallback);
+  drawFallback();
+  if (replay) display(seek.valueAsNumber);
 }
 
 function display(us) {
@@ -36,6 +74,7 @@ function display(us) {
   seek.setAttribute("aria-valuetext", seconds(time));
   byId("time").textContent = seconds(time) + " / " + seconds(replay.duration_us());
   byId("value").textContent = replay.readout(time);
+  if (!fallback.hidden) byId("cursor").style.left = 100 * time / Math.max(1, replay.duration_us()) + "%";
   try {
     chart?.draw(replay, time);
   } catch (e) {
@@ -70,6 +109,7 @@ seek.oninput = () => {
 
 signal.onchange = () => {
   replay.select(signal.selectedIndex);
+  drawFallback();
   byId("summary").textContent = replay.summary();
   display(seek.valueAsNumber);
 };
@@ -90,14 +130,16 @@ async function load(source) {
     replay?.free();
     replay = next;
     signal.replaceChildren(...replay.labels().map(name => new Option(name)));
-    byId("fileName").textContent = source.name || "Example · Motor telemetry";
+    byId("fileName").textContent = source.name || "PI demo · Motor speed";
     byId("summary").textContent = replay.summary();
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
     seek.max = replay.duration_us();
-    speed.value = source.name ? "1" : "0.01";
+    speed.value = "1";
     seek.disabled = play.disabled = replay.duration_us() === 0;
-    display(0);
+    drawFallback();
+    // Start the bundled example at the speed peak highlighted on the homepage.
+    display(source.name ? 0 : 2_810_000);
     signal.focus();
   } catch (e) {
     showError(e);
@@ -117,7 +159,9 @@ try {
   const wasm = await import("./verlet_web.js");
   await wasm.default();
   Replay = wasm.Replay;
-  open.disabled = example.disabled = false;
+  byId("loading").hidden = true;
+  if (location.hash === "#example") await load();
+  else open.disabled = example.disabled = false;
   try {
     chart = await wasm.mount();
     if (replay) display(seek.valueAsNumber);
@@ -125,5 +169,6 @@ try {
     withoutChart(e);
   }
 } catch (e) {
+  byId("loading").hidden = true;
   showError("Could not load the replay viewer. " + e);
 }

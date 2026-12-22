@@ -1,7 +1,7 @@
 # STM32H723VG USART link
 
-An Embassy image that serves two loop measurements through
-`verlet_embassy::serve`. It builds for `thumbv7em-none-eabihf` and has not
+An Embassy image that serves two loop measurements and three receive
+error counts through `verlet_embassy::serve`. It builds for `thumbv7em-none-eabihf` and has not
 run on a board.
 
 | Setting | Value |
@@ -13,8 +13,43 @@ run on a board.
 | Clock | 64 MHz HSI, the reset default |
 | Control tick | 1 kHz `Ticker` on the Embassy time driver |
 
-The catalog has `loop.ticks` and `loop.period`, the measured microseconds
-between two control ticks. Both allow `read` and `subscribe`.
+The [catalog](src/signals.rs) has five `u32` signals. Each allows `read` and `subscribe`.
+
+| ID | Value |
+| --- | --- |
+| `loop.ticks` | Control ticks since boot |
+| `loop.period` | Measured microseconds between two control ticks |
+| `telemetry.rx.overruns` | Driver overrun reports since boot |
+| `telemetry.rx.framing` | Driver framing error reports since boot |
+| `telemetry.rx.noise` | Driver noise error reports since boot |
+
+## Receive error counts
+
+`serve` sees every driver error as the same generic fault.
+[`src/tap.rs`](src/tap.rs) wraps the receive half before `serve` gets it.
+It forwards each read once. When the driver returns `Error::Overrun`,
+`Error::Framing` or `Error::Noise`, it adds one to that counter and returns
+the same error. Other errors pass through uncounted. A read dropped before
+the driver returns counts nothing.
+
+- A count is the number of failed reads. It is not a number of lost bytes.
+  The driver stops at the first error flag it finds, so one failed read can
+  hide a second flag.
+- `Error::Overrun` covers the USART overrun flag and a full DMA ring. The
+  counter cannot tell them apart.
+- The wrapper reads no register, clears no flag and starts no timer.
+- The link task is the only writer. An increment is a load and a store, so
+  a second writer could lose a count.
+- Each counter wraps to zero after 4,294,967,295. It keeps its total when
+  the link task restarts and starts at zero after a reset.
+- One incident can also appear in the link's own fault count. Do not add
+  the two.
+
+The same file runs on the host against a scripted reader.
+
+```sh
+cargo test -p verlet-embassy --test tap
+```
 
 Change the peripheral, the pins and the DMA channels in `src/main.rs` for
 another board. The DMA buffers must sit in memory the DMA can reach. This
@@ -38,6 +73,7 @@ Replace the port name with your adapter.
 session=$(verlet attach --serial /dev/ttyUSB0 --baud 921600 --target h723)
 verlet capabilities --session "$session" --check
 verlet read loop.ticks --session "$session" --json
+verlet read telemetry.rx.overruns --session "$session" --json
 verlet watch loop.period --session "$session" --rate 100 --count 20 --jsonl
 verlet detach "$session"
 ```

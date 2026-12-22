@@ -1,4 +1,5 @@
-//! Serves two loop measurements over USART1 at 921,600 baud, 8N1.
+//! Serves two loop measurements and three receive error counts over USART1
+//! at 921,600 baud, 8N1.
 //!
 //! PA9 is TX and PA10 is RX. Change the peripheral, the pins and the DMA
 //! channels in `main` for another board.
@@ -6,13 +7,18 @@
 #![no_std]
 #![no_main]
 
+mod signals;
+mod tap;
+
 use embassy_executor::Spawner;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::{self, RingBufferedUartRx, Uart, UartTx};
 use embassy_stm32::{bind_interrupts, dma, peripherals};
 use embassy_time::{Duration, Ticker};
 use panic_halt as _;
+use signals::{CATALOG, PERIOD, TICKS};
 use static_cell::StaticCell;
+use tap::{Report, Tap};
 use verlet_embassy::{Notify, now_us, serve};
 use verlet_firmware::runtime::{Config, FramedPort, Link, Runtime, Sampler};
 
@@ -25,18 +31,15 @@ bind_interrupts!(struct Irqs {
     DMA1_STREAM1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
 });
 
-verlet_firmware::capabilities! {
-    "loop.ticks": u32 { roles: [signal], operations: [read, subscribe],
-        mirror: static TICKS [read, subscribe], }
-    "loop.period": u32 { roles: [signal], unit: "us", operations: [read, subscribe],
-        mirror: static PERIOD [read, subscribe], }
-}
-
-// What a host on the cable may use.
-verlet_firmware::expose! {
-    static CATALOG;
-    "loop.ticks": [read, subscribe];
-    "loop.period": [read, subscribe];
+/// The driver errors that have a counter. `Overrun` covers the USART
+/// overrun flag and a full DMA ring. The driver reports both the same way.
+fn report(error: &usart::Error) -> Option<Report> {
+    match error {
+        usart::Error::Overrun => Some(Report::Overrun),
+        usart::Error::Framing => Some(Report::Framing),
+        usart::Error::Noise => Some(Report::Noise),
+        _ => None,
+    }
 }
 
 static NOTIFY: Notify = Notify::new();
@@ -61,7 +64,8 @@ async fn main(spawner: Spawner) {
     )
     .unwrap();
     let (tx, rx) = uart.split();
-    let rx = rx.into_ring_buffered(RX_RING.init([0; 256]));
+    // Count the driver's own error before `serve` sees a generic one.
+    let rx = Tap::new(rx.into_ring_buffered(RX_RING.init([0; 256])), report);
 
     let runtime = RUNTIME.init(Runtime::new(
         &CATALOG,
@@ -82,7 +86,7 @@ async fn main(spawner: Spawner) {
 #[embassy_executor::task]
 async fn link(
     mut port: FramedPort<'static>,
-    mut rx: RingBufferedUartRx<'static>,
+    mut rx: Tap<RingBufferedUartRx<'static>>,
     mut tx: UartTx<'static, Async>,
 ) -> ! {
     serve(&mut port, &mut rx, &mut tx, &NOTIFY).await

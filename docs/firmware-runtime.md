@@ -138,7 +138,7 @@ the host client through an in-memory pipe with a virtual clock, in
 | `Runtime<4, 1024>` | 2,432 B | `size_of` on `thumbv7em-none-eabihf` |
 | `FramedPort` | 584 B | `size_of` on `thumbv7em-none-eabihf` |
 | Descriptor, table entry | 36 B, 8 B | `size_of` on `thumbv7em-none-eabihf` |
-| [H723 USART example](../crates/verlet-embassy/examples/h723-usart/README.md) | 25,696 B flash, 5,476 B static RAM | Entire release image with Embassy, HAL, both tasks and DMA buffers. Flash includes initialized data and alignment. RAM excludes stack. |
+| [H723 USART example](../crates/verlet-embassy/examples/h723-usart/README.md) | 26,192 B flash, 5,512 B static RAM | Entire release image with Embassy, HAL, both tasks, DMA buffers and three RX counters. Flash includes initialized data and alignment. RAM excludes stack. |
 
 The runtime and the framed port together take 3,016 B of static RAM,
 before any transport buffer. The incremental flash cost in an existing

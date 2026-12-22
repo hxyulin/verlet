@@ -76,6 +76,16 @@ jobs:
         run: |
           cargo fmt --check
           cargo build --release --locked
+      - name: Check the H723 receive counters in the release ELF
+        if: runner.os == 'Linux'
+        run: |
+          elf=crates/verlet-embassy/examples/h723-usart/target/thumbv7em-none-eabihf/release/h723-usart
+          cargo run --locked -p verlet-cli -- --chip STM32H723VG --elf "$elf" capabilities --check --json > "$RUNNER_TEMP/h723.json"
+          jq -e '
+            map(select(.id | startswith("telemetry.rx."))) |
+            (map(.id) | sort) == ["telemetry.rx.framing", "telemetry.rx.noise", "telemetry.rx.overruns"] and
+            all(.types == ["u32"] and (.bindings | map(.operation) | sort) == ["read", "subscribe"])
+          ' "$RUNNER_TEMP/h723.json"
       - name: Check the portable protocol without host dependencies
         if: runner.os == 'Linux'
         run: |

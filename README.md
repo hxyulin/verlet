@@ -80,6 +80,13 @@ The [viewer](docs/web.md) plots one field at a time and keeps your file on your 
 
 ## Hardware
 
+Browse [STM32H723VG peripherals](docs/guide.md#browse-peripherals-offline)
+from this checkout without a board, probe or firmware image.
+
+```sh
+cargo run --locked -- --chip STM32H723VG peripherals USART1
+```
+
 The desktop, CLI and Rust API can search Rust and C++ symbols, select fields with
 DWARF and read RAM over SWD. Try the included ARM image offline.
 

@@ -56,7 +56,8 @@
 //! ```
 //!
 //! `examples/h723-usart` in the repository is a complete STM32H723 image
-//! with a DMA receive ring.
+//! with a DMA receive ring. It wraps the receiver to count the driver's
+//! overrun, framing and noise errors, which [`serve`] cannot tell apart.
 //!
 //! # Time
 //!

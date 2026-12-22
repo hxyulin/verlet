@@ -3,6 +3,7 @@
 Run the commands from the repository root. Rustup selects the pinned toolchain.
 
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
+- [Browse STM32 peripherals offline](#browse-peripherals-offline)
 - [Inspect a layout](#inspect-a-hardware-layout), [search firmware](#discover-signals-in-firmware) or [read a board](#read-and-watch-a-board)
 - [Connect over serial](#connect-over-serial) or [share a board with the desktop](desktop.md#share-a-probe-with-the-cli)
 - [Try the mock CLI](#try-the-mock-target) or [use structured output](#use-the-cli-from-a-script)
@@ -78,6 +79,30 @@ mock target. If you apply parameters while recording, CLI replay shows the
 [recorded writes](recording.md#recorded-writes) and their outcomes without
 sending any commands to the target. The [recording guide](recording.md) covers the Rust API,
 clock domains, file limits and failure handling.
+
+## Browse peripherals offline
+
+Use a build from this checkout. The first bundled part is the STM32H723VG.
+The command reads a local chip description and opens no probe, port or
+daemon session. It needs only the chip name.
+
+```sh
+verlet --chip STM32H723VG peripherals
+verlet --chip STM32H723VG peripherals USART1
+verlet --chip STM32H723VG peripherals USART1 --register CR1 --json
+verlet --chip STM32H723VG peripherals --search PA10
+```
+
+Choosing an instance lists pin options, DMA requests, interrupts and
+registers. For example, USART1 can receive on PA10 with alternate function
+7. Check the board schematic and driver setup to find the actual route.
+`--register` describes the bits in a register without reading its value.
+Use the [driver counters](#connect-over-serial) for live diagnostics.
+
+Search across the chip or supply an instance to narrow the results. Each
+page holds up to 64 matches. With `--json`, pass `next_offset` to
+`--skip` to continue. See [STM32 diagnostics](stm32.md) for the data
+source and the proposed link to firmware declarations.
 
 ## Inspect a hardware layout
 
@@ -237,6 +262,19 @@ Use `verlet-desktop --session "$session"`, `verlet serve --session "$session"`
 or `verlet mcp --session "$session"` to use the same session from another
 client. The daemon owns the port. When the recording is complete and all
 clients are done, run `verlet detach "$session"`.
+
+The [H723 example](../crates/verlet-embassy/examples/h723-usart/README.md)
+also counts receive errors reported by the USART driver since boot.
+While the session is open, inspect all three totals with one command.
+
+```sh
+verlet read telemetry.rx.overruns telemetry.rx.framing telemetry.rx.noise --session "$session" --json
+```
+
+An overrun can come from the USART or the DMA ring. One failed read
+can also count as a link fault, so avoid adding the two counts together.
+
+### Serial session behavior
 
 - `diagnostics --session` and MCP `session_status` show the same cached
   `link` data. The host counts bad frames and stale messages. The board

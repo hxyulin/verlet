@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serialport::{SerialPort as _, TTYPort};
-use verlet_firmware::runtime::{Config, FramedPort, Runtime, Sampler};
+use verlet_firmware::runtime::{Catalog, Config, FramedPort, Runtime, Sampler};
 use verlet_firmware::swd::{BootControl, BootMailbox, Identity};
 
 verlet_firmware::capabilities! {
@@ -34,13 +34,13 @@ pub const BOOT_ID: u64 = 0xb007_0000_0000_0002;
 /// Microseconds per control tick. `loop.ticks` counts them.
 pub const TICK_US: u64 = 1_000;
 
-fn firmware() -> (Sampler<'static>, FramedPort<'static>) {
+fn firmware(catalog: &'static Catalog) -> (Sampler<'static>, FramedPort<'static>) {
     // Leaked boxes stand in for the firmware's static storage.
     let identity: &'static Identity = Box::leak(Box::new(Identity::empty()));
     let mailbox = Box::leak(Box::new(BootMailbox::empty()));
     Box::leak(Box::new(BootControl::new(mailbox, identity, BOOT_ID, [])));
     let runtime = Box::leak(Box::new(Runtime::<4, 1024>::new(
-        &CATALOG,
+        catalog,
         Config {
             tick_us: TICK_US as u32,
             identity: Some(identity),
@@ -64,6 +64,11 @@ pub struct Board {
 impl Board {
     /// Starts the firmware. Its clock runs from now, one tick a millisecond.
     pub fn start() -> Self {
+        Self::with_catalog(&CATALOG)
+    }
+
+    /// Samples the supplied firmware mirrors on the same 1 ms tick.
+    pub fn with_catalog(catalog: &'static Catalog) -> Self {
         static ONE: Mutex<()> = Mutex::new(());
         let one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let (mut cable, host) = TTYPort::pair().unwrap();
@@ -75,7 +80,7 @@ impl Board {
         let flags = (Arc::clone(&mute), Arc::clone(&stop));
         let thread = thread::spawn(move || {
             let (mute, stop) = flags;
-            let (mut sampler, mut port) = firmware();
+            let (mut sampler, mut port) = firmware(catalog);
             let started = Instant::now();
             let mut ticks = 0_u32;
             let mut buffer = [0; 256];

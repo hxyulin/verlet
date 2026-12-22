@@ -145,6 +145,105 @@ fn record_ticks() -> [verlet_recording::Request; 1] {
     }]
 }
 
+// Use the H723 driver's scalar IDs with deliberately different cable grants.
+verlet_firmware::capabilities! {
+    "telemetry.rx.overruns": u32 { roles: [signal], operations: [read, subscribe],
+        mirror: static OVERRUNS [read, subscribe], }
+    "telemetry.rx.framing": u32 { roles: [signal], operations: [read, subscribe],
+        mirror: static FRAMING [read, subscribe], }
+    "telemetry.rx.noise": u32 { roles: [signal], operations: [read, subscribe],
+        mirror: static NOISE [read, subscribe], }
+}
+
+verlet_firmware::expose! {
+    static DIAGNOSTICS;
+    "telemetry.rx.overruns": [read, subscribe];
+    "telemetry.rx.framing": [read];
+}
+
+#[test]
+fn shared_driver_counter_preserves_exposure_and_wrap_in_replay() {
+    let board = Board::with_catalog(&DIAGNOSTICS);
+    OVERRUNS.publish(u32::MAX);
+    FRAMING.publish(3);
+    NOISE.publish(7);
+    let host = Host::new();
+    let owner = host.client();
+    let attached = owner
+        .attach(serial(&board.path, BAUD), Access::User, false)
+        .unwrap();
+    let a = owner.open(attached.id).unwrap();
+    let b = host.client().open(attached.id).unwrap();
+    let overrun = id("telemetry.rx.overruns");
+    let framing = id("telemetry.rx.framing");
+    let options = WatchOptions::new(100);
+    assert_eq!(b.read(&framing).unwrap().reading().value, Value::U32(3));
+    assert_eq!(
+        code(b.watch_with(&framing, &[], options.clone())),
+        "unsupported_operation"
+    );
+    assert_eq!(
+        code(b.read(&id("telemetry.rx.noise"))),
+        "unknown_capability"
+    );
+
+    let mut first = a.watch_with(&overrun, &[], options.clone()).unwrap();
+    let mut second = b.watch_with(&overrun, &[], options.clone()).unwrap();
+    let file = recording_path();
+    let request = verlet_recording::Request {
+        id: overrun.clone(),
+        selection: Vec::new(),
+        options,
+        origin_json: None,
+    };
+    let job = a.start_recording(&file, [request], None).unwrap();
+    eventually("the recorder saw the initial count", || {
+        a.recording(job.id).unwrap().stats.samples > 0
+    });
+    OVERRUNS.publish(0);
+    let first_zero = |watch: &mut Watch| {
+        let start = Instant::now();
+        let mut prior = 0;
+        loop {
+            let (time, count) = sample(watch);
+            if count == 0 {
+                assert!(prior > 0);
+                return (time, prior);
+            }
+            assert_eq!(count, u32::MAX);
+            prior += 1;
+            assert!(start.elapsed() < WAIT, "counter never wrapped");
+        }
+    };
+    let (wrapped_at, prior) = first_zero(&mut first);
+    assert_eq!(first_zero(&mut second).0, wrapped_at);
+    // The recorder joined after the first watch, so it cannot have more
+    // pre-wrap samples than that watch, even if its writer fell behind.
+    eventually("the recorder followed the wrap", || {
+        a.recording(job.id).unwrap().stats.samples > prior
+    });
+    assert_eq!(
+        a.stop_recording(job.id).unwrap().state,
+        RecordingState::Complete
+    );
+    owner.detach(attached.id).unwrap();
+
+    let replay = verlet_recording::Recording::open(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(replay.streams()[0].id, overrun);
+    assert_eq!(replay.streams()[0].clock, ClockSource::Target);
+    let events = replay.seek(0);
+    assert!(
+        matches!(&events[0].observation, WatchEvent::Sample(s) if s.value == Value::U32(u32::MAX))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.observation, WatchEvent::Sample(s)
+        if s.time_us == wrapped_at && s.value == Value::U32(0)))
+    );
+}
+
 #[test]
 fn two_clients_share_one_serial_port_and_a_daemon_recording() {
     let board = Board::start();

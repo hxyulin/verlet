@@ -49,6 +49,8 @@ async fn link(
 ```
 
 [`examples/h723-usart`](examples/h723-usart) is a complete STM32H723 image.
+It also counts the overrun, framing and noise errors its USART driver
+returns, which `serve` sees only as generic faults.
 The crate documentation covers partial writes, backpressure, errors, lease
 expiry and cancellation.
 
@@ -63,7 +65,8 @@ cargo test -p verlet-embassy
 | --- | ---: | --- |
 | Transmit copy | 259 B | One frame and a delimiter, inside the task |
 | Receive copy | 64 B | Inside the task |
-| `examples/h723-usart`, flash | 25,696 B | Vector table through the load image of `.data`, including alignment, LTO, `opt-level = "s"` |
-| `examples/h723-usart`, RAM | 5,476 B | `.data` and `.bss`, with a `Runtime<4, 1024>` and both tasks |
+| `examples/h723-usart`, flash | 26,192 B | Vector table through the load image of `.data`, including alignment, LTO, `opt-level = "s"` |
+| `examples/h723-usart`, RAM | 5,512 B | `.data` and `.bss`, with a `Runtime<4, 1024>` and both tasks |
+| Its three receive error counters | 496 B flash, 36 B RAM | Included above. Mirrors, catalog rows and the wrapper |
 
 Nothing here has run on hardware.

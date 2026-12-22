@@ -89,6 +89,8 @@ pub(crate) struct HistoryEntry {
 
 #[derive(Debug)]
 pub(crate) struct Subscription {
+    #[cfg(feature = "probe-rs")]
+    pub samples: Option<crate::probe::Samples>,
     pub entry: Arc<Entry>,
     pub route: RouteId,
     pub rate_hz: u32,
@@ -115,6 +117,8 @@ impl Subscription {
     ) -> Self {
         let spec = binding.subscription.expect("validated subscribe binding");
         Self {
+            #[cfg(feature = "probe-rs")]
+            samples: None,
             route: entry.route(binding),
             entry,
             rate_hz,
@@ -223,6 +227,10 @@ impl Subscription {
     }
 
     fn push(&mut self, slots: Range<u64>, record: Record) {
+        #[cfg(feature = "probe-rs")]
+        if let Some(samples) = &mut self.samples {
+            samples.publish(slots.end - slots.start, matches!(record, Record::Gap(_)));
+        }
         self.history.push_back(HistoryEntry {
             slots,
             record,

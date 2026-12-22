@@ -40,6 +40,8 @@ cargo install verlet --version 0.1.0-alpha --locked --features mock
 USB round trips by combining address setup with reads, packing scattered
 addresses into one command and keeping independent requests in flight.
 The crates.io source build uses upstream probe-rs 0.32.0 without the patch.
+From a checkout, run [`cargo run --locked -- diagnostics`](docs/probe-rs.md#probe-diagnostics)
+to check the driver. The published alpha predates this command.
 See the [DM-MC02 measurements](docs/swd-performance.md).
 
 See the [Rust API](docs/api.md) for the host library and firmware SDK.

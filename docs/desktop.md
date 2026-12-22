@@ -52,6 +52,11 @@ samples across the tab's watch rows. Replacing a watch starts a fresh
 count. The [clock selector](probe-rs.md#swd-clock-and-polling-rate)
 controls SWD in kHz. Each watch requests a separate polling rate in Hz.
 
+Click the SWD clock in the status bar to expand [probe diagnostics](probe-rs.md#probe-diagnostics).
+The panel shows driver and batching status, payload throughput, host read
+busy time and effective versus requested Hz for each shared watch. Click
+the clock again to collapse it. Watches and recording continue throughout.
+
 ## Run the mock window
 
 ```sh

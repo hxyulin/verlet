@@ -142,6 +142,47 @@ must clean up its own. Other chips can also run different attach sequences.
 Name the option for breakpoint preservation and make no promise of uninterrupted
 execution. Revisit this policy if a full session becomes necessary.
 
+## Probe diagnostics
+
+Run `verlet diagnostics` to see the local probe-rs version, whether the
+build includes the Verlet patch and whether it supports CMSIS-DAP batching.
+This command works without a board or daemon. It requires a build newer
+than 0.1.0-alpha. Use the same checkout for the CLI and daemon.
+
+For an attached SWD session, run a watch in one terminal and inspect the
+same session from another. Use the ID printed by `verlet attach`.
+
+```sh
+verlet watch drive.speed --session <id> --rate 100
+verlet diagnostics --session <id>
+verlet diagnostics --session <id> --json
+```
+
+The session reports the daemon's driver, adapter, attachment mode,
+requested clock and driver-reported clock. Auto appears as `null` in
+`requested_khz`. A patched build can still report `batch_active: false`,
+for example with a J-Link. Active means the driver can pack compatible
+reads on this connection. A single word may still travel alone.
+
+Rates cover the last complete second since attach or since each subscription
+started. They show `null` in JSON until the first full interval ends.
+
+- Payload counts successful RAM read bytes, including block padding, guard
+  reads and firmware checks. Host read busy time includes failed calls.
+  Neither measures physical SWD utilization. USB latency contributes to busy
+  time. Writes and opening the memory port are excluded.
+- Each source shows successful observations per second over requested Hz.
+  Two readers sharing one subscription contribute one row. Samples and
+  missed slots accumulate until that subscription ends. A gap of six slots
+  counts as six misses. A reader falling behind the history buffer adds none.
+  Rates count completions. Scheduling jitter can move a sample across the
+  interval boundary, so a 100 Hz watch can briefly show 99 or 101 Hz.
+- Read errors count failed memory calls since attach. One call may affect
+  several signals. The byte, microsecond and cumulative counters use decimal
+  strings in JSON.
+
+Requesting diagnostics does not read the target or reset any counters.
+
 ## SWD clock and polling rate
 
 **Auto** requests 4,000 kHz. Only a driver rejection of an unsupported

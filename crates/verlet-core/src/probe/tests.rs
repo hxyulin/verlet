@@ -67,6 +67,17 @@ fn both_modes_supply_the_same_typed_reads_and_polls() {
             Err(Error::ClockMismatch(_))
         ));
         let mut watch = target.open().unwrap().watch(&id, 1).unwrap();
+        let second = session.watch(&id, 1).unwrap();
+        let before = session.probe_diagnostics().unwrap();
+        assert_eq!(before.mode, mode);
+        assert_eq!(before.speed_khz, 10000);
+        assert_eq!(
+            before.requested,
+            SwdSpeed::Khz(NonZeroU32::new(10000).unwrap())
+        );
+        assert!(!before.batch_active);
+        assert_eq!(before.sources.len(), 1);
+        assert_eq!(before.sources[0].samples, 0);
         assert_eq!(watch.clock_source(), ClockSource::Host);
         assert_eq!(target.next_poll_in(), Some(Duration::ZERO));
         target.sample_due();
@@ -74,9 +85,16 @@ fn both_modes_supply_the_same_typed_reads_and_polls() {
             panic!("missing first poll")
         };
         assert_eq!(sample.value, reading.value);
+        let stats = session.probe_diagnostics().unwrap();
+        assert_eq!(stats.sources.len(), 1);
+        assert_eq!(stats.sources[0].capability, id);
+        assert_eq!(stats.sources[0].samples, 1);
+        assert_eq!(stats.sources[0].missed, 0);
+        drop(second);
         assert!(sample.time_us >= reading.time_us);
         assert!(fake("shared", mode, vec![signal(RAM)]).is_err());
         drop(target);
+        assert!(session.probe_diagnostics().is_none());
         assert_eq!(
             session.read(&id).unwrap_err(),
             Error::Source(SourceError::Disconnected)

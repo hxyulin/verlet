@@ -73,6 +73,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show the local probe driver or inspect a live SWD session
+    Diagnostics {
+        /// Session ID from a running service. Omit to check this binary offline
+        #[arg(long)]
+        session: Option<SessionId>,
+        /// Print a JSON object
+        #[arg(long)]
+        json: bool,
+    },
     /// List configured targets without attaching
     Targets {
         /// Print a JSON array
@@ -525,6 +534,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
     let uses_service = matches!(
         cli.command,
         Command::Daemon { .. }
+            | Command::Diagnostics { .. }
             | Command::Sessions { .. }
             | Command::Detach { .. }
             | Command::Read {
@@ -558,6 +568,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         } => service::daemon(*idle_ms, *fake_probes),
         #[cfg(not(any(feature = "mock", test)))]
         Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
+        Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
         Command::Sessions { json } => service::sessions(*json, out),
         Command::Detach { session, json } => service::detach(*session, *json, out),
         Command::Read {
@@ -788,6 +799,7 @@ fn run_live(
         Command::Attach { .. }
         | Command::Detach { .. }
         | Command::Sessions { .. }
+        | Command::Diagnostics { .. }
         | Command::Daemon { .. } => {
             return Err(CliError::Arguments("command uses the shared service"));
         }

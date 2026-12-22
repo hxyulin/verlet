@@ -131,6 +131,100 @@ fn state_cell(r: &Row) -> Element {
     }
 }
 
+fn probe_diagnostics(cx: Ui<'_, '_>, stats: verlet_core::probe::ProbeDiagnostics) -> Element {
+    use verlet_core::probe::SwdSpeed;
+    cx.request_wakeup_at(cx.frame_time() + std::time::Duration::from_secs(1));
+    let request = match stats.requested {
+        SwdSpeed::Auto => "auto".to_string(),
+        SwdSpeed::Khz(n) => format!("{n} kHz"),
+    };
+    let build = if stats.driver.patched {
+        "Verlet patch"
+    } else {
+        "upstream"
+    };
+    let batch = if stats.batch_active {
+        "active"
+    } else if stats.driver.batch_enabled {
+        "inactive"
+    } else {
+        "unavailable"
+    };
+    let throughput = match stats.reads {
+        Some(r) => format!(
+            "{} B/s payload   ·   {:.1}% read busy",
+            r.bytes,
+            r.busy_us as f64 / 10_000.
+        ),
+        None => "Waiting for the first full second".into(),
+    };
+    let mut pane = column()
+        .key("probe-details")
+        .fill_width()
+        .flex_shrink(0.)
+        .padding_x(12.)
+        .padding_y(6.)
+        .gap(4.)
+        .background(C::Surface)
+        .border_top(1.)
+        .border_color(C::Divider)
+        .child(
+            line()
+                .fill_width()
+                .child(heading("Probe"))
+                .child(grow(
+                    small(format!(
+                        "{}   ·   probe-rs {} ({build})   ·   CMSIS-DAP batching {batch}",
+                        stats.backend, stats.driver.version
+                    ))
+                    .text_overflow(TextOverflow::Ellipsis),
+                ))
+                .child(small(format!("SWD {request} → {} kHz", stats.speed_khz))),
+        )
+        .child(line().fill_width().child(mono(throughput)).child(
+            small(format!("{} read errors", stats.read_errors)).color(if stats.read_errors == 0 {
+                C::TextMuted
+            } else {
+                C::Warning
+            }),
+        ));
+    if !stats.sources.is_empty() {
+        let mut list = column().fill_width().max_height(88.).scroll_y();
+        for s in stats.sources {
+            let hz = s.effective_hz.map_or_else(|| "…".into(), |n| n.to_string());
+            list = list.child(
+                line()
+                    .fill_width()
+                    .height(22.)
+                    .flex_shrink(0.)
+                    .child(grow(rxui::tooltip(
+                        cx,
+                        mono(s.capability.to_string()).text_overflow(TextOverflow::Ellipsis),
+                        s.capability.to_string(),
+                    )))
+                    .child(mono(format!("{hz}/{} Hz", s.requested_hz)))
+                    .child(
+                        small(format!("{} samples", s.samples))
+                            .width(135.)
+                            .text_align(TextAlign::Right),
+                    )
+                    .child(
+                        small(format!("{} missed", s.missed))
+                            .width(120.)
+                            .text_align(TextAlign::Right)
+                            .color(if s.missed == 0 {
+                                C::TextMuted
+                            } else {
+                                C::Warning
+                            }),
+                    ),
+            );
+        }
+        pane = pane.child(list);
+    }
+    pane
+}
+
 fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, board: &crate::hardware::Board) -> Element {
     use verlet_core::{elf::hex, probe::Health};
     let Some(status) = tab.work.session.firmware_status() else {
@@ -726,7 +820,21 @@ impl View for Desk {
                 };
                 bottom = bottom
                     .child(rule())
-                    .child(small(format!("{mode}  ·  {speed} kHz")))
+                    .child(rxui::tooltip(
+                        cx,
+                        toggle(
+                            format!("{mode}  ·  {speed} kHz"),
+                            tab.show_diagnostics && tab.connected,
+                        )
+                        .key("probe-diagnostics")
+                        .accessibility_label(format!("Probe diagnostics, {mode}, {speed} kHz"))
+                        .disabled(!tab.connected)
+                        .on_click(cx.listener(|app, _, _| {
+                            let tab = app.active();
+                            tab.show_diagnostics = !tab.show_diagnostics;
+                        })),
+                        "Probe diagnostics · driver, throughput and sample rates",
+                    ))
                     .child(firmware_status(cx, tab, board));
             }
             let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
@@ -773,7 +881,14 @@ impl View for Desk {
                     ));
                 }
             }
-            root = root.child(top).child(body).child(bottom).on_key_down_capture(
+            root = root.child(top).child(body);
+            if tab.connected
+                && tab.show_diagnostics
+                && let Some(stats) = tab.work.session.probe_diagnostics()
+            {
+                root = root.child(probe_diagnostics(cx, stats));
+            }
+            root = root.child(bottom).on_key_down_capture(
                 cx.listener(|app, e: &KeyInput, cx| {
                     if app.setup.is_none()
                         && app.watch_warning.is_none()

@@ -3,7 +3,8 @@
 use std::num::NonZeroU32;
 
 use verlet_core::probe::{
-    AttachMode, MemorySignal, ProbeLayout, ProbeMemory, ProbeSelector, SwdSpeed,
+    AttachMode, MemorySignal, ProbeDiagnostics, ProbeDriver, ProbeLayout, ProbeMemory,
+    ProbeSelector, ReadStats, SampleStats, SwdSpeed,
 };
 use verlet_core::{
     Availability, Binding, Capability, ClockSource, Connection, MemoryGuard, MemoryRead, Operation,
@@ -214,6 +215,99 @@ fn decode_read(s: &pb::MemorySignal) -> Result<MemoryRead, Error> {
     Ok(read)
 }
 
+fn requested_khz(speed: SwdSpeed) -> Option<u32> {
+    match speed {
+        SwdSpeed::Auto => None,
+        SwdSpeed::Khz(n) => Some(n.get()),
+    }
+}
+
+fn parse_clock(speed: Option<u32>) -> Result<SwdSpeed, Error> {
+    Ok(match speed {
+        None => SwdSpeed::Auto,
+        Some(n) => SwdSpeed::Khz(
+            NonZeroU32::new(n).ok_or_else(|| Error::invalid("SWD speed must be positive"))?,
+        ),
+    })
+}
+
+fn attach_mode(mode: AttachMode) -> &'static str {
+    match mode {
+        AttachMode::MemAp => "mem-ap",
+        AttachMode::Debug => "debug",
+    }
+}
+
+fn parse_mode(mode: &str) -> Result<AttachMode, Error> {
+    match mode {
+        "mem-ap" => Ok(AttachMode::MemAp),
+        "debug" => Ok(AttachMode::Debug),
+        _ => Err(Error::invalid("expected mem-ap or debug")),
+    }
+}
+
+pub fn diagnostics(d: ProbeDiagnostics) -> pb::ProbeDiagnostics {
+    pb::ProbeDiagnostics {
+        version: d.driver.version,
+        patched: d.driver.patched,
+        batch_enabled: d.driver.batch_enabled,
+        backend: d.backend,
+        mode: attach_mode(d.mode).into(),
+        requested_khz: requested_khz(d.requested),
+        speed_khz: d.speed_khz,
+        batch_active: d.batch_active,
+        reads: d.reads.map(|r| pb::ReadStats {
+            bytes: r.bytes,
+            busy_us: r.busy_us,
+        }),
+        read_errors: d.read_errors,
+        sources: d
+            .sources
+            .into_iter()
+            .map(|s| pb::SampleStats {
+                capability: s.capability.to_string(),
+                requested_hz: s.requested_hz,
+                effective_hz: s.effective_hz,
+                samples: s.samples,
+                missed: s.missed,
+            })
+            .collect(),
+    }
+}
+
+pub fn parse_diagnostics(d: pb::ProbeDiagnostics) -> Result<ProbeDiagnostics, Error> {
+    Ok(ProbeDiagnostics {
+        driver: ProbeDriver {
+            version: d.version,
+            patched: d.patched,
+            batch_enabled: d.batch_enabled,
+        },
+        backend: d.backend,
+        mode: parse_mode(&d.mode)?,
+        requested: parse_clock(d.requested_khz)?,
+        speed_khz: d.speed_khz,
+        batch_active: d.batch_active,
+        reads: d.reads.map(|r| ReadStats {
+            bytes: r.bytes,
+            busy_us: r.busy_us,
+        }),
+        read_errors: d.read_errors,
+        sources: d
+            .sources
+            .into_iter()
+            .map(|s| {
+                Ok(SampleStats {
+                    capability: s.capability.parse()?,
+                    requested_hz: s.requested_hz,
+                    effective_hz: s.effective_hz,
+                    samples: s.samples,
+                    missed: s.missed,
+                })
+            })
+            .collect::<Result<_, Error>>()?,
+    })
+}
+
 pub fn swd(
     target: &verlet_core::TargetId,
     chip: &str,
@@ -226,15 +320,8 @@ pub fn swd(
         target: target.to_string(),
         chip: chip.to_owned(),
         probe: probe.to_string(),
-        speed_khz: match speed {
-            SwdSpeed::Auto => None,
-            SwdSpeed::Khz(n) => Some(n.get()),
-        },
-        mode: match mode {
-            AttachMode::MemAp => "mem-ap",
-            AttachMode::Debug => "debug",
-        }
-        .into(),
+        speed_khz: requested_khz(speed),
+        mode: attach_mode(mode).into(),
         signals: signals
             .iter()
             .map(|s| pb::MemorySignal {
@@ -274,16 +361,7 @@ pub fn probe(swd: pb::Swd) -> Result<Probe, Error> {
     Ok(Probe {
         layout: ProbeMemory::new(&swd.chip)?.layout(swd.target.parse()?, signals)?,
         selector: swd.probe.parse()?,
-        speed: match swd.speed_khz {
-            None => SwdSpeed::Auto,
-            Some(n) => SwdSpeed::Khz(
-                NonZeroU32::new(n).ok_or_else(|| Error::invalid("SWD speed must be positive"))?,
-            ),
-        },
-        mode: match swd.mode.as_str() {
-            "mem-ap" => AttachMode::MemAp,
-            "debug" => AttachMode::Debug,
-            _ => return Err(Error::invalid("expected mem-ap or debug")),
-        },
+        speed: parse_clock(swd.speed_khz)?,
+        mode: parse_mode(&swd.mode)?,
     })
 }

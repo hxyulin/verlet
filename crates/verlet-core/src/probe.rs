@@ -21,6 +21,9 @@ use crate::{
     SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
+mod diagnostics;
+pub(crate) use diagnostics::Samples;
+pub use diagnostics::{ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats};
 mod identity;
 pub use crate::Identity;
 pub(crate) use identity::BootCheck;
@@ -232,7 +235,7 @@ pub(crate) struct ProbeCatalog {
     monitor: Option<Arc<Monitor>>,
     ram: Ram,
     link: std::sync::Weak<Mutex<Option<Link>>>,
-    speed_khz: Option<u32>,
+    connection: Option<diagnostics::ConnectionStats>,
     signals: Vec<ProbeEntry>,
 }
 
@@ -245,7 +248,7 @@ fn block_boot_write(binding: &mut Binding) {
 impl Session {
     /// SWD clock reported by the probe driver after connection.
     pub fn probe_speed_khz(&self) -> Option<u32> {
-        self.probe.as_ref()?.speed_khz
+        Some(self.probe.as_ref()?.connection.as_ref()?.speed_khz)
     }
 
     pub(crate) fn append_memory(
@@ -266,7 +269,7 @@ impl Session {
                 if id != monitor.expected {
                     return Err(Error::ArtifactMismatch);
                 }
-                if catalog.speed_khz.is_some() && live.is_none() {
+                if catalog.connection.is_some() && live.is_none() {
                     return Err(Error::IdentityUnavailable);
                 }
             }
@@ -724,7 +727,7 @@ impl ProbeMemory {
             monitor: identity.map(|id| Arc::new(Monitor::new(id))),
             ram: self.ram,
             link: Arc::downgrade(&link),
-            speed_khz: None,
+            connection: None,
             signals: Vec::new(),
         }));
         owner.session.append_memory(signals, false)?;
@@ -798,11 +801,20 @@ impl ProbeLayout {
         let mut probe = open()?;
         check()?;
         probe.select_protocol(WireProtocol::Swd).map_err(failed)?;
-        let speed_khz = speed_khz.configure(|khz| probe.set_speed(khz))?;
-        Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).speed_khz =
-            Some(speed_khz);
+        let requested = speed_khz;
+        let speed_khz = requested.configure(|khz| probe.set_speed(khz))?;
+        let backend = probe.get_name();
         check()?;
         let mut access = Link::attach(lease, probe, self.chip, self.port, mode)?;
+        Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).connection =
+            Some(diagnostics::ConnectionStats {
+                backend,
+                mode,
+                requested,
+                speed_khz,
+                batch_active: access.scatter,
+                reads: Arc::clone(&access.reads),
+            });
         if let Some(monitor) = self
             .owner
             .session

@@ -153,13 +153,18 @@ buffer sizes.
 ### Client API
 
 The client mirrors core methods including
-`Client::sessions` and `open`, `Session::discovery`, `read`, `read_many`,
+`Client::sessions` and `open`, `Session::discovery`, `probe_diagnostics`, `read`, `read_many`,
 `watch_with`, `write`, `write_checked`, `invoke` and `write_journal`,
 `Watch::poll` and `recv_timeout`. Events use the core types `WatchEvent`
 and `WriteEvent`. An error is the stable code and the message of the core
 error that the daemon saw, because the core error type has no public
 constructor. Keep I/O behind one small byte-frame transport so a WebSocket
 can replace the socket.
+
+For SWD sessions, `Session::probe_diagnostics` returns the owning daemon’s
+[driver and acquisition counters](probe-rs.md#probe-diagnostics). The request
+uses an open handle and observes all active sources on that session. It
+creates no watches and does not change any reader’s cursor.
 
 ## Writes, parameters and the journal
 

@@ -672,6 +672,12 @@ impl Conn {
                 drop(closed);
                 Ok(reply::Body::Done(pb::Done {}))
             }
+            B::Diagnostics(c) => self.session(c.handle).and_then(|session| {
+                let stats = session
+                    .probe_diagnostics()
+                    .ok_or_else(|| Error::invalid("diagnostics require a live SWD session"))?;
+                Ok(reply::Body::Diagnostics(convert::diagnostics(stats)))
+            }),
             B::Catalog(c) => self.session(c.handle).map(|session| {
                 reply::Body::Catalog(pb::Catalog {
                     capabilities: session

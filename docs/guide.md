@@ -374,6 +374,11 @@ verlet --chip STM32H723VG --probe <selector> --target bench \
   --f32 drive.speed:0x24000000:rad/s:100 attach
 ```
 
+With a watch running, use `verlet diagnostics --session <id>` to compare
+requested and effective rates. Add `--json` for scripts. Without a session,
+`verlet diagnostics` checks the local [driver build](probe-rs.md#probe-diagnostics)
+without opening USB.
+
 The service holds the probe until `verlet detach`. A direct command on the
 same probe reports `probe_busy` meanwhile. `attach` starts the service when
 none is running, and the service exits ten seconds after its last session

@@ -39,6 +39,7 @@ message Request {
     ReadMany read_many = 9;
     Watch watch = 10;
     Unwatch unwatch = 11;
+    GetDiagnostics diagnostics = 12;
   }
 }
 
@@ -109,6 +110,7 @@ message Open {
 
 message Close { uint64 handle = 1; }
 message GetCatalog { uint64 handle = 1; }
+message GetDiagnostics { uint64 handle = 1; }
 
 message Read {
   uint64 handle = 1;
@@ -152,10 +154,38 @@ message Reply {
     Catalog catalog = 7;
     Readings readings = 8;
     Watching watching = 9;
+    ProbeDiagnostics diagnostics = 10;
   }
 }
 
 message Done {}
+
+message ProbeDiagnostics {
+  string version = 1;
+  bool patched = 2;
+  bool batch_enabled = 3;
+  string backend = 4;
+  string mode = 5;
+  optional uint32 requested_khz = 6; // absent for auto
+  uint32 speed_khz = 7;
+  bool batch_active = 8;
+  ReadStats reads = 9; // absent until the first full second
+  uint64 read_errors = 10;
+  repeated SampleStats sources = 11;
+}
+
+message ReadStats {
+  uint64 bytes = 1;
+  uint64 busy_us = 2;
+}
+
+message SampleStats {
+  string capability = 1;
+  uint32 requested_hz = 2;
+  optional uint64 effective_hz = 3;
+  uint64 samples = 4;
+  uint64 missed = 5;
+}
 
 message Target {
   string id = 1;

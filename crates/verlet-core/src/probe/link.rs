@@ -1,6 +1,8 @@
 //! Both attachment strategies lend the same memory port to the reader.
 
-use std::sync::Mutex;
+use super::diagnostics::Reads;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use probe_rs::architecture::arm::{
     ArmDebugInterface, ArmError, FullyQualifiedApAddress, dp::DpAddress, memory::ArmMemoryInterface,
@@ -44,6 +46,7 @@ pub(super) struct Link {
     backend: Option<Backend>,
     port: FullyQualifiedApAddress,
     pub(super) scatter: bool,
+    pub(super) reads: Arc<Mutex<Reads>>,
     _lease: Lease,
     // FakeProbe ignores stores and panics for subword writes. Keep a sparse
     // image for that backend only, including across memory port reopens.
@@ -94,6 +97,7 @@ impl Link {
             backend: Some(backend),
             port: FullyQualifiedApAddress::v1_with_default_dp(ap),
             scatter,
+            reads: Arc::default(),
             _lease: lease,
             #[cfg(feature = "mock")]
             simulated,
@@ -112,6 +116,7 @@ impl MemoryDevice for Link {
         .map_err(read_error)?;
         Ok(Box::new(Port {
             memory,
+            reads: &self.reads,
             #[cfg(feature = "mock")]
             simulated: self.simulated.as_mut(),
             #[cfg(verlet_probe_batch)]
@@ -122,6 +127,7 @@ impl MemoryDevice for Link {
 
 /// A configured memory port that borrows its link.
 struct Port<'link> {
+    reads: &'link Mutex<Reads>,
     memory: Box<dyn ArmMemoryInterface + 'link>,
     #[cfg(verlet_probe_batch)]
     cmsis_dap: bool,
@@ -161,14 +167,18 @@ impl Memory for Port<'_> {
     }
 
     fn read(&mut self, address: u64, words: &mut [u32]) -> Result<(), SourceError> {
+        let start = Instant::now();
         #[cfg(verlet_probe_batch)]
-        if self.cmsis_dap && words.len() > 1 {
-            return self
-                .memory
+        let result = if self.cmsis_dap && words.len() > 1 {
+            self.memory
                 .read_independent_32(address, words)
-                .map_err(|e| transfer_error(e, true));
-        }
-        self.memory.read_32(address, words).map_err(read_error)?;
+                .map_err(|e| transfer_error(e, true))
+        } else {
+            self.memory.read_32(address, words).map_err(read_error)
+        };
+        #[cfg(not(verlet_probe_batch))]
+        let result = self.memory.read_32(address, words).map_err(read_error);
+        self.finish_read(start, words.len(), result)?;
         #[cfg(feature = "mock")]
         if let Some(image) = &self.simulated {
             for (i, value) in words.iter_mut().enumerate() {
@@ -189,9 +199,30 @@ impl Memory for Port<'_> {
             }
             return Ok(());
         }
-        self.memory
+        let start = Instant::now();
+        let result = self
+            .memory
             .read_scattered_32(words)
-            .map_err(|e| transfer_error(e, true))
+            .map_err(|e| transfer_error(e, true));
+        self.finish_read(start, words.len(), result)
+    }
+}
+
+impl Port<'_> {
+    fn finish_read(
+        &self,
+        start: Instant,
+        words: usize,
+        result: Result<(), SourceError>,
+    ) -> Result<(), SourceError> {
+        let end = Instant::now();
+        self.reads.lock().expect("probe counters poisoned").record(
+            start,
+            end,
+            words,
+            result.is_ok(),
+        );
+        result
     }
 }
 

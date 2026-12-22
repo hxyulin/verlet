@@ -43,7 +43,7 @@ probe-rs = { version = "=0.32.0", git = "https://github.com/hxyulin/probe-rs", r
 probe-rs-target = { version = "=0.32.0", git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3" }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verlet_probe_batch)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verlet_probe_batch)', 'cfg(verlet_probe_fork)'] }
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 

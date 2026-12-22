@@ -397,6 +397,30 @@ impl Shared {
             .expect("a target can only be handed off once");
     }
 
+    #[cfg(feature = "probe-rs")]
+    pub(crate) fn probe_sources(&self) -> Option<Vec<crate::probe::SampleStats>> {
+        let mut state = self.lock();
+        state.live.as_ref()?;
+        let now = std::time::Instant::now();
+        Some(
+            state
+                .subscriptions
+                .values_mut()
+                .filter_map(|active| {
+                    let sub = &mut active.history;
+                    if sub.readers == 0 || !sub.is_open() {
+                        return None;
+                    }
+                    Some(sub.samples.as_mut()?.snapshot(
+                        sub.entry.capability.id.clone(),
+                        sub.rate_hz,
+                        now,
+                    ))
+                })
+                .collect(),
+        )
+    }
+
     pub fn check_open(&self) -> Result<(), Error> {
         self.lock().live().map(|_| ())
     }
@@ -703,6 +727,14 @@ impl Shared {
             first_slot,
             state.history_capacity,
         );
+        #[cfg(feature = "probe-rs")]
+        let history = {
+            let mut history = history;
+            if matches!(state.live()?.plans[route.0], Plan::MemoryPoll(_)) {
+                history.samples = Some(crate::probe::Samples::default());
+            }
+            history
+        };
         let id = SubscriptionId(state.next_subscription);
         state.next_subscription = state
             .next_subscription

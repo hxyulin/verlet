@@ -648,6 +648,22 @@ impl Session {
             .map(|e| (&e.capability, e.bindings.as_slice()))
     }
 
+    /// Read passive probe diagnostics from the process holding the session.
+    ///
+    /// # Errors
+    /// Returns an error for non-SWD sessions or a failed service request.
+    pub fn probe_diagnostics(&self) -> Result<verlet_core::probe::ProbeDiagnostics, Error> {
+        let request = pb::GetDiagnostics {
+            handle: self.handle,
+        };
+        let reply::Body::Diagnostics(stats) =
+            self.inner.call(request::Body::Diagnostics(request))?
+        else {
+            return Err(Error::malformed());
+        };
+        convert::parse_diagnostics(stats)
+    }
+
     /// Read one observation.
     ///
     /// # Errors

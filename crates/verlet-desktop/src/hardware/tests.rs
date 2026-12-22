@@ -456,6 +456,29 @@ fn currents() -> Setup {
 }
 
 #[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn probe_diagnostics_toggle_keeps_the_watches_running() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = attached(currents(), Action::Plot(None), "diagnostics");
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
+    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.element("probe-details").unwrap().is_none());
+    assert!(ui.click("probe-diagnostics").unwrap());
+    let bounds = ui.element("probe-details").unwrap().unwrap().bounds;
+    assert!(
+        bounds.height > 70. && bounds.y + bounds.height <= 660.,
+        "{bounds:?}"
+    );
+    assert!(ui.click("probe-diagnostics").unwrap());
+    assert!(ui.element("probe-details").unwrap().is_none());
+    assert!(ui.read(|d| d.tabs[0].work.rows.iter().all(|r| r.running())));
+}
+
+#[test]
 fn bulk_plot_groups_units_and_reuses_rows_without_interrupting_recording() {
     let mut desk = attached(currents(), Action::Plot(None), "bulk");
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));

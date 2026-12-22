@@ -145,7 +145,27 @@ fn only_attach_starts_the_service() {
     let service = Service::idle();
     assert_eq!(service.sessions(), Vec::<Value>::new());
     assert_eq!(service.success(&["sessions"]), "");
+    let local: Value = serde_json::from_str(&service.success(&["diagnostics", "--json"])).unwrap();
+    assert_eq!(local["driver"]["version"], "0.32.0");
+    let driver = verlet_core::probe::ProbeDriver::current();
+    assert_eq!(local["driver"]["patched"], driver.patched);
+    assert_eq!(local["driver"]["batch_enabled"], driver.batch_enabled);
+    assert!(local.get("session").is_none());
+    assert!(
+        service
+            .success(&["diagnostics"])
+            .contains(if driver.patched {
+                "Verlet patch"
+            } else {
+                "upstream"
+            })
+    );
     let stale = "00000000-0000-4000-8000-000000000000-1";
+    service.error(
+        &["diagnostics", "--session", stale, "--json"],
+        1,
+        "unknown_session",
+    );
     service.error(
         &["read", "sim.speed", "--session", stale, "--json"],
         1,
@@ -171,6 +191,11 @@ fn only_attach_starts_the_service() {
     let attached: Value = serde_json::from_slice(&output.stdout).unwrap();
     let id = attached["session"].as_str().expect("session ID").to_owned();
     assert_eq!(attached["target"], "sim-1");
+    service.error(
+        &["diagnostics", "--session", &id, "--json"],
+        1,
+        "invalid_request",
+    );
     assert_eq!(attached["access"], "user");
     assert_eq!(attached["keep"], true);
 
@@ -400,6 +425,77 @@ fn an_swd_attach_is_shared_like_the_mock() {
     assert_eq!(attached["target"], "bench");
     assert_eq!(attached["transport"], "swd");
 
+    let mut watcher = service
+        .command(&[
+            "watch",
+            "drive.speed",
+            "--rate",
+            "100",
+            "--jsonl",
+            "--session",
+            &id,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = BufReader::new(watcher.stdout.take().unwrap());
+    let mut line = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        line.clear();
+        assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+        let row: Value = serde_json::from_str(&line).unwrap();
+        assert!(Instant::now() < deadline, "no complete diagnostics window");
+        if row["kind"] == "sample"
+            && row["sequence"].as_str().unwrap().parse::<u64>().unwrap() >= 110
+        {
+            break;
+        }
+    }
+    let stats: Value =
+        serde_json::from_str(&service.success(&["diagnostics", "--session", &id, "--json"]))
+            .unwrap();
+    let human = service.success(&["diagnostics", "--session", &id]);
+    watcher.kill().unwrap();
+    watcher.wait().unwrap();
+    assert_eq!(stats["session"], id);
+    assert_eq!(
+        stats["driver"]["patched"],
+        verlet_core::probe::ProbeDriver::current().patched
+    );
+    assert_eq!(stats["batch_active"], false);
+    assert_eq!(stats["mode"], "mem-ap");
+    assert_eq!(stats["speed_khz"], 4000);
+    assert_eq!(stats["requested_khz"], Value::Null);
+    assert_eq!(stats["read_errors"], "0");
+    assert!(
+        stats["payload_bytes_per_sec"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        stats["read_busy_us_per_sec"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            <= 1_000_000
+    );
+    assert_eq!(stats["sources"].as_array().unwrap().len(), 1);
+    let source = &stats["sources"][0];
+    assert_eq!(source["capability"], "drive.speed");
+    assert_eq!(source["requested_hz"], 100);
+    assert!(source["effective_hz"].as_u64().unwrap() > 0);
+    assert!(source["samples"].is_string() && source["missed"].is_string());
+    assert!(
+        human.contains("drive.speed") && human.contains("read busy"),
+        "{human}"
+    );
+
     // The service holds the probe, so a second attach cannot open it.
     service.error(
         &[&layout[..], &["attach", "--json"]].concat(),
@@ -486,6 +582,8 @@ fn the_service_commands_reject_options_they_cannot_honor() {
         &["--target", "sim-1", "read", "sim.speed", "--session", id],
         &["--chip", "STM32H723VG", "sessions"],
         &["--mock", "sessions"],
+        &["--chip", "STM32H723VG", "diagnostics"],
+        &["--mock", "diagnostics"],
         &["--mock", "detach", id],
         &["read", "sim.speed", "--session", "not-a-session"],
         // An SWD attach needs the same exact layout as a direct command.

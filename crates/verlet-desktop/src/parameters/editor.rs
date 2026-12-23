@@ -115,7 +115,7 @@ pub struct Row {
     pub draft: Vec<String>,
     task: Option<Task>,
     pub error: Option<String>,
-    /// The editor shows below the row. A draft outlives a closed editor.
+    /// The editor stays below the list. A draft outlives a closed editor.
     pub open: bool,
     /// Where Edit put focus. The first draft takes it once the read arrives,
     /// unless the user has moved on.
@@ -472,18 +472,11 @@ impl Desk {
         let Some(slot) = tab.work.ensure_signal(&at) else {
             return;
         };
-        let options = match tab.work.row(slot) {
-            Some(row) => row.options.clone(),
-            None if full => {
-                tab.error = Some(format!("Remove a row first (limit {})", crate::MAX_ROWS));
-                return;
-            }
-            None => verlet_core::WatchOptions {
-                rate_hz: tab.default_rate(),
-                binding: None,
-                clock: None,
-            },
-        };
+        if full && tab.work.row(slot).is_none() {
+            tab.error = Some(format!("Remove a row first (limit {})", crate::MAX_ROWS));
+            return;
+        }
+        let options = tab.parameter_schedule(Some(slot));
         tab.error = tab.work.watch(slot, options, true, &self.pump).err();
         if tab.error.is_none() {
             self.change_panels(|dock| dock.show(crate::docking::Panel::Analysis));

@@ -35,6 +35,14 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// A live session already supplies the probe and chip.
+    pub fn no_inputs(self) -> bool {
+        match self {
+            Self::Run | Self::Reset | Self::ResetHalt | Self::Inspect | Self::Faults => true,
+            Self::Flash | Self::Verify | Self::Register | Self::Backtrace | Self::Memory => false,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Flash => "Flash & run",

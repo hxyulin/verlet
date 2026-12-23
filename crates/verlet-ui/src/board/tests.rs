@@ -203,13 +203,13 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     for key in [
         "measure-trace",
         "analyze-trace",
-        "trace-color",
-        "solo",
-        "move-1",
+        "trace-style",
+        "trace-destinations",
         "remove-trace",
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
+    assert!(ui.click("trace-destinations").unwrap());
     ui.click("move-1").unwrap();
     ui.render().unwrap();
     assert_eq!(
@@ -265,4 +265,49 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     press(&mut ui, KeyboardKey::Space);
     assert_eq!(ui.read(|s| s.toggled), 1);
     assert_eq!(ui.render().unwrap().len(), 1000 * 700 * 4);
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and system fonts"]
+fn native_controls_rearrange_and_drag_recorded_traces() {
+    use rxui::{PointerEvent, TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let stage = Stage {
+        board: board(),
+        paused: 0,
+        toggled: 0,
+    };
+    let mut ui = TestUi::new(&graphics, [1100, 700], stage).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    assert!(ui.click("menu-2").unwrap());
+    assert!(ui.click("beside").unwrap());
+    ui.render().unwrap();
+    let bounds =
+        |ui: &mut TestUi<Stage>, key: &'static str| ui.element(key).unwrap().unwrap().bounds;
+    let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
+    assert!(a.x + a.width < b.x);
+    assert!(ui.element("column-divider-2").unwrap().is_some());
+    ui.resize([500, 700]);
+    ui.prepare().unwrap();
+    let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
+    assert!(a.y + a.height < b.y);
+    ui.resize([1100, 700]);
+    ui.prepare().unwrap();
+    let [from, to] = ["trace-2-1", "chart-1"].map(|key| {
+        let b = bounds(&mut ui, key);
+        [b.x + b.width * 0.5, b.y + b.height * 0.5]
+    });
+    ui.pointer(PointerEvent::Pressed(from)).unwrap();
+    ui.pointer(PointerEvent::Moved(to)).unwrap();
+    assert!(ui.element("trace-drop-preview").unwrap().is_some());
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert_eq!(
+        ui.read(|s| ids(&s.board)),
+        [(1, vec![(SPEED, Side::Left), (FLAG, Side::Right)])]
+    );
+    assert!(ui.click("undo-chart").unwrap());
+    assert!(ui.element("column-divider-2").unwrap().is_some());
+    assert!(ui.click("undo-chart").unwrap());
+    assert!(ui.element("row-divider-1").unwrap().is_some());
 }

@@ -642,6 +642,20 @@ impl Board {
     }
 }
 
+impl Setup {
+    /// What plotting the selected fields would add to a chart, by ID.
+    pub fn plot_sources(&self, w: &Workspace) -> Result<Vec<(String, Source)>, String> {
+        let request = self.request(Action::Plot(None))?;
+        let source = |(n, item): (usize, &Item)| {
+            let slot = w.signal_slot(&NodeRef::capability(item.id.clone()));
+            // An unused slot only has to differ from the others.
+            let source = item.source(slot.unwrap_or(usize::MAX - n));
+            (item.id.to_string(), source)
+        };
+        Ok(request.items.iter().enumerate().map(source).collect())
+    }
+}
+
 impl Request {
     fn signals(&self) -> Vec<ProbeEntry> {
         self.items.iter().map(|item| item.entry.clone()).collect()

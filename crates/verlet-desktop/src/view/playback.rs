@@ -134,6 +134,13 @@ impl Playback {
             if visible {
                 row = row.background(C::RowSelectedInactive);
             }
+            let row = verlet_ui::drag::draggable(
+                cx,
+                row,
+                &t.label,
+                verlet_ui::drag::Origin::Row,
+                move |app| Ok(app.playback().source(i)),
+            );
             list = list.child(rxui::tooltip(cx, row, t.detail()).key(format!("track-row-{i}")));
         }
         panel()

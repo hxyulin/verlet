@@ -68,7 +68,7 @@ impl Board<'_> {
             return None;
         };
         Some(
-            quiet("Trigger…")
+            verlet_ui::layout::trace::action("Trigger…", rxui::Icon::GIT_BRANCH)
                 .key("trigger-trace")
                 .disabled(!w.row(node).is_some_and(|r| r.running()))
                 .on_click(cx.listener(move |app, _, _| app.edit_trigger(node))),

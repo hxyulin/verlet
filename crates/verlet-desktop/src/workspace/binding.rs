@@ -384,8 +384,12 @@ impl Preview {
                 traces,
                 solo: None,
                 height: panel.height,
+                weight: u16::from(panel.height) * verlet_ui::layout::rows::UNIT,
+                beside: None,
             });
         }
+        let ids: Vec<_> = loaded.file.charts.iter().map(|p| p.id.as_str()).collect();
+        rows::load(&ids, &mut list, &loaded.file.extensions);
         let span = loaded.file.time_groups[0].span_us;
         doc.loaded = Some(loaded);
         let mut charts = Charts::restore(list, doc)?;

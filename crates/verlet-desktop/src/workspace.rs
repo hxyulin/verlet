@@ -7,6 +7,7 @@ mod connect;
 mod format;
 #[cfg(test)]
 mod hardware_tests;
+mod rows;
 mod storage;
 pub(crate) use storage::{read as read_toml, relative_hint, replace, resolve, save_copy};
 #[cfg(test)]
@@ -325,6 +326,8 @@ impl<'a> Active<'a> {
         }
         let mut extensions = original.map(|f| f.extensions.clone()).unwrap_or_default();
         doc.dock.save(&mut extensions)?;
+        let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
+        rows::save(&ids, charts.list(), &mut extensions)?;
         let file = File {
             version: if origin.hardware.is_some() {
                 4

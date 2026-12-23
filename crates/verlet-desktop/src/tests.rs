@@ -200,8 +200,8 @@ fn native_parameter_edits_are_local_until_apply() {
     assert!(ui.click("param-apply").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(gains), before);
-    // Nothing is left to discard, so the button closes the card.
-    assert!(ui.click("param-discard").unwrap());
+    assert!(ui.element("param-discard").unwrap().is_none());
+    assert!(ui.click("param-close").unwrap());
     assert!(ui.element("param-0-0").unwrap().is_none());
     panel(&mut ui, crate::docking::Panel::Browser);
     assert!(ui.element("param-edit").unwrap().is_some());
@@ -335,6 +335,7 @@ fn native_controls_and_charts() {
     assert!(ui.click("measure").unwrap());
     ui.click("undo-chart").unwrap();
     assert!(ui.click(format!("trace-1-{current}")).unwrap());
+    assert!(ui.click("trace-destinations").unwrap());
     assert!(ui.click("move-0").unwrap());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
     ui.click("undo-chart").unwrap();
@@ -733,6 +734,7 @@ fn native_controls_for_offline_replay() {
     assert!(ui.click("add-trace-1").unwrap());
     assert!(ui.click("place-1").unwrap());
     assert!(ui.click("trace-1-1").unwrap());
+    assert!(ui.click("trace-destinations").unwrap());
     assert!(ui.click("copy-0").unwrap());
     assert_eq!(ui.read(|d| d.media.files[0].charts.list().len()), 4);
     ui.click("undo-chart").unwrap();
@@ -1226,7 +1228,9 @@ pub(crate) mod browse;
 mod browser;
 mod mock_profile;
 mod peripherals;
+pub(crate) mod picker;
 mod readable;
+mod rows;
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
@@ -1450,6 +1454,7 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     let raw = desk.tabs[0].work.rows[0].node;
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
     let color = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].color;
     let checked = |ui: &mut TestUi<Desk>, name: &str| {
@@ -1460,6 +1465,9 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     };
     let before = ui.read(color);
     assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert!(ui.element("trace-color").unwrap().is_none());
+    frame(&mut ui, "trace-menu", [960, 660]);
+    assert!(ui.click("trace-style").unwrap());
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
         before.to_string()
@@ -1473,14 +1481,17 @@ fn native_trace_color_editor_validates_previews_and_applies() {
         note.text.unwrap_or_default().to_owned()
     };
     assert_eq!(note(&mut ui), "");
-    let rows_below = ui.element("solo").unwrap().unwrap().bounds;
+    let back_button = ui.element("trace-back").unwrap().unwrap().bounds;
     assert!(ui.click("trace-color").unwrap());
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("#12".into())).unwrap();
     assert_eq!(note(&mut ui), "Hex colors need 3 or 6 digits");
     let field = ui.semantics("trace-color").unwrap().unwrap();
     assert_eq!(field.description, Some("Hex colors need 3 or 6 digits"));
-    assert_eq!(ui.element("solo").unwrap().unwrap().bounds, rows_below);
+    assert_eq!(
+        ui.element("trace-back").unwrap().unwrap().bounds,
+        back_button
+    );
     frame(&mut ui, "trace-color-rejected", [960, 660]);
     ui.text_input(Submit).unwrap();
     ui.click("set-trace-color").unwrap();
@@ -1496,6 +1507,8 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     assert!(ui.element("trace-color").unwrap().is_none());
     ui.render().unwrap();
     assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert!(ui.element("trace-color").unwrap().is_none());
+    assert!(ui.click("trace-style").unwrap());
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
         "#336699"
@@ -1508,9 +1521,18 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     ui.text_input(SelectAll).unwrap();
     ui.text_input(Insert("rgb(255 136 0)".into())).unwrap();
     assert_eq!(note(&mut ui), "#ff8800");
+    assert!(ui.click("rename-input").unwrap());
+    ui.text_input(Insert("Speed".into())).unwrap();
     assert!(ui.click("set-trace-color").unwrap());
     assert_eq!(ui.read(color), TraceColor::rgb([255, 136, 0]));
+    let title = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].label.clone();
+    assert_eq!(ui.read(title), "Speed");
+    assert!(ui.click("undo-chart").unwrap());
+    assert_eq!(ui.read(color), custom);
+    assert!(ui.read(title).is_empty());
     assert!(ui.click(format!("trace-1-{raw}")).unwrap());
+    assert!(ui.element("trace-color").unwrap().is_none());
+    assert!(ui.click("trace-style").unwrap());
     assert!(ui.click("color-pink").unwrap());
     assert_eq!(ui.read(color), TraceColor::palette(4));
     ui.render().unwrap();

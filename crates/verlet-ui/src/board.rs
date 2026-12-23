@@ -9,7 +9,7 @@ mod menus;
 use crate::{
     Side, chart,
     history::{Event, History},
-    layout::{Chart, ChartId, Edit, Layout, SignalId, Source, Trace},
+    layout::{Chart, ChartId, Edit, Layout, SignalId, Source, Trace, view as tiles},
     measure::{Focus, Selection},
     plot::{Plot, Series, Window, held, nearest, visible},
     style::{self, grow, heading, line, mono, panel, quiet, rule, small, spacer},
@@ -45,7 +45,7 @@ pub trait Host: Sized + 'static {
 pub enum Menu {
     Add(Option<ChartId>),
     Chart(ChartId),
-    Trace(ChartId, SignalId),
+    Trace(ChartId, SignalId, crate::layout::trace::Page),
 }
 
 #[derive(Clone, Copy)]
@@ -55,10 +55,51 @@ struct Viewport {
     playhead: Option<u64>,
 }
 
+impl<V: Host> tiles::Host for V {
+    fn moving(&mut self) -> Option<&mut Option<tiles::Moving>> {
+        self.board().map(|b| &mut b.moving)
+    }
+
+    fn resize(&mut self, step: crate::layout::rows::Resize) {
+        if let Some(board) = self.board()
+            && let Some(before) = board.resizing.apply(&mut board.layout, step)
+        {
+            board.remember(before);
+        }
+    }
+
+    fn trace_inputs(&mut self) -> Option<(&mut String, &mut String)> {
+        let board = self.board()?;
+        Some((&mut board.input, &mut board.color_input))
+    }
+
+    fn arrange(&mut self, edit: Edit) {
+        if let Some(board) = self.board() {
+            let _ = board.edit(edit);
+        }
+    }
+}
+
+impl<V: Host> crate::drag::Host for V {
+    fn trace_drag(&mut self) -> Option<&mut crate::drag::TraceDrag> {
+        self.board().map(|b| &mut b.trace_drag)
+    }
+
+    fn drop_trace(&mut self, edit: Edit) {
+        if let Some(board) = self.board() {
+            let _ = board.edit(edit);
+        }
+    }
+}
+
 pub struct Board {
+    trace_drag: crate::drag::TraceDrag,
+    moving: Option<tiles::Moving>,
+    stack: rxui::ScrollHandle,
     tracks: Rc<Tracks>,
     layout: Layout,
     history: VecDeque<Layout>,
+    resizing: crate::layout::rows::Resizing<()>,
     next_id: usize,
     /// Recorder elapsed time of the playhead. The host sets it while it
     /// draws each frame.
@@ -82,7 +123,11 @@ impl Board {
         let mut board = Self {
             tracks,
             layout: Layout::default(),
+            trace_drag: Default::default(),
+            moving: None,
+            stack: rxui::ScrollHandle::new(),
             history: VecDeque::new(),
+            resizing: Default::default(),
             next_id: 0,
             position: Cell::new(0),
             span,
@@ -163,6 +208,7 @@ impl Board {
     /// Apply one edit as one undo step. A rejected edit changes nothing
     /// and reports why above the charts.
     pub fn edit(&mut self, edit: Edit) -> Result<(), String> {
+        self.finish_resize();
         let before = self.layout.clone();
         let result = self
             .layout
@@ -175,10 +221,7 @@ impl Board {
             return Err(error.into());
         }
         if before != self.layout {
-            if self.history.len() == UNDO {
-                self.history.pop_front();
-            }
-            self.history.push_back(before);
+            self.remember(before);
             self.check_focus();
             self.release_hidden();
         }
@@ -186,11 +229,26 @@ impl Board {
         Ok(())
     }
 
+    fn remember(&mut self, before: Layout) {
+        if self.history.len() == UNDO {
+            self.history.pop_front();
+        }
+        self.history.push_back(before);
+    }
+
+    fn finish_resize(&mut self) {
+        if let Some(before) = self.resizing.finish(&self.layout) {
+            self.remember(before);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.history.iter().any(|layout| layout != &self.layout)
+        self.resizing.changed(&self.layout)
+            || self.history.iter().any(|layout| layout != &self.layout)
     }
 
     pub fn undo(&mut self) {
+        self.finish_resize();
         while let Some(layout) = self.history.pop_back() {
             if self.layout == layout {
                 continue;
@@ -396,10 +454,13 @@ impl Board {
                     cx,
                     &anchor,
                     Menu::Add(None),
-                    quiet("+ Chart")
-                        .padding_x(5.)
-                        .flex_shrink(0.)
-                        .key("add-chart"),
+                    self.trace_drag.add_button(
+                        cx.cx,
+                        quiet("+ Chart")
+                            .padding_x(5.)
+                            .flex_shrink(0.)
+                            .key("add-chart"),
+                    ),
                 ),
             );
         let mut root = panel().background(C::Background).child(toolbar);
@@ -422,22 +483,46 @@ impl Board {
                 .key("chart-stack")
                 .fill_width()
                 .scroll_y()
-                .gap(8.)
+                .scroll_handle(self.stack.clone())
                 .padding_x(12.)
                 .padding_y(4.),
         );
         if self.layout.charts.is_empty() {
-            stack = stack
+            stack = self
+                .trace_drag
+                .new_chart(cx.cx, stack)
                 .justify_content(JustifyContent::CENTER)
                 .child(heading("No charts"))
-                .child(small("Choose + Chart or plot a signal from the browser."));
+                .child(small("Drag a signal here or choose + Chart."));
         }
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
-        for c in self.shown() {
-            let view = self.viewport(c.clock);
-            stack = stack.child(self.chart(cx, c, view, right, shared.is_none(), &anchor));
-        }
-        root = root.child(stack);
+        let rows = if self.maximized().is_some() {
+            self.shown().map(std::slice::from_ref).collect()
+        } else {
+            self.layout.rows()
+        };
+        let pieces = self
+            .shown()
+            .map(|c| {
+                self.chart(
+                    cx,
+                    c,
+                    self.viewport(c.clock),
+                    right,
+                    shared.is_none(),
+                    &anchor,
+                )
+            })
+            .collect();
+        let space = self
+            .stack
+            .state(cx.cx)
+            .map(|s| [s.viewport[0] - 24., s.viewport[1] - 8.]);
+        stack = stack.children(tiles::arrange(cx.cx, &rows, pieces, space));
+        root = root
+            .child(stack)
+            .children(self.trace_drag.cursor(&self.layout.charts))
+            .children(self.moving.and_then(|m| m.cursor(&self.layout.charts)));
         if let Some(menu) = self.menu {
             root = root.child(self.popup(cx, anchor, menu));
         }
@@ -455,7 +540,7 @@ impl Board {
         right: bool,
         tag: bool,
         anchor: &AnchorHandle,
-    ) -> Element {
+    ) -> tiles::Piece {
         let theme = cx.theme();
         let (id, clock, window) = (c.id, c.clock, view.window);
         let hover = self.cursor.filter(|(d, _)| *d == clock).map(|(_, x)| x);
@@ -510,8 +595,14 @@ impl Board {
                         }
                     }))
             } else {
-                self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
+                self.trigger(
+                    cx,
+                    anchor,
+                    Menu::Trace(id, signal, crate::layout::trace::Page::Actions),
+                    name_button,
+                )
             };
+            let name_button = crate::drag::legend(cx.cx, name_button, c, t, name);
             let mut entry = line().gap(2.).height(24.).flex_shrink(0.).child(
                 style::swatch(
                     22.,
@@ -589,12 +680,14 @@ impl Board {
             .height(36.)
             .flex_basis(if dual { 426. } else { 350. })
             .flex_grow(1.)
-            .child(
+            .child(tiles::title(
+                cx.cx,
+                id,
                 heading(chart_name.clone())
                     .font_size(17.)
                     .max_width(148.)
                     .text_overflow(TextOverflow::Ellipsis),
-            );
+            ));
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, plot.left), (Side::Right, plot.right)] {
             if let Some(trace) = c.axis(side) {
@@ -686,9 +779,7 @@ impl Board {
         let extra = if offsets.is_empty() { 0. } else { 18. };
         let mut chart = column()
             .fill_width()
-            .flex_grow(f32::from(c.height))
-            .flex_basis(0.)
-            .min_height(146. + extra + 44. * f32::from(c.height - 1))
+            .min_height(0.)
             .gap(3.)
             .key(format!("group-{}", id.0))
             .child(header);
@@ -702,8 +793,17 @@ impl Board {
         let chart = chart.child(body).child(chart::ticks(window));
         // The footer depends on pins and trace count, never on the pointer,
         // so hovering cannot change the height of a chart.
+        let piece = |element: Element, content: f32| tiles::Piece {
+            element: self.trace_drag.chart(
+                cx.cx,
+                id,
+                element.children(tiles::zones(cx.cx, self.moving, &self.layout, id)),
+            ),
+            base: 0.,
+            content: content + extra,
+        };
         if pins.is_none() && compact {
-            return chart;
+            return piece(chart, 146.);
         }
         let mut footer = line()
             .height(26.)
@@ -719,9 +819,7 @@ impl Board {
         if !compact && let Some(x) = hover {
             footer = footer.child(mono(format!("{} µs", window.at(x))));
         }
-        chart
-            .min_height(172. + extra + 44. * f32::from(c.height - 1))
-            .child(footer)
+        piece(chart.child(footer), 172.)
     }
 
     fn interact<V: Host>(

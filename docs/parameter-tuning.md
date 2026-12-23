@@ -119,13 +119,16 @@ offsets, type overrides and overlapping writable ranges are unsupported.
    plant starts from rest every 1.5 seconds.
 2. Choose **Edit in Tuning** to read the gains. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
    pressing Enter, moving focus and undoing a text edit leave the controller
-   alone. **Discard** drops the draft.
+   alone. The editor stays below the list. **×** closes it and keeps
+   the draft. An amber dot marks rows with unsent changes. **Discard**
+   drops the current draft.
 3. Choose **Write to target**. Verlet sends one complete record. **Verified** means
    the target acknowledged it and a fresh read matched both gains. Watch
    the next complete step to see the change in overshoot, or
    [pin a trial](#compare-with-a-pinned-trial) first to measure it.
-4. **Restore** stages the entire configuration from before the
-   last acknowledged write. Review both fields and write again to send it.
+4. After a successful write, **Restore** stages the previous configuration.
+   If you started another edit, choose **Discard** first to reveal **Restore**.
+   Review both fields and write again to send them.
 
 Select other rows, filter or search without losing edits. A row with a
 draft shows the number of edited fields. Search by

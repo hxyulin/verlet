@@ -28,6 +28,7 @@ mod updates;
 use session::{Session, SessionId};
 mod can;
 mod console;
+mod files;
 mod sharing;
 mod states;
 mod tasks;
@@ -119,6 +120,7 @@ struct Tab {
     parameters: parameters::Panel,
     symbols: Option<hardware::Setup>,
     show_symbols: bool,
+    routes_for: Option<NodeRef>,
     show_diagnostics: bool,
     work: Workspace,
     connected: bool,
@@ -134,6 +136,8 @@ struct Tab {
     reading: Option<String>,
     read_task: Option<Task>,
     error: Option<String>,
+    /// The open menu of chart destinations.
+    picker: Option<view::Picker>,
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
     console: Option<console::Console>,
@@ -175,6 +179,7 @@ impl Tab {
             parameters: parameters::Panel::new(&work.session),
             symbols: None,
             show_symbols: false,
+            routes_for: None,
             show_diagnostics: false,
             browse: browse::Browse::new(&work),
             work,
@@ -189,6 +194,7 @@ impl Tab {
             reading: None,
             read_task: None,
             error: None,
+            picker: None,
             tasks: None,
             console,
             tree_focus: FocusHandle::new(),
@@ -261,6 +267,7 @@ impl Tab {
     /// Points the details at the selected row. Selecting a scalar gives it a
     /// slot. Other rows have none. This never asks the target.
     fn follow_selection(&mut self) {
+        self.routes_for = None;
         let slot = self
             .browse
             .subject(&self.work)
@@ -276,11 +283,28 @@ impl Tab {
         self.read_task = None;
         self.reading = None;
         self.error = None;
+        self.picker = None;
         let row = index.and_then(|i| self.work.row(i));
         self.rate = row
             .map_or(self.default_rate(), |r| r.options.rate_hz)
             .to_string();
         self.route = row.and_then(|r| r.options.binding.clone());
+    }
+
+    /// The schedule that the Browser's rate and binding ask for.
+    fn requested(&self, index: Index) -> Result<WatchOptions, String> {
+        Ok(WatchOptions {
+            rate_hz: self
+                .rate
+                .parse()
+                .map_err(|_| "Enter an integer rate in Hz".to_string())?,
+            binding: self.route.clone(),
+            clock: self
+                .work
+                .row(index)
+                .filter(|r| r.options.binding == self.route)
+                .and_then(|r| r.options.clock),
+        })
     }
 
     fn default_rate(&self) -> u32 {
@@ -312,6 +336,7 @@ impl Tab {
 struct Desk {
     /// The width of the window, from an element that spans it.
     window: ScrollHandle,
+    file_hover: bool,
     /// Holds focus until the panel that takes it is on screen.
     landing: FocusHandle,
     /// Focus goes from the landing to the Browser's search, not to a draft.
@@ -357,6 +382,7 @@ impl Desk {
             .collect();
         Ok(Self {
             window: ScrollHandle::new(),
+            file_hover: false,
             landing: FocusHandle::new(),
             finding: false,
             menu: None,
@@ -447,6 +473,16 @@ impl Desk {
     }
 
     fn watch(&mut self, index: Index, plot: bool) {
+        let options = self.active().requested(index);
+        self.watch_with_options(index, plot, options);
+    }
+
+    fn watch_with_options(
+        &mut self,
+        index: Index,
+        plot: bool,
+        options: Result<WatchOptions, String>,
+    ) {
         // The session bar shows this error first. It would hide a new one.
         self.error = None;
         let available = self.count() < MAX_ROWS;
@@ -456,20 +492,7 @@ impl Desk {
             if !available && tab.work.row(index).is_none() {
                 return Err(format!("Remove a row first (limit {MAX_ROWS})"));
             }
-            let rate = tab
-                .rate
-                .parse()
-                .map_err(|_| "Enter an integer rate in Hz".to_string())?;
-            let options = WatchOptions {
-                rate_hz: rate,
-                binding: tab.route.clone(),
-                clock: tab
-                    .work
-                    .row(index)
-                    .filter(|r| r.options.binding == tab.route)
-                    .and_then(|r| r.options.clock),
-            };
-            tab.work.watch(index, options, plot, &self.pump)
+            tab.work.watch(index, options?, plot, &self.pump)
         })();
         if result.is_ok() && plot {
             tab.work.charts.document.dock.show(docking::Panel::Analysis);
@@ -690,7 +713,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = model.clone();
     let closing = model.clone();
     let quitting = model.clone();
+    let drops = model.clone();
     let app = Application::new()
+        .file_drop(move |_, event, cx| {
+            if let Some(root) = drops.borrow().as_ref() {
+                root.update(cx, |desk, cx| desk.file_drop(event, cx));
+            }
+        })
         .close_requested(move |_, cx| {
             closing
                 .borrow()

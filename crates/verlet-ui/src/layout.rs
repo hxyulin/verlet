@@ -1,6 +1,12 @@
 //! Which traces each chart of a tab shows, and the edits that change it.
 //! Raw signals address the host's discovery tree or file catalog. A layout
 //! holds no readers or samples, so a host can keep old ones for undo.
+pub mod rows;
+pub mod trace;
+pub mod view;
+
+pub use rows::Edge;
+
 use crate::{
     Side,
     color::{Kind as ColorKind, NAMES as COLOR_NAMES, TraceColor},
@@ -94,7 +100,13 @@ pub struct Chart {
     pub clock: ClockSource,
     pub traces: Vec<Trace>,
     pub solo: Option<SignalId>,
+    /// Row height in four coarse steps. It follows `weight`.
     pub height: u8,
+    /// Row height relative to the other rows, in thousandths.
+    pub weight: u16,
+    /// This chart is right of the one before it. The value is that chart's
+    /// share of the row width, in thousandths.
+    pub beside: Option<u16>,
 }
 
 impl Chart {
@@ -165,12 +177,18 @@ pub enum Edit {
     Visibility(ChartId, SignalId, bool),
     Solo(ChartId, SignalId),
     Color(ChartId, SignalId, TraceColor),
+    /// One Apply and one undo for both fields in the style editor.
+    Style(ChartId, SignalId, String, TraceColor),
     Pin(ChartId, SignalId, Metric),
     Remove(ChartId, SignalId),
     Duplicate(ChartId),
     Reorder(ChartId, isize),
     Resize(ChartId, u8),
     Maximize(ChartId),
+    /// Put the first chart at an edge of the second.
+    Arrange(ChartId, ChartId, Edge),
+    /// Equal heights for all rows, or equal widths for this chart's pair.
+    Equalize(Option<ChartId>),
     Close(ChartId),
 }
 
@@ -204,7 +222,7 @@ impl<P> Layout<P> {
     }
 
     pub fn prune(&mut self) {
-        self.charts.retain(|c| !c.traces.is_empty());
+        self.retain(|c| !c.traces.is_empty());
         if !self.charts.iter().any(|c| Some(c.id) == self.maximized) {
             self.maximized = None;
         }
@@ -240,6 +258,8 @@ impl<P> Layout<P> {
             title: String::new(),
             clock: source.clock,
             height: 1,
+            weight: rows::UNIT,
+            beside: None,
             solo: None,
             traces: vec![Trace::new(source, original, Side::Left)],
         });
@@ -352,29 +372,31 @@ impl<P> Layout<P> {
                 }
             }
             Color(c, id, color) => self.trace(c, id)?.color = color,
+            Style(c, id, name, color) => {
+                let t = self.trace(c, id)?;
+                t.label = name.trim().chars().take(80).collect();
+                t.color = color;
+            }
             Remove(c, id) => self.chart(c)?.remove(id),
             Duplicate(id) => {
                 let mut copy = self.chart(id)?.clone();
                 *next_id += 1;
                 copy.id = ChartId(*next_id);
+                copy.beside = None;
                 self.maximized = None;
                 self.charts.push(copy);
             }
-            Reorder(id, delta) => {
-                let i = self
-                    .charts
-                    .iter()
-                    .position(|c| c.id == id)
-                    .ok_or("Chart removed")?;
-                let j = i.saturating_add_signed(delta).min(self.charts.len() - 1);
-                self.charts.swap(i, j);
+            Reorder(id, delta) => self.reorder(id, delta)?,
+            Resize(id, height) => {
+                self.set_row_weight(id, u16::from(height.clamp(1, 4)) * rows::UNIT)?
             }
-            Resize(id, height) => self.chart(id)?.height = height.clamp(1, 4),
+            Arrange(id, target, edge) => self.arrange(id, target, edge)?,
+            Equalize(pair) => self.equalize(pair)?,
             Maximize(id) => {
                 self.chart(id)?;
                 self.maximized = (self.maximized != Some(id)).then_some(id);
             }
-            Close(id) => self.charts.retain(|c| c.id != id),
+            Close(id) => self.retain(|c| c.id != id),
         }
         self.prune();
         Ok(())

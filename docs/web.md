@@ -83,9 +83,15 @@ signals open plotted. Signals with one unit share a chart.
   signal joins the axis that already has its unit. A different or unknown
   unit takes the right axis. A chart whose two axes are in use rejects a
   third unit.
-- Click a trace in a chart's legend to rename, measure or analyze it, set
-  its color, solo it, move or copy it to another chart, or remove it.
-  Click its swatch to hide it.
+- Drag a recorded signal onto a plot to preview its axis and add it.
+  Drag a legend name to another plot to move it. Hold Alt (Option on
+  macOS) or Control to copy it.
+- Drag a chart title above, below or beside another chart. A pair stacks
+  when space is tight. Drag a divider to resize or double-click it to
+  equalize. Double-click the title to maximize or restore.
+- Click a legend name to measure, analyze, solo, move, copy or remove a
+  trace. Click the pencil to change its name and color. Click the swatch
+  in the legend to hide it.
 - The chart menu renames, maximizes, duplicates, reorders, resizes and
   removes a chart.
 - The arrow in the toolbar undoes the last chart edit, up to 64 steps.

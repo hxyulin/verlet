@@ -52,7 +52,7 @@ fn profile() -> String {
 }
 
 /// Three charts: the wheel, its current and the gain that shapes both.
-fn chassis() -> Desk {
+pub(super) fn chassis() -> Desk {
     let runtime = Arc::new(Runtime::new());
     let target = verlet_core::mock_profile::target(&profile()).unwrap();
     let session = super::browse::open(&runtime, target);
@@ -96,7 +96,7 @@ fn index(ui: &mut TestUi<Desk>, id: &str) -> usize {
     })
 }
 
-fn click(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) {
+pub(super) fn click(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) {
     let key = key.into();
     assert!(ui.click(key.clone()).unwrap(), "{key:?}");
     finish(ui);
@@ -147,7 +147,21 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
         assert_eq!(visible(&mut ui, Panel::Browser), size == WIDE);
         assert!(visible(&mut ui, Panel::Tuning));
         let to = if size == WIDE { "1.6" } else { "1.8" };
+        let first = ui.element("tune-0").unwrap().unwrap().bounds;
         let kp = draft(&mut ui, "tuning.drive.kp", to);
+        let row = ui.element("tune-0").unwrap().unwrap().bounds;
+        let editor = ui.element("param-card").unwrap().unwrap().bounds;
+        let pane = ui.element("tuning").unwrap().unwrap().bounds;
+        assert_eq!(row.y, first.y);
+        assert!(row.y + row.height <= editor.y);
+        assert!((editor.y + editor.height - pane.y - pane.height).abs() <= 1.);
+        for key in ["param-refresh", "param-discard", "param-apply"] {
+            let b = ui.element(key).unwrap().unwrap().bounds;
+            assert!(
+                b.x >= editor.x && b.x + b.width <= editor.x + editor.width,
+                "{key}: {b:?}"
+            );
+        }
         let before = active(&mut ui, kp);
         assert_eq!(label(&mut ui, "param-apply"), "Write to target");
         if size == WIDE {
@@ -158,6 +172,11 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
             });
             assert!(ui.element("param-apply").unwrap().is_some());
         }
+        click(&mut ui, "parameter-sets");
+        let pane = ui.element("sets-page").unwrap().unwrap().bounds;
+        let close = ui.element("sets-close").unwrap().unwrap().bounds;
+        assert!(close.x >= pane.x && close.x + close.width <= pane.x + pane.width);
+        click(&mut ui, "sets-close");
         frame(&mut ui, "tuning-draft", size);
         assert_eq!(active(&mut ui, kp), before);
         click(&mut ui, "param-apply");
@@ -495,4 +514,213 @@ fn native_dialogs_share_the_edges_of_their_columns() {
     same(span(&mut ui, "board-tool")[0], chip[0]);
     click(&mut ui, "transport-serial");
     frame(&mut ui, "connect-serial", NARROW);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_drag_signals_and_traces_between_plots() {
+    use rxui::{Modifiers, PointerButton, PointerEvent};
+
+    let mut ui = window(chassis());
+    ui.resize(WIDE);
+    ui.render().unwrap();
+    ui.render().unwrap();
+    let before = ui.read(|d| d.tabs[0].work.rows.len());
+    let target = ui.read(|d| {
+        let w = &d.tabs[0].work;
+        w.signal_slot(&NodeRef::capability("drive.rr.target".parse().unwrap()))
+            .unwrap()
+    });
+    let drag = |ui: &mut TestUi<Desk>, key: rxui::Key, chart: usize, copy: bool, cancel: bool| {
+        let b = ui.element(key.clone()).unwrap().unwrap().bounds;
+        ui.pointer(PointerEvent::Pressed([
+            b.x + b.width * 0.5,
+            b.y + b.height * 0.5,
+        ]))
+        .unwrap();
+        ui.render().unwrap();
+        let dest = ui
+            .element(format!("chart-{chart}"))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let position = [dest.x + dest.width * 0.5, dest.y + dest.height * 0.5];
+        let modifiers = Modifiers {
+            alt: copy,
+            ..Default::default()
+        };
+        ui.pointer(PointerEvent::Motion {
+            position,
+            modifiers,
+        })
+        .unwrap();
+        ui.render().unwrap();
+        let hint = ui
+            .semantics("trace-drop-preview")
+            .unwrap()
+            .unwrap_or_else(|| panic!("no preview for {key:?}"))
+            .label
+            .unwrap()
+            .to_owned();
+        if cancel {
+            ui.pointer(PointerEvent::Cancelled).unwrap();
+        } else {
+            ui.pointer(PointerEvent::Up {
+                position,
+                modifiers,
+                button: PointerButton::Primary,
+            })
+            .unwrap();
+        }
+        ui.render().unwrap();
+        assert!(ui.element("trace-drop-preview").unwrap().is_none());
+        hint
+    };
+    let watch = format!("inspect-{target}");
+    let trace = format!("trace-1-{target}");
+    assert!(drag(&mut ui, watch.into(), 1, false, false).contains("left"));
+    assert!(ui.element(trace.clone()).unwrap().is_some());
+    assert!(drag(&mut ui, trace.clone().into(), 2, true, false).contains("Copy to right"));
+    assert!(ui.element(trace.clone()).unwrap().is_some());
+    assert!(ui.element(format!("trace-2-{target}")).unwrap().is_some());
+    assert!(drag(&mut ui, trace.clone().into(), 3, false, false).contains("Move to right"));
+    assert!(ui.element(trace.clone()).unwrap().is_none());
+    click(&mut ui, "undo-chart");
+    assert!(ui.element(trace).unwrap().is_some());
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), before);
+
+    // A browser drag starts a reader only on a compatible drop.
+    let limit = crate::browse::key(&NodeRef::capability("tuning.drive.limit".parse().unwrap()));
+    assert!(drag(&mut ui, limit.clone(), 1, false, true).contains("right"));
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), before);
+    drag(&mut ui, limit, 1, false, false);
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), before + 1);
+    let kd = crate::browse::key(&NodeRef::capability("tuning.steering.kd".parse().unwrap()));
+    assert_eq!(drag(&mut ui, kd, 1, false, false), "Both axes in use");
+    assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), before + 1);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_drag_browser_fields_to_empty_watches_and_charts() {
+    use rxui::PointerEvent;
+    let mut desk = demo_desk();
+    let w = &mut desk.active().work;
+    let speed = crate::browse::key(&w.nodes[w.rows[0].node].at);
+    let current = crate::browse::key(&w.nodes[w.rows[1].node].at);
+    while let Some(row) = w.rows.last() {
+        w.remove(row.node);
+    }
+    let mut ui = window(desk);
+    let counts = |ui: &mut TestUi<Desk>| {
+        ui.read(|d| {
+            let w = &d.tabs[0].work;
+            (w.rows.len(), w.charts.list().len())
+        })
+    };
+    let drag = |ui: &mut TestUi<Desk>, from: rxui::Key, to: &'static str, hint: &str| {
+        let b = ui.element(from).unwrap().unwrap().bounds;
+        let start = [b.x + 72., b.y + b.height / 2.];
+        let b = ui.element(to).unwrap().unwrap().bounds;
+        let end = [b.x + b.width / 2., b.y + b.height / 2.];
+        ui.pointer(PointerEvent::Pressed(start)).unwrap();
+        ui.pointer(PointerEvent::Moved([start[0] + 3., start[1]]))
+            .unwrap();
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+        ui.pointer(PointerEvent::Moved([start[0] + 16., start[1]]))
+            .unwrap();
+        assert!(ui.element("drag-cursor").unwrap().is_some());
+        for p in [[end[0] - 4., end[1]], end] {
+            ui.pointer(PointerEvent::Moved(p)).unwrap();
+            ui.render().unwrap();
+            let preview = ui
+                .semantics("trace-drop-preview")
+                .unwrap()
+                .unwrap_or_else(|| panic!("no preview over {to}"));
+            assert_eq!(preview.label, Some(hint));
+        }
+        if hint != "Already watching" {
+            frame(ui, to, [1180, 780]);
+        }
+        ui.pointer(PointerEvent::Released(end)).unwrap();
+        ui.render().unwrap();
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+    };
+    assert_eq!(counts(&mut ui), (0, 0));
+    drag(&mut ui, current.clone(), "watch-drop", "Add to Watches");
+    assert_eq!(counts(&mut ui), (1, 0));
+    drag(&mut ui, current.clone(), "watch-drop", "Already watching");
+    assert_eq!(counts(&mut ui), (1, 0));
+    drag(&mut ui, current, "chart-stack", "New chart");
+    assert_eq!(counts(&mut ui), (1, 1));
+    drag(&mut ui, speed, "add-chart", "New chart");
+    assert_eq!(counts(&mut ui), (2, 2));
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_file_drop_routes_to_the_open_screen() {
+    use crate::hardware::{ConnectionPage, Setup, tools::Tool};
+    use rxui::FileDropEvent::{Cancelled, Dropped, Hovered};
+    let dir = tempfile::tempdir().unwrap();
+    let elf = dir.path().join("firmware");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../verlet-core/tests/fixtures/elf/app.elf"
+        ),
+        &elf,
+    )
+    .unwrap();
+    let capture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/pi-gain-step.mcap");
+    let mut ui = window(demo_desk());
+    let send = |ui: &mut TestUi<Desk>, event| {
+        let root = ui.entity().clone();
+        ui.runtime()
+            .update(|cx| root.update(cx, |desk, cx| desk.file_drop(&event, cx)));
+        finish(ui);
+        ui.render().unwrap();
+    };
+    send(&mut ui, Hovered(capture.clone()));
+    assert!(ui.element("file-drop-hint").unwrap().is_some());
+    send(&mut ui, Cancelled);
+    assert!(ui.element("file-drop-hint").unwrap().is_none());
+    send(&mut ui, Dropped(capture.clone()));
+    assert_eq!(ui.read(|d| d.media.selected), Some(0));
+    assert_eq!(ui.read(|d| d.tabs.len()), 1);
+
+    update(&mut ui, |d| {
+        d.setup = Some(Setup::for_connection(ConnectionPage::Swd))
+    });
+    send(&mut ui, Hovered(elf.clone()));
+    assert!(ui.element("file-drop-hint").unwrap().is_some());
+    send(&mut ui, Dropped(elf.clone()));
+    assert!(ui.element("file-drop-hint").unwrap().is_none());
+    let check_image = |ui: &mut TestUi<Desk>| {
+        ui.read(|d| {
+            let setup = d.setup.as_ref().unwrap();
+            assert_eq!(setup.image.as_ref().unwrap().path, elf);
+            assert!(!setup.scanned && setup.tools.editing());
+        })
+    };
+    check_image(&mut ui);
+    // A bad ELF leaves the selected image and replay alone.
+    send(&mut ui, Dropped(capture));
+    check_image(&mut ui);
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
+    assert_eq!(ui.read(|d| d.media.files.len()), 1);
+
+    update(&mut ui, |d| {
+        let mut setup = Setup::for_connection(ConnectionPage::Tools);
+        setup.tools.tool = Tool::Reset;
+        d.setup = Some(setup);
+    });
+    send(&mut ui, Dropped(elf.clone()));
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().image.is_none()));
+    update(&mut ui, |d| {
+        d.setup.as_mut().unwrap().tools.tool = Tool::Flash
+    });
+    send(&mut ui, Dropped(elf.clone()));
+    check_image(&mut ui);
 }

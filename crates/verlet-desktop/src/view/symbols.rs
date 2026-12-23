@@ -1,5 +1,7 @@
 //! Shared ELF tree for the live sidebar, selection review and explicit rebinding.
-use super::{C, Desk, Ui, grow, heading, line, mono, panel, quiet, small, spacer, toggle};
+use super::{
+    C, Desk, Picker, Tab, Ui, grow, heading, line, mono, panel, quiet, small, spacer, toggle,
+};
 use crate::{
     charts::ChartId,
     hardware::{
@@ -19,6 +21,7 @@ impl Setup {
     pub(super) fn symbol_panel(
         &self,
         cx: Ui<'_, '_>,
+        tab: &Tab,
         modes: Element,
         focus: FocusHandle,
     ) -> Element {
@@ -52,37 +55,41 @@ impl Setup {
             pane = pane.child(small(e.clone()).color(C::Danger));
         }
         let n = self.browser.picks.len();
-        let apply = |label: &str, key: &'static str, action: Action, hint: &'static str| {
-            rxui::tooltip(
-                cx,
-                button(format!("{label} {n}"))
-                    .key(key)
-                    .disabled(n == 0)
-                    .on_click(cx.listener(move |app, _, _| {
-                        if app.apply_symbols(action) && matches!(action, Action::Plot(_)) {
-                            app.show_chart_page();
-                        }
-                    })),
-                hint,
-            )
+        let apply = |label: &str, key: &'static str, action: Action| {
+            button(format!("{label} {n}"))
+                .key(key)
+                .disabled(n == 0)
+                .on_click(cx.listener(move |app, _, _| {
+                    if app.apply_symbols(action) && matches!(action, Action::Plot(_)) {
+                        app.show_chart_page();
+                    }
+                }))
         };
         pane.child(
             line()
                 .fill_width()
                 .gap(4.)
                 .scroll_x()
-                .child(apply(
-                    "Watch",
-                    "symbols-watch",
-                    Action::Watch,
-                    "Add the checked fields to Watches using their current rates.",
-                ))
-                .child(apply(
-                    "Plot",
-                    "symbols-plot",
-                    Action::Plot(None),
-                    "Watch the checked fields and plot them by unit.",
-                ))
+                .child(apply("Watch", "symbols-watch", Action::Watch))
+                .child(
+                    line()
+                        .gap(1.)
+                        .flex_shrink(0.)
+                        .child(apply("Plot", "symbols-plot", Action::Plot(None)))
+                        .child(
+                            tab.plot_menu(
+                                cx,
+                                Picker::Symbols,
+                                super::picker::arrow()
+                                    .accessibility_label(format!(
+                                        "Choose a chart for {}",
+                                        verlet_ui::style::count(n as u64, "field")
+                                    ))
+                                    .disabled(n == 0),
+                                || self.plot_sources(&tab.work),
+                            ),
+                        ),
+                )
                 .child(spacer())
                 .child(rxui::tooltip(
                     cx,

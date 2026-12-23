@@ -1,7 +1,9 @@
 //! One Browser over the catalog and the session actions, with the selected
 //! row's details below the tree. Moving through rows uses cached metadata.
-//! Only a button in the details starts work on the target.
-use super::{C, Desk, Tab, Ui, grow, heading, line, mono, panel, quiet, small, spacer, watch_icon};
+//! A command or dropping a signal on a chart can start work on the target.
+use super::{
+    C, Desk, Picker, Tab, Ui, grow, heading, line, mono, panel, quiet, small, spacer, watch_icon,
+};
 use crate::{
     actions::{Actions, Entry, Summary, Tone},
     browse::{Filter, Item, reference},
@@ -11,7 +13,7 @@ use crate::{
 use rxui::{
     ButtonVariant, ChoiceEvent, Element, FocusHandle, FontWeight, Icon, IntoElement, Key, KeyInput,
     KeyboardKey, TextAlign, TextChangeEvent, TextOverflow, TreeProposal, button, choice, column,
-    disclosure, icon_button, label, select_keyed, text_input, virtual_tree,
+    icon_button, label, select_keyed, text_input, virtual_tree,
 };
 use verlet_core::{
     Availability, Binding, Descriptor, Limits, Operation, Selector, Signature, Type, WatchEvent,
@@ -168,15 +170,13 @@ impl Tab {
         }
         header = header.child(spacer());
         if !symbols && self.work.board.is_some() {
-            header = header.child(rxui::tooltip(
-                cx,
+            header = header.child(
                 quiet("Symbols")
                     .key("show-symbols")
                     .padding_x(6.)
                     .disabled(!self.connected)
                     .on_click(cx.listener(|app, _, _| app.browse_symbols())),
-                "Watch variables from the firmware ELF or add a raw RAM address.",
-            ));
+            );
         }
         header.child(super::browser_button(cx))
     }
@@ -340,7 +340,8 @@ impl Tab {
                         at, hint, shared, ..
                     }) => (at, hint, *shared),
                     Some(Item::Resource { at, hint, .. }) => {
-                        return self.resource_row(cx, node.label.clone(), at, hint, actions);
+                        let row = self.resource_row(cx, node.label.clone(), at, hint, actions);
+                        return self.branch_row(cx, node, row);
                     }
                     Some(Item::More { .. } | Item::MoreResources) => {
                         return line().child(small(node.label.clone()).color(C::Accent));
@@ -391,12 +392,63 @@ impl Tab {
                 {
                     return rxui::tooltip(cx, row, reason);
                 }
-                row
+                if !node.branch && matches!(at, NodeRef::Value { .. }) {
+                    let at = at.clone();
+                    return verlet_ui::drag::draggable(
+                        cx,
+                        row,
+                        &node.label,
+                        verlet_ui::drag::Origin::Browser {
+                            watched: watched.is_some_and(|r| r.running() || !self.connected),
+                        },
+                        move |app| {
+                            let tab = app.active();
+                            let slot = tab.work.ensure_signal(&at).ok_or("Select a scalar")?;
+                            tab.signal_source(slot).map(|(_, source)| source)
+                        },
+                    );
+                }
+                self.branch_row(cx, node, row)
             },
         )
         .fill_width()
         .fill_height()
         .accessibility_label("Browser")
+    }
+
+    // RXUI handles the chevron and keyboard. The label and trailing space
+    // also select the branch, so its details stay available when folded.
+    fn branch_row(&self, cx: Ui<'_, '_>, node: &rxui::TreeNode, row: Element) -> Element {
+        if !node.branch {
+            return row;
+        }
+        let key = node.key.clone();
+        let row = row.fill_height().on_pointer_down(cx.listener(
+            move |app, e: &rxui::PointerInput, cx| {
+                use rxui::TreeCommand;
+                if e.button != Some(rxui::PointerButton::Primary) {
+                    return;
+                }
+                e.prevent_default();
+                e.stop_propagation();
+                let tab = app.active();
+                let _ = tab.tree_focus.clone().focus(cx);
+                let before = tab.browse.row();
+                let tree = &mut tab.browse.state;
+                for command in [
+                    TreeCommand::Select(key.clone()),
+                    TreeCommand::Expand(key.clone(), !tree.expanded(&key)),
+                ] {
+                    if let Some(proposal) = tree.propose(command, e.modifiers, 1, tree.input_time())
+                    {
+                        tree.apply(&proposal);
+                    }
+                }
+                tab.settle_tree(before.as_ref());
+                tab.reveal_row(cx);
+            },
+        ));
+        row.key(format!("branch-{:?}", node.key))
     }
 
     fn resource_row(
@@ -707,7 +759,9 @@ impl Tab {
             .focus_handle(self.details_focus.clone())
             .on_key_down(cx.listener(|app, e: &KeyInput, cx| {
                 if matches!(e.event.key, KeyboardKey::Escape) {
-                    let _ = app.active().tree_focus.clone().focus(cx);
+                    if app.active().routes_for.take().is_none() {
+                        let _ = app.active().tree_focus.clone().focus(cx);
+                    }
                     e.prevent_default();
                     e.stop_propagation();
                 }
@@ -770,7 +824,60 @@ impl Tab {
         if let Some(primary) = primary {
             title = title.child(mono(kind(primary)).font_size(11.).color(C::TextMuted));
         }
-        pane = pane.child(title);
+        let anchor = rxui::AnchorHandle::new();
+        let open = self.routes_for.as_ref() == Some(at);
+        let subject = at.clone();
+        let info = icon_button(Icon::INFO)
+            .size(24., 24.)
+            .key("signal-info")
+            .accessibility_label("Signal details")
+            .accessibility_expanded(open)
+            .anchor_handle(anchor.clone())
+            .on_click(cx.listener(move |app, _, _| {
+                app.active().routes_for = (!open).then(|| subject.clone());
+            }));
+        pane = pane.child(
+            line()
+                .fill_width()
+                .gap(4.)
+                .child(grow(title))
+                .child(rxui::tooltip(
+                    cx,
+                    info,
+                    "Show how Verlet reads this value, available rates and memory address.",
+                )),
+        );
+        if open {
+            let content = column()
+                .fill_width()
+                .padding(12.)
+                .gap(8.)
+                .child(
+                    line()
+                        .fill_width()
+                        .child(grow(heading("Signal details")))
+                        .child(
+                            icon_button(Icon::X)
+                                .size(22., 22.)
+                                .key("close-routes")
+                                .accessibility_label("Close signal details")
+                                .on_click(cx.listener(|app, _, _| app.active().routes_for = None)),
+                        ),
+                )
+                .child(
+                    self.routes(at, &operations, primary)
+                        .max_height(260.)
+                        .scroll_y(),
+                );
+            pane = pane.child(
+                rxui::popover(anchor, content)
+                    .key("signal-routes")
+                    .accessibility_label("Signal details")
+                    .width(330.)
+                    .placement(rxui::PopoverPlacement::BottomEnd)
+                    .on_dismiss(cx.listener(|app, _, _| app.active().routes_for = None)),
+            );
+        }
         if let Some(limits) = primary.and_then(|d| d.limits) {
             pane = pane.child(small(match limits {
                 Limits::F32Either(a, b) => format!("{a} or {b}"),
@@ -811,8 +918,7 @@ impl Tab {
             } else {
                 "Reads the current value and shows it in Tuning"
             };
-            controls = controls.child(rxui::tooltip(
-                cx,
+            controls = controls.child(
                 compact_button(if editable {
                     "Edit in Tuning"
                 } else {
@@ -826,8 +932,7 @@ impl Tab {
                     app.active().browse.choose();
                     app.edit_parameter(index, cx);
                 })),
-                effect,
-            ));
+            );
             if let Some(reason) = blocked(Operation::Read, find_read(tree, capability))
                 && reasons.is_empty()
             {
@@ -894,7 +999,8 @@ impl Tab {
                         .selectable(true)
                         .text_overflow(TextOverflow::Ellipsis),
                 ))
-                .child(
+                .child(rxui::tooltip(
+                    cx,
                     icon_button(Icon::COPY)
                         .key("copy-reference")
                         .accessibility_label("Copy reference")
@@ -903,13 +1009,9 @@ impl Tab {
                                 app.active().error = Some(e.to_string());
                             }
                         })),
-                ),
+                    "Copy the exact capability ID and field selection.",
+                )),
         )
-        .child(disclosure(
-            cx,
-            "Routes",
-            self.routes(at, &operations, primary),
-        ))
     }
 
     /// Every operation with its bindings, then where a memory signal lives.
@@ -1088,21 +1190,49 @@ impl Tab {
             .visible(crate::charts::SignalId::Raw(index));
         let mut buttons = line().fill_width();
         if let Some(action) = action {
-            buttons = buttons.child(
-                grow(button(action))
-                    .key("watch")
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |app, _, _| app.watch(index, false))),
-            );
+            let watch = grow(button(action))
+                .key("watch")
+                .disabled(disabled)
+                .on_click(cx.listener(move |app, _, _| app.watch(index, false)));
+            buttons = buttons.child(if crate::states::is_state(&signal.descriptor) {
+                watch.accessibility_description("Also shows the signal history in States.")
+            } else {
+                watch
+            });
         }
-        if !shown || self.work.row(index).is_none() {
-            buttons = buttons.child(
-                grow(button("Plot").leading_icon(super::style::CHART.clone()))
-                    .key("plot")
-                    .variant(ButtonVariant::Primary)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |app, _, _| app.watch(index, true))),
-            );
+        // Placing a running watch, or the history of an ended session, starts nothing.
+        let kept = self
+            .work
+            .row(index)
+            .is_some_and(|r| r.running() || !self.connected);
+        let choose = |arrow: Element| {
+            self.plot_menu(
+                cx,
+                Picker::Signal(index),
+                arrow
+                    .accessibility_label(format!(
+                        "Choose a chart for {}",
+                        self.work.nodes[index].path
+                    ))
+                    .disabled(disabled && !kept),
+                || self.signal_source(index).map(|s| vec![s]),
+            )
+        };
+        if shown && self.work.row(index).is_some() {
+            buttons = buttons.child(grow(choose(super::picker::plot())));
+        } else {
+            let plot = grow(button("Plot").leading_icon(super::style::CHART.clone()))
+                .key("plot")
+                .variant(ButtonVariant::Primary)
+                .disabled(disabled)
+                .on_click(cx.listener(move |app, _, _| {
+                    app.watch(index, true);
+                    if app.active().error.is_none() {
+                        app.show_chart_page();
+                    }
+                }));
+            let arrow = choose(super::picker::arrow().variant(ButtonVariant::Primary));
+            buttons = buttons.child(grow(line().gap(1.)).child(plot).child(arrow));
         }
         pane.child(buttons)
     }

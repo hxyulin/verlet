@@ -7,18 +7,22 @@ pub use calculations::Frame;
 pub use formulas::{Definition, Input, Inputs, Plan, Sampling};
 use std::collections::VecDeque;
 use verlet_core::ClockSource;
-pub(crate) use verlet_ui::color::{NAMES as COLOR_NAMES, TraceColor};
+pub(crate) use verlet_ui::color::TraceColor;
 
 pub use verlet_ui::{
     Side,
-    layout::{Chart, ChartId, Edit, SignalId, Source, Trace},
+    layout::{
+        Chart, ChartId, Edit, SignalId, Source, Trace,
+        rows::{Resize, Resizing},
+        view::Moving,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Add(Option<ChartId>),
     Chart(ChartId),
-    Trace(ChartId, SignalId),
+    Trace(ChartId, SignalId, verlet_ui::layout::trace::Page),
     Transform(ChartId, SignalId),
 }
 
@@ -35,6 +39,10 @@ pub enum Page {
 
 #[derive(Default)]
 pub struct Charts {
+    pub trace_drag: verlet_ui::drag::TraceDrag,
+    /// A chart held by its title.
+    pub moving: Option<Moving>,
+    resizing: Resizing<Option<std::sync::Arc<Plan>>>,
     layout: Layout,
     history: VecDeque<Layout>,
     next_id: usize,
@@ -61,11 +69,12 @@ impl Charts {
         document: crate::workspace::Document,
     ) -> Result<Self, String> {
         let next_id = charts.len();
-        let layout = Layout {
+        let mut layout = Layout {
             charts,
             maximized: None,
             plan: None,
         };
+        layout.normalize();
         layout.check_limits()?;
         Ok(Self {
             layout,
@@ -99,14 +108,42 @@ impl Charts {
         self.list().iter().any(|c| c.shows(id))
     }
 
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// One step of a divider drag. The whole drag is one undo step.
+    pub fn resize(&mut self, step: Resize) {
+        let done = self.resizing.apply(&mut self.layout, step);
+        self.record(done);
+    }
+
+    /// Finish an open divider drag, so that its undo step comes first.
+    fn settle(&mut self) {
+        let done = self.resizing.finish(&self.layout);
+        self.record(done);
+    }
+
+    fn record(&mut self, before: Option<Layout>) {
+        if let Some(before) = before {
+            if self.history.len() == 64 {
+                self.history.pop_front();
+            }
+            self.history.push_back(before);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.history
-            .iter()
-            .rev()
-            .any(|layout| layout != &self.layout)
+        self.resizing.changed(&self.layout)
+            || self
+                .history
+                .iter()
+                .rev()
+                .any(|layout| layout != &self.layout)
     }
 
     pub fn undo(&mut self) {
+        self.settle();
         while let Some(layout) = self.history.pop_back() {
             if self.layout == layout {
                 continue;
@@ -127,6 +164,7 @@ impl Charts {
     // Removing a reader or changing its time base invalidates references
     // even in layouts that are currently only reachable through undo.
     pub fn forget(&mut self, id: SignalId) {
+        self.settle();
         self.selection = None;
         self.invalidate();
         for layout in self.history.iter_mut().chain([&mut self.layout]) {
@@ -161,6 +199,7 @@ impl Charts {
     }
 
     pub fn rebind(&mut self, id: SignalId, clock: ClockSource) {
+        self.settle();
         self.history.clear();
         self.invalidate();
         let affected: Vec<_> = self
@@ -246,10 +285,9 @@ impl Charts {
             self.selection = None;
         }
         if before != self.layout {
-            if self.history.len() == 64 {
-                self.history.pop_front();
-            }
-            self.history.push_back(before);
+            let resized = self.resizing.finish(&before);
+            self.record(resized);
+            self.record(Some(before));
             self.check_focus();
         }
         self.menu = None;

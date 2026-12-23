@@ -711,7 +711,7 @@ impl Setup {
         .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }
 
-    pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+    pub(super) fn dialog(&self, cx: Ui<'_, '_>, dropping: bool) -> Overlay {
         if self.rtt_reconnect.is_some() {
             return self.reconnect_dialog(cx);
         }
@@ -818,7 +818,7 @@ impl Setup {
                 rxui::tooltip(
                     cx,
                     small("Build ID available"),
-                    "Verlet compares the running build ID and heartbeat with this ELF when connecting.",
+                    "Verlet checks that the board is running this build by reading its ID and watching the firmware loop counter advance.",
                 )
             } else if self.image.is_some() && !self.manual {
                 super::no_build_id(cx)
@@ -860,6 +860,9 @@ impl Setup {
                         .on_click(cx.listener(move |app, _, cx| app.submit_probe(action, cx))),
                 ),
             );
+        }
+        if dropping {
+            content = content.child(super::file_hint("Drop an ELF to select firmware"));
         }
         modal(content)
             .accessibility_label(title)

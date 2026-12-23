@@ -9,8 +9,11 @@ Legacy SDK and manual sessions remain available without this handshake.
 
 Hover over **Build matched** beside the connected board to see the selected
 ELF, expected and confirmed build IDs, boot ID and age of the last check.
-A missing boot ID leaves the SWD parameters read-only. **Waiting for heartbeat**
-means the probe has suspended reads and writes. After **Board restarted**,
+A missing boot ID leaves the SWD parameters read-only. **Waiting for firmware**
+means the probe has suspended reads and writes until the loop counter advances.
+If the board reports the expected ID but the counter stays still, check for a
+halted CPU or a stalled control loop. If Verlet cannot confirm the build,
+check that the board is running and that you opened the ELF you flashed. After **Board restarted**,
 reconnect and refresh the values. A wrong build requires selecting the
 running image's ELF. Verlet never resends an old edit automatically.
 

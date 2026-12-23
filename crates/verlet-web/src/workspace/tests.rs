@@ -557,16 +557,20 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     ui.render().unwrap();
     for key in [
         "chart-popup",
-        "rename-input",
+        "trace-style",
         "measure-trace",
         "analyze-trace",
-        "color-teal",
-        "trace-color",
-        "solo",
+        "trace-destinations",
         "remove-trace",
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
+    assert!(ui.click("trace-style").unwrap());
+    for key in ["rename-input", "color-teal", "trace-color"] {
+        assert!(has(&mut ui, key), "{key}");
+    }
+    assert!(ui.click("trace-back").unwrap());
+    assert!(ui.click("trace-destinations").unwrap());
     ui.click(format!("move-{first}")).unwrap();
     ui.render().unwrap();
     let charts = ui.read(|v| v.charts().unwrap().charts().to_vec());

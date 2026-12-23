@@ -297,8 +297,8 @@ chose another row or used a control of the match.
 **Details.** Use the lower part of the Browser for one selected row.
 Its height is steady so that the selected row stays in view. Compatible
 controls come first, with the reason beside any that cannot run. The exact
-ID and selectors follow with a copy button. **Routes** discloses every
-binding, other operations and full symbol names. The plot stays visible
+ID and selectors follow with a copy button. The info button beside the
+name opens **Signal details** with bindings, operations and full symbol names. The plot stays visible
 while a gain is edited. See the [PI walkthrough](desktop.md#browser-walkthrough).
 
 **Keyboard.** RXUI uses printable characters for type-ahead. Reserve them

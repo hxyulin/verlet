@@ -1112,3 +1112,84 @@ fn inputs_restore_by_id_and_selectors_without_listing_their_array() {
     assert!(traces.iter().any(|t| t.signal == input));
     assert!(traces.iter().any(|t| t.signal == derived.id));
 }
+
+#[test]
+fn chart_rows_round_trip_and_ignore_entries_that_no_longer_fit() {
+    use verlet_ui::layout::Edge;
+    let open = |text: String| {
+        let mut desk = demo_desk();
+        desk.dashboard.loaded = Some(Loaded {
+            path: "rows.verlet.toml".into(),
+            file: File::parse(&text).unwrap(),
+            text,
+        });
+        desk.preview_active();
+        desk.apply_workspace();
+        assert_eq!(desk.dashboard.message, None);
+        desk
+    };
+    let shape = |desk: &mut Desk| -> Vec<(u8, u16, Option<u16>)> {
+        let charts = desk.active().work.charts.list();
+        charts
+            .iter()
+            .map(|c| (c.height, c.weight, c.beside))
+            .collect()
+    };
+    let save = |desk: &Desk| {
+        let file = desk
+            .board()
+            .unwrap()
+            .snapshot("rows.verlet.toml".as_ref())
+            .unwrap()
+            .file;
+        toml::to_string(&file).unwrap()
+    };
+    let mut desk = open(EXAMPLE.into());
+    // Plain rows need no extension.
+    assert!(!save(&desk).contains("verlet_chart_rows"));
+    let charts = &mut desk.active().work.charts;
+    let [first, second] = [0, 1].map(|i| charts.list()[i].id);
+    charts
+        .edit(Edit::Arrange(second, first, Edge::Right))
+        .unwrap();
+    use crate::charts::Resize;
+    use verlet_ui::layout::rows::Grip;
+    charts.resize(Resize::Begin(Grip::Column(second, 1000.)));
+    charts.resize(Resize::To(-120.));
+    charts.resize(Resize::End);
+    let text = save(&desk);
+    assert!(text.contains("beside = \"response\""), "{text}");
+    let saved = shape(&mut desk);
+    assert_eq!(saved, [(2, 2000, None), (2, 2000, Some(380))]);
+    assert_eq!(shape(&mut open(text.clone())), saved);
+
+    // A renamed neighbour, a wrong type or an impossible value falls back.
+    let plain = [(2, 2000, None), (2, 2000, None)];
+    for (from, to, expected) in [
+        ("beside = \"response\"", "beside = \"gone\"", plain),
+        ("beside = \"response\"", "beside = 3", plain),
+        (
+            "share = 380",
+            "share = 20000",
+            [(2, 2000, None), (2, 2000, Some(500))],
+        ),
+    ] {
+        let edited = text.replace(from, to);
+        assert_ne!(edited, text);
+        assert_eq!(shape(&mut open(edited)), expected, "{to}");
+    }
+    // A fine height applies while it still agrees with the coarse one.
+    let fine = |weight| {
+        format!("{EXAMPLE}\n[extensions.verlet_chart_rows_v1.response]\nweight = {weight}\n")
+    };
+    assert_eq!(shape(&mut open(fine(2300)))[0], (2, 2300, None));
+    assert_eq!(shape(&mut open(fine(3300)))[0], (2, 2000, None));
+    let mut desk = open(fine(2300));
+    assert!(save(&desk).contains("weight = 2300"));
+    desk.active()
+        .work
+        .charts
+        .edit(Edit::Equalize(None))
+        .unwrap();
+    assert!(!save(&desk).contains("verlet_chart_rows"));
+}

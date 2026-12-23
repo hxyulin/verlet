@@ -14,6 +14,8 @@ pub(crate) use charts::{Editor, Inspection};
 mod bench;
 mod browser;
 mod parameters;
+mod picker;
+pub(crate) use picker::Picker;
 mod playback;
 mod session;
 pub(crate) use session::Menu;
@@ -474,6 +476,18 @@ fn browser_button(cx: Ui<'_, '_>) -> Element {
         }))
 }
 
+fn file_hint(text: &'static str) -> Element {
+    line()
+        .absolute()
+        .inset(0.)
+        .key("file-drop-hint")
+        .pointer_events(rxui::PointerEvents::None)
+        .border(1., C::Focus)
+        .radius(6.)
+        .justify_content(rxui::taffy::prelude::JustifyContent::CENTER)
+        .child(heading(text).padding(8.).background(C::Raised).radius(6.))
+}
+
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
         self.sync_parameter_access();
@@ -482,7 +496,10 @@ impl View for Desk {
             board.charts().document.dock.fit(state.viewport[0]);
         }
         let anchors = session::Anchors::default();
-        let top = self.top_bar(cx, &anchors);
+        let mut top = self.top_bar(cx, &anchors);
+        if self.file_hover && self.drop_target() == Some(crate::files::Target::Replay) {
+            top = top.child(file_hint("Drop an MCAP to open a recording"));
+        }
         let mut root = panel()
             .background(C::Background)
             .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
@@ -543,7 +560,8 @@ impl View for Desk {
             root = root.child(style::dialog(self.experiment_dialog(cx), &cx.theme()));
         }
         if let Some(setup) = &self.setup {
-            root = root.child(style::dialog(setup.dialog(cx), &cx.theme()));
+            let elf = self.file_hover && self.drop_target() == Some(crate::files::Target::Firmware);
+            root = root.child(style::dialog(setup.dialog(cx, elf), &cx.theme()));
         }
         if let Some(review) = &self.review {
             root = root.child(style::dialog(review.dialog(cx), &cx.theme()));
@@ -559,6 +577,12 @@ impl View for Desk {
         }
         if self.dashboard.open {
             root = root.child(style::dialog(self.workspace_dialog(cx), &cx.theme()));
+        }
+        if let Some(active) = self.board() {
+            let charts = active.charts();
+            root = root
+                .children(charts.trace_drag.cursor(charts.list()))
+                .children(charts.moving.and_then(|m| m.cursor(charts.list())));
         }
         if let Some(b) = self.bench() {
             return root.child(top).child(self.offline_view(b, cx));
@@ -584,13 +608,22 @@ impl View for Desk {
                         && tab.show_symbols
                         && tab.connected
                     {
-                        s.symbol_panel(cx, tab.browser_header(cx, true), self.search_focus.clone())
+                        s.symbol_panel(
+                            cx,
+                            tab,
+                            tab.browser_header(cx, true),
+                            self.search_focus.clone(),
+                        )
                     } else {
                         tab.browser(cx, self.search_focus.clone(), actions)
                     }
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
-                Panel::Watches => tab.table(cx),
+                Panel::Watches => tab
+                    .work
+                    .charts
+                    .trace_drag
+                    .watches(cx, tab.table(cx).key("watch-drop")),
                 Panel::Tuning => tab.tuning(cx),
                 Panel::Can => tab.can_view(cx, actions),
                 Panel::Console => tab.console_view(cx, actions),
@@ -699,20 +732,26 @@ impl Tab {
                     )
                     .child(rxui::tooltip(
                         cx,
-                        grow(style::name_button(signal.label.clone()).color(C::Text))
-                            .key(format!("inspect-{idx}"))
-                            .accessibility_label(format!("Inspect {}", node.path))
-                            .accessibility_description(format!(
-                                "{} · {} · {} Hz",
-                                desc.ty, r.binding, r.options.rate_hz
-                            ))
-                            .on_click(cx.listener(move |app, _, cx| {
-                                app.change_panels(|dock| dock.show(Panel::Browser));
-                                let tab = app.active();
-                                tab.show_symbols = false;
-                                tab.select(idx);
-                                tab.reveal_row(cx);
-                            })),
+                        verlet_ui::drag::draggable(
+                            cx,
+                            grow(style::name_button(signal.label.clone()).color(C::Text))
+                                .key(format!("inspect-{idx}"))
+                                .accessibility_label(format!("Inspect {}", node.path))
+                                .accessibility_description(format!(
+                                    "{} · {} · {} Hz",
+                                    desc.ty, r.binding, r.options.rate_hz
+                                ))
+                                .on_click(cx.listener(move |app, _, cx| {
+                                    app.change_panels(|dock| dock.show(Panel::Browser));
+                                    let tab = app.active();
+                                    tab.show_symbols = false;
+                                    tab.select(idx);
+                                    tab.reveal_row(cx);
+                                })),
+                            &signal.label,
+                            verlet_ui::drag::Origin::Row,
+                            move |app| app.active().signal_source(idx).map(|(_, source)| source),
+                        ),
                         // Type, binding and rate rarely change. The inspector edits them.
                         format!(
                             "{}\n{} · {} · {} Hz · {}",
@@ -793,7 +832,8 @@ impl Tab {
         });
         let mut panel = panel().background(C::Surface).child(header);
         if self.work.rows.is_empty() {
-            panel = panel.child(small("Select a signal and choose Watch or Plot.").padding(16.));
+            panel = panel
+                .child(small("Drag a signal here or choose Watch in the Browser.").padding(16.));
         }
         row()
             .fill_width()

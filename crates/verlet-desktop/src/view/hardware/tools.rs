@@ -150,11 +150,23 @@ impl Setup {
                 .child(report(&plan.summary))
                 .child(small(plan.effect.clone()).fill_width().color(C::Warning))
                 .child(
-                    line().fill_width().child(back).child(spacer()).child(
-                        button(label)
-                            .key("board-confirm")
-                            .on_click(cx.listener(|app, _, cx| app.execute_board(cx))),
-                    ),
+                    line()
+                        .fill_width()
+                        .child(
+                            if self.tools.live.is_some() && self.tools.tool.no_inputs() {
+                                flush_start(quiet("Cancel"), QUIET_INSET)
+                                    .key("board-cancel")
+                                    .on_click(cx.listener(|app, _, _| app.dismiss_picker()))
+                            } else {
+                                back
+                            },
+                        )
+                        .child(spacer())
+                        .child(
+                            button(label)
+                                .key("board-confirm")
+                                .on_click(cx.listener(|app, _, cx| app.execute_board(cx))),
+                        ),
                 ),
             Phase::Running(progress) => {
                 let text = progress.lock().unwrap().clone();

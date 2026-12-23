@@ -422,7 +422,13 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     // A search brings the branch to the top.
     search(&mut ui, "usart1");
     assert!(click(&mut ui, Resource::Root).contains("stm32-metapac"));
-    assert!(click(&mut ui, Resource::Instance("USART1".into())).contains("0x40011000"));
+    // A search opens the matching branches. Clicking their names folds them.
+    let root_key = ui.read(|d| key(&d.tabs[0], &Resource::Root));
+    assert!(!ui.read(|d| d.tabs[0].browse.state.expanded(&root_key)));
+    click(&mut ui, Resource::Root);
+    let instance = Resource::Instance("USART1".into());
+    assert!(click(&mut ui, instance.clone()).contains("0x40011000"));
+    open(&mut ui, instance);
     for section in [Section::Registers, Section::Interrupts, Section::Routes] {
         open(&mut ui, Resource::Section("USART1".into(), section));
     }

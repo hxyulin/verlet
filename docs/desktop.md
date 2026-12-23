@@ -22,14 +22,19 @@ bar and choose an action. The menu groups the actions by their effect on
 the core. The session owner runs the command, even when the service owns
 the probe. For a free probe, choose **Connect → Board tools** instead.
 
-Choose **Open ELF…** for an existing image and **Reload ELF** after an external rebuild.
+Wherever the board connection or tools dialog offers **Open ELF…**, you
+can also drop a firmware file on the dialog. The file needs no extension.
+Dropping it selects the image. Connecting, flashing and resetting still
+require a separate action. Choose **Reload ELF** after an external rebuild.
 To [build from a project](firmware-builds.md), choose **Build…**.
 The build selects an ELF and leaves the running board alone.
 
 1. Choose an action. For a free probe, also select the probe, exact chip and
    SWD clock. Check the physical board too. A probe serial number identifies
    the adapter.
-2. Choose **Review**. For a live session, check its ID and target.
+2. On a live board, **Reset**, **Reset & halt**, **Run**, **Read faults** and
+   **Inspect core** open the final confirmation directly. For other actions,
+   fill in the requested settings and choose **Review**. Check the session ID and target.
    Check the effect on execution and, for **Flash & run**, every sector to
    erase. An erase can remove a bootloader or settings outside the image.
    If a build replaced your ELF, choose **Reload ELF** and review again.
@@ -160,9 +165,11 @@ of 64 elements or enter an index directly, such as
 `motors[83].speed`. With a variable-length array the declared bound tells
 you which indices are possible. A particular sample can be shorter.
 
-Select a row to see its controls below the tree. Browsing never reads the
+Click a branch anywhere on its row to expand or collapse it. Select a row
+to see its controls below the tree. Browsing never reads the
 target. **Read once**, **Edit in Tuning**, **Watch** and **Plot** each start the work
-they name. **Routes** lists the bindings of every operation.
+they name. The info button beside the name opens **Signal details** with
+the available operations, sample rates and memory address when known.
 
 Two signals can share the same display path. Their rows then show the
 capability ID. The copy button at the bottom of the details gives the exact
@@ -441,8 +448,9 @@ and switch tabs during capture. Choose **Stop** in the session bar to finish
 the file. The square button on a row stops only its display reader. One capture
 can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
-Use **+ → Open file…** or launch directly into a read-only file tab. Verlet
-goes by the content of a file, so firmware needs no `.elf` extension.
+Drop one MCAP on the main window with dialogs closed, choose **+ → Open
+file…** or launch directly into a read-only file tab. On native Wayland,
+use **Open file…** and **Open ELF…** because file drops are unavailable.
 
 ```sh
 cargo run -p verlet-desktop -- run.mcap
@@ -571,38 +579,50 @@ move together inside Analysis. See [workspace storage](workspaces.md#shared-layo
 
 ## Arrange charts
 
-Live sessions and recordings use the same controls. Try **+ Trace** on
-the speed chart, then select current. Both charts now show current.
-Click its name in the second chart and choose **Remove trace** to keep
-just the overlay. Use the curved arrow to undo a chart edit.
+Drag a Browser signal into **Watches** to sample it without plotting.
+Drop it on a chart to add a trace, or on **+ Chart** or the empty chart
+area to start a chart. A label follows the pointer and shows the proposed
+axis or why the signal won't fit. A live drop reuses a running watch.
+You can also drag a watch name or a recorded field onto a chart.
+You can also use the arrow on **Plot** in the Browser, Tuning or Symbols
+to choose a chart or create one.
+
+Drag a legend name onto another plot to move that trace. Hold Alt
+(Option on macOS) or Control to copy it. Use the curved arrow to undo.
 
 - **+ Chart** creates another chart from a watch or recorded field.
   **+ Trace** adds one to the selected chart. Type to filter, then use
-  Tab and Enter to select a result. Escape closes the picker. In a live
-  tab, choose **Watch** in the browser first for a new signal.
+  Tab and Enter to select a result. Escape closes the picker.
 - The picker shows the proposed axis. Matching units share the range
   of their visible samples. A different or unknown unit needs its own
   axis. For a third scale or a different clock, use a new chart.
 - Move over the plot to compare values near the pointer. Hover over a
   trace name for its full value, sample time, clock and pending input.
   Scroll the legend horizontally when the traces exceed the chart width.
-- Click a colored line to hide just that trace. Click the name to rename,
-  recolor, solo, move, copy or remove it. Solo again restores the previous
-  visibility. **Move** to **New chart** splits a trace out of an overlay.
-- Choose a theme swatch or type a [trace color](workspaces.md#trace-colors)
-  in hex, RGB or HSL. Check the preview and press Enter to apply it.
+- Click a colored line to hide just that trace. Click the name for
+  **Solo**, **Move or copy…** or **Remove trace**. Choose **Move** beside
+  **New chart** to split a trace out of an overlay.
+- Click the pencil in the trace menu to change the name and color.
+  Pick a swatch or type a [trace color](workspaces.md#trace-colors) in
+  hex, RGB or HSL. Enter applies both fields together.
 - On a running raw trace, choose **Trigger…** from the name menu. Set a
   rising or falling edge and the time to keep on each side, then choose
   **Arm**. The tab [freezes on the crossing](charts.md#capture-on-a-trigger)
   while acquisition and recording continue.
-- Open the chart menu to rename, duplicate, reorder, resize, maximize
-  or remove the chart. Clear a name and choose **Set** to restore its default.
+- Drag a chart title above or below another chart to reorder it. Drop
+  it to the left or right to put two charts in one row. Narrow windows
+  stack the pair until there is room again. Double-click a title to
+  maximize or restore the chart.
+- Drag a divider or focus it and use the arrow keys to resize. Double-click
+  it or press Enter to equalize heights or widths. A workspace saves the
+  arrangement.
+- The chart menu also lets you place charts side by side, move one up
+  or down, resize, maximize, duplicate, rename or remove it. Clear a
+  name and choose **Set** to restore its default.
 - A stopped trace stays at its original timestamps. In a moving overlay it
   eventually scrolls out of view. Split it out to see its final window.
 
-Chart edits never start or stop a reader. **Plot** in the live browser
-also creates a watch if needed. Removing the last placement keeps that
-watch. Removing a watch removes its traces from all charts and undo history.
+Moving, copying or removing a trace keeps its watch running. Removing a watch removes its traces from all charts and undo history.
 Each tab holds up to 32 charts, 64 placements, 32 visible signals and
 64 undo steps. Save raw layouts before closing the tab.
 
@@ -610,6 +630,8 @@ Each tab holds up to 32 charts, 64 placements, 32 visible signals and
 
 Choose **States** above the charts to see bools and integer codes as value
 strips, step between their changes and check sample intervals and gaps.
+Choose **Watch** next to a live signal to start its timeline. Use **+ State**
+to watch another. Integer measurements with units stay in Charts.
 Charts and strips share the selected time on each source clock. See
 [state history](states.md).
 
@@ -805,7 +827,7 @@ connecting hardware. The plot stays visible throughout.
    check that `ki` stays visible. **Discard** drops the draft and leaves
    the gains alone. Repeat with **Write to target** and compare the next
    trial with the previous one.
-4. Press Escape to leave the card. In the tree, press it again to clear the search. The
+4. Press Escape to leave the editor. In the tree, press it again to clear the search. The
    branches and scroll position from before the search return. The speed
    watch and its history are intact.
 
@@ -923,5 +945,5 @@ whole catalog and the probe.
    This test opens a real MEM-AP connection. It never flashes the board.
 
 The [docking tests](../crates/verlet-desktop/src/docking.rs) exercise panel
-grouping, splitting, resizing and workspace storage. Floating windows and
-individual dockable charts remain separate work.
+grouping, splitting, resizing and workspace storage. Charts stay inside
+Analysis. Each row holds one or two charts.

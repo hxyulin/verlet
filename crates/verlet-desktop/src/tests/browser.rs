@@ -257,6 +257,24 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         .push(Tab::from_workspace(Workspace::empty(session).unwrap()));
     let mut ui = window(desk);
 
+    let motor = crate::browse::key(&NodeRef::Group("motor".into()));
+    assert!(
+        ui.element(crate::browse::key(&at("motor.kp")))
+            .unwrap()
+            .is_some()
+    );
+    assert!(ui.click(motor.clone()).unwrap());
+    assert!(
+        ui.element(crate::browse::key(&at("motor.kp")))
+            .unwrap()
+            .is_none()
+    );
+    assert!(ui.click(motor).unwrap());
+    assert!(
+        ui.element(crate::browse::key(&at("motor.kp")))
+            .unwrap()
+            .is_some()
+    );
     // Every row, by pointer and then by arrow key and type-ahead.
     for id in [
         "motor.kp",
@@ -302,6 +320,24 @@ fn native_browser_requests_only_what_a_control_asks_for() {
     });
     assert!(read_only && ui.element("param-edit").unwrap().is_some());
     assert!(!ui.semantics("read").unwrap().unwrap().disabled);
+    // Ordinary actions stay quiet. The information icon explains the routes.
+    for (key, show) in [("param-edit", false), ("signal-info", true)] {
+        let b = ui.element(key).unwrap().unwrap().bounds;
+        ui.pointer(rxui::PointerEvent::Moved([b.x + 10., b.y + 10.]))
+            .unwrap();
+        for ms in [5, 30, 750] {
+            ui.runtime()
+                .begin_frame(std::time::Duration::from_millis(ms));
+            ui.render().unwrap();
+        }
+        assert_eq!(ui.element("tooltip").unwrap().is_some(), show, "{key}");
+    }
+    assert!(ui.click("signal-info").unwrap());
+    assert!(ui.element("signal-routes").unwrap().is_some());
+    press(&mut ui, KeyboardKey::Escape);
+    assert!(ui.read(|d| d.tabs[0].routes_for.is_none()));
+    // RXUI may still draw the exit animation after releasing the controls.
+    assert!(ui.semantics("close-routes").unwrap().is_none());
     // A procedure and a blocked signal offer nothing to start.
     pick(&mut ui, &at("motor.home"));
     for control in ["read", "watch", "param-edit"] {
@@ -338,10 +374,16 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         ui.read(|d| d.tabs[0].parameters.rows[0].draft[0].clone()),
         "1.5"
     );
-    // The first click drops the draft. The second closes the card.
+    // Closing the card keeps the draft. Only Discard clears it.
+    assert!(ui.click("param-close").unwrap());
+    assert!(ui.element("param-card").unwrap().is_none());
+    assert!(ui.click("tune-0").unwrap());
+    assert!(ui.read(|d| d.tabs[0].parameters.rows[0].open));
+    assert!(ui.read(|d| d.tabs[0].parameters.rows[0].draft[0] == "1.5"));
     assert!(ui.click("param-discard").unwrap());
     assert!(focused_in(&mut ui, "param-card"));
-    assert!(ui.click("param-discard").unwrap());
+    assert!(ui.element("param-discard").unwrap().is_none());
+    assert!(ui.click("param-close").unwrap());
     assert!(ui.element("param-0-0").unwrap().is_none());
     panel(&mut ui, Panel::Browser);
     assert_eq!(calls.all(), [1, 0, 0]);

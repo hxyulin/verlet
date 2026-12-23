@@ -1955,3 +1955,49 @@ fn native_can_inspector() {
     assert!(ui.click("can-group").unwrap());
     assert!(ui.read(|d| d.media.files[0].can.grouped));
 }
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_symbols_choose_one_chart_for_every_checked_field() {
+    let mut desk = attached(currents(), Action::Plot(None), "destinations");
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
+    desk.browse_symbols();
+    let setup = desk.active().symbols.as_mut().unwrap();
+    select(setup, "motors[0].flags");
+    select(setup, "motors[1].flags");
+    let mut ui = crate::tests::picker::open(desk, [760, 560]);
+    let state = |ui: &mut rxui::TestUi<Desk>, key: &'static str| {
+        let node = ui.semantics(key).unwrap().unwrap();
+        (node.label.unwrap().to_owned(), node.disabled)
+    };
+    // Two unknown units need two scales, and the chart has one left.
+    assert!(ui.click("symbols-plot-to").unwrap());
+    let (label, disabled) = state(&mut ui, "plot-on-1");
+    assert!(label.contains("Both axes in use: "), "{label}");
+    assert!(disabled);
+    assert_eq!(state(&mut ui, "plot-new"), ("New charts".into(), false));
+    crate::tests::frame(&mut ui, "picker-symbols", [760, 560]);
+    crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |d, _| {
+            let setup = d.active().symbols.as_mut().unwrap();
+            for p in &mut setup.browser.picks {
+                p.unit = "V".into();
+            }
+        })
+    });
+    ui.render().unwrap();
+    assert!(ui.element("plot-destinations").unwrap().is_none());
+    assert!(ui.click("symbols-plot-to").unwrap());
+    let scale = state(&mut ui, "plot-on-1");
+    assert_eq!(scale, ("Chart 1, Right scale".into(), false));
+    assert!(ui.click("plot-on-1").unwrap());
+    ui.read(|d| {
+        let w = &d.tabs[0].work;
+        assert_eq!((w.rows.len(), w.charts.list().len()), (4, 1));
+        assert_eq!(w.charts.list()[0].traces.len(), 4);
+        let setup = d.tabs[0].symbols.as_ref().unwrap();
+        assert!(setup.browser.picks.is_empty() && setup.error.is_none());
+    });
+}

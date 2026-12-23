@@ -6,6 +6,7 @@ pub mod board;
 pub mod chart;
 pub mod color;
 pub mod derived;
+pub mod drag;
 pub mod history;
 pub mod layout;
 pub mod measure;

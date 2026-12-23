@@ -3,9 +3,11 @@ use super::{Color, Ui};
 use crate::charts::TraceColor;
 use rxui::Icon;
 use std::sync::LazyLock;
+#[cfg(test)]
+use verlet_ui::style::contrast;
 pub(crate) use verlet_ui::style::themes;
 
-// The order follows charts::COLOR_NAMES. Keep the hue of saved traces.
+// The order follows color::NAMES. Keep the hue of saved traces.
 pub(super) fn ink(i: usize, cx: Ui<'_, '_>) -> Color {
     verlet_ui::style::ink(i, &cx.theme())
 }
@@ -16,7 +18,7 @@ pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
 }
 
 pub(super) use verlet_ui::style::{
-    CHART, CLOCK, MEASURE, PIN, SIGNAL, contrast, dialog, name_button, swatch,
+    CHART, CLOCK, MEASURE, PIN, SIGNAL, dialog, name_button, swatch,
 };
 
 fn glyph(path: &str) -> Icon {

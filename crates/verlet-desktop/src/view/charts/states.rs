@@ -159,56 +159,182 @@ impl<'a> Board<'a> {
         }
     }
 
+    fn state_picker(w: &crate::model::Workspace, cx: Ui<'_, '_>) -> Element {
+        const PAGE: usize = 5;
+        let states = &w.charts.states;
+        let query = states.query.trim().to_lowercase();
+        let matches = w.subscriptions(&query, states.offset, PAGE + 1, None, is_state);
+        let more = matches.len() > PAGE;
+        let mut picker = column()
+            .fill_width()
+            .max_width(440.)
+            .gap(8.)
+            .flex_shrink(0.)
+            .child(heading("Watch a state change over time"))
+            .child(small(
+                "Each row shows when a value changed and how long it stayed there.",
+            ))
+            .child(small(
+                "Choose a boolean or a unitless integer, such as a mode or fault code.",
+            ));
+        if more || states.offset > 0 || !states.query.is_empty() {
+            picker = picker.child(
+                rxui::text_input(states.query.clone())
+                    .fill_width()
+                    .key("find-state")
+                    .accessibility_label("Find a state")
+                    .placeholder("Find a state")
+                    .on_change(cx.listener(|app, e: &rxui::TextChangeEvent, _| {
+                        let states = &mut app.charts().states;
+                        states.query = e.value.clone();
+                        states.offset = 0;
+                    })),
+            );
+        }
+        if matches.is_empty() {
+            picker = picker.child(
+                small(if query.is_empty() && states.offset == 0 {
+                    "This session has no watchable state signals yet."
+                } else {
+                    "No matching states."
+                })
+                .color(C::TextMuted),
+            );
+        }
+        for (i, at) in matches.into_iter().take(PAGE).enumerate() {
+            let Some(name) = w.tree_index().path(&at) else {
+                continue;
+            };
+            let watched = w.signal_slot(&at).and_then(|s| w.row(s)).is_some();
+            let label = if watched { "Watching" } else { "Watch" };
+            picker = picker.child(
+                line()
+                    .fill_width()
+                    .gap(8.)
+                    .child(grow(
+                        mono(crate::view::breakable(&name))
+                            .key(format!("state-name-{i}"))
+                            .accessibility_label(name.clone()),
+                    ))
+                    .child(
+                        verlet_ui::style::compact_button(label)
+                            .key(format!("watch-state-{i}"))
+                            .accessibility_label(format!("{label} {name}"))
+                            .disabled(watched)
+                            .on_click(cx.listener(move |app, _, _| {
+                                let tab = app.active();
+                                if !tab.connected {
+                                    tab.error = Some("Reconnect to watch a state.".into());
+                                    return;
+                                }
+                                let Some(slot) = tab.work.ensure_signal(&at) else {
+                                    tab.error = Some(
+                                        "This state is no longer available. Choose another signal."
+                                            .into(),
+                                    );
+                                    return;
+                                };
+                                tab.select(slot);
+                                app.watch(slot, false);
+                                if app.active().work.row(slot).is_some() {
+                                    let states = &mut app.charts().states;
+                                    states.focus = Some(SignalId::Raw(slot));
+                                    states.adding = false;
+                                    states.query.clear();
+                                    states.offset = 0;
+                                }
+                            })),
+                    ),
+            );
+        }
+        if more || states.offset > 0 {
+            picker = picker.child(
+                line()
+                    .fill_width()
+                    .child(
+                        quiet("Previous")
+                            .key("states-previous")
+                            .disabled(states.offset == 0)
+                            .on_click(cx.listener(|app, _, _| {
+                                let states = &mut app.charts().states;
+                                states.offset = states.offset.saturating_sub(PAGE);
+                            })),
+                    )
+                    .child(spacer())
+                    .child(
+                        quiet("Next")
+                            .key("states-next")
+                            .disabled(!more)
+                            .on_click(cx.listener(|app, _, _| app.charts().states.offset += PAGE)),
+                    ),
+            );
+        }
+        if let Some(board) = &w.board {
+            let label = if board.image.is_some() {
+                "Watch a variable from the ELF…"
+            } else {
+                "Open an ELF or enter an address…"
+            };
+            picker = picker.child(
+                line().child(rxui::tooltip(
+                    cx,
+                    verlet_ui::style::compact_button(label)
+                        .key("states-symbols")
+                        .on_click(cx.listener(|app, _, _| {
+                            app.charts().states.adding = false;
+                            app.browse_symbols();
+                        })),
+                    "Select a boolean or unitless integer in Symbols, then choose Watch.",
+                )),
+            );
+        }
+        grow(
+            column()
+                .fill_width()
+                .padding(16.)
+                .scroll_y()
+                .align_items(rxui::taffy::prelude::AlignItems::CENTER)
+                .child(picker),
+        )
+    }
+
     pub(super) fn states(
         self,
         cx: Ui<'_, '_>,
         toolbar: Element,
         changes: &ScrollHandle,
     ) -> Element {
-        let root = panel().child(self.pages(cx, toolbar));
         let (signals, total) = self.state_signals();
         let states = &self.charts().states;
         states.keep(&signals);
+        let toolbar = if matches!(self, Self::Live(_)) && !signals.is_empty() {
+            toolbar.child(
+                quiet(if states.adding {
+                    "Back to timeline"
+                } else {
+                    "+ State"
+                })
+                .key("add-state")
+                .on_click(cx.listener(|app, _, _| {
+                    let states = &mut app.charts().states;
+                    states.adding = !states.adding;
+                })),
+            )
+        } else {
+            toolbar
+        };
+        let root = panel().child(self.pages(cx, toolbar));
+        if let Self::Live(w) = self
+            && states.adding
+        {
+            return root.child(Self::state_picker(w, cx));
+        }
         let Some(&first) = signals.first() else {
             let mut empty = grow(column().fill_width().gap(8.).padding_x(12.))
                 .justify_content(JustifyContent::CENTER)
                 .align_items(rxui::taffy::prelude::AlignItems::CENTER);
             match self {
-                Self::Live(w) => {
-                    empty = empty
-                        .child(heading("Watch a state to see its timeline"))
-                        .child(small(
-                            "Choose a boolean or a unitless integer, such as a mode or fault code.",
-                        ))
-                        .child(small("Select the field in the Browser and choose Watch."));
-                    let mut buttons = line();
-                    if w.has_signals() || w.board.is_none() {
-                        buttons =
-                            buttons.child(quiet("Browse signals").key("states-signals").on_click(
-                                cx.listener(|app, _, _| {
-                                    app.change_panels(|dock| {
-                                        dock.show(crate::docking::Panel::Browser)
-                                    });
-                                    let tab = app.active();
-                                    tab.show_symbols = false;
-                                    tab.narrow(String::new(), crate::browse::Filter::Signals);
-                                }),
-                            ));
-                    }
-                    if let Some(board) = &w.board {
-                        let label = if board.image.is_some() {
-                            "Browse symbols"
-                        } else {
-                            "Add a signal…"
-                        };
-                        buttons = buttons.child(
-                            quiet(label)
-                                .key("states-symbols")
-                                .on_click(cx.listener(|app, _, _| app.browse_symbols())),
-                        );
-                    }
-                    empty = empty.child(buttons);
-                }
+                Self::Live(w) => return root.child(Self::state_picker(w, cx)),
                 Self::Replay(p, _) if !p.search.is_empty() => {
                     empty = empty.child(heading("No states match the search")).child(
                         quiet("Clear search")

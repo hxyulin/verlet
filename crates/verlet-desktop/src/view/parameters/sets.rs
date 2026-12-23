@@ -88,39 +88,34 @@ impl Sets {
         } else {
             (line().fill_width(), 10., 6.)
         };
+        let close = if reviewing {
+            quiet("Back")
+        } else {
+            icon_button(Icon::X)
+                .size(24., 24.)
+                .accessibility_label("Close parameter sets")
+        }
+        .key("sets-close")
+        .flex_shrink(0.)
+        .disabled(busy)
+        .on_click(cx.listener(move |app, _, _| {
+            let sets = app.sets_mut(offline);
+            if reviewing {
+                sets.leave_review();
+            } else {
+                sets.show = false;
+            }
+        }));
         let mut pane = panel()
+            .key("sets-page")
             .background(C::Surface)
             .padding(padding)
             .gap(gap)
             .child(
-                header.child(heading(title)).child(spacer()).child(
-                    // The narrow panel has less room beside its edge.
-                    flush_end(
-                        quiet(if reviewing {
-                            "Back"
-                        } else if offline {
-                            "Close"
-                        } else {
-                            "Done"
-                        })
-                        .padding_x(if dialog {
-                            QUIET_INSET - 1.
-                        } else {
-                            6.
-                        }),
-                        if dialog { QUIET_INSET } else { 7. },
-                    )
-                    .key("sets-close")
-                    .disabled(busy)
-                    .on_click(cx.listener(move |app, _, _| {
-                        let sets = app.sets_mut(offline);
-                        if reviewing {
-                            sets.leave_review();
-                        } else {
-                            sets.show = false;
-                        }
-                    })),
-                ),
+                header
+                    .flex_shrink(0.)
+                    .child(grow(heading(title).text_overflow(TextOverflow::Ellipsis)))
+                    .child(close),
             );
         if let Some(message) = &self.message {
             pane = pane.child(small(message.clone()).selectable(true));
@@ -293,6 +288,7 @@ impl Sets {
                 notes = notes.child(small("Target differs").color(C::Warning));
             }
             pane = pane.child(notes.child(build_note(
+                cx,
                 a.and_then(|s| s.build_id.as_deref()),
                 b.and_then(|s| s.build_id.as_deref()),
                 live,
@@ -529,7 +525,7 @@ impl Sets {
                 .child(if review.legacy {
                     small("Legacy SWD · stage only").color(C::Warning)
                 } else {
-                    build_note(build, board.as_deref(), true)
+                    build_note(cx, build, board.as_deref(), true)
                 })
                 .child(spacer())
                 .child(
@@ -951,14 +947,15 @@ fn columns(
     tone: C,
 ) -> Element {
     let clipped = |element: Element, width: f32, text: String| {
-        rxui::tooltip(
-            cx,
-            element
-                .width(width)
-                .flex_shrink(0.)
-                .text_overflow(TextOverflow::Ellipsis),
-            text,
-        )
+        let cell = element
+            .width(width)
+            .flex_shrink(0.)
+            .text_overflow(TextOverflow::Ellipsis);
+        if text.chars().count() as f32 * 8. > width {
+            rxui::tooltip(cx, cell, text)
+        } else {
+            cell
+        }
     };
     let value = |entry: Option<&Entry>, tone: C| {
         let text = entry.map_or_else(|| "—".into(), |e| e.value().to_string());
@@ -1010,17 +1007,41 @@ fn divider() -> Element {
         .background(C::Divider)
 }
 
-/// A set without a build ID is ordinary and stays muted. Only a build that
-/// differs, or a board that reports none, warns.
-fn build_note(set: Option<&str>, other: Option<&str>, live: bool) -> Element {
-    let (text, warn) = match (set, other) {
-        (Some(a), Some(b)) if a == b => ("Same build", false),
-        (Some(_), Some(_)) => ("Different build", true),
-        (_, None) if live => ("Board build unknown", true),
-        (None, _) => ("Set has no build ID", false),
-        (_, None) => ("Compared set has no build ID", false),
+fn build_note(cx: Ui<'_, '_>, set: Option<&str>, other: Option<&str>, live: bool) -> Element {
+    let (text, help, warn) = match (set, other) {
+        (Some(a), Some(b)) if a == b => (
+            "Same build",
+            "Both sets report the same firmware build ID.",
+            false,
+        ),
+        (Some(_), Some(_)) => (
+            "Different build",
+            "The build IDs differ. Check the parameter names, types and units before applying.",
+            true,
+        ),
+        (_, None) if live => (
+            "No live build ID",
+            "Verlet cannot tell whether this set came from the running build. Check the ELF and parameter units.",
+            false,
+        ),
+        (None, _) => (
+            "Set has no build ID",
+            "This set did not record which firmware build supplied its values.",
+            false,
+        ),
+        (_, None) => (
+            "Compared set has no build ID",
+            "The second set did not record its firmware build.",
+            false,
+        ),
     };
-    small(text).color(if warn { C::Warning } else { C::TextMuted })
+    rxui::tooltip(
+        cx,
+        small(text)
+            .key("set-build")
+            .color(if warn { C::Warning } else { C::TextMuted }),
+        help,
+    )
 }
 
 fn source(doc: &Document, label: &str) -> Element {
@@ -1040,16 +1061,7 @@ fn source(doc: &Document, label: &str) -> Element {
 /// take a line each, so neither is cut short while the other still has room.
 fn transition(cx: Ui<'_, '_>, from: &str, to: &str, changed: bool) -> Element {
     let full = format!("{from} → {to}");
-    let value = |text: String, tone: C| {
-        rxui::tooltip(
-            cx,
-            mono(text.clone())
-                .color(tone)
-                .selectable(true)
-                .text_overflow(TextOverflow::Ellipsis),
-            text,
-        )
-    };
+    let value = |text: String, tone: C| super::reading(cx, |s| mono(s).color(tone), &text, 26);
     if !changed {
         return row()
             .fill_width()

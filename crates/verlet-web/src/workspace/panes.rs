@@ -154,7 +154,7 @@ impl Browser {
                 Some(trace) => dot(trace.color.ink(&theme)),
                 None => dot(C::Border),
             };
-            line()
+            let item = line()
                 .fill_width()
                 .gap(6.)
                 .padding_right(19.)
@@ -165,7 +165,15 @@ impl Browser {
                     mono(t.descriptor.ty.to_string())
                         .font_size(11.)
                         .color(C::TextMuted),
-                )
+                );
+            let source = board.source(track);
+            verlet_ui::drag::draggable(
+                cx,
+                item,
+                &t.label,
+                verlet_ui::drag::Origin::Row,
+                move |_| Ok(source.clone()),
+            )
         })
         .fill_width()
         .fill_height()
@@ -434,14 +442,23 @@ pub(super) fn watches(cx: Ui<'_, '_>, s: &Session, board: &Board) -> Element {
             )
             .child(rxui::tooltip(
                 cx,
-                grow(style::name_button(t.label.clone()).color(if shown {
-                    C::Text
-                } else {
-                    C::TextDisabled
-                }))
-                .key(format!("inspect-{track}"))
-                .accessibility_label(format!("Inspect {}", t.name))
-                .on_click(cx.listener(move |app: &mut Workspace, _, _| app.inspect(track))),
+                verlet_ui::drag::draggable(
+                    cx,
+                    grow(style::name_button(t.label.clone()).color(if shown {
+                        C::Text
+                    } else {
+                        C::TextDisabled
+                    }))
+                    .key(format!("inspect-{track}"))
+                    .accessibility_label(format!("Inspect {}", t.name))
+                    .on_click(cx.listener(move |app: &mut Workspace, _, _| app.inspect(track))),
+                    &t.label,
+                    verlet_ui::drag::Origin::Row,
+                    {
+                        let source = board.source(track);
+                        move |_| Ok(source.clone())
+                    },
+                ),
                 t.detail(),
             ))
             .child(

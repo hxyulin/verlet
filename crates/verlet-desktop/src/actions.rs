@@ -443,7 +443,7 @@ impl Tab {
         let (label, tone) = match status.health {
             Health::Matched if boot.is_none() => ("Build matched · boot unknown", Tone::Warn),
             Health::Matched => ("Build matched", Tone::Good),
-            Health::Unavailable => ("Waiting for heartbeat", Tone::Warn),
+            Health::Unavailable => ("Waiting for firmware", Tone::Warn),
             Health::WrongFirmware => ("Wrong firmware", Tone::Bad),
             Health::Restarted => ("Board restarted", Tone::Bad),
             Health::Disconnected => ("Disconnected", Tone::Warn),
@@ -468,11 +468,20 @@ impl Tab {
             || "never".into(),
             |t| format!("{} ms ago", t.elapsed().as_millis()),
         );
+        let help = match status.health {
+            Health::Unavailable => {
+                "Waiting for the firmware loop counter to advance. Check that the CPU is running.\n"
+            }
+            Health::Matched => "The running firmware matches the selected ELF.\n",
+            Health::WrongFirmware => "Open the ELF you flashed and reconnect.\n",
+            Health::Restarted => "Reconnect to read values from the new boot.\n",
+            Health::Disconnected => "Reconnect to check the running build.\n",
+        };
         Some(Firmware {
             label,
             tone,
             detail: format!(
-                "{path}\nExpected  {}\nConfirmed  {confirmed}\nBoot  {}\nLast confirmed  {last}",
+                "{help}{path}\nExpected  {}\nConfirmed  {confirmed}\nBoot  {}\nLast confirmed  {last}",
                 hex(&status.expected.build_id),
                 boot.as_deref().unwrap_or("unknown")
             ),

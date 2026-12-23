@@ -14,6 +14,9 @@ use verlet_core::{Descriptor, ScalarType, Type, WatchEvent};
 pub struct States {
     pub focus: Option<SignalId>,
     pub note: Option<String>,
+    pub adding: bool,
+    pub query: String,
+    pub offset: usize,
     cache: RefCell<HashMap<usize, (Input, Arc<Timeline>)>>,
 }
 

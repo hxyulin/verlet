@@ -83,11 +83,20 @@ pub fn body(
 
 /// Five source times under the plot, inset by the axis margins.
 pub fn ticks(window: Window) -> Element {
+    times(window, 4)
+}
+
+/// Start, middle and end, for a chart that shares its row.
+pub fn short_ticks(window: Window) -> Element {
+    times(window, 2)
+}
+
+fn times(window: Window, spaces: u8) -> Element {
     line()
         .fill_width()
         .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=4).map(|i| {
-            let us = window.at(i as f64 / 4.);
+        .children((0..=spaces).map(|i| {
+            let us = window.at(f64::from(i) / f64::from(spaces));
             mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
         }))
         .padding_left(MARGIN + 8.)

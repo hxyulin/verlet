@@ -168,7 +168,7 @@ fn observe(
     }
     let before = session.firmware_identity();
     if before.is_none() && session.firmware_status().is_some() {
-        return Err("Firmware identity unavailable. Read again when confirmed.".into());
+        return Err(verlet_core::Error::IdentityUnavailable.to_string());
     }
     let source = Source {
         target: Some(session.target().id.to_string()),

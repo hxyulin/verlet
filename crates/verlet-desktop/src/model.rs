@@ -2,7 +2,7 @@ mod scalars;
 
 use crate::{Session, SessionId, browse::Filter, peripherals::Peripherals};
 use crate::{
-    charts::{Charts, Edit, SignalId, Source},
+    charts::{ChartId, Charts, Edit, SignalId, Source},
     plot::Window,
     reader::{Buffer, Pump, WINDOW_US},
 };
@@ -631,6 +631,27 @@ impl Workspace {
         })
     }
 
+    /// The source that a watch with these options would plot, without starting it.
+    pub fn plot_source(&self, at: &NodeRef, options: &WatchOptions) -> Result<Source, String> {
+        let slot = self.signal_slot(at);
+        if let Some(reason) = slot.and_then(|i| self.nodes[i].stale.as_ref()) {
+            return Err(reason.clone());
+        }
+        let signal = self
+            .signal_at(at)
+            .and_then(|node| node.signal)
+            .ok_or("Select a scalar")?;
+        let route = options
+            .resolve(&signal.id, self.index.bindings(&signal.id))
+            .map_err(|e| e.to_string())?;
+        Ok(Source {
+            // Only an allocated slot can already be on a chart.
+            id: SignalId::Raw(slot.unwrap_or(Index::MAX)),
+            clock: route.subscription.ok_or("No subscribe binding")?.clock,
+            unit: signal.descriptor.unit,
+        })
+    }
+
     pub fn watch(
         &mut self,
         index: Index,
@@ -638,12 +659,37 @@ impl Workspace {
         plot: bool,
         pump: &Pump,
     ) -> Result<(), String> {
+        let edit: Option<fn(Source) -> Edit> = plot.then_some(Edit::Plot);
+        self.start(index, options, edit, pump)
+    }
+
+    /// Watches a signal and adds it to `to`, or to a new chart. A refused
+    /// placement starts nothing.
+    pub fn watch_on(
+        &mut self,
+        index: Index,
+        options: WatchOptions,
+        to: Option<ChartId>,
+        pump: &Pump,
+    ) -> Result<(), String> {
+        let source = self.plot_source(&self.nodes[index].at, &options)?;
+        self.charts.check_plots(vec![source], to)?;
+        self.start(index, options, Some(|s| Edit::Place(s, to)), pump)
+    }
+
+    fn start(
+        &mut self,
+        index: Index,
+        options: WatchOptions,
+        edit: Option<impl Fn(Source) -> Edit>,
+        pump: &Pump,
+    ) -> Result<(), String> {
         if let Some(row) = self.row(index)
             && row.running()
             && row.options == options
         {
-            if plot {
-                self.charts.edit(Edit::Plot(self.source(row)))?;
+            if let Some(edit) = edit {
+                self.charts.edit(edit(self.source(row)))?;
             }
             return Ok(());
         }
@@ -672,8 +718,8 @@ impl Workspace {
         } else {
             None
         };
-        if plot {
-            self.charts.edit(Edit::Plot(self.source(&replacement)))?;
+        if let Some(edit) = edit {
+            self.charts.edit(edit(self.source(&replacement)))?;
         }
         if let Some(row) = self.rows.iter_mut().find(|r| r.node == index) {
             if row.clock != clock {

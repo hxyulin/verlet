@@ -10,10 +10,10 @@ observations are missing. It works on live watches and MCAP recordings.
 cargo run -p verlet-desktop --features mock
 ```
 
-1. Search for `drive.status`. Select `mode` and choose **Watch**. Repeat
-   for `enabled`.
-2. Choose **States** above the charts. The mode cycles through 0, 1, 2
-   and 3 every four seconds. Codes appear as numbers.
+1. Choose **States** above the charts. With no state watches yet, the page
+   lists signals you can watch. Choose **Watch** next to `drive.status.mode`.
+2. Choose **+ State** and watch `drive.status.enabled`. The mode cycles
+   through 0, 1, 2 and 3 every four seconds. Codes appear as numbers.
 3. Click the left arrow to go to the previous change. The view freezes and
    pans to it. Acquisition and **Latest** continue.
 4. Find `Gap ×6` in the list. The mode was 2 before the loss and 3 after it.

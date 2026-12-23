@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     Desk,
-    charts::{Chart, ChartId, Charts, Edit, Menu, Page, Side, SignalId, Trace},
+    charts::{Chart, ChartId, Charts, Edit, Menu, Moving, Page, Resize, Side, SignalId, Trace},
     history::{Event, History},
     measure::Focus,
     media::Playback,
@@ -36,9 +36,60 @@ use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
 pub(super) use verlet_ui::chart::span_label;
 use verlet_ui::{
-    chart::{body, fraction, labels, reading, readout, tick, ticks},
+    chart::{body, fraction, labels, reading, readout, short_ticks, tick, ticks},
+    layout::view::{self as rows, Piece},
     plot::held,
 };
+
+impl verlet_ui::drag::Host for Desk {
+    fn trace_drag(&mut self) -> Option<&mut verlet_ui::drag::TraceDrag> {
+        self.board()?;
+        Some(&mut self.charts().trace_drag)
+    }
+
+    fn drop_watch(&mut self, index: usize) {
+        if self.media.selected.is_none() && self.active().connected {
+            let options = self.active().schedule(index);
+            self.watch_with_options(index, false, options);
+        }
+    }
+
+    fn drop_trace(&mut self, edit: Edit) {
+        if self.media.selected.is_none()
+            && let Edit::Place(ref source, to) = edit
+            && let SignalId::Raw(index) = source.id
+        {
+            self.plot_to(index, to);
+        } else {
+            self.edit_chart(edit);
+        }
+    }
+}
+
+impl verlet_ui::layout::view::Host for Desk {
+    fn moving(&mut self) -> Option<&mut Option<Moving>> {
+        self.board()?;
+        Some(&mut self.charts().moving)
+    }
+
+    fn resize(&mut self, step: Resize) {
+        if self.board().is_some() {
+            self.charts().resize(step);
+        }
+    }
+
+    fn trace_inputs(&mut self) -> Option<(&mut String, &mut String)> {
+        self.board()?;
+        let charts = self.charts();
+        Some((&mut charts.input, &mut charts.color_input))
+    }
+
+    fn arrange(&mut self, edit: Edit) {
+        if self.board().is_some() {
+            self.edit_chart(edit);
+        }
+    }
+}
 
 impl Desk {
     fn turn_page(&mut self, page: Page) {
@@ -46,6 +97,7 @@ impl Desk {
         charts.page = page;
         charts.rig.drag = None;
         charts.cursor = None;
+        charts.moving = None;
         charts.menu = None;
         charts.states.keep(&[]);
         // Formula inputs only advance on the chart page. Drop the snapshot so
@@ -88,8 +140,12 @@ pub(super) enum Board<'a> {
 /// Height of the time axis under a chart.
 const AXIS: f32 = 18.;
 
+/// Padding around the chart stack.
+const PADDING: [f32; 2] = [12., 4.];
+
 /// Where a chart sits in the stack.
 struct Layout {
+    beside: bool,
     right: bool,
     tag: bool,
     axis: bool,
@@ -129,11 +185,7 @@ impl<'a> Board<'a> {
                 line()
                     .gap(2.)
                     .child(page("Charts", Page::Charts))
-                    .child(rxui::tooltip(
-                        cx,
-                        page("States", Page::States),
-                        "See changes in watched booleans and unitless integers.",
-                    ))
+                    .child(page("States", Page::States))
                     .children(
                         cfg!(feature = "experimental-model").then(|| page("Model", Page::Model)),
                     ),
@@ -331,23 +383,39 @@ impl<'a> Board<'a> {
                         }
                     })),
             )
-            .child(self.trigger(
-                cx,
-                &anchor,
-                Menu::Add(None),
-                quiet("+ Chart").padding_x(5.).key("add-chart"),
-            ));
+            .child(
+                self.trigger(
+                    cx,
+                    &anchor,
+                    Menu::Add(None),
+                    book.trace_drag
+                        .add_button(cx, quiet("+ Chart").padding_x(5.).key("add-chart")),
+                ),
+            );
+        let scroll = cx
+            .use_keyed_state("chart-stack", |_| rxui::ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let space = scroll.state(cx).map(|s| {
+            [
+                s.viewport[0] - 2. * PADDING[0],
+                s.viewport[1] - 2. * PADDING[1],
+            ]
+        });
         let mut stack = grow(
             column()
                 .key("chart-stack")
+                .scroll_handle(scroll)
                 .fill_width()
                 .scroll_y()
-                .gap(8.)
-                .padding_x(12.)
-                .padding_y(4.),
+                .padding_x(PADDING[0])
+                .padding_y(PADDING[1]),
         );
         if book.list().is_empty() {
-            stack = stack.justify_content(JustifyContent::CENTER);
+            stack = book
+                .trace_drag
+                .new_chart(cx, stack)
+                .justify_content(JustifyContent::CENTER);
             if let Self::Live(w) = self
                 && !w.has_signals()
                 && let Some(board) = &w.board
@@ -375,7 +443,7 @@ impl<'a> Board<'a> {
             } else {
                 stack = stack
                     .child(heading("No charts"))
-                    .child(small("Choose + Chart or plot a signal from the browser."));
+                    .child(small("Drag a signal here or choose + Chart."));
             }
         }
         // One shared clock is stated once. Only a mixed stack labels each chart.
@@ -396,25 +464,42 @@ impl<'a> Board<'a> {
         let mut host = None;
         let mut target = None;
         let views: Vec<_> = self.shown().collect();
-        for (i, c) in views.iter().enumerate() {
-            let group = match c.clock {
-                ClockSource::Host => &mut host,
-                ClockSource::Target => &mut target,
-            };
-            let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
-            // Neighbours on the same time window share the axis below them.
-            let axis = view.isolated.is_some()
-                || views.get(i + 1).is_none_or(|next| {
-                    next.clock != c.clock || self.chart_view(next, view).isolated.is_some()
-                });
-            let layout = Layout {
-                right,
-                tag: shared.is_none(),
-                axis,
-                floor: if views.len() > 3 { 128. } else { 100. },
-            };
-            stack = stack.child(self.chart(cx, c, view, layout, &anchor));
+        let shown: Vec<_> = match book.maximized() {
+            Some(_) => views.iter().map(|c| std::slice::from_ref(*c)).collect(),
+            None => book.layout().rows(),
+        };
+        let stacked = space.is_some_and(|[width, _]| rows::narrow(width));
+        let mut pieces = vec![];
+        for (row, charts) in shown.iter().enumerate() {
+            let full = |row: usize| stacked || shown.get(row).is_none_or(|r| r.len() == 1);
+            for c in *charts {
+                let group = match c.clock {
+                    ClockSource::Host => &mut host,
+                    ClockSource::Target => &mut target,
+                };
+                let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
+                // Neighbours on the same time window share the axis below
+                // them. Charts of different widths do not line up.
+                let next = views.get(pieces.len() + 1);
+                let axis = view.isolated.is_some()
+                    || !full(row)
+                    || !full(row + 1)
+                    || next.is_none_or(|next| {
+                        next.clock != c.clock || self.chart_view(next, view).isolated.is_some()
+                    });
+                let layout = Layout {
+                    beside: !full(row),
+                    right,
+                    tag: shared.is_none(),
+                    axis,
+                    floor: if views.len() > 3 { 128. } else { 100. },
+                };
+                let mut piece = self.chart(cx, c, view, layout, &anchor);
+                piece.element = book.trace_drag.chart(cx, c.id, piece.element);
+                pieces.push(piece);
+            }
         }
+        stack = stack.children(rows::arrange(cx, &shown, pieces, space));
 
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
             root = root.child(small(error.clone()).padding_x(16.).color(C::Danger));
@@ -468,13 +553,14 @@ impl<'a> Board<'a> {
         c: &Chart,
         view: Viewport,
         Layout {
+            beside,
             right,
             tag,
             axis,
             floor,
         }: Layout,
         anchor: &AnchorHandle,
-    ) -> Element {
+    ) -> Piece {
         let id = c.id;
         let clock = c.clock;
         let window = view.window;
@@ -558,8 +644,14 @@ impl<'a> Board<'a> {
                         }
                     }))
             } else {
-                self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
+                self.trigger(
+                    cx,
+                    anchor,
+                    Menu::Trace(id, signal, verlet_ui::layout::trace::Page::Actions),
+                    name_button,
+                )
             };
+            let name_button = verlet_ui::drag::legend(cx, name_button, c, t, name);
             let mut entry = line()
                 .gap(2.)
                 .height(24.)
@@ -685,14 +777,21 @@ impl<'a> Board<'a> {
         let mut title = line()
             .gap(7.)
             .height(36.)
-            .flex_basis(if dual { 426. } else { 350. })
+            .flex_basis(match (beside, dual) {
+                // Half a row keeps its actions in the header. The legend scrolls.
+                (true, _) => 180.,
+                (false, true) => 426.,
+                (false, false) => 350.,
+            })
             .flex_grow(1.)
-            .child(
+            .child(rows::title(
+                cx,
+                id,
                 heading(chart_name.clone())
                     .font_size(17.)
                     .max_width(148.)
                     .text_overflow(TextOverflow::Ellipsis),
-            );
+            ));
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, left_axis), (Side::Right, right_axis)] {
             if let Some(trace) = c.axis(side) {
@@ -788,7 +887,13 @@ impl<'a> Board<'a> {
             hover.zip(readout),
             |graph| self.interact(cx, describe(graph), clock, view, hover, primary),
         );
-        let ticks = axis.then(|| ticks(window));
+        let ticks = axis.then(|| {
+            if beside {
+                short_ticks(window)
+            } else {
+                ticks(window)
+            }
+        });
         let base = if axis { AXIS } else { 0. };
         let pins = self.pins(c, view, cx);
         let trials = self.trial_strip(c, cx);
@@ -798,14 +903,7 @@ impl<'a> Board<'a> {
             } else {
                 0.
             };
-        let mut chart = column()
-            .fill_width()
-            .flex_grow(f32::from(c.height))
-            .flex_basis(base)
-            .min_height(floor + base + extra + 44. * f32::from(c.height - 1))
-            .gap(3.)
-            .key(id.0)
-            .child(header);
+        let mut chart = column().fill_width().gap(3.).key(id.0).child(header);
         if !offsets.is_empty() {
             chart = chart.child(
                 mono(offsets.join("    "))
@@ -819,8 +917,14 @@ impl<'a> Board<'a> {
         }
         // The footer depends on pins and trace count, never on the pointer, so
         // hovering cannot change the height of a chart.
+        let zones = rows::zones(cx, self.charts().moving, self.charts().layout(), id);
+        let content = floor + base + extra;
         if pins.is_none() && compact {
-            return chart;
+            return Piece {
+                element: chart.children(zones),
+                base,
+                content,
+            };
         }
         let mut footer = line()
             .height(26.)
@@ -837,9 +941,11 @@ impl<'a> Board<'a> {
         if !compact && let Some(x) = hover {
             footer = footer.child(mono(format!("{} µs", window.at(x))));
         }
-        chart
-            .min_height(floor + 26. + base + extra + 44. * f32::from(c.height - 1))
-            .child(footer)
+        Piece {
+            element: chart.child(footer).children(zones),
+            base,
+            content: content + 26.,
+        }
     }
 
     fn interact(

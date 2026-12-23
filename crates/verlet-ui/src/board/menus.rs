@@ -1,16 +1,15 @@
 //! Popovers of the board: the signal picker, the chart menu and the trace
 //! menu with its color, axis and destination choices.
 use super::{Board, Host, Menu, Ui};
+use crate::layout::trace::{self, Page, action as command};
 use crate::{
     Side,
-    color::{NAMES as COLOR_NAMES, TraceColor},
     layout::{Chart, Edit, SignalId},
-    style::{contrast, grow, line, quiet, row_button, small, spacer},
+    style::{grow, line, quiet, row_button, small},
 };
 use rxui::{
-    AnchorHandle, ButtonVariant, Element, IntoElement, Overlay, PopoverPlacement, TextAlign,
-    TextChangeEvent, TextOverflow, ThemeColor as C, button, column, label, popover, row,
-    text_input,
+    AnchorHandle, Element, IntoElement, Overlay, PopoverPlacement, TextAlign, TextChangeEvent,
+    TextOverflow, column, label, popover, text_input,
 };
 
 /// Most signals that the picker lists for one search.
@@ -40,7 +39,9 @@ impl Board {
         menu: Menu,
         mut button: Element,
     ) -> Element {
-        if self.menu == Some(menu) {
+        if self.menu == Some(menu)
+            || matches!((self.menu,menu), (Some(Menu::Trace(a,b,_)),Menu::Trace(c,d,_)) if (a,b)==(c,d))
+        {
             button = button.anchor_handle(anchor.clone());
         }
         button.on_click(cx.on(move |board, _| {
@@ -51,7 +52,7 @@ impl Board {
                     selected(id).map(|c| c.title.clone()).unwrap_or_default(),
                     String::new(),
                 ),
-                Menu::Trace(id, signal) => selected(id)
+                Menu::Trace(id, signal, _) => selected(id)
                     .and_then(|c| c.traces.iter().find(|t| t.signal == signal))
                     .map(|t| (t.label.clone(), t.color.to_string()))
                     .unwrap_or_default(),
@@ -72,7 +73,10 @@ impl Board {
         let (content, width) = match menu {
             Menu::Add(to) => (Some(self.picker(cx, to.and_then(chart))), 376.),
             Menu::Chart(id) => (chart(id).map(|c| self.chart_menu(cx, c)), 200.),
-            Menu::Trace(id, signal) => (chart(id).map(|c| self.trace_menu(cx, c, signal)), 336.),
+            Menu::Trace(id, signal, page) => (
+                chart(id).map(|c| self.trace_menu(cx, c, signal, page)),
+                page.width(),
+            ),
         };
         popover(anchor, content.unwrap_or_else(column))
             .key("chart-popup")
@@ -170,13 +174,10 @@ impl Board {
         content
     }
 
-    fn rename<V: Host>(&self, cx: &Ui<'_, '_, V>, c: &Chart, signal: Option<SignalId>) -> Element {
+    fn rename<V: Host>(&self, cx: &Ui<'_, '_, V>, c: &Chart) -> Element {
         let id = c.id;
         let draft = self.input.clone();
-        let hint = signal.map_or_else(
-            || format!("Chart {}", id.0),
-            |id| self.track(id).label.clone(),
-        );
+        let hint = format!("Chart {}", id.0);
         line()
             .fill_width()
             .child(grow(
@@ -187,234 +188,65 @@ impl Board {
                     .on_change(cx.on(|board, e: &TextChangeEvent| board.input = e.value.clone()))
                     .into_element(),
             ))
-            .child(action(cx, "rename", "Set", Edit::Rename(id, signal, draft)).width(48.))
+            .child(action(cx, "rename", "Set", Edit::Rename(id, None, draft)).width(48.))
     }
 
     fn chart_menu<V: Host>(&self, cx: &Ui<'_, '_, V>, c: &Chart) -> Element {
-        let id = c.id;
-        let charts = &self.layout.charts;
-        column()
-            .fill_width()
-            .gap(1.)
-            .child(self.rename(cx, c, None))
-            .child(action(
-                cx,
-                "maximize",
-                if self.layout.maximized.is_some() {
-                    "Restore"
-                } else {
-                    "Maximize"
-                },
-                Edit::Maximize(id),
-            ))
-            .child(action(cx, "duplicate", "Duplicate", Edit::Duplicate(id)))
-            .child(
-                action(cx, "up", "Move up", Edit::Reorder(id, -1))
-                    .disabled(charts.first() == Some(c)),
-            )
-            .child(
-                action(cx, "down", "Move down", Edit::Reorder(id, 1))
-                    .disabled(charts.last() == Some(c)),
-            )
-            .child(
-                action(cx, "taller", "Taller", Edit::Resize(id, c.height + 1))
-                    .disabled(c.height == 4),
-            )
-            .child(
-                action(cx, "shorter", "Shorter", Edit::Resize(id, c.height - 1))
-                    .disabled(c.height == 1),
-            )
-            .child(action(cx, "remove-chart", "Remove chart", Edit::Close(id)))
+        crate::layout::view::chart_menu(cx.cx, &self.layout, c, self.rename(cx, c))
     }
 
-    /// Palette swatches, then one field for any other color.
-    fn color_editor<V: Host>(&self, cx: &Ui<'_, '_, V>, c: &Chart, signal: SignalId) -> Element {
-        let theme = cx.theme();
+    fn trace_menu<V: Host>(
+        &self,
+        cx: &Ui<'_, '_, V>,
+        c: &Chart,
+        signal: SignalId,
+        page: Page,
+    ) -> Element {
         let id = c.id;
-        let current = c
-            .traces
-            .iter()
-            .find(|t| t.signal == signal)
-            .map(|t| t.color);
-        let mut swatches = line()
-            .gap(2.)
-            .fill_width()
-            .child(small("Color"))
-            .child(spacer());
-        for (index, name) in COLOR_NAMES.iter().enumerate() {
-            let color = TraceColor::palette(index);
-            let chosen = current == Some(color);
-            let mut swatch = button(row().size(16., 6.).radius(2.).background(color.ink(&theme)))
-                .key(format!("color-{name}"))
-                .variant(ButtonVariant::Quiet)
-                .accessibility_label(format!("Trace color {name}"))
-                .accessibility_checked(chosen)
-                .on_click(cx.edit(Edit::Color(id, signal, color)));
-            if chosen {
-                swatch = swatch.background(C::RowSelected);
-            }
-            swatches = swatches.child(swatch);
-        }
-        let draft = self.color_input.clone();
-        let parsed = draft.parse::<TraceColor>();
-        // The plot draws a custom color as typed, so it can vanish into the
-        // background.
-        let (note, tone) = match parsed {
-            Err(error) => (error.to_owned(), C::Danger),
-            Ok(color) if contrast(color.ink(&theme), theme.color(C::Background)) < 3. => {
-                ("Low contrast with this appearance".into(), C::Warning)
-            }
-            Ok(color) => (
-                Some(color.to_string())
-                    .filter(|saved| saved != draft.trim())
-                    .unwrap_or_default(),
-                C::TextMuted,
-            ),
-        };
-        let apply = move |board: &mut Board| {
-            if let Ok(color) = board.color_input.parse() {
-                let _ = board.edit(Edit::Color(id, signal, color));
-            }
-        };
-        let field = text_input(draft)
-            .key("trace-color")
-            .accessibility_label("Trace color as a name, hex, rgb() or hsl()")
-            .accessibility_description(note.clone())
-            .accessibility_invalid(parsed.is_err())
-            .placeholder("#rrggbb, rgb() or hsl()")
-            .on_change(cx.on(|board, e: &TextChangeEvent| board.color_input = e.value.clone()))
-            .on_submit(cx.on(move |board, _| apply(board)));
-        let mut preview = row()
-            .key("trace-color-preview")
-            .size(16., 16.)
-            .radius(3.)
-            .border(1., C::Border)
-            .flex_shrink(0.);
-        if let Ok(color) = parsed {
-            preview = preview.background(color.ink(&theme));
-        }
-        let editor = line().fill_width().child(preview).child(grow(field)).child(
-            quiet("Set")
-                .key("set-trace-color")
-                .width(48.)
-                .accessibility_label("Set trace color")
-                .disabled(parsed.is_err())
-                .on_click(cx.on(move |board, _| apply(board))),
-        );
-        // The preview and note keep their place, so typing never moves the
-        // rows below.
-        column()
-            .fill_width()
-            .gap(3.)
-            .child(swatches)
-            .child(editor)
-            .child(
-                small(note)
-                    .key("trace-color-note")
-                    .height(16.)
-                    .color(tone)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-    }
-
-    fn trace_menu<V: Host>(&self, cx: &Ui<'_, '_, V>, c: &Chart, signal: SignalId) -> Element {
-        let id = c.id;
-        let Some(trace) = c.traces.iter().find(|t| t.signal == signal) else {
+        let Some(t) = c.traces.iter().find(|t| t.signal == signal) else {
             return column();
         };
-        let shown = c.visible(trace);
-        let source = self.source(signal.raw().expect("a recording has raw signals only"));
-        let mut content = column()
-            .fill_width()
-            .gap(3.)
-            .child(self.rename(cx, c, Some(signal)))
-            .child(
-                quiet("Measure interval")
-                    .key("measure-trace")
-                    .disabled(!shown)
-                    .on_click(cx.cx.listener(move |host: &mut V, _, _| {
-                        host.pause();
-                        if let Some(board) = host.board() {
-                            board.start_measure(Some((id, signal)), None);
-                        }
-                    })),
-            )
-            .child(
-                quiet("Frequency & spectrum…")
-                    .key("analyze-trace")
-                    .disabled(!shown)
-                    .on_click(cx.on(move |board, _| board.analyze(Some((id, signal))))),
-            )
-            .child(
-                line()
-                    .fill_width()
-                    .child(small("Axis"))
-                    .child(spacer())
-                    .child(small(format!(
-                        "{} · {}",
-                        side(trace.side),
-                        super::unit(trace)
-                    ))),
-            )
-            .child(self.color_editor(cx, c, signal))
-            .child(action(
-                cx,
-                "solo",
-                if c.solo == Some(signal) {
-                    "Restore traces"
-                } else {
-                    "Solo"
-                },
-                Edit::Solo(id, signal),
-            ));
-        let mut destinations = column().fill_width().max_height(224.).scroll_y();
-        let others = self.layout.charts.iter().filter(|other| other.id != id);
-        for dest in std::iter::once(None).chain(others.map(Some)) {
-            let to = dest.map(|c| c.id);
-            let number = to.map_or(0, |c| c.0);
-            let (name, enabled) = match dest {
-                None => ("New chart".into(), true),
-                Some(c) => {
-                    let placement = c.placement(&source).map(side);
-                    (
-                        format!("{} · {}", c.name(), placement.unwrap_or_else(|why| why)),
-                        placement.is_ok(),
-                    )
-                }
-            };
-            destinations = destinations.child(
-                line()
-                    .fill_width()
-                    .flex_shrink(0.)
-                    .child(grow(small(name).text_overflow(TextOverflow::Ellipsis)))
-                    .child(
-                        action(
-                            cx,
-                            format!("move-{number}"),
-                            "Move",
-                            Edit::Move(id, signal, to),
-                        )
-                        .width(68.)
-                        .disabled(!enabled || (to.is_none() && c.traces.len() == 1)),
-                    )
-                    .child(
-                        action(
-                            cx,
-                            format!("copy-{number}"),
-                            "Copy",
-                            Edit::Copy(id, signal, to),
-                        )
-                        .width(68.)
-                        .disabled(!enabled),
-                    ),
-            );
+        let shown = c.visible(t);
+        trace::Menu {
+            page,
+            charts: &self.layout.charts,
+            chart: c,
+            trace: t,
+            name: if t.label.is_empty() {
+                &self.track(signal).name
+            } else {
+                &t.label
+            },
         }
-        content = content.child(destinations);
-        content.child(action(
-            cx,
-            "remove-trace",
-            "Remove trace",
-            Edit::Remove(id, signal),
-        ))
+        .view(
+            cx.cx,
+            move |host: &mut V, page| {
+                if let Some(board) = host.board() {
+                    board.menu = Some(Menu::Trace(id, signal, page));
+                }
+            },
+            || {
+                column()
+                    .fill_width()
+                    .child(
+                        command("Measure interval", crate::style::MEASURE.clone())
+                            .key("measure-trace")
+                            .disabled(!shown)
+                            .on_click(cx.cx.listener(move |host: &mut V, _, _| {
+                                host.pause();
+                                if let Some(board) = host.board() {
+                                    board.start_measure(Some((id, signal)), None);
+                                }
+                            })),
+                    )
+                    .child(
+                        command("Frequency & spectrum…", crate::style::SIGNAL.clone())
+                            .key("analyze-trace")
+                            .disabled(!shown)
+                            .on_click(cx.on(move |board, _| board.analyze(Some((id, signal))))),
+                    )
+            },
+            (&self.input, &self.color_input),
+        )
     }
 }

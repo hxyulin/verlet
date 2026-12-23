@@ -48,6 +48,12 @@ signals. Live watches also count against the app-wide 32-row limit.
 | `measurements` | Optional chart entries with a trace's signal name and the unique metrics pinned to that trace. |
 | `extensions` | Optional application-specific TOML data. The desktop reads its panel layouts here and preserves other entries. |
 
+The desktop stores paired charts and divider positions under
+`extensions.verlet_chart_rows_v1`, keyed by chart ID. A right-hand chart
+names its left neighbour in `beside`. The left chart's width share and
+the row height use thousandths (`share` and `weight`). Without this
+extension, each chart occupies its own row at its saved `height`.
+
 A missing binding means automatic selection. Live saves include watch-table
 rows even when hidden, stopped or absent from all charts. Review them before
 applying, since matched rows start fresh watches. Transient solo, maximize,

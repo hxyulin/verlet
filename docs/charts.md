@@ -19,10 +19,10 @@ Keep the inspector closed until requested.
 
 | Intent | Direct action | Keyboard or menu equivalent |
 | --- | --- | --- |
-| Plot a signal | Choose **Plot** in the browser. Create a chart below the focused one. Reveal an existing placement on a repeat. | Use the focused Plot button. Choose **Plot again** for a second placement. |
+| Plot a signal | Drag a Browser signal to a plot or choose **Plot**. | Use the **Plot** arrow to pick a destination. |
 | Overlay | Drop a signal onto the plot area. Preview the destination scale and unit. | **+ Trace** searches watched signals, available fields and formulas. |
-| Split a trace out | Drag its legend entry to the divider between charts. | **Move to → New chart**. **Copy to** keeps both placements. |
-| Reorder or resize | Drag a chart header or divider. | Move up, move down, equalize heights or maximize in the chart menu. |
+| Move a trace | Drag its legend name onto another plot. Hold Alt or Control to copy. | Choose **Move or copy…** then **Move** beside **New chart** to split a trace out. **Copy** keeps both placements. |
+| Reorder or resize | Drag a chart title above, below or beside another chart. Drag a divider to resize. | Use the chart menu or focus a divider and press the arrow keys. |
 | Inspect one signal | Select its legend name. A popover opens beside the entry. | Enter on the focused legend name. Escape dismisses. |
 | Reduce clutter | Toggle the legend swatch to hide a trace. Solo from its menu. | Toggle with Space on a focused swatch. Solo again restores the previous set. |
 | Inspect time | Hover for a linked vertical guide. Drag the plot to pan. Wheel over the plot zooms at the pointer. | Arrow keys step samples when inspecting. Home fits the available history. |

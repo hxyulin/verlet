@@ -54,6 +54,24 @@ fn block(pulse: u32) -> Block {
 }
 
 #[test]
+fn only_repeated_matching_samples_suggest_a_stalled_loop() {
+    let monitor = Monitor::new(EXPECTED);
+    let same = Some(block(4));
+    let other = Some(Block {
+        build_id: [0x12; 20],
+        ..block(4)
+    });
+    assert_eq!(monitor.timeout(same, same), Error::HeartbeatStalled);
+    assert_eq!(
+        Error::HeartbeatStalled.code(),
+        Error::IdentityUnavailable.code()
+    );
+    for (a, b) in [(None, same), (same, None), (other, other), (other, same)] {
+        assert_eq!(monitor.timeout(a, b), Error::IdentityUnavailable);
+    }
+}
+
+#[test]
 fn attach_requires_a_live_pair_and_accepts_rollover() {
     let monitor = Monitor::new(EXPECTED);
     let mut board = Board(block(u32::MAX));

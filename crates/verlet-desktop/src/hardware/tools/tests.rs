@@ -369,6 +369,22 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
+    for key in [
+        "board-reset",
+        "board-reset-halt",
+        "board-run",
+        "board-faults",
+        "board-inspect",
+    ] {
+        assert!(ui.click("board-menu").unwrap());
+        assert!(ui.click(key).unwrap());
+        finish(&mut ui);
+        ui.render().unwrap();
+        assert!(ui.element("board-review").unwrap().is_none());
+        assert!(ui.element("board-confirm").unwrap().is_some(), "{key}");
+        assert!(ui.click("board-cancel").unwrap());
+        assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected));
+    }
     assert!(ui.click("board-menu").unwrap());
     assert!(ui.click("board-backtrace").unwrap());
     frame(&mut ui, "live-board", size);

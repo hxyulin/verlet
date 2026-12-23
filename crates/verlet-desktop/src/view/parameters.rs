@@ -6,7 +6,7 @@ mod sets;
 use super::*;
 use crate::parameters::{Row as Parameter, sets::Purpose};
 use range::Range;
-use verlet_core::{WatchOptions, tree::NodeRef};
+use verlet_core::tree::NodeRef;
 use verlet_inspect::{Outcome, ParameterField};
 use verlet_ui::style::{compact_button, count};
 
@@ -154,7 +154,7 @@ impl Tab {
                 "Read the listed values from the target",
             ))
             .child(
-                quiet("Sets")
+                quiet("Sets…")
                     .key("parameter-sets")
                     .padding_x(6.)
                     .accessibility_label("Parameter sets")
@@ -162,9 +162,6 @@ impl Tab {
                     .on_click(cx.listener(|app, _, _| app.active().parameters.sets.show = true)),
             );
         let mut pane = panel().key("tuning").background(C::Surface).child(header);
-        if let Some(index) = state.opened() {
-            pane = pane.child(self.card(cx, index));
-        }
         if empty {
             pane = pane.child(
                 small(if state.rows.is_empty() {
@@ -176,13 +173,24 @@ impl Tab {
             );
         }
         let list = virtual_list(items.len(), ROW, &state.scroll, cx, |i| match &items[i] {
-            Item::Group(name) => small(name.clone())
-                .padding_x(TEXT)
-                .layout(|s| s.padding.top = rxui::taffy::prelude::length(7.))
-                .text_overflow(TextOverflow::Ellipsis),
+            Item::Group(name) => line()
+                .fill_width()
+                .height(ROW)
+                .padding_x(10.)
+                .child(
+                    heading(name.clone())
+                        .font_size(12.)
+                        .color(C::TextMuted)
+                        .text_overflow(TextOverflow::Ellipsis),
+                )
+                .child(spacer().height(1.).background(C::Divider)),
             Item::Row(index, name) => self.tuning_row(cx, *index, name),
         });
+        // Keep the list origin fixed when the selection changes.
         pane = pane.child(list);
+        if let Some(index) = state.opened() {
+            pane = pane.child(self.parameter_editor(cx, index));
+        }
         let drafts = state.drafts().count();
         let footer = || {
             line()
@@ -198,10 +206,17 @@ impl Tab {
         if drafts > 1 {
             let legacy = self.work.session.target().connection.device == verlet_core::Device::Probe
                 && self.work.session.firmware_identity().is_none();
-            let review = compact_button(format!("Review {drafts}…"))
+            let mut review = compact_button(format!("Review {drafts}…"))
                 .key("review-drafts")
                 .disabled(!self.connected || state.sets.busy() || legacy)
                 .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Drafts, cx)));
+            if legacy {
+                review = rxui::tooltip(
+                    cx,
+                    review,
+                    "This attachment has no running build ID. Write each parameter by itself.",
+                );
+            }
             pane = pane.child(
                 footer()
                     .child(grow(small(count(drafts as u64, "draft")).color(C::Warning)))
@@ -210,15 +225,7 @@ impl Tab {
                             .key("discard-drafts")
                             .on_click(cx.listener(|app, _, _| app.discard_drafts())),
                     )
-                    .child(rxui::tooltip(
-                        cx,
-                        review,
-                        if legacy {
-                            "This attachment has no running build ID. Write each parameter by itself."
-                        } else {
-                            "Read the active values and compare before writing"
-                        },
-                    )),
+                    .child(review),
             );
         } else {
             let moved = self.moved();
@@ -263,7 +270,13 @@ impl Tab {
         let info = &r.spec.info;
         let record = info.fields.iter().any(|f| f.field.is_some());
         let mut said = info.id.clone();
-        let mut row = line().fill_width().gap(6.).child(
+        let edits = r.edits();
+        let edited = edits > 0 || r.kept();
+        let mut marker = row().size(5., 5.).radius(2.5).flex_shrink(0.);
+        if edited || r.open {
+            marker = marker.background(if edited { C::Warning } else { C::Text });
+        }
+        let mut row = line().fill_width().gap(6.).child(marker).child(
             grow(label(name.to_owned()).font_size(12.5))
                 .color(if info.read_only.is_some() {
                     C::TextMuted
@@ -274,32 +287,55 @@ impl Tab {
         );
         let mut unit = None;
         if record || info.fields.is_empty() {
-            row = row.child(small(count(info.fields.len() as u64, "field")));
-            if r.edits() > 0 {
-                let edits = count(r.edits() as u64, "edit");
+            if edited {
+                let edits = if edits == 0 {
+                    "Draft kept".to_string()
+                } else {
+                    count(edits as u64, "edit")
+                };
                 said.push_str(&format!(", {edits}"));
                 row = row.child(mono(edits).color(C::Warning));
+            } else {
+                row = row.child(small(count(info.fields.len() as u64, "field")));
             }
         } else {
             let value = self.tuning_value(r);
             if let Some(value) = &value {
-                if let Some(old) = self.captured(r, 0).filter(|old| old != value) {
-                    row = row.child(mono(format!("{old} →")).color(C::TextMuted));
-                }
                 said.push_str(&format!(", active {value}"));
             }
-            row = row.child(mono(value.unwrap_or_else(|| "—".into())));
-            if r.edits() > 0 {
+            let value = value.as_deref().unwrap_or("—");
+            let mut cell = value.to_owned();
+            if edits > 0 {
                 said.push_str(&format!(", draft {}", r.draft[0]));
-                row = row.child(mono(format!("→ {}", r.draft[0])).color(C::Warning));
+                if !r.open {
+                    cell = format!("{value} → {}", r.draft[0]);
+                }
+            } else if let Some(old) = self.captured(r, 0).filter(|old| old != value && r.known()) {
+                cell = format!("{old} → {value}");
             }
+            let tone = if edited && !r.open {
+                C::Warning
+            } else {
+                C::Text
+            };
+            // Keep the entire button clickable, including the number.
+            let value = mono(cell.clone())
+                .color(tone)
+                .max_width(88.)
+                .text_overflow(TextOverflow::Ellipsis);
+            row = row.child(if cell.chars().count() > ACTIVE {
+                rxui::tooltip(cx, value, cell)
+            } else {
+                value
+            });
             unit = info.fields[0].unit.clone();
         }
         // A record has no unit. Its name needs the room.
         row = row.children((!record).then(|| {
             small(unit.unwrap_or_default())
                 .font_size(11.)
-                .width(64.)
+                .width_percent(0.25)
+                .max_width(64.)
                 .flex_shrink(0.)
                 .text_overflow(TextOverflow::Ellipsis)
         }));
@@ -307,13 +343,10 @@ impl Tab {
             .key(format!("tune-{index}"))
             .fill_width()
             // The border of the button takes the last pixel.
-            .padding_x(TEXT - 1.)
+            .padding_left(7.)
+            .padding_right(8.)
             .radius(0.)
-            .background(if r.open {
-                C::RowSelectedInactive
-            } else {
-                C::Surface
-            })
+            .background(if r.open { C::RowSelected } else { C::Surface })
             .accessibility_label(said)
             .accessibility_expanded(r.open)
             .on_click(cx.listener(move |app, _, cx| {
@@ -325,27 +358,25 @@ impl Tab {
             }))
     }
 
-    fn card(&self, cx: Ui<'_, '_>, index: usize) -> Element {
+    fn parameter_editor(&self, cx: Ui<'_, '_>, index: usize) -> Element {
         let r = &self.parameters.rows[index];
         let info = &r.spec.info;
         let editable = info.read_only.is_none() && !info.fields.is_empty();
         let scalar = matches!(info.fields.as_slice(), [only] if only.field.is_none());
         let blocked = !self.connected || r.busy();
-        let mut card = column()
+        // Long records scroll independently. Keep the write action and
+        // some of the parameter list in reach even in a short dock.
+        let editor = column()
             .key("param-card")
             .accessibility_role(rxui::SemanticRole::Group)
             .accessibility_label(format!("Tuning {}", info.id))
             .focus_handle(self.parameters.focus.clone())
-            .margin_x(8.)
-            .layout(|s| s.margin.bottom = rxui::taffy::prelude::length(6.))
-            .padding(10.)
-            .gap(8.)
-            .radius(8.)
-            .border(1., C::Border)
+            .fill_width()
+            .layout(|s| s.max_size.height = rxui::taffy::prelude::percent(0.65))
+            .border_top(1.)
+            .border_color(C::Border)
             .background(C::Raised)
-            .flex_shrink(1.)
             .min_height(0.)
-            .scroll_y()
             .on_key_down(cx.listener(|app, e: &KeyInput, cx| {
                 if matches!(e.event.key, KeyboardKey::Escape) {
                     // Leaves the draft as it is.
@@ -357,6 +388,13 @@ impl Tab {
                     e.stop_propagation();
                 }
             }));
+        let mut card = column()
+            .key(format!("param-body-{index}"))
+            .fill_width()
+            .min_height(0.)
+            .padding(12.)
+            .gap(8.)
+            .scroll_y();
         let mut title = caption(
             heading(breakable(&info.id))
                 .key("tuning-title")
@@ -368,7 +406,33 @@ impl Tab {
         {
             title = title.child(small(only.unit.as_ref().unwrap_or(&only.ty).clone()));
         }
-        card = card.child(title);
+        let close = icon_button(Icon::X)
+            .key("param-close")
+            .size(24., 24.)
+            .flex_shrink(0.)
+            .accessibility_label("Close parameter editor")
+            .on_click(cx.listener(|app, _, cx| {
+                let panel = &mut app.active().parameters;
+                panel.open(None);
+                let _ = panel.filter_focus.clone().focus(cx);
+            }));
+        let refresh = icon_button(Icon::REFRESH_CW)
+            .size(24., 24.)
+            .flex_shrink(0.)
+            .accessibility_label("Read again")
+            .key("param-refresh")
+            .disabled(blocked || info.fields.is_empty())
+            .on_click(cx.listener(move |app, _, cx| {
+                app.read_parameter(index, cx);
+                let _ = app.active().parameters.focus.clone().focus(cx);
+            }));
+        card = card.child(
+            line()
+                .fill_width()
+                .gap(2.)
+                .child(grow(title))
+                .child(close.accessibility_description("Keeps any unsent draft.")),
+        );
         if let Some(reason) = &info.read_only {
             card = card.child(small(format!("Read only. {reason}")));
         }
@@ -403,12 +467,26 @@ impl Tab {
             } else {
                 "Reconnect to read this value."
             }));
-        } else if scalar {
-            card = card.child(self.scalar(cx, index, editable, blocked));
-            card = card.children(self.range(cx, r));
-        } else {
-            for i in 0..r.draft.len() {
-                card = self.field(cx, card, index, i, editable, blocked);
+        } else if !r.draft.is_empty() {
+            let current = if r.needs_refresh(&self.work.session) || !self.connected {
+                "Last read"
+            } else {
+                "Active"
+            };
+            let mut headings = line()
+                .fill_width()
+                .child(grow(small(current).font_size(11.)));
+            if editable {
+                headings = headings.child(grow(small("Draft").font_size(11.)));
+            }
+            card = card.child(headings);
+            if scalar {
+                card = card.child(self.scalar(cx, index, editable, blocked));
+                card = card.children(self.range(cx, r));
+            } else {
+                for i in 0..r.draft.len() {
+                    card = self.field(cx, card, index, i, editable, blocked);
+                }
             }
         }
         for i in 0..r.draft.len() {
@@ -429,78 +507,68 @@ impl Tab {
                     plot.map(|plot| plot.layout(|s| s.margin.left = rxui::taffy::prelude::auto())),
                 ),
         );
+        let editor = editor.child(card);
+        let mut actions = line()
+            .key("param-actions")
+            .fill_width()
+            .flex_shrink(0.)
+            .padding_x(10.)
+            .layout(|s| s.padding.bottom = rxui::taffy::prelude::length(10.))
+            .gap(4.)
+            .child(rxui::tooltip(cx, refresh, "Read this parameter again"));
+        if !editable {
+            return editor.child(actions);
+        }
         let stale = r.needs_refresh(&self.work.session);
-        let mut actions = line().key("param-actions").fill_width().gap(4.);
-        if editable && r.conflict() {
+        if r.edits() > 0 || r.kept() {
             actions = actions.child(
-                grow(compact_button("Use new baseline"))
+                quiet("Discard")
+                    .padding_x(4.)
+                    .key("param-discard")
+                    .disabled(r.busy())
+                    .on_click(cx.listener(move |app, _, cx| {
+                        let panel = &mut app.active().parameters;
+                        panel.rows[index].discard();
+                        let _ = panel.focus.clone().focus(cx);
+                    })),
+            );
+        } else if r.can_restore() {
+            let restore = quiet("Restore")
+                .padding_x(4.)
+                .key("param-restore")
+                .disabled(blocked || stale)
+                .on_click(
+                    cx.listener(move |app, _, _| app.active().parameters.rows[index].restore()),
+                );
+            let hint = match r.previous(0).filter(|_| scalar) {
+                Some(old) => format!("Put {old} back in the draft without writing it."),
+                None => "Put the previous values back in the draft without writing them.".into(),
+            };
+            actions = actions.child(rxui::tooltip(cx, restore, hint));
+        }
+        if r.conflict() {
+            actions = actions.child(
+                grow(compact_button("Use new baseline").padding_x(4.))
                     .key("param-rebase")
                     .disabled(blocked || (0..r.draft.len()).any(|i| r.overlapping(i)))
                     .on_click(
                         cx.listener(move |app, _, _| app.active().parameters.rows[index].rebase()),
                     ),
             );
-        } else if editable {
+        } else {
             actions = actions.child(
-                grow(compact_button("Write to target"))
+                grow(compact_button("Write to target").padding_x(4.))
                     .key("param-apply")
                     .variant(ButtonVariant::Primary)
                     .disabled(blocked || stale || !r.can_apply())
                     .on_click(cx.listener(move |app, _, cx| {
                         app.apply_parameter(index, cx);
-                        // The request disables this button. Stay in the card.
+                        // The request disables this button. Stay in the editor.
                         let _ = app.active().parameters.focus.clone().focus(cx);
                     })),
             );
         }
-        actions = actions
-            .child(
-                icon_button(Icon::REFRESH_CW)
-                    .accessibility_label("Read again")
-                    .key("param-refresh")
-                    .disabled(blocked || info.fields.is_empty())
-                    .on_click(cx.listener(move |app, _, cx| {
-                        app.read_parameter(index, cx);
-                        let _ = app.active().parameters.focus.clone().focus(cx);
-                    })),
-            )
-            .child(
-                // Both leave the editor. Only a draft has something to lose.
-                flush_end(
-                    quiet(if r.edits() > 0 || r.kept() {
-                        "Discard"
-                    } else {
-                        "Close"
-                    })
-                    .padding_x(6.),
-                    7.,
-                )
-                .key("param-discard")
-                .disabled(r.busy())
-                .on_click(cx.listener(move |app, _, _| {
-                    let row = &mut app.active().parameters.rows[index];
-                    if row.edits() > 0 || row.kept() {
-                        row.discard();
-                    } else {
-                        row.open = false;
-                    }
-                })),
-            );
-        card = card.child(actions);
-        let restore = (editable && r.can_restore()).then(|| {
-            let title = match r.previous(0).filter(|_| scalar) {
-                Some(old) => format!("Restore {old}"),
-                None => "Restore previous".into(),
-            };
-            flush_start(quiet(title).padding_x(6.), 7.)
-                .key("param-restore")
-                .accessibility_description("Fills the draft. Nothing is written yet.")
-                .disabled(blocked || stale)
-                .on_click(
-                    cx.listener(move |app, _, _| app.active().parameters.rows[index].restore()),
-                )
-        });
-        card.children(restore.map(|b| line().fill_width().child(b)))
+        editor.child(actions)
     }
 
     /// The trace that shows this parameter, or the button that adds it.
@@ -512,6 +580,25 @@ impl Tab {
             let mut traces = self.work.charts.list().iter().flat_map(|c| &c.traces);
             traces.find(|t| t.signal == SignalId::Raw(slot))
         });
+        let node = self.work.signal_at(&at);
+        let routes = node.and_then(|n| Some(n.signal?.routes));
+        let options = self.parameter_schedule(slot);
+        let ready = routes.as_ref().is_some_and(|r| !r.is_empty())
+            && options
+                .resolve(id, self.work.tree_index().bindings(id))
+                .is_ok();
+        let kept = slot
+            .and_then(|slot| self.work.row(slot))
+            .is_some_and(|r| r.running() || !self.connected);
+        let choose = self.plot_menu(
+            cx,
+            Picker::Parameter(index),
+            picker::arrow()
+                .variant(ButtonVariant::Quiet)
+                .accessibility_label(format!("Choose a chart for {id}"))
+                .disabled(!kept && (!self.connected || !ready)),
+            || self.parameter_source(index).map(|s| vec![s]),
+        );
         if let Some(trace) = trace {
             return Some(
                 line()
@@ -523,66 +610,38 @@ impl Tab {
                             .radius(1.5)
                             .background(trace_ink(trace.color, cx)),
                     )
-                    .child(small("On a chart")),
+                    .child(small("On a chart"))
+                    .child(choose),
             );
         }
-        let node = self.work.signal_at(&at)?;
-        let routes = &node.signal.as_ref()?.routes;
-        let options = WatchOptions {
-            rate_hz: self.default_rate(),
-            binding: None,
-            clock: None,
-        };
-        let ready = !routes.is_empty()
-            && options
-                .resolve(id, self.work.tree_index().bindings(id))
-                .is_ok();
-        Some(
-            flush_end(quiet("Plot").padding_x(6.), 7.)
-                .leading_icon(style::CHART.clone())
-                .key("param-plot")
-                .accessibility_label(format!("Plot {id}"))
-                .disabled(!self.connected || !ready)
-                .on_click(cx.listener(move |app, _, _| app.plot_parameter(index))),
-        )
+        routes?;
+        let plot = quiet("Plot")
+            .padding_x(6.)
+            .leading_icon(style::CHART.clone())
+            .key("param-plot")
+            .accessibility_label(format!("Plot {id}"))
+            .disabled(!self.connected || !ready)
+            .on_click(cx.listener(move |app, _, _| app.plot_parameter(index)));
+        Some(line().gap(1.).child(plot).child(choose))
     }
 
     fn scalar(&self, cx: Ui<'_, '_>, index: usize, editable: bool, blocked: bool) -> Element {
         let r = &self.parameters.rows[index];
-        let stale = r.needs_refresh(&self.work.session);
         let active = |value: &str| {
             mono(value)
                 .key(format!("param-active-{index}-0"))
                 .font_size(if value.chars().count() > LARGE {
                     12.
                 } else {
-                    20.
+                    18.
                 })
         };
-        let head = |text: &str| small(text).font_size(11.);
         let mut values = line()
             .key(format!("param-values-{index}-0"))
             .fill_width()
-            .gap(10.)
-            .align_items(AlignItems::FLEX_END)
-            .child(
-                column()
-                    .gap(3.)
-                    .width(if editable { 92. } else { 180. })
-                    .child(head(if stale || !self.connected {
-                        "Last read"
-                    } else {
-                        "Active"
-                    }))
-                    .child(reading(cx, active, &r.active(0), LARGE + 3)),
-            );
+            .child(grow(reading(cx, active, &r.active(0), LARGE + 3)));
         if editable {
-            values = values.child(
-                grow(column())
-                    .gap(3.)
-                    .child(head("Draft"))
-                    .child(self.draft(cx, index, 0, blocked)),
-            );
+            values = values.child(grow(column()).child(self.draft(cx, index, 0, blocked)));
         }
         values
     }
@@ -756,7 +815,6 @@ impl Tab {
         let active = |value: &str| grow(mono(value)).key(format!("param-active-{index}-{i}"));
         let mut values = line()
             .key(format!("param-values-{index}-{i}"))
-            .gap(4.)
             .fill_width()
             .child(reading(cx, active, &r.active(i), ACTIVE));
         if editable {
@@ -815,7 +873,6 @@ impl Tab {
             .fill_width()
             .flex_shrink(0.)
             .gap(3.)
-            .min_height(16.)
             .accessibility_live(rxui::LivePoliteness::Polite);
         let last = r.last();
         if let Some(error) = &r.error {

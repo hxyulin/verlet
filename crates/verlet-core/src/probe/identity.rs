@@ -34,7 +34,7 @@ pub struct FirmwareStatus {
     pub last_confirmed: Option<Instant>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Block {
     build_id: [u8; 20],
     boot: u64,
@@ -145,6 +145,7 @@ impl Monitor {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
         let deadline = Instant::now() + Duration::from_secs(1);
+        let mut previous: Option<Block> = None;
         loop {
             if cancelled() {
                 return Err(Error::Source(SourceError::Disconnected));
@@ -155,12 +156,27 @@ impl Monitor {
             if matches!(block, Err(SourceError::Disconnected)) {
                 return Err(Error::Source(SourceError::Disconnected));
             }
-            match self.update(block.ok(), Instant::now()) {
+            let block = block.ok();
+            match self.update(block, Instant::now()) {
                 Health::WrongFirmware => return Err(Error::ArtifactMismatch),
                 Health::Matched => return Ok(()),
-                _ if Instant::now() >= deadline => return Err(Error::IdentityUnavailable),
-                _ => std::thread::sleep(Duration::from_millis(5)),
+                _ if Instant::now() >= deadline => {
+                    return Err(self.timeout(previous, block));
+                }
+                _ => {
+                    previous = block;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
+        }
+    }
+
+    fn timeout(&self, previous: Option<Block>, current: Option<Block>) -> Error {
+        match (previous, current) {
+            (Some(a), Some(b)) if a == b && b.build_id == self.expected.build_id => {
+                Error::HeartbeatStalled
+            }
+            _ => Error::IdentityUnavailable,
         }
     }
 

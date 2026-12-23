@@ -202,7 +202,7 @@ impl ActionReason {
                 "RTT is off for this attachment. Reattach the probe with RTT enabled"
             }
             Self::IdentityUnavailable => {
-                "The firmware identity is not confirmed. Reads resume once it is"
+                "Reads are paused until the board reports the expected build ID and its loop counter advances"
             }
             Self::SessionClosed => "This attachment has ended. Reattach to continue",
             Self::CursorUncertain => {

@@ -131,6 +131,8 @@ pub enum Error {
     ArtifactMismatch,
     /// The expected firmware publication has no fresh evidence.
     IdentityUnavailable,
+    /// The selected build ID was present but the firmware did not advance its counter.
+    HeartbeatStalled,
     /// The stream has stopped or its last watch detached.
     StreamClosed,
     /// The requested rate is outside the supported range.
@@ -148,7 +150,7 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::ArtifactMismatch => "artifact_mismatch",
-            Self::IdentityUnavailable => "identity_unavailable",
+            Self::IdentityUnavailable | Self::HeartbeatStalled => "identity_unavailable",
             Self::UnknownTarget(_) => "unknown_target",
             Self::UnknownCapability(_) => "unknown_capability",
             Self::InvalidMetadata(_) => "invalid_metadata",
@@ -191,7 +193,10 @@ impl fmt::Display for Error {
                 f.write_str("Wrong firmware. Select the running build’s ELF.")
             }
             Self::IdentityUnavailable => f.write_str(
-                "Firmware identity unavailable. Check the ELF and the running heartbeat.",
+                "Verlet could not confirm which firmware is running. Open the ELF you flashed, check that the board is running, then retry.",
+            ),
+            Self::HeartbeatStalled => f.write_str(
+                "The board reported this build ID, but its loop counter did not advance. Check for a halted CPU or a stalled control loop, then retry.",
             ),
             Self::UnknownTarget(id) => write!(f, "unknown target {id}"),
             Self::UnknownCapability(id) => write!(f, "unknown capability {id}"),

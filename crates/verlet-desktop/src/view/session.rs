@@ -738,8 +738,14 @@ impl Desk {
                     Tool::Verify => "Verify flash…".to_owned(),
                     tool => format!("{}…", tool.label()),
                 };
-                item(cx, key, &title, on, move |app, _| {
+                item(cx, key, &title, on, move |app, cx| {
+                    if app.setup.is_some() {
+                        return;
+                    }
                     app.open_session_board(Some(tool));
+                    if tool.no_inputs() {
+                        app.review_board(cx);
+                    }
                 })
             };
             list = list

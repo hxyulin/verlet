@@ -203,6 +203,27 @@ fn replay_finds_changes_beyond_the_window_and_keeps_gaps_separate() {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_states_can_start_watching_without_the_browser() {
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let desk = demo_desk();
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    assert!(ui.click("page-states").unwrap());
+    crate::tests::frame(&mut ui, "state-picker", size);
+    let count = ui.read(|d| d.tabs[0].work.rows.len());
+    assert!(ui.click("watch-state-0").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.rows.len() == count + 1));
+    assert!(ui.element("state-rows").unwrap().is_some());
+    assert!(ui.click("add-state").unwrap());
+    assert!(ui.semantics("watch-state-0").unwrap().unwrap().disabled);
+    assert!(ui.click("watch-state-1").unwrap());
+    assert!(ui.read(|d| d.tabs[0].work.rows.len() == count + 2));
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_states() {
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();

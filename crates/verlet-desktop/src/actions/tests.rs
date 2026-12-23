@@ -101,7 +101,8 @@ fn console_start_follows_the_channel_in_the_input() {
         firmware: Some(false),
         ..SessionFacts::default()
     });
-    assert!(blocked(console.control(true, &waiting)).contains("identity"));
+    let reason = blocked(console.control(true, &waiting));
+    assert!(reason.contains("build ID") && reason.contains("loop counter"));
     assert!(blocked(console.control(true, &rtt(RttAccess::disabled()))).contains("RTT is off"));
 }
 

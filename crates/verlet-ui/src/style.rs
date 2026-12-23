@@ -259,7 +259,7 @@ fn paper() -> Theme {
         .shadows(outline)
 }
 
-// The order follows charts::COLOR_NAMES. Keep the hue of saved traces.
+// The order follows color::NAMES. Keep the hue of saved traces.
 pub fn ink(i: usize, theme: &Theme) -> Color {
     let palette = if theme.color(C::Background)[1] < 0.3 {
         [

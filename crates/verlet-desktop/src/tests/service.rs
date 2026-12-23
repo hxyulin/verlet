@@ -296,6 +296,7 @@ fn native_service_parameter_editor_checks_the_value_seen_by_another_connection()
             panic!()
         };
         assert_eq!(values["kp"], Value::F32(1.8));
+        assert!(ui.click("board-menu").unwrap());
         assert!(ui.click("disconnect").unwrap());
         assert!(cli.open(peer.id()).is_ok());
     });

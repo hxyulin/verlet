@@ -12,8 +12,8 @@ to its selected address. Check `write_binding` before applying an edit.
 
 ## Share the desktop
 
-Sharing starts off. Turn on **Workspace → Share all tabs locally** once.
-The toolbar shows **Workspace · Sharing**. This covers every live, replay
+Sharing starts off. Turn on **Share → Share all tabs with local apps** once.
+The top bar then shows **Sharing**. This covers every live, replay
 and offline tab in this desktop instance, including tabs you open later.
 Direct controls run immediately. [Prepared actions](#prepare-an-action-for-review) wait for you.
 
@@ -62,7 +62,7 @@ explain the difference. A background tab may retain old observations.
 
 ## Control a tab
 
-Close the workspace dialog after enabling sharing. Copy a `share_id` from
+Close the Share dialog after enabling sharing. Copy a `share_id` from
 `verlet desktop list` and substitute it for `<share-id>`. These commands use
 the demo. Each supports `--json`.
 

@@ -3,6 +3,7 @@
 use super::browse::open;
 use super::*;
 use crate::browse::Filter;
+use crate::docking::Panel;
 use rxui::{KeyboardKey, SemanticRole, TestUi, TextInputEvent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verlet_core::{
@@ -292,9 +293,14 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         assert!(names.iter().any(|n| n == label), "{label} in {names:?}");
     }
 
-    // No write binding leaves a read, and says why there is no editor.
+    // No write binding leaves a read. Tuning can show the value, not edit it.
     pick(&mut ui, &at("motor.limit"));
-    assert!(ui.element("param-edit").unwrap().is_none());
+    let read_only = ui.read(|d| {
+        let rows = &d.tabs[0].parameters.rows;
+        let limit = rows.iter().find(|r| r.spec.info.id == "motor.limit");
+        limit.unwrap().spec.info.read_only.is_some()
+    });
+    assert!(read_only && ui.element("param-edit").unwrap().is_some());
     assert!(!ui.semantics("read").unwrap().unwrap().disabled);
     // A procedure and a blocked signal offer nothing to start.
     pick(&mut ui, &at("motor.home"));
@@ -324,16 +330,20 @@ fn native_browser_requests_only_what_a_control_asks_for() {
     assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
     retype(&mut ui, "1.5");
     assert!(!ui.semantics("param-apply").unwrap().unwrap().disabled);
-    // A filter that hides the row keeps its draft.
+    // Another selection in the Browser keeps the draft and its card.
+    panel(&mut ui, Panel::Browser);
     pick(&mut ui, &at("motor.home"));
-    pick(&mut ui, &at("motor.kp"));
+    panel(&mut ui, Panel::Tuning);
     assert_eq!(
         ui.read(|d| d.tabs[0].parameters.rows[0].draft[0].clone()),
         "1.5"
     );
+    // The first click drops the draft. The second closes the card.
+    assert!(ui.click("param-discard").unwrap());
+    assert!(focused_in(&mut ui, "param-card"));
     assert!(ui.click("param-discard").unwrap());
     assert!(ui.element("param-0-0").unwrap().is_none());
-    assert!(focused_in(&mut ui, "details"));
+    panel(&mut ui, Panel::Browser);
     assert_eq!(calls.all(), [1, 0, 0]);
 
     // A disconnected tab stays readable and starts nothing.
@@ -365,7 +375,7 @@ fn native_browser_requests_only_what_a_control_asks_for() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     let mut ui = window(demo_desk());
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
@@ -412,7 +422,12 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
 
     // Leaving by Escape and clearing the search keeps the draft.
     press(&mut ui, KeyboardKey::Escape);
-    assert!(!focused_in(&mut ui, "details"));
+    assert!(!focused_in(&mut ui, "param-card"));
+    // Find brings the Browser back in front of Tuning.
+    find(&mut ui);
+    ui.render().unwrap();
+    assert!(focused_in(&mut ui, "search"));
+    press(&mut ui, KeyboardKey::ArrowDown);
     press(&mut ui, KeyboardKey::Escape);
     assert!(ui.read(|d| d.tabs[d.current].search.is_empty()));
     assert_eq!(selected(&mut ui), Some(kp));
@@ -422,6 +437,7 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     assert_eq!(gains(&mut ui), before);
     assert_eq!(watches(&mut ui), watched);
 
+    panel(&mut ui, Panel::Tuning);
     assert!(ui.click("param-apply").unwrap());
     finish(&mut ui);
     assert_ne!(gains(&mut ui), before);

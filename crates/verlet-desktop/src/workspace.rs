@@ -16,7 +16,7 @@ use crate::{
     charts::{Chart, ChartId, Charts, Definition, Input, Inputs, Plan, Side, SignalId, Trace},
     media::Playback,
 };
-pub use actions::Manager;
+pub use actions::{Manager, Page};
 pub use binding::{Destination, Preview};
 use format::{Axis, File, Origin, Panel, Placement, Request, TimeGroup};
 use indexmap::IndexMap;

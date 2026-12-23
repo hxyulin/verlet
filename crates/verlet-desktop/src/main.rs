@@ -122,6 +122,8 @@ struct Tab {
     show_diagnostics: bool,
     work: Workspace,
     connected: bool,
+    /// The user ended this session. A session that ends without it lost its link.
+    stopped: bool,
     browse: browse::Browse,
     scroll: ScrollHandle,
     table: ScrollHandle,
@@ -177,6 +179,7 @@ impl Tab {
             browse: browse::Browse::new(&work),
             work,
             connected: true,
+            stopped: false,
             scroll: ScrollHandle::new(),
             table: ScrollHandle::new(),
             search: String::new(),
@@ -274,14 +277,18 @@ impl Tab {
         self.reading = None;
         self.error = None;
         let row = index.and_then(|i| self.work.row(i));
-        let default_rate =
-            if self.work.session.target().connection.device == verlet_core::Device::Probe {
-                hardware::DEFAULT_POLL_HZ
-            } else {
-                100
-            };
-        self.rate = row.map_or(default_rate, |r| r.options.rate_hz).to_string();
+        self.rate = row
+            .map_or(self.default_rate(), |r| r.options.rate_hz)
+            .to_string();
         self.route = row.and_then(|r| r.options.binding.clone());
+    }
+
+    fn default_rate(&self) -> u32 {
+        if self.work.session.target().connection.device == verlet_core::Device::Probe {
+            hardware::DEFAULT_POLL_HZ
+        } else {
+            100
+        }
     }
 
     fn narrow(&mut self, text: String, filter: Filter) {
@@ -303,7 +310,13 @@ impl Tab {
 }
 
 struct Desk {
-    compare_menu: bool,
+    /// The width of the window, from an element that spans it.
+    window: ScrollHandle,
+    /// Holds focus until the panel that takes it is on screen.
+    landing: FocusHandle,
+    /// Focus goes from the landing to the Browser's search, not to a draft.
+    finding: bool,
+    menu: Option<view::Menu>,
     offline_sets: parameters::sets::Sets,
     experiment: experiment::Experiment,
     tuning: parameters::Tuning,
@@ -329,8 +342,6 @@ struct Desk {
     changes: ScrollHandle,
     replay_can: ScrollHandle,
     replay_captures: ScrollHandle,
-    #[cfg(any(feature = "mock", test))]
-    demos: bool,
 }
 
 impl Desk {
@@ -345,7 +356,10 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
-            compare_menu: false,
+            window: ScrollHandle::new(),
+            landing: FocusHandle::new(),
+            finding: false,
+            menu: None,
             offline_sets: Default::default(),
             experiment: Default::default(),
             tuning: Default::default(),
@@ -370,8 +384,6 @@ impl Desk {
             changes: ScrollHandle::new(),
             replay_can: ScrollHandle::new(),
             replay_captures: ScrollHandle::new(),
-            #[cfg(any(feature = "mock", test))]
-            demos: false,
         })
     }
 
@@ -435,7 +447,7 @@ impl Desk {
     }
 
     fn watch(&mut self, index: Index, plot: bool) {
-        // The status bar shows this error first. It would hide a new one.
+        // The session bar shows this error first. It would hide a new one.
         self.error = None;
         let available = self.count() < MAX_ROWS;
         let tab = &mut self.tabs[self.current];
@@ -572,6 +584,11 @@ impl Desk {
                 remote.disconnect()
             }
         };
+        if result.is_ok() {
+            for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
+                tab.stopped = true;
+            }
+        }
         self.retire_tabs(sid, result);
     }
 
@@ -624,7 +641,7 @@ fn window_options() -> WindowOptions {
     WindowOptions::new()
         .native_attributes(attrs)
         .title("Verlet")
-        .size(1180., 780.)
+        .size(1280., 820.)
         .min_size(960., 660.)
 }
 

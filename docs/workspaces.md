@@ -31,7 +31,8 @@ and split positions in logical pixels or fractions. The default layout
 needs no table. Changing panels does not change the workspace version.
 The desktop rebuilds each layout from panel names on open. A malformed
 layout, a duplicate or missing panel, or an invalid divider position
-restores the default for that mode. Saving replaces that mode’s layout.
+restores the default for that mode. A layout without Tuning gains it as a
+tab beside the Browser. Saving replaces that mode’s layout.
 
 Use one source and one initial time span per tab. The file accepts at most
 2 MiB, 64 raw signal requests, 32 charts, 64 placements and 32 visible

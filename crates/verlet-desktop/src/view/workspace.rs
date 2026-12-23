@@ -1,7 +1,7 @@
 use super::{C, Ui, grow, heading, line, quiet, small, spacer};
 use crate::{
     Desk,
-    workspace::{Active, Destination, Preview},
+    workspace::{Active, Destination, Page, Preview},
 };
 use rxui::{
     ButtonVariant, Element, IntoElement, Overlay, TextChangeEvent, TextOverflow, button, column,
@@ -24,7 +24,11 @@ impl Desk {
         } else if state.loaded.is_some() {
             "Choose source"
         } else {
-            "Workspace"
+            match state.page {
+                Page::Workspace => "Workspace",
+                Page::Settings => "Settings",
+                Page::Share => "Share",
+            }
         };
         let mut content = column().fill_width().padding(12.).gap(12.).child(
             super::dialog_header()
@@ -121,36 +125,34 @@ impl Desk {
                 ));
             }
         } else {
-            let mut appearance = line()
-                .fill_width()
-                .child(small("Appearance"))
-                .child(spacer());
-            use rxui::ThemeMode;
-            for (mode, title) in [
-                (Some(ThemeMode::System), "System"),
-                (Some(ThemeMode::Light), "Light"),
-                (Some(ThemeMode::Dark), "Dark"),
-                (None, "High contrast"),
-            ] {
-                appearance = appearance.child(
-                    super::toggle(title, self.appearance == mode)
-                        .key(format!("appearance-{title}"))
-                        .on_click(cx.listener(move |app, _, cx| {
-                            let result = match mode {
-                                Some(mode) => cx.set_theme_mode(mode),
-                                None => cx.set_theme(rxui::Theme::high_contrast()),
-                            };
-                            match result {
-                                Ok(()) => app.appearance = mode,
-                                Err(error) => app.dashboard.message = Some(error.to_string()),
-                            }
-                        })),
-                );
-            }
-            content = content.child(appearance);
-            if let Some(b) = self.bench() {
-                let path = b.loaded.path.clone();
-                content = content
+            content = match state.page {
+                Page::Workspace => self.file_page(cx, content),
+                Page::Settings => self.settings_page(cx, content),
+                Page::Share => self.share_page(cx, content),
+            };
+        }
+        if let Some(message) = &state.message {
+            content = content.child(small(message.clone()).color(C::Text).selectable(true));
+        }
+        modal(content)
+            .accessibility_label(title)
+            .key("dashboard")
+            .width(540.)
+            .on_dismiss(cx.listener(|app, _, _| {
+                if app.opening.is_none() && app.dashboard.saving.is_none() {
+                    app.close_dashboard();
+                }
+            }))
+    }
+
+    fn file_page(&self, cx: Ui<'_, '_>, mut content: Element) -> Element {
+        if self.bench().is_none() && self.board().is_none() {
+            return content.child(small("Connect a board or open a file first."));
+        }
+        if let Some(b) = self.bench() {
+            let path = b.loaded.path.clone();
+            content =
+                content
                     .child(small(path.display().to_string()).text_overflow(TextOverflow::Ellipsis))
                     .child(
                         line()
@@ -172,96 +174,118 @@ impl Desk {
                                 }),
                             )),
                     );
-            }
-            if let Some(board) = self.board() {
-                let doc = &board.charts().document;
-                let path = doc.loaded.as_ref().map(|l| l.path.clone());
-                content = content.child(
-                    small(
-                        path.as_ref()
-                            .map_or_else(|| "Untitled".into(), |p| p.display().to_string()),
-                    )
-                    .text_overflow(TextOverflow::Ellipsis),
-                );
-                content = content.child(
-                    line().child(small("Panel layout")).child(spacer()).child(
-                        quiet("Reset panels")
-                            .key("reset-panels")
-                            .on_click(cx.listener(|app, _, _| {
-                                if let Some(doc) = app.document_mut() {
-                                    doc.dock.reset();
+        }
+        if let Some(board) = self.board() {
+            let doc = &board.charts().document;
+            let path = doc.loaded.as_ref().map(|l| l.path.clone());
+            content = content.child(
+                small(
+                    path.as_ref()
+                        .map_or_else(|| "Untitled".into(), |p| p.display().to_string()),
+                )
+                .text_overflow(TextOverflow::Ellipsis),
+            );
+            let mut controls = line()
+                .fill_width()
+                .child(
+                    button("Save")
+                        .key("save-workspace")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener({
+                            let path = path.clone();
+                            move |app, _, cx| {
+                                if let Some(p) = &path {
+                                    app.save_dashboard(p.clone(), cx)
+                                } else {
+                                    app.save_dashboard_as(cx)
                                 }
-                                app.close_dashboard();
-                            })),
-                    ),
-                );
-                let mut controls = line()
-                    .fill_width()
-                    .child(
-                        button("Save")
-                            .key("save-workspace")
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener({
-                                let path = path.clone();
-                                move |app, _, cx| {
-                                    if let Some(p) = &path {
-                                        app.save_dashboard(p.clone(), cx)
-                                    } else {
-                                        app.save_dashboard_as(cx)
-                                    }
-                                }
-                            })),
-                    )
-                    .child(
-                        quiet("Save as…")
-                            .key("save-as")
-                            .on_click(cx.listener(|app, _, cx| app.save_dashboard_as(cx))),
-                    );
-                if let Some(path) = path {
-                    controls = controls
-                        .child(quiet("Reload").on_click(cx.listener(move |app, _, cx| {
-                            app.load_dashboard(path.clone(), false, cx)
-                        })))
-                        .child(
-                            quiet("Rebind…")
-                                .disabled(
-                                    matches!(board, Active::Live(w) if w.board.is_none())
-                                        && !self.tabs[self.current].connected,
-                                )
-                                .on_click(cx.listener(|app, _, cx| app.review_workspace(cx))),
-                        );
-                }
-                let span = board.span().clamp(100_000, 10_000_000);
-                content = content.child(controls).child(
-                    quiet(format!("Use {:.3} s as default view", span as f64 / 1e6))
-                        .key("default-view")
-                        .on_click(cx.listener(move |app, _, _| {
-                            if let Some(d) = app.document_mut() {
-                                d.default_span = Some(span);
                             }
-                            app.dashboard.message =
-                                Some("Default view updated. Save to keep it.".into());
                         })),
+                )
+                .child(
+                    quiet("Save as…")
+                        .key("save-as")
+                        .on_click(cx.listener(|app, _, cx| app.save_dashboard_as(cx))),
                 );
+            if let Some(path) = path {
+                controls = controls
+                    .child(quiet("Reload").on_click(
+                        cx.listener(move |app, _, cx| app.load_dashboard(path.clone(), false, cx)),
+                    ))
+                    .child(
+                        quiet("Rebind…")
+                            .disabled(
+                                matches!(board, Active::Live(w) if w.board.is_none())
+                                    && !self.tabs[self.current].connected,
+                            )
+                            .on_click(cx.listener(|app, _, cx| app.review_workspace(cx))),
+                    );
             }
-            let shared = self.inspection.is_some();
-            let label = if shared {
-                "Share all tabs locally · On"
-            } else {
-                "Share all tabs locally · Off"
-            };
-            let access = "Apps running as you can inspect all tabs, edit charts, add watches and apply live parameters.";
-            let mut actions = line().fill_width().child(
-                super::toggle(label, shared)
-                    .key("share-desktop")
-                    .accessibility_description(access)
-                    .on_click(cx.listener(|app, _, _| {
-                        app.dashboard.message = app.toggle_sharing().err();
+            let span = board.span().clamp(100_000, 10_000_000);
+            content = content.child(controls).child(
+                quiet(format!("Use {:.3} s as default view", span as f64 / 1e6))
+                    .key("default-view")
+                    .on_click(cx.listener(move |app, _, _| {
+                        if let Some(d) = app.document_mut() {
+                            d.default_span = Some(span);
+                        }
+                        app.dashboard.message =
+                            Some("Default view updated. Save to keep it.".into());
                     })),
             );
-            if let Some(id) = self.selected_view_id() {
-                actions = actions.child(spacer()).child(
-                    quiet("Copy snapshot")
+        }
+        content
+    }
+
+    fn settings_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
+        let mut appearance = line()
+            .fill_width()
+            .child(small("Appearance"))
+            .child(spacer());
+        use rxui::ThemeMode;
+        for (mode, title) in [
+            (Some(ThemeMode::System), "System"),
+            (Some(ThemeMode::Light), "Light"),
+            (Some(ThemeMode::Dark), "Dark"),
+            (None, "High contrast"),
+        ] {
+            appearance = appearance.child(
+                super::toggle(title, self.appearance == mode)
+                    .key(format!("appearance-{title}"))
+                    .on_click(cx.listener(move |app, _, cx| {
+                        let result = match mode {
+                            Some(mode) => cx.set_theme_mode(mode),
+                            None => cx.set_theme(rxui::Theme::high_contrast()),
+                        };
+                        match result {
+                            Ok(()) => app.appearance = mode,
+                            Err(error) => app.dashboard.message = Some(error.to_string()),
+                        }
+                    })),
+            );
+        }
+        content.child(appearance).child(super::tools::actions(cx))
+    }
+
+    fn share_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
+        let shared = self.inspection.is_some();
+        let access = "Apps running as you can view all tabs, edit charts, add watches and write parameters to connected targets.";
+        let mut content = content
+            .child(
+                rxui::switch(shared, "Share all tabs with local apps")
+                    .key("share-desktop")
+                    .on_change(cx.listener(|app, _, _| {
+                        app.dashboard.message = app.toggle_sharing().err();
+                    }))
+                    .into_element()
+                    .accessibility_description(access),
+            )
+            .child(small(access).color(if shared { C::Warning } else { C::TextMuted }))
+            .child(small("Turning this off stops their access at once."));
+        if let Some(id) = self.selected_view_id() {
+            content = content.child(
+                line().child(
+                    button("Copy snapshot")
                         .key("copy-snapshot")
                         .accessibility_description("Copy this view's chart and watch data as JSON")
                         .on_click(cx.listener(move |app, _, cx| {
@@ -273,25 +297,10 @@ impl Desk {
                                 Err(e) => format!("Could not copy snapshot. {e}"),
                             });
                         })),
-                );
-            }
-            content = content
-                .child(actions)
-                .child(small(access))
-                .child(super::tools::actions(cx));
+                ),
+            );
         }
-        if let Some(message) = &state.message {
-            content = content.child(small(message.clone()).color(C::Text).selectable(true));
-        }
-        modal(content)
-            .accessibility_label(title)
-            .key("dashboard")
-            .width(540.)
-            .on_dismiss(cx.listener(|app, _, _| {
-                if app.opening.is_none() && app.dashboard.saving.is_none() {
-                    app.close_dashboard();
-                }
-            }))
+        content
     }
 
     fn review(&self, cx: Ui<'_, '_>, review: &Preview) -> Element {

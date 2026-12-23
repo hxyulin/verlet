@@ -44,6 +44,21 @@ impl Sets {
         self.task.is_some() || self.dialog.is_some()
     }
 
+    /// A review, its progress or its results take a window of their own.
+    pub fn modal(&self) -> bool {
+        self.review.is_some() || self.results || self.progress.is_some()
+    }
+
+    pub fn leave_review(&mut self) {
+        self.results = false;
+        self.review = None;
+        self.message = None;
+        self.changed_only = false;
+        self.search.clear();
+        self.expanded = None;
+        self.details = false;
+    }
+
     pub fn current(&self) -> Option<&Document> {
         self.opened.as_ref().or(self.baseline.as_ref())
     }
@@ -102,7 +117,7 @@ impl Spec {
         }
     }
 
-    fn observed(&self, value: &Value) -> Result<Entry, String> {
+    pub(super) fn observed(&self, value: &Value) -> Result<Entry, String> {
         let field = |name: Option<String>, d: &Descriptor, v: &Value| {
             let Type::Scalar(ty) = d.ty else {
                 return Err("Unsupported field".to_owned());

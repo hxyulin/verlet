@@ -306,8 +306,12 @@ impl Preview {
             Destination::Live(_) => crate::docking::Mode::Live,
             Destination::Replay(_) => crate::docking::Mode::Replay,
         };
+        let mut dock = crate::docking::Panels::load(mode, &self.loaded.file.extensions);
+        if let Destination::Replay(p) = &self.target {
+            dock.set_tuning(p.has_writes());
+        }
         let mut doc = Document {
-            dock: crate::docking::Panels::load(mode, &self.loaded.file.extensions),
+            dock,
             ..Document::default()
         };
         let mut signals = HashMap::new();

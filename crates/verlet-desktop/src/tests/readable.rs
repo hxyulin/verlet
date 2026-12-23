@@ -1,6 +1,7 @@
 //! Long names, wide values and long errors in the narrowest Browser.
 use super::browser::window;
 use super::*;
+use crate::docking::Panel;
 
 const LEFT: &str = "chassis.front_left_steering_module.wheel_velocity_controller";
 const RIGHT: &str = "chassis.front_right_steering_module.wheel_velocity_controller";
@@ -92,8 +93,6 @@ fn native_narrow_browser_keeps_names_values_and_errors_readable() {
     show(&mut desk, &format!("{LEFT}.gains"));
     desk.error = Some("could not rebuild the chunk index of the recording. ".repeat(8));
     let mut ui = window(desk);
-    assert!(ui.click("param-edit").unwrap());
-    finish(&mut ui);
     let size = [960, 660];
     ui.resize(size);
     ui.render().unwrap();
@@ -111,7 +110,11 @@ fn native_narrow_browser_keeps_names_values_and_errors_readable() {
     // Names wrap in full. One line of the title is about 18 points high.
     let title = ui.element("details-title").unwrap().unwrap().bounds;
     assert!(title.height > 30., "{title:?}");
-    for key in ["details-title", "param-name-0-0", "param-name-0-1"] {
+    assert!(title.x + title.width <= pane.x + pane.width, "{title:?}");
+    assert!(ui.click("param-edit").unwrap());
+    finish(&mut ui);
+    frame(&mut ui, "readable-tuning", size);
+    for key in ["tuning-title", "param-name-0-0", "param-name-0-1"] {
         let b = ui.element(key).unwrap().unwrap().bounds;
         assert!(b.x + b.width <= pane.x + pane.width, "{key}: {b:?}");
     }
@@ -127,9 +130,10 @@ fn native_narrow_browser_keeps_names_values_and_errors_readable() {
     let short = ui.semantics("param-active-0-0").unwrap().unwrap();
     assert_eq!(short.description, None);
 
-    // The error keeps to its own line below the watches.
+    // The error keeps to one line of the session bar.
     let error = ui.element("error").unwrap().unwrap().bounds;
-    assert!(error.y >= 660. - 26. && error.height < 26., "{error:?}");
+    assert!(error.y < 76. && error.height < 26., "{error:?}");
+    assert!(error.x + error.width <= 960., "{error:?}");
     assert!(ui.click("dismiss-error").unwrap());
     assert!(ui.element("error").unwrap().is_none());
 }
@@ -172,7 +176,10 @@ fn native_keyboard_apply_and_refresh_stay_beside_the_drafts() {
         assert!(ui.semantics(button).unwrap().unwrap().disabled);
         finish(&mut ui);
         ui.render().unwrap();
-        assert!(super::browser::focused_in(&mut ui, "details"), "{button}");
+        assert!(
+            super::browser::focused_in(&mut ui, "param-card"),
+            "{button}"
+        );
         // The next edit is one Tab away.
         assert!(ui.parts().1.focus_next(false));
         ui.render().unwrap();
@@ -210,8 +217,9 @@ fn native_edit_focuses_a_draft_unless_the_user_moves_on() {
     ui.runtime().update(|cx| {
         root.update(cx, |d, _| d.active().parameters.rows[0].open = false);
     });
-    ui.render().unwrap();
+    super::panel(&mut ui, Panel::Browser);
     assert!(ui.click("param-edit").unwrap());
+    ui.render().unwrap();
     assert!(focus(&mut ui, "param-0-0"));
 }
 

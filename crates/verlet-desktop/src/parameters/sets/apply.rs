@@ -11,6 +11,8 @@ pub enum Purpose {
     Restore,
     Undo,
     Remaining,
+    /// Every typed value that was not written yet.
+    Drafts,
 }
 
 #[derive(Clone)]
@@ -113,6 +115,17 @@ impl Review {
             && !row.bounds_changed
             && row.decision == Decision::Changed
             && self.active.evidence.contains_key(row.id)
+    }
+
+    /// Selects every change. The user just typed these values.
+    pub(super) fn select_changed(&mut self) {
+        self.selected = self
+            .desired
+            .compare(Some(&self.active))
+            .into_iter()
+            .filter(|row| row.decision == Decision::Changed)
+            .map(|row| row.id.to_owned())
+            .collect();
     }
 
     pub fn select_compatible(&mut self, filter: &str) {

@@ -19,11 +19,51 @@ impl Desk {
 }
 
 impl Sets {
+    /// A review decides about writes, so it takes the whole window. Its rows
+    /// are wide enough to compare every value on one line.
+    pub(in crate::view) fn review_dialog(&self, cx: Ui<'_, '_>, tab: &Tab) -> rxui::Overlay {
+        let title = if self.review.is_some() {
+            "Review changes"
+        } else if self.progress.is_some() {
+            "Writing to target"
+        } else {
+            "Results"
+        };
+        let busy = self.busy();
+        rxui::modal(
+            self.page(Some(tab), cx, tab.parameters.review_focus.clone(), title)
+                .background(C::Raised)
+                .height(480.),
+        )
+        .key("sets-review")
+        .accessibility_label(title)
+        .width(760.)
+        .on_dismiss(cx.listener(move |app, _, _| {
+            if !busy {
+                app.sets_mut(false).leave_review();
+            }
+        }))
+    }
+
     pub(in crate::view) fn pane(
         &self,
         tab: Option<&Tab>,
         cx: Ui<'_, '_>,
         focus: rxui::FocusHandle,
+    ) -> Element {
+        if tab.is_some() && self.modal() {
+            // The dialog in front holds the controls.
+            return panel().background(C::Surface);
+        }
+        self.page(tab, cx, focus, "Parameter sets")
+    }
+
+    fn page(
+        &self,
+        tab: Option<&Tab>,
+        cx: Ui<'_, '_>,
+        focus: rxui::FocusHandle,
+        title: &str,
     ) -> Element {
         let offline = tab.is_none();
         let busy = self.busy();
@@ -31,7 +71,7 @@ impl Sets {
         let mut pane = panel().background(C::Surface).padding(10.).gap(6.).child(
             line()
                 .fill_width()
-                .child(heading("Parameter sets"))
+                .child(heading(title))
                 .child(spacer())
                 .child(
                     quiet(if reviewing {
@@ -39,20 +79,14 @@ impl Sets {
                     } else if offline {
                         "Close"
                     } else {
-                        "Editor"
+                        "Done"
                     })
                     .key("sets-close")
                     .disabled(busy)
                     .on_click(cx.listener(move |app, _, _| {
                         let sets = app.sets_mut(offline);
                         if reviewing {
-                            sets.results = false;
-                            sets.review = None;
-                            sets.message = None;
-                            sets.changed_only = false;
-                            sets.search.clear();
-                            sets.expanded = None;
-                            sets.details = false;
+                            sets.leave_review();
                         } else {
                             sets.show = false;
                         }
@@ -69,7 +103,7 @@ impl Sets {
             if let Some(progress) = &self.progress {
                 return pane
                     .child(small(format!(
-                        "Applying · {} of {} complete",
+                        "{} of {} written",
                         progress.completed(),
                         progress.total
                     )))
@@ -281,7 +315,17 @@ impl Sets {
             );
         }
         pane = pane.child(self.filter(cx, offline, focus));
-        let mut list = grow(column().fill_width().gap(2.).scroll_y());
+        // The review window has room for one line per parameter.
+        let wide = self.review.is_some();
+        let mut list = grow(
+            column()
+                .fill_width()
+                .gap(if wide { 0. } else { 2. })
+                .scroll_y(),
+        );
+        if wide {
+            pane = pane.child(table_head(other));
+        }
         let filter = self.search.trim().to_lowercase();
         let mut visible = false;
         for (i, row) in rows.iter().enumerate() {
@@ -307,11 +351,15 @@ impl Sets {
             } else {
                 (status.to_owned(), tone)
             };
-            let mut head = line().fill_width().gap(4.).height(24.);
-            if let Some(review) = &self.review
-                && row.decision == Decision::Changed
-                && !review.legacy
-            {
+            let mut head = line()
+                .fill_width()
+                .gap(if wide { 8. } else { 4. })
+                .height(if wide { 28. } else { 24. });
+            let selectable = |review: &&Review| row.decision == Decision::Changed && !review.legacy;
+            if wide && !self.review.as_ref().is_some_and(|r| selectable(&r)) {
+                head = head.child(row_space(20.));
+            }
+            if let Some(review) = self.review.as_ref().filter(selectable) {
                 let key = id.clone();
                 let selected = review.selected.contains(row.id);
                 head = head.child(
@@ -350,6 +398,9 @@ impl Sets {
                     format!("{id}\n{status}")
                 },
             ));
+            if wide {
+                head = head.child(columns(cx, row.other, row.saved, &status, tone));
+            }
             if self.review.as_ref().is_some_and(|r| r.legacy) && row.decision == Decision::Changed {
                 let key = id.clone();
                 head = head.child(
@@ -362,6 +413,15 @@ impl Sets {
                 );
             }
             list = list.child(head);
+            if wide {
+                if expanded {
+                    for (name, entry) in [(other, row.other), ("New", row.saved)] {
+                        list = list.children(entry.map(|e| values(name, e, true).padding(8.)));
+                    }
+                }
+                list = list.child(thin_rule());
+                continue;
+            }
             // The arrow already says Changed and a lone value says Unchanged.
             let plain = matches!(
                 row.decision,
@@ -493,19 +553,17 @@ impl Sets {
         if count > 1 {
             pane = pane.child(small("Sequential writes can span control ticks.").color(C::Warning));
         }
-        pane = pane.child(
+        let mut actions = wrap().child(
             button(format!(
-                "Apply {count} change{}",
+                "Write {count} change{} to target",
                 if count == 1 { "" } else { "s" }
             ))
             .key("set-apply")
             .font_size(12.)
-            .fill_width()
             .variant(ButtonVariant::Primary)
             .disabled(count == 0 || hidden > 0 || self.busy())
             .on_click(cx.listener(|app, _, cx| app.apply_set(cx))),
         );
-        let mut actions = wrap();
         if review
             .desired
             .compare(Some(&review.active))
@@ -799,6 +857,91 @@ impl Sets {
     }
 }
 
+/// Column widths of the review table.
+const NUMBER: f32 = 128.;
+const UNIT: f32 = 72.;
+const LIMITS: f32 = 104.;
+const STATUS: f32 = 104.;
+
+fn row_space(width: f32) -> Element {
+    row().width(width).flex_shrink(0.)
+}
+
+fn thin_rule() -> Element {
+    row()
+        .fill_width()
+        .height(1.)
+        .flex_shrink(0.)
+        .background(C::Divider)
+}
+
+fn table_head(other: &str) -> Element {
+    let cell = |text: &str, width: f32| small(text).font_size(11.).width(width).flex_shrink(0.);
+    line()
+        .fill_width()
+        .gap(8.)
+        .flex_shrink(0.)
+        .child(row_space(20.))
+        .child(grow(small("Parameter").font_size(11.)))
+        .child(cell(other, NUMBER).text_align(TextAlign::Right))
+        .child(cell("New", NUMBER).text_align(TextAlign::Right))
+        .child(cell("Unit", UNIT))
+        .child(cell("Limits", LIMITS))
+        .child(cell("Status", STATUS))
+}
+
+/// The value columns of one review row.
+fn columns(
+    cx: Ui<'_, '_>,
+    from: Option<&Entry>,
+    to: Option<&Entry>,
+    status: &str,
+    tone: C,
+) -> Element {
+    let clipped = |element: Element, width: f32, text: String| {
+        rxui::tooltip(
+            cx,
+            element
+                .width(width)
+                .flex_shrink(0.)
+                .text_overflow(TextOverflow::Ellipsis),
+            text,
+        )
+    };
+    let value = |entry: Option<&Entry>, tone: C| {
+        let text = entry.map_or_else(|| "—".into(), |e| e.value().to_string());
+        clipped(
+            mono(text.clone()).color(tone).text_align(TextAlign::Right),
+            NUMBER,
+            text,
+        )
+    };
+    let field = to.or(from).and_then(|e| match e.fields() {
+        [only] => Some(only),
+        _ => None,
+    });
+    let unit = field.and_then(|f| f.unit.clone()).unwrap_or_default();
+    let limits = field
+        .and_then(|f| f.limits.as_ref())
+        .map_or_else(String::new, limits);
+    line()
+        .gap(8.)
+        .flex_shrink(0.)
+        .child(value(from, C::TextMuted))
+        .child(value(to, C::Text))
+        .child(clipped(small(unit.clone()), UNIT, unit))
+        .child(clipped(small(limits.clone()), LIMITS, limits))
+        .child(clipped(small(status).color(tone), STATUS, status.into()))
+}
+
+fn limits(limits: &Limits) -> String {
+    match limits {
+        Limits::F32(a, b) => format!("{a} to {b}"),
+        Limits::U64(a, b) => format!("{a} to {b}"),
+        Limits::F32Either(a, b) => format!("{a} or {b}"),
+    }
+}
+
 fn wrap() -> Element {
     line()
         .fill_width()
@@ -888,12 +1031,10 @@ fn values(label: &str, entry: &Entry, expanded: bool) -> Element {
     }
     content = content.child(small(label));
     for f in entry.fields() {
-        let limits = match f.limits {
-            Some(Limits::F32(a, b)) => format!(" · {a} to {b}"),
-            Some(Limits::U64(a, b)) => format!(" · {a} to {b}"),
-            Some(Limits::F32Either(a, b)) => format!(" · {a} or {b}"),
-            None => String::new(),
-        };
+        let limits = f
+            .limits
+            .as_ref()
+            .map_or_else(String::new, |l| format!(" · {}", limits(l)));
         let name = f.name.as_deref().unwrap_or("Value");
         let unit = f.unit.as_deref().unwrap_or("");
         content = content

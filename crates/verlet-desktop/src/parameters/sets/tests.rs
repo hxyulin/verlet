@@ -211,7 +211,7 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
@@ -333,10 +333,10 @@ fn native_offline_review_without_sessions_has_no_capture_or_live_read() {
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
-    assert!(ui.click("compare").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("compare-runs").unwrap());
     assert!(ui.click("close-experiment").unwrap());
-    assert!(ui.click("compare").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("offline-sets").unwrap());
     ui.render().unwrap();
     assert!(ui.semantics("sets-read").unwrap().is_none());
@@ -643,15 +643,16 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
         assert!(ui.click(key).unwrap(), "{key}");
         finish(ui);
     };
+    click(&mut ui, "open-menu");
+    click(&mut ui, "new-tuning");
+    crate::tests::panel(&mut ui, crate::docking::Panel::Tuning);
     for key in [
-        "demos",
-        "new-tuning",
         "parameter-sets",
         "sets-capture",
         "set-pick-motor.config",
         "sets-confirm",
         "sets-close",
-        "param-edit",
+        "tune-0",
         "param-0-0",
     ] {
         click(&mut ui, key);

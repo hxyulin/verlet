@@ -35,7 +35,7 @@ fn native_profiles_open_beside_the_demo_and_show_their_peripherals() {
     let size = [1180, 780];
     let mut ui = window(&graphics, demo_desk(), size);
     ui.render().unwrap();
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     frame(&mut ui, "profile-menu", size);
     assert!(ui.element("new-profile").unwrap().is_some());
 

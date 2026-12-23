@@ -4,7 +4,7 @@ pub mod sets;
 #[cfg(test)]
 mod tests;
 use crate::{Desk, Session, SessionId, session::ParameterSnapshot};
-pub use editor::Panel;
+pub use editor::{Panel, Row};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},

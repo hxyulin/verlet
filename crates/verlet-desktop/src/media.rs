@@ -30,8 +30,44 @@ pub struct Job {
     pub session: SessionId,
     pub path: PathBuf,
     pub start: Instant,
+    /// The tab that started the capture.
+    token: Arc<()>,
     stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<Result<Stats, String>>>,
+    handle: Option<thread::JoinHandle<Result<Stats, Failure>>>,
+}
+
+/// Why a capture ended without a complete file.
+#[derive(Debug)]
+pub enum Failure {
+    /// Another writer created the file first. It is unchanged.
+    Taken,
+    Other(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Taken => TAKEN,
+            Self::Other(e) => e,
+        })
+    }
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<verlet_recording::Error> for Failure {
+    fn from(e: verlet_recording::Error) -> Self {
+        match e {
+            verlet_recording::Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Self::Taken
+            }
+            e => Self::Other(e.to_string()),
+        }
+    }
 }
 
 impl Job {
@@ -73,7 +109,7 @@ impl Job {
             .spawn(move || match session {
                 Session::Local(session) => Capture::subscribe(&session, requests)
                     .and_then(|c| c.write(dest, None, || flag.load(Ordering::Acquire)))
-                    .map_err(|e| e.to_string()),
+                    .map_err(Failure::from),
                 Session::Service(remote) => {
                     let mut job = remote
                         .handle
@@ -82,7 +118,9 @@ impl Job {
                     loop {
                         match job.state {
                             verlet_daemon::RecordingState::Complete => return Ok(job.stats),
-                            verlet_daemon::RecordingState::Failed(e) => return Err(e.to_string()),
+                            verlet_daemon::RecordingState::Failed(e) => {
+                                return Err(e.to_string().into());
+                            }
                             verlet_daemon::RecordingState::Running => {}
                         }
                         thread::sleep(Duration::from_millis(100));
@@ -95,7 +133,7 @@ impl Job {
                             Ok(status) => job = status,
                             // A full request queue leaves the writer running.
                             Err(e) if e.code() == "busy" => continue,
-                            Err(e) => return Err(e.to_string()),
+                            Err(e) => return Err(e.to_string().into()),
                         }
                     }
                 }
@@ -105,6 +143,7 @@ impl Job {
             session: tab.work.id,
             path,
             start: Instant::now(),
+            token: tab.work.charts.document.token.clone(),
             stop,
             handle: Some(handle),
         })
@@ -118,12 +157,12 @@ impl Job {
     fn finished(&self) -> bool {
         self.handle.as_ref().is_none_or(|h| h.is_finished())
     }
-    pub fn join(&mut self) -> Result<Stats, String> {
+    pub fn join(&mut self) -> Result<Stats, Failure> {
         self.handle
             .take()
             .expect("one join per capture")
             .join()
-            .map_err(|_| "Recorder panicked".to_string())?
+            .map_err(|_| Failure::Other("Recorder panicked".into()))?
     }
 }
 impl Drop for Job {
@@ -144,16 +183,108 @@ pub struct Media {
     pub files: Vec<Playback>,
     pub selected: Option<usize>,
     pub saved: Option<String>,
+    /// The file behind `saved`.
+    pub recorded: Option<PathBuf>,
+    /// The last file recorded or suggested, so that two captures within one
+    /// second still get two names.
+    suggested: Option<String>,
+}
+
+/// What a recording that would replace a file says before the dialog reopens.
+pub const TAKEN: &str = "That file exists. Choose another name.";
+
+/// `target-20261223-204700Z.mcap`. The time is UTC.
+fn stamp(target: &str, unix: u64) -> String {
+    let days = unix / 86_400;
+    // Days to a civil date, with years that start in March.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let month = (5 * doy + 2) / 153;
+    let day = doy - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    let seconds = unix % 86_400;
+    let target: String = target
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!(
+        "{target}-{year:04}{month:02}{day:02}-{:02}{:02}{:02}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+impl Media {
+    /// A new name for each capture. `taken` skips names in the folder that the
+    /// user chose before.
+    fn suggest(&mut self, target: &str, unix: u64, taken: impl Fn(&str) -> bool) -> String {
+        let base = stamp(target, unix);
+        let mut name = format!("{base}.mcap");
+        let mut n = 2;
+        while self.suggested.as_ref() == Some(&name) || taken(&name) {
+            name = format!("{base}-{n}.mcap");
+            n += 1;
+        }
+        self.suggested = Some(name.clone());
+        name
+    }
 }
 
 impl Desk {
-    pub fn save_dialog(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+    /// Asks where to record the running watches of this tab.
+    pub fn record(&mut self, cx: &mut Context<'_, Self>) {
+        let name = self.suggest_recording(None);
+        self.save_dialog(&name, None, cx);
+    }
+
+    pub fn suggest_recording(&mut self, folder: Option<&Path>) -> String {
+        let target = self.active().work.session.target().id.to_string();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.media.suggest(&target, now, |name| {
+            folder.is_some_and(|folder| folder.join(name).exists())
+        })
+    }
+
+    /// A recording never replaces a file. Offers a free name in the same
+    /// folder instead.
+    fn retry_recording(&mut self, token: &Arc<()>, path: &Path, cx: &mut Context<'_, Self>) {
+        let here = |t: &Tab| Arc::ptr_eq(&t.work.charts.document.token, token);
+        if self.board_is_live() && self.tabs.get(self.current).is_some_and(here) {
+            let name = self.suggest_recording(path.parent());
+            self.save_dialog(&name, path.parent(), cx);
+        }
+        // The dialog clears the error of the attempt before it.
+        self.error = Some(TAKEN.into());
+    }
+
+    pub(crate) fn board_is_live(&self) -> bool {
+        matches!(self.board(), Some(crate::workspace::Active::Live(_)))
+    }
+
+    pub fn save_dialog(&mut self, name: &str, folder: Option<&Path>, cx: &mut Context<'_, Self>) {
         let token = self.active().work.charts.document.token.clone();
         self.error = None;
-        let dialog = FileDialog::new()
+        let mut dialog = FileDialog::new()
             .title("Record active watches")
             .filter("MCAP", ["mcap"])
             .file_name(name.to_owned());
+        if let Some(folder) = folder {
+            dialog = dialog.directory(folder);
+        }
         // Keep shared commands from changing the recording inputs while the
         // user is choosing the destination.
         match cx.save_file(dialog, move |app, result, cx| {
@@ -183,6 +314,10 @@ impl Desk {
         if path.extension().is_none() {
             path.set_extension("mcap");
         }
+        if path.exists() {
+            self.retry_recording(&token, &path, cx);
+            return;
+        }
         match Job::start(tab, path) {
             Ok(job) => {
                 self.media.job = Some(job);
@@ -201,6 +336,7 @@ impl Desk {
                     let mut job = app.media.job.take().expect("completed job");
                     match job.join() {
                         Ok(s) => {
+                            app.media.recorded = Some(job.path.clone());
                             app.media.saved = Some(format!(
                                 "Saved {}   ·   {} samples   ·   {} missing",
                                 job.path.display(),
@@ -208,7 +344,8 @@ impl Desk {
                                 s.missing
                             ))
                         }
-                        Err(e) => app.error = Some(e),
+                        Err(Failure::Taken) => app.retry_recording(&job.token, &job.path, cx),
+                        Err(e) => app.error = Some(e.to_string()),
                     }
                     app.media.monitor = None;
                 } else if app.media.job.is_some() {
@@ -408,7 +545,9 @@ impl Playback {
         };
         playback.charts =
             Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
-        playback.charts.document.dock = crate::docking::Panels::new(crate::docking::Mode::Replay);
+        let mut dock = crate::docking::Panels::new(crate::docking::Mode::Replay);
+        dock.set_tuning(playback.has_writes());
+        playback.charts.document.dock = dock;
         Ok(playback)
     }
 
@@ -419,6 +558,11 @@ impl Playback {
             clock: self.recording.streams()[t.stream].clock,
             unit: t.descriptor.unit.clone(),
         }
+    }
+
+    /// The file holds parameter writes, or says that it missed some.
+    pub fn has_writes(&self) -> bool {
+        !self.recording.changes().is_empty()
     }
 
     /// Target time of the newest task event recorded by `pos`.
@@ -635,5 +779,51 @@ impl Projection {
             End::Drained
         };
         (data, self.visible.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_capture_gets_its_own_name() {
+        // 2026-12-23 20:47:00 UTC, and the day before a leap March.
+        assert_eq!(stamp("chassis", 1_798_058_820), "chassis-20261223-204700Z");
+        assert_eq!(stamp("a/b c", 1_709_164_800), "a-b-c-20240229-000000Z");
+        let mut media = Media::default();
+        let first = media.suggest("sim", 0, |_| false);
+        assert_eq!(first, "sim-19700101-000000Z.mcap");
+        assert_eq!(
+            media.suggest("sim", 0, |_| false),
+            "sim-19700101-000000Z-2.mcap"
+        );
+        // The folder can hold names from another run of the app.
+        let taken = |name: &str| !name.ends_with("-4.mcap");
+        assert_eq!(
+            media.suggest("sim", 0, taken),
+            "sim-19700101-000000Z-4.mcap"
+        );
+    }
+
+    #[test]
+    fn a_recording_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.mcap");
+        std::fs::write(&path, "earlier run").unwrap();
+        let mut desk = crate::tests::demo_desk();
+        let outcome = Job::start(desk.active(), path.clone()).and_then(|mut job| {
+            job.stop();
+            job.join().map(|_| ()).map_err(|e| {
+                assert!(matches!(e, Failure::Taken), "{e}");
+                e.to_string()
+            })
+        });
+        assert_eq!(outcome.unwrap_err(), TAKEN);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "earlier run");
+        // The next offer is free in that folder.
+        let name = desk.suggest_recording(Some(dir.path()));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        assert_ne!(desk.suggest_recording(Some(dir.path())), name);
     }
 }

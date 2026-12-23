@@ -14,7 +14,7 @@
 4. Choose **Connect** and pick a probe, or choose **Reuse** on a listed
    session for this chip. Check the mode and clock. **Connect 5 of 7**
    starts five watches including any hidden inputs. Missing traces keep
-   their places. The status bar reports the actual SWD clock separately.
+   their places. The session bar reports the actual SWD clock separately.
 5. **Workspace → Rebind** on a saved live tab opens a separate offline
    review. Existing readers keep running. **Reconnect** on a disconnected
    saved tab uses the same flow. Closing one shared tab leaves the other

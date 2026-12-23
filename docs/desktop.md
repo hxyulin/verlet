@@ -1,20 +1,21 @@
 # Desktop application
 
-Use **Open** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
+Use **+ → Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 [workspace](workspaces.md), [experiment](tuning-experiments.md),
 [parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
 the same files as launch arguments. Opening a file never connects to a
 board or applies a parameter change.
 
-Open **Workspace** to [install the CLI or check for updates](desktop-cli.md).
+Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
 The standalone macOS and Windows apps bundle the matching command.
 
 ## Board tools
 
 With the `mock` feature, [try these tools on a simulated STM32H723VG](mock-profiles.md#try-board-tools-without-a-probe).
 
-Build from this checkout. On a connected tab, choose **Board tools** in the
-status bar. The session owner runs the command, even when the service owns
+Build from this checkout. On a connected tab, open **Board** in the session
+bar and choose an action. The menu groups the actions by their effect on
+the core. The session owner runs the command, even when the service owns
 the probe. For a free probe, choose **Connect → Board tools** instead.
 
 Choose **Open ELF…** for an existing image and **Reload ELF** after an external rebuild.
@@ -74,19 +75,22 @@ Enter the port and the firmware baud rate, then choose **Connect**.
 The desktop opens a private, read-only service session and shows the
 catalog from the board. Pick a signal to read or watch. Close the tab to
 release the port. Hover over **Private service** or **Joined service** in
-the status bar to see the control tick, frame errors and sample drops.
+the session bar to see the control tick, frame errors and sample drops.
 
 For an existing CLI attachment, choose **Connect → Join session** and
 select the running target. This works for both serial and SWD.
 
 For a new SWD connection, follow these steps.
 
-1. Choose **Connect → SWD** to list probes. Opening an ELF at startup indexes it
-   offline. Use **Refresh** when ready to enumerate USB probes.
+1. Choose **+ → Connect a board…** to list probes. Opening an ELF indexes it
+   offline and shows **Not searched yet**. Choose **Find probes** when ready
+   to enumerate USB probes.
 2. Select the probe and enter the exact probe-rs chip name, for example
-   `STM32H723VG`. The default [MEM-AP attachment](probe-rs.md) avoids
-   initializing core debugging. **Debug** may halt cores and clear
-   breakpoints. Verlet never switches modes on its own.
+   `STM32H723VG`. The line below the chip sums up the access mode, SWD
+   clock, RTT and probe owner. Expand it to change them. The default
+   [MEM-AP attachment](probe-rs.md) avoids initializing core debugging.
+   **Debug** may halt cores and clear breakpoints. Its warning stays visible
+   when the options are collapsed. Verlet never switches modes on its own.
 3. Choose **Open ELF…**. Expand a root or press Enter in the search box
    to [find fields](hardware-workspaces.md#symbol-browser). Check the
    physical member, type and address. Selecting a union arm chooses an
@@ -98,9 +102,9 @@ For a new SWD connection, follow these steps.
    address use **Connect & plot**. Verlet checks the reads before attachment.
    **Firmware unverified** means the board has supplied no build identity.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
-   and the last heartbeat check. Use **Sets** in the Browser to
+   and the last heartbeat check. Use **Sets** in Tuning to
    [save, compare and restore tuning values](parameter-sets.md).
-5. Choose **Symbols** on a live probe tab to add more fields or an address.
+5. Choose **Symbols** in the Browser on a live probe tab to add more fields or an address.
    **Review selection** lists all checked fields, including filtered ones.
    Existing plots and recordings continue through the same connection.
    **Record** snapshots the current watches, so start a new recording to
@@ -116,18 +120,27 @@ Unavailable direct fields leave the other signals usable.
 For one selected scalar, **Enable RAM edit** adds a [parameter](parameter-tuning.md#edit-a-scalar-in-ram)
 and selects it in the Browser.
 This grants direct write access for the current session, including to
-shared clients. Only **Apply** sends the edit.
+shared clients. Only **Write to target** sends the edit.
 
 Choose **Workspace → Save as** to keep the chip, SWD clock request and
 physical signal definitions. Reopening a [hardware workspace](hardware-workspaces.md)
 lets you review a rebuild and connect several watches at once.
 
-The status bar shows the driver-reported SWD clock and counts missed
+If the link ends, the session bar shows **Link lost**. The charts, watches
+and drafts stay. In an unsaved tab, **Reconnect** opens the same probe again
+with the same chip, clock and access mode. It starts the watches again and
+reads the ELF again in case of a rebuild. A saved tab opens its
+[hardware workspace review](hardware-workspaces.md) first. A
+watch that the new ELF does not declare stays unresolved. Direct RAM edits
+need **Enable RAM edit** again. A joined session belongs to its owner, so
+the tab offers to join it again instead.
+
+The session bar shows the driver-reported SWD clock and counts missed
 samples across the tab's watch rows. Replacing a watch starts a fresh
 count. The [clock selector](probe-rs.md#swd-clock-and-polling-rate)
 controls SWD in kHz. Each watch requests a separate polling rate in Hz.
 
-Click the SWD clock in the status bar to expand [probe diagnostics](probe-rs.md#probe-diagnostics).
+Click the SWD clock in the session bar to expand [probe diagnostics](probe-rs.md#probe-diagnostics).
 The panel shows driver and batching status, payload throughput, host read
 busy time and effective versus requested Hz for each shared watch. Click
 the clock again to collapse it. Watches and recording continue throughout.
@@ -146,7 +159,7 @@ of 64 elements or enter an index directly, such as
 you which indices are possible. A particular sample can be shorter.
 
 Select a row to see its controls below the tree. Browsing never reads the
-target. **Read once**, **Edit**, **Watch** and **Plot** each start the work
+target. **Read once**, **Edit in Tuning**, **Watch** and **Plot** each start the work
 they name. **Routes** lists the bindings of every operation.
 
 Two signals can share the same display path. Their rows then show the
@@ -268,9 +281,9 @@ MCAP recordings omit RTT output. To save the byte stream, use
 
 ## Share a probe with the CLI
 
-By default the desktop opens the probe itself. **Connect → SWD → Use the Verlet service**
-changes that choice for this connection. It does not change an open tab or
-save consent in a workspace. The status bar identifies a service tab.
+By default the desktop opens the probe itself. **Use the Verlet service** in
+the SWD connection options changes that choice for this connection. It does not change an open tab or
+save consent in a workspace. The session bar identifies a service tab.
 Hover over the label to see its session ID.
 
 - **Private service** starts a new attachment. The desktop can start the daemon
@@ -320,12 +333,12 @@ Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
 Choose **+ → Mock profile…** to open a [mock profile](mock-profiles.md).
 When no tabs are open, these choices appear directly in the empty window.
 When the first complete trial appears, choose **Pin trial** below the
-speed chart. Choose **Edit record** on `motor.config`, change a gain and choose **Apply**. The
+speed chart. Open `motor.config` in **Tuning**, change a gain and choose **Write to target**. The
 [comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows
 the reference and the latest complete trial. The standard demo exposes
 read-only gains.
 
-**Workspace → Appearance** switches all tabs between **System**, **Light**,
+**Settings → Appearance** switches all tabs between **System**, **Light**,
 **Dark** and **High contrast**. Verlet starts in **System** each time and
 follows the OS appearance and high contrast settings. Choose **High contrast**
 to force it for this run. Workspace files keep their trace colors across themes.
@@ -343,7 +356,8 @@ Watches table shows the latest live values even when the chart is frozen.
 
 - Use Cmd/Ctrl+F to search the Browser. Try `config.kp` and **Read once**,
   or `sim.counter` and **Plot** to see an exact 64-bit counter.
-- Select a watch name to edit its binding and rate. Choose **Apply**.
+- Select a watch name to edit its binding and rate. **Update watch** appears
+  after a change. It restarts the reader and writes nothing to the target.
   Try `mock` at 50 Hz on speed to compare host polling with target telemetry.
   A successful edit starts fresh history for that watch and returns to live view.
   Split the signal out of any overlays before switching clocks. A clock
@@ -355,7 +369,7 @@ Watches table shows the latest live values even when the chart is frozen.
   Both actions freeze the view. **Live** resumes following the source.
   Space toggles freeze when a plot has focus.
 - Toggle all placements of a signal with the eye button. Stop its reader with the square button.
-  Remove the row with the cross. **Disconnect** retains the final history.
+  Remove the row with the cross. **Board → Disconnect** retains the final history.
   Closing a tab releases its readers. Other tabs on the session keep running.
 
 Watch rows and chart legends use the shortest distinct suffix across the
@@ -371,7 +385,7 @@ cargo test -p verlet-desktop --features mock native_controls -- --ignored
 
 ## Share a desktop snapshot
 
-Choose **Workspace → Copy snapshot** to copy the selected tab as JSON.
+Choose **Share → Copy snapshot** to copy the selected tab as JSON.
 This reads the desktop model without opening a connection, polling a
 target, freezing a chart or starting a calculation. Review the text before
 sharing it. It can include signal names, values, formulas and diagnostics.
@@ -403,7 +417,7 @@ counts, wide integer values and floats use strings. A sample value such as
 `{"type":"u64","value":"18446744073709551615"}` keeps its original width.
 Use [MCAP](#record-and-replay) for full histories.
 
-For repeated inspection, enable **Workspace → Share all tabs locally**.
+For repeated inspection, turn on **Share → Share all tabs with local apps**.
 Programs running as your user can select tabs, pause views, add watches,
 edit charts and apply live parameter changes. [Prepared actions](desktop-ipc.md#prepare-an-action-for-review)
 ask you to confirm changes to existing watches, triggers, recordings and
@@ -414,13 +428,16 @@ Sharing starts off each time you launch Verlet. See the [CLI and MCP setup](desk
 
 ## Record and replay
 
-Choose **Record** in a live tab and select a new file. Verlet snapshots the
+Choose **Record** in a live tab and select a new file. The suggested name
+holds the target and the UTC time. Verlet never replaces a file. If the name
+is taken, the dialog opens again with a free name. Verlet snapshots the
 active watch list, including hidden rows. You can change plots, edit watches
 and switch tabs during capture. Choose **Stop** in the session bar to finish
 the file. The square button on a row stops only its display reader. One capture
 can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
-Use **Open** or launch directly into a read-only file tab.
+Use **+ → Open file…** or launch directly into a read-only file tab. Verlet
+goes by the content of a file, so firmware needs no `.elf` extension.
 
 ```sh
 cargo run -p verlet-desktop -- run.mcap
@@ -432,6 +449,9 @@ cargo run -p verlet-desktop -- run.mcap
   still use their recorded names. Opening a file never needs the ELF.
   The first two scalar fields start visible. Scroll over a plot to change its
   time range. Hover to inspect the nearest sample or gap.
+- **Tuning** lists the parameter writes that the file holds, with the old
+  value, new value and result. Select one to seek to it. Marks above the
+  timeline show the same times.
 - **Play** follows host receipt time at 0.25× to 4× speed. Plots use each
   source's clock. Drag the timeline to pause and seek. **Previous** and
   **Next** move between distinct recorded timestamps.
@@ -503,8 +523,8 @@ beside it. You can inspect both runs without a board, daemon or mock build.
 cargo run --locked -p verlet-desktop -- docs/examples/pi-gain-step.verlet-experiment.toml
 ```
 
-To build the comparison yourself, open the MCAP and choose **Compare →
-Recorded runs**. Select `motor.state.speed` as the response. You can also
+To build the comparison yourself, open the MCAP and choose **+ →
+Compare recorded runs…**. Select `motor.state.speed` as the response. You can also
 click the speed trace name and choose **Compare runs**.
 
 The controller resets every 1.5 seconds while the command stays at
@@ -523,16 +543,22 @@ measurement rules and exclusions.
 
 ## Arrange panels
 
-Drag a **Browser**, **Analysis**, **Watches** or **Console** tab by its title. Drop on the
+A wide window shows Browser, Analysis over Watches, and Tuning side by side.
+Below 1200 points Browser and Tuning share one pane as tabs. The default
+follows the window. Once you move or resize a panel, your arrangement stays
+at every width. A workspace saved before Tuning had a panel opens with it
+beside the Browser.
+
+Drag a **Browser**, **Tuning**, **Analysis**, **Watches** or **Console** tab by its title. Drop on the
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
 Press Escape during a drag to cancel. The session bar stays above the panels.
-Replay has Browser and Analysis, with playback controls below both.
+Replay has Browser and Analysis, and Tuning when the file holds writes.
 
 The browser button hides a standalone Browser or selects its neighbor in a
-tab group. Use the same icon in the session bar to bring it back.
+tab group. **Panels** in the session bar shows and hides every panel.
 Switching panels keeps watches, recordings and parameter drafts intact.
-**Workspace → Reset panels** restores the default arrangement in this tab.
+**Panels → Reset panels** restores the default arrangement in this tab.
 
 Choose **Workspace → Save** to keep the arrangement in the workspace file.
 Live and replay layouts are independent. The charts, States and Model pages
@@ -709,7 +735,7 @@ A longer interval gives finer frequency spacing. See the
 
 Choose **Workspace → Save as** to create a `.verlet.toml` file. To keep
 the current time span, choose **Use … as default view** before saving.
-Open the file with **Open** or pass it as the
+Open the file with **+ → Open file…** or pass it as the
 desktop argument. Select a session or recording, review the matches, then
 choose **Apply in new tab**. Unresolved signals keep their places. Choose
 **Rebind** to select compatible fields. In a live session, search by
@@ -739,15 +765,16 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 
 | Area | Interaction |
 | --- | --- |
-| Session bar | Open an ELF, connect or disconnect, see the selected target, transport and match state. |
-| Browser | Filter and search the live tree. Read, edit, watch or plot the selected row in its details. **Symbols** switches to the ELF and back. **Address** opens the manual memory form. |
+| Session bar | See the live, frozen, lost or replay state, the target, transport, match state and warnings. Record, and open **Board** and **Panels**. |
+| Browser | Filter and search the live tree. Read, watch or plot the selected row in its details, or open a parameter in Tuning. **Symbols** switches to the ELF and back. **Address** opens the manual memory form. |
+| Tuning | See the active value, draft, range, baseline and write result of one parameter. Write it, restore it or review several drafts. It stays open while you browse another signal. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
 | Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open its details in the Browser. |
 
 Use the system theme, tabular digits and monospaced addresses. Label traces by
 name and unit. Show focus, gaps and connection state without relying on color.
 
-**Keyboard.** Cmd/Ctrl+O opens firmware. Cmd/Ctrl+F focuses the Browser
+**Keyboard.** Cmd/Ctrl+O opens a file. Cmd/Ctrl+F focuses the Browser
 search. [Find a live signal](#find-a-live-signal) lists the tree keys.
 Space freezes or resumes a focused plot. Text fields keep the native
 editing shortcuts.
@@ -764,16 +791,16 @@ Use the [PI demo](#run-the-mock-window) to try the interaction before
 connecting hardware. The plot stays visible throughout.
 
 1. Select `motor.state.speed`. The details show its type, unit and controls.
-   The demo already plots it, so the button reads **Apply** and the rate
-   comes from the running watch.
+   The demo already plots it, so the rate comes from the running watch.
+   **Update watch** appears once you change it.
 2. Search for `kp`. Both matches appear under their parents. The trial
    observation `state.trial_kp` can be watched. The setting `config.kp`
-   offers **Edit record** for the whole `motor.config` record.
-3. Choose **Edit record**. This reads the current gains. Change `kp` and
-   check that `ki` stays visible. **Discard** closes the editor and leaves
-   the gains alone. Repeat with **Apply** and compare the next trial with
-   the previous one.
-4. Press Escape to leave the details and again to clear the search. The
+   offers **Edit in Tuning** for the whole `motor.config` record.
+3. Choose **Edit in Tuning**. This reads the current gains. Change `kp` and
+   check that `ki` stays visible. **Discard** drops the draft and leaves
+   the gains alone. Repeat with **Write to target** and compare the next
+   trial with the previous one.
+4. Press Escape to leave the card. In the tree, press it again to clear the search. The
    branches and scroll position from before the search return. The speed
    watch and its history are intact.
 

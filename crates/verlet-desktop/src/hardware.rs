@@ -152,6 +152,8 @@ pub struct Setup {
     pub rebind: Option<usize>,
     pub session: Option<SessionId>,
     pub probes: Vec<ProbeSelector>,
+    /// The list is the result of a search. Opening a file does not start one.
+    pub scanned: bool,
     pub selected: Option<usize>,
     pub speed: SwdSpeed,
     pub mode: AttachMode,
@@ -162,6 +164,8 @@ pub struct Setup {
     pub browse: bool,
     /// Lists every catalog signal that cannot be read, with its reason.
     pub reasons: bool,
+    /// Shows the attach options that rarely change.
+    pub advanced: bool,
     pub query: String,
     pub scroll: rxui::ScrollHandle,
     pub browser: browser::Browser,
@@ -194,6 +198,7 @@ impl Default for Setup {
             restore: None,
             rebind: None,
             probes: vec![],
+            scanned: false,
             selected: None,
             speed: SwdSpeed::Auto,
             mode: AttachMode::default(),
@@ -202,6 +207,7 @@ impl Default for Setup {
             manual: true,
             browse: false,
             reasons: false,
+            advanced: false,
             query: String::new(),
             scroll: rxui::ScrollHandle::new(),
             browser: browser::Browser::default(),
@@ -227,6 +233,15 @@ pub fn parse_address(text: &str) -> Result<u64, String> {
 }
 
 impl Setup {
+    /// Start with firmware choices. Raw RAM needs an explicit Address selection.
+    pub fn for_connection(page: ConnectionPage) -> Self {
+        Self {
+            page,
+            manual: false,
+            ..Self::default()
+        }
+    }
+
     fn select_image(&mut self, image: Image) {
         self.install(Arc::new(image));
         self.name.clear();
@@ -267,13 +282,14 @@ impl Setup {
         })
     }
 
-    fn refresh(&mut self, probes: Vec<ProbeSelector>) {
+    pub(crate) fn refresh(&mut self, probes: Vec<ProbeSelector>) {
         self.selected = self
             .selected
             .and_then(|i| self.probes.get(i))
             .and_then(|old| probes.iter().position(|p| p == old))
             .or_else(|| (self.probes.is_empty() && probes.len() == 1).then_some(0));
         self.probes = probes;
+        self.scanned = true;
     }
 
     // With a firmware identity the probe worker needs a signal declaration
@@ -819,6 +835,21 @@ impl Desk {
         }));
     }
 
+    /// Shows the symbols of this board's image in the Browser, or asks for an
+    /// address when there is no image.
+    pub fn browse_symbols(&mut self) {
+        self.change_panels(|dock| dock.show(crate::docking::Panel::Browser));
+        self.active().show_symbols = true;
+        if self.active().symbols.is_some() {
+            return;
+        }
+        self.add_signal();
+        if self.setup.as_ref().is_some_and(|s| s.image.is_some()) {
+            let setup = self.setup.take();
+            self.active().symbols = setup;
+        }
+    }
+
     pub fn add_signal(&mut self) {
         let tab = self.active();
         let board = tab.work.board.as_ref().expect("probe workspace");
@@ -887,7 +918,9 @@ impl Desk {
     }
 
     pub fn load_elf(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        let setup = self.setup.get_or_insert_with(Setup::default);
+        let setup = self
+            .setup
+            .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
         setup.error = None;
         setup.busy = Some(cx.spawn_blocking(
             move || Image::indexed(path),

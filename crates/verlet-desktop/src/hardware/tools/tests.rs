@@ -217,7 +217,7 @@ fn native_mock_board_reviews_and_executes_without_a_probe() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     ui.render().unwrap();
     assert!(ui.click("new-mock-board").unwrap());
     finish(&mut ui);
@@ -285,7 +285,7 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
     };
     let mut journal = session.diagnostics();
     desk.add_tab(crate::Tab::from_workspace(work));
-    desk.open_session_board();
+    desk.open_session_board(None);
     let setup = desk.setup.as_mut().unwrap();
     assert!(setup.tools.simulated() && setup.probes.is_empty());
     assert!(
@@ -369,7 +369,8 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
-    assert!(ui.click("live-board-tools").unwrap());
+    assert!(ui.click("board-menu").unwrap());
+    assert!(ui.click("board-backtrace").unwrap());
     frame(&mut ui, "live-board", size);
     assert!(ui.element("transport-swd").unwrap().is_none());
     assert!(ui.element("board-demo").unwrap().is_none());

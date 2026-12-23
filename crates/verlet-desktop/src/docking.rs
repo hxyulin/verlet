@@ -1,7 +1,7 @@
 //! One controlled dock per workspace. Only stable panel names cross the file boundary.
 use rxui::{Axis, DockEvent, DockNode, DockNodeId, DockSide, DockTree, Key, SplitPosition};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -9,17 +9,29 @@ pub enum Panel {
     Browser,
     Analysis,
     Watches,
+    Tuning,
     Can,
     #[serde(alias = "rtt")]
     Console,
 }
 
 impl Panel {
+    /// The order of the Panels menu.
+    pub const EACH: [Self; 6] = [
+        Self::Browser,
+        Self::Analysis,
+        Self::Watches,
+        Self::Tuning,
+        Self::Console,
+        Self::Can,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Browser => "Browser",
             Self::Analysis => "Analysis",
             Self::Watches => "Watches",
+            Self::Tuning => "Tuning",
             Self::Can => "CAN",
             Self::Console => "Console",
         }
@@ -30,16 +42,10 @@ impl Panel {
     }
 
     pub fn from_key(key: &Key) -> Self {
-        [
-            Self::Browser,
-            Self::Analysis,
-            Self::Watches,
-            Self::Console,
-            Self::Can,
-        ]
-        .into_iter()
-        .find(|panel| matches!(key, Key::String(name) if name.as_ref() == panel.title()))
-        .expect("dock keys come from Panel")
+        Self::EACH
+            .into_iter()
+            .find(|panel| matches!(key, Key::String(name) if name.as_ref() == panel.title()))
+            .expect("dock keys come from Panel")
     }
 }
 
@@ -58,10 +64,101 @@ impl Mode {
     }
 }
 
+/// Three columns need this much window width.
+const WIDE: f32 = 1200.;
+
+/// The two default layouts. An untouched dock follows the window between them.
+struct Defaults {
+    wide: DockTree,
+    compact: DockTree,
+}
+
+impl Defaults {
+    fn new(mode: Mode) -> Self {
+        let mut wide = DockTree::from_panels([Panel::Analysis.key()]).expect("one panel");
+        let analysis = wide.root().id();
+        wide.split(
+            analysis,
+            DockSide::Left,
+            Panel::Browser.key(),
+            SplitPosition::Pixels(240.),
+        )
+        .expect("browser beside analysis");
+        let mut compact = DockTree::from_panels([Panel::Analysis.key()]).expect("one panel");
+        let charts = compact.root().id();
+        compact
+            .split(
+                charts,
+                DockSide::Left,
+                Panel::Browser.key(),
+                SplitPosition::Pixels(260.),
+            )
+            .expect("browser beside analysis");
+        let mut defaults = Self { wide, compact };
+        if mode == Mode::Live {
+            // Split Tuning off first, so that Watches stays below the charts.
+            defaults.add_tuning();
+            for (tree, group, share) in [
+                (&mut defaults.wide, analysis, 0.665),
+                (&mut defaults.compact, charts, 0.715),
+            ] {
+                tree.split(
+                    group,
+                    DockSide::Bottom,
+                    Panel::Watches.key(),
+                    SplitPosition::Fraction(share),
+                )
+                .expect("watches below analysis");
+            }
+        }
+        defaults
+    }
+
+    // Only the first pane of a split can have a width in pixels.
+    fn add_tuning(&mut self) {
+        let charts = self.wide.group_for(&Panel::Analysis.key()).expect("charts");
+        self.wide
+            .split(
+                charts,
+                DockSide::Right,
+                Panel::Tuning.key(),
+                SplitPosition::Fraction(0.735),
+            )
+            .expect("tuning beside analysis");
+        // Browser stays in front. A new session has nothing to tune until a
+        // signal is found, and editing one brings Tuning forward.
+        beside_browser(&mut self.compact);
+    }
+}
+
+/// Adds Tuning to the Browser's tabs and keeps the tab that was in front.
+fn beside_browser(tree: &mut DockTree) {
+    if let Some(group) = tree.group_for(&Panel::Browser.key()) {
+        let front = tree
+            .node(group)
+            .and_then(|n| n.tabs()?.selected())
+            .cloned()
+            .expect("nonempty group");
+        let count = tree
+            .node(group)
+            .and_then(DockNode::tabs)
+            .map_or(0, |t| t.panels().len());
+        tree.insert(group, count, Panel::Tuning.key())
+            .expect("one tuning panel");
+        let _ = tree.select(group, &front);
+    }
+}
+
 pub struct Panels {
     mode: Mode,
-    tree: DockTree,
-    collapsed: bool,
+    defaults: Defaults,
+    /// The layout once the user has moved or resized a panel. It never
+    /// follows the window.
+    arranged: Option<DockTree>,
+    /// The window is too narrow for the wide default. The view measures it.
+    compact: Cell<bool>,
+    /// Hidden panels keep their place in the tree.
+    hidden: Vec<Panel>,
 }
 
 impl Default for Panels {
@@ -72,35 +169,46 @@ impl Default for Panels {
 
 impl Panels {
     pub fn new(mode: Mode) -> Self {
-        let mut tree = DockTree::from_panels([Panel::Analysis.key()]).expect("one panel");
-        let analysis = tree.root().id();
-        tree.split(
-            analysis,
-            DockSide::Left,
-            Panel::Browser.key(),
-            SplitPosition::Pixels(226.),
-        )
-        .expect("browser beside analysis");
-        if mode == Mode::Live {
-            tree.split(
-                analysis,
-                DockSide::Bottom,
-                Panel::Watches.key(),
-                SplitPosition::Fraction(0.76),
-            )
-            .expect("watches below analysis");
-        }
         Self {
             mode,
-            tree,
-            collapsed: false,
+            defaults: Defaults::new(mode),
+            arranged: None,
+            compact: Cell::new(false),
+            hidden: vec![],
         }
     }
 
+    /// Follows the window width until the user arranges the panels.
+    pub fn fit(&self, width: f32) {
+        self.compact.set(width < WIDE);
+    }
+
+    fn tree(&self) -> &DockTree {
+        match &self.arranged {
+            Some(tree) => tree,
+            None if self.compact.get() => &self.defaults.compact,
+            None => &self.defaults.wide,
+        }
+    }
+
+    fn trees(&mut self) -> impl Iterator<Item = &mut DockTree> {
+        [&mut self.defaults.wide, &mut self.defaults.compact]
+            .into_iter()
+            .chain(&mut self.arranged)
+    }
+
+    pub fn has(&self, panel: Panel) -> bool {
+        self.tree().group_for(&panel.key()).is_some()
+    }
+
     pub fn reset(&mut self) {
-        let console = self.tree.group_for(&Panel::Console.key()).is_some();
-        let can = self.tree.group_for(&Panel::Can.key()).is_some();
-        *self = Self::new(self.mode);
+        let fresh = Self::new(self.mode);
+        let tuning = self.has(Panel::Tuning);
+        let (console, can) = (self.has(Panel::Console), self.has(Panel::Can));
+        let compact = self.compact.get();
+        *self = fresh;
+        self.compact.set(compact);
+        self.set_tuning(tuning);
         self.set_can(can, false);
         self.set_console(console, false);
     }
@@ -114,10 +222,37 @@ impl Panels {
         self.optional(Panel::Can, enabled, only);
     }
 
-    fn optional(&mut self, panel: Panel, enabled: bool, only: bool) {
-        let key = panel.key();
+    /// Replay has a Tuning panel only when the file holds parameter writes.
+    pub fn set_tuning(&mut self, enabled: bool) {
         if !enabled {
-            self.tree.remove(&key);
+            self.remove(Panel::Tuning);
+        } else if self.defaults.wide.group_for(&Panel::Tuning.key()).is_none() {
+            self.defaults.add_tuning();
+            if let Some(tree) = &mut self.arranged
+                && tree.group_for(&Panel::Tuning.key()).is_none()
+            {
+                beside_browser(tree);
+            }
+        }
+    }
+
+    fn remove(&mut self, panel: Panel) {
+        for tree in self.trees() {
+            tree.remove(&panel.key());
+        }
+        self.hidden.retain(|p| *p != panel);
+        // A different recording or board can lack the only visible panel.
+        if !Panel::EACH
+            .into_iter()
+            .any(|p| self.has(p) && !self.hidden.contains(&p))
+        {
+            self.show(Panel::Analysis);
+        }
+    }
+
+    fn optional(&mut self, panel: Panel, enabled: bool, only: bool) {
+        if !enabled {
+            self.remove(panel);
             return;
         }
         let neighbor = if only || panel == Panel::Can {
@@ -125,78 +260,100 @@ impl Panels {
         } else {
             Panel::Watches
         };
-        if self.tree.group_for(&key).is_none()
-            && let Some(group) = self.tree.group_for(&neighbor.key())
-        {
-            let tabs = self.tree.node(group).unwrap().tabs().unwrap();
-            self.tree
-                .insert(group, tabs.panels().len(), key)
-                .expect("new optional tab");
-            if only {
-                self.show(panel);
+        let key = panel.key();
+        for tree in self.trees() {
+            if tree.group_for(&key).is_none()
+                && let Some(group) = tree.group_for(&neighbor.key())
+            {
+                let tabs = tree.node(group).unwrap().tabs().unwrap();
+                tree.insert(group, tabs.panels().len(), key.clone())
+                    .expect("new optional tab");
+                if only {
+                    let _ = tree.select(group, &key);
+                }
             }
         }
     }
 
     pub fn displayed(&self) -> Cow<'_, DockTree> {
-        if self.collapsed {
-            let mut tree = self.tree.clone();
-            tree.remove(&Panel::Browser.key());
-            Cow::Owned(tree)
-        } else {
-            Cow::Borrowed(&self.tree)
+        if self.hidden.is_empty() {
+            return Cow::Borrowed(self.tree());
         }
+        let mut tree = self.tree().clone();
+        for panel in &self.hidden {
+            tree.remove(&panel.key());
+        }
+        Cow::Owned(tree)
     }
 
     pub fn visible(&self, panel: Panel) -> bool {
-        if self.collapsed && panel == Panel::Browser {
-            return false;
-        }
         let key = panel.key();
-        self.tree
-            .group_for(&key)
-            .and_then(|id| self.tree.node(id)?.tabs()?.selected())
+        let tree = self.displayed();
+        tree.group_for(&key)
+            .and_then(|id| tree.node(id)?.tabs()?.selected())
             == Some(&key)
     }
 
     pub fn show(&mut self, panel: Panel) {
-        if panel == Panel::Browser {
-            self.collapsed = false;
-        }
+        self.hidden.retain(|p| *p != panel);
+        // Both defaults follow, so the choice survives a resize.
         let key = panel.key();
-        if let Some(group) = self.tree.group_for(&key) {
-            let _ = self.tree.select(group, &key);
+        for tree in self.trees() {
+            if let Some(group) = tree.group_for(&key) {
+                let _ = tree.select(group, &key);
+            }
         }
     }
 
-    pub fn toggle_browser(&mut self) {
-        if !self.visible(Panel::Browser) {
-            self.show(Panel::Browser);
-            return;
+    /// Hides a panel in front. Brings any other to the front.
+    pub fn toggle(&mut self, panel: Panel) {
+        if !self.visible(panel) {
+            self.show(panel);
+        } else if matches!(self.displayed().root(), DockNode::Split(_))
+            || self.siblings(panel).next().is_some()
+        {
+            self.hidden.push(panel);
         }
-        // A grouped browser can yield its space to a sibling. Only collapse a
-        // standalone pane, so visible tab indices always match the stored tree.
-        let browser = Panel::Browser.key();
-        let group = self
-            .tree
-            .group_for(&browser)
-            .expect("every layout has a browser");
-        let tabs = self
-            .tree
-            .node(group)
-            .and_then(DockNode::tabs)
-            .expect("browser group");
-        if let Some(other) = tabs.panels().iter().find(|p| **p != browser).cloned() {
-            let _ = self.tree.select(group, &other);
+    }
+
+    fn siblings(&self, panel: Panel) -> impl Iterator<Item = Panel> {
+        let key = panel.key();
+        let tree = self.displayed();
+        let panels: Vec<_> = tree
+            .group_for(&key)
+            .and_then(|id| tree.node(id)?.tabs())
+            .map(|tabs| tabs.panels().iter().map(Panel::from_key).collect())
+            .unwrap_or_default();
+        panels.into_iter().filter(move |p| *p != panel)
+    }
+
+    /// A grouped Browser yields its space to a sibling. A pane of its own
+    /// closes.
+    pub fn toggle_browser(&mut self) {
+        let other = self.siblings(Panel::Browser).next();
+        if let Some(other) = other.filter(|_| self.visible(Panel::Browser)) {
+            self.show(other);
         } else {
-            self.collapsed = true;
+            self.toggle(Panel::Browser);
         }
     }
 
     pub fn apply(&mut self, event: &DockEvent) {
-        // Reject stale group IDs after a tab change or reset. Panels are permanent.
-        if !matches!(event, DockEvent::Close { .. }) {
-            let _ = self.tree.apply(event);
+        match event {
+            // Panels hide from the menu. A tab has no close button.
+            DockEvent::Close { .. } => {}
+            DockEvent::Select { group, panel } => {
+                // Reject a stale group ID after a tab change or reset.
+                if self.tree().group_for(panel) == Some(*group) {
+                    self.show(Panel::from_key(panel));
+                }
+            }
+            _ => {
+                let mut tree = self.tree().clone();
+                if tree.apply(event) == Ok(true) {
+                    self.arranged = Some(tree);
+                }
+            }
         }
     }
 
@@ -213,7 +370,7 @@ impl Panels {
 
     pub fn save(&self, extensions: &mut toml::Table) -> Result<(), String> {
         let saved = self.snapshot();
-        if saved == Self::new(self.mode).snapshot() {
+        if self.arranged.is_none() && saved == self.pristine().snapshot() {
             extensions.remove(self.mode.extension());
         } else {
             extensions.insert(
@@ -224,10 +381,28 @@ impl Panels {
         Ok(())
     }
 
+    /// The default for the same optional panels.
+    fn pristine(&self) -> Self {
+        let mut fresh = Self::new(self.mode);
+        fresh.set_tuning(self.has(Panel::Tuning));
+        fresh.set_can(self.has(Panel::Can), false);
+        fresh.set_console(self.has(Panel::Console), false);
+        fresh
+    }
+
+    // An untouched layout is stored as the wide default. A narrow window must
+    // not turn it into an arrangement.
     fn snapshot(&self) -> Saved {
+        let tree = self.arranged.as_ref().unwrap_or(&self.defaults.wide);
         Saved {
-            collapsed: self.collapsed,
-            root: Node::capture(self.tree.root()),
+            collapsed: self.hidden.contains(&Panel::Browser),
+            hidden: self
+                .hidden
+                .iter()
+                .copied()
+                .filter(|p| *p != Panel::Browser)
+                .collect(),
+            root: Node::capture(tree.root()),
         }
     }
 }
@@ -235,7 +410,10 @@ impl Panels {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
+    /// Hides the Browser. Older builds know only this flag.
     collapsed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<Panel>,
     root: Node,
 }
 
@@ -290,6 +468,34 @@ impl Node {
         }
     }
 
+    /// The same tree with the first tab of each group in front.
+    fn shape(mut self) -> Self {
+        fn first(node: &mut Node) {
+            match node {
+                Node::Tabs { panels, selected } => *selected = panels[0],
+                Node::Split {
+                    first: a, second, ..
+                } => {
+                    first(a);
+                    first(second);
+                }
+            }
+        }
+        first(&mut self);
+        self
+    }
+
+    fn selected(&self) -> Vec<Panel> {
+        match self {
+            Self::Tabs { selected, .. } => vec![*selected],
+            Self::Split { first, second, .. } => {
+                let mut all = first.selected();
+                all.extend(second.selected());
+                all
+            }
+        }
+    }
+
     fn seed(&self) -> Option<Panel> {
         match self {
             Self::Tabs { panels, .. } => panels.first().copied(),
@@ -335,22 +541,58 @@ impl Saved {
         let mut tree = DockTree::from_panels([self.root.seed()?.key()]).ok()?;
         let root = tree.root().id();
         self.root.populate(&mut tree, root)?;
-        tree.group_for(&Panel::Analysis.key())?;
-        let browser = tree.group_for(&Panel::Browser.key())?;
-        if tree.group_for(&Panel::Watches.key()).is_some() != (mode == Mode::Live)
-            || mode == Mode::Replay
-                && [Panel::Console, Panel::Can]
-                    .iter()
-                    .any(|p| tree.group_for(&p.key()).is_some())
-            || self.collapsed && tree.node(browser)?.tabs()?.panels().len() != 1
+        let has = |panel: Panel| tree.group_for(&panel.key()).is_some();
+        if !has(Panel::Analysis)
+            || !has(Panel::Browser)
+            || has(Panel::Watches) != (mode == Mode::Live)
+            || mode == Mode::Replay && (has(Panel::Console) || has(Panel::Can))
+            || self.hidden.iter().any(|p| !has(*p))
         {
             return None;
         }
-        Some(Panels {
-            mode,
-            tree,
-            collapsed: self.collapsed,
-        })
+        let mut panels = Panels::new(mode);
+        panels.hidden = self.hidden;
+        if self.collapsed {
+            panels.hidden.push(Panel::Browser);
+        }
+        if mode == Mode::Live && !has(Panel::Tuning) {
+            // Saved before Tuning had a panel. Its editor was in the Browser.
+            beside_browser(&mut tree);
+            if self.collapsed {
+                panels.hidden.push(Panel::Tuning);
+            }
+        }
+        for panel in [Panel::Tuning, Panel::Can, Panel::Console] {
+            let there = tree.group_for(&panel.key()).is_some();
+            match panel {
+                Panel::Tuning => panels.set_tuning(there),
+                Panel::Can => panels.set_can(there, false),
+                _ => panels.set_console(there, false),
+            }
+        }
+        let saved = Node::capture(tree.root());
+        let front = saved.selected();
+        if saved.shape() == Node::capture(panels.defaults.wide.root()).shape() {
+            // Only tabs or hidden panels differ from the default.
+            let hidden = std::mem::take(&mut panels.hidden);
+            for panel in front {
+                // The compact default shares one group between Browser and
+                // Tuning. The wide one cannot say which was in front.
+                if !matches!(panel, Panel::Browser | Panel::Tuning) {
+                    panels.show(panel);
+                }
+            }
+            panels.hidden = hidden;
+        } else {
+            panels.arranged = Some(tree);
+        }
+        // Something must remain on screen.
+        let shown = panels
+            .displayed()
+            .root()
+            .tabs()
+            .is_none_or(|t| !t.panels().is_empty());
+        shown.then_some(panels)
     }
 }
 
@@ -360,22 +602,227 @@ mod tests {
     use crate::tests::demo_desk;
     use rxui::{DockDropTarget, PointerEvent, SemanticRole, TestUi, drawing::GraphicsContext};
 
+    /// Saves and loads through the text of a workspace file.
+    fn reopen(panels: &Panels) -> Panels {
+        let mut data = toml::Table::new();
+        panels.save(&mut data).unwrap();
+        let text = toml::to_string_pretty(&data).unwrap();
+        Panels::load(panels.mode, &toml::from_str(&text).unwrap())
+    }
+
+    fn drop_tab(panels: &Panels, panel: Panel, onto: Panel, index: usize) -> DockEvent {
+        let tree = panels.displayed();
+        DockEvent::Drop {
+            source: tree.group_for(&panel.key()).unwrap(),
+            panel: panel.key(),
+            target: DockDropTarget::Tab {
+                group: tree.group_for(&onto.key()).unwrap(),
+                index,
+            },
+        }
+    }
+
+    fn widen_browser(panels: &mut Panels) {
+        let split = panels.displayed().root().id();
+        panels.apply(&DockEvent::Resize {
+            split,
+            event: rxui::ResizeEvent {
+                position: SplitPosition::Pixels(320.),
+                first_size: 320.,
+                available: 1200.,
+                phase: rxui::ResizePhase::End,
+            },
+        });
+    }
+
     #[test]
     fn rtt_position_survives_save_but_requires_an_enabled_session() {
         let mut live = Panels::default();
         live.set_console(true, false);
         assert!(live.visible(Panel::Watches));
         live.show(Panel::Console);
-        let mut data = toml::Table::new();
-        live.save(&mut data).unwrap();
-        let mut restored = Panels::load(Mode::Live, &data);
+        let mut restored = reopen(&live);
         restored.set_console(true, false);
         assert!(restored.visible(Panel::Console));
         restored.reset();
-        assert!(restored.tree.group_for(&Panel::Console.key()).is_some());
+        assert!(restored.has(Panel::Console));
+        assert!(restored.visible(Panel::Watches));
         restored.set_console(false, false);
         assert_eq!(restored.snapshot(), Panels::default().snapshot());
         assert!(live.snapshot().restore(Mode::Replay).is_none());
+    }
+
+    #[test]
+    fn an_untouched_layout_follows_the_window_and_an_arranged_one_never_moves() {
+        let mut live = Panels::default();
+        live.fit(1440.);
+        assert!(live.visible(Panel::Browser) && live.visible(Panel::Tuning));
+        live.fit(960.);
+        assert!(live.visible(Panel::Browser) && !live.visible(Panel::Tuning));
+        // Tabs and hidden panels are not an arrangement.
+        live.show(Panel::Tuning);
+        assert!(live.visible(Panel::Tuning) && !live.visible(Panel::Browser));
+        live.show(Panel::Browser);
+        live.toggle_browser();
+        assert!(live.visible(Panel::Tuning));
+        live.fit(1440.);
+        assert!(live.visible(Panel::Browser) && live.visible(Panel::Tuning));
+
+        widen_browser(&mut live);
+        let before = live.snapshot();
+        for width in [960., 1440., 700.] {
+            live.fit(width);
+            assert_eq!(Node::capture(live.displayed().root()), before.root);
+        }
+        let restored = reopen(&live);
+        restored.fit(960.);
+        assert_eq!(Node::capture(restored.displayed().root()), before.root);
+
+        // A narrow window can start an arrangement too.
+        live.reset();
+        live.fit(960.);
+        widen_browser(&mut live);
+        let narrow = Node::capture(live.displayed().root());
+        live.fit(1440.);
+        assert_eq!(Node::capture(live.displayed().root()), narrow);
+    }
+
+    #[test]
+    fn saving_a_narrow_untouched_window_keeps_the_layout_untouched() {
+        let mut live = Panels::default();
+        live.fit(960.);
+        live.show(Panel::Tuning);
+        let mut data = toml::Table::new();
+        live.save(&mut data).unwrap();
+        assert!(data.is_empty());
+        live.set_console(true, false);
+        live.save(&mut data).unwrap();
+        assert!(data.is_empty());
+        live.toggle(Panel::Watches);
+        let restored = reopen(&live);
+        assert!(restored.arranged.is_none());
+        assert_eq!(restored.hidden, [Panel::Watches]);
+    }
+
+    #[test]
+    fn older_layouts_gain_tuning_beside_the_browser() {
+        // Written by 0.1.0-alpha.2 with Watches above Analysis.
+        let text = |collapsed: bool, selected: &str| {
+            format!(
+                r#"
+                [verlet_live_dock_v1]
+                collapsed = {collapsed}
+                [verlet_live_dock_v1.root]
+                kind = "split"
+                axis = "horizontal"
+                position = {{ pixels = 310.0 }}
+                [verlet_live_dock_v1.root.first]
+                kind = "tabs"
+                panels = ["browser"]
+                selected = "browser"
+                [verlet_live_dock_v1.root.second]
+                kind = "split"
+                axis = "vertical"
+                position = {{ fraction = 0.25 }}
+                [verlet_live_dock_v1.root.second.first]
+                kind = "tabs"
+                panels = ["watches", "rtt"]
+                selected = "{selected}"
+                [verlet_live_dock_v1.root.second.second]
+                kind = "tabs"
+                panels = ["analysis"]
+                selected = "analysis"
+                "#
+            )
+        };
+        let load = |text: String| Panels::load(Mode::Live, &toml::from_str(&text).unwrap());
+        let tabs = |panels: &[Panel], selected| {
+            Box::new(Node::Tabs {
+                panels: panels.to_vec(),
+                selected,
+            })
+        };
+        let migrated = |console| Node::Split {
+            axis: Direction::Horizontal,
+            position: Position::Pixels(310.),
+            first: tabs(&[Panel::Browser, Panel::Tuning], Panel::Browser),
+            second: Box::new(Node::Split {
+                axis: Direction::Vertical,
+                position: Position::Fraction(0.25),
+                first: tabs(&[Panel::Watches, Panel::Console], console),
+                second: tabs(&[Panel::Analysis], Panel::Analysis),
+            }),
+        };
+        for (name, console) in [("watches", Panel::Watches), ("rtt", Panel::Console)] {
+            let panels = load(text(false, name));
+            for width in [1440., 960.] {
+                panels.fit(width);
+                assert_eq!(Node::capture(panels.displayed().root()), migrated(console));
+            }
+            // The new file keeps the result.
+            let again = reopen(&panels);
+            assert_eq!(again.snapshot(), panels.snapshot());
+        }
+        // A closed Browser stays closed, and so does the tab that joined it.
+        let mut closed = load(text(true, "watches"));
+        assert!(!closed.visible(Panel::Browser) && !closed.visible(Panel::Tuning));
+        assert_eq!(reopen(&closed).snapshot(), closed.snapshot());
+        closed.show(Panel::Tuning);
+        assert!(closed.visible(Panel::Tuning) && closed.visible(Panel::Watches));
+    }
+
+    #[test]
+    fn replay_offers_tuning_only_with_recorded_writes() {
+        let mut replay = Panels::new(Mode::Replay);
+        assert!(!replay.has(Panel::Tuning));
+        replay.set_tuning(true);
+        assert!(replay.visible(Panel::Tuning) && replay.visible(Panel::Browser));
+        let mut data = toml::Table::new();
+        replay.save(&mut data).unwrap();
+        assert!(data.is_empty());
+        widen_browser(&mut replay);
+        let mut restored = reopen(&replay);
+        assert_eq!(restored.snapshot(), replay.snapshot());
+        // The same workspace on a file without writes.
+        restored.set_tuning(false);
+        assert!(!restored.has(Panel::Tuning) && restored.visible(Panel::Analysis));
+        restored.set_tuning(true);
+        assert!(restored.has(Panel::Tuning) && restored.visible(Panel::Browser));
+    }
+
+    #[test]
+    fn losing_the_only_visible_panel_reveals_the_charts() {
+        let mut replay = Panels::new(Mode::Replay);
+        replay.set_tuning(true);
+        replay.toggle(Panel::Browser);
+        replay.toggle(Panel::Analysis);
+        assert!(replay.visible(Panel::Tuning));
+        let mut restored = reopen(&replay);
+        restored.set_tuning(false);
+        assert!(restored.visible(Panel::Analysis));
+        assert!(!restored.visible(Panel::Browser));
+    }
+
+    #[test]
+    fn hidden_panels_keep_their_place_and_one_always_stays() {
+        let mut live = Panels::default();
+        live.toggle(Panel::Tuning);
+        live.toggle(Panel::Watches);
+        assert!(!live.visible(Panel::Tuning) && !live.visible(Panel::Watches));
+        let mut restored = reopen(&live);
+        assert_eq!(restored.snapshot(), live.snapshot());
+        for panel in Panel::EACH {
+            if restored.visible(panel) {
+                restored.toggle(panel);
+            }
+        }
+        let shown = |p: &Panels| Panel::EACH.into_iter().filter(|x| p.visible(*x)).count();
+        assert_eq!(shown(&restored), 1);
+        restored.reset();
+        assert_eq!(restored.snapshot(), Panels::default().snapshot());
+        live.toggle(Panel::Watches);
+        live.toggle(Panel::Tuning);
+        assert_eq!(live.snapshot(), Panels::default().snapshot());
     }
 
     #[test]
@@ -385,17 +832,14 @@ mod tests {
         let mut data = toml::Table::new();
         live.save(&mut data).unwrap();
         assert!(data.is_empty());
-        let root = live.tree.root().id();
-        live.tree.resize(root, SplitPosition::Pixels(320.)).unwrap();
+        let root = live.displayed().root().id();
+        widen_browser(&mut live);
         live.save(&mut data).unwrap();
         let restored = Panels::load(Mode::Live, &data);
         assert_eq!(live.snapshot(), restored.snapshot());
-        assert_ne!(root, restored.tree.root().id());
+        assert_ne!(root, restored.displayed().root().id());
 
-        let group = live.tree.group_for(&Panel::Analysis.key()).unwrap();
-        live.tree
-            .move_panel(&Panel::Watches.key(), group, 0)
-            .unwrap();
+        live.apply(&drop_tab(&live, Panel::Watches, Panel::Analysis, 0));
         live.show(Panel::Analysis);
         live.toggle_browser();
         live.save(&mut data).unwrap();
@@ -426,7 +870,7 @@ mod tests {
         live.save(&mut data).unwrap();
         let text = toml::to_string(&data).unwrap();
         for (before, after) in [
-            ("226.0", "-1.0"),
+            ("240.0", "-1.0"),
             ("fraction = 0.", "fraction = 1."),
             ("watches", "browser"),
             ("analysis", "unknown"),
@@ -437,7 +881,7 @@ mod tests {
             assert_eq!(Panels::load(Mode::Live, &data).snapshot(), default);
         }
         let mut missing = Panels::default();
-        missing.tree.remove(&Panel::Watches.key());
+        missing.remove(Panel::Watches);
         assert!(missing.snapshot().restore(Mode::Live).is_none());
         assert!(default.restore(Mode::Replay).is_none());
     }
@@ -446,15 +890,7 @@ mod tests {
     fn hiding_the_browser_keeps_neighbor_edits_and_rejects_stale_drops() {
         let mut panels = Panels::default();
         panels.toggle_browser();
-        let tree = panels.displayed();
-        let drop = DockEvent::Drop {
-            source: tree.group_for(&Panel::Watches.key()).unwrap(),
-            panel: Panel::Watches.key(),
-            target: DockDropTarget::Tab {
-                group: tree.group_for(&Panel::Analysis.key()).unwrap(),
-                index: 1,
-            },
-        };
+        let drop = drop_tab(&panels, Panel::Watches, Panel::Analysis, 1);
         panels.apply(&drop);
         panels.toggle_browser();
         assert!(panels.visible(Panel::Browser));
@@ -528,9 +964,10 @@ mod tests {
         ui.pointer(PointerEvent::Released(end)).unwrap();
         ui.prepare().unwrap();
         assert!(header(&ui, "Analysis")[1] < start[1] - 40.);
-        assert!(ui.click("toggle-browser").unwrap());
+        assert!(ui.click("panels-menu").unwrap());
+        assert!(ui.click("panel-browser").unwrap());
         assert!(ui.element("search").unwrap().is_none());
-        assert!(ui.click("workspace").unwrap());
+        assert!(ui.click("panels-menu").unwrap());
         assert!(ui.click("reset-panels").unwrap());
         assert!(ui.element("search").unwrap().is_some());
         assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);

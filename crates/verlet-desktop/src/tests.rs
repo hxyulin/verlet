@@ -64,6 +64,14 @@ pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: rxui::ElementId) -> Vec<Str
         .collect()
 }
 
+/// Brings a panel to the front, as its tab does.
+pub(crate) fn panel(ui: &mut TestUi<Desk>, panel: crate::docking::Panel) {
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, _| d.change_panels(|dock| dock.show(panel))));
+    ui.render().unwrap();
+}
+
 pub(crate) fn finish(ui: &mut TestUi<Desk>) {
     let start = Instant::now();
     while ui.runtime().pending_tasks() > 0 {
@@ -121,19 +129,18 @@ fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
     }
     // An open session keeps the demos in a menu.
     assert!(ui.element("new").unwrap().is_none());
-    assert!(ui.click("demos").unwrap());
-    assert!(ui.semantics("demos").unwrap().unwrap().expanded == Some(true));
+    assert!(ui.click("open-menu").unwrap());
+    assert!(ui.semantics("open-menu").unwrap().unwrap().expanded == Some(true));
     frame(&mut ui, "demo-menu", size);
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
-    assert!(ui.read(|d| d.tabs.len() == 2 && d.current == 1 && !d.demos));
+    assert!(ui.read(|d| d.tabs.len() == 2 && d.current == 1));
     frame(&mut ui, "tuning", size);
     // Closing every session brings the demos back to the empty state.
     assert!(ui.click("close").unwrap());
     assert!(ui.click("close").unwrap());
     assert!(ui.read(|d| d.tabs.is_empty()));
     frame(&mut ui, "empty", size);
-    assert!(ui.element("demos").unwrap().is_none());
     assert!(ui.click("new").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.tabs.len()), 1);
@@ -153,7 +160,7 @@ fn native_parameter_edits_are_local_until_apply() {
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.render().unwrap();
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("new-tuning").unwrap());
     finish(&mut ui);
     ui.render().unwrap();
@@ -193,8 +200,10 @@ fn native_parameter_edits_are_local_until_apply() {
     assert!(ui.click("param-apply").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(gains), before);
+    // Nothing is left to discard, so the button closes the card.
     assert!(ui.click("param-discard").unwrap());
     assert!(ui.element("param-0-0").unwrap().is_none());
+    panel(&mut ui, crate::docking::Panel::Browser);
     assert!(ui.element("param-edit").unwrap().is_some());
 }
 
@@ -351,7 +360,7 @@ fn native_controls_and_charts() {
     ui.click("read").unwrap();
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
-    assert!(ui.click("demos").unwrap());
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("new").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.current), 1);
@@ -379,6 +388,7 @@ fn native_controls_and_charts() {
     finish(&mut ui);
     assert!(ui.read(|d| d.media.selected == Some(0) && d.tabs[0].connected));
     ui.click("close-file").unwrap();
+    ui.click("board-menu").unwrap();
     ui.click("disconnect").unwrap();
     assert!(ui.read(|d| !d.tabs[0].connected));
     ui.click("close").unwrap();
@@ -1211,6 +1221,7 @@ fn native_controls_for_formula_edits() {
 }
 
 mod aligned;
+mod bench;
 pub(crate) mod browse;
 mod browser;
 mod mock_profile;

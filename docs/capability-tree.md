@@ -318,7 +318,7 @@ Validate a replacement rate or binding before dropping the old reader.
 A failed edit leaves the old schedule and history intact.
 
 **Tuning.** Keep one draft per tab and capability. Selecting a different
-field in that record keeps the draft. **Apply** stays disabled without
+field in that record keeps the draft. **Write to target** stays disabled without
 a valid baseline. Editing a direct RAM value retains the firmware
 validation warning. Keep sets, pinned trials and comparison in the
 existing tuning tools. Opening the Parameters filter performs no read,
@@ -391,7 +391,7 @@ watch.
 
 For the Browser, the [counting fixture](../crates/verlet-desktop/src/tests/browser.rs)
 checks that navigation, including parameter rows and type-ahead, makes zero
-provider calls and that **Edit** makes one. Further tests cover the PI edit and
+provider calls and that **Edit in Tuning** makes one. Further tests cover the PI edit and
 cancel flow, duplicate-path automation, a console-only session, keyboard
 focus, disconnect and both theme variants. The
 [peripheral tests](../crates/verlet-desktop/src/tests/peripherals.rs) check

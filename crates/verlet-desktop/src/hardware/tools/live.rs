@@ -163,7 +163,7 @@ impl Session {
 }
 
 impl Desk {
-    pub(crate) fn open_session_board(&mut self) {
+    pub(crate) fn open_session_board(&mut self, tool: Option<Tool>) {
         let Some(tab) = self.tabs.get(self.current) else {
             return;
         };
@@ -187,6 +187,9 @@ impl Desk {
             }
             setup.tools.address = "0x24000FC8".into();
             setup.tools.register = "USART1.CR1".into();
+        }
+        if let Some(tool) = tool {
+            setup.tools.tool = tool;
         }
         self.setup = Some(setup);
     }

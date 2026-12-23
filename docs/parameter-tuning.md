@@ -15,8 +15,9 @@ cargo run --locked -p verlet-desktop --features mock
 ## Edit an SDK parameter
 
 Choose **Load N SDK signals** with the matching ELF. Select a parameter in the
-**Browser** and choose **Edit**. This reads the current value. Change the
-draft and choose **Apply**. Selecting a row reads nothing. The menu above the
+**Browser** and choose **Edit in Tuning**, or select it in the **Tuning**
+panel. This reads the current value. Change the draft and choose **Write to
+target**. Selecting a row in the Browser reads nothing. The menu above the
 search field narrows the tree to **Parameters**.
 The `swd-parameter` binding sends a request to the firmware. A declaration
 with only a read mirror stays read-only. An active desktop session can also
@@ -24,7 +25,7 @@ serve edits through the shared CLI and MCP tools.
 
 With [firmware identity](firmware-identity.md), each edit retains its boot
 and original slot revision. An intervening change away and back still
-invalidates the edit. **Refresh** after a checked write to start another
+invalidates the edit. Choose **Read again** after a checked write to start another
 edit. If the board restarts, reconnect before editing. A matched build
 with an unknown boot ID allows observation only for SDK parameters.
 
@@ -34,9 +35,10 @@ Reconnect with the matching ELF and read the values again before editing.
 The file digest on a flash plan cannot identify the running board.
 
 For parameters with declared bounds, the editor shows the inclusive range
-beside the type and unit. An invalid draft disables **Apply**. For a pair
+beside the type and unit. An invalid draft disables **Write to target**. For a pair
 of allowed values such as drive direction, select a button to change the
-draft. Neither selection writes to the board until you choose **Apply**.
+draft. Neither selection writes to the board until you choose
+**Write to target**.
 An out-of-range reading stays visible. A missing range means the ELF
 provides no limit for the editor. Firmware can still reject a request.
 
@@ -69,8 +71,9 @@ the initialization state of a static cell or whether the compiler reloads it.
 2. Choose **Enable RAM edit**. This selects the parameter in the Browser without a
    store or a new watch. An existing read-only ID keeps its access. Use a new ID
    for the edit if you already watch the field.
-3. Choose **Edit** to read the value. Change the draft and choose **Apply**.
-   **Restore** stages the previous value. Choose **Apply** again to send it.
+3. Choose **Edit in Tuning** to read the value. Change the draft and choose
+   **Write to target**. **Restore** stages the previous value. Write again to
+   send it.
 
 Write access lasts for that session. Saving a hardware workspace does not
 save it. With [desktop sharing](desktop-ipc.md) on, local clients can also
@@ -114,28 +117,28 @@ offsets, type overrides and overlapping writable ranges are unsupported.
 1. Choose **+ → PI tuning demo**. The Browser selects `motor.config`.
    The plots show measured speed and a 10 rad/s command. The simulated
    plant starts from rest every 1.5 seconds.
-2. Choose **Edit record** to read the gains. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
+2. Choose **Edit in Tuning** to read the gains. In **Draft**, change `kp` from 0.5 to 1.8. Leave `ki` at 10. Typing,
    pressing Enter, moving focus and undoing a text edit leave the controller
-   alone. **Discard** drops the draft and closes the editor.
-3. Choose **Apply**. Verlet sends one complete record. **Verified** means
+   alone. **Discard** drops the draft.
+3. Choose **Write to target**. Verlet sends one complete record. **Verified** means
    the target acknowledged it and a fresh read matched both gains. Watch
    the next complete step to see the change in overshoot, or
    [pin a trial](#compare-with-a-pinned-trial) first to measure it.
-4. **Restore previous** stages the entire configuration from before the
-   last acknowledged write. Review both fields and choose **Apply** to send it.
+4. **Restore** stages the entire configuration from before the
+   last acknowledged write. Review both fields and write again to send it.
 
 Select other rows, filter or search without losing edits. A row with a
 draft shows the number of edited fields. Search by
-capability ID, path or field. **Refresh** reads the whole active value.
+capability ID, path or field. **Read again** reads the whole active value.
 Freezing the chart leaves the controller and parameter editor live. Replay
 and offline tabs have no write destination. Saving a workspace saves layout,
 not draft or active gains. Reopening, reconnecting and chart undo send no writes.
 
 Tabs on one session share observations and the latest attempt. Each keeps
-its own draft. If a sibling field changed, **Rebase** keeps your edits and
+its own draft. If a sibling field changed, **Use new baseline** keeps your edits and
 takes untouched values from the latest record. If both writers edited the
 same field, choose **Keep draft** or **Use active** for it. Review the result
-before applying. **Discard** accepts the whole active record.
+before writing. **Discard** accepts the whole active record.
 
 ## Compare with a pinned trial
 
@@ -147,7 +150,7 @@ fields of `motor.state` for it at 100 Hz, without plotting them.
    opened has no observed start, so the first row appears after 3 seconds.
 2. Choose **Pin trial**. The desktop copies the latest complete trial. It
    draws the copy in gray from the start of every trial that follows.
-3. Change `kp` to 1.8 and choose **Apply**. The strip reports the running
+3. Change `kp` to 1.8 and choose **Write to target**. The strip reports the running
    trial as skipped because its gains changed. The next whole trial fills
    the **Latest** row, at most 3 seconds after the write.
 4. Compare the two rows. Overshoot falls from 15.31% to 0.46% and settling
@@ -201,7 +204,7 @@ includes a recording of the gain change above.
 
 ## Shared desktop, CLI and MCP
 
-**Workspace → Share all tabs locally** lets any application running as the
+**Share → Share all tabs with local apps** lets any application running as the
 same user explicitly change writable parameters. No extra prompt appears.
 Local editing works with sharing off. See [desktop IPC](desktop-ipc.md)
 for discovery and setup. Select the live tab and close any dialog before

@@ -165,6 +165,7 @@ fn native_controls_for_probe_preflight() {
             "{key}: {b:?}"
         );
     }
+    assert!(ui.click("connection-options").unwrap());
     assert!(ui.click("debug-mode").unwrap());
     assert_eq!(
         ui.read(|d| d.setup.as_ref().unwrap().mode),
@@ -478,7 +479,7 @@ fn guarded_payloads_preserve_checks_through_selection_workspace_and_recording() 
     assert!(!symbol.same_interpretation(&changed));
 }
 
-fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
+pub(super) fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
     s.probes = vec![format!("1234:5678:{serial}").parse().unwrap()];
     let req = s.request(action).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
@@ -496,7 +497,7 @@ fn attached(mut s: Setup, action: Action, serial: &str) -> Desk {
     desk
 }
 
-fn currents() -> Setup {
+pub(super) fn currents() -> Setup {
     let mut s = setup();
     s.install(fixture());
     select(&mut s, "motors[0].current");
@@ -615,6 +616,29 @@ fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
     assert_eq!(desk.tabs[0].work.charts.list()[0].traces.len(), 2);
     assert_eq!(desk.tabs[0].work.rows.len(), 3);
     desk.runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_a_lost_probe_tab_offers_to_reconnect() {
+    let size = [960, 660];
+    let mut desk = attached(currents(), Action::Plot(None), "lost");
+    until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
+    let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
+    let mut ui = rxui::TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.element("reconnect").unwrap().is_none());
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, _| d.tabs[0].connected = false));
+    ui.render().unwrap();
+    crate::tests::frame(&mut ui, "link-lost-probe", size);
+    // A click would search USB, so the restore itself has its own tests.
+    let button = ui.semantics("reconnect").unwrap().unwrap();
+    assert_eq!((button.label, button.disabled), (Some("Reconnect"), false));
+    assert!(ui.semantics("record").unwrap().is_none_or(|n| n.disabled));
 }
 
 // Exercise AccessKit's actual action translation, including Click on tree items.
@@ -944,7 +968,7 @@ fn edit_parameter(ui: &mut rxui::TestUi<Desk>, index: usize) {
             tab.show(&at);
         })
     });
-    ui.render().unwrap();
+    crate::tests::panel(ui, crate::docking::Panel::Browser);
     assert!(ui.click("param-edit").unwrap());
 }
 
@@ -1037,6 +1061,8 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
         )
         .unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    crate::tests::panel(&mut ui, crate::docking::Panel::Tuning);
     for key in ["parameter-sets", "set-review"] {
         ui.render().unwrap();
         assert!(ui.click(key).unwrap(), "{key}");
@@ -1547,6 +1573,7 @@ fn native_rtt_console() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
+    assert!(ui.click("connection-options").unwrap());
     assert!(ui.click("enable-rtt").unwrap());
     crate::tests::frame(&mut ui, "rtt-setup", size);
     assert!(ui.element("rtt-only").unwrap().is_some());

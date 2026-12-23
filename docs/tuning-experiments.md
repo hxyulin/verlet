@@ -17,7 +17,7 @@ closing the tab and works with ordinary command and feedback signals.
 
 ## Compare two recorded runs
 
-1. Open a recording and choose **Compare → Recorded runs**. In replay, the
+1. Open a recording and choose **+ → Compare recorded runs…**. In replay, the
    trace menu's **Compare runs** opens the same dialog with that trace as
    the response.
 2. Check the response. Verlet uses trial markers when available. For an
@@ -204,7 +204,7 @@ for daemon sessions.
    evidence, a relevant write during capture, an unknown outcome or lost
    journal entries blocks attribution to a gain set. Keep the raw recording
    and show any missing identity or revision evidence.
-4. Use the ordinary **Review** and **Apply** workflow between runs. Capture
+4. Use the ordinary **Review** and **Write to target** workflow between runs. Capture
    the candidate from fresh reads. Cancellation, failure or closing a tab
    never retries writes or restores parameters. Restore requires its own
    review.

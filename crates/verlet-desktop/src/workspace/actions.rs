@@ -1,9 +1,19 @@
 use super::*;
 use rxui::{Context, FileDialog, Task};
 
+/// What the workspace window shows. Files, the app and sharing stay apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Workspace,
+    Settings,
+    Share,
+}
+
 #[derive(Default)]
 pub struct Manager {
     pub open: bool,
+    pub page: Page,
     pub benches: Vec<bench::Bench>,
     pub offline: Option<usize>,
     pub loaded: Option<Loaded>,
@@ -17,6 +27,47 @@ pub struct Manager {
     dialog: Option<rxui::DialogTask>,
     pub demo: Option<verlet_core::SessionId>,
     pub disconnect: Option<crate::SessionId>,
+}
+
+/// What a file holds. Builds name firmware in many ways, so the name only
+/// decides for text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Format {
+    Firmware,
+    Recording,
+    Document,
+}
+
+impl Format {
+    pub(super) fn of(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        const ELF: &[u8] = b"\x7fELF";
+        const MCAP: &[u8] = b"\x89MCAP";
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut start = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(8).read_to_end(&mut start))
+            .map_err(|e| format!("Cannot open {name}. {e}"))?;
+        if start.starts_with(ELF) {
+            return Ok(Self::Firmware);
+        }
+        if start.starts_with(MCAP) {
+            return Ok(Self::Recording);
+        }
+        // A .toml file with a syntax error should report that error.
+        let named = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+        if named
+            || storage::read(path)
+                .is_ok_and(|t| toml::from_str::<toml::Table>(&t).is_ok_and(|t| !t.is_empty()))
+        {
+            return Ok(Self::Document);
+        }
+        Err(format!(
+            "{name} is not a file that Verlet can open. Choose firmware (ELF), a recording (MCAP), or a workspace, experiment or parameter set (TOML)."
+        ))
+    }
 }
 
 enum Input {
@@ -199,10 +250,17 @@ impl Desk {
         }
     }
 
+    pub fn show_page(&mut self, page: Page) {
+        self.dashboard.page = page;
+        self.dashboard.message = None;
+        self.dashboard.open = true;
+    }
+
     pub fn close_dashboard(&mut self) {
         self.dashboard.tools = Default::default();
         self.back_to_sources();
         self.dashboard.open = false;
+        self.dashboard.page = Page::Workspace;
         self.dashboard.dialog = None;
         self.dashboard.loaded = None;
         self.dashboard.suggested = None;
@@ -278,10 +336,11 @@ impl Desk {
     /// Launch arguments and the Open action have the same semantics.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.error = None;
-        match path.extension() {
-            Some(ext) if ext.eq_ignore_ascii_case("toml") => self.load_dashboard(path, false, cx),
-            Some(ext) if !ext.eq_ignore_ascii_case("elf") => self.load_recording(path, cx),
-            _ => self.load_elf(path, cx),
+        match Format::of(&path) {
+            Ok(Format::Firmware) => self.load_elf(path, cx),
+            Ok(Format::Recording) => self.load_recording(path, cx),
+            Ok(Format::Document) => self.load_dashboard(path, false, cx),
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -448,7 +507,35 @@ fn same_tab(a: Option<&Arc<()>>, b: Option<&Arc<()>>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Input;
+    use super::{Format, Input};
+
+    #[test]
+    fn open_goes_by_content_and_not_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        // Cargo and CMake write firmware without a known extension.
+        for name in [
+            "app", "app.elf", "app.axf", "app.out", "app-1.2", "app.toml",
+        ] {
+            let path = file(name, b"\x7fELF\x01\x01\x01\x00");
+            assert_eq!(Format::of(&path), Ok(Format::Firmware), "{name}");
+        }
+        let run = file("run.bin", b"\x89MCAP0\r\n");
+        assert_eq!(Format::of(&run), Ok(Format::Recording));
+        for (name, text) in [("bench", "version = 1"), ("broken.toml", "= oops")] {
+            let path = file(name, text.as_bytes());
+            assert_eq!(Format::of(&path), Ok(Format::Document), "{name}");
+        }
+        for (name, text) in [("notes.txt", "hello there"), ("empty", "")] {
+            let error = Format::of(&file(name, text.as_bytes())).unwrap_err();
+            assert!(error.starts_with(name) && error.contains("ELF"), "{error}");
+        }
+        assert!(Format::of(&dir.path().join("gone")).is_err());
+    }
 
     #[test]
     fn plain_toml_names_route_to_the_right_tool() {

@@ -226,7 +226,7 @@ impl Desk {
             return;
         }
         match review.action {
-            Action::Watch(WatchAction::Record) => self.save_dialog(&review.detail, cx),
+            Action::Watch(WatchAction::Record) => self.save_dialog(&review.detail, None, cx),
             Action::Watch(action) => self.run_watch_action(action, cx),
             Action::Update(index, options) => {
                 let tab = &mut self.tabs[self.current];

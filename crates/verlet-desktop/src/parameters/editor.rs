@@ -1,9 +1,20 @@
 use super::*;
-use rxui::{Context, FocusHandle, FocusPlacement, Task};
+use rxui::{Context, FocusHandle, FocusPlacement, ScrollHandle, Task};
 
 pub struct Panel {
     pub sets: sets::Sets,
+    /// Filters the rows by ID.
+    pub search: String,
+    pub scroll: ScrollHandle,
+    /// Keeps focus in the panel while a request disables its buttons.
+    pub focus: FocusHandle,
+    /// The set filter. The Browser has its own search beside this panel.
+    pub filter_focus: FocusHandle,
+    /// The filter of the review, which opens over this panel.
+    pub review_focus: FocusHandle,
     pub rows: Vec<Row>,
+    /// One background read of several rows.
+    reading: Option<Task>,
     /// The first draft of the open editor, or the place it will take.
     pub draft_focus: FocusHandle,
     pub(super) lifetime: Arc<()>,
@@ -13,6 +24,12 @@ impl Panel {
     pub fn new(session: &Session) -> Self {
         let mut panel = Self {
             sets: Default::default(),
+            search: String::new(),
+            scroll: ScrollHandle::new(),
+            focus: FocusHandle::new(),
+            filter_focus: FocusHandle::new(),
+            review_focus: FocusHandle::new(),
+            reading: None,
             draft_focus: FocusHandle::new(),
             lifetime: Arc::new(()),
             rows: vec![],
@@ -37,8 +54,56 @@ impl Panel {
                     error: None,
                     open: false,
                     awaiting: None,
+                    kept: None,
+                    first: None,
                 }),
         );
+    }
+
+    pub fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// The row whose editor shows.
+    pub fn opened(&self) -> Option<usize> {
+        self.rows.iter().position(|r| r.open)
+    }
+
+    /// Opens one parameter and closes the rest. Their drafts stay.
+    pub fn open(&mut self, index: Option<usize>) {
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            row.open = Some(i) == index;
+        }
+    }
+
+    /// Rows with a value that was typed but not written.
+    pub fn drafts(&self) -> impl Iterator<Item = usize> {
+        (0..self.rows.len()).filter(|&i| self.rows[i].edits() > 0)
+    }
+
+    pub(super) fn settle(&mut self) {
+        self.rows.iter_mut().for_each(Row::settle);
+    }
+
+    /// Carries typed text into a new session. It waits for a new baseline,
+    /// because the target can hold other values by now.
+    pub fn keep_drafts(&mut self, old: &Self) {
+        for row in &mut self.rows {
+            if let Some(was) = old.rows.iter().find(|r| r.spec.info == row.spec.info) {
+                row.open = was.open;
+                // A reconnect may change fields the user never edited.
+                let edits: Vec<_> = was
+                    .draft
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| was.dirty(*i))
+                    .map(|(i, text)| (i, text.clone()))
+                    .collect();
+                row.kept = (!edits.is_empty())
+                    .then_some(edits)
+                    .or_else(|| was.kept.clone());
+            }
+        }
     }
 }
 
@@ -55,6 +120,10 @@ pub struct Row {
     /// Where Edit put focus. The first draft takes it once the read arrives,
     /// unless the user has moved on.
     pub awaiting: Option<FocusPlacement>,
+    /// Drafts from before a reconnect. The next read turns them into edits.
+    kept: Option<Vec<(usize, String)>>,
+    /// The first value read in this session.
+    first: Option<Value>,
 }
 
 fn evidence(s: &Option<ParameterSnapshot>) -> Option<(verlet_core::probe::FirmwareIdentity, u32)> {
@@ -80,6 +149,10 @@ impl Row {
             .as_ref()
             .map_or_else(|| "—".into(), |v| self.member(v, i).to_string())
     }
+    /// Something read this parameter.
+    pub fn known(&self) -> bool {
+        self.state.active.is_some()
+    }
     pub fn busy(&self) -> bool {
         self.task.is_some() || self.state.busy
     }
@@ -100,7 +173,35 @@ impl Row {
     pub fn can_restore(&self) -> bool {
         self.state.previous.is_some()
     }
+    /// The text that Restore puts back in one field.
+    pub fn previous(&self, i: usize) -> Option<String> {
+        let old = self.state.previous.as_ref()?;
+        Some(self.member(old, i).to_string())
+    }
+    /// The first value that this session read from one field.
+    pub fn first(&self, i: usize) -> Option<String> {
+        Some(self.member(self.first.as_ref()?, i).to_string())
+    }
+    fn settle(&mut self) {
+        // Another writer, or a reviewed set, already put the draft there.
+        if self.edits() > 0 && (0..self.draft.len()).all(|i| self.draft[i] == self.active(i)) {
+            self.discard();
+        }
+    }
+    /// The complete replacement that the draft asks for.
+    pub(super) fn proposal(&self) -> Option<sets::Entry> {
+        let value = self
+            .spec
+            .replace(self.baseline.as_ref()?, &self.changes())
+            .ok()?;
+        self.spec.observed(&value).ok()
+    }
+    /// A draft that waits for a read after a reconnect.
+    pub fn kept(&self) -> bool {
+        self.kept.is_some()
+    }
     pub fn discard(&mut self) {
+        self.kept = None;
         self.baseline = self.state.active.clone();
         self.checked = self.state.checked.clone();
         self.draft = self
@@ -213,8 +314,19 @@ impl Row {
                 _ => true,
             };
         self.state = s.clone();
+        if self.first.is_none() {
+            self.first.clone_from(&s.active);
+        }
         if changed && !(0..self.draft.len()).any(|i| self.dirty(i)) {
+            let kept = self.kept.take();
             self.discard();
+            if self.draft.is_empty() {
+                self.kept = kept;
+            } else if let Some(edits) = kept {
+                for (index, text) in edits {
+                    self.draft[index] = text;
+                }
+            }
         }
     }
 }
@@ -241,20 +353,148 @@ impl Desk {
 
     /// Opens the editor on an existing draft, or on a baseline read now.
     pub fn edit_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        self.change_panels(|dock| dock.show(crate::docking::Panel::Tuning));
         let tab = self.active();
-        tab.browse.choose();
+        tab.parameters.sets.show = false;
+        // Keep a filter that still shows the row.
+        let query = tab.parameters.search.trim().to_lowercase();
+        if !tab.parameters.rows[index]
+            .spec
+            .info
+            .id
+            .to_lowercase()
+            .contains(&query)
+        {
+            tab.parameters.search.clear();
+        }
         let place = tab.parameters.draft_focus.placement(cx).ok();
+        tab.parameters.open(Some(index));
         let row = &mut tab.parameters.rows[index];
-        row.open = true;
-        let read = row.edits() == 0;
+        let read = row.edits() == 0 && tab.connected && !row.spec.info.fields.is_empty();
         if read {
             row.awaiting.clone_from(&place);
         }
-        if let Some(place) = place {
-            let _ = place.focus(cx);
-        }
+        let _ = match place {
+            Some(place) => place.focus(cx),
+            None => self.landing.clone().focus(cx),
+        };
         if read {
             self.read_parameter(index, cx);
+        }
+    }
+
+    /// The panel is on screen now. Moves focus from the landing to its field.
+    pub fn land(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::take(&mut self.finding) {
+            let _ = self.search_focus.focus(cx);
+            return;
+        }
+        let parameters = &mut self.active().parameters;
+        let Ok(place) = parameters.draft_focus.placement(cx) else {
+            return;
+        };
+        if let Some(row) = parameters.rows.iter_mut().find(|r| r.open && r.busy()) {
+            row.awaiting = Some(place.clone());
+        }
+        let _ = place.focus(cx);
+    }
+
+    /// Reads several rows in one task, in order. A draft keeps its baseline.
+    pub fn read_parameters(&mut self, rows: &[usize], cx: &mut Context<'_, Self>) {
+        let tuning = self.tuning.clone();
+        let wake = self.inspect_wake.clone();
+        let tab = self.active();
+        if !tab.connected || tab.parameters.reading() {
+            return;
+        }
+        let lifetime = Arc::downgrade(&tab.parameters.lifetime);
+        let mut specs = Vec::new();
+        for &i in rows {
+            let row = &mut tab.parameters.rows[i];
+            if !row.busy() && !row.spec.info.fields.is_empty() {
+                row.error = None;
+                specs.push((i, row.spec.clone()));
+            }
+        }
+        let endpoint = Endpoint {
+            session: tab.work.session.clone(),
+            remote: None,
+            tuning,
+            lifetime: lifetime.clone(),
+            wake,
+        };
+        tab.parameters.reading = Some(cx.spawn_blocking(
+            move || {
+                let mut failed = Vec::new();
+                for (i, spec) in specs {
+                    // The tab closed. Nobody is left to show the rest to.
+                    if endpoint.lifetime.upgrade().is_none() {
+                        break;
+                    }
+                    if let Err(e) = endpoint.read(&spec) {
+                        failed.push((i, e.to_string()));
+                    }
+                    if let Some(wake) = &endpoint.wake {
+                        wake();
+                    }
+                }
+                failed
+            },
+            move |app, result, _| {
+                app.sync_parameters();
+                let Some(tab) = app
+                    .tabs
+                    .iter_mut()
+                    .find(|t| Weak::ptr_eq(&Arc::downgrade(&t.parameters.lifetime), &lifetime))
+                else {
+                    return;
+                };
+                tab.parameters.reading = None;
+                tab.parameters.rows.iter_mut().for_each(Row::settle);
+                match result {
+                    Ok(failed) => {
+                        for (i, e) in failed {
+                            tab.parameters.rows[i].error = Some(e);
+                        }
+                    }
+                    Err(e) => tab.error = Some(e.to_string()),
+                }
+            },
+        ));
+    }
+
+    /// Plots a scalar parameter, so a chart shows when the target follows it.
+    pub fn plot_parameter(&mut self, index: usize) {
+        self.error = None;
+        let full = self.count() >= crate::MAX_ROWS;
+        let tab = &mut self.tabs[self.current];
+        let at = verlet_core::tree::NodeRef::capability(tab.parameters.rows[index].spec.id.clone());
+        let Some(slot) = tab.work.ensure_signal(&at) else {
+            return;
+        };
+        let options = match tab.work.row(slot) {
+            Some(row) => row.options.clone(),
+            None if full => {
+                tab.error = Some(format!("Remove a row first (limit {})", crate::MAX_ROWS));
+                return;
+            }
+            None => verlet_core::WatchOptions {
+                rate_hz: tab.default_rate(),
+                binding: None,
+                clock: None,
+            },
+        };
+        tab.error = tab.work.watch(slot, options, true, &self.pump).err();
+        if tab.error.is_none() {
+            self.change_panels(|dock| dock.show(crate::docking::Panel::Analysis));
+        }
+    }
+
+    pub fn discard_drafts(&mut self) {
+        for row in &mut self.active().parameters.rows {
+            if !row.busy() {
+                row.discard();
+            }
         }
     }
 
@@ -307,6 +547,7 @@ impl Desk {
                 {
                     let row = &mut tab.parameters.rows[index];
                     row.task = None;
+                    row.settle();
                     if let Some(place) = row.awaiting.take()
                         && !row.draft.is_empty()
                     {
@@ -321,5 +562,49 @@ impl Desk {
                 }
             },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_restores_only_edited_fields_after_a_fresh_read() {
+        let session = verlet_core::demo::tuning_target()
+            .unwrap()
+            .open()
+            .unwrap()
+            .into();
+        let read = |ki| State {
+            active: Some(Value::Record(
+                [
+                    ("kp".into(), Value::F32(0.5)),
+                    ("ki".into(), Value::F32(ki)),
+                ]
+                .into(),
+            )),
+            ..State::default()
+        };
+        let mut old = Panel::new(&session);
+        old.rows[0].observe(&read(10.));
+        old.rows[0].draft[0] = "1.8".into();
+        let mut waiting = Panel::new(&session);
+        waiting.keep_drafts(&old);
+        assert!(waiting.rows[0].kept());
+        assert!(!waiting.rows[0].can_apply());
+
+        let mut new = Panel::new(&session);
+        new.keep_drafts(&waiting);
+        new.rows[0].observe(&read(8.));
+        new.settle();
+        assert_eq!(new.rows[0].draft, ["1.8", "8"]);
+        assert_eq!(new.rows[0].edits(), 1);
+        assert!(new.rows[0].can_apply());
+
+        let mut rebuilt = Panel::new(&session);
+        rebuilt.rows[0].spec.info.fields.swap(0, 1);
+        rebuilt.keep_drafts(&old);
+        assert!(!rebuilt.rows[0].kept());
     }
 }

@@ -1,4 +1,4 @@
-//! The read-only desktop snapshot exchanged by **Workspace → Copy snapshot**.
+//! The read-only desktop snapshot exchanged by **Share → Copy snapshot**.
 //!
 //! A capture contains the displayed readout and window counts, not a sample stream.
 //! Times belong to a source clock unless explicitly marked as Unix or replay time.

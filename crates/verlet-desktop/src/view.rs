@@ -15,6 +15,8 @@ mod bench;
 mod browser;
 mod parameters;
 mod playback;
+mod session;
+pub(crate) use session::Menu;
 mod tools;
 mod workspace;
 use crate::{
@@ -76,7 +78,7 @@ fn caption(name: Element) -> Element {
         .child(name.flex_shrink(1.).min_width(0.))
 }
 
-/// One line for a status bar. The tooltip holds the full message.
+/// One line for the session bar. The tooltip holds the full message.
 fn failure(cx: Ui<'_, '_>, message: &str) -> Element {
     grow(rxui::tooltip(
         cx,
@@ -118,7 +120,7 @@ fn watch_icon(r: &Row) -> Element {
     icon(mark).color(color).size(14., 14.)
 }
 
-fn state_cell(r: &Row) -> Element {
+fn state_cell(r: &Row, connected: bool) -> Element {
     let cell = line().width(76.).gap(5.);
     if r.failure.is_some() {
         cell.child(watch_icon(r))
@@ -132,10 +134,14 @@ fn state_cell(r: &Row) -> Element {
                     .color(C::Warning)
                     .text_overflow(TextOverflow::Ellipsis),
             )),
-            Some(_) => cell
-                .child(dot(C::Success))
-                .child(small("Live").color(C::Text)),
-            None => cell.child(small("Waiting")),
+            // The last value stays on screen, but nothing feeds it.
+            Some(_) if !connected => cell.child(dot(C::TextMuted)).child(small("No link")),
+            Some(_) => cell.child(
+                dot(C::Success)
+                    .accessibility_role(rxui::SemanticRole::Image)
+                    .accessibility_label("Live"),
+            ),
+            None => cell.child(dot(C::TextMuted)).child(small("Waiting")),
         }
     }
 }
@@ -310,7 +316,7 @@ impl Desk {
 
     fn run_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
         match action {
-            WatchAction::Record => self.save_dialog("capture.mcap", cx),
+            WatchAction::Record => self.record(cx),
             WatchAction::Remove(i) => self.active().work.remove(i),
             WatchAction::Stop(i) => {
                 if let Some(row) = self.active().work.rows.iter_mut().find(|r| r.node == i) {
@@ -373,56 +379,8 @@ impl WatchWarning {
     }
 }
 
-#[cfg(any(feature = "mock", test))]
 impl Desk {
-    fn demo_buttons(&self, cx: Ui<'_, '_>, container: Element) -> Element {
-        let busy = self.opening.is_some();
-        container
-            .child(
-                quiet("Demo")
-                    .key("new")
-                    .accessibility_label("New demo session")
-                    .text_align(TextAlign::Left)
-                    .disabled(busy)
-                    .on_click(cx.listener(|app, _, cx| {
-                        app.demos = false;
-                        app.open(false, cx)
-                    })),
-            )
-            .child(
-                quiet("PI tuning demo")
-                    .key("new-tuning")
-                    .accessibility_label("New PI tuning demo")
-                    .text_align(TextAlign::Left)
-                    .disabled(busy)
-                    .on_click(cx.listener(|app, _, cx| {
-                        app.demos = false;
-                        app.open(true, cx)
-                    })),
-            )
-            .child(
-                quiet("Mock board")
-                    .key("new-mock-board")
-                    .text_align(TextAlign::Left)
-                    .disabled(busy)
-                    .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx))),
-            )
-            .child(
-                quiet("Mock profile…")
-                    .key("new-profile")
-                    .accessibility_label("Open a mock profile")
-                    .text_align(TextAlign::Left)
-                    .disabled(busy)
-                    .on_click(cx.listener(|app, _, cx| {
-                        app.demos = false;
-                        app.pick_profile(cx)
-                    })),
-            )
-    }
-}
-
-impl Desk {
-    /// Drops the error in the status bar. A tab error hidden behind it shows next.
+    /// Drops the error in the session bar. A tab error hidden behind it shows next.
     pub(crate) fn dismiss_error(&mut self) {
         if self.error.take().is_none()
             && let Some(tab) = self.tabs.get_mut(self.current)
@@ -431,7 +389,7 @@ impl Desk {
         }
     }
 
-    fn change_panels(&mut self, change: impl FnOnce(&mut Panels)) {
+    pub(crate) fn change_panels(&mut self, change: impl FnOnce(&mut Panels)) {
         let charts = self.charts();
         let was_visible = charts.document.dock.visible(Panel::Analysis);
         change(&mut charts.document.dock);
@@ -464,7 +422,7 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
                     .fill_height()
                     .scroll_y()
                     .child(content.min_height(265.)),
-                Panel::Watches | Panel::Console | Panel::Can => content,
+                Panel::Watches | Panel::Tuning | Panel::Console | Panel::Can => content,
             }
         } else {
             column()
@@ -493,145 +451,12 @@ fn browser_button(cx: Ui<'_, '_>) -> Element {
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
         self.sync_parameter_access();
-        let mut top = line()
-            .fill_width()
-            .height(48.)
-            .gap(5.)
-            .padding_x(10.)
-            .background(C::Surface)
-            .border_bottom(1.)
-            .border_color(C::Divider)
-            .child(icon(style::MARK.clone()).size(25., 25.))
-            .child(label("Verlet").font_weight(FontWeight::BOLD).font_size(17.))
-            .child(label("/").color(C::Border).font_size(19.));
-        if self.board().is_some_and(|b| {
-            !b.charts().document.dock.visible(Panel::Browser) || self.media.selected.is_some()
-        }) {
-            top = top.child(browser_button(cx));
+        // The dock picks its default by the width of the window.
+        if let (Some(board), Some(state)) = (self.board(), self.window.state(cx)) {
+            board.charts().document.dock.fit(state.viewport[0]);
         }
-        let mut tabs = grow(line().scroll_x()).key("session-tabs");
-        let tab_name = |tab: &'_ Tab| -> String {
-            let work = &tab.work;
-            let target = work.session.target().id.as_str();
-            work.charts.document.name().unwrap_or(target).to_owned()
-        };
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let name = tab_name(tab);
-            // The session ID only tells apart tabs that share a name or a session.
-            let title = if self.tabs.iter().filter(|t| tab_name(t) == name).count() > 1 {
-                format!("{name}   ·   {}", tab.work.id)
-            } else {
-                name
-            };
-            let mut item = button(
-                line()
-                    .child(dot(if tab.connected {
-                        C::Success
-                    } else {
-                        C::TextMuted
-                    }))
-                    .child(
-                        label(title.clone())
-                            .font_size(13.)
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .accessibility_label(title)
-            .key(format!("live-{i}"))
-            .variant(ButtonVariant::Quiet)
-            .flex_shrink(0.)
-            .on_click(cx.listener(move |app, _, _| {
-                app.dashboard.offline = None;
-                app.media.selected = None;
-                app.current = i;
-                app.refresh();
-            }));
-            if self.dashboard.offline.is_none()
-                && self.media.selected.is_none()
-                && i == self.current
-            {
-                item = item.background(C::RowSelectedInactive).color(C::Text);
-            }
-            tabs = tabs.child(item);
-        }
-        for (i, b) in self.dashboard.benches.iter().enumerate() {
-            let mut item = quiet(format!(
-                "{}{}   ·   Offline",
-                b.loaded.file.name,
-                if b.dirty { " *" } else { "" }
-            ))
-            .key(format!("bench-{i}"))
-            .flex_shrink(0.)
-            .on_click(cx.listener(move |app, _, _| {
-                app.media.selected = None;
-                app.dashboard.offline = Some(i);
-            }));
-            if self.dashboard.offline == Some(i) {
-                item = item.background(C::RowSelectedInactive).color(C::Text);
-            }
-            tabs = tabs.child(item);
-        }
-        for (i, file) in self.media.files.iter().enumerate() {
-            let mut item = quiet(format!(
-                "▷  {}",
-                file.charts.document.name().unwrap_or(&file.name)
-            ))
-            .key(format!("file-{i}"))
-            .flex_shrink(0.)
-            .on_click(cx.listener(move |app, _, _| {
-                app.dashboard.offline = None;
-                app.media.selected = Some(i)
-            }));
-            if self.media.selected == Some(i) {
-                item = item.background(C::RowSelectedInactive).color(C::Text);
-            }
-            tabs = tabs.child(item);
-        }
-        top = top
-            .child(tabs)
-            .child(
-                quiet("Connect")
-                    .key("open-probe")
-                    .disabled(
-                        self.opening.is_some()
-                            || self
-                                .bench()
-                                .is_some_and(|b| b.count() == 0 || b.editing.is_some()),
-                    )
-                    .on_click(cx.listener(|app, _, cx| {
-                        if app.bench().is_some() {
-                            app.choose_bench_probe(cx);
-                            return;
-                        }
-                        app.setup = Some(Default::default());
-                        app.scan_probes(cx);
-                    })),
-            )
-            .child(
-                quiet(if self.inspection.is_some() {
-                    "Workspace · Sharing"
-                } else {
-                    "Workspace"
-                })
-                .leading_icon(Icon::SETTINGS)
-                .key("workspace")
-                .disabled(self.opening.is_some())
-                .on_click(cx.listener(|app, _, _| app.dashboard.open = true)),
-            )
-            .child(
-                quiet(if self.opening.is_some() {
-                    "Opening…"
-                } else {
-                    "Open…"
-                })
-                .leading_icon(Icon::FOLDER_OPEN)
-                .key("open-file")
-                .accessibility_description(
-                    "Open a recording, workspace, experiment, parameter set or firmware ELF",
-                )
-                .disabled(self.opening.is_some())
-                .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
-            );
+        let anchors = session::Anchors::default();
+        let top = self.top_bar(cx, &anchors);
         let mut root = panel()
             .background(C::Background)
             .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
@@ -649,7 +474,9 @@ impl View for Desk {
                         && !app.tabs.is_empty()
                     {
                         app.change_panels(|dock| dock.show(Panel::Browser));
-                        let _ = app.search_focus.focus(cx);
+                        if app.search_focus.focus(cx).is_err() {
+                            app.finding = app.landing.clone().focus(cx).is_ok();
+                        }
                     } else {
                         return;
                     }
@@ -657,85 +484,32 @@ impl View for Desk {
                     e.stop_propagation();
                 }
             }));
-        // An empty window offers the demos itself. Otherwise they sit in a menu.
-        #[cfg(any(feature = "mock", test))]
-        if !self.tabs.is_empty() || self.bench().is_some() || self.media.selected.is_some() {
-            let anchor = rxui::AnchorHandle::new();
-            top = top.child(
-                icon_button(Icon::PLUS)
-                    .key("demos")
-                    .accessibility_label("Demo sessions")
-                    .accessibility_expanded(self.demos)
-                    .anchor_handle(anchor.clone())
-                    .on_click(cx.listener(|app, _, _| app.demos = !app.demos)),
-            );
-            if self.demos {
-                root = root.child(
-                    rxui::popover(anchor, self.demo_buttons(cx, column().fill_width().gap(1.)))
-                        .key("demo-menu")
-                        .width(190.)
-                        .placement(rxui::PopoverPlacement::BottomEnd)
-                        .on_dismiss(cx.listener(|app, _, _| app.demos = false)),
-                );
-            }
-        }
-        if let Some(job) = &self.media.job {
-            top = top.child(
-                button(line().child(dot(C::Danger)).child(label(if job.stopping() {
-                    "Saving…".into()
-                } else {
-                    format!("Stop   {} s", job.start.elapsed().as_secs())
-                })))
-                .key("stop-record")
-                .disabled(job.stopping())
-                .on_click(cx.listener(|app, _, _| {
-                    if let Some(job) = &app.media.job {
-                        job.stop();
+        root = root.child(
+            // Measures the window. RXUI gives a view no size of its own.
+            column()
+                .fill_width()
+                .height(1.)
+                .layout(|s| s.margin.bottom = rxui::taffy::prelude::length(-1.))
+                .scroll_y()
+                .scroll_handle(self.window.clone())
+                .key("window-width"),
+        );
+        root = root.child(
+            row()
+                .size(1., 1.)
+                .layout(|s| s.position = rxui::taffy::style::Position::Absolute)
+                .key("landing")
+                .focus_handle(self.landing.clone())
+                .focusable(true)
+                .tab_stop(false)
+                .accessibility_label("Opening panel")
+                .on_focus_change(cx.listener(|app, e: &rxui::FocusEvent, cx| {
+                    if e.focused && !app.tabs.is_empty() {
+                        app.land(cx);
                     }
                 })),
-            );
-        }
-        if self.bench().is_some() || self.media.selected.is_some() || self.tabs.is_empty() {
-            let anchor = rxui::AnchorHandle::new();
-            top = top.child(
-                quiet("Compare")
-                    .trailing_icon(Icon::CHEVRON_DOWN)
-                    .key("compare")
-                    .accessibility_expanded(self.compare_menu)
-                    .anchor_handle(anchor.clone())
-                    .on_click(cx.listener(|app, _, _| app.compare_menu = !app.compare_menu)),
-            );
-            if self.compare_menu {
-                let menu = column()
-                    .fill_width()
-                    .gap(1.)
-                    .child(
-                        quiet("Recorded runs…")
-                            .key("compare-runs")
-                            .fill_width()
-                            .on_click(cx.listener(|app, _, cx| {
-                                app.compare_menu = false;
-                                app.compare_runs(None, cx);
-                            })),
-                    )
-                    .child(
-                        quiet("Parameter sets…")
-                            .key("offline-sets")
-                            .fill_width()
-                            .on_click(cx.listener(|app, _, _| {
-                                app.compare_menu = false;
-                                app.offline_sets.show = true;
-                            })),
-                    );
-                root = root.child(
-                    rxui::popover(anchor, menu)
-                        .key("compare-menu")
-                        .width(180.)
-                        .placement(rxui::PopoverPlacement::BottomEnd)
-                        .on_dismiss(cx.listener(|app, _, _| app.compare_menu = false)),
-                );
-            }
-        }
+        );
+        root = root.children(self.open_menu(cx, &anchors).map(IntoElement::into_element));
         if self.offline_sets.show {
             root = root.child(self.offline_sets_dialog(cx));
         }
@@ -761,104 +535,23 @@ impl View for Desk {
             root = root.child(self.workspace_dialog(cx));
         }
         if let Some(b) = self.bench() {
-            top = top.child(
-                icon_button(Icon::X)
-                    .key("close-bench")
-                    .accessibility_label("Close offline workspace")
-                    .on_click(cx.listener(|app, _, _| {
-                        if let Some(i) = app.dashboard.offline.take() {
-                            app.dashboard.benches.remove(i);
-                            app.dashboard.offline = app
-                                .dashboard
-                                .benches
-                                .len()
-                                .checked_sub(1)
-                                .map(|last| i.min(last));
-                        }
-                    })),
-            );
             return root.child(top).child(self.offline_view(b, cx));
         }
         if let Some(i) = self.media.selected {
             let file = &self.media.files[i];
-            top = top.child(
-                icon_button(Icon::X)
-                    .accessibility_label("Close recording")
-                    .key("close-file")
-                    .on_click(cx.listener(move |app, _, _| {
-                        app.media.files.remove(i);
-                        app.media.selected =
-                            app.media.files.len().checked_sub(1).map(|last| i.min(last));
-                        app.refresh();
-                    })),
-            );
-            return root.child(top).child(grow(file.view(
-                cx,
-                self.error.as_deref(),
-                &self.changes,
-                &self.replay_can,
-                &self.replay_captures,
-            )));
+            return root
+                .child(top)
+                .child(self.replay_bar(cx, file, &anchors))
+                .child(grow(file.view(
+                    cx,
+                    &self.changes,
+                    &self.replay_can,
+                    &self.replay_captures,
+                )));
         }
         if let Some(tab) = self.tabs.get(self.current) {
-            let sid = tab.work.id;
-            let shared = self.tabs.iter().filter(|t| t.work.id == sid).count() > 1;
-            let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
             // Cached owner facts. Building them asks neither the target nor the daemon.
             let actions = &tab.work.session.actions();
-            if tab.tasks.is_some() || crate::tasks::available(&tab.work.session, actions) {
-                top = top.child(
-                    toggle("Tasks", tab.tasks.is_some())
-                        .key("tasks-toggle")
-                        .accessibility_label("Task timeline")
-                        .on_click(cx.listener(|app, _, _| app.toggle_tasks())),
-                );
-            }
-            if self.media.job.is_none() {
-                top = top.child(
-                    button(
-                        line()
-                            .gap(6.)
-                            .child(row().size(10., 10.).radius(5.).border(1.5, C::Text))
-                            .child(label("Record")),
-                    )
-                    .key("record")
-                    .disabled(!tab.connected || !tab.work.rows.iter().any(Row::running))
-                    .on_click(
-                        cx.listener(|app, _, cx| app.request_watch_action(WatchAction::Record, cx)),
-                    ),
-                );
-            }
-            top = top
-                .child(
-                    if !tab.connected
-                        && tab.work.board.is_some()
-                        && tab.work.charts.document.loaded.is_some()
-                    {
-                        quiet("Reconnect…")
-                            .key("reconnect")
-                            .on_click(cx.listener(|app, _, cx| app.review_workspace(cx)))
-                    } else {
-                        quiet("Disconnect")
-                            .key("disconnect")
-                            .disabled(!tab.connected || capturing)
-                            .on_click(cx.listener(move |app, _, _| {
-                                if shared {
-                                    app.dashboard.open = true;
-                                    app.dashboard.disconnect = Some(sid);
-                                } else {
-                                    app.disconnect(sid);
-                                }
-                            }))
-                    },
-                )
-                .child(
-                    icon_button(Icon::X)
-                        .key("close")
-                        .disabled(capturing && !shared)
-                        .accessibility_label("Close workspace")
-                        .on_click(cx.listener(|app, _, _| app.close())),
-                );
             let dock = docked(cx, &tab.work.charts.document.dock, |panel| match panel {
                 Panel::Browser => {
                     if let Some(s) = &tab.symbols
@@ -872,6 +565,7 @@ impl View for Desk {
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
                 Panel::Watches => tab.table(cx),
+                Panel::Tuning => tab.tuning(cx),
                 Panel::Can => tab.can_view(cx, actions),
                 Panel::Console => tab.console_view(cx, actions),
             });
@@ -883,125 +577,10 @@ impl View for Desk {
                     .child(trace.view(cx, tab.trace_control(actions))),
                 None => body.child(dock),
             };
-            let active = tab.work.rows.iter().filter(|r| r.running()).count();
-            let mut bottom = line()
-                .height(26.)
-                .fill_width()
-                .padding_x(12.)
-                .background(C::Surface)
-                .border_top(1.)
-                .border_color(C::Divider);
-            // The tab names the target. Only repeat a state the tab cannot show.
-            if !tab.connected {
-                bottom = bottom
-                    .child(small("Disconnected").color(C::Warning))
-                    .child(rule());
-            }
-            bottom = bottom.child(small(format!("{active} active")));
-            if let crate::Session::Service(s) = &tab.work.session {
-                let mut detail = format!("Session {}", s.handle.id());
-                if actions.has(Entry::Link)
-                    && let Some(link) = &s.status().link
-                {
-                    for text in crate::actions::link_lines(link) {
-                        detail.push('\n');
-                        detail.push_str(&text);
-                    }
-                }
-                bottom = bottom.child(rule()).child(rxui::tooltip(
-                    cx,
-                    small(if s.owner() {
-                        "Private service"
-                    } else {
-                        "Joined service"
-                    }),
-                    detail,
-                ));
-            }
-            if tab.connected && tab.work.session.supports_board_tools() {
-                bottom = bottom.child(
-                    quiet("Board tools")
-                        .key("live-board-tools")
-                        .accessibility_label("Board tools for this session")
-                        .on_click(cx.listener(|app, _, _| app.open_session_board())),
-                );
-            }
-            if let Some(mode) = tab
-                .work
-                .board
-                .as_ref()
-                .map(|b| b.mode)
-                .or_else(|| tab.work.session.attachment_mode())
-            {
-                let speed = tab.work.session.probe_speed_khz().unwrap_or_default();
-                let mode = crate::actions::mode(mode);
-                // The mode stays readable. The pane needs the owner's counters.
-                let inspect = tab.connected && actions.has(Entry::Probe);
-                bottom = bottom
-                    .child(rule())
-                    .child(rxui::tooltip(
-                        cx,
-                        toggle(
-                            format!("{mode}  ·  {speed} kHz"),
-                            tab.show_diagnostics && inspect,
-                        )
-                        .key("probe-diagnostics")
-                        .accessibility_label(format!("Probe diagnostics, {mode}, {speed} kHz"))
-                        .disabled(!inspect)
-                        .on_click(cx.listener(|app, _, _| app.active().open_entry(Entry::Probe))),
-                        if actions.has(Entry::Probe) {
-                            "Probe diagnostics · driver, throughput and sample rates"
-                        } else {
-                            "This session reports no probe diagnostics."
-                        },
-                    ))
-                    .child(firmware_status(cx, tab, actions));
-            }
-            let failed = tab.work.rows.iter().filter(|r| r.failure.is_some()).count();
-            let missing = tab
-                .work
-                .rows
-                .iter()
-                .fold(0u64, |n, row| n.saturating_add(row.missing));
-            if missing > 0 {
-                bottom = bottom
-                    .child(icon(Icon::TRIANGLE_ALERT).size(13., 13.).color(C::Warning))
-                    .child(small(format!("{missing} missed")).color(C::Warning));
-            }
-            if failed > 0 {
-                bottom = bottom
-                    .child(icon(Icon::CIRCLE_X).size(13., 13.).color(C::Danger))
-                    .child(small(format!("{failed} failed")).color(C::Danger));
-            }
-            if let Some(error) = self.error.as_ref().or(tab.error.as_ref()) {
-                bottom = bottom.child(failure(cx, error)).child(dismiss_error(cx));
-            } else if let Some(job) = self.media.job.as_ref().filter(|j| j.session == sid) {
-                bottom = bottom.child(grow(
-                    small(format!("Recording   ·   {}", job.path.display()))
-                        .text_overflow(TextOverflow::Ellipsis),
-                ));
-            } else if let Some(message) = &self.media.saved {
-                bottom = bottom.child(grow(
-                    small(message.clone()).text_overflow(TextOverflow::Ellipsis),
-                ));
-            } else {
-                bottom = bottom.child(spacer());
-                if tab.work.frozen {
-                    bottom = bottom
-                        .child(icon(Icon::PAUSE).size(13., 13.).color(C::Focus))
-                        .child(small("Frozen").color(C::Focus))
-                        .child(small("Latest values continue updating"));
-                } else {
-                    bottom = bottom.child(small(
-                        if tab.work.charts.page == crate::charts::Page::Model {
-                            "Scroll to zoom   ·   Drag to orbit   ·   Space to freeze"
-                        } else {
-                            "Scroll to zoom   ·   Drag to pan   ·   Space to freeze"
-                        },
-                    ));
-                }
-            }
-            root = root.child(top).child(body);
+            root = root
+                .child(top)
+                .child(self.session_bar(cx, tab, actions, &anchors))
+                .child(body);
             if tab.connected
                 && tab.show_diagnostics
                 && actions.has(Entry::Probe)
@@ -1009,25 +588,12 @@ impl View for Desk {
             {
                 root = root.child(probe_diagnostics(cx, stats));
             }
-            root = root.child(bottom);
+            let sets = &tab.parameters.sets;
+            if sets.modal() {
+                root = root.child(sets.review_dialog(cx, tab));
+            }
         } else {
-            let empty = grow(
-                panel()
-                    .gap(10.)
-                    .align_items(AlignItems::CENTER)
-                    .justify_content(JustifyContent::CENTER),
-            )
-            .child(heading("No open sessions"))
-            .child(
-                match &self.error {
-                    Some(error) => small(error.clone()).color(C::Danger),
-                    None => small("Connect a device or open a file."),
-                }
-                .selectable(true),
-            );
-            #[cfg(any(feature = "mock", test))]
-            let empty = empty.child(self.demo_buttons(cx, line().gap(4.)));
-            root = root.child(top).child(empty);
+            root = root.child(top).child(self.welcome(cx));
         }
         root
     }
@@ -1038,7 +604,8 @@ impl Tab {
         let header = line()
             .gap(6.)
             .fill_width()
-            .height(34.)
+            .height(26.)
+            .flex_shrink(0.)
             .padding_left(10.)
             .padding_right(22.)
             .child(small("Signal"))
@@ -1062,7 +629,7 @@ impl Tab {
             )
             .child(small("State").width(76.))
             .child(row().width(74.));
-        let table = virtual_list(self.work.rows.len(), 28., &self.table, cx, |i| {
+        let table = virtual_list(self.work.rows.len(), 26., &self.table, cx, |i| {
             let r = &self.work.rows[i];
             let idx = r.node;
             let visible = self.work.charts.visible(SignalId::Raw(idx));
@@ -1117,7 +684,6 @@ impl Tab {
                                 app.change_panels(|dock| dock.show(Panel::Browser));
                                 let tab = app.active();
                                 tab.show_symbols = false;
-                                tab.parameters.sets.show = false;
                                 tab.select(idx);
                                 tab.reveal_row(cx);
                             })),
@@ -1141,7 +707,7 @@ impl Tab {
             .child(reading(cx, latest, &value, LATEST))
             .child(rxui::tooltip(
                 cx,
-                state_cell(r).key(format!("state-{idx}")),
+                state_cell(r, self.connected).key(format!("state-{idx}")),
                 r.failure.clone().unwrap_or_else(|| status(r)),
             ))
             .child(
@@ -1150,7 +716,7 @@ impl Tab {
                     .gap(1.)
                     .child(
                         icon_button(if visible { Icon::EYE } else { Icon::EYE_OFF })
-                            .size(24., 24.)
+                            .size(22., 22.)
                             .key(format!("visible-{idx}"))
                             .accessibility_label(format!(
                                 "{} plot for {}",
@@ -1171,7 +737,7 @@ impl Tab {
                         } else {
                             Icon::PLAY
                         })
-                        .size(24., 24.)
+                        .size(22., 22.)
                         .key(format!("stop-{idx}"))
                         .accessibility_label(format!(
                             "{} watch for {}",
@@ -1190,7 +756,7 @@ impl Tab {
                     )
                     .child(
                         icon_button(Icon::X)
-                            .size(24., 24.)
+                            .size(22., 22.)
                             .key(format!("remove-{idx}"))
                             .accessibility_label(format!("Remove watch for {}", node.path))
                             .on_click(cx.listener(move |app, _, cx| {
@@ -1244,6 +810,9 @@ impl Tab {
                 )
                 .padding_x(7.)
                 .key("freeze")
+                .height(26.)
+                .padding_y(0.)
+                .justify_content(JustifyContent::CENTER)
                 .variant(if work.frozen {
                     ButtonVariant::Primary
                 } else {

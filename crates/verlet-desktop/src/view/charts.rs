@@ -85,6 +85,17 @@ pub(super) enum Board<'a> {
     Replay(&'a Playback, u64),
 }
 
+/// Height of the time axis under a chart.
+const AXIS: f32 = 18.;
+
+/// Where a chart sits in the stack.
+struct Layout {
+    right: bool,
+    tag: bool,
+    axis: bool,
+    floor: f32,
+}
+
 struct ChartCursor {
     hover: Option<f64>,
     pinned: Option<u64>,
@@ -352,13 +363,25 @@ impl<'a> Board<'a> {
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
         let mut target = None;
-        for c in self.shown() {
+        let views: Vec<_> = self.shown().collect();
+        for (i, c) in views.iter().enumerate() {
             let group = match c.clock {
                 ClockSource::Host => &mut host,
                 ClockSource::Target => &mut target,
             };
             let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
-            stack = stack.child(self.chart(cx, c, view, right, shared.is_none(), &anchor));
+            // Neighbours on the same time window share the axis below them.
+            let axis = view.isolated.is_some()
+                || views.get(i + 1).is_none_or(|next| {
+                    next.clock != c.clock || self.chart_view(next, view).isolated.is_some()
+                });
+            let layout = Layout {
+                right,
+                tag: shared.is_none(),
+                axis,
+                floor: if views.len() > 3 { 128. } else { 100. },
+            };
+            stack = stack.child(self.chart(cx, c, view, layout, &anchor));
         }
 
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
@@ -412,8 +435,12 @@ impl<'a> Board<'a> {
         cx: Ui<'_, '_>,
         c: &Chart,
         view: Viewport,
-        right: bool,
-        tag: bool,
+        Layout {
+            right,
+            tag,
+            axis,
+            floor,
+        }: Layout,
         anchor: &AnchorHandle,
     ) -> Element {
         let id = c.id;
@@ -729,7 +756,8 @@ impl<'a> Board<'a> {
             hover.zip(readout),
             |graph| self.interact(cx, describe(graph), clock, view, hover, primary),
         );
-        let ticks = ticks(window);
+        let ticks = axis.then(|| ticks(window));
+        let base = if axis { AXIS } else { 0. };
         let pins = self.pins(c, view, cx);
         let trials = self.trial_strip(c, cx);
         let extra = if offsets.is_empty() { 0. } else { 18. }
@@ -741,8 +769,8 @@ impl<'a> Board<'a> {
         let mut chart = column()
             .fill_width()
             .flex_grow(f32::from(c.height))
-            .flex_basis(0.)
-            .min_height(146. + extra + 44. * f32::from(c.height - 1))
+            .flex_basis(base)
+            .min_height(floor + base + extra + 44. * f32::from(c.height - 1))
             .gap(3.)
             .key(id.0)
             .child(header);
@@ -753,7 +781,7 @@ impl<'a> Board<'a> {
                     .selectable(true),
             );
         }
-        let mut chart = chart.child(body).child(ticks);
+        let mut chart = chart.child(body).children(ticks);
         if let Some(trials) = trials {
             chart = chart.child(trials);
         }
@@ -778,7 +806,7 @@ impl<'a> Board<'a> {
             footer = footer.child(mono(format!("{} µs", window.at(x))));
         }
         chart
-            .min_height(172. + extra + 44. * f32::from(c.height - 1))
+            .min_height(floor + 26. + base + extra + 44. * f32::from(c.height - 1))
             .child(footer)
     }
 

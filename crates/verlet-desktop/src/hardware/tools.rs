@@ -273,7 +273,6 @@ impl Desk {
     // copies a demonstration image into a hardware request.
     #[cfg(any(feature = "mock", test))]
     pub fn open_mock_board(&mut self, cx: &mut Context<'_, Self>) {
-        self.demos = false;
         let mut setup = Setup {
             page: ConnectionPage::Tools,
             chip: MockBoard::CHIP.into(),

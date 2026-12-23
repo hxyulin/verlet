@@ -1,6 +1,6 @@
 # Command line and updates
 
-Open **Workspace → Command line…** to review where Verlet will install
+Open **Settings → Command line…** to review where Verlet will install
 `verlet` for your account. Choose **Install command** to confirm. The
 standalone macOS and Windows apps include the matching CLI and its web
 viewer. Installation needs no network connection. It leaves sharing and
@@ -51,7 +51,7 @@ it added. The desktop app and workspace files stay in place.
 
 ## Check for updates
 
-**Workspace → Check for updates…** checks the latest 100
+**Settings → Check for updates…** checks the latest 100
 [GitHub releases](https://github.com/hxyulin/verlet/releases) on request.
 Verlet looks for a newer version with an uploaded host ZIP for your OS and
 CPU. Alpha builds include prereleases. Stable builds only suggest stable

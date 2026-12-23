@@ -2,11 +2,12 @@
 
 Capture active [tuning values](parameter-tuning.md), compare them with a
 saved set and restore selected changes. Opening a file, capturing a
-baseline and reviewing changes issue no writes. Only **Apply** sends them.
+baseline and reviewing changes issue no writes. Only **Write to target**
+sends them.
 
 ## The bench workflow
 
-1. Choose **Sets** in the Browser, then **Capture baseline**. Name it, select
+1. Choose **Sets** in Tuning, then **Capture baseline**. Name it, select
    parameters or groups, and choose **Capture**. Verlet reads fresh values
    through the shared session. Your drafts stay in the editor.
 2. Choose **Save as** to write a new file. A partial read leaves the old
@@ -17,15 +18,18 @@ baseline and reviewing changes issue no writes. Only **Apply** sends them.
    **Read active** again for fresh values.
 4. Choose **Open set** to use a saved file or **Baseline** to return to
    the capture. **Compare file** opens a second file without reading the
-   target. Choose **Open** in the top bar to inspect a set offline,
-   even on a live tab. In replay or with no session, **Compare → Parameter
-   sets** returns to the offline comparison.
+   target. Choose **+ → Open file…** to inspect a set offline,
+   even on a live tab. **+ → Compare parameter sets…** returns to the offline
+   comparison.
 5. Choose **Review set** for an open file or **Restore baseline** for
    the capture. Check the target and the fresh active values. Select the
-   rows to change and choose **Apply**. You can leave blocked rows out.
+   rows to change and choose **Write … changes to target**. You can leave blocked rows out.
 6. Inspect each result. **Last apply** reopens the latest report in that
    tab. **Undo last apply** starts a fresh review of verified changes.
-   Select the values to restore and choose **Apply** again.
+   Select the values to restore and write again.
+
+Several drafts in Tuning go through the same review. Choose **Review** below
+the parameter list. The changed rows start selected.
 
 ## File format
 

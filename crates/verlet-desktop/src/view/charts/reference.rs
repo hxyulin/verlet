@@ -9,18 +9,18 @@ pub(super) const STRIP: f32 = 82.;
 
 const COLUMNS: [(&str, f32); 10] = [
     ("", 58.),
-    ("Trial", 36.),
-    ("Gains", 104.),
+    ("Trial", 32.),
+    ("Gains", 102.),
     ("Rise", 48.),
     ("Overshoot", 58.),
-    ("Peak", 117.),
+    ("Peak", 110.),
     ("Settling", 52.),
     ("Steady error", 70.),
     ("RMS error", 60.),
     ("IAE", 44.),
 ];
 const GAINS: usize = 2;
-const GAP: f32 = 5.;
+const GAP: f32 = 4.;
 /// Advance of the monospace cells.
 const CHAR: f32 = 7.25;
 

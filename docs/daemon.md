@@ -27,7 +27,7 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | --- | --- |
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
 | What crosses the socket | Attach, open, catalog, read, watch, write, journal, console reads, CAN observer reads and recording jobs. |
-| Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
+| Desktop sharing | **Share all tabs with local apps** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
 | Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The CLI uses the daemon for RTT. The desktop can read RTT directly or through the daemon. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
 

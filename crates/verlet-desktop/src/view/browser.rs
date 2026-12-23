@@ -18,7 +18,7 @@ use verlet_core::{
     WatchOptions,
     tree::{Content, NodeRef, OperationView},
 };
-use verlet_ui::style::{compact_button, count, toggle};
+use verlet_ui::style::{compact_button, count};
 
 const ROW: f32 = 24.;
 /// Fits the controls of a watched signal. A steady height keeps the row that
@@ -158,34 +158,28 @@ impl Tab {
                     .key("browser-filter"),
             );
         }
-        if self.work.board.is_some() && self.connected {
+        if symbols {
             header = header.child(
-                toggle("Symbols", symbols)
-                    .key(if symbols {
-                        "show-capabilities"
-                    } else {
-                        "add-memory"
-                    })
-                    .on_click(cx.listener(move |app, _, _| {
-                        app.active().show_symbols = !symbols;
-                        if symbols || app.active().symbols.is_some() {
-                            return;
-                        }
-                        app.add_signal();
-                        if app.setup.as_ref().is_some_and(|s| s.image.is_some()) {
-                            let setup = app.setup.take();
-                            app.active().symbols = setup;
-                        }
-                    })),
+                quiet("Back to signals")
+                    .leading_icon(Icon::ARROW_LEFT)
+                    .key("show-capabilities")
+                    .on_click(cx.listener(|app, _, _| app.active().show_symbols = false)),
             );
         }
-        header.child(spacer()).child(super::browser_button(cx))
+        header = header.child(spacer());
+        if !symbols && self.work.board.is_some() {
+            header = header.child(
+                quiet("Symbols")
+                    .key("show-symbols")
+                    .padding_x(6.)
+                    .disabled(!self.connected)
+                    .on_click(cx.listener(|app, _, _| app.browse_symbols())),
+            );
+        }
+        header.child(super::browser_button(cx))
     }
 
     pub(super) fn browser(&self, cx: Ui<'_, '_>, focus: FocusHandle, actions: &Actions) -> Element {
-        if self.parameters.sets.show {
-            return self.parameters.sets.pane(Some(self), cx, focus);
-        }
         let filter = self.browse.filter();
         let search = text_input(self.search.clone())
             .key("search")
@@ -197,43 +191,33 @@ impl Tab {
                 let tab = app.active();
                 tab.narrow_view(e.value.clone(), tab.browse.filter(), cx);
             }));
-        let mut query =
-            line()
-                .fill_width()
-                .gap(4.)
-                .child(grow(column()).child(search).on_key_down(cx.listener(
-                    |app, e: &KeyInput, cx| {
-                        let tab = app.active();
-                        match &e.event.key {
-                            KeyboardKey::ArrowDown => {
-                                if !tab.search.trim().is_empty() {
-                                    tab.browse.select_first(&tab.work);
-                                    tab.follow_selection();
-                                    tab.reveal_row(cx);
-                                }
-                                let _ = tab.tree_focus.clone().focus(cx);
+        let query = line()
+            .fill_width()
+            .gap(4.)
+            .child(grow(column()).child(search).on_key_down(cx.listener(
+                |app, e: &KeyInput, cx| {
+                    let tab = app.active();
+                    match &e.event.key {
+                        KeyboardKey::ArrowDown => {
+                            if !tab.search.trim().is_empty() {
+                                tab.browse.select_first(&tab.work);
+                                tab.follow_selection();
+                                tab.reveal_row(cx);
                             }
-                            KeyboardKey::Escape if tab.search.is_empty() => {
-                                let _ = tab.tree_focus.clone().focus(cx);
-                            }
-                            KeyboardKey::Escape => {
-                                tab.narrow_view(String::new(), tab.browse.filter(), cx)
-                            }
-                            _ => return,
+                            let _ = tab.tree_focus.clone().focus(cx);
                         }
-                        e.prevent_default();
-                        e.stop_propagation();
-                    },
-                )));
-        if matches!(filter, Filter::All | Filter::Parameters) && !self.parameters.rows.is_empty() {
-            query = query.child(
-                quiet("Sets")
-                    .key("parameter-sets")
-                    .padding_x(4.)
-                    .accessibility_label("Parameter sets")
-                    .on_click(cx.listener(|app, _, _| app.active().parameters.sets.show = true)),
-            );
-        }
+                        KeyboardKey::Escape if tab.search.is_empty() => {
+                            let _ = tab.tree_focus.clone().focus(cx);
+                        }
+                        KeyboardKey::Escape => {
+                            tab.narrow_view(String::new(), tab.browse.filter(), cx)
+                        }
+                        _ => return,
+                    }
+                    e.prevent_default();
+                    e.stop_propagation();
+                },
+            )));
         let mut area = grow(column().fill_width().padding_x(6.)).min_height(96.);
         area = if self.browse.state.rows().is_empty() {
             area.child(
@@ -762,44 +746,39 @@ impl Tab {
             reasons.extend(reason);
         }
         if let Some((index, row)) = parameter
-            && !row.open
+            && !row.spec.info.fields.is_empty()
         {
+            any = true;
             let editable = row.spec.info.read_only.is_none();
-            let record = row.spec.info.fields.iter().any(|f| f.field.is_some());
-            // A read-only scalar already has Read once.
-            if editable || record && !row.spec.info.fields.is_empty() {
-                any = true;
-                let draft = row.edits() > 0;
-                let reason = blocked(Operation::Read, find_read(tree, capability));
-                let name = match (editable, record) {
-                    (true, true) => "Edit record",
-                    (true, false) => "Edit",
-                    (false, _) => "Read record",
-                };
-                let effect = if draft {
-                    "Opens your draft"
+            let effect = if row.edits() > 0 {
+                "Shows your draft in Tuning"
+            } else {
+                "Reads the current value and shows it in Tuning"
+            };
+            controls = controls.child(rxui::tooltip(
+                cx,
+                compact_button(if editable {
+                    "Edit in Tuning"
                 } else {
-                    "Reads the current value from the target first"
-                };
-                controls = controls.child(rxui::tooltip(
-                    cx,
-                    compact_button(name)
-                        .key("param-edit")
-                        .padding_x(6.)
-                        .accessibility_label(format!("{name} {}", row.spec.info.id))
-                        .accessibility_description(effect)
-                        .disabled(!draft && (!self.connected || row.busy() || reason.is_some()))
-                        .on_click(cx.listener(move |app, _, cx| {
-                            // The button goes away. Stay in the details if no
-                            // draft takes the focus.
-                            let _ = app.active().details_focus.clone().focus(cx);
-                            app.edit_parameter(index, cx);
-                        })),
-                    effect,
-                ));
-                if reasons.is_empty() {
-                    reasons.extend(reason);
-                }
+                    "Show in Tuning"
+                })
+                .key("param-edit")
+                .padding_x(6.)
+                .accessibility_label(format!("Open {} in Tuning", row.spec.info.id))
+                .accessibility_description(effect)
+                .on_click(cx.listener(move |app, _, cx| {
+                    app.active().browse.choose();
+                    app.edit_parameter(index, cx);
+                })),
+                effect,
+            ));
+            if let Some(reason) = blocked(Operation::Read, find_read(tree, capability))
+                && reasons.is_empty()
+            {
+                reasons.push(reason);
+            }
+            if let Some(reason) = &row.spec.info.read_only {
+                reasons.push(format!("Read only. {reason}"));
             }
         }
         if any {
@@ -813,9 +792,6 @@ impl Tab {
         }
         for reason in &reasons {
             pane = pane.child(small(reason.clone()).color(C::Warning).selectable(true));
-        }
-        if let Some((index, _)) = parameter {
-            pane = self.parameter_editor(cx, pane, index);
         }
         if let Some(index) = slot
             && stale.is_none()
@@ -1035,29 +1011,42 @@ impl Tab {
                 );
             }
         }
-        let action = match self.work.row(index) {
-            Some(r) if r.running() => "Apply",
-            Some(_) => "Restart",
-            None => "Watch",
-        };
         let disabled = !self.connected || reason.is_some();
-        pane.child(
-            line()
-                .fill_width()
-                .child(
-                    grow(button(action))
-                        .key("watch")
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |app, _, _| app.watch(index, false))),
-                )
-                .child(
-                    grow(button("Plot").leading_icon(super::style::CHART.clone()))
-                        .key("plot")
-                        .variant(ButtonVariant::Primary)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |app, _, _| app.watch(index, true))),
-                ),
-        )
+        // A running watch follows its request. Only a change needs a button.
+        let action = match self.work.row(index) {
+            Some(r) if !r.running() => Some("Restart"),
+            Some(r)
+                if self.rate.parse() != Ok(r.options.rate_hz)
+                    || self.route != r.options.binding =>
+            {
+                Some("Update watch")
+            }
+            Some(_) => None,
+            None => Some("Watch"),
+        };
+        let shown = self
+            .work
+            .charts
+            .visible(crate::charts::SignalId::Raw(index));
+        let mut buttons = line().fill_width();
+        if let Some(action) = action {
+            buttons = buttons.child(
+                grow(button(action))
+                    .key("watch")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |app, _, _| app.watch(index, false))),
+            );
+        }
+        if !shown || self.work.row(index).is_none() {
+            buttons = buttons.child(
+                grow(button("Plot").leading_icon(super::style::CHART.clone()))
+                    .key("plot")
+                    .variant(ButtonVariant::Primary)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |app, _, _| app.watch(index, true))),
+            );
+        }
+        pane.child(buttons)
     }
 }
 

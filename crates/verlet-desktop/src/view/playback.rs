@@ -1,4 +1,5 @@
 mod captures;
+mod writes;
 
 use super::{
     C, Ui, charts::Board, dot, grow, heading, ink, line, mono, panel, quiet, small, spacer, toggle,
@@ -10,8 +11,8 @@ use crate::{
     media::Playback,
 };
 use rxui::{
-    ButtonVariant, ChoiceEvent, Element, IntoElement, Key, SliderEvent, TextChangeEvent,
-    TextOverflow, button, choice, column, label, segmented, slider, text_input,
+    ButtonVariant, ChoiceEvent, Element, Icon, IntoElement, Key, SliderEvent, TextChangeEvent,
+    TextOverflow, choice, column, icon_button, label, segmented, slider, text_input,
 };
 use std::time::Instant;
 use verlet_ui::style::{compact_button, count, row_button};
@@ -24,7 +25,6 @@ impl Playback {
     pub(super) fn view(
         &self,
         cx: Ui<'_, '_>,
-        error: Option<&str>,
         changes: &rxui::ScrollHandle,
         can_scroll: &rxui::ScrollHandle,
         capture_scroll: &rxui::ScrollHandle,
@@ -42,13 +42,10 @@ impl Playback {
         if signals {
             let dock = super::docked(cx, &self.charts.document.dock, |panel| match panel {
                 Panel::Browser => self.browser(cx),
-                Panel::Analysis => Board::Replay(self, pos).view(
-                    cx,
-                    line().gap(4.).child(heading("Replay")),
-                    changes,
-                ),
+                Panel::Analysis => Board::Replay(self, pos).view(cx, line(), changes),
+                Panel::Tuning => self.writes(cx, pos),
                 Panel::Watches | Panel::Console | Panel::Can => {
-                    unreachable!("replay layouts only contain Browser and Analysis")
+                    unreachable!("replay layouts hold only Browser, Analysis and Tuning")
                 }
             });
             content = match tasks {
@@ -76,48 +73,19 @@ impl Playback {
         if let Some(log) = self.recording.observer() {
             content = content.child(super::can::replay(cx, log, pos, &self.can, can_scroll));
         }
-        let trace = self.recording.trace();
-        let diagnostic = error
-            .map(str::to_owned)
-            .or_else(|| {
-                self.recording.streams().iter().find_map(|s| {
-                    s.failure
-                        .as_ref()
-                        .map(|(_, e)| format!("{} ended with {e}", s.id))
-                })
-            })
-            .or_else(|| {
-                let (_, message) = trace?.failure()?;
-                Some(format!("Task trace ended with {message}"))
-            });
-        let mut counts = Vec::new();
-        if !self.recording.streams().is_empty() {
-            counts.push(count(self.recording.streams().len() as u64, "stream"));
-            counts.push(count(self.recording.seek(0).len() as u64, "event"));
-        }
-        if let Some(trace) = trace {
-            counts.push(format!(
-                "{} from {}",
-                count(trace.records().len() as u64, "task record"),
-                trace.target()
-            ));
-        }
-        let mut status = line()
-            .height(26.)
-            .padding_x(16.)
-            .fill_width()
-            .background(C::Surface)
-            .child(small("Replay   ·   Read only"))
-            .child(small(counts.join("   ·   ")));
-        if let Some(text) = diagnostic {
-            status = status.child(super::failure(cx, &text));
-            if error.is_some() {
-                status = status.child(super::dismiss_error(cx));
-            }
-        } else {
-            status = status.child(spacer()).child(small(self.name.clone()));
-        }
-        content.child(self.timeline(cx, pos, playing)).child(status)
+        content.child(self.timeline(cx, pos, playing))
+    }
+
+    /// Why the recording ended early, if it did.
+    pub(super) fn diagnostic(&self) -> Option<String> {
+        let stream = self.recording.streams().iter().find_map(|s| {
+            let (_, e) = s.failure.as_ref()?;
+            Some(format!("{} ended with {e}", s.id))
+        });
+        stream.or_else(|| {
+            let (_, message) = self.recording.trace()?.failure()?;
+            Some(format!("Task trace ended with {message}"))
+        })
     }
 
     fn browser(&self, cx: Ui<'_, '_>) -> Element {
@@ -200,8 +168,10 @@ impl Playback {
         let controls = line()
             .fill_width()
             .child(
-                quiet("Previous")
+                icon_button(Icon::CHEVRON_LEFT)
+                    .size(26., 26.)
                     .key("previous")
+                    .accessibility_label("Previous event")
                     .on_click(cx.listener(|app, _, _| {
                         app.playback()
                             .step(crate::media::Step::Previous, Instant::now())
@@ -215,10 +185,16 @@ impl Playback {
                     .disabled(duration == 0)
                     .on_click(cx.listener(|app, _, _| app.playback().toggle(Instant::now()))),
             )
-            .child(quiet("Next").key("next").on_click(cx.listener(|app, _, _| {
-                app.playback()
-                    .step(crate::media::Step::Next, Instant::now())
-            })))
+            .child(
+                icon_button(Icon::CHEVRON_RIGHT)
+                    .size(26., 26.)
+                    .key("next")
+                    .accessibility_label("Next event")
+                    .on_click(cx.listener(|app, _, _| {
+                        app.playback()
+                            .step(crate::media::Step::Next, Instant::now())
+                    })),
+            )
             .child(
                 segmented()
                     .accessibility_label("Playback speed")
@@ -280,13 +256,8 @@ impl Playback {
                     })),
             )
             .child(
-                button(if self.looping { "Loop on" } else { "Loop" })
+                toggle("Loop", self.looping)
                     .key("loop")
-                    .variant(if self.looping {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Default
-                    })
                     .on_click(cx.listener(|app, _, _| {
                         let p = app.playback();
                         p.looping = !p.looping;
@@ -294,15 +265,22 @@ impl Playback {
             );
         column()
             .fill_width()
-            .gap(8.)
-            .padding(14.)
+            .gap(6.)
+            .padding_x(12.)
+            .padding_y(8.)
+            .flex_shrink(0.)
+            .background(C::Surface)
             .border_top(1.)
             .border_color(C::Divider)
             .child(
                 line()
                     .fill_width()
                     .child(mono(seconds(pos)))
-                    .child(grow(scrub.into_element()))
+                    .child(
+                        grow(column())
+                            .children(self.write_marks(cx))
+                            .child(scrub.into_element().fill_width()),
+                    )
                     .child(mono(format!("{} s", seconds(duration)))),
             )
             .child(controls)

@@ -90,6 +90,32 @@ impl Destination {
     }
 }
 
+impl crate::Tab {
+    /// The valid drafts as a set for this board and build. A review reads each
+    /// active value again before it can write one.
+    fn drafts_set(&self) -> Option<Document> {
+        let session = &self.work.session;
+        let build = session.firmware_identity();
+        let parameters: Vec<_> = self
+            .parameters
+            .drafts()
+            .map(|i| &self.parameters.rows[i])
+            .filter(|row| row.spec.set_problem().is_none())
+            .filter_map(Row::proposal)
+            .collect();
+        (!parameters.is_empty()).then(|| Document {
+            version: 1,
+            name: "Drafts".into(),
+            source: Some(Source {
+                target: Some(session.target().id.to_string()),
+                elf_sha256: None,
+                build_id: build.map(|id| verlet_core::elf::hex(&id.build_id)),
+            }),
+            parameters,
+        })
+    }
+}
+
 impl Desk {
     pub fn sets_mut(&mut self, offline: bool) -> &mut Sets {
         if offline {
@@ -142,6 +168,7 @@ impl Desk {
     pub fn read_set(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
         let tab = self.active();
         let token = Arc::downgrade(&tab.parameters.lifetime);
+        let drafts = (purpose == Purpose::Drafts).then(|| tab.drafts_set());
         let sets = &mut tab.parameters.sets;
         if sets.busy() || !tab.connected {
             return;
@@ -161,6 +188,7 @@ impl Desk {
         } else {
             let doc = match purpose {
                 Purpose::Restore => sets.baseline.clone(),
+                Purpose::Drafts => drafts.flatten(),
                 Purpose::Undo => sets.report.as_ref().map(|r| r.undo()),
                 Purpose::Remaining => sets
                     .report
@@ -222,7 +250,10 @@ impl Desk {
                         result,
                         sets.report.as_ref(),
                     ) {
-                        Ok(review) => {
+                        Ok(mut review) => {
+                            if purpose == Purpose::Drafts {
+                                review.select_changed();
+                            }
                             sets.review = Some(review);
                             sets.results = false;
                             sets.search.clear();
@@ -270,6 +301,13 @@ impl Desk {
             move || plan.run(&endpoint, &progress),
             move |app, result, _| {
                 app.sync_parameters();
+                if let Some(tab) = app
+                    .tabs
+                    .iter_mut()
+                    .find(|t| lifetime.ptr_eq(&Arc::downgrade(&t.parameters.lifetime)))
+                {
+                    tab.parameters.settle();
+                }
                 let Some(sets) = Destination::Tab(lifetime).sets(app) else {
                     return;
                 };
@@ -317,8 +355,10 @@ impl Desk {
         }
         sets.review = None;
         sets.show = false;
-        row.open = true;
         let at = NodeRef::capability(row.spec.id.clone());
+        let index = panel.rows.iter().position(|r| r.spec.info.id == id);
+        panel.open(index);
         tab.show(&at);
+        self.change_panels(|dock| dock.show(crate::docking::Panel::Tuning));
     }
 }

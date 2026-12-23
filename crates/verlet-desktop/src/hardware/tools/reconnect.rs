@@ -1,10 +1,10 @@
 //! A new boot gets a new session and fresh subscriptions. Only the desktop
 //! that selected the probe has the information needed to open it again.
 use super::{Desk, Image, Session, Tool};
-use crate::SessionId;
 use crate::hardware::{
     Action, Board, DEFAULT_POLL_HZ, Item, Memory, MemorySignal, Pending, Request, conflict, memory,
 };
+use crate::{SessionId, Tab};
 use std::sync::Arc;
 use verlet_core::Runtime;
 
@@ -42,6 +42,33 @@ impl Reconnect {
                 None
             },
         })
+    }
+
+    /// The attachment of a tab whose link ended. Joined sessions belong to
+    /// another client, so this desktop cannot open them again.
+    pub(super) fn for_tab(tab: &Tab) -> Option<Self> {
+        let session = &tab.work.session;
+        if tab.connected || session.remote().is_some_and(|remote| !remote.owner()) {
+            return None;
+        }
+        Some(Self {
+            board: tab.work.board.clone()?,
+            session: session.clone(),
+            flashed: None,
+        })
+    }
+
+    /// Never reuse cached addresses if a rebuild left the ELF unreadable.
+    fn reread(&mut self) -> Result<(), String> {
+        let Some(old) = &self.board.image else {
+            return Ok(());
+        };
+        let new = Image::indexed(old.path.clone())
+            .map_err(|e| format!("Cannot reload {}. {e}", old.path.display()))?;
+        if new.index.artifact().fingerprint() != old.index.artifact().fingerprint() {
+            self.flashed = Some(Arc::new(new));
+        }
+        Ok(())
     }
 
     fn request(&self) -> Result<Request, String> {
@@ -169,6 +196,45 @@ impl Reconnect {
 }
 
 impl Desk {
+    /// Opens the same probe again for the current tab and every tab that
+    /// shared its session. A failure leaves them as they are.
+    pub fn reconnect(&mut self, cx: &mut rxui::Context<'_, Self>) {
+        if self.opening.is_some() {
+            return;
+        }
+        let Some(mut reconnect) = self.tabs.get(self.current).and_then(Reconnect::for_tab) else {
+            return;
+        };
+        let old = self.tabs[self.current].work.id;
+        self.error = None;
+        self.tabs[self.current].error = None;
+        let runtime = self.runtime.clone();
+        self.opening = Some(cx.spawn_blocking(
+            move || {
+                reconnect.reread()?;
+                reconnect.connect(runtime)
+            },
+            move |app, result, _| {
+                app.opening = None;
+                app.finish_reconnect(old, result.map_err(|e| e.to_string()).and_then(|r| r));
+            },
+        ));
+    }
+
+    fn finish_reconnect(&mut self, old: SessionId, fresh: Result<Fresh, String>) {
+        match fresh.and_then(|fresh| self.restore_session(old, fresh)) {
+            // One line per tab that could not follow.
+            Ok(note) => self.error = note.split_once('\n').map(|(_, failed)| failed.to_owned()),
+            Err(e) => {
+                let message = format!("Reconnect failed. {e}");
+                match self.tabs.iter_mut().find(|t| t.work.id == old) {
+                    Some(tab) => tab.error = Some(message),
+                    None => self.error = Some(message),
+                }
+            }
+        }
+    }
+
     pub(super) fn restore_session(
         &mut self,
         old: SessionId,
@@ -184,7 +250,8 @@ impl Desk {
                 continue;
             }
             match self.resume_tab(&self.tabs[i].work, session.clone(), fresh.board.clone()) {
-                Ok(tab) => {
+                Ok(mut tab) => {
+                    tab.parameters.keep_drafts(&self.tabs[i].parameters);
                     restored += tab.work.rows.len();
                     missing += tab.work.charts.document.missing.len();
                     self.tabs[i] = tab;
@@ -211,8 +278,187 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docking::Panel;
     use crate::hardware::Setup;
-    use std::path::PathBuf;
+    use crate::hardware::tests::{attached, currents};
+    use std::path::{Path, PathBuf};
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../verlet-");
+
+    fn image(path: &str) -> PathBuf {
+        PathBuf::from(format!("{FIXTURES}{path}"))
+    }
+
+    /// Opens the board again on the simulated probe, as `connect` does on USB.
+    fn open(desk: &Desk, reconnect: &Reconnect) -> Fresh {
+        let mut request = reconnect.request().unwrap();
+        let id = desk
+            .runtime
+            .attach_mock_probe(
+                request.layout().unwrap(),
+                request.board.selector.clone(),
+                request.board.speed,
+                request.board.mode,
+            )
+            .unwrap();
+        for item in request.items {
+            request.board.origins.insert(item.id, item.origin);
+        }
+        Fresh {
+            pending: Pending::local(desk.runtime.clone(), id).unwrap(),
+            board: Arc::new(request.board),
+        }
+    }
+
+    fn lose(desk: &mut Desk) -> SessionId {
+        let id = desk.tabs[0].work.id;
+        assert!(
+            Reconnect::for_tab(&desk.tabs[0]).is_none(),
+            "still connected"
+        );
+        desk.disconnect(id);
+        id
+    }
+
+    #[test]
+    fn an_unsaved_tab_reconnects_with_its_layout_and_watches() {
+        let mut desk = attached(currents(), Action::Plot(None), "unsaved");
+        crate::tests::until(&mut desk, |w| w.rows.iter().all(|r| r.live.total > 1));
+        desk.change_panels(|dock| dock.toggle(Panel::Watches));
+        let watches = |desk: &Desk| {
+            let work = &desk.tabs[0].work;
+            assert!(work.charts.document.loaded.is_none());
+            let row = |r: &crate::model::Row| (work.nodes[r.node].path.clone(), r.options.rate_hz);
+            let traces = |c: &crate::charts::Chart| {
+                let path =
+                    |t: &crate::charts::Trace| work.nodes[t.signal.raw().unwrap()].path.clone();
+                c.traces.iter().map(path).collect::<Vec<_>>()
+            };
+            (
+                work.rows.iter().map(row).collect::<Vec<_>>(),
+                work.charts.list().iter().map(traces).collect::<Vec<_>>(),
+            )
+        };
+        let before = watches(&desk);
+        assert_eq!(before.0.len(), 2);
+        let old = lose(&mut desk);
+
+        // A failure leaves the tab, its data and the way to try again.
+        desk.finish_reconnect(old, Err("probe is busy".into()));
+        assert_eq!(
+            desk.tabs[0].error.as_deref(),
+            Some("Reconnect failed. probe is busy")
+        );
+        assert!(desk.tabs[0].work.rows[0].live.total > 1);
+
+        let reconnect = Reconnect::for_tab(&desk.tabs[0]).unwrap();
+        let fresh = open(&desk, &reconnect);
+        // The same probe, chip and access mode. Nothing is picked again.
+        assert_eq!(fresh.board.selector, reconnect.board.selector);
+        assert_eq!(fresh.board.chip, reconnect.board.chip);
+        assert_eq!(fresh.board.mode, reconnect.board.mode);
+        desk.finish_reconnect(old, Ok(fresh));
+        let tab = &desk.tabs[0];
+        assert_eq!((&desk.error, &tab.error), (&None, &None));
+        assert!(tab.connected && tab.work.id != old);
+        assert_eq!(watches(&desk), before);
+        assert!(
+            !desk.tabs[0]
+                .work
+                .charts
+                .document
+                .dock
+                .visible(Panel::Watches)
+        );
+        crate::tests::until(&mut desk, |w| w.rows.iter().all(|r| r.live.total > 1));
+    }
+
+    #[test]
+    fn a_tab_without_watches_reconnects() {
+        let mut setup = currents();
+        setup.install(Arc::new(
+            Image::indexed(image("firmware/tests/fixtures/swd.elf")).unwrap(),
+        ));
+        let mut desk = attached(setup, Action::Firmware, "empty");
+        assert!(desk.tabs[0].work.rows.is_empty());
+        let old = lose(&mut desk);
+        let fresh = open(&desk, &Reconnect::for_tab(&desk.tabs[0]).unwrap());
+        desk.finish_reconnect(old, Ok(fresh));
+        assert_eq!(desk.tabs[0].error, None);
+        assert!(desk.tabs[0].connected);
+        assert_eq!(desk.tabs[0].parameters.rows.len(), 2);
+    }
+
+    #[test]
+    fn reconnecting_a_ram_edit_tab_needs_the_edit_enabled_again() {
+        let mut setup = Setup {
+            chip: "STM32H723VG".into(),
+            address: "0x20000000".into(),
+            name: "bench.gain".into(),
+            ..Setup::default()
+        };
+        setup.refresh(vec!["1234:5678:ram".parse().unwrap()]);
+        let mut desk = attached(setup, Action::EditRam, "ram");
+        let editable = |desk: &Desk| {
+            let rows = &desk.tabs[0].parameters.rows;
+            rows.iter().any(|r| r.spec.info.read_only.is_none())
+        };
+        assert!(editable(&desk));
+        let old = lose(&mut desk);
+        let fresh = open(&desk, &Reconnect::for_tab(&desk.tabs[0]).unwrap());
+        desk.finish_reconnect(old, Ok(fresh));
+        assert!(desk.tabs[0].connected && !editable(&desk));
+    }
+
+    #[test]
+    fn a_rebuilt_image_keeps_only_the_watches_that_it_still_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.elf");
+        let build = |from: &Path| std::fs::copy(from, &path).unwrap();
+        build(&image("core/tests/fixtures/elf/app.elf"));
+        let mut setup = currents();
+        let picks = std::mem::take(&mut setup.browser.picks);
+        setup.install(Arc::new(Image::indexed(path.clone()).unwrap()));
+        setup.browser.picks = picks;
+        let mut desk = attached(setup, Action::Plot(None), "rebuilt");
+        assert_eq!(desk.tabs[0].work.rows.len(), 2);
+        let old = lose(&mut desk);
+        let mut reconnect = Reconnect::for_tab(&desk.tabs[0]).unwrap();
+        // The same bytes are the same build.
+        reconnect.reread().unwrap();
+        assert!(reconnect.flashed.is_none());
+        std::fs::write(&path, b"incomplete build").unwrap();
+        assert!(reconnect.reread().unwrap_err().contains("app.elf"));
+        build(&image("firmware/tests/fixtures/swd.elf"));
+        reconnect.reread().unwrap();
+        assert!(reconnect.flashed.is_some());
+        let fresh = open(&desk, &reconnect);
+        desk.finish_reconnect(old, Ok(fresh));
+        let work = &desk.tabs[0].work;
+        assert!(desk.tabs[0].connected && work.rows.is_empty());
+        assert_eq!(work.charts.document.missing.len(), 2);
+    }
+
+    #[test]
+    fn a_joined_session_belongs_to_its_owner() {
+        use verlet_daemon::{Access, Attach};
+        crate::tests::service::with_service(|cli, desktop| {
+            let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
+            let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+            let pump = crate::reader::Pump::new(|| true).unwrap();
+            let mut desk = Desk::new(Arc::new(Runtime::new()), pump, None).unwrap();
+            desk.accept_service(session).unwrap();
+            // Even with a known board, only the owner may open the probe.
+            let probe =
+                super::super::super::tests::attached(currents(), Action::Plot(None), "owned");
+            desk.tabs[0].work.board = probe.tabs[0].work.board.clone();
+            let id = desk.tabs[0].work.id;
+            desk.disconnect(id);
+            assert!(!desk.tabs[0].connected);
+            assert!(Reconnect::for_tab(&desk.tabs[0]).is_none());
+            assert!(cli.open(attached.id).is_ok());
+        });
+    }
 
     #[test]
     fn reset_drops_ram_edit_authority_and_a_different_image_drops_manual_addresses() {

@@ -239,6 +239,10 @@ impl Desk {
         self.review.is_some()
             || self.media.save_dialog.is_some()
             || self.dashboard.open
+            || self
+                .tabs
+                .get(self.current)
+                .is_some_and(|t| t.parameters.sets.modal())
             || self.experiment.show
             || self.offline_sets.show
             || self.opening.is_some()

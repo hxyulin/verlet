@@ -1116,8 +1116,8 @@ fn native_controls_compare_two_trials_of_a_replayed_recording() {
     finish(&mut ui);
     assert!(ui.read(|d| d.media.selected == Some(0)));
 
-    // The top bar opens the comparison on the replayed recording.
-    assert!(ui.click("compare").unwrap());
+    // The open menu opens the comparison on the replayed recording.
+    assert!(ui.click("open-menu").unwrap());
     assert!(ui.click("compare-runs").unwrap());
     finish(&mut ui);
     ui.render().unwrap();

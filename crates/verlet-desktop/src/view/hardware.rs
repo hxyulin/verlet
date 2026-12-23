@@ -24,6 +24,14 @@ const TYPES: [MemoryType; 8] = [
 ];
 const SPEEDS: [u32; 6] = [0, 10000, 4000, 2000, 1000, 400];
 
+/// One row of the connection form.
+fn field(name: &str, control: Element) -> Element {
+    line()
+        .fill_width()
+        .child(small(name).width(58.).flex_shrink(0.))
+        .child(control)
+}
+
 impl Setup {
     fn input(
         &self,
@@ -184,7 +192,51 @@ impl Setup {
         } else {
             probes
         };
-        let speeds = select_keyed(cx, "probe-speed")
+        let speeds = self.speeds(cx);
+        let probe = if !self.probes.is_empty() {
+            probes.into_element()
+        } else if self.scanned {
+            small("No probe found. Plug one in, then Refresh.").color(C::Warning)
+        } else {
+            // Opening a firmware file must not touch USB.
+            small("Not searched yet")
+        };
+        let mut form = column()
+            .gap(8.)
+            .fill_width()
+            .child(
+                field("Probe", grow(probe)).child(
+                    quiet(if self.scanned || !self.probes.is_empty() {
+                        "Refresh"
+                    } else {
+                        "Find probes"
+                    })
+                    .key("scan-probes")
+                    .on_click(cx.listener(|app, _, cx| app.scan_probes(cx))),
+                ),
+            )
+            .child(field(
+                "Chip",
+                grow(if self.restore.is_some() {
+                    mono(self.chip.clone())
+                } else {
+                    self.input(
+                        cx,
+                        "chip",
+                        "Exact chip, e.g. STM32H723VG",
+                        |s| &mut s.chip,
+                        &self.chip,
+                    )
+                }),
+            ));
+        if self.page == ConnectionPage::Tools {
+            form = form.child(field("Clock", speeds.width(130.).into_element()));
+        }
+        form
+    }
+
+    fn speeds(&self, cx: Ui<'_, '_>) -> rxui::Select {
+        select_keyed(cx, "probe-speed")
             .accessibility_label("SWD clock in kHz")
             .options(
                 SPEEDS
@@ -214,114 +266,117 @@ impl Setup {
                         .map(SwdSpeed::Khz)
                         .unwrap_or_default();
                 }
-            }));
-        column()
-            .gap(8.)
-            .fill_width()
-            .child(
-                line()
-                    .fill_width()
-                    .child(small("Probe").width(50.))
-                    .child(if self.probes.is_empty() {
-                        grow(small("No probes found"))
-                    } else {
-                        grow(probes.into_element())
-                    })
-                    .child(
-                        quiet("Refresh")
-                            .key("scan-probes")
-                            .on_click(cx.listener(|app, _, cx| app.scan_probes(cx))),
-                    ),
-            )
-            .child(
-                line()
-                    .fill_width()
-                    .child(small("Chip").width(50.))
-                    .child(grow(if self.restore.is_some() {
-                        mono(self.chip.clone())
-                    } else {
-                        self.input(
-                            cx,
-                            "chip",
-                            "Exact chip, e.g. STM32H723VG",
-                            |s| &mut s.chip,
-                            &self.chip,
-                        )
-                    }))
-                    .child(speeds.width(118.))
-                    .children((self.page != ConnectionPage::Tools).then(|| {
-                        line()
-                            .gap(4.)
-                            .child(
-                                toggle("MEM-AP", self.mode == AttachMode::MemAp)
-                                    .key("mem-ap")
-                                    .on_click(cx.listener(|app, _, _| {
-                                        app.setup.as_mut().unwrap().mode = AttachMode::MemAp
-                                    })),
-                            )
-                            .child(
-                                toggle("Debug", self.mode == AttachMode::Debug)
-                                    .key("debug-mode")
-                                    .on_click(cx.listener(|app, _, _| {
-                                        app.setup.as_mut().unwrap().mode = AttachMode::Debug
-                                    })),
-                            )
-                    })),
-            )
+            }))
+    }
+
+    /// The attach options that differ from the safe defaults. They stay in
+    /// view while the options are collapsed.
+    fn warnings(&self) -> Vec<&'static str> {
+        let mut list = Vec::new();
+        if self.mode == AttachMode::Debug {
+            list.push("Debug can halt the CPU and clear breakpoints on connect and disconnect.");
+        }
+        if self.rtt {
+            list.push("RTT reads advance the read offset in RAM.");
+        }
+        list
+    }
+
+    fn summary(&self) -> String {
+        let clock = match self.speed {
+            SwdSpeed::Auto => "auto clock".into(),
+            SwdSpeed::Khz(k) => format!("{k} kHz"),
+        };
+        [
+            crate::actions::mode(self.mode),
+            &clock,
+            if self.rtt { "RTT on" } else { "RTT off" },
+            if self.service {
+                "Verlet service"
+            } else {
+                "direct"
+            },
+        ]
+        .join(" · ")
     }
 
     fn connection(&self, cx: Ui<'_, '_>) -> Element {
         let mut body = self.probe_fields(cx);
-        let mut ownership = line().gap(6.).fill_width().child(
-            toggle("Use the Verlet service", self.service)
-                .key("use-service")
+        let summary = self.summary();
+        body = body.child(field(
+            "",
+            quiet(summary.clone())
+                .leading_icon(if self.advanced {
+                    rxui::Icon::CHEVRON_DOWN
+                } else {
+                    rxui::Icon::CHEVRON_RIGHT
+                })
+                .key("connection-options")
+                .padding_x(4.)
+                .accessibility_label(format!("Connection options, {summary}"))
+                .accessibility_expanded(self.advanced)
                 .on_click(cx.listener(|app, _, _| {
                     let setup = app.setup.as_mut().unwrap();
-                    setup.service = !setup.service;
-                    setup.error = None;
+                    setup.advanced = !setup.advanced;
                 })),
-        );
-        if self.service {
-            ownership = ownership.child(small("Private to this desktop"));
+        ));
+        if self.advanced {
+            let mut modes = line().gap(4.);
+            for (name, key, mode) in [
+                ("MEM-AP", "mem-ap", AttachMode::MemAp),
+                ("Debug", "debug-mode", AttachMode::Debug),
+            ] {
+                modes = modes.child(toggle(name, self.mode == mode).key(key).on_click(
+                    cx.listener(move |app, _, _| app.setup.as_mut().unwrap().mode = mode),
+                ));
+            }
+            body = body
+                .child(field("Attach", modes))
+                .child(field("Clock", self.speeds(cx).width(130.).into_element()))
+                .child(field(
+                    "Session",
+                    toggle("Use the Verlet service", self.service)
+                        .key("use-service")
+                        .accessibility_description("The session stays private to this desktop")
+                        .on_click(cx.listener(|app, _, _| {
+                            let setup = app.setup.as_mut().unwrap();
+                            setup.service = !setup.service;
+                            setup.error = None;
+                        })),
+                ))
+                .child(field(
+                    "Console",
+                    toggle("RTT", self.rtt)
+                        .key("enable-rtt")
+                        .accessibility_label(
+                            "Allow RTT console reads to advance the read offset in RAM",
+                        )
+                        .on_click(cx.listener(|app, _, _| {
+                            let setup = app.setup.as_mut().unwrap();
+                            setup.rtt = !setup.rtt;
+                            setup.error = None;
+                        })),
+                ));
+            if self.rtt {
+                let symbol = self
+                    .image
+                    .as_ref()
+                    .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
+                let hint = symbol.map(|address| format!("_SEGGER_RTT · {address:#010x}"));
+                let address = self
+                    .input(
+                        cx,
+                        "rtt-address",
+                        "RTT control block address",
+                        |s| &mut s.rtt_address,
+                        &self.rtt_address,
+                    )
+                    .placeholder(hint.unwrap_or_else(|| "RTT address or open ELF".into()));
+                body = body.child(field("Block", grow(address)));
+            }
         }
-        ownership = ownership.child(
-            toggle("RTT", self.rtt)
-                .key("enable-rtt")
-                .accessibility_label("Allow RTT console reads to advance the read offset in RAM")
-                .on_click(cx.listener(|app, _, _| {
-                    let setup = app.setup.as_mut().unwrap();
-                    setup.rtt = !setup.rtt;
-                    setup.error = None;
-                })),
-        );
-        body = body.child(ownership);
-        if self.rtt {
-            let symbol = self
-                .image
-                .as_ref()
-                .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
-            let hint = symbol.map(|address| format!("_SEGGER_RTT · {address:#010x}"));
-            let address = self
-                .input(
-                    cx,
-                    "rtt-address",
-                    "RTT control block address",
-                    |s| &mut s.rtt_address,
-                    &self.rtt_address,
-                )
-                .placeholder(hint.unwrap_or_else(|| "RTT address or open ELF".into()));
-            body = body.child(
-                line()
-                    .fill_width()
-                    .child(grow(address))
-                    .child(small("Reading advances the cursor in RAM").color(C::Warning)),
-            );
-        }
-        if self.mode == AttachMode::Debug {
-            body = body.child(
-                small("Debug can halt the CPU and clear breakpoints on connect and disconnect.")
-                    .color(C::Warning),
-            );
+        for warning in self.warnings() {
+            body = body.child(field("", small(warning).color(C::Warning)));
         }
         body
     }
@@ -343,7 +398,7 @@ impl Setup {
                     .flex_shrink(0.)
                     .disabled(self.selected.is_none())
                     .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::EditRam, cx))),
-                "Opens Parameters. Apply writes directly to RAM for this session. Shared clients can apply edits too.",
+                "Opens Tuning. Write to target writes directly to RAM for this session. Shared clients can write too.",
             )
             .into_element()
         })
@@ -360,7 +415,12 @@ impl Setup {
         let guidance = if n == 0 && !can {
             small("No declared signal is readable over SWD.").color(C::Warning)
         } else if self.probes.is_empty() {
-            small("No probe found. Plug one in, then Refresh.").color(C::Warning)
+            small(if self.scanned {
+                "Connect a probe to load the catalog."
+            } else {
+                "Find probes to load the catalog."
+            })
+            .color(C::Warning)
         } else if self.selected.is_none() {
             small("Choose a probe to load the catalog.").color(C::Warning)
         } else {
@@ -525,6 +585,9 @@ impl Setup {
             );
         }
         if self.rebind.is_none() {
+            if !self.manual && self.image.is_none() {
+                return body.child(field("Firmware", grow(source)));
+            }
             body = body.child(source);
         }
         let promoted = catalog.is_some();
@@ -619,9 +682,11 @@ impl Setup {
             .filter(|ty| self.rebind.is_some() && *ty != self.ty);
         let n = self.browser.picks.len();
         let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
-        // Loading the catalog is the only action until the symbol tree opens.
-        let collapsed =
-            bulk && !self.browsing()
+        let choosing = bulk && self.image.is_none();
+        // Wait for a source, then promote the SDK catalog until the tree opens.
+        let collapsed = choosing
+            || bulk
+                && !self.browsing()
                 && self.image.as_ref().is_some_and(|i| {
                     i.has_can() || i.firmware().is_ok_and(|caps| !caps.is_empty())
                 });
@@ -664,6 +729,7 @@ impl Setup {
                 ("SWD", "transport-swd", ConnectionPage::Swd),
                 ("Serial", "transport-serial", ConnectionPage::Serial),
                 ("Join session", "transport-join", ConnectionPage::Join),
+                // A board without a session. Live sessions have the Board menu.
                 ("Board tools", "transport-tools", ConnectionPage::Tools),
             ] {
                 header = header.child(toggle(name, page == choice).key(key).on_click(cx.listener(
@@ -706,60 +772,62 @@ impl Setup {
             if let Some(error) = &self.error {
                 content = content.child(small(error.clone()).color(C::Danger).selectable(true));
             }
-            content = content.child(
-                line()
-                    .fill_width()
-                    .child(
-                        if self.image.as_ref().is_some_and(|i| i.requires_identity())
-                            && !self.manual
-                        {
-                            small("Requires matching firmware")
-                        } else {
-                            small("Firmware unverified").color(C::Warning)
-                        },
-                    )
-                    .child(spacer())
-                    .children(self.console_only().then(|| {
-                        quiet("Console only")
-                            .key("rtt-only")
-                            .disabled(self.selected.is_none())
-                            .on_click(
-                                cx.listener(|app, _, cx| app.submit_probe(Action::Console, cx)),
-                            )
-                    }))
-                    .child(if bulk && !collapsed {
-                        quiet(format!("Watch {n}"))
-                            .key("watch-fields")
-                            .disabled(disabled)
-                            .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::Watch, cx)))
-                    } else {
-                        rxui::row()
-                    })
-                    .child(if collapsed {
-                        rxui::row()
-                    } else {
-                        button(if let Some(r) = &self.restore {
-                            format!("Connect {} of {}", r.ready, r.total)
-                        } else if let Some(ty) = change_type {
-                            format!("Change {} to {ty}", self.ty)
-                        } else if self.rebind.is_some() {
-                            "Use field".into()
-                        } else if bulk {
-                            format!("Plot {n}")
-                        } else if adding {
-                            "Add & plot".into()
-                        } else {
-                            "Connect & plot".into()
-                        })
-                        .key("submit-probe")
-                        .disabled(disabled)
-                        .on_click(
-                            cx.listener(move |app, _, cx| {
-                                app.submit_probe(Action::Plot(target), cx)
-                            }),
+            if !choosing || self.console_only() {
+                content = content.child(
+                    line()
+                        .fill_width()
+                        .child(
+                            if self.image.as_ref().is_some_and(|i| i.requires_identity())
+                                && !self.manual
+                            {
+                                small("Requires matching firmware")
+                            } else {
+                                small("Firmware unverified").color(C::Warning)
+                            },
                         )
-                    }),
-            );
+                        .child(spacer())
+                        .children(self.console_only().then(|| {
+                            quiet("Console only")
+                                .key("rtt-only")
+                                .disabled(self.selected.is_none())
+                                .on_click(
+                                    cx.listener(|app, _, cx| app.submit_probe(Action::Console, cx)),
+                                )
+                        }))
+                        .child(if bulk && !collapsed {
+                            quiet(format!("Watch {n}"))
+                                .key("watch-fields")
+                                .disabled(disabled)
+                                .on_click(
+                                    cx.listener(|app, _, cx| app.submit_probe(Action::Watch, cx)),
+                                )
+                        } else {
+                            rxui::row()
+                        })
+                        .child(if collapsed {
+                            rxui::row()
+                        } else {
+                            button(if let Some(r) = &self.restore {
+                                format!("Connect {} of {}", r.ready, r.total)
+                            } else if let Some(ty) = change_type {
+                                format!("Change {} to {ty}", self.ty)
+                            } else if self.rebind.is_some() {
+                                "Use field".into()
+                            } else if bulk {
+                                format!("Plot {n}")
+                            } else if adding {
+                                "Add & plot".into()
+                            } else {
+                                "Connect & plot".into()
+                            })
+                            .key("submit-probe")
+                            .disabled(disabled)
+                            .on_click(cx.listener(
+                                move |app, _, cx| app.submit_probe(Action::Plot(target), cx),
+                            ))
+                        }),
+                );
+            }
         }
         modal(content)
             .accessibility_label(title)

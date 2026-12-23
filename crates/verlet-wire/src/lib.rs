@@ -5,6 +5,9 @@
 //! frames inside `verlet.session.v1`. This crate depends on neither MCAP, a
 //! compressor nor an async runtime, and it builds for `wasm32-unknown-unknown`.
 
+/// Typed CAN observer conversions shared by live and recorded histories.
+#[cfg(feature = "can")]
+pub mod can;
 mod change;
 mod recording;
 /// The `verlet.session.v1` messages with the target, catalog and reading conversions.

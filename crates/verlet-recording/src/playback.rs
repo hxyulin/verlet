@@ -27,6 +27,7 @@ pub struct Recording {
     changes: Vec<Change>,
     buses: Vec<Bus>,
     trace: Option<Trace>,
+    observer: Option<crate::ObserverLog>,
     unrecognized: u64,
     start_ns: u64,
     duration_us: u64,
@@ -106,7 +107,7 @@ impl Recording {
     }
 
     /// Decode a completed file that holds watch streams, a [trace](Self::trace)
-    /// or both, from a stream or in-memory byte slice. A viewer that shows
+    /// or an observer history, from a stream or in-memory byte slice. A viewer that shows
     /// both uses this instead of trying [`Self::from_reader`] and then
     /// [`Self::trace_from_reader`].
     ///
@@ -131,6 +132,7 @@ impl Recording {
         // The one events channel and the journal sequence its next entry must carry.
         let mut journal: Option<(u16, u64)> = None;
         let mut buses = Buses::default();
+        let mut observer = crate::observer::Reader::default();
         let mut tasks = trace::Reader::default();
         let mut start = None;
         let mut last = 0;
@@ -145,10 +147,28 @@ impl Recording {
             if m.data.len() > MAX_FRAME {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
+            if crate::observer::claims(&m) {
+                let used = events.len()
+                    + changes.len()
+                    + unrecognized
+                    + buses.events()
+                    + tasks.records()
+                    + observer.events;
+                bytes += m.data.len();
+                if bytes > MAX_BYTES {
+                    return Err(Error::Limit);
+                }
+                observer.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
+                continue;
+            }
             if can::claims(&m) {
                 // Every bus event counts against the shared event limit.
-                let used =
-                    events.len() + changes.len() + unrecognized + buses.events() + tasks.records();
+                let used = events.len()
+                    + changes.len()
+                    + unrecognized
+                    + buses.events()
+                    + tasks.records()
+                    + observer.events;
                 bytes += buses.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -157,8 +177,12 @@ impl Recording {
             }
             if trace::claims(&m) {
                 // Every trace record counts against the shared event limit.
-                let used =
-                    events.len() + changes.len() + unrecognized + buses.events() + tasks.records();
+                let used = events.len()
+                    + changes.len()
+                    + unrecognized
+                    + buses.events()
+                    + tasks.records()
+                    + observer.events;
                 bytes += tasks.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -182,6 +206,7 @@ impl Recording {
                         + unrecognized
                         + buses.events()
                         + tasks.records()
+                        + observer.events
                         >= MAX_EVENTS
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -222,6 +247,7 @@ impl Recording {
                         + unrecognized
                         + buses.events()
                         + tasks.records()
+                        + observer.events
                         >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
@@ -291,6 +317,7 @@ impl Recording {
         }
         let buses = buses.finish()?;
         let trace = tasks.finish()?;
+        let observer = observer.finish()?;
         let start_ns = match (need, start) {
             (Need::Streams, Some(start)) if !streams.is_empty() => start,
             (Need::Streams, _) => return Err(Error::Invalid("no Verlet streams")),
@@ -298,19 +325,33 @@ impl Recording {
             (Need::Buses, _) => return Err(Error::Invalid("no bus capture")),
             (Need::Trace, Some(start)) if trace.is_some() => start,
             (Need::Trace, _) => return Err(Error::Invalid("no task trace")),
-            (Need::Any, Some(start)) if !streams.is_empty() || trace.is_some() => start,
-            (Need::Any, _) => return Err(Error::Invalid("no Verlet streams or task trace")),
+            (Need::Any, Some(start))
+                if !streams.is_empty() || trace.is_some() || observer.is_some() =>
+            {
+                start
+            }
+            (Need::Any, _) => {
+                return Err(Error::Invalid(
+                    "no Verlet streams, task trace or CAN observer",
+                ));
+            }
         };
         Ok(Self {
             streams,
             events,
             changes,
             buses,
+            observer,
             trace,
             unrecognized: unrecognized as u64,
             start_ns,
             duration_us: (last - start_ns) / 1000,
         })
+    }
+
+    /// Firmware CAN history, including counter snapshots and partial frames.
+    pub fn observer(&self) -> Option<&crate::ObserverLog> {
+        self.observer.as_ref()
     }
 
     /// All captured declarations, in stream index order.

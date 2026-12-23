@@ -346,7 +346,8 @@ impl Setup {
             .iter()
             .filter_map(|cap| cap.unavailable().map(|(_, r)| (&cap.declaration().id, r)))
             .collect();
-        let guidance = if n == 0 {
+        let can = self.image.as_ref().is_some_and(|i| i.has_can());
+        let guidance = if n == 0 && !can {
             small("No declared signal is readable over SWD.").color(C::Warning)
         } else if self.probes.is_empty() {
             small("No probe found. Plug one in, then Refresh.").color(C::Warning)
@@ -367,14 +368,16 @@ impl Setup {
                     .fill_width()
                     .gap(10.)
                     .child(
-                        button(format!("Load {n} SDK signals"))
-                            .key("load-mirrors")
-                            .variant(rxui::ButtonVariant::Primary)
-                            .flex_shrink(0.)
-                            .disabled(n == 0 || self.selected.is_none())
-                            .on_click(
-                                cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx)),
-                            ),
+                        button(if can && n == 0 {
+                            "Load CAN observers".to_string()
+                        } else {
+                            format!("Load {n} SDK signals")
+                        })
+                        .key("load-mirrors")
+                        .variant(rxui::ButtonVariant::Primary)
+                        .flex_shrink(0.)
+                        .disabled((n == 0 && !can) || self.selected.is_none())
+                        .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx))),
                     )
                     .child(grow(
                         column()
@@ -492,7 +495,9 @@ impl Setup {
             && let Some(image) = &self.image
         {
             match image.firmware() {
-                Ok(caps) if !caps.is_empty() => catalog = Some(self.catalog(cx, caps)),
+                Ok(caps) if !caps.is_empty() || image.has_can() => {
+                    catalog = Some(self.catalog(cx, caps))
+                }
                 Err(error) => {
                     body = body.child(small(error).color(C::Danger).selectable(true));
                 }
@@ -599,12 +604,11 @@ impl Setup {
         let n = self.browser.picks.len();
         let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
         // Loading the catalog is the only action until the symbol tree opens.
-        let collapsed = bulk
-            && !self.browsing()
-            && self
-                .image
-                .as_ref()
-                .is_some_and(|i| i.firmware().is_ok_and(|caps| !caps.is_empty()));
+        let collapsed =
+            bulk && !self.browsing()
+                && self.image.as_ref().is_some_and(|i| {
+                    i.has_can() || i.firmware().is_ok_and(|caps| !caps.is_empty())
+                });
         let disabled = if self.rebind.is_some() {
             n != 1
         } else {

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use super::{AcquisitionPass, disconnected};
 use super::{Active, Claim, Live, SessionOwner, SessionState, Shared, SubscriptionId};
 use crate::probe::{
-    Batch, Block, BootCheck, FirmwareIdentity, Memory, MemoryDevice, RamRead, RttChunk, RttStreams,
-    SdkPort,
+    Batch, Block, BootCheck, CanStreams, FirmwareIdentity, Memory, MemoryDevice, RamRead, RttChunk,
+    RttStreams, SdkPort,
 };
 use crate::provider::{Plan, Snapshot};
 use crate::{Error, Operation, Session, SourceError, Value};
@@ -21,6 +21,8 @@ type TransferResult = Result<Transfer, Error>;
 
 pub(super) enum Transfer {
     Rtt(RttChunk),
+    CanStats(crate::can::Stats),
+    Can(crate::can::Batch),
     Samples(Samples),
     Parameter(crate::Observed, u32),
     Written,
@@ -37,6 +39,12 @@ impl Transfer {
 
 pub(super) enum Request {
     Rtt(u32, u64),
+    CanStats(usize),
+    Can {
+        observer: usize,
+        cursor: Option<u64>,
+        limit: usize,
+    },
     One(Snapshot),
     Write(u64, Value),
     ReadParameter(SdkPort, FirmwareIdentity),
@@ -99,9 +107,16 @@ impl Poll {
     }
 }
 
+/// Shared histories that outlive one request.
+#[derive(Default)]
+struct Streams {
+    rtt: RttStreams,
+    can: CanStreams,
+}
+
 #[derive(Default)]
 struct Schedule {
-    rtt: RttStreams,
+    streams: Streams,
     last_poll: Option<SubscriptionId>,
     prefer_request: bool,
     /// Words of a failed batch, read one by one to isolate the bad source.
@@ -265,17 +280,33 @@ impl Request {
         self,
         session: &Session,
         memory: &mut dyn Memory,
-        rtt: &mut RttStreams,
+        streams: &mut Streams,
     ) -> (Interface, TransferResult) {
         let shared = &session.shared;
         match self {
             Self::Rtt(channel, cursor) => {
-                let result = rtt.read(session, memory, channel, cursor);
+                let result = streams.rtt.read(session, memory, channel, cursor);
                 let interface = Interface::after(&result);
                 (
                     interface,
                     shared.check_loss(result.map(Transfer::Rtt).map_err(Error::Source)),
                 )
+            }
+            Self::CanStats(observer) => {
+                let result = streams.can.stats(session, memory, observer);
+                let interface = Interface::after(&result);
+                let result = result.map(Transfer::CanStats).map_err(Error::Source);
+                (interface, shared.check_loss(result))
+            }
+            Self::Can {
+                observer,
+                cursor,
+                limit,
+            } => {
+                let result = streams.can.read(session, memory, observer, cursor, limit);
+                let interface = Interface::after(&result);
+                let result = result.map(Transfer::Can).map_err(Error::Source);
+                (interface, shared.check_loss(result))
             }
             Self::ReadParameter(port, firmware) => {
                 if session.firmware_identity() != Some(firmware) {
@@ -470,7 +501,7 @@ impl SessionOwner {
             Work::Health => unreachable!(),
             Work::Poll(poll) => poll,
             Work::Request(request) => {
-                let (interface, result) = request.run(&self.session, memory, &mut schedule.rtt);
+                let (interface, result) = request.run(&self.session, memory, &mut schedule.streams);
                 let mut state = shared.lock();
                 if let Some(reply) = state
                     .live
@@ -538,6 +569,44 @@ impl Memory for Unavailable {
 }
 
 impl Shared {
+    /// Queue one request for the worker and wait for its turn.
+    fn transfer(&self, request: Request) -> Result<Transfer, Error> {
+        let mut state = self.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        let queue = live
+            .queue
+            .as_mut()
+            .ok_or(Error::InvalidMetadata("CAN reads need a managed probe"))?;
+        let reply = queue.submit(request)?;
+        self.0.schedule.notify_one();
+        drop(state);
+        reply.recv().map_err(|_| disconnected())?
+    }
+
+    pub(crate) fn read_can_stats(&self, observer: usize) -> Result<crate::can::Stats, Error> {
+        let Transfer::CanStats(stats) = self.transfer(Request::CanStats(observer))? else {
+            unreachable!("CAN counter requests return counters")
+        };
+        Ok(stats)
+    }
+
+    pub(crate) fn read_can(
+        &self,
+        observer: usize,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<crate::can::Batch, Error> {
+        let request = Request::Can {
+            observer,
+            cursor,
+            limit,
+        };
+        let Transfer::Can(batch) = self.transfer(request)? else {
+            unreachable!("CAN frame requests return a batch")
+        };
+        Ok(batch)
+    }
+
     pub(crate) fn read_rtt(&self, channel: u32, cursor: u64) -> Result<RttChunk, Error> {
         let mut state = self.lock();
         let live = state.live.as_mut().ok_or_else(disconnected)?;

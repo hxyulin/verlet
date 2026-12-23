@@ -236,3 +236,71 @@ message TraceTask {
   optional uint32 period_us = 3;
   optional uint32 deadline_us = 4;
 }
+
+// A firmware observer may retain a prefix or only the header of a frame.
+// The daemon transports the same pages. The declaration contains no address.
+message ObserverRecord {
+  oneof body {
+    ObserverDeclaration start = 1;
+    ObservedCanBatch batch = 2;
+    Finish finish = 3;
+  }
+}
+message ObserverDeclaration {
+  string id = 1;
+  optional string instance = 2;
+  uint32 capacity = 3;
+  uint32 payload = 4;
+}
+message ObserverRestart {}
+message ObservedCanStats {
+  uint64 time_us = 1;
+  // Whether all counters belong to one moment.
+  bool coherent = 2;
+  uint64 frames = 3;
+  uint64 bytes = 4;
+  uint32 errors = 5;
+  uint32 fifo_losses = 6;
+  uint32 queue_drops = 7;
+  uint32 overwrites = 8;
+  // Target time of the last frame. Absent before the first one.
+  optional uint64 last_us = 9;
+  // Firmware restarts seen by this attachment.
+  uint64 restarts = 10;
+}
+
+message ObservedCanBatch {
+  // Of the first event. The next cursor adds the number of events.
+  uint64 position = 1;
+  // Events between the cursor and position that left the history.
+  uint64 missed = 2;
+  repeated ObservedCanEvent events = 3;
+  bool more = 4;
+  ObservedCanStats stats = 5;
+}
+
+message ObservedCanEvent {
+  oneof body {
+    ObservedCanFrame frame = 1;
+    ObservedCanLost lost = 2;
+    ObserverRestart restarted = 3;
+  }
+}
+
+message ObservedCanFrame {
+  uint64 sequence = 1;
+  uint64 time_us = 2;
+  uint32 id = 3;
+  // The flags word of the RAM format in docs/can-observer.md.
+  uint32 flags = 4;
+  // Stored bytes only. The DLC in flags tells how many the frame had.
+  bytes data = 5;
+}
+
+// Frames that no reader of the attachment gets.
+message ObservedCanLost {
+  uint64 first = 1;
+  uint64 count = 2;
+  // "overwritten" or "invalid".
+  string cause = 3;
+}

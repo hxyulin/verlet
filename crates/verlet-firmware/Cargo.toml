@@ -19,11 +19,17 @@ trace = []
 # `stm32::chip!` and `stm32::peripherals!`. They add ELF metadata for the host
 # and no code, RAM or dependency.
 stm32 = []
+# `can::observer!`. Counts and stores received CAN frames for a probe.
+can = []
 
 [dev-dependencies]
 object.workspace = true
 serde_json.workspace = true
 verlet-core = { path = "../verlet-core", features = ["elf"] }
+
+[[test]]
+name = "can"
+required-features = ["can"]
 
 [lints]
 workspace = true

@@ -624,6 +624,7 @@ fn a_socket_needs_an_allowed_origin_and_then_the_code() {
         let catalog = pb::GetCatalog {
             handle,
             offset: Some(0),
+            include_can: false,
         };
         let reply::Body::Catalog(catalog) = viewer.call(request::Body::Catalog(catalog)).await
         else {

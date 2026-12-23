@@ -34,6 +34,7 @@ embassy-executor = { version = "0.10.0", features = ["trace"] }
 embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["link"] }
+verlet-firmware = { workspace = true, features = ["can"] }
 verlet-recording.workspace = true
 
 [[test]]

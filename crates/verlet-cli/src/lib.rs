@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 use verlet_core::demo;
+mod can;
 mod capture;
 mod console;
 mod desktop;
@@ -166,6 +167,8 @@ enum Command {
     Rtt(console::Rtt),
     /// Receive raw serial logs from --serial PORT or a session opened with attach --console
     Console(console::Stream),
+    /// Inspect or record CAN histories of a shared session
+    Can(can::Args),
     /// Close a session of the shared service for every client
     Detach {
         /// Session ID from `verlet attach` or `verlet sessions`
@@ -731,6 +734,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
     let uses_service = matches!(
         cli.command,
         Command::Daemon { .. }
+            | Command::Can(_)
             | Command::Trace(_)
             | Command::Record(capture::Record {
                 session: Some(_),
@@ -794,6 +798,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         | Command::Watch {
             session: Some(id), ..
         } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
+        Command::Can(args) => service::open(args.session).and_then(|s| args.run(&s, out)),
         Command::Trace(args) => service::open(args.session.expect("checked in dispatch"))
             .and_then(|session| args.run(&session, out)),
         Command::Record(args) => args.start(out),
@@ -1074,6 +1079,7 @@ fn run_live(
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Recordings(_)
+        | Command::Can(_)
         | Command::Trace(_)
         | Command::Serve(_)
         | Command::Daemon { .. } => {

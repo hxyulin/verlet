@@ -24,3 +24,4 @@ build swd swd
 build identity identity
 build signals identity,direct,watch
 build stm32 declarations,mirrors,stm32
+build can declarations,mirrors,can

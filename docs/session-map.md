@@ -46,6 +46,7 @@ arguments, result, sharing rule and possible effects.
 | Action | When to include it | What execution does |
 | --- | --- | --- |
 | `read_rtt_up` | An SWD attachment that can report RTT configuration | Reads bytes by channel and cursor. Readers share 64 KiB of host history per active channel. A tail request can drain up to 512 bytes and advance the target's read offset. |
+| `read_history` | A session with [CAN observers](can.md#frames-recorded-by-firmware) | Reports `kind: "can"` and a source count. Each reader has an independent event cursor. Reading at the tail may read RAM. No target writes. |
 | `read_serial` | A raw serial console attachment | Reports the baud rate and reads up to 4096 bytes by cursor from the shared 64 KiB history. The owner receives independently of reader requests. |
 | `start_task_trace` | A serial runtime attachment with a trace reader API | Reserves the single daemon reader. Reading consumes structured task records. The first device reply establishes profiler support. |
 | `inspect_probe` | Probe diagnostics are present | Shows the owner's clock and transfer counters. |
@@ -74,6 +75,19 @@ use [`Runtime::attach_probe`](probe-rs.md). The manually polled
 [session MCP](desktop-ipc.md#connect-an-assistant-to-a-daemon-session)
 can describe a working RTT stream without offering a tool that advances
 the target's read offset.
+
+### Typed history
+
+A client reads a bounded sequence by cursor. Storage stays private to the
+provider. The Rust type `HistoryBatch<T, S>` carries events, source statistics,
+the first retained position returned, a count of entries this reader missed
+and a flag for more data. Pass `next()` to continue. CAN uses
+`HistoryBatch<can::Event, can::Stats>`. An observer with zero slots still
+reports counters.
+
+RTT and raw serial use the same retention code with byte offsets. Their
+actions keep their own effects and units. Reading RTT can update target RAM.
+The task profiler has one consuming reader and keeps its exclusive action.
 
 ### RTT channels
 

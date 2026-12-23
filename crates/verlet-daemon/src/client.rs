@@ -94,8 +94,10 @@ pub struct Swd<S = MemorySignal> {
     pub speed: SwdSpeed,
     /// How to reach the RAM.
     pub mode: AttachMode,
-    /// The signals of the session.
+    /// The signals of the session. May be empty beside a CAN observer.
     pub signals: Vec<S>,
+    /// The CAN observers of the image that the signals come from.
+    pub can: verlet_core::can::Observers,
 }
 
 /// A new attachment. The connection that made it is its administrator.
@@ -749,6 +751,7 @@ impl Client {
             target: convert::parse_target(opened.target)?,
             entries: Arc::from([]),
             probe: None,
+            can: None,
         };
         let mut entries = Vec::new();
         let mut offset = 0;
@@ -756,6 +759,7 @@ impl Client {
             let request = pb::GetCatalog {
                 handle: session.handle,
                 offset: Some(offset),
+                include_can: offset == 0,
             };
             let reply::Body::Catalog(page) = self.inner.call(request::Body::Catalog(request))?
             else {
@@ -764,6 +768,9 @@ impl Client {
             let next = catalog_next(offset, &page)?;
             if let Some(chip) = page.chip.filter(|_| offset == 0) {
                 session.probe = Some((chip, convert::parse_stm32(page.stm32)));
+            }
+            if let Some(can) = page.can.filter(|_| offset == 0) {
+                session.can = Some(convert::parse_can(can)?);
             }
             for row in page.capabilities {
                 let (capability, bindings) = convert::parse_capability(row)?;
@@ -870,6 +877,14 @@ impl SessionStatus {
     /// still proves that RTT is on, and its absence proves nothing, so
     /// the RTT action is omitted. Channel and profiler checks stay unknown.
     pub fn actions(&self, target: &verlet_core::Target) -> Vec<verlet_core::SessionAction> {
+        self.catalog_actions(target, 0)
+    }
+
+    fn catalog_actions(
+        &self,
+        target: &verlet_core::Target,
+        can_sources: usize,
+    ) -> Vec<verlet_core::SessionAction> {
         use verlet_core::{Device, RttAccess, SessionFacts, TraceAccess, Transport};
         let route = target.connection;
         let (rtt, trace) = match &self.observations {
@@ -884,6 +899,7 @@ impl SessionStatus {
             ),
         };
         let mut facts = SessionFacts {
+            can_sources,
             serial_baud: self.observations.as_ref().and_then(|o| o.serial_baud),
             rtt,
             trace,
@@ -908,6 +924,7 @@ pub struct Session {
     target: verlet_core::Target,
     entries: Arc<[Entry]>,
     probe: Option<(String, verlet_core::stm32::Associations)>,
+    can: Option<verlet_core::can::Observers>,
 }
 
 impl std::fmt::Debug for Session {
@@ -948,6 +965,18 @@ impl Session {
         Some(&self.probe.as_ref()?.1)
     }
 
+    /// The CAN observers of the attached image, as the daemon checked them.
+    /// `None` for a session without a probe and from a daemon that does not
+    /// report them.
+    pub fn can(&self) -> Option<&verlet_core::can::Observers> {
+        self.can.as_ref()
+    }
+
+    /// Combine cached status and the histories declared by this handle.
+    pub fn actions(&self, status: &SessionStatus) -> Vec<verlet_core::SessionAction> {
+        status.catalog_actions(self.target(), self.can().map_or(0, |o| o.observers().len()))
+    }
+
     /// The catalog of this handle with the actions of its attachment.
     /// One status request reaches the daemon. Nothing reaches the target,
     /// no reader starts and no cursor moves.
@@ -958,7 +987,7 @@ impl Session {
         &self,
     ) -> Result<verlet_core::SessionMap<'_, impl Iterator<Item = (&Capability, &[Binding])>>, Error>
     {
-        let actions = self.status()?.actions(&self.target);
+        let actions = self.actions(&self.status()?);
         Ok(verlet_core::SessionMap {
             target: &self.target,
             capabilities: self.discovery(),
@@ -1050,6 +1079,60 @@ impl Session {
             offset: chunk.offset,
             bytes: chunk.data,
         })
+    }
+
+    /// Read the counters of one CAN observer. This copies no frame and moves
+    /// no reader.
+    ///
+    /// # Errors
+    /// Requires an observer from [`can`](Self::can). Reports firmware that
+    /// has not initialized it and transfer failures.
+    pub fn read_can_stats(&self, id: &CapabilityId) -> Result<verlet_core::can::Stats, Error> {
+        self.can_observer(id)?;
+        let req = pb::ReadCanStats {
+            handle: self.handle,
+            observer: id.to_string(),
+        };
+        let reply::Body::CanStats(stats) = self.inner.call(request::Body::ReadCanStats(req))?
+        else {
+            return Err(Error::malformed());
+        };
+        convert::parse_can_stats(stats)
+    }
+
+    /// Read up to `limit` events of one CAN observer. Start without a cursor
+    /// to get everything retained, then pass
+    /// [`Batch::next`](verlet_core::can::Batch::next). All connections share
+    /// the frames that the daemon copied, and each keeps its own cursor.
+    ///
+    /// # Errors
+    /// Requires an observer from [`can`](Self::can), a limit from 1 to 256
+    /// and a cursor from this attachment. The cursor stays valid after a
+    /// failed read.
+    pub fn read_can(
+        &self,
+        id: &CapabilityId,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<verlet_core::can::Batch, Error> {
+        let observer = self.can_observer(id)?;
+        let req = pb::ReadCan {
+            handle: self.handle,
+            observer: id.to_string(),
+            cursor,
+            // The daemon refuses anything above the limit alike.
+            limit: limit.try_into().unwrap_or(u32::MAX),
+        };
+        let reply::Body::Can(batch) = self.inner.call(request::Body::ReadCan(req))? else {
+            return Err(Error::malformed());
+        };
+        convert::parse_can_batch(batch, observer, cursor, limit)
+    }
+
+    fn can_observer(&self, id: &CapabilityId) -> Result<&verlet_core::can::Observer, Error> {
+        self.can()
+            .and_then(|can| can.get(id))
+            .ok_or_else(|| verlet_core::Error::UnknownCapability(id.clone()).into())
     }
 
     /// Fetch cached health and diagnostics without touching the target.

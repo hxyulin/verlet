@@ -114,6 +114,7 @@ fn session_rows_follow_the_actions_the_owner_reports() {
     assert!(tab.work.tree_index().actions().is_empty());
 
     let all = actions(SessionFacts {
+        can_sources: 0,
         rtt: Some(RttAccess::disabled()),
         trace: Some(TraceAccess::new(Some(true), true)),
         probe: true,

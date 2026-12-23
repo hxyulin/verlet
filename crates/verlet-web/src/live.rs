@@ -373,6 +373,7 @@ impl Live {
                 let page = pb::GetCatalog {
                     handle: opened.handle,
                     offset: Some(0),
+                    include_can: false,
                 };
                 self.request(R::Catalog(page), Pending::Catalog(0));
             }
@@ -397,6 +398,7 @@ impl Live {
                         let page = pb::GetCatalog {
                             handle,
                             offset: Some(next),
+                            include_can: false,
                         };
                         self.request(R::Catalog(page), Pending::Catalog(next));
                     }
@@ -913,6 +915,7 @@ mod tests {
         let first = pb::GetCatalog {
             handle: 7,
             offset: Some(0),
+            include_can: false,
         };
         assert_eq!(body, pb::request::Body::Catalog(first));
         assert!(!live.ready());
@@ -928,6 +931,7 @@ mod tests {
         let second = pb::GetCatalog {
             handle: 7,
             offset: Some(2),
+            include_can: false,
         };
         assert_eq!(body, pb::request::Body::Catalog(second));
         let page = pb::Catalog {

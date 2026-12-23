@@ -89,8 +89,8 @@ the web gateway nor a browser.
 ```
 
 Replace `<id>` with the ID from `verlet attach` or `verlet sessions`. The
-adapter exposes `session_status`, `session_list_signals`, `session_read`
-and `session_sample`. These tools are read-only. See the
+adapter exposes `session_status`, `session_list_signals`, `session_read`,
+`session_sample` and `session_history`. These tools are read-only. See the
 [tool arguments and limits](desktop-ipc.md#connect-an-assistant-to-a-daemon-session).
 Plain `verlet mcp` continues to address shared desktop views.
 A session ID never silently follows a replacement board.
@@ -145,6 +145,8 @@ supply a host filesystem path.
 3. Decode and re-encode requests. Allow only `open`, `close`, `catalog`,
    `read`, `read_many`, `watch`, `unwatch`, `status` and `diagnostics`.
    Reject other operations even if a client constructs a request by hand.
+   Omit CAN observer layouts from catalog requests. Their RAM addresses
+   stay with local clients.
 
 ### Slow browsers
 

@@ -4982,6 +4982,7 @@ dependencies = [
  "serialport",
  "sha2",
  "toml",
+ "verlet-can",
  "verlet-firmware",
  "verlet-trace",
 ]

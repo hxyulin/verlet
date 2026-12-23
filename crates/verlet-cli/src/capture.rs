@@ -403,6 +403,39 @@ impl Replay {
         {
             return self.replay_tasks(trace, from, wait, out);
         }
+        if recording.streams().is_empty()
+            && let Some(log) = recording.observer()
+        {
+            let mut left = self.count.map_or(u64::MAX, NonZeroU64::get);
+            for (elapsed, page) in &log.pages()[log.pages().partition_point(|(t, _)| *t < from)..] {
+                if !wait(*elapsed) {
+                    return Ok(());
+                }
+                let mut page = page.clone();
+                page.events
+                    .truncate(usize::try_from(left).unwrap_or(usize::MAX));
+                left -= page.events.len() as u64;
+                if self.jsonl {
+                    let mut row = crate::can::page(&log.id, &page);
+                    row["elapsed_us"] = json!(elapsed.to_string());
+                    writeln!(out, "{row}")?;
+                } else {
+                    crate::can::human(out, &log.id, page.stats, Some(&page), false)?;
+                }
+                out.flush()?;
+                if left == 0 {
+                    return Ok(());
+                }
+            }
+            if let Some(error) = &log.failure {
+                if self.jsonl {
+                    writeln!(out, "{}", json!({"kind":"failure","message":error}))?;
+                } else {
+                    writeln!(out, "Capture ended with {error}")?;
+                }
+            }
+            return Ok(());
+        }
         for (index, s) in recording.streams().iter().enumerate() {
             if self.jsonl {
                 for line in output::replay_header(index, s) {

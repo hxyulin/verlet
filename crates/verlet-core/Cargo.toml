@@ -14,8 +14,9 @@ description = "Typed embedded instrumentation sessions for Verlet"
 # The demo targets and mock targets from a TOML profile.
 mock = ["dep:serde", "dep:toml"]
 console = ["dep:defmt-decoder"]
-elf = ["dep:verlet-firmware", "dep:serde", "dep:serde_json", "dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
-probe-rs = ["dep:verlet-firmware", "dep:probe-rs", "dep:probe-rs-target"]
+elf = ["dep:verlet-firmware", "verlet-firmware?/can", "dep:serde", "dep:serde_json", "dep:object", "dep:gimli", "dep:rustc-demangle", "dep:cpp_demangle", "dep:sha2"]
+can = ["dep:verlet-firmware", "verlet-firmware?/can", "dep:verlet-can"]
+probe-rs = ["can", "dep:probe-rs", "dep:probe-rs-target"]
 # The host side of the firmware runtime, over any byte pipe.
 link = ["dep:verlet-firmware", "dep:verlet-trace"]
 # A host serial port as the byte pipe of a link.
@@ -25,6 +26,7 @@ probe-rs-batch = ["probe-rs"]
 
 [dependencies]
 defmt-decoder = { version = "1.2", optional = true }
+verlet-can = { workspace = true, optional = true }
 verlet-firmware = { workspace = true, optional = true }
 verlet-trace = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

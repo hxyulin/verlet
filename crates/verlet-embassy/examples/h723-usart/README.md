@@ -77,12 +77,34 @@ those polls would queue events for the next request. Without the feature
 the image is byte for byte the one that `#[embassy_executor::task]` on
 `control` builds, and the runtime holds no trace code.
 
+## CAN receive
+
+The `can` feature builds a second image, `h723-can`, from
+[`src/can`](src/can/main.rs). It receives classic and CAN FD frames from
+FDCAN1 and keeps the last 32 for a debug probe. It has no USART link and has
+not run on a board.
+
+```sh
+cargo build --release --locked --features can --bin h723-can
+```
+
+| Setting | Value |
+| --- | --- |
+| Port | FDCAN1, PD0 RX, PD1 TX |
+| Mode | Bus monitoring. The controller never drives the bus |
+| Bit rate | 1 Mbit/s nominal, 2 Mbit/s data |
+| Clock | 24 MHz crystal. Set `HSE` to the one on the board |
+
+The [CAN observer guide](../../../../docs/can-observer.md#embassy-on-an-stm32h723)
+explains the counters and what the HAL does not report.
+
 ## Host test
 
-The receive wrapper runs on the host against a scripted reader.
+The receive wrapper and the CAN adapter run on the host against scripted results.
 
 ```sh
 cargo test -p verlet-embassy --test tap
+cargo test -p verlet-embassy --test can
 ```
 
 Change the peripheral, the pins and the DMA channels in `src/main.rs` for

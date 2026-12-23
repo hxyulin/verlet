@@ -54,6 +54,7 @@ fn session(service: Option<(&Client, Client)>, chip: &str, part: &str) -> crate:
             speed,
             mode,
             signals,
+            can: Default::default(),
         };
         let attached = owner
             .attach(Attach::Sdk(swd, stm32), Access::User, true)

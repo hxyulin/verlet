@@ -28,6 +28,7 @@ use verlet_inspect::snapshot::{Firmware, FirmwareHealth};
 
 use crate::{CliError, output, service};
 
+const HISTORY: &str = "session_history";
 const STATUS: &str = "session_status";
 const SIGNALS: &str = "session_list_signals";
 const READ: &str = "session_read";
@@ -99,6 +100,12 @@ fn bounded(result: Json) -> Result<Json, Failure> {
 }
 
 enum Call {
+    History {
+        id: Option<CapabilityId>,
+        cursor: Option<u64>,
+        limit: usize,
+        stats: bool,
+    },
     Status,
     Signals {
         search: String,
@@ -178,6 +185,28 @@ impl Call {
         let mut args = Args(args);
         let call = match name {
             STATUS => Self::Status,
+            HISTORY => {
+                let id = args.parsed("observer", |s| s.parse().ok())?;
+                let cursor = args.parsed("cursor", |s| s.parse().ok())?;
+                let limit = args.integer("limit", 1..=64)?;
+                let stats = match args.text("mode")?.as_deref() {
+                    Some("stats") => true,
+                    None | Some("events") => false,
+                    _ => return Err(invalid("mode")),
+                };
+                if id.is_none() && (cursor.is_some() || limit.is_some() || stats) {
+                    return Err(invalid("observer"));
+                }
+                if stats && (cursor.is_some() || limit.is_some()) {
+                    return Err(invalid("mode"));
+                }
+                Self::History {
+                    id,
+                    cursor,
+                    limit: limit.unwrap_or(64) as usize,
+                    stats,
+                }
+            }
             SIGNALS => Self::Signals {
                 search: args.text("search")?.unwrap_or_default(),
                 offset: args
@@ -255,7 +284,10 @@ fn action_json(action: &SessionAction) -> Json {
     let mut row = output::action_json(action);
     if !matches!(
         action,
-        SessionAction::InspectProbe | SessionAction::InspectLink | SessionAction::InspectFirmware
+        SessionAction::ReadHistory { .. }
+            | SessionAction::InspectProbe
+            | SessionAction::InspectLink
+            | SessionAction::InspectFirmware
     ) {
         row["access"] = json!("inspect_only");
     }
@@ -401,6 +433,24 @@ impl Shared {
     fn run(&self, call: &Call, stop: &AtomicBool) -> Result<Json, Failure> {
         match call {
             Call::Status => self.status(),
+            Call::History {
+                id,
+                cursor,
+                limit,
+                stats,
+            } => {
+                let (_, reply) = self.fresh(|s| {
+                    Ok(match id {
+                        None => {
+                            s.status()?;
+                            crate::can::list(s)
+                        }
+                        Some(id) if *stats => crate::can::stats(id, s.read_can_stats(id)?),
+                        Some(id) => crate::can::page(id, &s.read_can(id, *cursor, *limit)?),
+                    })
+                })?;
+                bounded(reply)
+            }
             Call::Signals { search, offset } => self.signals(search, *offset),
             Call::Read { ids, select } => self.read(ids, select),
             Call::Sample {
@@ -434,7 +484,7 @@ impl Shared {
         if let Some(link) = &status.link {
             result["link"] = service::link_json(link);
         }
-        let actions = status.actions(session.target());
+        let actions = session.actions(&status);
         result["actions"] = actions.iter().map(action_json).collect();
         Ok(result)
     }
@@ -600,6 +650,13 @@ impl ServerHandler for Adapter {
                         "description":"Defaults to the time count samples take plus one second"},
                 }),
                 &["capability", "rate_hz", "count"],
+                true,
+            ),
+            tool(
+                HISTORY,
+                "List CAN histories without reading RAM. With observer, read counters or a page. Pass next as cursor. Time, cursor and 64-bit fields are decimal strings. Data can be shorter than length.",
+                json!({"observer":text,"mode":{"enum":["events","stats"]},"limit":{"type":"integer","minimum":1,"maximum":64},"cursor":{"type":"string","pattern":"^[0-9]+$"}}),
+                &[],
                 true,
             ),
         ]))

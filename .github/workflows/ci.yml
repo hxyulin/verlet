@@ -71,15 +71,20 @@ jobs:
         run: |
           rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
           cargo check --locked -p verlet-firmware --target thumbv6m-none-eabi
+          cargo check --locked -p verlet-firmware --features can --target thumbv6m-none-eabi
           cargo check --locked -p verlet-trace --target thumbv6m-none-eabi
           sh crates/verlet-firmware/tests/fixtures/generate.sh
           cargo test --locked -p verlet-firmware --test round_trip
-      - name: Build the Embassy USART example for Cortex-M7
+      - name: Build the Embassy USART and CAN examples for Cortex-M7
         if: runner.os == 'Linux'
         working-directory: crates/verlet-embassy/examples/h723-usart
         run: |
           cargo fmt --check
           cargo build --release --locked
+          cargo build --release --locked --features can --bin h723-can
+      - name: Check the CAN observer and its counters in the H723 release ELF
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p verlet-firmware --features can --test can -- --include-ignored
       - name: Check the H723 receive counters in the release ELF
         if: runner.os == 'Linux'
         run: |

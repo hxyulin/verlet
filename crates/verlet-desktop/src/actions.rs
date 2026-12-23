@@ -66,6 +66,7 @@ impl Actions {
 /// One row of the Browser's Session branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
+    Can,
     Console,
     Tasks,
     Probe,
@@ -77,6 +78,7 @@ impl From<ActionKey> for Entry {
     fn from(key: ActionKey) -> Self {
         match key {
             ActionKey::RttUp { .. } | ActionKey::Serial => Self::Console,
+            ActionKey::History(verlet_core::HistoryKind::Can) => Self::Can,
             ActionKey::TaskTrace => Self::Tasks,
             ActionKey::Probe => Self::Probe,
             ActionKey::Link => Self::Link,
@@ -90,6 +92,7 @@ pub fn title(key: ActionKey) -> &'static str {
     match key {
         ActionKey::RttUp { .. } => "RTT console",
         ActionKey::Serial => "Serial console",
+        ActionKey::History(verlet_core::HistoryKind::Can) => "CAN",
         ActionKey::TaskTrace => "Tasks",
         ActionKey::Probe => "Probe",
         ActionKey::Link => "Link",
@@ -255,6 +258,11 @@ impl Tab {
                 (state.into(), tone)
             }
             _ if actions.refusal(entry).is_some() => ("blocked".into(), Tone::Warn),
+            Entry::Can if self.can.running() => ("reading".into(), Tone::Good),
+            Entry::Can => (
+                count(self.can.sources.len() as u64, "observer"),
+                Tone::Plain,
+            ),
             Entry::Probe => (
                 session.probe_diagnostics().map_or_else(String::new, |p| {
                     format!("{} · {} kHz", mode(p.mode), p.speed_khz)
@@ -279,6 +287,23 @@ impl Tab {
         let mut detail = Detail::default();
         let session = &self.work.session;
         match entry {
+            Entry::Can => {
+                detail.refusal = actions.refusal(entry);
+                for o in &self.can.sources {
+                    detail.lines.push(format!(
+                        "{} · {}",
+                        o.id,
+                        if o.stores_frames() {
+                            format!("{} slots · {} B payload", o.capacity, o.payload)
+                        } else {
+                            "counters only".into()
+                        }
+                    ));
+                }
+                if !self.work.charts.document.dock.visible(Panel::Can) {
+                    detail.open = Some("Open CAN");
+                }
+            }
             Entry::Console => match &self.console {
                 Some(console) => {
                     let control = console.control(self.connected, actions);
@@ -401,6 +426,7 @@ impl Tab {
                     self.tasks = Some(Trace::default());
                 }
             }
+            Entry::Can => self.work.charts.document.dock.show(Panel::Can),
             Entry::Probe => self.show_diagnostics = !self.show_diagnostics,
             Entry::Link | Entry::Firmware => {}
         }
@@ -501,7 +527,7 @@ impl Session {
     pub fn actions(&self) -> Actions {
         match self {
             Self::Local(s) => s.capability_map().actions,
-            Self::Service(s) => s.status().actions(s.handle.target()),
+            Self::Service(s) => s.handle.actions(&s.status()),
         }
         .into()
     }

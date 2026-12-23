@@ -198,7 +198,7 @@ pub(super) fn map(
 ) -> Result<(), CliError> {
     let status = session.status()?;
     let target = session.target();
-    let actions = status.actions(target);
+    let actions = session.actions(&status);
     let entries: Vec<_> = session.discovery().collect();
     if json {
         let map = output::map_json(&session.id().to_string(), target, &entries, &actions);

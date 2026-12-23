@@ -11,16 +11,29 @@ name = "h723-usart"
 test = false
 bench = false
 
+# FDCAN1 with an observer. See README.md.
+[[bin]]
+name = "h723-can"
+path = "src/can/main.rs"
+required-features = ["can"]
+test = false
+bench = false
+
 [features]
 # Profiles both tasks. Without it the image holds no profiling code.
 profile = ["embassy-executor/trace", "verlet-embassy/trace"]
+# Builds `h723-can`. The HAL does not report a lost message, so that image
+# reads the controller's own flag through `unstable-pac`.
+can = ["dep:embassy-sync", "dep:embedded-can", "embassy-stm32/unstable-pac", "verlet-firmware/can"]
 
 [dependencies]
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.7"
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
 embassy-stm32 = { version = "0.6.0", features = ["stm32h723vg", "memory-x", "time-driver-any"] }
+embassy-sync = { version = "0.8.0", optional = true }
 embassy-time = { version = "0.5.1", features = ["tick-hz-1_000_000"] }
+embedded-can = { version = "0.4.1", optional = true }
 embedded-io-async = "0.7.0"
 panic-halt = "1"
 static_cell = "2.1"

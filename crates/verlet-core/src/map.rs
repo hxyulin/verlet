@@ -40,6 +40,15 @@ where
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionAction {
+    /// Read retained records with an independent cursor per client.
+    ReadHistory {
+        /// Record schema and available statistics.
+        kind: crate::HistoryKind,
+        /// Number of sources.
+        sources: usize,
+        /// Why the session refuses a read.
+        blocked: Option<ActionReason>,
+    },
     /// Read bytes of an RTT up channel by channel and cursor.
     ReadRttUp(RttAccess),
     /// Read the host history of a receive-only serial port.
@@ -63,6 +72,7 @@ impl SessionAction {
     /// The external spelling, as in CLI and MCP output.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ReadHistory { .. } => "read_history",
             Self::ReadRttUp(_) => "read_rtt_up",
             Self::ReadSerial { .. } => "read_serial",
             Self::StartTaskTrace(_) => "start_task_trace",
@@ -82,6 +92,7 @@ impl SessionAction {
     /// Why the action is not known to be ready. `None` when available.
     pub fn reason(&self) -> Option<ActionReason> {
         match self {
+            Self::ReadHistory { blocked, .. } => *blocked,
             Self::ReadRttUp(rtt) => rtt.reason(),
             Self::ReadSerial { closed, .. } => closed.then_some(ActionReason::SessionClosed),
             Self::StartTaskTrace(trace) => trace.reason(),
@@ -92,7 +103,9 @@ impl SessionAction {
     /// How readers share the action. `None` for a passive inspection.
     pub fn sharing(&self) -> Option<Sharing> {
         match self {
-            Self::ReadRttUp(_) | Self::ReadSerial { .. } => Some(Sharing::Shared),
+            Self::ReadHistory { .. } | Self::ReadRttUp(_) | Self::ReadSerial { .. } => {
+                Some(Sharing::Shared)
+            }
             Self::StartTaskTrace(_) => Some(Sharing::Exclusive),
             Self::InspectProbe | Self::InspectLink | Self::InspectFirmware => None,
         }
@@ -101,6 +114,7 @@ impl SessionAction {
     /// What execution can change on the target.
     pub fn effects(&self) -> &'static [Effect] {
         match self {
+            Self::ReadHistory { .. } => &[],
             Self::ReadRttUp(_) => &[Effect::AdvanceTargetReadOffset],
             Self::StartTaskTrace(_) => &[Effect::ConsumeTraceRecords],
             Self::InspectProbe
@@ -452,6 +466,8 @@ impl TraceAccess {
 /// so both report the same actions for the same facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFacts {
+    /// CAN histories in the handle catalog.
+    pub can_sources: usize,
     /// RTT configuration of an SWD attachment. `None` for other routes
     /// and for an owner that cannot report it.
     pub rtt: Option<RttAccess>,
@@ -508,6 +524,13 @@ impl SessionFacts {
                 baud,
                 closed: self.closed,
             }))
+            .chain(
+                (self.can_sources > 0).then_some(SessionAction::ReadHistory {
+                    kind: crate::HistoryKind::Can,
+                    sources: self.can_sources,
+                    blocked: block,
+                }),
+            )
             .chain(trace.map(SessionAction::StartTaskTrace))
             .chain(
                 inspect
@@ -529,6 +552,7 @@ impl Session {
         };
         #[cfg(feature = "probe-rs")]
         {
+            facts.can_sources = self.can().map_or(0, |o| o.observers().len());
             facts.rtt = self.rtt_access();
             // Presence needs only an open connection. Sampling all active
             // watches here would duplicate the diagnostics snapshot on every poll.
@@ -712,6 +736,7 @@ mod tests {
     fn actions_keep_declaration_order_and_omit_unrelated_ones() {
         assert!(SessionFacts::default().actions().is_empty());
         let all = SessionFacts {
+            can_sources: 0,
             serial_baud: None,
             rtt: Some(RttAccess::unchecked()),
             trace: Some(TraceAccess::default()),

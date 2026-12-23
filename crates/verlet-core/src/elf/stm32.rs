@@ -1,14 +1,10 @@
 //! Reads the STM32 records of `.verlet.ext`. Nothing in this section can
 //! make the image or its `.verlet` catalog unusable.
 
-use object::{Object, ObjectSection};
 use serde::{Deserialize, de};
 
-use super::{ElfIndex, Error};
+use super::{ElfIndex, ext};
 use crate::stm32::{Associations, Problem, ProblemKind};
-
-const SECTION: &str = ".verlet.ext";
-const MAX_SECTION: u64 = 64 << 10;
 
 impl ElfIndex {
     /// The STM32 peripherals this build declares, checked against its own
@@ -80,10 +76,10 @@ fn malformed(resource: String, message: impl ToString) -> Problem {
 }
 
 pub(super) fn load(file: &object::File<'_>, index: &ElfIndex) -> Associations {
-    let associations = match section(file) {
+    let associations = match ext::section(file) {
         Ok(None) => return Associations::default(),
         Ok(Some(data)) => parse(&data),
-        Err(e) => Associations::new(vec![], vec![], vec![malformed(SECTION.into(), e)]),
+        Err(e) => Associations::new(vec![], vec![], vec![malformed(ext::SECTION.into(), e)]),
     };
     match &index.firmware {
         Ok(signals) => associations.check_signals(|id| {
@@ -101,33 +97,16 @@ pub(super) fn load(file: &object::File<'_>, index: &ElfIndex) -> Associations {
     }
 }
 
-fn section(file: &object::File<'_>) -> Result<Option<Vec<u8>>, Error> {
-    let mut sections = file
-        .sections()
-        .filter(|s| s.name_bytes().ok() == Some(SECTION.as_bytes()));
-    let Some(section) = sections.next() else {
-        return Ok(None);
-    };
-    if sections.next().is_some() {
-        return Err(Error::Malformed("duplicate section"));
-    }
-    if section.size() > MAX_SECTION {
-        return Err(Error::Malformed("section exceeds 64 KiB"));
-    }
-    Ok(Some(section.data()?.to_vec()))
-}
-
 fn parse(data: &[u8]) -> Associations {
     let mut parts = Vec::new();
     let mut instances = Vec::new();
     let mut problems = Vec::new();
-    for (i, line) in data.split(|&b| b == b'\n').enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let record = || format!("record {}", i + 1);
+    for (number, line) in ext::records(data) {
+        let record = || format!("record {number}");
         let envelope: Envelope = match serde_json::from_slice(line) {
             Ok(envelope) => envelope,
+            // The reader of that domain reports its own bad records.
+            Err(_) if ext::domain(line).is_some_and(|domain| domain != "stm32") => continue,
             Err(e) => {
                 problems.push(malformed(record(), e));
                 continue;
@@ -152,9 +131,7 @@ fn parse(data: &[u8]) -> Associations {
             Ok(row) => instances.push((row.instance, row.metrics.0)),
             Err(e) => {
                 // Name the instance if the record still has one.
-                let name = serde_json::from_slice::<serde_json::Value>(line)
-                    .ok()
-                    .and_then(|v| Some(v.get("instance")?.as_str()?.to_owned()));
+                let name = ext::text(line, "instance");
                 problems.push(malformed(name.unwrap_or_else(record), e));
             }
         }

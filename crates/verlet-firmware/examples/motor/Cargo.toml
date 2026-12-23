@@ -20,6 +20,7 @@ state = []
 direct = ["state"]
 watch = []
 stm32 = ["verlet-firmware/stm32"]
+can = ["stm32", "verlet-firmware/can"]
 
 [dependencies]
 verlet-firmware = { path = "../.." }

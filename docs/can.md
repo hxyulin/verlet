@@ -1,10 +1,13 @@
 # CAN inspection and Verlet over CAN
 
-This is a design proposal. [Stage 1](#stage-1-status) exists: frame types,
-a virtual bus, a capture ring, the description parser and decoder, and bus
-recording and replay. It needs no hardware and nothing attaches it to a
-session yet. Everything else below is proposed unless a sentence says it
-exists. The proposal covers two use cases in order.
+Two parts of this page exist. A debug probe can read the
+[frames that firmware records in RAM](#frames-recorded-by-firmware). For a
+CAN adapter, [stage 1](#stage-1-status) exists: frame types, a virtual bus, a
+capture ring, the description parser and decoder, and bus recording and
+replay. It needs no hardware and nothing attaches it to a session yet.
+
+Everything else below is a design proposal unless a sentence says it exists.
+The proposal covers two use cases in order.
 
 1. **Passive inspection.** Capture, filter, decode and record the traffic
    of an existing bus. Target firmware stays unchanged.
@@ -16,11 +19,10 @@ all links. Only the second use case needs it. The first can ship on its own.
 
 ## What exists today
 
-- The [host runtime](runtime.md) attaches a mock or an SWD probe. One worker
+- The [host runtime](runtime.md) attaches a mock, serial port or SWD probe. One worker
   owns one open interface and serves every client.
 - The [daemon](daemon.md) shares an attachment between the CLI, desktop,
-  [web gateway and MCP adapter](serve.md). Its `Attach` message accepts
-  `mock` or `swd`.
+  [web gateway and MCP adapter](serve.md). The web gateway excludes CAN observer reads.
 - [Recordings](recording.md) are MCAP files with profile `verlet.v1`. Each
   subscription is a channel of typed samples and gaps.
 - A watch requests a rate from 1 to 1000 Hz. A binding is `poll` or `stream`
@@ -36,7 +38,183 @@ all links. Only the second use case needs it. The first can ship on its own.
   adapter and has no transmit path.
 - [`verlet-recording`](../crates/verlet-recording/src/can.rs) writes and
   reads one `/verlet/can/<bus>` channel per bus. No CLI command, daemon
-  message or desktop view uses either crate yet.
+  message or desktop view uses the recordings yet.
+- `verlet-core` and the daemon read the
+  [CAN observers of an attached image](#frames-recorded-by-firmware) through
+  a debug probe. The desktop, CLI and session MCP adapter share these histories.
+
+## Frames recorded by firmware
+
+Firmware that already receives CAN frames can keep counters and the last
+frames in RAM. [can-observer.md](can-observer.md) covers the firmware side.
+The host finds these observers in the ELF and reads them over SWD, so this
+needs no CAN adapter. It shows what one controller accepted and not
+everything on the bus. The host never writes to an observer.
+
+This has been tested against the firmware's own writer in simulated RAM and
+against linked images. It has not run on a board.
+
+```sh
+verlet --chip STM32H723VG --probe <selector> --elf app.elf attach
+```
+
+Copy the session ID into `sid`. Listing observers reads no target memory.
+The first page starts at the oldest retained event. Pass the decimal
+`next` value as `--cursor` to continue. Each client has its own position.
+
+```sh
+verlet can --session "$sid"
+verlet can --session "$sid" chassis.can --stats
+verlet can --session "$sid" chassis.can --limit 32 --json
+verlet can --session "$sid" chassis.can --follow --jsonl --output chassis.mcap
+# Press Ctrl-C to close the recording.
+verlet replay chassis.mcap --instant --jsonl
+```
+
+One request returns up to 256 events. `--follow` reads until interrupted.
+`--output` saves exactly the requested pages in a new file on this client.
+JSON Lines carries a whole page per line. Its `data` array holds the
+captured prefix. `length` counts all payload bytes on the bus. An FD frame
+with unknown ESI has `"esi": null`. All 64-bit values are decimal strings.
+
+[Desktop](desktop.md#inspect-can-traffic) can open a local probe or join
+the session. The [session MCP tool](desktop-ipc.md#connect-an-assistant-to-a-daemon-session)
+`session_history` lists sources without arguments. For a page, pass
+`{"observer":"chassis.can","limit":32}`. To read counters alone, pass
+`{"observer":"chassis.can","mode":"stats"}`.
+
+An image can contain only observers. The web gateway omits their layouts
+and refuses frame and counter requests. Counters published as ordinary
+signals remain readable.
+
+### Rust readers
+
+```rust
+use verlet_core::can::Event;
+
+let index = ElfIndex::from_bytes(&image)?;
+let sdk = index.firmware()?.iter().filter_map(|s| s.sdk_signal()).collect();
+let layout = ProbeMemory::new("STM32H723VG")?
+    .with_can(index.can().clone())
+    .sdk_layout("board".parse()?, sdk)?;
+let id = runtime.attach_probe(layout, probe, SwdSpeed::Auto, AttachMode::MemAp)?;
+let session = runtime.client().open(id)?;
+
+for observer in session.can().expect("a probe session").observers() {
+    let stats = session.read_can_stats(&observer.id)?;
+    println!("{}: {} frames, {} errors", observer.id, stats.frames, stats.errors);
+}
+
+let chassis = "chassis.can".parse()?;
+let mut cursor = None;
+loop {
+    let batch = session.read_can(&chassis, cursor, 256)?;
+    for event in &batch.events {
+        match event {
+            Event::Frame(frame) => println!("{} {:?}", frame.sequence(), frame.data()),
+            Event::Lost { first, count, cause } => println!("{first}: {count} {cause}"),
+            Event::Restarted => println!("the firmware restarted"),
+        }
+    }
+    cursor = Some(batch.next());
+    if !batch.more {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+```
+
+`verlet_daemon::Session` has the same three methods with the same types. Set
+`Swd::can` in the `Attach` value to share observers through the daemon.
+
+### Observers and problems
+
+`ElfIndex::can` and `Session::can` list the usable observers and the
+problems of the others. They read no target memory. An observer is set aside
+in these cases:
+
+- Its record is malformed or has an unknown version.
+- Its symbol is missing or does not have the exact size.
+- Another observer has the same ID or shares its storage.
+- Its storage overlaps an SDK block or an editable signal, or lies outside
+  the chip's RAM.
+
+An image with more than 32 observers gets none of them. A problem never
+affects a signal or an [STM32 association](stm32.md).
+
+Observers appear under the [session action](session-map.md) `read_history`
+with kind `can`. They have independent cursors outside the signal catalog.
+Their counters can also be
+[ordinary signals](can-observer.md#expose-the-counters-as-signals).
+
+### Counters
+
+`read_can_stats` reads one header and no frame.
+
+| Field | Meaning |
+| --- | --- |
+| `frames`, `bytes` | Received since the firmware started |
+| `errors` | Errors that the firmware's driver returned |
+| `fifo_losses` | Reports of a full hardware FIFO. One can stand for many frames |
+| `queue_drops` | Frames that a software queue in the firmware lost |
+| `overwrites` | Ring slots replaced by later frames. Normal for a full ring, and not a loss |
+| `last_us` | Target time of the last frame |
+| `restarts` | Firmware restarts seen by this attachment |
+| `coherent` | Whether all counters belong to one moment |
+
+The firmware can update the header during every attempt to read it. The
+result then has `coherent: false`. Each counter is still a value it really
+had, but two counters can differ by a few frames.
+
+### Frames
+
+`read_can` returns a batch of events and the position for the next call.
+
+- All clients of an attachment share the copied frames. Only a reader at the
+  end of the shared history makes the probe copy more. The daemon and the
+  runtime keep the last 8,192 events of each observer.
+- Nothing is copied until a client asks. The first read starts at the oldest
+  frame in the ring. Frames replaced before that are not reported as lost.
+- One call copies at most 128 words of slots: 25 frames without payload, 18
+  with 8 bytes or 6 with 64 bytes. Other reads and watches run in between.
+  Call again at once while `more` is set.
+- A failed read keeps the cursor valid and loses nothing by itself.
+
+A frame gives its stored bytes in `data()` and its length on the bus in
+`len()`. They differ if the observer's payload is shorter. `frame()` returns
+a complete `verlet_can::Frame`, and `None` for a partial payload or for a CAN
+FD frame whose ESI bit the driver did not report. Missing parts are never
+filled in.
+
+These losses are separate, and none is inferred from another.
+
+| Report | Who lost the frames |
+| --- | --- |
+| `Stats::fifo_losses` | The controller reported FIFO loss. One report can cover multiple frames |
+| `Stats::queue_drops` | A software queue dropped frames. An observer before that queue can still capture them |
+| `Event::Lost` with `overwritten` | The probe read too slowly. No client of this attachment gets them |
+| `Event::Lost` with `invalid` | The slot contradicts the format |
+| `Batch::missed` | This reader asked too late for events in the shared history. Another reader can have them |
+
+### Limitations
+
+- The probe must see RAM in store order. Use tightly coupled or non-cacheable
+  memory, or leave the data cache off. See
+  [observer memory](can-observer.md#memory). The host cannot detect a
+  write-back cache and could accept a mix of old and new words.
+- Sustained capture needs an SWD link that outruns the bus. If frames arrive
+  faster, the host skips to the newer half of the ring and reports what it
+  skipped. Choose the capacity for the longest pause between two reads.
+- With a [firmware identity](firmware-identity.md), a restart ends the
+  session like any other. Without one, the host sees a restart if a count
+  went down or the observer was not initialized. It cannot see one if the
+  new counts have already passed the old ones. Frames received between the
+  last read and a restart are not counted.
+- `dlc()` can be derived. A driver that hides the raw DLC reports 8 for a
+  classic frame with a DLC of 9 to 15.
+- Cursors and history belong to one attachment. Reattaching starts again at
+  the oldest frame in the ring.
+- An older daemon ignores the observers of an image. `Session::can` then
+  returns `None`. It refuses an image that has observers and no signals.
 
 ## Terms
 
@@ -771,8 +949,8 @@ Not in stage 1:
 - Access modes other than the virtual adapter's `listen_only`, source
   filters, bitrate handling and every physical backend.
 - The bus session, the `adapter` clock name in the runtime, decoded watches,
-  decimation and stale reporting from `period_ms`. `verlet-core` does not
-  depend on `verlet-can` yet.
+  decimation and stale reporting from `period_ms`. `verlet-core` uses only
+  the frame types of `verlet-can`.
 - One file with watch streams and a bus written by one recorder. The reader
   accepts such a file. `BusCapture` writes one bus and no watch streams.
 - A per-identifier table of counts and periods, a scale offset, a `bool`

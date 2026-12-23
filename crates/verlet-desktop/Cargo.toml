@@ -37,6 +37,7 @@ indexmap = { version = "2", features = ["serde"] }
 tempfile.workspace = true
 
 [dev-dependencies]
+verlet-firmware = { workspace = true, features = ["can"] }
 verlet-daemon = {workspace=true,features=["mock"]}
 tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
@@ -46,7 +47,6 @@ pollster = "0.4"
 critical-section = { version = "1.2", features = ["std"] }
 serialport = { version = "4.10", default-features = false }
 verlet-embassy = { path = "../verlet-embassy", features = ["trace"] }
-verlet-firmware.workspace = true
 
 [lints]
 workspace = true

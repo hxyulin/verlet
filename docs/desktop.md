@@ -113,7 +113,7 @@ the selected row, unless you chose another row.
 The **Session** branch at the end of the tree lists what this connection
 offers besides values. Select a row to see its details, the reason a control
 is blocked, or a shortcut to its panel. A session without signals opens on
-its console row.
+its CAN or console row.
 
 - **RTT console** and **Serial console** show whether **Start** can run and
   whether this window is reading. **Tasks** shows whether the session's
@@ -150,6 +150,26 @@ signals. Browsing the branch reads nothing from the target.
 Declared instances need a session that was connected with **Load N SDK
 signals**. A restored workspace or a raw-symbol session shows the chip
 resources only. Serial sessions and replays have no Peripherals branch.
+
+## Inspect CAN traffic
+
+Load the SDK catalog from an [instrumented ELF](can-observer.md) or join
+its daemon session. Choose **Session → CAN** in the browser. The CAN panel
+docks beside Analysis. Select an observer and choose **Start** to read it
+or **Record…** to start a reader that saves a new MCAP. **Stop** affects
+only this reader. Closing the tab ends its capture.
+
+The inspector keeps the latest 1,024 events. Filter by hexadecimal ID or
+choose **By ID** for the latest frame per identifier. Standard and extended
+IDs stay separate. Hz uses the last two target timestamps for that ID.
+Green marks bytes that changed since the previous frame. A gap or restart
+breaks both comparisons. A length of `8/12` means the observer saved eight
+of twelve bytes. `ESI?` means the driver did not report that bit.
+
+Filtering leaves the recording intact. Use **Open…** to replay it. The
+playhead follows host receipt times while each row shows target time.
+The [CLI and MCP](can.md#frames-recorded-by-firmware) can read the same
+observer concurrently.
 
 ## Read a raw serial console
 

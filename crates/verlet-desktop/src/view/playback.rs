@@ -24,6 +24,7 @@ impl Playback {
         cx: Ui<'_, '_>,
         error: Option<&str>,
         changes: &rxui::ScrollHandle,
+        can_scroll: &rxui::ScrollHandle,
     ) -> Element {
         let now = Instant::now();
         let pos = self.position(now);
@@ -43,7 +44,7 @@ impl Playback {
                     line().gap(4.).child(heading("Replay")),
                     changes,
                 ),
-                Panel::Watches | Panel::Console => {
+                Panel::Watches | Panel::Console | Panel::Can => {
                     unreachable!("replay layouts only contain Browser and Analysis")
                 }
             });
@@ -65,6 +66,9 @@ impl Playback {
                     .key("replay-tasks")
                     .child(timeline),
             );
+        }
+        if let Some(log) = self.recording.observer() {
+            content = content.child(super::can::replay(cx, log, pos, &self.can, can_scroll));
         }
         let trace = self.recording.trace();
         let diagnostic = error

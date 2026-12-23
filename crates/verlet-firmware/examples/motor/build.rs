@@ -11,6 +11,11 @@ fn main() {
         println!("cargo::rustc-link-arg-bins=--undefined=swd_start");
         println!("cargo::rustc-link-arg-bins=--undefined=swd_tick");
     }
+    if std::env::var_os("CARGO_FEATURE_CAN").is_some() {
+        for symbol in ["interrupt", "fd", "drops"] {
+            println!("cargo::rustc-link-arg-bins=--undefined=can_{symbol}");
+        }
+    }
     // Nothing in this image calls the tuning functions. Keep them linked so
     // the image shows what they cost.
     if std::env::var_os("CARGO_FEATURE_PARAMETERS").is_some() {

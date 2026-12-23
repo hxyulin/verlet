@@ -9,6 +9,8 @@
 mod can;
 mod capture;
 mod change;
+mod observer;
+pub use observer::{ObserverLog, ObserverWriter};
 mod playback;
 mod trace;
 /// The `verlet.v1` Protobuf forms of declarations, values and events, from

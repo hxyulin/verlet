@@ -34,9 +34,15 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             })
         }
         Some(B::Close(pb::Close { handle })) => B::Close(pb::Close { handle }),
-        Some(B::Catalog(pb::GetCatalog { handle, offset })) => {
-            B::Catalog(pb::GetCatalog { handle, offset })
-        }
+        Some(B::Catalog(pb::GetCatalog {
+            handle,
+            offset,
+            include_can: _,
+        })) => B::Catalog(pb::GetCatalog {
+            handle,
+            offset,
+            include_can: false,
+        }),
         Some(B::Read(pb::Read {
             handle,
             capability,
@@ -84,6 +90,8 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::ReadTrace(_)
             | B::ReadRtt(_)
             | B::ReadSerial(_)
+            | B::ReadCanStats(_)
+            | B::ReadCan(_)
             | B::AddProbeSignals(_)
             | B::Write(_)
             | B::Invoke(_)
@@ -190,6 +198,18 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_cannot_request_observer_addresses() {
+        let mut page = pb::GetCatalog {
+            handle: 4,
+            offset: Some(0),
+            include_can: true,
+        };
+        let sent = forwarded(request::Body::Catalog(page));
+        page.include_can = false;
+        assert_eq!(sent, request::Body::Catalog(page));
+    }
+
+    #[test]
     fn reads_pass_unchanged() {
         use request::Body as B;
         let selection = vec![verlet_recording::wire::pb::Selector::default()];
@@ -198,6 +218,7 @@ mod tests {
             B::Catalog(pb::GetCatalog {
                 handle: 4,
                 offset: Some(32),
+                include_can: false,
             }),
             B::Read(pb::Read {
                 handle: 4,
@@ -250,6 +271,8 @@ mod tests {
             B::ReadTrace(pb::Resource { id: 1 }),
             B::ReadRtt(pb::ReadRtt::default()),
             B::ReadSerial(pb::ReadSerial::default()),
+            B::ReadCanStats(pb::ReadCanStats::default()),
+            B::ReadCan(pb::ReadCan::default()),
             B::AddProbeSignals(pb::AddProbeSignals::default()),
             B::Write(call.clone()),
             B::Invoke(call.clone()),

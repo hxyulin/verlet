@@ -255,6 +255,25 @@ artifact, definition, member path, address and match state. A live
 remain `unverified` and require a manual check.
 Omit `--unit` when the unit is unknown.
 
+## Inspect CAN and CAN FD
+
+Attach an ELF with [receive observers](can-observer.md). List them before
+choosing a source. The example reads through the debug probe. It sends
+nothing on the bus.
+
+```sh
+sid=$(verlet --chip STM32H723VG --probe "$probe" --elf app.elf attach)
+verlet can --session "$sid"
+verlet can --session "$sid" chassis.can --stats
+verlet can --session "$sid" chassis.can --follow --output chassis.mcap
+# After Ctrl-C
+verlet replay chassis.mcap --instant
+```
+
+The [desktop](desktop.md#inspect-can-traffic) and
+[session MCP adapter](can.md#frames-recorded-by-firmware) can read the
+same history concurrently. The recording ends when its client stops.
+
 ## Read an RTT console
 
 Use the [desktop Console tab](desktop.md#read-an-rtt-console) or build the CLI

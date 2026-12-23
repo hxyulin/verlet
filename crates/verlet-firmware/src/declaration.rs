@@ -157,6 +157,22 @@ pub(crate) const fn check_id(id: &[u8]) {
     assert!(!start, "a capability ID has an empty segment");
 }
 
+/// A peripheral instance, as one word of a reference manual.
+#[cfg(any(feature = "can", feature = "stm32"))]
+pub(crate) const fn check_instance(name: &str) {
+    let name = name.as_bytes();
+    assert!(name.len() <= 32, "an instance name has at most 32 bytes");
+    let mut i = 0;
+    while i < name.len() {
+        assert!(
+            name[i].is_ascii_uppercase()
+                || (i > 0 && (name[i].is_ascii_digit() || name[i] == b'_')),
+            "write the instance as the reference manual does, such as `USART1`"
+        );
+        i += 1;
+    }
+}
+
 /// Checks the IDs of one macro call against each other. The host repeats
 /// this for the whole image, where separate calls meet.
 pub const fn check_ids(ids: &[&str]) {

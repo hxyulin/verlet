@@ -297,8 +297,8 @@ verlet mcp --session "$session"
 }
 ```
 
-With `--session` the adapter lists these four tools and no `desktop_*`
-tool. All four are read-only. They take no session argument, so an
+With `--session` the adapter lists these five tools and no `desktop_*`
+tool. All five are read-only. They take no session argument, so an
 adapter reaches only the session it was started with.
 
 | Tool | Arguments | Result |
@@ -306,6 +306,7 @@ adapter reaches only the session it was started with.
 | `session_status` | None | `session`, `target`, `device`, `interface`, `transport` and session `actions`. A probe session adds `probe`, the object of `verlet diagnostics --session <id> --json`, and `firmware` when the layout has an identity. A serial runtime session adds `link`. A raw console reports `read_serial` in `actions`. |
 | `session_list_signals` | Optional `search` and `offset` | `signals` holds up to 32 rows of `verlet capabilities --json`. `total` counts the matches. `next_offset` is present while more remain. |
 | `session_read` | `capabilities` with 1 to 32 IDs. Optional `select` with a single ID. | `readings` holds the records of `verlet read --json`, each with its `clock`. Several IDs are read as one batch. |
+| `session_history` | Omit arguments to list CAN observers. Pass `observer` and optionally a decimal string `cursor` and `limit` from 1 to 64. Use `mode: "stats"` alone with the observer for counters. | Same page as [`verlet can --json`](can.md#frames-recorded-by-firmware). Pass `next` as the next cursor. |
 | `session_sample` | `capability`, `rate_hz`, `count` from 1 to 512. Optional `select`, `binding`, `clock` and `timeout_ms` from 1 to 10,000. | `declaration` holds the schema, stream and clock records of `verlet watch --jsonl`. `events` holds its sample and gap records in order. `complete` and `ended` say how the capture stopped. |
 
 Start with `session_status` to see the [session actions](session-map.md#action-contracts)

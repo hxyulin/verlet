@@ -9,6 +9,7 @@ pub enum Panel {
     Browser,
     Analysis,
     Watches,
+    Can,
     #[serde(alias = "rtt")]
     Console,
 }
@@ -19,6 +20,7 @@ impl Panel {
             Self::Browser => "Browser",
             Self::Analysis => "Analysis",
             Self::Watches => "Watches",
+            Self::Can => "CAN",
             Self::Console => "Console",
         }
     }
@@ -28,10 +30,16 @@ impl Panel {
     }
 
     pub fn from_key(key: &Key) -> Self {
-        [Self::Browser, Self::Analysis, Self::Watches, Self::Console]
-            .into_iter()
-            .find(|panel| matches!(key, Key::String(name) if name.as_ref() == panel.title()))
-            .expect("dock keys come from Panel")
+        [
+            Self::Browser,
+            Self::Analysis,
+            Self::Watches,
+            Self::Console,
+            Self::Can,
+        ]
+        .into_iter()
+        .find(|panel| matches!(key, Key::String(name) if name.as_ref() == panel.title()))
+        .expect("dock keys come from Panel")
     }
 }
 
@@ -91,18 +99,28 @@ impl Panels {
 
     pub fn reset(&mut self) {
         let console = self.tree.group_for(&Panel::Console.key()).is_some();
+        let can = self.tree.group_for(&Panel::Can.key()).is_some();
         *self = Self::new(self.mode);
+        self.set_can(can, false);
         self.set_console(console, false);
     }
 
     // Restoring a panel position never authorizes an RTT cursor write.
     pub fn set_console(&mut self, enabled: bool, console_only: bool) {
-        let key = Panel::Console.key();
+        self.optional(Panel::Console, enabled, console_only);
+    }
+
+    pub fn set_can(&mut self, enabled: bool, only: bool) {
+        self.optional(Panel::Can, enabled, only);
+    }
+
+    fn optional(&mut self, panel: Panel, enabled: bool, only: bool) {
+        let key = panel.key();
         if !enabled {
             self.tree.remove(&key);
             return;
         }
-        let neighbor = if console_only {
+        let neighbor = if only || panel == Panel::Can {
             Panel::Analysis
         } else {
             Panel::Watches
@@ -113,9 +131,9 @@ impl Panels {
             let tabs = self.tree.node(group).unwrap().tabs().unwrap();
             self.tree
                 .insert(group, tabs.panels().len(), key)
-                .expect("new console tab");
-            if console_only {
-                self.show(Panel::Console);
+                .expect("new optional tab");
+            if only {
+                self.show(panel);
             }
         }
     }
@@ -320,7 +338,10 @@ impl Saved {
         tree.group_for(&Panel::Analysis.key())?;
         let browser = tree.group_for(&Panel::Browser.key())?;
         if tree.group_for(&Panel::Watches.key()).is_some() != (mode == Mode::Live)
-            || mode == Mode::Replay && tree.group_for(&Panel::Console.key()).is_some()
+            || mode == Mode::Replay
+                && [Panel::Console, Panel::Can]
+                    .iter()
+                    .any(|p| tree.group_for(&p.key()).is_some())
             || self.collapsed && tree.node(browser)?.tabs()?.panels().len() != 1
         {
             return None;

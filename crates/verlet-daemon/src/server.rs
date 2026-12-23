@@ -790,6 +790,15 @@ impl Conn {
                     data: chunk.bytes,
                 }))
             }),
+            B::ReadCanStats(r) => self.session(r.handle).and_then(|session| {
+                let stats = session.read_can_stats(&r.observer.parse()?)?;
+                Ok(reply::Body::CanStats(convert::can_stats(&stats)))
+            }),
+            B::ReadCan(r) => self.session(r.handle).and_then(|session| {
+                let id = r.observer.parse()?;
+                let batch = session.read_can(&id, r.cursor, r.limit as usize)?;
+                Ok(reply::Body::Can(convert::can_batch(&batch)))
+            }),
             B::AddProbeSignals(a) => self.session(a.handle).and_then(|session| {
                 let id = session
                     .id()
@@ -814,7 +823,12 @@ impl Conn {
                 if c.offset == Some(0) {
                     page.chip = session.chip().map(str::to_owned);
                     page.stm32 = session.stm32().and_then(convert::stm32);
-                    remaining -= page.encoded_len();
+                    if c.include_can {
+                        page.can = session.can().map(convert::can);
+                    }
+                    remaining = remaining.checked_sub(page.encoded_len()).ok_or_else(|| {
+                        Error::new("catalog_too_large", "catalog metadata exceeds one reply")
+                    })?;
                 }
                 for (cap, bindings) in session.discovery().skip(offset) {
                     let row = convert::capability(cap, bindings);

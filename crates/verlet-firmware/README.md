@@ -68,6 +68,20 @@ verlet_firmware::stm32::peripherals! {
 }
 ```
 
+## CAN receive
+
+The `can` feature counts the CAN frames an application receives and keeps the
+last ones for a probe. The application passes each frame from its own receive
+task or interrupt. The observer adds no dependency, never waits and builds for
+Cortex-M0. See the [CAN observer guide](https://github.com/hxyulin/verlet/blob/main/docs/can-observer.md).
+
+```rust,ignore
+verlet_firmware::can::observer! {
+    static CHASSIS: "chassis.can", capacity = 64, payload = 8, instance = FDCAN1;
+}
+CHASSIS.record(now_us, &Frame::classic(Id::Standard(0x201), data)?);
+```
+
 ## Limits
 
 - A value is `bool`, `f32`, `u8`, `i8`, `u16`, `i16`, `u32` or `i32`, written

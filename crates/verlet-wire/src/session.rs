@@ -15,6 +15,10 @@ pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 /// Generated `verlet.session.v1` messages.
 #[allow(missing_docs, clippy::large_enum_variant)]
 pub mod pb {
+    pub use crate::pb::{
+        ObservedCanBatch as CanBatch, ObservedCanEvent as CanEvent, ObservedCanFrame as CanFrame,
+        ObservedCanLost as CanLost, ObservedCanStats as CanStats, observed_can_event as can_event,
+    };
     /// The original name of an RTT up-channel reply.
     pub use ConsoleChunk as RttChunk;
     include!(concat!(env!("OUT_DIR"), "/verlet.session.v1.rs"));

@@ -64,12 +64,17 @@
 //! The `stm32` feature adds the `stm32` module. It names the part and the
 //! peripheral instance that a driver's signals describe. It has no code and
 //! no dependency on a chip crate.
+//!
+//! The `can` feature adds the `can` module. It counts and stores the CAN
+//! frames an application receives, for a probe to read.
 
 #![no_std]
 
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "can")]
+pub mod can;
 mod declaration;
 pub mod exchange;
 mod mirror;

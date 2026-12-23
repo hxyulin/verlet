@@ -282,6 +282,7 @@ pub struct Playback {
     started: Option<Instant>,
     /// The timeline of the file's task trace.
     pub tasks: Option<Tasks>,
+    pub can: crate::can::Options,
 }
 
 /// The task trace of a recording and whether its timeline is on screen.
@@ -365,7 +366,12 @@ impl Playback {
         let recording = &index.recording;
         let end = recording.duration_us();
         let span = end.clamp(100_000, 5_000_000);
-        let anchor = recording.seek(0).first().map_or(0, |e| e.elapsed_us);
+        let anchor = recording
+            .seek(0)
+            .first()
+            .map(|e| e.elapsed_us)
+            .or_else(|| recording.observer()?.pages().first().map(|p| p.0))
+            .unwrap_or(0);
         let mut playback = Self {
             run,
             path: path.to_owned(),
@@ -386,6 +392,7 @@ impl Playback {
             anchor,
             started: None,
             tasks: lanes.map(Tasks::new),
+            can: Default::default(),
         };
         playback.charts =
             Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
@@ -459,6 +466,22 @@ impl Playback {
     }
     pub fn step(&mut self, direction: Step, now: Instant) {
         let pos = self.position(now);
+        if let Some(log) = self.recording.observer()
+            && self.recording.streams().is_empty()
+        {
+            let pages = log.pages();
+            let time = if matches!(direction, Step::Next) {
+                pages
+                    .get(pages.partition_point(|(t, _)| *t <= pos))
+                    .map_or(self.recording.duration_us(), |p| p.0)
+            } else {
+                pages[..pages.partition_point(|(t, _)| *t < pos)]
+                    .last()
+                    .map_or(0, |p| p.0)
+            };
+            self.seek(time);
+            return;
+        }
         let all = self.recording.seek(0);
         let us = if matches!(direction, Step::Next) {
             self.recording

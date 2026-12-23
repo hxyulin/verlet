@@ -222,6 +222,10 @@ pub(crate) fn action_json(action: &SessionAction) -> Json {
     if let Some(sharing) = action.sharing() {
         row["sharing"] = json!(sharing.to_string());
     }
+    if let SessionAction::ReadHistory { kind, sources, .. } = action {
+        row["kind"] = json!(kind.to_string());
+        row["sources"] = json!(sources);
+    }
     if let SessionAction::ReadSerial { baud, .. } = action {
         row["baud"] = json!(baud);
         row["history_bytes"] = json!(verlet_core::CONSOLE_HISTORY_BYTES);
@@ -290,6 +294,9 @@ pub(crate) fn write_map(
             write!(out, "  {}", reason.explanation())?;
         }
         writeln!(out)?;
+        if let SessionAction::ReadHistory { kind, sources, .. } = action {
+            writeln!(out, "    {kind}  ·  {sources} sources")?;
+        }
         if let SessionAction::ReadSerial { baud, .. } = action {
             writeln!(out, "    {baud} baud  ·  8N1  ·  receive only")?;
         }
@@ -871,6 +878,7 @@ mod tests {
         use verlet_core::{RttAccess, SessionFacts, TraceAccess};
 
         let mut facts = SessionFacts {
+            can_sources: 0,
             rtt: RttAccess::observed(Some(3), [0], [2]),
             trace: Some(TraceAccess::new(Some(false), true)),
             probe: true,

@@ -31,7 +31,7 @@
 //! `verlet capabilities --check` on the release image to catch a missing ID,
 //! a wrong type or an instance that the part does not have.
 
-use crate::declaration::{check_id, equal};
+use crate::declaration::{check_id, check_instance, equal};
 
 /// Names the exact part this image is built for, once per image.
 ///
@@ -89,20 +89,6 @@ pub const fn check_chip(name: &str) {
         assert!(
             name[i].is_ascii_uppercase() || name[i].is_ascii_digit(),
             "a part name uses uppercase letters and digits only"
-        );
-        i += 1;
-    }
-}
-
-const fn check_instance(name: &str) {
-    let name = name.as_bytes();
-    assert!(name.len() <= 32, "an instance name has at most 32 bytes");
-    let mut i = 0;
-    while i < name.len() {
-        assert!(
-            name[i].is_ascii_uppercase()
-                || (i > 0 && (name[i].is_ascii_digit() || name[i] == b'_')),
-            "write the instance as the reference manual does, such as `USART1`"
         );
         i += 1;
     }

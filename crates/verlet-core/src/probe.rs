@@ -21,6 +21,8 @@ use crate::{
     SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
+mod can;
+pub(crate) use can::CanStreams;
 mod diagnostics;
 pub(crate) use diagnostics::Samples;
 pub use diagnostics::{ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats};
@@ -248,6 +250,7 @@ pub(crate) struct ProbeCatalog {
     signals: Vec<ProbeEntry>,
     pub(crate) chip: String,
     pub(crate) stm32: Arc<crate::stm32::Associations>,
+    pub(crate) can: Arc<crate::can::Observers>,
 }
 
 fn block_boot_write(binding: &mut Binding) {
@@ -327,6 +330,14 @@ impl Session {
                             "edit conflicts with firmware identity",
                         ));
                     }
+                }
+                if catalog
+                    .can
+                    .observers()
+                    .iter()
+                    .any(|observer| signal.writes_to(&observer.range()))
+                {
+                    return Err(Error::InvalidMetadata("edit conflicts with a CAN observer"));
                 }
                 // Cooperating writers are serialized by ID. Never allow a second
                 // writable ID for any of the same bytes.
@@ -591,6 +602,7 @@ impl ProbeLayout {
 /// A chip and core selected from the probe registry, without a USB connection.
 pub struct ProbeMemory {
     rtt: Option<u64>,
+    can: crate::can::Observers,
     ram: Ram,
     chip: probe_rs::config::Target,
     port: u8,
@@ -628,6 +640,7 @@ impl ProbeMemory {
         Ok(Self {
             ram: Ram::new(&chip),
             rtt: None,
+            can: crate::can::Observers::default(),
             chip,
             port,
         })
@@ -710,8 +723,9 @@ impl ProbeMemory {
     /// ```
     ///
     /// # Errors
-    /// Rejects empty layouts without RTT, duplicate IDs, invalid rates, misalignment and
-    /// bases outside readable RAM. Pointer destinations are checked at sample time.
+    /// Rejects duplicate IDs, invalid rates, misalignment and bases outside
+    /// readable RAM. An empty layout needs RTT or a CAN observer. Pointer
+    /// destinations are checked at sample time.
     pub fn layout(self, id: TargetId, signals: Vec<MemorySignal>) -> Result<ProbeLayout, Error> {
         self.layout_entries(id, signals.into_iter().map(Into::into).collect())
     }
@@ -725,7 +739,8 @@ impl ProbeMemory {
         id: TargetId,
         signals: Vec<ProbeEntry>,
     ) -> Result<ProbeLayout, Error> {
-        if signals.is_empty() && self.rtt.is_none() {
+        let can = self.shared_can(&signals);
+        if signals.is_empty() && self.rtt.is_none() && can.observers().is_empty() {
             return Err(Error::InvalidMetadata("empty memory layout"));
         }
         let target = Target {
@@ -740,7 +755,10 @@ impl ProbeMemory {
         // Catalog snapshots never hold the link. The managed worker also
         // retains it until teardown so clients cannot close the USB handle.
         let link = Arc::new(Mutex::new(None::<Link>));
-        let identity = signals.iter().find_map(|s| s.identity);
+        let identity = signals
+            .iter()
+            .find_map(|s| s.identity)
+            .or(can.identity().filter(|_| !can.observers().is_empty()));
         if identity.is_some_and(|id| !id.accessible(&self.ram)) {
             return Err(Error::InvalidMetadata(
                 "firmware identity outside accessible RAM",
@@ -756,6 +774,7 @@ impl ProbeMemory {
             signals: Vec::new(),
             chip: self.chip.name.clone(),
             stm32: Arc::default(),
+            can: Arc::new(can),
         }));
         owner.session.append_memory(signals, false)?;
         Ok(ProbeLayout {
@@ -1215,6 +1234,16 @@ impl ProbeEntry {
                 .operations
                 .iter()
                 .all(|op| self.capability.operations.contains(op))
+    }
+
+    /// Whether a write through this entry can change one of these bytes.
+    fn writes_to(&self, range: &std::ops::Range<u64>) -> bool {
+        let value = self.read.address..self.read.address + self.read.ty.width();
+        self.editable()
+            && (crate::can::meets(&value, range)
+                || self
+                    .port
+                    .is_some_and(|p| p.overlaps(range.start, range.end - range.start)))
     }
 
     fn editable(&self) -> bool {

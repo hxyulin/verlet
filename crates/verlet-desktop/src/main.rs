@@ -22,6 +22,7 @@ mod rig;
 mod scope;
 mod session;
 use session::{Session, SessionId};
+mod can;
 mod console;
 mod sharing;
 mod states;
@@ -130,6 +131,7 @@ struct Tab {
     /// The task timeline, once opened. Dropping it ends its capture.
     tasks: Option<tasks::Trace>,
     console: Option<console::Console>,
+    can: can::Inspector,
     tree_focus: FocusHandle,
     details_focus: FocusHandle,
     /// Where the unsearched list of each filter was scrolled, with the row
@@ -157,7 +159,13 @@ impl Tab {
             .document
             .dock
             .set_console(console.is_some(), !work.has_signals());
+        let can = can::Inspector::new(&work.session);
+        work.charts
+            .document
+            .dock
+            .set_can(!can.sources.is_empty(), !work.has_signals());
         let mut tab = Self {
+            can,
             parameters: parameters::Panel::new(&work.session),
             symbols: None,
             show_symbols: false,
@@ -189,9 +197,16 @@ impl Tab {
                 .actions()
                 .iter()
                 .map(ActionKey::of)
-                .find(|key| actions::Entry::from(*key) == actions::Entry::Console)
+                .find(|key| {
+                    actions::Entry::from(*key)
+                        == if tab.can.sources.is_empty() {
+                            actions::Entry::Console
+                        } else {
+                            actions::Entry::Can
+                        }
+                })
         {
-            // A session without signals still has a console.
+            // An observer or a console can be the only source.
             tab.show(&NodeRef::Action(console));
         }
         tab
@@ -307,6 +322,7 @@ struct Desk {
     error: Option<String>,
     search_focus: FocusHandle,
     changes: ScrollHandle,
+    replay_can: ScrollHandle,
     #[cfg(any(feature = "mock", test))]
     demos: bool,
 }
@@ -345,6 +361,7 @@ impl Desk {
             error: None,
             search_focus: FocusHandle::new(),
             changes: ScrollHandle::new(),
+            replay_can: ScrollHandle::new(),
             #[cfg(any(feature = "mock", test))]
             demos: false,
         })
@@ -357,6 +374,7 @@ impl Desk {
             tab.work.settle_trigger();
             if tab.connected && tab.work.session.closed() {
                 tab.connected = false;
+                tab.can.stop();
                 tab.read_task = None;
                 tab.error = Some("Service session closed".into());
             }
@@ -366,6 +384,7 @@ impl Desk {
                 use verlet_core::probe::Health;
                 if !matches!(status.health, Health::Matched | Health::Unavailable) {
                     tab.connected = false;
+                    tab.can.stop();
                     tab.read_task = None;
                 }
             }
@@ -545,6 +564,7 @@ impl Desk {
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
+            tab.can.stop();
             if let Some(console) = &mut tab.console {
                 console.stop();
             }
@@ -624,6 +644,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     desk.sync_parameters();
                     desk.sync_tasks();
                     desk.sync_console();
+                    for tab in &mut desk.tabs {
+                        tab.can.sync(tab.connected);
+                    }
                 });
             }
         })

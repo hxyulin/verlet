@@ -81,7 +81,28 @@ impl Hardware {
             speed: self.speed_khz.map(SwdSpeed::Khz).unwrap_or_default(),
             mode: self.attach.unwrap_or_default(),
             signals,
+            can: Default::default(),
         })
+    }
+
+    /// Everything that an SDK image offers to a shared session.
+    fn sdk_target(
+        &self,
+        target: verlet_core::TargetId,
+        chip: &str,
+        memory: ProbeMemory,
+        signals: Vec<verlet_core::probe::SdkSignal>,
+        index: &ElfIndex,
+    ) -> Result<verlet_daemon::Attach, CliError> {
+        let can = index.can().clone();
+        memory
+            .with_can(can.clone())
+            .sdk_layout(target.clone(), signals.clone())?;
+        let swd = verlet_daemon::Swd {
+            can,
+            ..self.swd(target, chip, signals)?
+        };
+        Ok(verlet_daemon::Attach::Sdk(swd, index.stm32().clone()))
     }
 
     pub(super) fn check_console_options(&self) -> Result<(), CliError> {
@@ -110,23 +131,20 @@ impl Hardware {
         let mut signals = self.signals.clone();
         signals.extend_from_slice(&self.memory);
         if let Some(image) = image {
-            let index = verlet_core::elf::ElfIndex::from_bytes(image)?;
+            let index = ElfIndex::from_bytes(image)?;
             let sdk: Vec<_> = index
                 .firmware()?
                 .iter()
                 .filter_map(|item| item.sdk_signal())
                 .collect();
-            if !sdk.is_empty() {
+            let observed = !index.can().observers().is_empty();
+            if !sdk.is_empty() || (observed && signals.is_empty()) {
                 if !signals.is_empty() {
                     return Err(CliError::Arguments(
                         "SDK signals cannot be mixed with manual layouts",
                     ));
                 }
-                memory.sdk_layout(target.clone(), sdk.clone())?;
-                return Ok(verlet_daemon::Attach::Sdk(
-                    self.swd(target, chip, sdk)?,
-                    index.stm32().clone(),
-                ));
+                return self.sdk_target(target, chip, memory, sdk, &index);
             }
         }
         memory.layout(target.clone(), signals.clone())?;
@@ -436,11 +454,10 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 .iter()
                 .filter_map(|item| item.sdk_signal())
                 .collect::<Vec<_>>();
-            if sdk.is_empty() {
+            if sdk.is_empty() && index.can().observers().is_empty() {
                 return Err(CliError::Arguments("no live SDK declarations in this ELF"));
             }
-            memory.sdk_layout(target.clone(), sdk.clone())?;
-            verlet_daemon::Attach::Sdk(hw.swd(target, chip, sdk)?, index.stm32().clone())
+            hw.sdk_target(target, chip, memory, sdk, &index)?
         } else {
             memory.layout(target.clone(), signals.clone())?;
             verlet_daemon::Attach::Swd(hw.swd(target, chip, signals)?)
@@ -568,6 +585,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Mcp { .. }
         | Command::Replay(_)
         | Command::Rtt(_)
+        | Command::Can(_)
         | Command::Console(_)
         | Command::Trace(_)
         | Command::Probes { .. }

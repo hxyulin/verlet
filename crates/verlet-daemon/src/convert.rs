@@ -13,6 +13,12 @@ pub use verlet_wire::session::{capability, parse_capability, parse_target, readi
 
 use crate::{Error, SessionId, pb};
 
+mod can;
+pub use can::{
+    batch as can_batch, observers as can, parse_batch as parse_can_batch,
+    parse_observers as parse_can, parse_stats as parse_can_stats, stats as can_stats,
+};
+
 pub fn session_ref(id: SessionId) -> pb::SessionRef {
     pb::SessionRef {
         instance: id.instance.to_string(),
@@ -191,6 +197,7 @@ pub fn swd<S>(
         sdk,
         identified: None,
         stm32: None,
+        can: (!s.can.is_empty()).then(|| can(&s.can)),
     }
 }
 
@@ -321,21 +328,20 @@ pub fn parse_signals(signals: Vec<pb::MemorySignal>) -> Result<Vec<MemorySignal>
 
 /// Rebuild the layout from declarations. This opens no device.
 pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
+    let can = parse_can(swd.can.unwrap_or_default())?;
     let mut memory = ProbeMemory::new(&swd.chip)?;
     if let Some(address) = rtt {
         memory = memory.with_rtt(address)?;
     }
     let target = swd.target.parse()?;
-    let layout = if rtt.is_some()
-        && swd.sdk.is_empty()
-        && swd.signals.is_empty()
-        && swd.identified.is_none()
-    {
-        memory.layout(target, vec![])?
-    } else if swd.sdk.is_empty() {
+    let manual = !swd.signals.is_empty() || swd.identified.is_some();
+    // RTT and CAN observers need no signal beside them.
+    let alone = rtt.is_some() || !can.observers().is_empty();
+    memory = memory.with_can(can);
+    let layout = if swd.sdk.is_empty() && (manual || !alone) {
         memory.layout_entries(target, entries(swd.signals, swd.identified)?)?
     } else {
-        if !swd.signals.is_empty() || swd.identified.is_some() {
+        if manual {
             return Err(Error::invalid("cannot combine SDK and manual declarations"));
         }
         memory

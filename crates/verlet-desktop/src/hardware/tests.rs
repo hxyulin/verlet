@@ -1703,3 +1703,149 @@ fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
         );
     });
 }
+
+fn can_desk() -> Desk {
+    use verlet_firmware::can::{CanObserver, Fd, Frame, Id};
+    let mut s = setup();
+    s.probes[0] = format!("1234:5678:can-{}", verlet_daemon::Uuid::new_v4())
+        .parse()
+        .unwrap();
+    let image = Arc::new(
+        Image::indexed(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../verlet-firmware/tests/fixtures/can.elf"),
+        )
+        .unwrap(),
+    );
+    let base = image
+        .index
+        .can()
+        .get(&"chassis.can".parse().unwrap())
+        .unwrap()
+        .address;
+    let ring = CanObserver::<64, 8>::new();
+    for n in 0..32u8 {
+        let id = Id::Standard(0x201 + u16::from(n % 4));
+        let data = [n, 22, 0x89, 0x03, 0x19, n / 8, 0x62, 0x01, 0, 1, 2, 3];
+        let f = if n % 4 == 3 {
+            Frame::fd(
+                id,
+                &data,
+                Fd {
+                    brs: true,
+                    esi: None,
+                },
+            )
+        } else {
+            Frame::classic(id, &data[..8])
+        }
+        .unwrap();
+        ring.record(1_000_000 + u64::from(n) * 250, &f);
+    }
+    let words = ring
+        .simulated_words()
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            (
+                base + i as u64 * 4,
+                w.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        })
+        .collect();
+    s.install(image);
+    let req = s.request(Action::Firmware).unwrap();
+    let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+    let id = desk
+        .runtime
+        .attach_mock_probe(
+            req.layout().unwrap().with_mock_ram(words),
+            req.board.selector.clone(),
+            req.board.speed,
+            req.board.mode,
+        )
+        .unwrap();
+    desk.accept_probe(Pending::local(desk.runtime.clone(), id).unwrap(), req)
+        .unwrap();
+    let tab = desk.active();
+    assert!(tab.work.session.actions().has(Entry::Can));
+    tab.open_entry(Entry::Can);
+    tab.can.select(1);
+    assert!(!tab.can.running());
+    assert_eq!(tab.can.sources[1].id.as_str(), "chassis.can");
+    desk
+}
+
+fn sync_can(desk: &mut Desk, running: bool) {
+    let start = std::time::Instant::now();
+    loop {
+        let can = &mut desk.active().can;
+        can.sync(true);
+        assert_eq!(can.error, None);
+        if can.window.items.len() == 32 && can.running() == running {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(4));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+#[test]
+fn can_inspection_keeps_the_recording_independent_of_filters() {
+    let mut desk = can_desk();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("can.mcap");
+    let tab = desk.active();
+    tab.can.options.filter = "201".into();
+    tab.can
+        .start(tab.work.session.clone(), Some(path.clone()), None);
+    sync_can(&mut desk, true);
+    desk.toggle_can();
+    sync_can(&mut desk, false);
+    let playback = Playback::open(&path).unwrap();
+    let log = playback.recording.observer().unwrap();
+    assert_eq!(log.id.as_str(), "chassis.can");
+    let w = crate::can::Window::at(log, playback.end);
+    assert_eq!(w.items.len(), 32);
+    assert_eq!(w.stats.unwrap().frames, 32);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_can_inspector() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let size = [1180, 780];
+    let mut ui = TestUi::new(&graphics, size, can_desk()).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.click("can-start").unwrap());
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |desk, _| sync_can(desk, true)));
+    crate::tests::frame(&mut ui, "can", size);
+    assert!(ui.click("can-group").unwrap());
+    crate::tests::frame(&mut ui, "can-by-id", size);
+    assert!(ui.click("can-start").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.mcap");
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, _| {
+            sync_can(desk, false);
+            let t = desk.active();
+            t.can
+                .start(t.work.session.clone(), Some(path.clone()), None);
+            sync_can(desk, true);
+            desk.toggle_can();
+            sync_can(desk, false);
+            let mut playback = Playback::open(&path).unwrap();
+            playback.seek(playback.end);
+            desk.media.files.push(playback);
+            desk.media.selected = Some(0);
+        })
+    });
+    crate::tests::frame(&mut ui, "can-replay", size);
+    assert!(ui.click("can-group").unwrap());
+    assert!(ui.read(|d| d.media.files[0].can.grouped));
+}

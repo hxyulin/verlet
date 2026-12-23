@@ -2,6 +2,9 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "can")]
+pub mod can;
+
 use core::panic::PanicInfo;
 
 // Catalog-only: described in the ELF and never bound to storage. These add

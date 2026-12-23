@@ -37,6 +37,10 @@ impl Image {
         Ok(())
     }
 
+    pub fn has_can(&self) -> bool {
+        !self.index.can().observers().is_empty()
+    }
+
     pub fn requires_identity(&self) -> bool {
         self.index.artifact().identity().is_some()
     }
@@ -324,7 +328,14 @@ impl Setup {
                 items.push(item);
             }
         }
-        if items.is_empty() && !matches!(action, Action::Console) {
+        if items.is_empty()
+            && !matches!(action, Action::Console)
+            && !(matches!(action, Action::Firmware)
+                && self
+                    .image
+                    .as_ref()
+                    .is_some_and(|i| !i.index.can().observers().is_empty()))
+        {
             return Err("Select at least one readable field".into());
         }
         let selector = self
@@ -515,7 +526,16 @@ impl Board {
             mode: self.mode,
             speed: self.speed,
             signals,
+            can: Default::default(),
         })
+    }
+
+    /// The CAN observers of the open ELF.
+    fn can(&self) -> verlet_core::can::Observers {
+        self.image
+            .as_ref()
+            .map(|image| image.index.can().clone())
+            .unwrap_or_default()
     }
 
     /// What the open ELF declares about its peripherals.
@@ -560,7 +580,11 @@ impl Board {
                 .iter()
                 .filter_map(|c| c.sdk_signal())
                 .collect();
-            Attach::Sdk(self.swd(signals)?, self.stm32())
+            let swd = verlet_daemon::Swd {
+                can: self.can(),
+                ..self.swd(signals)?
+            };
+            Attach::Sdk(swd, self.stm32())
         } else {
             let (signals, identity) = memory(entries)?;
             let swd = self.swd(signals)?;
@@ -615,14 +639,22 @@ impl Request {
 
     fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
         let chip = &self.board.chip;
+        let firmware = matches!(self.action, Action::Firmware);
         let layout = self
             .board
             .memory()
+            .map(|m| {
+                if firmware {
+                    m.with_can(self.board.can())
+                } else {
+                    m
+                }
+            })
             .and_then(|m| m.layout_entries(chip.parse()?, self.signals()))
             .map_err(|e| e.to_string())?;
         // Only the SDK catalog has the IDs that the image refers to. A raw
         // read can carry the same name for something else.
-        let layout = if matches!(self.action, Action::Firmware) {
+        let layout = if firmware {
             layout.with_stm32(self.board.stm32())
         } else {
             layout

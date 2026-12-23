@@ -26,7 +26,7 @@ tools](serve.md#mcp-session-tools). The [local viewer](serve.md) can watch the s
 | Question | Decision |
 | --- | --- |
 | What the daemon hosts | One `Runtime`, unchanged. Scheduling, sharing, history, gaps, the write reservation and the write journal stay in `verlet-core`. |
-| What crosses the socket | Attach, open, catalog, read, watch, write, journal, console reads and recording jobs. |
+| What crosses the socket | Attach, open, catalog, read, watch, write, journal, console reads, CAN observer reads and recording jobs. |
 | Desktop sharing | **Share all tabs locally** keeps its meaning and stays in the desktop. A session that the desktop attaches is private to it by default. |
 | Without a daemon | Local SWD and offline replay work independently. The CLI and desktop start the daemon for serial connections. The CLI uses the daemon for RTT. The desktop can read RTT directly or through the daemon. |
 | Stream encoding | Length-prefixed Protobuf that reuses the `verlet.v1` messages from the [recording schema](../crates/verlet-wire/recording.proto). |
@@ -342,6 +342,13 @@ queue cannot delay a reply. No queue grows without a bound.
   Rust clients can attach a resolved guarded layout. Its scalar type and
   tag conditions travel together in `GuardedScalar`. The ordinary type
   field stays empty so older daemons reject the declaration.
+- Pass [CAN observers](can.md#frames-recorded-by-firmware) from the ELF
+  in `Swd::can`. The Rust client requests the layouts on the first catalog
+  page. `Session::read_can_stats` reads the counters without advancing a
+  cursor. For frames, start `Session::read_can` with `None` and continue with
+  `Some(batch.next())`. Each client has its own cursor into the probe
+  worker's shared history. The browser gateway excludes the layouts and
+  blocks both operations.
 - `Client::attach_rtt` adds a control block address to an SWD attachment.
   Its separate wire target prevents older daemons from silently ignoring
   the request. The desktop uses the session map to offer the console

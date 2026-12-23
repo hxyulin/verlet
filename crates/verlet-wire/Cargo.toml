@@ -8,6 +8,9 @@ repository.workspace = true
 publish.workspace = true
 description = "Protobuf messages of Verlet recordings and sessions, with their conversions"
 
+[features]
+can = ["verlet-core/can"]
+
 [dependencies]
 verlet-core.workspace = true
 prost.workspace = true

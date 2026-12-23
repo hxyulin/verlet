@@ -28,6 +28,17 @@ The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.
 
+## Record a CAN observer
+
+[CAN observers](can.md#frames-recorded-by-firmware) use a separate MCAP per
+reader. The desktop or CLI writes the file while the owner supplies pages.
+The `/verlet/observer/can` channel uses `verlet.v1.ObserverRecord`. A
+declaration identifies the observer, peripheral, slot count and payload
+budget. It omits RAM addresses. Pages preserve counters, partial payloads,
+unknown flags, firmware restarts and loss reports. A finish record carries
+any capture error. Rust readers use `Recording::any_from_reader` and
+`Recording::observer`. Bus adapter recordings keep their separate format.
+
 ## Record a shared session
 
 With `--session`, `record` starts a background job on the daemon. It returns

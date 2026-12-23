@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "service/can.rs"]
+mod can;
 #[path = "service/mock_profile.rs"]
 mod mock_profile;
 #[cfg(unix)]
@@ -1238,17 +1240,19 @@ impl Drop for Mcp {
     }
 }
 
-const SESSION_TOOLS: [&str; 4] = [
+const SESSION_TOOLS: [&str; 5] = [
     "session_status",
     "session_list_signals",
     "session_read",
     "session_sample",
+    "session_history",
 ];
 
 /// One valid call of each session tool.
-fn session_calls() -> [(&'static str, Value); 4] {
+fn session_calls() -> [(&'static str, Value); 5] {
     [
         ("session_status", json!({})),
+        ("session_history", json!({})),
         ("session_list_signals", json!({})),
         ("session_read", json!({"capabilities":["sim.speed"]})),
         (

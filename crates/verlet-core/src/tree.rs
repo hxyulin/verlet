@@ -61,6 +61,8 @@ impl NodeRef {
 /// and sharing come from the [`SessionAction`] it resolves to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionKey {
+    /// A picker of shared histories of this kind.
+    History(crate::HistoryKind),
     /// RTT up channels. No channel names the channel picker.
     RttUp {
         /// One up channel by index.
@@ -84,6 +86,7 @@ impl ActionKey {
         match action {
             SessionAction::ReadRttUp(_) => Self::RttUp { channel: None },
             SessionAction::ReadSerial { .. } => Self::Serial,
+            SessionAction::ReadHistory { kind, .. } => Self::History(*kind),
             SessionAction::StartTaskTrace(_) => Self::TaskTrace,
             SessionAction::InspectProbe => Self::Probe,
             SessionAction::InspectLink => Self::Link,
@@ -885,6 +888,9 @@ impl Tree {
 
 fn action_path(action: &SessionAction, key: ActionKey) -> String {
     let mut path = format!("{SESSION_GROUP}.{}", action.name());
+    if let ActionKey::History(kind) = key {
+        let _ = write!(path, ".{kind}");
+    }
     if let ActionKey::RttUp {
         channel: Some(channel),
     } = key

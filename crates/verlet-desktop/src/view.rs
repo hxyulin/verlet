@@ -3,6 +3,7 @@ pub(crate) use review::Review;
 mod style;
 pub(crate) use style::themes;
 use style::{ink, trace_ink};
+mod can;
 mod charts;
 mod console;
 mod hardware;
@@ -394,7 +395,7 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
                     .fill_height()
                     .scroll_y()
                     .child(content.min_height(265.)),
-                Panel::Watches | Panel::Console => content,
+                Panel::Watches | Panel::Console | Panel::Can => content,
             }
         } else {
             column()
@@ -726,6 +727,7 @@ impl View for Desk {
                 cx,
                 self.error.as_deref(),
                 &self.changes,
+                &self.replay_can,
             )));
         }
         if let Some(tab) = self.tabs.get(self.current) {
@@ -800,6 +802,7 @@ impl View for Desk {
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
                 Panel::Watches => tab.table(cx),
+                Panel::Can => tab.can_view(cx, actions),
                 Panel::Console => tab.console_view(cx, actions),
             });
             let mut body = grow(column().fill_width()).key(format!("workspace-{}", self.current));

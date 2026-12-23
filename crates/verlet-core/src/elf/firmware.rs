@@ -240,27 +240,30 @@ fn read_operations(names: Vec<String>, cap: &Capability) -> Result<Vec<Operation
     Ok(operations)
 }
 
-/// The exported storage opts in, even when the selected route is raw DWARF.
-/// Require one exact, loadable GNU note. An arbitrary build-id byte string
-/// from a debug file cannot establish which note the initializer copies.
-pub(super) fn identity(file: &object::File<'_>) -> Result<Option<crate::Identity>, Error> {
+/// The address of one word-aligned static of exactly this size in writable,
+/// allocated storage. `None` if the image does not define the symbol.
+pub(super) fn writable_static(
+    file: &object::File<'_>,
+    name: &str,
+    size: u64,
+) -> Result<Option<u64>, ()> {
     use object::{SectionFlags, elf};
     let mut symbols = file
         .symbols()
-        .filter(|s| s.name().ok() == Some(wire::IDENTITY_SYMBOL));
-    let Some(block) = symbols.next() else {
+        .filter(|s| s.name_bytes().ok() == Some(name.as_bytes()));
+    let Some(symbol) = symbols.next() else {
         return Ok(None);
     };
-    let invalid = || Error::Malformed("invalid firmware identity block");
-    let address = block.address();
-    let size = (wire::IDENTITY_WORDS * 4) as u64;
-    let section = file.section_by_index(block.section_index().ok_or_else(invalid)?)?;
+    let address = symbol.address();
+    let section = file
+        .section_by_index(symbol.section_index().ok_or(())?)
+        .map_err(drop)?;
     if symbols.next().is_some()
         || !file.is_little_endian()
         || file.is_64()
         || file.kind() != object::ObjectKind::Executable
-        || block.kind() != object::SymbolKind::Data
-        || block.size() != size
+        || symbol.kind() != object::SymbolKind::Data
+        || symbol.size() != size
         || !address.is_multiple_of(4)
         || address > (1u64 << 32) - size
         || address < section.address()
@@ -268,8 +271,22 @@ pub(super) fn identity(file: &object::File<'_>) -> Result<Option<crate::Identity
         || !matches!(section.flags(), SectionFlags::Elf {sh_flags,sh_type:elf::SHT_PROGBITS|elf::SHT_NOBITS}
             if sh_flags.contains(elf::SHF_ALLOC | elf::SHF_WRITE) && !sh_flags.contains(elf::SHF_TLS))
     {
-        return Err(invalid());
+        return Err(());
     }
+    Ok(Some(address))
+}
+
+/// The exported storage opts in, even when the selected route is raw DWARF.
+/// Require one exact, loadable GNU note. An arbitrary build-id byte string
+/// from a debug file cannot establish which note the initializer copies.
+pub(super) fn identity(file: &object::File<'_>) -> Result<Option<crate::Identity>, Error> {
+    use object::{SectionFlags, elf};
+    let size = (wire::IDENTITY_WORDS * 4) as u64;
+    let Some(address) = writable_static(file, wire::IDENTITY_SYMBOL, size)
+        .map_err(|()| Error::Malformed("invalid firmware identity block"))?
+    else {
+        return Ok(None);
+    };
     let invalid = || Error::Malformed("expected one loadable GNU SHA-1 build ID");
     let mut notes = file
         .sections()

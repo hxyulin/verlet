@@ -601,6 +601,7 @@ fn swd(probe: &str, chip: &str) -> Attach {
                 max_rate_hz: None,
             },
         ],
+        can: Default::default(),
     })
 }
 
@@ -1094,6 +1095,7 @@ fn sdk_layout_rejects_invalid_wire_routes_before_attach() {
                     speed: SwdSpeed::Auto,
                     mode: AttachMode::MemAp,
                     signals: vec![signal],
+                    can: Default::default(),
                 },
                 Default::default(),
             ),
@@ -1188,6 +1190,7 @@ fn declared_peripherals_match_a_local_session_and_never_fail_an_attach() {
             speed: SwdSpeed::Auto,
             mode: AttachMode::MemAp,
             signals: signals.clone(),
+            can: Default::default(),
         };
         let layout = ProbeMemory::new(&swd.chip)
             .unwrap()
@@ -1250,6 +1253,8 @@ fn declared_peripherals_match_a_local_session_and_never_fail_an_attach() {
     assert!(mock.chip().is_none() && mock.stm32().is_none());
 }
 
+#[path = "daemon/can.rs"]
+mod can;
 #[path = "daemon/mock_profiles.rs"]
 mod mock_profiles;
 #[path = "daemon/operations.rs"]

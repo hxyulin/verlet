@@ -297,6 +297,11 @@ impl Replay {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(bytes: &[u8]) -> Result<Replay, String> {
         let file = Recording::any_from_reader(bytes).map_err(|e| e.to_string())?;
+        if file.observer().is_some() && file.streams().is_empty() && file.trace().is_none() {
+            return Err(
+                "Open CAN observer recordings in Verlet Desktop or with verlet replay".into(),
+            );
+        }
         let lanes = file.trace().map(|trace| Arc::new(Lanes::of(trace)));
         let tracks = Tracks::new(Arc::new(file))?;
         if tracks.tracks.is_empty() && lanes.is_none() {

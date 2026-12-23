@@ -98,6 +98,58 @@ cargo build --release --locked --features can --bin h723-can
 The [CAN observer guide](../../../../docs/can-observer.md#embassy-on-an-stm32h723)
 explains the counters and what the HAL does not report.
 
+## DM-MC02 Classic CAN bench
+
+Use [the active image](src/can/bench.rs) only on an isolated CAN1 cable with
+a Damiao USB2FDCAN set to Classic CAN at 1 Mbit/s. Power the DM-MC02 from
+its own supply or USB. The SWD probe alone cannot power the transceiver.
+Check the [bench wiring](../../../../docs/bench.md#wire-once) first.
+The controller participates in ACK and error handling from boot. It sends
+no application frames until a checked SWD write starts a run.
+
+Build here. On the USB host, install the [Damiao helper](../../../../tools/damiao/README.md)
+and set `probe` and `adapter` to the full selectors from `verlet probes` and
+`verlet can adapters`. Keep the exact flashed ELF with the board.
+
+```sh
+cargo build --release --locked --features can --bin dm-mc02-can
+elf=target/thumbv7em-none-eabihf/release/dm-mc02-can
+verlet board flash --chip STM32H723VG --probe "$probe" --elf "$elf" --dry-run
+```
+
+This replaces code at the boot address. Back up every affected sector,
+review the plan and replace `--dry-run` with `--yes` once to provision the board.
+The [runner](bench.py) uses Python 3 and Verlet on the USB host. It verifies
+the image, waits for receiver readiness, requests one run, checks the board's
+send count and matches the live frames against the pattern and MCAP replay.
+It closes its session on exit. Use a new output path for each run.
+
+```sh
+python3 bench.py --elf "$elf" --probe "$probe" --adapter "$adapter" --output challenge.mcap
+# After the challenge passes, check both ID widths and all classic lengths.
+python3 bench.py --elf "$elf" --probe "$probe" --adapter "$adapter" --output sweep.mcap --sweep
+```
+
+Each run starts with standard ID `0x5a1`, ASCII `VLT1` and a little-endian
+32-bit run ID. The sweep adds 18 frames at least 20 ms apart. It uses
+the same numeric ID, standard then extended, lengths 0 through 8 each.
+For zero-based sweep index `i`, take the run ID followed by `VLT1`, XOR
+the first byte with `i`, then truncate to the requested length.
+
+| SWD field | Meaning |
+| --- | --- |
+| `bench.run_id` | Write a larger whole number from 1 through 16,777,215. A checked write confirms the parameter change. Check completion separately. |
+| `bench.sweep` | Write 1 before the run to append the sweep. The board samples the setting once at the start. The runner restores 0. |
+| `bench.ticks`, `bench.active` | 1 kHz heartbeat and whether a run is in progress |
+| `bench.tx`, `bench.completed` | Controller-confirmed frame count and last completed run ID |
+| `bench.failed`, `bench.rejected` | Last failed run ID and count of fractional, stale or busy requests |
+
+A failed send stops the run. Automatic retransmission and bus-off recovery
+are disabled. The board requests cancellation if a transmission is still
+pending after 10 ms. The receiver retains the same `chassis.can` history
+as the passive image. The Damiao helper only receives data, so this test
+covers board-to-adapter traffic.
+
 ## Host test
 
 The receive wrapper and the CAN adapter run on the host against scripted results.

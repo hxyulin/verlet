@@ -1,7 +1,9 @@
 # Hardware bench plan
 
-The [Damiao receiver](can.md#damiao-usb2fdcan) is available. The hardware
-runner and combined DM-MC02 image still need implementation.
+The [DM-MC02 Classic CAN bench](../crates/verlet-embassy/examples/h723-usart/README.md#dm-mc02-classic-can-bench)
+tests the board transmitter, [Damiao receiver](can.md#damiao-usb2fdcan)
+and MCAP replay. Adapter transmission, CAN FD and the combined UART image
+remain planned.
 Start with the DM-MC02, its SWD probe and the Damiao adapter on CAN1.
 The other board and UART cable add independent tests. Keep the CAN cable in place throughout the routine suite.
 
@@ -62,14 +64,19 @@ before enabling a channel. Never change adapter firmware as part of a test.
 
 The [helper](../tools/damiao/README.md) verified device selection, firmware
 and timing on Metis with firmware `app v1.0.0.5`. The adapter reported Classic
-CAN at 1 Mbit/s. Capture enabled and disabled the receiver on a quiet bus.
-The callback burst test covers FD, echoes and loss in software. Check the
-direction flag, FD lengths and frame contents against real traffic next.
-Keep transmission in a separate finite bench routine.
+CAN at 1 Mbit/s. With the DM-MC02 on CAN1, the one-frame challenge and
+19-frame sweep matched the controller count and MCAP replay. The adapter
+classified all 20 frames as RX, including both ID widths and lengths 0–8.
+It reported no echoes, errors or drops. FD, TX echoes and overload still
+have only software coverage.
 
-The first hardware milestone is a single round trip. Use a DM-only CAN
-fixture before integrating the other tasks. Arm the board over SWD to send
-one eight-byte challenge. The adapter must receive it and return the same
+A failed first challenge on this bench produced zero completed sends and
+zero received frames. The controller cancelled the request and the board
+returned to idle. Check board power and wiring before retrying. The runner
+reads FDCAN1.PSR after a failed send, which clears its last error code.
+
+The next milestone is a single round trip. Extend the board's eight-byte
+challenge with a bounded reply from the adapter. It must return the same
 bytes on a different ID. Check the response in `chassis.can` through SWD.
 Use a new challenge on every run so an old capture cannot pass. This tests
 both directions without depending on the UART driver, UI or a motor.

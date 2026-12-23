@@ -85,3 +85,47 @@ fn a_frame_without_a_valid_format_reaches_the_application_uncounted() {
     };
     assert_eq!(flags(bad_id), None);
 }
+
+#[path = "../examples/h723-usart/src/can/pattern.rs"]
+mod pattern;
+
+#[test]
+fn bench_is_idle_until_a_fresh_whole_run_and_never_retries() {
+    let mut runs = pattern::Runs::default();
+    assert_eq!(pattern::ID, 0x5a1);
+    for value in [0.0, -1.0, 1.5, f32::NAN, 16777216.0] {
+        assert!(!runs.arm(value, true));
+        assert!(runs.current().is_none());
+    }
+    assert!(runs.arm(0x123456 as f32, false));
+    assert_eq!(runs.current(), Some((false, *b"VLT1\x56\x34\x12\0", 8)));
+    assert_eq!(runs.sent(), Some(0x123456));
+    assert!(runs.current().is_none());
+    assert!(!runs.arm(0x123456 as f32, true));
+    assert!(!runs.arm(1.0, false));
+    assert!(runs.arm(16777215.0, true));
+    assert_eq!(runs.abort(), 16777215);
+    assert!(runs.current().is_none());
+    assert!(!runs.arm(16777215.0, false));
+}
+
+#[test]
+fn bench_sweep_counts_only_confirmations_and_consumes_busy_requests() {
+    let mut runs = pattern::Runs::default();
+    assert!(runs.arm(1.0, true));
+    assert_eq!(runs.sent(), None);
+    assert!(!runs.arm(2.0, false));
+    for n in 0..18u8 {
+        let (extended, bytes, len) = runs.current().unwrap();
+        assert_eq!(extended, n >= 9);
+        assert_eq!(len, usize::from(n % 9));
+        assert_eq!(bytes, [n ^ 1, 0, 0, 0, b'V', b'L', b'T', b'1']);
+        assert_eq!(runs.sent(), (n == 17).then_some(1));
+    }
+    assert!(runs.current().is_none());
+    assert!(!runs.arm(2.0, false));
+    assert!(runs.arm(3.0, true));
+    assert_eq!(runs.sent(), None);
+    assert_eq!(runs.abort(), 3);
+    assert!(runs.current().is_none());
+}

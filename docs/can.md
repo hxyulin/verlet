@@ -86,8 +86,10 @@ The host finds these observers in the ELF and reads them over SWD, so this
 needs no CAN adapter. It shows what one controller accepted and not
 everything on the bus. The host never writes to an observer.
 
-This has been tested against the firmware's own writer in simulated RAM and
-against linked images. It has not run on a board.
+The [DM-MC02 bench](bench.md) exposed the observer and its idle counters
+over SWD. Reading incoming frames from this observer still has simulated
+RAM and linked-image coverage only. The physical test sent frames in the
+opposite direction, from the board to the Damiao receiver.
 
 ```sh
 verlet --chip STM32H723VG --probe <selector> --elf app.elf attach

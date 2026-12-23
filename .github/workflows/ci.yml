@@ -81,7 +81,16 @@ jobs:
         run: |
           cargo fmt --check
           cargo build --release --locked
-          cargo build --release --locked --features can --bin h723-can
+          cargo build --release --locked --features can --bin h723-can --bin dm-mc02-can
+      - name: Check the DM-MC02 CAN bench controls
+        if: runner.os == 'Linux'
+        run: |
+          elf=crates/verlet-embassy/examples/h723-usart/target/thumbv7em-none-eabihf/release/dm-mc02-can
+          cargo run --locked -p verlet-cli -- --chip STM32H723VG --elf "$elf" capabilities --check --json > "$RUNNER_TEMP/dm-can.json"
+          jq -e '
+            (map(select(any(.bindings[]; .operation == "write" and .status == "available")) | .id) | sort) == ["bench.run_id", "bench.sweep"] and
+            (map(.id) | contains(["bench.completed", "bench.failed", "bench.tx", "chassis.can_rx.frames"]))
+          ' "$RUNNER_TEMP/dm-can.json"
       - name: Check the CAN observer and its counters in the H723 release ELF
         if: runner.os == 'Linux'
         run: cargo test --locked -p verlet-firmware --features can --test can -- --include-ignored

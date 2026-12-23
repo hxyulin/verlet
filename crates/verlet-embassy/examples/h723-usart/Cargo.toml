@@ -19,10 +19,17 @@ required-features = ["can"]
 test = false
 bench = false
 
+[[bin]]
+name = "dm-mc02-can"
+path = "src/can/bench.rs"
+required-features = ["can"]
+test = false
+bench = false
+
 [features]
 # Profiles both tasks. Without it the image holds no profiling code.
 profile = ["embassy-executor/trace", "verlet-embassy/trace"]
-# Builds `h723-can`. The HAL does not report a lost message, so that image
+# Builds both CAN images. The HAL does not report a lost message, so that image
 # reads the controller's own flag through `unstable-pac`.
 can = ["dep:embassy-sync", "dep:embedded-can", "embassy-stm32/unstable-pac", "verlet-firmware/can"]
 

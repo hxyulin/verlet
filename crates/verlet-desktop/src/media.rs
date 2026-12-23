@@ -283,6 +283,14 @@ pub struct Playback {
     /// The timeline of the file's task trace.
     pub tasks: Option<Tasks>,
     pub can: crate::can::Options,
+    pub captures: Captures,
+}
+
+/// How replay shows the recorded core captures.
+pub struct Captures {
+    pub show: bool,
+    /// A chosen entry. Otherwise the panel follows the playhead.
+    selected: Option<usize>,
 }
 
 /// The task trace of a recording and whether its timeline is on screen.
@@ -393,6 +401,10 @@ impl Playback {
             started: None,
             tasks: lanes.map(Tasks::new),
             can: Default::default(),
+            captures: Captures {
+                show: true,
+                selected: None,
+            },
         };
         playback.charts =
             Charts::new((0..playback.tracks.len().min(2)).map(|i| playback.source(i)));
@@ -412,6 +424,23 @@ impl Playback {
     /// Target time of the newest task event recorded by `pos`.
     pub fn task_time(&self, pos: u64) -> Option<u64> {
         verlet_ui::tasks::playhead(self.recording.trace()?, pos)
+    }
+
+    /// The chosen core capture, or the newest one recorded by `pos`.
+    pub fn capture_at(&self, pos: u64) -> Option<usize> {
+        self.captures.selected.or_else(|| {
+            let all = self.recording.diagnostics();
+            all.partition_point(|d| d.elapsed_us <= pos).checked_sub(1)
+        })
+    }
+
+    /// Pause where the recorder received this core capture.
+    pub fn select_capture(&mut self, i: usize) {
+        if let Some(us) = self.recording.diagnostics().get(i).map(|d| d.elapsed_us) {
+            self.seek(us);
+            // Two captures can share one recorder time.
+            self.captures.selected = Some(i);
+        }
     }
 
     pub fn release_hidden(&self) {
@@ -440,6 +469,7 @@ impl Playback {
         self.charts.selection = None;
         self.charts.cursor = None;
         self.charts.pinned = None;
+        self.captures.selected = None;
         self.anchor = us.min(self.recording.duration_us());
         self.started = None;
     }

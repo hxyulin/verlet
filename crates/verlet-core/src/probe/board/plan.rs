@@ -11,6 +11,9 @@ use probe_rs_target::{MemoryRange as _, MemoryRegion, NvmRegion, RawFlashAlgorit
 
 use super::{BoardError, chain};
 
+/// Small enough to leave a live session room for its polls.
+const COMPARE_BYTES: usize = 1024;
+
 /// A flash sector that the plan erases completely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sector {
@@ -64,7 +67,27 @@ fn image(reason: impl Into<String>) -> BoardError {
 
 impl FlashPlan {
     pub(super) fn new(chip: &Target, elf: &[u8]) -> Result<Self, BoardError> {
-        let data = segments(elf)?;
+        Self::from_segments(chip, segments(elf)?)
+    }
+
+    pub(super) fn from_segments(
+        chip: &Target,
+        mut data: Vec<(u64, Vec<u8>)>,
+    ) -> Result<Self, BoardError> {
+        data.retain(|(_, bytes)| !bytes.is_empty());
+        if data.is_empty() {
+            return Err(image("it has no loadable data"));
+        }
+        data.sort_by_key(|(address, _)| *address);
+        if data
+            .windows(2)
+            .any(|pair| pair[0].0.saturating_add(pair[0].1.len() as u64) > pair[1].0)
+            || data
+                .last()
+                .is_some_and(|(a, b)| a.checked_add(b.len() as u64).is_none())
+        {
+            return Err(image("its segments overlap"));
+        }
         let flash: Vec<_> = chip
             .memory_map
             .iter()
@@ -209,8 +232,44 @@ impl FlashPlan {
         &self.warnings
     }
 
-    pub(super) fn data(&self) -> &[(u64, Vec<u8>)] {
+    /// The image bytes by address, in ascending order.
+    pub fn data(&self) -> &[(u64, Vec<u8>)] {
         &self.data
+    }
+
+    /// Compare the image with flash that `read` copies. Returns the bytes
+    /// compared.
+    ///
+    /// # Errors
+    /// Reports the first differing byte and any failure of `read`.
+    pub fn verify_with<E: From<BoardError>>(
+        &self,
+        mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
+    ) -> Result<u64, E> {
+        for (start, bytes) in &self.data {
+            for (offset, expected) in (0..)
+                .step_by(COMPARE_BYTES)
+                .zip(bytes.chunks(COMPARE_BYTES))
+            {
+                let address = start + offset;
+                let found = read(address, expected.len())?;
+                if found.len() != expected.len() {
+                    return Err(
+                        BoardError::Access("flash read returned too few bytes".into()).into(),
+                    );
+                }
+                let differs = expected.iter().zip(&found).position(|(a, b)| a != b);
+                if let Some(at) = differs {
+                    return Err(BoardError::Mismatch {
+                        address: address + at as u64,
+                        expected: expected[at],
+                        found: found[at],
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok(self.image_bytes())
     }
 
     pub(super) fn loader(&self, chip: &Target) -> Result<FlashLoader, FlashError> {
@@ -284,16 +343,6 @@ fn segments(elf: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, BoardError> {
             continue;
         }
         data.push((header.p_paddr(endian).into(), bytes.to_vec()));
-    }
-    if data.is_empty() {
-        return Err(image("it has no loadable data"));
-    }
-    data.sort_by_key(|(address, _)| *address);
-    if data
-        .windows(2)
-        .any(|pair| pair[0].0 + pair[0].1.len() as u64 > pair[1].0)
-    {
-        return Err(image("its segments overlap"));
     }
     Ok(data)
 }

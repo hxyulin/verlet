@@ -60,7 +60,7 @@ fn cancelling_a_review_discards_the_operation() {
     s.tools.phase = Phase::Review(Plan {
         summary: String::new(),
         effect: String::new(),
-        execute: Box::new(|_| panic!("no user confirmation")),
+        execute: Box::new(|_, _| panic!("no user confirmation")),
     });
     assert!(s.board_request().is_err());
     s.tools.phase = Phase::Edit;
@@ -120,7 +120,7 @@ fn native_board_review_runs_only_the_confirmed_action() {
             assert!(plan.summary.contains("0x08000000") && plan.summary.contains("Erase   131072"));
             assert!(plan.effect.contains("bootloader"));
             // Never let a UI test touch USB, even on a bench with a probe.
-            plan.execute = Box::new(|progress| {
+            plan.execute = Box::new(|progress, _| {
                 progress("Working".into());
                 Ok("Verified".into())
             });
@@ -263,4 +263,127 @@ fn native_mock_board_reviews_and_executes_without_a_probe() {
     assert!(ui.click("board-demo").unwrap());
     finish(&mut ui);
     assert!(ui.read(|d| d.setup.as_ref().unwrap().tools.tool == Tool::Backtrace));
+}
+
+#[test]
+fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
+    let runtime = Arc::new(verlet_core::Runtime::new());
+    let mut desk = Desk::new(
+        runtime.clone(),
+        crate::reader::Pump::new(|| true).unwrap(),
+        None,
+    )
+    .unwrap();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/mock/h723.toml");
+    let mut work = crate::mock_profile::attach(&runtime, &path).unwrap();
+    let at = verlet_core::tree::NodeRef::capability("motor.speed".parse().unwrap());
+    let i = work.ensure_signal(&at).unwrap();
+    work.watch(i, verlet_core::WatchOptions::new(100), true, &desk.pump)
+        .unwrap();
+    let Session::Local(session) = &work.session else {
+        unreachable!()
+    };
+    let mut journal = session.diagnostics();
+    desk.add_tab(crate::Tab::from_workspace(work));
+    desk.open_session_board();
+    let setup = desk.setup.as_mut().unwrap();
+    assert!(setup.tools.simulated() && setup.probes.is_empty());
+    assert!(
+        setup
+            .board_request()
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .summary
+            .contains("Simulated")
+    );
+    assert!(journal.poll().is_none());
+
+    let folder = tempfile::tempdir().unwrap();
+    desk.media.job =
+        Some(crate::media::Job::start(&desk.tabs[0], folder.path().join("live.mcap")).unwrap());
+    for tool in [Tool::Flash, Tool::Reset, Tool::ResetHalt] {
+        desk.setup.as_mut().unwrap().tools.tool = tool;
+        assert!(
+            desk.validate_live_action()
+                .unwrap_err()
+                .contains("recording")
+        );
+    }
+    desk.setup.as_mut().unwrap().tools.tool = Tool::Backtrace;
+    desk.validate_live_action().unwrap();
+    let mut job = desk.media.job.take().unwrap();
+    job.stop();
+    job.join().unwrap();
+
+    let s = desk.setup.as_mut().unwrap();
+    for (tool, expected) in [
+        (Tool::Backtrace, "divide"),
+        (Tool::Faults, "DIVBYZERO"),
+        (Tool::Memory, "24000FC8"),
+        (Tool::Register, "0x0000000D"),
+        (Tool::ResetHalt, "Halted"),
+        (Tool::Inspect, "Already halted"),
+        (Tool::Run, "Running"),
+        (Tool::Flash, "Flashed and verified"),
+        (Tool::Verify, "Verified"),
+    ] {
+        s.tools.tool = tool;
+        let plan = s.board_request().unwrap().prepare().unwrap();
+        let mut ended = false;
+        let text = (plan.execute)(&mut |_| {}, &mut ended).unwrap();
+        assert!(!ended && text.contains(expected), "{tool:?}: {text}");
+        assert_eq!(
+            journal.poll().is_some(),
+            matches!(tool, Tool::Backtrace | Tool::Faults | Tool::Inspect)
+        );
+        assert!(journal.poll().is_none());
+    }
+    crate::tests::until(&mut desk, |w| w.rows[0].live.total > 0);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
+    use crate::tests::{finish, frame};
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = Desk::new(
+        Arc::new(verlet_core::Runtime::new()),
+        crate::reader::Pump::new(|| true).unwrap(),
+        None,
+    )
+    .unwrap();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/mock/h723.toml");
+    let work = crate::mock_profile::attach(&desk.runtime, &path).unwrap();
+    let id = work.id;
+    desk.add_tab(crate::Tab::from_workspace(work));
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.click("live-board-tools").unwrap());
+    frame(&mut ui, "live-board", size);
+    assert!(ui.element("transport-swd").unwrap().is_none());
+    assert!(ui.element("board-demo").unwrap().is_none());
+    assert!(ui.click("board-review").unwrap());
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert!(ui.click("board-confirm").unwrap());
+    finish(&mut ui);
+    frame(&mut ui, "live-trace", size);
+    ui.read(|desk| {
+        let s = &desk.setup.as_ref().unwrap().tools;
+        assert_eq!(s.live.as_ref().unwrap().id(), Some(id));
+        assert!(matches!(&s.phase,Phase::Finished(Ok(text)) if text.contains("divide")));
+    });
+    assert!(ui.click("board-close").unwrap());
+    assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected && d.tabs[0].work.id == id));
 }

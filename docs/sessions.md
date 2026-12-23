@@ -42,10 +42,25 @@ same selector fails while it is busy. Runtime clients share either kind of
 attachment by opening its session ID. The managed probe worker holds the
 reservation until it has released the interface. [Board control](board-control.md)
 and [debug inspection](debug-inspection.md) acquire the same reservation
-for a single operation. They report `probe_busy` while a session owns it.
+for a single operation on a free probe. They report `probe_busy` while a session owns it.
 This includes other Verlet processes running as the same user with the
 new probe lock. Stop older versions and other debuggers separately.
 After changing firmware, open a fresh session and rediscover its catalog.
+
+### Board tools on an open session
+
+`Session::board` runs the same operations on the session's own probe. Each
+request is an exclusive turn on the probe worker, so it never opens a second
+connection. Due polls run between turns.
+
+A reset, a run after `reset-halt` and a flash start a new boot. On a physical
+board the worker then disconnects every client first. It keeps the reservation
+until the operation is finished, so no other process can take the probe in
+between. The caller gets its result after the probe is free. A simulated board
+stays connected.
+
+In the daemon, every client with a handle can inspect. A change needs the
+right to detach the session, and none starts while the session is being recorded.
 
 ## What crosses the boundary
 

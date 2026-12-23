@@ -55,6 +55,34 @@ impl Image {
         self.index.firmware().map_err(|e| e.to_string())
     }
 
+    fn sdk_items(&self) -> Result<Vec<Item>, String> {
+        let mut items = Vec::new();
+        for cap in self.firmware()? {
+            let Some(entry) = cap.probe_entry() else {
+                continue;
+            };
+            let origin = self.sdk_declaration("app".into(), cap)?;
+            let unit = cap
+                .declaration()
+                .operations
+                .iter()
+                .find_map(|s| s.output())
+                .and_then(|d| d.unit.clone());
+            let id = &cap.declaration().id;
+            if items.iter().any(|other: &Item| conflict(&other.id, id)) {
+                return Err(format!("Conflicting SDK path {id}"));
+            }
+            items.push(Item {
+                id: id.clone(),
+                unit,
+                entry,
+                origin,
+                rate: DEFAULT_POLL_HZ,
+            });
+        }
+        Ok(items)
+    }
+
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
         let bytes = verlet_core::elf::read_image(&path).map_err(|e| e.to_string())?;
         let index = Arc::new(ElfIndex::from_bytes(&bytes).map_err(|e| e.to_string())?);
@@ -273,29 +301,7 @@ impl Setup {
             }
         } else if matches!(action, Action::Firmware) {
             let image = self.image.as_ref().ok_or("Open an ELF first")?;
-            for cap in image.firmware()? {
-                let Some(entry) = cap.probe_entry() else {
-                    continue;
-                };
-                let origin = image.sdk_declaration("app".into(), cap)?;
-                let unit = cap
-                    .declaration()
-                    .operations
-                    .iter()
-                    .find_map(|s| s.output())
-                    .and_then(|d| d.unit.clone());
-                let id = &cap.declaration().id;
-                if items.iter().any(|other: &Item| conflict(&other.id, id)) {
-                    return Err(format!("Conflicting SDK path {id}"));
-                }
-                items.push(Item {
-                    id: id.clone(),
-                    unit,
-                    entry,
-                    origin,
-                    rate: DEFAULT_POLL_HZ,
-                });
-            }
+            items = image.sdk_items()?;
         } else if self.manual {
             let read = MemoryRead::at(parse_address(&self.address)?, self.ty);
             items.push(Item::new(

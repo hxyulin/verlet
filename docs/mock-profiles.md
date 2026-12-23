@@ -33,8 +33,8 @@ The STM32H723VG starts in a HardFault handler. Choose **Backtrace → Review →
 Backtrace** to follow the saved exception frame to a division by zero in
 `unwind.c`. **Read memory** starts at the stack pointer. **Read register**
 starts at `USART1.CR1`. Unspecified RAM and peripheral registers read as zero.
-The board models flash and debug registers. It does not execute instructions,
-model peripheral side effects or drive a watch session.
+The board models flash and debug registers. It does not execute instructions
+or model peripheral side effects.
 
 Use **Back** to keep the same board between actions. **Reset & halt** clears
 the fault and stops at the reset vector. **Run** releases the core. **Open
@@ -46,6 +46,7 @@ Each CLI command starts with a fresh copy. A profile with
 `target.chip = "STM32H723VG"` can replace `--mock` here. The profile selects
 the chip only. Its signal generators do not populate debug memory.
 Do not pass a probe or SWD options. JSON results include `"mock": true`.
+An [attached profile](#use-a-board-that-outlives-the-command) keeps its board.
 
 ```sh
 verlet --mock inspect fault
@@ -57,6 +58,25 @@ verlet --mock board flash --dry-run
 verlet --mock board flash --yes --halt
 verlet --mock board verify
 ```
+
+### Use a board that outlives the command
+
+A session attached from a profile with that chip has one simulated board, which
+all its clients share. It lasts until the session is detached.
+
+```sh
+session=$(verlet --mock-profile docs/examples/mock/h723.toml attach)
+verlet inspect backtrace --session "$session" --halt
+verlet board reset-halt --session "$session" --yes
+verlet inspect core --session "$session"
+verlet board run --session "$session" --yes
+verlet detach "$session"
+```
+
+The signals keep running throughout, because the board and the generators do
+not affect each other. A reset or flash happens in place and never closes the
+session. Without `--elf`, a simulated board uses the bundled image. It never
+reaches a real probe.
 
 ## Write a profile
 
@@ -184,8 +204,9 @@ signals of the profile, with the rules that apply to the
 The same links appear in the CLI, in a shared session and in the Peripherals
 branch of the desktop Browser.
 
-The transport stays virtual. A chip name gives no probe, memory or register
-access, and the registers have no simulated contents. A link that names a
+The transport stays virtual. The chip name STM32H723VG also gives the session a
+[simulated board](#use-a-board-that-outlives-the-command). Another chip name
+gives no memory or register access. A link that names a
 missing signal or has the wrong type stops the profile from loading. An
 instance that the chip lacks is reported by `capabilities --check` and in the
 Browser.

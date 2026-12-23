@@ -27,10 +27,13 @@ use super::{
     link::{Lease, Link},
 };
 
+pub use crate::diagnostic::{
+    Backtrace, CoreRegisters, End, Exception, FaultCause, FaultReport, Frame, Function, ImageMatch,
+    MAX_FRAMES, RawRegister, Stop, Via,
+};
 #[cfg(feature = "elf")]
-pub use backtrace::{Backtrace, DebugImage, End, Frame, Function, ImageMatch, MAX_FRAMES, Via};
-pub use core::{CoreRegisters, CoreSnapshot, StackWindow, Stop};
-pub use fault::{Exception, FaultCause, FaultReport, RawRegister};
+pub use backtrace::DebugImage;
+pub use core::{CoreSnapshot, StackWindow};
 
 /// Longest range that one [`Inspector::read_memory`] accepts.
 pub const MAX_MEMORY_BYTES: usize = 64 * 1024;
@@ -229,33 +232,79 @@ fn copy(memory: &mut dyn Memory, address: u64, length: usize) -> Result<Vec<u8>,
     Ok(bytes.skip(skip).take(length).collect())
 }
 
-fn read_memory(
-    memory: &mut dyn Memory,
-    regions: &Regions,
-    address: u64,
-    length: usize,
-) -> Result<Vec<u8>, Error> {
-    if !(1..=MAX_MEMORY_BYTES).contains(&length) {
-        return Err(Error::TooLong(MAX_MEMORY_BYTES));
-    }
-    if !regions.readable(address, length) {
-        return Err(Error::OutsideMemory { address, length });
-    }
-    Ok(copy(memory, address, length)?)
-}
-
-fn read_register(
-    memory: &mut dyn Memory,
+pub(super) fn read_register(
+    device: &mut dyn MemoryDevice,
     address: u64,
     width: RegisterWidth,
 ) -> Result<u32, Error> {
     if !address.is_multiple_of(width.bytes()) || !REGISTERS.iter().any(|r| r.contains(&address)) {
         return Err(Error::InvalidRegister(address));
     }
+    let mut memory = device.open()?;
     Ok(match width {
         RegisterWidth::Word => memory.read_word(address)?,
         _ => memory.read_narrow(address, width)?,
     })
+}
+
+/// What inspection needs to know about a chip. A live session keeps one beside
+/// its catalog.
+#[derive(Debug, Clone)]
+pub(super) struct Layout {
+    regions: Regions,
+    core: CoreType,
+}
+
+impl Layout {
+    pub(super) fn new(chip: &probe_rs::config::Target) -> Self {
+        Self {
+            regions: Regions::new(chip),
+            core: chip.cores[0].core_type,
+        }
+    }
+
+    /// The checks of [`Inspector::read_memory`], before any transfer.
+    pub(super) fn check_range(&self, address: u64, length: usize) -> Result<(), Error> {
+        if !(1..=MAX_MEMORY_BYTES).contains(&length) {
+            return Err(Error::TooLong(MAX_MEMORY_BYTES));
+        }
+        if !self.regions.readable(address, length) {
+            return Err(Error::OutsideMemory { address, length });
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_memory(
+        &self,
+        device: &mut dyn MemoryDevice,
+        address: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, Error> {
+        self.check_range(address, length)?;
+        Ok(copy(&mut *device.open()?, address, length)?)
+    }
+
+    pub(super) fn faults(&self, device: &mut dyn MemoryDevice) -> Result<FaultReport, Error> {
+        Ok(fault::read(&mut *device.open()?, self.core)?)
+    }
+
+    pub(super) fn capture(
+        &self,
+        device: &mut dyn MemoryDevice,
+        halt: Halt,
+        stack_bytes: usize,
+    ) -> Result<CoreSnapshot, Error> {
+        core::capture(device, &self.regions, self.core, halt, stack_bytes)
+    }
+
+    #[cfg(feature = "elf")]
+    pub(super) fn check_image(
+        &self,
+        image: &DebugImage,
+        read: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
+    ) -> Result<ImageMatch, Error> {
+        image.compare(&self.regions, read)
+    }
 }
 
 /// Exclusive, read-only access to one core. Dropping it releases the probe.
@@ -264,15 +313,14 @@ fn read_register(
 /// a peripheral. [`Self::capture`] writes only the core's debug registers.
 pub struct Inspector {
     link: Box<dyn MemoryDevice + Send>,
-    regions: Regions,
-    core: CoreType,
+    layout: Layout,
     speed_khz: u32,
 }
 
 impl std::fmt::Debug for Inspector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Inspector")
-            .field("core", &self.core)
+            .field("core", &self.layout.core)
             .field("speed_khz", &self.speed_khz)
             .finish_non_exhaustive()
     }
@@ -300,16 +348,14 @@ impl Inspector {
     ) -> Result<Self, Error> {
         let ProbeMemory { chip, port, .. } = ProbeMemory::new(chip)?;
         speed.check()?;
-        let regions = Regions::new(&chip);
-        let core = chip.cores[0].core_type;
+        let layout = Layout::new(&chip);
         let lease = Lease::reserve(selector)?;
         let mut probe = open()?;
         probe.select_protocol(WireProtocol::Swd).map_err(failed)?;
         let speed_khz = speed.configure(|khz| probe.set_speed(khz))?;
         Ok(Self {
             link: Box::new(Link::attach(lease, probe, chip, port, AttachMode::MemAp)?),
-            regions,
-            core,
+            layout,
             speed_khz,
         })
     }
@@ -322,8 +368,7 @@ impl Inspector {
         let chip = ProbeMemory::new(chip)?.chip;
         Ok(Self {
             link: Box::new(device),
-            regions: Regions::new(&chip),
-            core: chip.cores[0].core_type,
+            layout: Layout::new(&chip),
             speed_khz: 0,
         })
     }
@@ -339,7 +384,7 @@ impl Inspector {
     /// # Errors
     /// Rejects empty, long and unmapped ranges before any transfer.
     pub fn read_memory(&mut self, address: u64, length: usize) -> Result<Vec<u8>, Error> {
-        read_memory(&mut *self.link.open()?, &self.regions, address, length)
+        self.layout.read_memory(&mut *self.link, address, length)
     }
 
     /// Read one memory-mapped register at its exact width, without halting.
@@ -351,7 +396,7 @@ impl Inspector {
     /// # Errors
     /// Rejects misaligned addresses and addresses outside the peripheral buses.
     pub fn read_register(&mut self, address: u64, width: RegisterWidth) -> Result<u32, Error> {
-        read_register(&mut *self.link.open()?, address, width)
+        read_register(&mut *self.link, address, width)
     }
 
     /// Decode the fault status registers without halting.
@@ -359,7 +404,7 @@ impl Inspector {
     /// # Errors
     /// Returns transfer failures.
     pub fn faults(&mut self) -> Result<FaultReport, Error> {
-        Ok(fault::read(&mut *self.link.open()?, self.core)?)
+        self.layout.faults(&mut *self.link)
     }
 
     /// Copy the core registers, the fault status and up to `stack_bytes` from
@@ -374,7 +419,7 @@ impl Inspector {
     /// and `halt` is [`Halt::Never`]. [`Error::NotReleased`] means that the core
     /// may still be halted.
     pub fn capture(&mut self, halt: Halt, stack_bytes: usize) -> Result<CoreSnapshot, Error> {
-        core::capture(&mut *self.link, &self.regions, self.core, halt, stack_bytes)
+        self.layout.capture(&mut *self.link, halt, stack_bytes)
     }
 
     /// Compare samples of the image's code with the target's flash, without
@@ -385,6 +430,6 @@ impl Inspector {
     /// Returns `artifact_mismatch` if any sampled byte differs.
     #[cfg(feature = "elf")]
     pub fn check_image(&mut self, image: &DebugImage) -> Result<ImageMatch, Error> {
-        image.check(&mut *self.link.open()?, &self.regions)
+        image.check(&mut *self.link.open()?, &self.layout.regions)
     }
 }

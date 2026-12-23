@@ -36,11 +36,12 @@ use identity::Monitor;
 pub use identity::{FirmwareIdentity, FirmwareStatus, Health};
 pub mod inspection;
 mod link;
+pub mod live;
 mod mailbox;
 pub(crate) use mailbox::Port as SdkPort;
 mod ram;
 mod rtt;
-use link::Link;
+pub(crate) use link::Link;
 use ram::Ram;
 pub(crate) use ram::{Batch, Block, MAX_SCATTER_WORDS};
 pub use rtt::RttChunk;
@@ -84,6 +85,19 @@ pub(crate) trait Memory {
 /// A connection that lends its memory interface. The loan ends before teardown.
 pub(crate) trait MemoryDevice {
     fn open(&mut self) -> Result<Box<dyn Memory + '_>, SourceError>;
+
+    /// Reset, halt or resume the core behind this device.
+    fn control(&mut self, _: board::Action) -> Result<board::CoreState, board::BoardError> {
+        Err(board::BoardError::Access(
+            "board control unavailable".into(),
+        ))
+    }
+
+    /// The simulated board, if this device has no hardware behind it.
+    #[cfg(feature = "mock")]
+    fn simulated(&mut self) -> Option<&mut board::Simulated> {
+        None
+    }
 }
 
 type SharedLink = Arc<Mutex<Option<Link>>>;
@@ -269,6 +283,7 @@ pub(crate) struct ProbeCatalog {
     link: std::sync::Weak<Mutex<Option<Link>>>,
     connection: Option<diagnostics::ConnectionStats>,
     signals: Vec<ProbeEntry>,
+    board: Arc<live::ProbeBoard>,
     pub(crate) chip: String,
     pub(crate) stm32: Arc<crate::stm32::Associations>,
     pub(crate) can: Arc<crate::can::Observers>,
@@ -794,6 +809,7 @@ impl ProbeMemory {
             ram: self.ram,
             link: Arc::downgrade(&link),
             connection: None,
+            board: Arc::new(live::ProbeBoard::new(&self.chip)),
             signals: Vec::new(),
             chip: self.chip.name.clone(),
             stm32: Arc::default(),
@@ -883,8 +899,12 @@ impl ProbeLayout {
         check()?;
         let mut access = Link::attach(lease, probe, self.chip, self.port, mode)?;
         #[cfg(feature = "mock")]
-        if let Some(ram) = &mut access.simulated {
-            ram.extend(self.mock_ram);
+        let simulated = access.simulated.is_some();
+        #[cfg(not(feature = "mock"))]
+        let simulated = false;
+        #[cfg(feature = "mock")]
+        if let Some(board) = &mut access.simulated {
+            board.seed(self.mock_ram);
         }
         Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).connection =
             Some(diagnostics::ConnectionStats {
@@ -893,6 +913,7 @@ impl ProbeLayout {
                 requested,
                 speed_khz,
                 batch_active: access.scatter,
+                simulated,
                 reads: Arc::clone(&access.reads),
             });
         if let Some(monitor) = self
@@ -1021,7 +1042,9 @@ impl Runtime {
             Ok((session, move || {
                 // Client requests only queue, so the worker needs no lock. The
                 // owner disconnects clients before the link closes.
-                target.owner.run_probe(&mut link);
+                if let Some(ending) = target.owner.run_probe(&mut link) {
+                    ending(link);
+                }
             }))
         })
     }

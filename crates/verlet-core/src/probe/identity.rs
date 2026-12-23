@@ -237,6 +237,14 @@ impl Session {
         }
     }
 
+    /// Retire edit evidence after a halt at the reset vector. RAM still holds
+    /// the old identity block, but no pulse can confirm it.
+    pub(crate) fn suspend_identity(&self) {
+        if let Some(monitor) = self.probe.as_ref().and_then(|c| c.monitor.as_ref()) {
+            monitor.update(None, Instant::now());
+        }
+    }
+
     pub(crate) fn identity_suspended(&self) -> bool {
         self.probe
             .as_ref()

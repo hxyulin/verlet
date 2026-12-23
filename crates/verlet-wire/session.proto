@@ -64,6 +64,17 @@ message Request {
     StartRecording start_recording = 40;
     GetRecordings recordings = 41;
     StopRecording stop_recording = 42;
+    // Board tools of a session that already holds the probe. The gateway for
+    // browsers forwards none of them.
+    GetBoard board = 50;
+    ReadBoardMemory board_memory = 51;
+    ReadBoardRegister board_register = 52;
+    GetBoard board_faults = 53;
+    CaptureCore capture_core = 54;
+    FinishCapture finish_capture = 55;
+    ControlBoard control_board = 56;
+    StageImage stage_image = 57;
+    FlashBoard flash_board = 58;
   }
 }
 
@@ -344,10 +355,117 @@ message Reply {
     JournalEntry journal = 15;
     RecordingJob recording = 40;
     RecordingList recordings = 41;
+    BoardInfo board = 50;
+    bytes board_memory = 51;
+    uint32 board_register = 52;
+    verlet.v1.Diagnostic board_faults = 53;
+    CoreCapture core_capture = 54;
+    BoardChange board_change = 55;
   }
 }
 
 message Done {}
+
+message GetBoard { uint64 handle = 1; }
+
+message BoardInfo {
+  // Absent for a session without board tools.
+  optional string chip = 1;
+  // The open device is a simulated board. It never reaches hardware.
+  bool simulated = 2;
+  // The session has closed.
+  bool ended = 3;
+  // The actions that would close the session now: reset, reset_halt or run.
+  repeated string ending_actions = 4;
+}
+
+// 1 to 65536 bytes inside one RAM or flash region.
+message ReadBoardMemory {
+  uint64 handle = 1;
+  uint64 address = 2;
+  uint32 length = 3;
+}
+
+// The read can clear a flag or take data from a FIFO.
+message ReadBoardRegister {
+  uint64 handle = 1;
+  uint64 address = 2;
+  // 8, 16 or 32.
+  uint32 bits = 3;
+}
+
+message CaptureCore {
+  uint64 handle = 1;
+  // Allows stopping a running core for the copy. Without it a running core
+  // gives halt_required.
+  bool halt = 2;
+  // Bytes to copy from each stack.
+  uint32 stack_bytes = 3;
+  // Publish only on FinishCapture, so that the client can add a trace. A
+  // Release or a lost connection publishes without one.
+  bool hold = 4;
+}
+
+message CoreCapture {
+  verlet.v1.Diagnostic diagnostic = 1;
+  // The rest is set only for a held capture.
+  optional uint64 resource = 2;
+  repeated StackWindow stacks = 3;
+}
+
+// Raw stack bytes. They go to the client that asked, never to a recording.
+message StackWindow {
+  uint32 address = 1;
+  bytes data = 2;
+}
+
+message FinishCapture {
+  uint64 resource = 1;
+  verlet.v1.Backtrace trace = 2;
+}
+
+// Needs the same right as Detach. So does FlashBoard.
+message ControlBoard {
+  uint64 handle = 1;
+  // reset, reset_halt or run.
+  string action = 2;
+  // The user accepted the effect. Otherwise confirmation_required.
+  bool confirmed = 3;
+}
+
+// Upload part of a flash image. The first part leaves image absent and gets
+// the ID for the others. Nothing reaches the target.
+message StageImage {
+  uint64 handle = 1;
+  optional uint64 image = 2;
+  uint64 address = 3;
+  bytes data = 4;
+}
+
+// Erase, program, verify and reset with a staged image, which this consumes.
+message FlashBoard {
+  uint64 handle = 1;
+  uint64 image = 2;
+  // The sectors that the user reviewed. The daemon plans the image again and
+  // refuses any difference.
+  repeated FlashSector erase = 3;
+  // Leave the core halted at its reset vector.
+  bool halt = 4;
+  bool confirmed = 5;
+}
+
+message FlashSector {
+  uint64 address = 1;
+  uint64 size = 2;
+}
+
+message BoardChange {
+  bool halted = 1;
+  // Program counter of a halted core.
+  optional uint32 pc = 2;
+  // The session has closed and its probe is free.
+  bool session_ended = 3;
+}
 
 message SessionStatus {
   ProbeDiagnostics probe = 1;

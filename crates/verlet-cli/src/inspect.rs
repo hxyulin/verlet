@@ -1,16 +1,27 @@
-//! Registers, memory, faults and stack traces on a probe that no session holds.
+//! Registers, memory, faults and stack traces on a free probe or a shared session.
 
 use std::io::Write;
 
 use clap::Subcommand;
 use serde_json::{Value as Json, json};
 use verlet_chip::{Access, Description, FieldValue};
-use verlet_core::probe::inspection::{
-    Backtrace, CoreSnapshot, DEFAULT_STACK_BYTES, DebugImage, Error, FaultReport, Frame, Halt,
-    ImageMatch, RegisterWidth, Stop, Via,
+use verlet_core::diagnostic::{
+    CoreReport, Diagnostic, DiagnosticKind, FaultReport, Frame, ImageMatch, Stop, Trace, Via,
 };
+use verlet_core::probe::board::Endpoint;
+use verlet_core::probe::inspection::{DEFAULT_STACK_BYTES, DebugImage, Error, Halt, RegisterWidth};
+use verlet_daemon::{LiveBoard, SessionId};
 
 use super::{Cli, CliError};
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Args {
+    /// Read through this shared session, which keeps its probe
+    #[arg(long, global = true, value_name = "ID")]
+    pub(super) session: Option<SessionId>,
+    #[command(subcommand)]
+    pub(super) command: Command,
+}
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
@@ -64,28 +75,140 @@ pub(super) enum Command {
     },
 }
 
+impl Command {
+    pub(super) fn needs_image(&self) -> bool {
+        matches!(self, Self::Backtrace { .. })
+    }
+
+    fn json(&self) -> bool {
+        match self {
+            Self::Memory { json, .. }
+            | Self::Register { json, .. }
+            | Self::Fault { json }
+            | Self::Core { json, .. }
+            | Self::Backtrace { json, .. } => *json,
+        }
+    }
+}
+
+const HALT_REQUIRED: &str = ". Add --halt to stop it for the read and then resume it. \
+    Motor outputs and watchdogs keep running meanwhile";
+
 impl From<Error> for CliError {
     fn from(error: Error) -> Self {
         let mut message = error.to_string();
         if error == Error::HaltRequired {
-            message += ". Add --halt to stop it for the read and then resume it. \
-                Motor outputs and watchdogs keep running meanwhile";
+            message += HALT_REQUIRED;
         }
         Self::Edit(error.code(), message)
     }
+}
+
+fn shared(error: verlet_daemon::Error) -> CliError {
+    if error.code() == Error::HaltRequired.code() {
+        return Error::HaltRequired.into();
+    }
+    error.into()
 }
 
 fn hex(value: impl Into<u64>) -> String {
     format!("{:#010x}", value.into())
 }
 
-pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<(), CliError> {
+/// Where a command finds its core. A free probe is opened for one read.
+enum Route<'a> {
+    Free(&'a Endpoint),
+    Shared(LiveBoard),
+}
+
+impl Route<'_> {
+    fn memory(&self, chip: &str, address: u64, length: usize) -> Result<Vec<u8>, CliError> {
+        match self {
+            Self::Free(probe) => Ok(probe.inspect(chip)?.read_memory(address, length)?),
+            Self::Shared(board) => board.read_memory(address, length).map_err(shared),
+        }
+    }
+
+    fn register(&self, chip: &str, address: u64, width: RegisterWidth) -> Result<u32, CliError> {
+        match self {
+            Self::Free(probe) => Ok(probe.inspect(chip)?.read_register(address, width)?),
+            Self::Shared(board) => board.read_register(address, width).map_err(shared),
+        }
+    }
+
+    fn faults(&self, chip: &str) -> Result<DiagnosticKind, CliError> {
+        match self {
+            Self::Free(probe) => Ok(DiagnosticKind::Fault(probe.inspect(chip)?.faults()?)),
+            Self::Shared(board) => Ok(board.faults().map_err(shared)?.kind),
+        }
+    }
+
+    fn core(&self, chip: &str, halt: Halt) -> Result<DiagnosticKind, CliError> {
+        match self {
+            Self::Free(probe) => {
+                let snapshot = probe.inspect(chip)?.capture(halt, 4)?;
+                Ok(DiagnosticKind::Core(Box::new(snapshot.report(None))))
+            }
+            Self::Shared(board) => Ok(board.capture(halt, 4).map_err(shared)?.kind),
+        }
+    }
+
+    fn backtrace(
+        &self,
+        chip: &str,
+        image: &DebugImage,
+        halt: Halt,
+        stack_bytes: usize,
+    ) -> Result<DiagnosticKind, CliError> {
+        match self {
+            Self::Free(probe) => {
+                let mut inspector = probe.inspect(chip)?;
+                // A wrong ELF must not cost a halt.
+                let matched = inspector.check_image(image)?;
+                let snapshot = inspector.capture(halt, stack_bytes)?;
+                drop(inspector);
+                let trace = Trace::new(matched, image.backtrace(&snapshot));
+                Ok(DiagnosticKind::Core(Box::new(snapshot.report(Some(trace)))))
+            }
+            Self::Shared(board) => {
+                let capture = board.backtrace(image, halt, stack_bytes);
+                Ok(capture.map_err(shared)?.kind)
+            }
+        }
+    }
+}
+
+pub(super) fn run(cli: &Cli, args: &Args, out: &mut impl Write) -> Result<(), CliError> {
+    let command = &args.command;
+    if let Some(id) = args.session {
+        let (board, image) = super::board::shared(cli, id, command.needs_image())?;
+        let chip = board.chip().to_owned();
+        let simulated = board.simulated();
+        let route = Route::Shared(board);
+        if simulated {
+            return super::board::labelled(super::board::SIMULATED, command.json(), out, |out| {
+                execute(&chip, || Ok(route), image.as_deref(), command, out)
+            });
+        }
+        return execute(&chip, || Ok(route), image.as_deref(), command, out);
+    }
     if cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
         return Err(CliError::Arguments(super::hardware::INSPECT_OPTIONS));
     }
     let options = cli.board_options()?;
-    let backtrace = matches!(command, Command::Backtrace { .. });
-    if options.image.is_some() != backtrace {
+    let probe = || super::board::endpoint(options.endpoint.as_ref()).map(Route::Free);
+    execute(options.chip, probe, options.image.as_deref(), command, out)
+}
+
+fn execute<'a>(
+    chip: &str,
+    route: impl FnOnce() -> Result<Route<'a>, CliError>,
+    image: Option<&[u8]>,
+    command: &Command,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let backtrace = command.needs_image();
+    if image.is_some() != backtrace {
         return Err(CliError::Arguments(if backtrace {
             "a backtrace needs the running build's --elf FILE"
         } else {
@@ -93,61 +216,84 @@ pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<
         }));
     }
     // Settle everything that needs no board before opening the probe.
-    let endpoint = options.endpoint()?;
-    let attach = || endpoint.inspect(options.chip);
+    let route = route()?;
     match command {
         Command::Memory {
             address,
             length,
             json,
         } => {
-            let bytes = attach()?.read_memory(*address, *length)?;
+            let bytes = route.memory(chip, *address, *length)?;
             write_memory(out, *address, &bytes, *json)
         }
         Command::Register { path, json } => {
-            let chip = Description::builtin(options.chip)?;
+            let description = Description::builtin(chip)?;
             let (instance, name) = path.split_once('.').ok_or(CliError::Arguments(
                 "name a register as PERIPHERAL.REGISTER, such as TIM2.CR1",
             ))?;
-            let peripheral = chip.peripheral(instance)?;
-            let (register, address) = chip.locate(peripheral, name)?;
+            let peripheral = description.peripheral(instance)?;
+            let (register, address) = description.locate(peripheral, name)?;
             if register.access == Access::Write {
                 return Err(CliError::Arguments("this register is write-only"));
             }
             let width = RegisterWidth::from_bits(register.bits)
                 .ok_or(CliError::Arguments("unsupported register width"))?;
-            let value = attach()?.read_register(address, width)?;
-            let fields = chip.decode(peripheral, &register, value.into())?;
+            let value = route.register(chip, address, width)?;
+            let fields = description.decode(peripheral, &register, value.into())?;
             let label = format!("{}.{}", peripheral.name, name.to_ascii_uppercase());
             write_register(out, &label, address, value, &fields, *json)
         }
-        Command::Fault { json } => {
-            let report = attach()?.faults()?;
-            if *json {
-                writeln!(out, "{}", faults_json(&report))?;
-                return Ok(());
-            }
-            write_faults(out, &report)
-        }
+        Command::Fault { json } => write_report(out, &route.faults(chip)?, *json),
         Command::Core { halt, json } => {
-            let halt = consent(*halt)?;
-            let snapshot = attach()?.capture(halt, 4)?;
-            write_core(out, &snapshot, *json)
+            write_report(out, &route.core(chip, consent(*halt)?)?, *json)
         }
         Command::Backtrace {
             halt,
             stack_bytes,
             json,
         } => {
-            let image = DebugImage::from_bytes(options.image.as_deref().expect("checked above"))?;
+            let image = DebugImage::from_bytes(image.expect("checked above"))?;
             let halt = consent(*halt)?;
-            let mut inspector = attach()?;
-            // A wrong ELF must not cost a halt.
-            let matched = inspector.check_image(&image)?;
-            let snapshot = inspector.capture(halt, *stack_bytes)?;
-            drop(inspector);
-            write_trace(out, &snapshot, &image.backtrace(&snapshot), matched, *json)
+            let report = route.backtrace(chip, &image, halt, *stack_bytes)?;
+            write_report(out, &report, *json)
         }
+    }
+}
+
+/// Print one capture, live or replayed, as the inspect commands do.
+pub(super) fn write_diagnostic(
+    out: &mut impl Write,
+    diagnostic: &Diagnostic,
+    json: bool,
+) -> Result<(), CliError> {
+    write_report(out, &diagnostic.kind, json)
+}
+
+/// The JSON object that `inspect fault`, `core` and `backtrace` print.
+pub(super) fn diagnostic_json(diagnostic: &Diagnostic) -> Json {
+    report_json(&diagnostic.kind)
+}
+
+fn report_json(report: &DiagnosticKind) -> Json {
+    match report {
+        DiagnosticKind::Fault(faults) => faults_json(faults),
+        DiagnosticKind::Core(core) => core_json(core),
+        _ => json!({}),
+    }
+}
+
+fn write_report(out: &mut impl Write, report: &DiagnosticKind, json: bool) -> Result<(), CliError> {
+    if json {
+        writeln!(out, "{}", report_json(report))?;
+        return Ok(());
+    }
+    match report {
+        DiagnosticKind::Fault(faults) => write_faults(out, faults),
+        DiagnosticKind::Core(core) => match &core.trace {
+            Some(trace) => write_trace(out, core, trace),
+            None => write_core(out, core),
+        },
+        _ => Ok(writeln!(out, "Unknown report")?),
     }
 }
 
@@ -273,17 +419,17 @@ fn write_causes(out: &mut impl Write, report: &FaultReport) -> Result<(), CliErr
     Ok(())
 }
 
-fn stop_json(snapshot: &CoreSnapshot) -> Json {
-    let (state, time) = match snapshot.stop {
+fn stop_json(core: &CoreReport) -> Json {
+    let (state, time) = match core.stop {
         Stop::AlreadyStopped => ("already_halted", None),
         Stop::DebugEvent => ("debug_event", None),
         Stop::Halted(time) => ("resumed", Some(time.as_micros() as u64)),
     };
-    json!({"state": state, "halted_us": time, "locked_up": snapshot.locked_up})
+    json!({"state": state, "halted_us": time, "locked_up": core.locked_up})
 }
 
-fn write_stop(out: &mut impl Write, snapshot: &CoreSnapshot) -> Result<(), CliError> {
-    match snapshot.stop {
+fn write_stop(out: &mut impl Write, core: &CoreReport) -> Result<(), CliError> {
+    match core.stop {
         Stop::AlreadyStopped => writeln!(out, "Core was already halted and stays halted")?,
         Stop::DebugEvent => writeln!(out, "A debug event stopped the core. It stays halted")?,
         Stop::Halted(time) => writeln!(
@@ -292,7 +438,7 @@ fn write_stop(out: &mut impl Write, snapshot: &CoreSnapshot) -> Result<(), CliEr
             time.as_secs_f64() * 1e3
         )?,
     }
-    if snapshot.locked_up {
+    if core.locked_up {
         writeln!(
             out,
             "The core had locked up after a fault in a fault handler"
@@ -301,29 +447,56 @@ fn write_stop(out: &mut impl Write, snapshot: &CoreSnapshot) -> Result<(), CliEr
     Ok(())
 }
 
-fn registers_json(snapshot: &CoreSnapshot) -> Json {
-    let named = snapshot.registers.named().into_iter();
+fn registers_json(core: &CoreReport) -> Json {
+    let named = core.registers.named().into_iter();
     named
         .map(|(name, value)| (name, json!(hex(value))))
         .collect()
 }
 
-fn write_core(out: &mut impl Write, snapshot: &CoreSnapshot, json: bool) -> Result<(), CliError> {
-    if json {
-        let row = json!({"core": stop_json(snapshot), "registers": registers_json(snapshot)});
-        writeln!(out, "{row}")?;
-        return Ok(());
-    }
-    write_stop(out, snapshot)?;
-    for row in snapshot.registers.named().chunks(4) {
+fn core_json(core: &CoreReport) -> Json {
+    let mut row = json!({
+        "core": stop_json(core),
+        "registers": registers_json(core),
+        "faults": faults_json(&core.faults),
+    });
+    let Some(Trace {
+        image,
+        backtrace,
+        clipped,
+    }) = &core.trace
+    else {
+        return row;
+    };
+    let compared = match image {
+        ImageMatch::Sampled(bytes) => *bytes,
+        ImageMatch::Unchecked => 0,
+    };
+    row["elf"] = json!({"compared_bytes": compared});
+    row["frames"] = backtrace.frames.iter().map(frame_json).collect();
+    row["clipped"] = json!(clipped);
+    row["end"] = json!({
+        "code": backtrace.end.code(),
+        "complete": backtrace.end.is_complete(),
+        "message": backtrace.end.to_string(),
+    });
+    row
+}
+
+fn write_core(out: &mut impl Write, core: &CoreReport) -> Result<(), CliError> {
+    write_stop(out, core)?;
+    for row in core.registers.named().chunks(4) {
         let cells: Vec<_> = row
             .iter()
             .map(|(name, value)| format!("{name:<9} {}", hex(*value)))
             .collect();
         writeln!(out, "  {}", cells.join("  "))?;
     }
-    if let Some(exception) = snapshot.registers.exception() {
+    if let Some(exception) = core.registers.exception() {
         writeln!(out, "Handling {exception}")?;
+    }
+    if !core.faults.causes.is_empty() {
+        write_causes(out, &core.faults)?;
     }
     Ok(())
 }
@@ -346,49 +519,27 @@ fn frame_json(frame: &Frame) -> Json {
     })
 }
 
-fn write_trace(
-    out: &mut impl Write,
-    snapshot: &CoreSnapshot,
-    trace: &Backtrace,
-    matched: ImageMatch,
-    json: bool,
-) -> Result<(), CliError> {
-    if json {
-        let compared = match matched {
-            ImageMatch::Sampled(bytes) => bytes,
-            ImageMatch::Unchecked => 0,
-        };
-        let frames: Vec<_> = trace.frames.iter().map(frame_json).collect();
-        let row = json!({
-            "core": stop_json(snapshot),
-            "registers": registers_json(snapshot),
-            "faults": faults_json(&snapshot.faults),
-            "elf": {"compared_bytes": compared},
-            "frames": frames,
-            "end": {
-                "code": trace.end.code(),
-                "complete": trace.end.is_complete(),
-                "message": trace.end.to_string(),
-            },
-        });
-        writeln!(out, "{row}")?;
-        return Ok(());
-    }
-    write_stop(out, snapshot)?;
-    if matched == ImageMatch::Unchecked {
+fn write_trace(out: &mut impl Write, core: &CoreReport, trace: &Trace) -> Result<(), CliError> {
+    let Trace {
+        image,
+        backtrace,
+        clipped,
+    } = trace;
+    write_stop(out, core)?;
+    if *image == ImageMatch::Unchecked {
         writeln!(
             out,
             "Could not compare the ELF with the target. Check that it is the running build"
         )?;
     }
-    if trace
+    if backtrace
         .frames
         .iter()
         .any(|f| matches!(f.via, Via::Exception(_)))
     {
-        write_causes(out, &snapshot.faults)?;
+        write_causes(out, &core.faults)?;
     }
-    for (i, frame) in trace.frames.iter().enumerate() {
+    for (i, frame) in backtrace.frames.iter().enumerate() {
         match frame.via {
             Via::Exception(Some(e)) => writeln!(out, "  -- {e} interrupted --")?,
             Via::Exception(None) => writeln!(out, "  -- exception interrupted --")?,
@@ -411,10 +562,13 @@ fn write_trace(
             }
         }
     }
-    if trace.end.is_complete() {
-        writeln!(out, "Complete, {}", trace.end)?;
+    if *clipped {
+        writeln!(out, "Long names or inlined functions were cut")?;
+    }
+    if backtrace.end.is_complete() {
+        writeln!(out, "Complete, {}", backtrace.end)?;
     } else {
-        writeln!(out, "Incomplete, {}", trace.end)?;
+        writeln!(out, "Incomplete, {}", backtrace.end)?;
     }
     Ok(())
 }
@@ -423,7 +577,9 @@ fn write_trace(
 mod tests {
     use super::*;
     use std::time::Duration;
-    use verlet_core::probe::inspection::{CoreRegisters, End, FaultCause, Function, RawRegister};
+    use verlet_core::diagnostic::{
+        Backtrace, CoreRegisters, End, FaultCause, Function, RawRegister,
+    };
 
     fn text(write: impl FnOnce(&mut Vec<u8>) -> Result<(), CliError>) -> String {
         let mut out = Vec::new();
@@ -431,8 +587,8 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    fn snapshot(stop: Stop) -> CoreSnapshot {
-        CoreSnapshot {
+    fn report(stop: Stop, trace: Option<Trace>) -> DiagnosticKind {
+        DiagnosticKind::Core(Box::new(CoreReport {
             stop,
             locked_up: false,
             registers: CoreRegisters {
@@ -464,8 +620,8 @@ mod tests {
                     value: 0x8200,
                 }],
             },
-            stacks: Vec::new(),
-        }
+            trace,
+        }))
     }
 
     #[test]
@@ -509,8 +665,11 @@ mod tests {
             ],
             end: End::NoFrameInfo(0x0800_0200),
         };
-        let halted = snapshot(Stop::Halted(Duration::from_micros(12_340)));
-        let shown = text(|out| write_trace(out, &halted, &trace, ImageMatch::Unchecked, false));
+        let halted = report(
+            Stop::Halted(Duration::from_micros(12_340)),
+            Some(Trace::new(ImageMatch::Unchecked, trace.clone())),
+        );
+        let shown = text(|out| write_report(out, &halted, false));
         for line in [
             "Core halted for 12.3 ms, then resumed",
             "Could not compare the ELF",
@@ -524,8 +683,11 @@ mod tests {
         ] {
             assert!(shown.contains(line), "{line}\n{shown}");
         }
-        let stays = snapshot(Stop::AlreadyStopped);
-        let row = text(|out| write_trace(out, &stays, &trace, ImageMatch::Sampled(64), true));
+        let stays = report(
+            Stop::AlreadyStopped,
+            Some(Trace::new(ImageMatch::Sampled(64), trace)),
+        );
+        let row = text(|out| write_report(out, &stays, true));
         let row: Json = serde_json::from_str(&row).unwrap();
         assert_eq!(row["core"]["state"], "already_halted");
         assert_eq!(row["core"]["halted_us"], Json::Null);
@@ -534,7 +696,8 @@ mod tests {
         assert_eq!(row["end"]["code"], "no_frame_info");
         assert_eq!(row["end"]["complete"], false);
         assert_eq!(row["elf"]["compared_bytes"], 64);
-        let core = text(|out| write_core(out, &stays, false));
+        let stays = report(Stop::AlreadyStopped, None);
+        let core = text(|out| write_report(out, &stays, false));
         assert!(core.contains("stays halted"), "{core}");
         assert!(core.contains("PC        0x08000100"), "{core}");
         assert!(core.contains("Handling HardFault"), "{core}");

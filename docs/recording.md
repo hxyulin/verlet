@@ -119,6 +119,47 @@ behind records one `missed_writes` entry with the exact count, then the
 writes that remain. Sequence numbers start at zero for each reader and count
 completed writes, including the missed range.
 
+## Recorded core captures
+
+A capture also keeps each fault read, register capture and backtrace that a
+client requests through its session. A session publishes a capture once, after
+the read succeeds. The recorder never requests one, so recording does not halt
+or poll the core. A capture finished before the recorder subscribes is not in
+the file.
+
+| Request | Recorded |
+| --- | --- |
+| Fault status | The raw status words. Replay decodes the active exception and the causes from them |
+| Core registers | R0 to R12, SP, LR, PC, the special registers, the fault status and whether Verlet halted the core, with the length of the halt |
+| Backtrace | The same state, with symbolized frames, the reason the trace ended and how many ELF bytes matched the flash |
+
+**The file never holds raw stack contents.** The format has no field for them,
+so a backtrace cannot be unwound again with another ELF. Registers can still
+hold sensitive values, and frames can hold source paths. Review a file before
+sharing it.
+
+`started_us` and `finished_us` bracket the reads on the session clock, like
+the times of a [write](#recorded-writes). `finished_us` is absent if the
+session closed first. Compare them with sample timestamps only on a stream
+that uses the same clock.
+
+Each reader keeps its newest 32 captures. A recorder that falls further behind
+records one entry with the exact number of missed captures. Captures have
+their own sequence, apart from writes. A trace holds up to 128 frames and 512
+functions, with 512 bytes per name or path. A cut trace is marked `clipped`.
+
+CLI replay includes captures alongside samples and parameter changes.
+Use `verlet replay run.mcap --diagnostics --instant --jsonl` for just the
+captures. Each `diagnostic` line includes its sequence, recorder offset
+`elapsed_us`, session times and a `report` in the same format as
+`inspect --json`. A `missed_diagnostics` line gives the number lost.
+Simulated captures retain the `"mock": true` marker. Replay needs neither
+the original ELF nor a connection to the board.
+
+During desktop replay, **Core** shows the captures under the charts. The panel
+follows the playhead. Select a capture to move the charts to the time when the
+recorder received it.
+
 ## Playback
 
 ```sh
@@ -211,6 +252,12 @@ data. Each has the recorder offset, its journal sequence and `position`, the
 number of stream events written before it. The crate has no function that
 applies one. `Session::write_journal` in the core gives any other client the
 same bounded view of a live session's writes.
+
+`Recording::diagnostics` returns the [core captures](#recorded-core-captures)
+in the same way. The types are in `verlet_core::diagnostic`, which needs no
+probe feature and builds for WebAssembly. Code that reads a core through a
+session calls `Session::publish_diagnostic` once per request. Any client can
+follow a live session's captures with `Session::diagnostics`.
 
 ### Passive CAN capture
 
@@ -318,13 +365,15 @@ metadata names the target.
 The reader validates every known event as strictly as a stream frame. It
 rejects an unknown outcome, a break in the sequence, a receipt before
 dispatch, a value that fails its descriptor and a readback that contradicts
-the outcome. An event body that this version does not know is skipped and
-counted. `replay` reports the count as an `unrecognized` record. This
+the outcome. It also rejects a core capture with reversed times, an unknown
+code or a trace over the bounds. An event body or capture kind that this
+version does not know is skipped and counted. `replay` reports the count as an `unrecognized` record. This
 allowance applies to the events channel alone. An unknown schema or topic
 anywhere else still fails the whole file.
 
 Builds before the events channel reject a file that contains one, with
-`invalid Verlet protobuf`.
+`invalid Verlet protobuf`. Later builds without core captures still open a
+file that contains them and count each one as unrecognized.
 
 Each [CAN channel](can.md#stage-1-status) uses `/verlet/can/<bus>` and
 `verlet.v1.CanBatch`. A declaration stores the bus settings, the signal
@@ -357,8 +406,8 @@ uncompressed declaration and event payloads, and 4 MiB per frame. Decoded
 objects and indexes take additional memory. At 1 kHz on two channels, the
 event limit allows about 16 minutes 40 seconds without gaps.
 
-Recorded writes count against the same event, byte and frame limits. If a
-write is the event that does not fit, the first stream carries the
+Recorded writes and core captures count against the same event, byte and
+frame limits. If one of them does not fit, the first stream carries the
 `recording_limit` diagnostic.
 
 A trace record that does not fit makes `TraceWriter::event` return the

@@ -1,6 +1,7 @@
 # Inspect registers, memory, faults and call stacks
 
-`verlet inspect` reads the state of one Cortex-M core through a free probe.
+`verlet inspect` reads the state of one Cortex-M core through a free probe, or
+through the probe of a [live session](#use-a-live-session).
 It works with any firmware for a [supported chip](probe-rs.md#opening-a-live-watch).
 It has no breakpoints, stepping or memory writes.
 
@@ -73,11 +74,29 @@ A standard probe-rs 0.32.0 session would damage the state being inspected:
 
 Chips that need a full debug session to reach their memory are unsupported.
 
-### Probe ownership
+### Use a live session
 
-An inspection takes the probe exclusively and returns `probe_busy` if another
-Verlet process holds it. It does not join a daemon session. Run
-`verlet detach <session>` first. That ends the session for every client.
+```sh
+verlet inspect fault --session "$session"
+verlet inspect backtrace --session "$session" --elf app.elf --halt
+```
+
+The session fixes the chip and the probe, so `--session` takes only `--elf`
+beside it. Watches and other clients stay connected. A long memory read takes
+several turns, and watches sample between them. A halt pauses the firmware for
+all of them. Every client that can open the session can inspect it. `--halt`
+stays the consent for each capture.
+
+Inspection still works while the core is halted or while the session cannot
+confirm the firmware's identity.
+
+The ELF stays in the command. The daemon receives only the finished trace.
+Each fault, core and backtrace result goes to the session's
+[recordings](recording.md) once, without stack contents. Memory and register
+reads are not recorded.
+
+Without `--session`, an inspection takes the probe exclusively. It returns
+`probe_busy` if a session or another Verlet process holds it.
 
 ## Memory
 
@@ -173,12 +192,14 @@ Addresses and register values are hexadecimal strings. Errors go to stderr as
 | `memory` | `address`, `length`, `bytes` as a hexadecimal string |
 | `register` | `register`, `address`, `value`, `fields[]` with `name`, `ranges`, `value`, `variant` |
 | `fault` | `active`, `detailed`, `causes[]`, `memory_address`, `bus_address`, `registers[]` |
-| `core` | `core`, `registers` |
-| `backtrace` | `core`, `registers`, `faults`, `elf.compared_bytes`, `frames[]`, `end` |
+| `core` | `core`, `registers`, `faults` |
+| `backtrace` | `core`, `registers`, `faults`, `elf.compared_bytes`, `frames[]`, `clipped`, `end` |
 
 `core.state` is `resumed`, `already_halted` or `debug_event`. `core.halted_us` is
 the length of the halt, or null. A frame's `via` is `current`, `call`,
-`exception` or `guess`. `end.complete` is true only for `outermost`.
+`exception` or `guess`. `end.complete` is true only for `outermost`. `clipped` is
+true if long names or inlined functions were cut. Results from a simulated
+board have `mock` set to true.
 
 ## Rust API
 
@@ -201,6 +222,11 @@ fn trace(probe: &ProbeSelector, elf: &[u8]) -> Result<(), Box<dyn std::error::Er
 }
 ```
 
+On a live session, `Session::board` returns a
+[`LiveBoard`](../crates/verlet-core/src/probe/live.rs) with `read_memory`,
+`read_register`, `faults`, `capture` and `backtrace`. The last three return the
+`Diagnostic` that the session also publishes to its journals.
+
 Show `Error::NotReleased` prominently. It is the only result after which the core
 may be halted without the user having asked for that.
 
@@ -210,6 +236,8 @@ The tests need no board and enumerate no probes.
 
 ```sh
 cargo test -p verlet-core --features probe-rs-batch,elf --lib probe::inspection
+cargo test -p verlet-core --features probe-rs-batch,elf,mock --lib probe::live
+cargo test -p verlet-daemon --features mock --test daemon board::
 cargo test -p verlet-chip
 cargo test -p verlet-cli --lib inspect::
 cargo test -p verlet-cli --test inspect

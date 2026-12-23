@@ -11,11 +11,9 @@ use gimli::{CfaRule, RegisterRule, RunTimeEndian, UnwindSection};
 use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind};
 
 use super::super::Memory;
-use super::{CoreSnapshot, Error, Exception, Regions, copy};
+use super::{CoreSnapshot, Error, Regions, copy};
+use crate::diagnostic::{Backtrace, End, Exception, Frame, Function, ImageMatch, MAX_FRAMES, Via};
 use crate::elf;
-
-/// Longest trace, counting inlined functions as part of their frame.
-pub const MAX_FRAMES: usize = 128;
 
 const SAMPLES: u64 = 16;
 const SAMPLE_BYTES: usize = 64;
@@ -24,131 +22,6 @@ const SP: usize = 13;
 const LR: usize = 14;
 
 type Reader = gimli::EndianArcSlice<RunTimeEndian>;
-
-/// How the walk reached a frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Via {
-    /// The program counter of the stopped core.
-    Current,
-    /// A return address recovered with call frame information.
-    Call,
-    /// The code that this exception interrupted, from the stacked registers.
-    /// `None` if the handler's exception number was unknown.
-    Exception(Option<Exception>),
-    /// Only LR points here. Without frame information it can be left over from
-    /// an earlier call. The walk ends with this frame.
-    Guess,
-}
-
-/// A function at a frame's address.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Function {
-    pub name: String,
-    pub file: Option<String>,
-    pub line: Option<u32>,
-}
-
-/// One physical stack frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Frame {
-    /// The current instruction, or the return address for a caller.
-    pub pc: u32,
-    /// Unknown for a guessed frame.
-    pub sp: Option<u32>,
-    pub via: Via,
-    /// Innermost inlined function first. Empty without a symbol.
-    pub functions: Vec<Function>,
-}
-
-/// Why a trace has no more frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum End {
-    /// The entry point, or LR's reset value, which marks the end of a stack.
-    Outermost,
-    /// The address is outside the image's code.
-    OutsideCode(u32),
-    /// The image has no call frame information for this address.
-    NoFrameInfo(u32),
-    /// The frame needs a stack word that the capture did not copy.
-    StackNotCaptured(u32),
-    /// The function kept no return address, as with a function that never returns.
-    NoReturnAddress(u32),
-    /// The recovered return address is not Thumb code or a known EXC_RETURN.
-    BadReturnAddress(u32),
-    /// The frame information uses a rule that Verlet does not evaluate.
-    UnsupportedRule(u32),
-    /// The stack pointer did not move toward older frames.
-    Stuck(u32),
-    /// The trace reached [`MAX_FRAMES`].
-    Limit,
-}
-
-impl End {
-    /// Whether the trace reached the start of the stack.
-    pub fn is_complete(self) -> bool {
-        self == Self::Outermost
-    }
-
-    /// Stable code for scripts.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Outermost => "outermost",
-            Self::OutsideCode(_) => "outside_code",
-            Self::NoFrameInfo(_) => "no_frame_info",
-            Self::StackNotCaptured(_) => "stack_not_captured",
-            Self::NoReturnAddress(_) => "no_return_address",
-            Self::BadReturnAddress(_) => "bad_return_address",
-            Self::UnsupportedRule(_) => "unsupported_rule",
-            Self::Stuck(_) => "stuck",
-            Self::Limit => "limit",
-        }
-    }
-}
-
-impl std::fmt::Display for End {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Outermost => f.write_str("reached the start of the stack"),
-            Self::OutsideCode(pc) => write!(f, "{pc:#010x} is outside the ELF's code"),
-            Self::NoFrameInfo(pc) => write!(f, "the ELF has no .debug_frame entry for {pc:#010x}"),
-            Self::StackNotCaptured(at) => write!(
-                f,
-                "the captured stack does not include {at:#010x}. Capture more stack, or suspect a corrupt stack pointer"
-            ),
-            Self::NoReturnAddress(pc) => {
-                write!(
-                    f,
-                    "the function at {pc:#010x} did not save its return address"
-                )
-            }
-            Self::BadReturnAddress(value) => {
-                write!(f, "{value:#010x} is not a valid return address")
-            }
-            Self::UnsupportedRule(pc) => {
-                write!(f, "unsupported frame rule at {pc:#010x}")
-            }
-            Self::Stuck(sp) => write!(f, "the next frame does not leave {sp:#010x}"),
-            Self::Limit => write!(f, "stopped after {MAX_FRAMES} frames"),
-        }
-    }
-}
-
-/// Frames from the innermost outward, and the reason they end.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Backtrace {
-    pub frames: Vec<Frame>,
-    pub end: End,
-}
-
-/// What [`super::Inspector::check_image`] compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageMatch {
-    /// This many sampled bytes agree with the target. The rest is unchecked.
-    Sampled(usize),
-    /// The image has no code in the chip's internal flash to compare.
-    Unchecked,
-}
 
 struct Code {
     start: u64,
@@ -328,6 +201,30 @@ impl DebugImage {
         memory: &mut dyn Memory,
         regions: &Regions,
     ) -> Result<ImageMatch, Error> {
+        self.compare(regions, |address, length| {
+            Ok(copy(memory, address, length)?)
+        })
+    }
+
+    /// Compare evenly spaced samples of the code with flash that `read`
+    /// copies, for a caller whose target is behind another process.
+    ///
+    /// # Errors
+    /// Returns `artifact_mismatch` if any sampled byte differs, an unknown chip
+    /// and any failure of `read`.
+    pub fn check_with<E: From<crate::Error>>(
+        &self,
+        chip: &str,
+        read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
+    ) -> Result<ImageMatch, E> {
+        self.compare(&Regions::new(&super::ProbeMemory::new(chip)?.chip), read)
+    }
+
+    pub(super) fn compare<E: From<crate::Error>>(
+        &self,
+        regions: &Regions,
+        mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
+    ) -> Result<ImageMatch, E> {
         let mut compared = 0;
         for Code { start, bytes } in &self.code {
             if bytes.is_empty() || Regions::end(&regions.flash, *start, bytes.len()).is_none() {
@@ -336,7 +233,7 @@ impl DebugImage {
             // Small segments fit in the sample budget. Reading the whole
             // segment once avoids overlapping transfers and double counting.
             if bytes.len() <= SAMPLE_BYTES * SAMPLES as usize {
-                if copy(memory, *start, bytes.len())? != *bytes {
+                if read(*start, bytes.len())? != *bytes {
                     return Err(crate::Error::ArtifactMismatch.into());
                 }
                 compared += bytes.len();
@@ -346,7 +243,7 @@ impl DebugImage {
             for i in 0..SAMPLES {
                 let offset = last * i / (SAMPLES - 1);
                 let at = offset as usize;
-                if copy(memory, start + offset, SAMPLE_BYTES)? != bytes[at..at + SAMPLE_BYTES] {
+                if read(start + offset, SAMPLE_BYTES)? != bytes[at..at + SAMPLE_BYTES] {
                     return Err(crate::Error::ArtifactMismatch.into());
                 }
                 compared += SAMPLE_BYTES;

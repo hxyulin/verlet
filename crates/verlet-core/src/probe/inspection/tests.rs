@@ -13,6 +13,13 @@ const TOP: u32 = RAM + 0x1000;
 const KEY: u32 = 0xa05f_0000;
 const MASKINTS: u32 = 1 << 3;
 
+fn layout() -> Layout {
+    Layout {
+        regions: regions(),
+        core: CoreType::Armv7em,
+    }
+}
+
 fn regions() -> Regions {
     let chip = Registry::from_builtin_families()
         .get_target_by_name(CHIP)
@@ -125,11 +132,9 @@ fn a_running_core_is_never_halted_without_consent() {
     assert_eq!(error, Error::HaltRequired);
     assert_eq!(error.code(), "halt_required");
     assert_eq!(core.writes, []);
-    let mut port = core.open().unwrap();
-    fault::read(&mut *port, CoreType::Armv7em).unwrap();
-    read_memory(&mut *port, &regions(), RAM.into(), 8).unwrap();
-    read_register(&mut *port, 0x4000_0000, RegisterWidth::Word).unwrap();
-    drop(port);
+    layout().faults(&mut core).unwrap();
+    layout().read_memory(&mut core, RAM.into(), 8).unwrap();
+    read_register(&mut core, 0x4000_0000, RegisterWidth::Word).unwrap();
     assert_eq!(core.writes, []);
 }
 
@@ -239,9 +244,8 @@ fn memory_reads_are_bounded_and_keep_byte_order() {
     let mut core = FakeCore::new();
     core.words.insert(RAM.into(), 0x0403_0201);
     core.words.insert(u64::from(RAM) + 4, 0x0807_0605);
-    let mut port = core.open().unwrap();
-    let regions = regions();
-    let mut read = |address, length| read_memory(&mut *port, &regions, address, length);
+    let layout = layout();
+    let mut read = |address, length| layout.read_memory(&mut core, address, length);
     assert_eq!(read(u64::from(RAM) + 1, 5).unwrap(), [2, 3, 4, 5, 6]);
     assert_eq!(read(0x0800_0000, 1).unwrap(), [0]);
     for (address, length) in [
@@ -264,8 +268,7 @@ fn memory_reads_are_bounded_and_keep_byte_order() {
 fn register_reads_use_the_exact_width_on_peripheral_buses_only() {
     let mut core = FakeCore::new();
     core.words.insert(0x4000_0004, 0x1234_5678);
-    let mut port = core.open().unwrap();
-    let mut read = |address, width| read_register(&mut *port, address, width);
+    let mut read = |address, width| read_register(&mut core, address, width);
     assert_eq!(read(0x4000_0004, RegisterWidth::Word), Ok(0x1234_5678));
     assert_eq!(read(0x4000_0006, RegisterWidth::Half), Ok(7));
     assert_eq!(read(0x4000_0007, RegisterWidth::Byte), Ok(7));
@@ -277,7 +280,6 @@ fn register_reads_use_the_exact_width_on_peripheral_buses_only() {
     ] {
         assert_eq!(read(address, width), Err(Error::InvalidRegister(address)));
     }
-    drop(port);
     assert_eq!(
         core.narrow,
         [

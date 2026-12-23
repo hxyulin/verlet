@@ -735,6 +735,7 @@ impl View for Desk {
                 self.error.as_deref(),
                 &self.changes,
                 &self.replay_can,
+                &self.replay_captures,
             )));
         }
         if let Some(tab) = self.tabs.get(self.current) {
@@ -854,6 +855,14 @@ impl View for Desk {
                     }),
                     detail,
                 ));
+            }
+            if tab.connected && tab.work.session.supports_board_tools() {
+                bottom = bottom.child(
+                    quiet("Board tools")
+                        .key("live-board-tools")
+                        .accessibility_label("Board tools for this session")
+                        .on_click(cx.listener(|app, _, _| app.open_session_board())),
+                );
             }
             if let Some(mode) = tab
                 .work

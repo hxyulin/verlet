@@ -13,8 +13,9 @@ use probe_rs::architecture::arm::{
 };
 use probe_rs::config::{DebugSequence, Target};
 use probe_rs::probe::{DebugProbeError, Probe};
-use probe_rs::{Permissions, Session};
+use probe_rs::{CoreType, Permissions, Session};
 
+use super::board::{self, Action, BoardError, CoreState};
 use super::{AttachMode, Error, Memory, MemoryDevice, ProbeSelector, SourceError, failed};
 
 // Claim before opening. Never hold this lock during USB or session teardown.
@@ -31,6 +32,10 @@ impl Lease {
         }
         open.push((selector.clone(), None));
         Ok(Self(selector.clone()))
+    }
+
+    pub(super) fn selector(&self) -> &ProbeSelector {
+        &self.0
     }
 }
 
@@ -159,16 +164,20 @@ enum Backend {
     Debug(Box<Session>),
 }
 
-pub(super) struct Link {
+/// One open attachment and the lease that covers it.
+pub(crate) struct Link {
     backend: Option<Backend>,
     port: FullyQualifiedApAddress,
     pub(super) scatter: bool,
     pub(super) reads: Arc<Mutex<Reads>>,
-    _lease: Lease,
-    // FakeProbe ignores stores and panics for subword writes. Keep a sparse
-    // image for that backend only, including across memory port reopens.
+    sequence: Arc<dyn ArmDebugSequence>,
+    core: CoreType,
+    // Present until `into_lease` moves it out.
+    lease: Option<Lease>,
+    // FakeProbe ignores stores and panics for subword writes. Keep a simulated
+    // board for that backend only, including across memory port reopens.
     #[cfg(feature = "mock")]
-    pub(super) simulated: Option<std::collections::HashMap<u64, u32>>,
+    pub(super) simulated: Option<Box<board::Simulated>>,
 }
 
 impl Link {
@@ -185,14 +194,13 @@ impl Link {
             && Probe::try_into::<probe_rs::probe::cmsisdap::CmsisDap>(&mut probe).is_some();
         #[cfg(feature = "mock")]
         let simulated = Probe::try_into::<probe_rs::probe::fake_probe::FakeProbe>(&mut probe)
-            .map(|_| std::collections::HashMap::new());
+            .map(|_| Box::new(board::Simulated::new(&target, mode == AttachMode::Debug)));
+        let DebugSequence::Arm(sequence) = target.debug_sequence.clone() else {
+            return Err(Error::InvalidMetadata("Arm debug sequence"));
+        };
+        let core = target.cores[0].core_type;
         let backend = match mode {
-            AttachMode::MemAp => {
-                let DebugSequence::Arm(sequence) = target.debug_sequence else {
-                    return Err(Error::InvalidMetadata("Arm debug sequence"));
-                };
-                Backend::MemAp(mem_ap(probe, sequence)?)
-            }
+            AttachMode::MemAp => Backend::MemAp(mem_ap(probe, Arc::clone(&sequence))?),
             AttachMode::Debug => Backend::Debug(Box::new(
                 probe
                     .attach(target, Permissions::default())
@@ -204,10 +212,22 @@ impl Link {
             port: FullyQualifiedApAddress::v1_with_default_dp(ap),
             scatter,
             reads: Arc::default(),
-            _lease: lease,
+            sequence,
+            core,
+            lease: Some(lease),
             #[cfg(feature = "mock")]
             simulated,
         })
+    }
+
+    /// Close the interface and keep the probe reserved for its next use.
+    /// A simulated board has no probe to reuse, so this refuses it.
+    pub(super) fn into_lease(mut self) -> Option<Lease> {
+        #[cfg(feature = "mock")]
+        if self.simulated.is_some() {
+            return None;
+        }
+        self.lease.take()
     }
 }
 
@@ -224,10 +244,31 @@ impl MemoryDevice for Link {
             memory,
             reads: &self.reads,
             #[cfg(feature = "mock")]
-            simulated: self.simulated.as_mut(),
+            simulated: self.simulated.as_deref_mut(),
             #[cfg(verlet_probe_batch)]
             cmsis_dap: self.scatter,
         }))
+    }
+
+    fn control(&mut self, action: Action) -> Result<CoreState, BoardError> {
+        #[cfg(feature = "mock")]
+        if let Some(board) = &mut self.simulated {
+            return Ok(board.execute(action));
+        }
+        let closed = || BoardError::Access("the probe is closed".into());
+        let mut memory = match self.backend.as_mut().ok_or_else(closed)? {
+            Backend::MemAp(interface) => interface.memory_interface(&self.port),
+            Backend::Debug(session) => session
+                .get_arm_interface()
+                .and_then(|interface| interface.memory_interface(&self.port)),
+        }
+        .map_err(|e| BoardError::Access(board::chain(&e)))?;
+        board::execute(&mut *memory, &*self.sequence, self.core, action)
+    }
+
+    #[cfg(feature = "mock")]
+    fn simulated(&mut self) -> Option<&mut board::Simulated> {
+        self.simulated.as_deref_mut()
     }
 }
 
@@ -238,7 +279,7 @@ struct Port<'link> {
     #[cfg(verlet_probe_batch)]
     cmsis_dap: bool,
     #[cfg(feature = "mock")]
-    simulated: Option<&'link mut std::collections::HashMap<u64, u32>>,
+    simulated: Option<&'link mut board::Simulated>,
 }
 
 impl Memory for Port<'_> {
@@ -256,12 +297,8 @@ impl Memory for Port<'_> {
             _ => return Err(SourceError::Failed("unsupported RAM value".into())),
         };
         #[cfg(feature = "mock")]
-        if let Some(words) = &mut self.simulated {
-            let word = words.entry(address & !3).or_default();
-            let shift = (address % 4) * 8;
-            let mask = u32::MAX >> (32 - width * 8);
-            *word = (*word & !(mask << shift)) | (bits << shift);
-            return Ok(());
+        if let Some(board) = &mut self.simulated {
+            return board.store(address, bits, width);
         }
         match width {
             1 => self.memory.write_8(address, &[bits as u8]),
@@ -279,10 +316,8 @@ impl Memory for Port<'_> {
     ) -> Result<u32, SourceError> {
         use super::inspection::RegisterWidth;
         #[cfg(feature = "mock")]
-        if let Some(words) = &self.simulated {
-            let word = words.get(&(address & !3)).copied().unwrap_or_default();
-            let mask = u32::MAX >> (32 - width.bytes() * 8);
-            return Ok(word >> ((address % 4) * 8) & mask);
+        if let Some(board) = &self.simulated {
+            return Ok(board.narrow(address, width));
         }
         match width {
             RegisterWidth::Byte => self.memory.read_word_8(address).map(u32::from),
@@ -306,12 +341,8 @@ impl Memory for Port<'_> {
         let result = self.memory.read_32(address, words).map_err(read_error);
         self.finish_read(start, words.len(), result)?;
         #[cfg(feature = "mock")]
-        if let Some(image) = &self.simulated {
-            for (i, value) in words.iter_mut().enumerate() {
-                if let Some(bits) = image.get(&(address + 4 * i as u64)) {
-                    *value = *bits;
-                }
-            }
+        if let Some(board) = &self.simulated {
+            board.fill(address, words);
         }
         Ok(())
     }

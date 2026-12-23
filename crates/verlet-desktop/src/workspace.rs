@@ -42,6 +42,9 @@ pub struct Document {
     // Identity for asynchronous dialogs, independent of the shared session ID.
     pub token: Arc<()>,
     pub loaded: Option<Loaded>,
+    // An unsaved live tab can acquire missing inputs on reconnect. Keep their
+    // requests for Save As without inventing a destination on disk.
+    draft: Option<Box<Loaded>>,
     names: HashMap<SignalId, String>,
     panels: HashMap<ChartId, String>,
     pub missing: HashMap<SignalId, (String, String)>,
@@ -49,6 +52,10 @@ pub struct Document {
 }
 
 impl Document {
+    fn original(&self) -> Option<&Loaded> {
+        self.loaded.as_ref().or(self.draft.as_deref())
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.loaded.as_ref().map(|l| l.file.name.as_str())
     }
@@ -139,7 +146,7 @@ impl<'a> Active<'a> {
                 }
             }
         }
-        if let Some(loaded) = &doc.loaded {
+        if let Some(loaded) = doc.original() {
             for (&id, (key, _)) in &doc.missing {
                 let s = &loaded.file.signals[key];
                 inputs.insert(
@@ -159,7 +166,7 @@ impl<'a> Active<'a> {
     fn snapshot(self, path: &Path) -> Result<Snapshot, String> {
         let charts = self.charts();
         let doc = &charts.document;
-        let original = doc.loaded.as_ref().map(|l| &l.file);
+        let original = doc.original().map(|l| &l.file);
         let source = original
             .map_or("main", |f| f.sources.get_index(0).unwrap().0)
             .to_owned();
@@ -167,7 +174,7 @@ impl<'a> Active<'a> {
             .map_or("time", |f| f.time_groups.get_index(0).unwrap().0)
             .to_owned();
         let mut origin = Origin {
-            hardware: doc.loaded.as_ref().and_then(|l| l.hardware_for(path)),
+            hardware: doc.original().and_then(|l| l.hardware_for(path)),
             ..Origin::default()
         };
         let mut requests = IndexMap::new();
@@ -343,6 +350,65 @@ impl<'a> Active<'a> {
             names,
             panels,
         })
+    }
+}
+
+impl Desk {
+    /// Rebind the current in-memory layout, including unsaved edits. The new
+    /// run must not inherit buffers, write permits, or formula state.
+    pub(crate) fn resume_tab(
+        &self,
+        prior: &Workspace,
+        session: crate::Session,
+        board: Arc<crate::hardware::Board>,
+    ) -> Result<Tab, String> {
+        let mut work = Workspace::empty(session)?;
+        work.board = Some(board.clone());
+        let doc = &prior.charts.document;
+        let path = doc
+            .loaded
+            .as_ref()
+            .map_or_else(|| PathBuf::from("Live.verlet.toml"), |l| l.path.clone());
+        let file = Active::Live(prior).snapshot(&path)?.file;
+        let loaded = Loaded {
+            path,
+            file,
+            text: doc
+                .loaded
+                .as_ref()
+                .map(|l| l.text.clone())
+                .unwrap_or_default(),
+        };
+        let old = prior.board.as_ref().ok_or("No prior declarations")?;
+        let skipped = loaded
+            .file
+            .signals
+            .values()
+            .map(|s| {
+                let compatible = s
+                    .capability
+                    .parse::<verlet_core::CapabilityId>()
+                    .ok()
+                    .and_then(|id| old.origins.get(&id).zip(board.origins.get(&id)))
+                    .is_some_and(|(a, b)| a.compatible_with(b));
+                (!compatible).then(|| "Review this field in the new firmware".to_owned())
+            })
+            .collect::<Vec<_>>();
+        let mut preview = Preview::matching(loaded, Destination::Live(work), &skipped)?;
+        preview.restore(&self.pump, MAX_ROWS.saturating_sub(self.count()))?;
+        let Destination::Live(mut work) = preview.target else {
+            unreachable!()
+        };
+        if doc.loaded.is_none() {
+            let doc = &mut work.charts.document;
+            doc.draft = doc
+                .loaded
+                .take()
+                .filter(|_| !doc.missing.is_empty())
+                .map(Box::new);
+        }
+        work.span = prior.span;
+        Ok(Tab::from_workspace(work))
     }
 }
 

@@ -5,7 +5,7 @@ use crate::operations::signature;
 use std::sync::{Arc, Mutex};
 use verlet_core::{
     CapabilityId, CheckedWrite, Descriptor, Operation, ParameterSnapshot, Session, Value,
-    WriteJournal,
+    WriteJournal, probe::live::PendingCapture,
 };
 use verlet_wire as wire;
 
@@ -18,6 +18,10 @@ pub(super) enum Resource {
     },
     Journal(WriteJournal),
     Trace(Arc<TraceReader>),
+    /// Publishes itself when dropped, so a lost client loses no capture.
+    Capture(PendingCapture),
+    /// Uploaded parts of a flash image, by address.
+    Image(Vec<(u64, Vec<u8>)>),
 }
 
 // Keep the permit alive through an in-flight read even if its connection
@@ -51,7 +55,7 @@ fn decode_call(
 }
 
 impl Conn {
-    fn store(&self, resource: Resource) -> Result<pb::Resource, Error> {
+    pub(super) fn store(&self, resource: Resource) -> Result<pb::Resource, Error> {
         let mut state = self.lock();
         if self.is_closed() {
             return Err(Error::lost());

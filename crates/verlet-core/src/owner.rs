@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use crate::diagnostic::Diagnostics;
 use crate::journal::Journal;
 use crate::provider::{Driver, Plan, RouteId, Snapshot, StreamHandle};
 use crate::session::Entry;
@@ -15,6 +16,8 @@ use crate::{
 
 #[cfg(feature = "probe-rs")]
 mod worker;
+#[cfg(feature = "probe-rs")]
+pub(crate) use worker::Ending;
 
 fn disconnected() -> Error {
     Error::Source(SourceError::Disconnected)
@@ -48,12 +51,15 @@ impl SessionOwner {
             next_subscription: 0,
             history_capacity: HISTORY_CAPACITY,
             journal: Journal::default(),
+            diagnostics: Diagnostics::default(),
         };
         Self {
             session: Session {
                 target,
                 entries: Arc::default(),
                 mock_chip: None,
+                #[cfg(all(feature = "mock", feature = "probe-rs"))]
+                mock_board: None,
                 #[cfg(feature = "probe-rs")]
                 probe: None,
                 #[cfg(feature = "link")]
@@ -251,6 +257,7 @@ struct SessionState {
     history_capacity: usize,
     /// Outlives the connection so readers can drain it after a close.
     journal: Journal,
+    diagnostics: Diagnostics,
 }
 
 enum MockStep {
@@ -618,6 +625,14 @@ impl Shared {
 
     pub fn journal<T>(&self, update: impl FnOnce(&mut Journal) -> T) -> T {
         update(&mut self.lock().journal)
+    }
+
+    pub fn diagnostics<T>(&self, update: impl FnOnce(&mut Diagnostics) -> T) -> T {
+        update(&mut self.lock().diagnostics)
+    }
+
+    pub fn now(&self) -> Option<u64> {
+        self.lock().live.as_ref().map(|live| live.driver.now())
     }
 
     pub fn invoke(&self, id: &CapabilityId, route: RouteId, value: Value) -> Result<Value, Error> {

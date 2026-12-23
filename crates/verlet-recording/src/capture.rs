@@ -10,6 +10,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use verlet_core::diagnostic::{DIAGNOSTIC_CAPACITY, DiagnosticJournal};
 use verlet_core::{
     CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions, WriteJournal,
 };
@@ -43,6 +44,7 @@ pub struct Capture {
     channels: Vec<(Watch, Body)>,
     target: String,
     journal: WriteJournal,
+    diagnostics: DiagnosticJournal,
 }
 
 impl std::fmt::Debug for Capture {
@@ -71,9 +73,11 @@ impl Budget {
     }
 }
 
-/// The session's writes, on a channel that exists only once one arrives.
+/// The session's writes and core captures, on a channel that exists only once
+/// one arrives.
 struct Changes {
     journal: WriteJournal,
+    diagnostics: DiagnosticJournal,
     target: String,
     channel: Option<u16>,
 }
@@ -86,8 +90,14 @@ impl Changes {
         budget: &mut Budget,
         now: impl Fn() -> u64,
     ) -> Result<bool, Error> {
-        for event in self.journal.drain() {
-            let event = wire::journal(&event);
+        let mut events: Vec<_> = self.journal.drain().iter().map(wire::journal).collect();
+        // One pass takes a bounded number, so new captures cannot extend it.
+        events.extend(
+            std::iter::from_fn(|| self.diagnostics.poll())
+                .take(DIAGNOSTIC_CAPACITY + 1)
+                .map(|event| wire::diagnostic_event(&event)),
+        );
+        for event in events {
             if !budget.take(event.encoded_len()) {
                 return Ok(false);
             }
@@ -112,6 +122,7 @@ impl Changes {
 impl Capture {
     /// Subscribe before creating the file. A failed request releases all earlier readers.
     /// Writes that any handle of this session dispatches from here on are recorded too.
+    /// So is every core capture that it publishes. Recording never requests one.
     ///
     /// # Errors
     /// Rejects empty or invalid watch sets.
@@ -135,6 +146,7 @@ impl Capture {
             channels,
             target: session.target().id.to_string(),
             journal: session.write_journal(),
+            diagnostics: session.diagnostics(),
         })
     }
 
@@ -228,6 +240,7 @@ impl Capture {
         }
         let mut changes = Changes {
             journal: self.journal,
+            diagnostics: self.diagnostics,
             target: self.target,
             channel: None,
         };

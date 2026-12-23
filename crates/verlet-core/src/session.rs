@@ -4,6 +4,7 @@ use std::time::Duration;
 #[cfg(test)]
 mod checked_tests;
 
+use crate::diagnostic::{Diagnostic, DiagnosticJournal};
 use crate::journal::{CheckedEvidence, Observed, WriteJournal, WriteObservation};
 use crate::owner::{Attachment, Sent, Shared, SubscriptionId};
 use crate::provider::RouteId;
@@ -96,6 +97,8 @@ pub struct Session {
     pub(crate) shared: Shared,
     /// Stated by a mock. A probe session keeps its own.
     pub(crate) mock_chip: Option<Arc<(String, Associations)>>,
+    #[cfg(all(feature = "mock", feature = "probe-rs"))]
+    pub(crate) mock_board: Option<Arc<crate::probe::live::MockSession>>,
     #[cfg(feature = "probe-rs")]
     pub(crate) probe: Option<Arc<crate::probe::ProbeCatalog>>,
     #[cfg(feature = "link")]
@@ -399,6 +402,31 @@ impl Session {
     /// All handles of the session share one bounded journal. See [`WriteJournal`].
     pub fn write_journal(&self) -> WriteJournal {
         WriteJournal::open(self.shared.clone())
+    }
+
+    /// The session clock that schedules polls and stamps writes, in
+    /// microseconds. `None` once the session has closed.
+    pub fn now_us(&self) -> Option<u64> {
+        self.shared.now()
+    }
+
+    /// Hands one explicit capture to every open [`DiagnosticJournal`], such as
+    /// that of a recorder. Without a reader the session keeps nothing.
+    ///
+    /// Call this from the operation that read the target, once per request.
+    /// Publishing never touches the target.
+    ///
+    /// # Errors
+    /// Rejects a capture that [`Diagnostic::check`] rejects.
+    pub fn publish_diagnostic(&self, diagnostic: Diagnostic) -> Result<(), Error> {
+        diagnostic.check()?;
+        self.shared.diagnostics(|d| d.publish(diagnostic));
+        Ok(())
+    }
+
+    /// Opens a reader of the captures this session publishes from now on.
+    pub fn diagnostics(&self) -> DiagnosticJournal {
+        DiagnosticJournal::open(self.shared.clone())
     }
 
     /// Journals a dispatched write if a reader was attached when it left.

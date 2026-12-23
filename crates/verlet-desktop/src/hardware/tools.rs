@@ -1,7 +1,7 @@
-//! One-shot operations on a free probe. Review owns an immutable plan.
+//! One-shot operations on a free probe or a live session. Review owns an immutable plan.
 //! Only the native confirmation moves that plan to the blocking worker.
 use super::{ConnectionPage, Image, Setup, parse_address};
-use crate::Desk;
+use crate::{Desk, Session};
 use rxui::{CloseResponse, Context};
 use std::sync::{Arc, Mutex};
 use verlet_core::probe::SwdSpeed;
@@ -11,7 +11,12 @@ use verlet_core::probe::board::{
     Action, AfterFlash, Board, Confirmed, Endpoint, FLASH_IMPACT, FlashPhase,
 };
 mod inspect;
+mod live;
+mod reconnect;
+pub(crate) use inspect::diagnostic_report;
 use inspect::{fault_plan, inspection_plan, memory_plan, register_plan};
+use live::{Link, Target};
+use reconnect::Reconnect;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +57,8 @@ pub struct Tools {
     pub length: String,
     pub register: String,
     pub phase: Phase,
+    pub live: Option<Session>,
+    pub ended: bool,
     #[cfg(any(feature = "mock", test))]
     mock: Option<MockBoard>,
 }
@@ -64,6 +71,8 @@ impl Default for Tools {
             length: "64".into(),
             register: String::new(),
             phase: Phase::Edit,
+            live: None,
+            ended: false,
             #[cfg(any(feature = "mock", test))]
             mock: None,
         }
@@ -79,6 +88,9 @@ pub enum Phase {
 
 impl Tools {
     pub fn simulated(&self) -> bool {
+        if let Some(session) = &self.live {
+            return session.target().connection.device == verlet_core::Device::Mock;
+        }
         #[cfg(any(feature = "mock", test))]
         {
             self.mock.is_some()
@@ -94,7 +106,7 @@ impl Tools {
     }
 }
 
-type Execute = Box<dyn FnOnce(&mut dyn FnMut(String)) -> Result<String, String> + Send>;
+type Execute = Box<dyn FnOnce(&mut dyn FnMut(String), &mut bool) -> Result<String, String> + Send>;
 
 pub struct Plan {
     pub summary: String,
@@ -103,7 +115,7 @@ pub struct Plan {
 }
 
 struct Request {
-    endpoint: Endpoint,
+    endpoint: Target,
     chip: String,
     operation: Operation,
 }
@@ -142,16 +154,19 @@ enum Operation {
 }
 
 impl Setup {
-    fn board_endpoint(&self) -> Result<Endpoint, String> {
+    fn board_endpoint(&self) -> Result<Target, String> {
+        if let Some(session) = &self.tools.live {
+            return Ok(Target::Live(session.clone()));
+        }
         #[cfg(any(feature = "mock", test))]
         if let Some(mock) = &self.tools.mock {
-            return Ok(Endpoint::Mock(mock.clone()));
+            return Ok(Target::Free(Endpoint::Mock(mock.clone())));
         }
         let probe = self
             .selected
             .and_then(|i| self.probes.get(i))
             .ok_or("Select a probe")?;
-        Ok(Endpoint::Swd(probe.clone(), self.speed))
+        Ok(Target::Free(Endpoint::Swd(probe.clone(), self.speed)))
     }
 
     fn board_image(&self) -> Result<Firmware, String> {
@@ -179,7 +194,7 @@ impl Setup {
             || self.picker.is_some()
             || !self.tools.editing()
         {
-            return Err("Open Board tools for a free probe".into());
+            return Err("Open Board tools first".into());
         }
         let endpoint = self.board_endpoint()?;
         let chip = self.chip.trim();
@@ -299,6 +314,12 @@ impl Desk {
     }
 
     pub fn review_board(&mut self, cx: &mut Context<'_, Self>) {
+        if let Err(e) = self.validate_live_action() {
+            if let Some(s) = &mut self.setup {
+                s.error = Some(e);
+            }
+            return;
+        }
         let Some(s) = self.setup.as_mut() else { return };
         let request = match s.board_request() {
             Ok(request) => request,
@@ -314,7 +335,18 @@ impl Desk {
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(plan) => s.tools.phase = Phase::Review(plan),
+                    Ok(mut plan) => {
+                        if let Some(id) = s.tools.live.as_ref().and_then(Session::id)
+                            && let Some(board) = app
+                                .tabs
+                                .iter()
+                                .find(|t| t.work.id == id)
+                                .and_then(|t| t.work.board.as_ref())
+                        {
+                            plan.summary = format!("Probe  {}\n{}", board.selector, plan.summary);
+                        }
+                        s.tools.phase = Phase::Review(plan);
+                    }
                     Err(e) => s.error = Some(e),
                 }
             },
@@ -322,25 +354,68 @@ impl Desk {
     }
 
     pub fn execute_board(&mut self, cx: &mut Context<'_, Self>) {
+        if self.board_operation_running() {
+            return;
+        }
+        if let Err(e) = self.validate_live_action() {
+            if let Some(s) = &mut self.setup {
+                s.tools.phase = Phase::Finished(Err(e));
+            }
+            return;
+        }
+        let reconnect = Reconnect::for_action(self);
         let Some(s) = self.setup.as_mut() else { return };
         let progress = Arc::new(Mutex::new(String::new()));
         let Some(plan) = s.take_plan(progress.clone()) else {
             return;
         };
+        let sid = s.tools.live.as_ref().and_then(Session::id);
+        let reset_halt = s.tools.tool == Tool::ResetHalt;
+        let runtime = self.runtime.clone();
         let wake = self.inspect_wake.clone();
         s.busy = Some(cx.spawn_blocking(
             move || {
-                (plan.execute)(&mut |line| {
+                let mut ended = false;
+                let mut update = |line| {
                     *progress.lock().unwrap() = line;
                     if let Some(wake) = &wake {
                         wake();
                     }
-                })
+                };
+                let result = (plan.execute)(&mut update, &mut ended);
+                let fresh = if ended && result.is_ok() {
+                    reconnect.map(|r| {
+                        update("Reconnecting…".into());
+                        r.connect(runtime)
+                    })
+                } else {
+                    None
+                };
+                (result, ended, fresh)
             },
-            |app, result, _| {
+            move |app, outcome, _| {
+                let (mut result, ended, fresh) =
+                    outcome.unwrap_or_else(|e| (Err(e.to_string()), false, None));
+                if let Some(id) = sid {
+                    if ended {
+                        app.retire_tabs(id, Ok(()));
+                        if let Ok(text) = &mut result {
+                            let note =
+                                match fresh.map(|f| f.and_then(|f| app.restore_session(id, f))) {
+                                    None => "Session ended. Attach again to continue.".to_owned(),
+                                    Some(Ok(info)) => info,
+                                    Some(Err(e)) => format!("Reconnect failed · {e}"),
+                                };
+                            write!(text, "\n{note}").unwrap();
+                        }
+                    } else if reset_halt && result.is_ok() {
+                        app.forget_parameters(id);
+                    }
+                }
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
-                s.tools.phase = Phase::Finished(result.map_err(|e| e.to_string()).and_then(|r| r));
+                s.tools.ended = ended;
+                s.tools.phase = Phase::Finished(result);
             },
         ));
     }
@@ -353,16 +428,15 @@ impl Request {
             chip,
             operation,
         } = self;
-        let mut summary = match endpoint.probe() {
-            Some((probe, speed)) => {
-                let clock = match speed {
-                    SwdSpeed::Auto => "Auto".to_owned(),
-                    SwdSpeed::Khz(k) => format!("{k} kHz"),
-                };
-                format!("{chip}   ·   SWD {clock}\nProbe  {probe}")
-            }
-            None => format!("{chip}   ·   Simulated"),
+        let (endpoint, mut summary) = endpoint.prepare(&chip)?;
+        let reconnect = match operation {
+            Operation::Firmware { verify: false, .. } => endpoint.physical_session(),
+            Operation::Control(action) => endpoint.ends_session(action)?,
+            _ => false,
         };
+        if reconnect {
+            summary.push_str("\nEnds this session for all clients. Previous write access expires.");
+        }
         let board = Board::new(&chip).map_err(|e| e.to_string())?;
         match operation {
             Operation::Control(action) => {
@@ -370,10 +444,8 @@ impl Request {
                 Ok(Plan {
                     summary,
                     effect: effect.into(),
-                    execute: Box::new(move |_| {
-                        let state = board
-                            .control(&endpoint, action, Confirmed::by_user())
-                            .map_err(|e| e.to_string())?;
+                    execute: Box::new(move |_, ended| {
+                        let state = endpoint.control(&board, action, ended)?;
                         Ok(core_state(state))
                     }),
                 })
@@ -402,9 +474,8 @@ impl Request {
                     return Ok(Plan {
                         summary,
                         effect: "Compare flash with the selected ELF.".into(),
-                        execute: Box::new(move |_| {
-                            let count =
-                                board.verify(&endpoint, &plan).map_err(|e| e.to_string())?;
+                        execute: Box::new(move |_, _| {
+                            let count = endpoint.verify(&board, &plan)?;
                             Ok(format!("Verified {count} bytes"))
                         }),
                     });
@@ -424,23 +495,15 @@ impl Request {
                 Ok(Plan {
                     summary,
                     effect,
-                    execute: Box::new(move |update| {
-                        let state = board
-                            .flash(
-                                &endpoint,
-                                &plan,
-                                AfterFlash::Run,
-                                Confirmed::by_user(),
-                                &mut |p| {
-                                    let label = match p.phase {
-                                        FlashPhase::Erase => "Erasing",
-                                        FlashPhase::Program => "Programming",
-                                        FlashPhase::Verify => "Verifying",
-                                    };
-                                    update(format!("{label}   {} / {} B", p.done, p.total));
-                                },
-                            )
-                            .map_err(|e| e.to_string())?;
+                    execute: Box::new(move |update, ended| {
+                        let state = endpoint.flash(&board, &plan, ended, &mut |p| {
+                            let label = match p.phase {
+                                FlashPhase::Erase => "Erasing",
+                                FlashPhase::Program => "Programming",
+                                FlashPhase::Verify => "Verifying",
+                            };
+                            update(format!("{label}   {} / {} B", p.done, p.total));
+                        })?;
                         Ok(format!(
                             "Flashed and verified {} bytes\n{}",
                             plan.image_bytes(),

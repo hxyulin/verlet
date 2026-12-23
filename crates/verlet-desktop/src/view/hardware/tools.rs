@@ -96,23 +96,28 @@ impl Setup {
         let mock = self.tools.simulated();
         let footer = line()
             .fill_width()
-            .child(small(if mock {
-                "STM32H723VG   ·   Simulated in memory"
-            } else {
-                "Disconnect the probe from any active session first."
+            .child(small(match &self.tools.live {
+                Some(session) => format!(
+                    "{}   ·   {}{}",
+                    self.chip,
+                    session.target().id,
+                    if mock { "   ·   Simulated" } else { "" }
+                ),
+                None if mock => "STM32H723VG   ·   Simulated in memory".into(),
+                None => "Disconnect the probe from any active session first.".into(),
             }))
             .child(spacer());
         #[cfg(any(feature = "mock", test))]
-        let footer = footer.child(
+        let footer = footer.children(self.tools.live.is_none().then(|| {
             quiet(if mock { "Reload fault" } else { "Mock board" })
                 .key("board-demo")
-                .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx))),
-        );
+                .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx)))
+        }));
         form.child(
             footer.child(
                 button("Review…")
                     .key("board-review")
-                    .disabled(!mock && self.selected.is_none())
+                    .disabled(self.tools.live.is_none() && !mock && self.selected.is_none())
                     .on_click(cx.listener(|app, _, cx| app.review_board(cx))),
             ),
         )
@@ -154,6 +159,8 @@ impl Setup {
                 body.child(mono(if text.is_empty() {
                     if mock {
                         "Simulating…".into()
+                    } else if self.tools.live.is_some() {
+                        "Waiting for session…".into()
                     } else {
                         "Opening probe…".into()
                     }
@@ -179,14 +186,14 @@ impl Setup {
                 body.child(
                     line()
                         .fill_width()
-                        .child(back)
+                        .children((!self.tools.ended).then_some(back))
                         .child(spacer())
                         .child(
                             quiet("Close")
                                 .key("board-close")
                                 .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
                         )
-                        .children((!mock).then(|| {
+                        .children((!mock && self.tools.live.is_none()).then(|| {
                             button("Return to SWD")
                                 .key("board-swd")
                                 .on_click(cx.listener(|app, _, _| {

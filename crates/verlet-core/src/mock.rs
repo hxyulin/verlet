@@ -378,6 +378,10 @@ impl MockTarget {
         let checked = associations
             .check_chip(&chip)
             .check_signals(|id| session.entry(id).ok().map(|e| &e.capability));
+        #[cfg(all(feature = "mock", feature = "probe-rs"))]
+        {
+            session.mock_board = crate::probe::live::MockSession::for_chip(&chip);
+        }
         session.mock_chip = Some(Arc::new((chip, checked)));
     }
 

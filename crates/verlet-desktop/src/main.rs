@@ -323,6 +323,7 @@ struct Desk {
     search_focus: FocusHandle,
     changes: ScrollHandle,
     replay_can: ScrollHandle,
+    replay_captures: ScrollHandle,
     #[cfg(any(feature = "mock", test))]
     demos: bool,
 }
@@ -362,6 +363,7 @@ impl Desk {
             search_focus: FocusHandle::new(),
             changes: ScrollHandle::new(),
             replay_can: ScrollHandle::new(),
+            replay_captures: ScrollHandle::new(),
             #[cfg(any(feature = "mock", test))]
             demos: false,
         })
@@ -561,6 +563,11 @@ impl Desk {
                 remote.disconnect()
             }
         };
+        self.retire_tabs(sid, result);
+    }
+
+    fn retire_tabs(&mut self, sid: SessionId, result: Result<(), String>) {
+        self.forget_parameters(sid);
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;

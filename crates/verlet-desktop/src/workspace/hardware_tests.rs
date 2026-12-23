@@ -568,3 +568,61 @@ fn field(image: &Image, query: &str) -> crate::hardware::browser::Field {
         .find_map(|n| n.field)
         .unwrap()
 }
+
+#[test]
+fn new_session_rebinds_a_live_workspace_without_reusing_history_or_view_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let loaded = fixture(dir.path());
+    let mut d = desk();
+    d.show_bench(Bench::open(loaded.clone()).unwrap());
+    attach(&mut d, "before");
+    until(&mut d, |w| w.rows.iter().all(|r| r.live.total >= 3));
+    let before = d.tabs[0].work.id;
+    let view = d.tabs[0].work.charts.document.view_id;
+    d.disconnect(before);
+    d.show_bench(Bench::open(loaded.clone()).unwrap());
+    attach(&mut d, "after");
+    let fresh = d.tabs.pop().unwrap();
+    let after = fresh.work.id;
+    let board = fresh.work.board.clone().unwrap();
+    let session = fresh.work.session.clone();
+    drop(fresh);
+    let tab = d
+        .resume_tab(&d.tabs[0].work, session.clone(), board.clone())
+        .unwrap();
+    assert_eq!(tab.work.id, after);
+    assert_ne!(tab.work.id, before);
+    assert_ne!(tab.work.charts.document.view_id, view);
+    assert_eq!(tab.work.rows.len(), 2);
+    let snap = Active::Live(&tab.work).snapshot(&loaded.path).unwrap();
+    assert_eq!(snap.file.signals, loaded.file.signals);
+    assert_eq!(snap.file.charts, loaded.file.charts);
+    assert_eq!(snap.file.derived, loaded.file.derived);
+    drop(tab);
+
+    // Even when the ID and wire type still match, a changed declaration
+    // cannot resume a watch on the new firmware.
+    let mut changed = (*board).clone();
+    changed.origins.remove(
+        &loaded.file.signals[0]
+            .capability
+            .parse::<verlet_core::CapabilityId>()
+            .unwrap(),
+    );
+    d.tabs[0].work.charts.document.loaded = None;
+    let unsaved = Active::Live(&d.tabs[0].work)
+        .snapshot(&dir.path().join("partial.toml"))
+        .unwrap();
+    let partial = d
+        .resume_tab(&d.tabs[0].work, session, Arc::new(changed))
+        .unwrap();
+    assert_eq!(partial.work.rows.len(), 1);
+    assert_eq!(partial.work.charts.document.missing.len(), 1);
+    assert!(partial.work.charts.document.loaded.is_none());
+    let save_as = Active::Live(&partial.work)
+        .snapshot(&dir.path().join("partial.toml"))
+        .unwrap();
+    assert_eq!(save_as.file.signals.len(), 2);
+    assert_eq!(save_as.file.charts, unsaved.file.charts);
+    assert_eq!(save_as.file.derived, unsaved.file.derived);
+}

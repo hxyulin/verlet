@@ -208,9 +208,18 @@ verlet board flash --chip STM32H723VG --elf firmware.elf --dry-run
 Check the sectors, boot address and warnings against your board's flash
 layout. [Board control](board-control.md) covers verify, flash, reset and run.
 [Debug inspection](debug-inspection.md) covers memory, peripheral registers,
-fault status and call stacks. Both use a free SWD probe. Close the owning
-desktop tab or detach the owning service session before using it.
-You can also use [Connect → Board tools](desktop.md#board-tools).
+fault status and call stacks. Use a free SWD probe or pass the ID of a
+running service session. On desktop, open [Board tools](desktop.md#board-tools)
+from the connected tab.
+
+```sh
+verlet inspect fault --session "$session"
+verlet inspect backtrace --session "$session" --elf firmware.elf --halt
+```
+
+The second command can stop the core briefly. During a signal recording,
+the service saves both reports. Read them later with
+`verlet replay trial.mcap --diagnostics --instant`.
 
 ## Read and watch a board
 

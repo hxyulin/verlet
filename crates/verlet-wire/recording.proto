@@ -81,6 +81,8 @@ message Event {
   oneof body {
     Write write = 1;
     MissedWrites missed = 2;
+    DiagnosticEntry diagnostic = 3;
+    MissedDiagnostics missed_diagnostics = 4;
   }
 }
 
@@ -119,6 +121,99 @@ message Failure { string code = 1; string message = 2; }
 
 // The session discarded this many writes before the recorder took them.
 message MissedWrites { uint64 sequence = 1; uint64 count = 2; }
+
+// One explicit capture of a Cortex-M core. Captures have their own sequence,
+// apart from writes.
+message DiagnosticEntry { uint64 sequence = 1; Diagnostic diagnostic = 2; }
+
+// The session discarded this many captures before the recorder took them.
+message MissedDiagnostics { uint64 sequence = 1; uint64 count = 2; }
+
+// Both times are on the session clock, like those of a write. The end is
+// absent if the session closed first. No message here holds stack contents.
+message Diagnostic {
+  uint64 started_us = 1;
+  optional uint64 finished_us = 2;
+  bool simulated = 5;
+  oneof kind {
+    FaultStatus fault = 3;
+    CoreState core = 4;
+  }
+}
+
+// Status words as read. A reader derives the active exception and the causes.
+message FaultStatus {
+  fixed32 cpuid = 1;
+  fixed32 icsr = 2;
+  fixed32 dfsr = 3;
+  // Absent on cores without configurable fault registers.
+  FaultDetail detail = 4;
+}
+message FaultDetail {
+  fixed32 shcsr = 1;
+  fixed32 cfsr = 2;
+  fixed32 hfsr = 3;
+  fixed32 mmfar = 4;
+  fixed32 bfar = 5;
+  fixed32 afsr = 6;
+  // The address register held the address of this fault. Requires the matching
+  // valid bit in cfsr.
+  bool mmfar_valid = 7;
+  bool bfar_valid = 8;
+}
+
+message CoreState {
+  // resumed, already_halted or debug_event.
+  string state = 1;
+  // How long Verlet halted the core. Present only for resumed.
+  optional uint64 halted_us = 2;
+  bool locked_up = 3;
+  CoreRegisters registers = 4;
+  FaultStatus faults = 5;
+  Backtrace backtrace = 6;
+}
+
+message CoreRegisters {
+  // R0 to R12.
+  repeated fixed32 r = 1;
+  fixed32 sp = 2;
+  fixed32 lr = 3;
+  fixed32 pc = 4;
+  fixed32 xpsr = 5;
+  fixed32 msp = 6;
+  fixed32 psp = 7;
+  uint32 control = 8;
+  uint32 faultmask = 9;
+  uint32 basepri = 10;
+  uint32 primask = 11;
+}
+
+// Frames from the innermost outward.
+message Backtrace {
+  // Bytes of the ELF that matched the target's flash. Absent if unchecked.
+  optional uint64 compared_bytes = 1;
+  repeated StackFrame frames = 2;
+  // Why the trace ends, as a stable code, and the address it names.
+  string end = 3;
+  optional fixed32 end_address = 4;
+  // A function, name or path was cut to fit the recording bounds.
+  bool clipped = 5;
+}
+message StackFrame {
+  fixed32 pc = 1;
+  optional fixed32 sp = 2;
+  // current, call, exception or guess.
+  string via = 3;
+  // The exception that interrupted this frame, if known.
+  optional uint32 exception = 4;
+  // Innermost inlined function first.
+  repeated Function functions = 5;
+}
+message Function {
+  string name = 1;
+  optional string file = 2;
+  optional uint32 line = 3;
+}
 
 // A bus capture has one channel per bus, `/verlet/can/<bus>`. The channel
 // starts with a declaration and ends with an explicit completion. Every

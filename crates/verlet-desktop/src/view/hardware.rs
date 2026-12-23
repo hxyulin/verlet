@@ -633,7 +633,9 @@ impl Setup {
         if page == ConnectionPage::Tools && !self.tools.editing() {
             return self.board_dialog(cx);
         }
-        let title = if self.tools.simulated() {
+        let title = if self.tools.live.is_some() {
+            "Board tools"
+        } else if self.tools.simulated() {
             "Mock board"
         } else if choose_transport {
             "Connect"
@@ -646,6 +648,7 @@ impl Setup {
         };
         let mut header = dialog_header().child(heading(title));
         if choose_transport
+            && self.tools.live.is_none()
             && !self.tools.simulated()
             && self.busy.is_none()
             && self.picker.is_none()
@@ -678,7 +681,7 @@ impl Setup {
         if self.busy.is_some() || self.picker.is_some() {
             content = content.child(small("Opening…"));
         } else if page == ConnectionPage::Tools {
-            if !self.tools.simulated() {
+            if self.tools.live.is_none() && !self.tools.simulated() {
                 content = content.child(self.probe_fields(cx));
             }
             content = content.child(self.tools_form(cx));

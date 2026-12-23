@@ -75,6 +75,7 @@ pub use byte_history::ConsoleChunk;
 pub mod console;
 #[cfg(feature = "mock")]
 pub mod demo;
+pub mod diagnostic;
 #[cfg(feature = "elf")]
 pub mod elf;
 mod error;

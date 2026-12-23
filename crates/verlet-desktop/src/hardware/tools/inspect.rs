@@ -1,12 +1,14 @@
-//! Prepare one inspection and render its result after releasing the probe.
-use super::{Endpoint, Firmware, Plan};
+//! Prepare one inspection and render its result for both live and recorded captures.
+use super::live::dispatch;
+use super::{Firmware, Link, Plan};
 use std::fmt::Write;
+use verlet_core::diagnostic::{CoreReport, Diagnostic, DiagnosticKind, Trace};
 
 use verlet_core::probe::inspection::{self, DebugImage, FaultReport, Halt, Stop};
 
 pub(super) fn memory_plan(
     chip: String,
-    endpoint: Endpoint,
+    endpoint: Link,
     mut summary: String,
     address: u64,
     length: usize,
@@ -21,11 +23,14 @@ pub(super) fn memory_plan(
         summary,
         effect: "Read RAM or flash without stopping the core. Bytes can change during the read."
             .into(),
-        execute: Box::new(move |_| {
-            let bytes = endpoint
-                .inspect(&chip)
-                .and_then(|mut i| i.read_memory(address, length))
-                .map_err(|e| e.to_string())?;
+        execute: Box::new(move |_, _| {
+            let bytes = match &endpoint {
+                Link::Free(e) => e
+                    .inspect(&chip)
+                    .and_then(|mut i| i.read_memory(address, length))
+                    .map_err(|e| e.to_string())?,
+                _ => dispatch!(&endpoint, b => b.read_memory(address, length))?,
+            };
             Ok(hex_dump(address, &bytes))
         }),
     }
@@ -47,7 +52,7 @@ pub(super) fn hex_dump(address: u64, bytes: &[u8]) -> String {
 
 pub(super) fn register_plan(
     chip: String,
-    endpoint: Endpoint,
+    endpoint: Link,
     mut summary: String,
     path: String,
 ) -> Result<Plan, String> {
@@ -73,11 +78,14 @@ pub(super) fn register_plan(
     Ok(Plan {
         summary,
         effect: effect.into(),
-        execute: Box::new(move |_| {
-            let value = endpoint
-                .inspect(&chip)
-                .and_then(|mut i| i.read_register(address, width))
-                .map_err(|e| e.to_string())?;
+        execute: Box::new(move |_, _| {
+            let value = match &endpoint {
+                Link::Free(e) => e
+                    .inspect(&chip)
+                    .and_then(|mut i| i.read_register(address, width))
+                    .map_err(|e| e.to_string())?,
+                _ => dispatch!(&endpoint, b => b.read_register(address, width))?,
+            };
             let mut text = format!("{path}   {value:#010X}");
             match desc.decode(&peripheral, &register, value.into()) {
                 Ok(fields) => {
@@ -93,12 +101,15 @@ pub(super) fn register_plan(
     })
 }
 
-pub(super) fn fault_plan(chip: String, endpoint: Endpoint, summary: String) -> Plan {
+pub(super) fn fault_plan(chip: String, endpoint: Link, summary: String) -> Plan {
     Plan {
         summary,
         effect: "Read fault status without stopping the core. Flags can describe earlier faults."
             .into(),
-        execute: Box::new(move |_| {
+        execute: Box::new(move |_, _| {
+            let Link::Free(endpoint) = &endpoint else {
+                return dispatch!(&endpoint, b => b.faults()).map(|d| diagnostic_report(&d));
+            };
             let faults = endpoint
                 .inspect(&chip)
                 .and_then(|mut i| i.faults())
@@ -149,7 +160,7 @@ fn raw_faults(text: &mut String, f: &FaultReport) {
 
 pub(super) fn inspection_plan(
     chip: String,
-    endpoint: Endpoint,
+    endpoint: Link,
     mut summary: String,
     image: Option<Firmware>,
 ) -> Result<Plan, String> {
@@ -174,7 +185,15 @@ pub(super) fn inspection_plan(
     Ok(Plan {
         summary,
         effect: effect.into(),
-        execute: Box::new(move |update| {
+        execute: Box::new(move |update, _| {
+            let Link::Free(endpoint) = &endpoint else {
+                update("Capturing core state…".into());
+                let capture = match &debug {
+                    Some(elf) => dispatch!(&endpoint, b => b.backtrace(elf, Halt::Allow, stack)),
+                    None => dispatch!(&endpoint, b => b.capture(Halt::Allow, stack)),
+                }?;
+                return Ok(diagnostic_report(&capture));
+            };
             let mut link = endpoint.inspect(&chip).map_err(|e| e.to_string())?;
             let matched = debug
                 .as_ref()
@@ -186,40 +205,58 @@ pub(super) fn inspection_plan(
                 .capture(Halt::Allow, stack)
                 .map_err(|e| e.to_string())?;
             drop(link);
-            let mut text = match snapshot.stop {
-                Stop::AlreadyStopped => "Already halted · left halted".into(),
-                Stop::DebugEvent => "Debug event · left halted".into(),
-                Stop::Halted(dt) => format!("Resumed after {:.2} ms", dt.as_secs_f64() * 1000.),
-            };
-            if snapshot.locked_up {
-                text.push_str("\nCore lockup detected");
-            }
-            write!(text, "\n{}", fault_summary(&snapshot.faults)).unwrap();
-            if let (Some(elf), Some(checked)) = (debug, matched) {
-                match checked {
-                    inspection::ImageMatch::Sampled(n) => {
-                        write!(text, "\n{n} sampled flash bytes matched\n").unwrap();
-                    }
-                    inspection::ImageMatch::Unchecked => {
-                        text.push_str("\nELF unverified · no flash samples");
-                    }
-                }
-                trace_report(&mut text, elf.backtrace(&snapshot));
-            }
-            for row in snapshot.registers.named().chunks(3) {
-                text.push('\n');
-                for (name, value) in row {
-                    write!(text, "{name:<9} {value:#010X}   ").unwrap();
-                }
-            }
-            text.push('\n');
-            raw_faults(&mut text, &snapshot.faults);
-            Ok(text)
+            let trace = debug
+                .zip(matched)
+                .map(|(elf, checked)| Trace::new(checked, elf.backtrace(&snapshot)));
+            Ok(core_report(&snapshot.report(trace)))
         }),
     })
 }
 
-fn trace_report(text: &mut String, trace: inspection::Backtrace) {
+pub(crate) fn diagnostic_report(diagnostic: &Diagnostic) -> String {
+    match &diagnostic.kind {
+        DiagnosticKind::Fault(fault) => fault_report(fault),
+        DiagnosticKind::Core(core) => core_report(core),
+        _ => "Unsupported diagnostic".into(),
+    }
+}
+
+fn core_report(snapshot: &CoreReport) -> String {
+    let mut text = match snapshot.stop {
+        Stop::AlreadyStopped => "Already halted · left halted".into(),
+        Stop::DebugEvent => "Debug event · left halted".into(),
+        Stop::Halted(dt) => format!("Resumed after {:.2} ms", dt.as_secs_f64() * 1000.),
+    };
+    if snapshot.locked_up {
+        text.push_str("\nCore lockup detected");
+    }
+    write!(text, "\n{}", fault_summary(&snapshot.faults)).unwrap();
+    if let Some(trace) = &snapshot.trace {
+        match trace.image {
+            inspection::ImageMatch::Sampled(n) => {
+                write!(text, "\n{n} sampled flash bytes matched\n").unwrap();
+            }
+            inspection::ImageMatch::Unchecked => {
+                text.push_str("\nELF unverified · no flash samples");
+            }
+        }
+        trace_report(&mut text, &trace.backtrace);
+        if trace.clipped {
+            text.push_str("\nTrace truncated");
+        }
+    }
+    for row in snapshot.registers.named().chunks(3) {
+        text.push('\n');
+        for (name, value) in row {
+            write!(text, "{name:<9} {value:#010X}   ").unwrap();
+        }
+    }
+    text.push('\n');
+    raw_faults(&mut text, &snapshot.faults);
+    text
+}
+
+fn trace_report(text: &mut String, trace: &inspection::Backtrace) {
     use inspection::Via;
     for (i, frame) in trace.frames.iter().enumerate() {
         match frame.via {

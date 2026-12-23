@@ -17,6 +17,7 @@ use verlet_wire as wire;
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
+mod board;
 mod operations;
 pub(super) const MAX_RESOURCES: usize = 256;
 
@@ -79,6 +80,15 @@ struct Attachment {
     token: [u8; 16],
     /// The connection whose loss detaches the session. `None` once it has gone.
     admin: Option<u64>,
+    /// A client is changing the core or flash. No recording starts meanwhile.
+    changing: bool,
+}
+
+impl Attachment {
+    /// Whether this connection may detach the session or change its board.
+    fn controlled_by(&self, connection: u64) -> bool {
+        self.admin == Some(connection) || (self.access == Access::User && self.keep)
+    }
 }
 
 #[derive(Default)]
@@ -351,6 +361,7 @@ impl Shared {
                 keep,
                 token,
                 admin,
+                changing: false,
             },
         );
         Ok((self.id(number), Token(token)))
@@ -879,6 +890,15 @@ impl Conn {
             B::PollJournal(resource) => self.poll_journal(resource.id),
             B::OpenTrace(open) => self.open_trace(open.handle),
             B::ReadTrace(resource) => self.read_trace(resource.id),
+            B::Board(r) => self.board_info(r.handle),
+            B::BoardMemory(r) => self.board_memory(&r),
+            B::BoardRegister(r) => self.board_register(&r),
+            B::BoardFaults(r) => self.board_faults(r.handle),
+            B::CaptureCore(r) => self.capture_core(&r),
+            B::FinishCapture(r) => self.finish_capture(r),
+            B::ControlBoard(r) => self.control_board(&r),
+            B::StageImage(r) => self.stage_image(r),
+            B::FlashBoard(r) => self.flash_board(&r),
             B::Release(resource) => {
                 let released = self.lock().resources.remove(&resource.id);
                 drop(released);
@@ -898,8 +918,12 @@ impl Conn {
             let job = {
                 let mut state = self.shared.lock();
                 let core = session.id().expect("managed session");
-                if state.stopped || !state.sessions.values().any(|a| a.core == core) {
+                let attachment = state.sessions.values().find(|a| a.core == core);
+                let Some(attachment) = attachment.filter(|_| !state.stopped) else {
                     return Err(Error::new("disconnected", "session is closing"));
+                };
+                if attachment.changing {
+                    return Err(Error::new("busy", "a client is changing the board state"));
                 }
                 if self.is_closed() {
                     return Err(Error::new("disconnected", "connection closed"));
@@ -1009,8 +1033,7 @@ impl Conn {
         let core = {
             let mut state = self.shared.lock();
             let attachment = state.sessions.get(&number).ok_or_else(|| unknown(id))?;
-            let persistent = attachment.access == Access::User && attachment.keep;
-            if attachment.admin != Some(self.id) && !persistent {
+            if !attachment.controlled_by(self.id) {
                 return Err(Error::new(
                     "permission_denied",
                     "only the attaching connection can detach this session",

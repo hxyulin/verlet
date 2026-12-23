@@ -425,7 +425,7 @@ pub fn change(body: Note) -> Result<(u64, u64, ChangeKind), Error> {
         Note::Missed(m) if m.count > 0 => {
             return Ok((m.sequence, m.count, ChangeKind::Missed { count: m.count }));
         }
-        Note::Missed(_) => return Err(BAD),
+        Note::Missed(_) | Note::Diagnostic(_) | Note::MissedDiagnostics(_) => return Err(BAD),
         Note::Write(w) => *w,
     };
     let input = descriptor(w.input.ok_or(BAD)?)?;

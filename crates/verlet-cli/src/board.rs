@@ -1,15 +1,29 @@
-//! Flash, verify and execution control on a probe that no session holds.
+//! Flash, verify and execution control on a free probe or a shared session.
 
 use std::io::{self, IsTerminal as _, Write};
 
-use clap::{Args, Subcommand};
+use clap::Subcommand;
 use serde_json::{Value as Json, json};
 use verlet_core::probe::board::{
     Action, AfterFlash, Board, BoardError, BootImpact, Confirmed, CoreState, Endpoint,
     FLASH_IMPACT, FlashPlan, FlashProgress,
 };
+use verlet_core::probe::live::BoardChange;
+use verlet_daemon::{LiveBoard, SessionId};
 
 use super::{Cli, CliError};
+
+pub(super) const SESSION_OPTIONS: &str =
+    "--session already fixes the board and its probe, so it takes only --elf beside it";
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Args {
+    /// Use the board of this shared session, which keeps its probe
+    #[arg(long, global = true, value_name = "ID")]
+    pub(super) session: Option<SessionId>,
+    #[command(subcommand)]
+    pub(super) command: Command,
+}
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
@@ -39,21 +53,34 @@ pub(super) enum Command {
     Run(Execute),
 }
 
-#[derive(Debug, Args)]
+impl Command {
+    pub(super) fn needs_image(&self) -> bool {
+        matches!(self, Self::Flash { .. } | Self::Verify { .. })
+    }
+
+    fn json(&self) -> bool {
+        match self {
+            Self::Flash { format, .. } | Self::Verify { format } => format.json,
+            Self::Reset(args) | Self::ResetHalt(args) | Self::Run(args) => args.format.json,
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
 pub(super) struct Confirm {
     /// Accept the printed effect on the board
     #[arg(long)]
     yes: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, clap::Args)]
 pub(super) struct Format {
     /// Print a JSON object
     #[arg(long)]
     json: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, clap::Args)]
 pub(super) struct Execute {
     #[command(flatten)]
     confirm: Confirm,
@@ -68,19 +95,11 @@ pub(super) struct Options<'a> {
     pub image: Option<Vec<u8>>,
 }
 
-impl Options<'_> {
-    pub(super) fn endpoint(&self) -> Result<&Endpoint, CliError> {
-        self.endpoint.as_ref().ok_or(CliError::Arguments(
-            "select an exact --probe from 'verlet probes'",
-        ))
-    }
-
-    fn plan(&self, board: &Board) -> Result<FlashPlan, CliError> {
-        let image = self.image.as_deref().ok_or(CliError::Arguments(
-            "flash and verify need the firmware image, --elf FILE",
-        ))?;
-        Ok(board.plan(image)?)
-    }
+/// A free probe has to be named before the user is asked to confirm.
+pub(super) fn endpoint(probe: Option<&Endpoint>) -> Result<&Endpoint, CliError> {
+    probe.ok_or(CliError::Arguments(
+        "select an exact --probe from 'verlet probes'",
+    ))
 }
 
 impl From<BoardError> for CliError {
@@ -89,10 +108,15 @@ impl From<BoardError> for CliError {
     }
 }
 
-fn unconfirmed(impact: &str) -> CliError {
+fn unconfirmed(impact: &str, ends: bool) -> CliError {
+    let session = if ends {
+        " It also closes the session for every client."
+    } else {
+        ""
+    };
     CliError::Edit(
         "confirmation_required",
-        format!("{impact} Nothing was sent to the board. Add --yes to continue"),
+        format!("{impact}{session} Nothing was sent to the board. Add --yes to continue"),
     )
 }
 
@@ -102,14 +126,195 @@ fn defer_interrupts() -> Result<(), CliError> {
     super::install_interrupt_handler()
 }
 
-pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<(), CliError> {
+/// Mark the single result of a simulated board, so that it stays recognizable
+/// when copied. A refusal can also have printed one.
+pub(super) fn labelled(
+    title: &str,
+    json: bool,
+    out: &mut impl Write,
+    run: impl FnOnce(&mut Vec<u8>) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let mut bytes = Vec::new();
+    let result = run(&mut bytes);
+    if !bytes.is_empty() {
+        if json {
+            let mut row: Json = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            row["mock"] = true.into();
+            writeln!(out, "{row}")?;
+        } else {
+            writeln!(out, "{title}")?;
+            out.write_all(&bytes)?;
+        }
+        out.flush()?;
+    }
+    result
+}
+
+pub(super) const SIMULATED: &str = "Simulated board";
+
+/// The board of a shared session, and the image of this command.
+pub(super) fn shared(
+    cli: &Cli,
+    id: SessionId,
+    needs_image: bool,
+) -> Result<(LiveBoard, Option<Vec<u8>>), CliError> {
+    #[cfg(any(feature = "mock", test))]
+    if cli.mocked() {
+        return Err(CliError::Arguments(SESSION_OPTIONS));
+    }
+    if cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
+        return Err(CliError::Arguments(SESSION_OPTIONS));
+    }
+    let image = cli.hardware.session_image()?;
+    let board = super::service::open(id)?.board()?.ok_or_else(|| {
+        CliError::Edit(
+            "unsupported_target",
+            "this session has no board tools. They need an attached probe, or a mock that \
+             stands for an STM32H723VG"
+                .into(),
+        )
+    })?;
+    #[cfg(any(feature = "mock", test))]
+    let image = image.or_else(|| {
+        (needs_image && board.simulated())
+            .then(|| verlet_core::probe::board::MockBoard::ELF.to_vec())
+    });
+    #[cfg(not(any(feature = "mock", test)))]
+    let _ = needs_image;
+    Ok((board, image))
+}
+
+/// Where a command finds its board.
+enum Route {
+    Free(Option<Endpoint>),
+    Shared(LiveBoard, SessionId),
+}
+
+impl Route {
+    fn check(&self) -> Result<(), CliError> {
+        match self {
+            Self::Free(probe) => endpoint(probe.as_ref()).map(drop),
+            Self::Shared(..) => Ok(()),
+        }
+    }
+
+    /// Whether the change closes a session. `None` stands for a flash.
+    fn ends_session(&self, action: Option<Action>) -> Result<bool, CliError> {
+        Ok(match (self, action) {
+            (Self::Free(_), _) => false,
+            (Self::Shared(board, _), Some(action)) => board.ends_session(action)?,
+            (Self::Shared(board, _), None) => !board.simulated(),
+        })
+    }
+
+    fn verify(&self, board: &Board, plan: &FlashPlan) -> Result<u64, CliError> {
+        Ok(match self {
+            Self::Free(probe) => board.verify(endpoint(probe.as_ref())?, plan)?,
+            Self::Shared(live, _) => live.verify(plan)?,
+        })
+    }
+
+    fn flash(
+        &self,
+        board: &Board,
+        plan: &FlashPlan,
+        after: AfterFlash,
+        progress: &mut dyn FnMut(FlashProgress),
+    ) -> Result<BoardChange, CliError> {
+        let confirmed = Confirmed::by_user();
+        Ok(match self {
+            Self::Free(probe) => BoardChange {
+                core: board.flash(endpoint(probe.as_ref())?, plan, after, confirmed, progress)?,
+                session_ended: false,
+            },
+            Self::Shared(live, _) => live.flash(plan, after, confirmed, progress)?,
+        })
+    }
+
+    fn control(&self, board: &Board, action: Action) -> Result<BoardChange, CliError> {
+        let confirmed = Confirmed::by_user();
+        Ok(match self {
+            Self::Free(probe) => BoardChange {
+                core: board.control(endpoint(probe.as_ref())?, action, confirmed)?,
+                session_ended: false,
+            },
+            Self::Shared(live, _) => live.control(action, confirmed)?,
+        })
+    }
+
+    fn add_result(&self, row: &mut Json, change: BoardChange) {
+        row["core"] = core_json(change.core);
+        if let Self::Shared(_, id) = self {
+            row["session"] = json!(id.to_string());
+            row["session_ended"] = json!(change.session_ended);
+        }
+    }
+
+    fn text(&self, change: BoardChange) -> String {
+        let core = change.core;
+        let mut text = match (core.halted, core.pc) {
+            (true, Some(pc)) => {
+                let pc = hex(pc.into());
+                match self {
+                    Self::Free(Some(probe)) if probe.probe().is_none() => {
+                        format!("The simulated core halted at {pc}")
+                    }
+                    // The probe of an ended session is free again.
+                    Self::Shared(_, id) if !change.session_ended => format!(
+                        "The core is halted at {pc}. \
+                         Resume it with 'verlet board run --session {id}'"
+                    ),
+                    _ => format!("The core is halted at {pc}. Resume it with 'verlet board run'"),
+                }
+            }
+            (true, None) => "The core is halted".into(),
+            (false, _) => "The core is running".into(),
+        };
+        if change.session_ended {
+            text += ". The session has ended and its probe is free. Attach again to continue";
+        }
+        text
+    }
+}
+
+pub(super) fn run(cli: &Cli, args: &Args, out: &mut impl Write) -> Result<(), CliError> {
+    let command = &args.command;
+    if let Some(id) = args.session {
+        let (live, image) = shared(cli, id, command.needs_image())?;
+        let chip = live.chip().to_owned();
+        let simulated = live.simulated();
+        let route = Route::Shared(live, id);
+        if simulated {
+            return labelled(SIMULATED, command.json(), out, |out| {
+                execute(&chip, &route, image.as_deref(), command, out)
+            });
+        }
+        return execute(&chip, &route, image.as_deref(), command, out);
+    }
     if cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
         return Err(CliError::Arguments(
             "board commands take --chip, --probe, --speed-khz and --elf only",
         ));
     }
     let options = cli.board_options()?;
-    let board = Board::new(options.chip)?;
+    let route = Route::Free(options.endpoint);
+    execute(options.chip, &route, options.image.as_deref(), command, out)
+}
+
+fn execute(
+    chip: &str,
+    route: &Route,
+    image: Option<&[u8]>,
+    command: &Command,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    let board = Board::new(chip)?;
+    let plan = || {
+        let image = image.ok_or(CliError::Arguments(
+            "flash and verify need the firmware image, --elf FILE",
+        ))?;
+        Ok::<_, CliError>(board.plan(image)?)
+    };
     let (args, action) = match command {
         Command::Flash {
             dry_run,
@@ -117,15 +322,15 @@ pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<
             confirm,
             format,
         } => {
-            let plan = options.plan(&board)?;
+            let plan = plan()?;
             if *dry_run {
                 return write_plan(out, &plan, format.json);
             }
-            let probe = options.endpoint()?;
+            route.check()?;
             if !confirm.yes {
                 write_plan(out, &plan, format.json)?;
                 out.flush()?;
-                return Err(unconfirmed(FLASH_IMPACT));
+                return Err(unconfirmed(FLASH_IMPACT, route.ends_session(None)?));
             }
             if !format.json {
                 write_plan(out, &plan, false)?;
@@ -138,29 +343,27 @@ pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<
                 AfterFlash::Run
             };
             let mut bar = Bar::new(!format.json && io::stderr().is_terminal());
-            let state = board.flash(probe, &plan, after, Confirmed::by_user(), &mut |step| {
-                bar.show(step)
-            });
+            let change = route.flash(&board, &plan, after, &mut |step| bar.show(step));
             bar.finish();
-            let state = state?;
+            let change = change?;
             if format.json {
                 let mut row = plan_json(&plan);
                 row["status"] = json!("verified");
-                row["core"] = core_json(state);
+                route.add_result(&mut row, change);
                 writeln!(out, "{row}")?;
             } else {
                 writeln!(
                     out,
                     "Flashed and verified {} bytes. {}",
                     plan.image_bytes(),
-                    core_text(state, probe)
+                    route.text(change)
                 )?;
             }
             return Ok(());
         }
         Command::Verify { format } => {
-            let plan = options.plan(&board)?;
-            let bytes = board.verify(options.endpoint()?, &plan)?;
+            let plan = plan()?;
+            let bytes = route.verify(&board, &plan)?;
             if format.json {
                 writeln!(
                     out,
@@ -176,23 +379,22 @@ pub(super) fn run(cli: &Cli, command: &Command, out: &mut impl Write) -> Result<
         Command::ResetHalt(args) => (args, Action::ResetAndHalt),
         Command::Run(args) => (args, Action::Run),
     };
-    if options.image.is_some() {
+    if image.is_some() {
         return Err(CliError::Arguments("only flash and verify take --elf"));
     }
-    let probe = options.endpoint()?;
+    route.check()?;
     if !args.confirm.yes {
-        return Err(unconfirmed(action.impact()));
+        let ends = route.ends_session(Some(action))?;
+        return Err(unconfirmed(action.impact(), ends));
     }
     defer_interrupts()?;
-    let state = board.control(probe, action, Confirmed::by_user())?;
+    let change = route.control(&board, action)?;
     if args.format.json {
-        writeln!(
-            out,
-            "{}",
-            json!({"chip": board.chip(), "action": action_code(action), "core": core_json(state)})
-        )?;
+        let mut row = json!({"chip": board.chip(), "action": action_code(action)});
+        route.add_result(&mut row, change);
+        writeln!(out, "{row}")?;
     } else {
-        writeln!(out, "{}", core_text(state, probe))?;
+        writeln!(out, "{}", route.text(change))?;
     }
     Ok(())
 }
@@ -211,20 +413,6 @@ fn hex(address: u64) -> String {
 
 fn core_json(state: CoreState) -> Json {
     json!({"halted": state.halted, "pc": state.pc.map(|pc| hex(pc.into()))})
-}
-
-fn core_text(state: CoreState, endpoint: &Endpoint) -> String {
-    match (state.halted, state.pc) {
-        (true, Some(pc)) if endpoint.probe().is_none() => {
-            format!("The simulated core halted at {}", hex(pc.into()))
-        }
-        (true, Some(pc)) => format!(
-            "The core is halted at {}. Resume it with 'verlet board run'",
-            hex(pc.into())
-        ),
-        (true, None) => "The core is halted".into(),
-        (false, _) => "The core is running".into(),
-    }
 }
 
 fn plan_json(plan: &FlashPlan) -> Json {

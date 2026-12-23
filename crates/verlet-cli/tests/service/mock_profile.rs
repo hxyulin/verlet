@@ -199,3 +199,69 @@ fn processes_share_one_profile_session() {
     let probe = [&["diagnostics", "--json"][..], &session].concat();
     service.error(&probe, 1, "invalid_request");
 }
+
+#[test]
+fn a_daemon_recording_keeps_live_reports_and_replays_without_the_session_or_elf() {
+    let service = Service::started(&[]);
+    let id = service.success(&with(H723, &["attach"]));
+    let id = id.trim();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("captures.mcap");
+    let file = path.to_str().unwrap();
+    let elf = dir.path().join("debug.elf");
+    std::fs::write(&elf, verlet_core::probe::board::MockBoard::ELF).unwrap();
+    let job = json(&service.success(&[
+        "record",
+        "motor.speed",
+        "--rate",
+        "100",
+        "--session",
+        id,
+        "-o",
+        file,
+        "--json",
+    ]));
+    let key = job["job"].as_str().unwrap();
+
+    let faults = json(&service.success(&["inspect", "fault", "--session", id, "--json"]));
+    let trace = json(&service.success(&[
+        "inspect",
+        "backtrace",
+        "--halt",
+        "--elf",
+        elf.to_str().unwrap(),
+        "--session",
+        id,
+        "--json",
+    ]));
+    // Raw reads must not appear in this recording.
+    service.success(&["inspect", "memory", "0x24000fc8", "4", "--session", id]);
+    service.success(&["recordings", "--session", id, "--stop", key]);
+    service.success(&["detach", id]);
+    std::fs::remove_file(elf).unwrap();
+
+    let replay = |args: &[&str]| {
+        lines(&service.success(&[&["replay", file, "--instant", "--jsonl"], args].concat()))
+    };
+    let reports = replay(&["--diagnostics"]);
+    assert_eq!(reports.len(), 2, "{reports:#?}");
+    for (i, expected) in [faults, trace].iter().enumerate() {
+        assert_eq!(reports[i]["kind"], "diagnostic");
+        assert_eq!(reports[i]["sequence"], i.to_string());
+        assert_eq!(&reports[i]["report"], expected);
+    }
+    assert_eq!(replay(&["--diagnostics", "--count", "1"]), reports[..1]);
+    let all = replay(&[]);
+    assert!(all.iter().any(|r| r["kind"] == "sample"));
+    assert_eq!(
+        all.into_iter()
+            .filter(|r| r["kind"] == "diagnostic")
+            .collect::<Vec<_>>(),
+        reports
+    );
+    let text = service.success(&["replay", file, "--instant", "--diagnostics"]);
+    assert!(
+        text.contains("DIVBYZERO") && text.contains("divide"),
+        "{text}"
+    );
+}

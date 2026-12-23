@@ -177,6 +177,8 @@ pub(super) struct ConnectionStats {
     pub requested: SwdSpeed,
     pub speed_khz: u32,
     pub batch_active: bool,
+    /// The open device is a simulated board, not a probe.
+    pub simulated: bool,
     pub reads: Arc<Mutex<Reads>>,
 }
 

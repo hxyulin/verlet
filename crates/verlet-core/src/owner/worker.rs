@@ -56,7 +56,17 @@ pub(super) enum Request {
         evidence: Option<(FirmwareIdentity, u32)>,
     },
     Many(Batch, Vec<Snapshot>),
+    /// Needs the device itself, because a capture reopens its port.
+    Board(BoardTurn),
 }
+
+/// One turn with the whole device. It answers its caller on a channel of its
+/// own, so a disconnect cannot hide the outcome of a change that was sent.
+pub(crate) type BoardTurn = Box<dyn FnOnce(&mut dyn MemoryDevice) -> Option<Ending> + Send>;
+
+/// Runs after every client has been disconnected. It owns the link, and with
+/// it the lease on the probe.
+pub(crate) type Ending = Box<dyn FnOnce(crate::probe::Link) + Send>;
 
 #[derive(Default)]
 pub(super) struct RequestQueue {
@@ -284,6 +294,7 @@ impl Request {
     ) -> (Interface, TransferResult) {
         let shared = &session.shared;
         match self {
+            Self::Board(_) => unreachable!("board turns run without an open port"),
             Self::Rtt(channel, cursor) => {
                 let result = streams.rtt.read(session, memory, channel, cursor);
                 let interface = Interface::after(&result);
@@ -422,12 +433,22 @@ impl SessionOwner {
 
     /// Serve the connection until it closes, keeping one interface open between
     /// transfers. The borrow ends here, before the caller tears down the device.
-    pub(crate) fn run_probe(self, device: &mut dyn MemoryDevice) {
+    /// The session has closed on return, so an [`Ending`] has the probe to itself.
+    pub(crate) fn run_probe(self, device: &mut dyn MemoryDevice) -> Option<Ending> {
         let mut schedule = Schedule::default();
         let mut next = self.next_work(&mut schedule);
         while let Some(work) = next {
-            next = self.serve(device, work, &mut schedule);
+            next = match work {
+                Work::Request(Request::Board(turn)) => {
+                    if let Some(ending) = turn(device) {
+                        return Some(ending);
+                    }
+                    self.next_work(&mut schedule)
+                }
+                work => self.serve(device, work, &mut schedule),
+            };
         }
+        None
     }
 
     /// Run work on one open interface. Return the next work once a transfer has
@@ -448,7 +469,7 @@ impl SessionOwner {
                 }
             };
             let next = self.next_work(schedule)?;
-            if interface == Interface::Reopen {
+            if interface == Interface::Reopen || matches!(next, Work::Request(Request::Board(_))) {
                 return Some(next);
             }
             work = next;
@@ -581,6 +602,20 @@ impl Shared {
         self.0.schedule.notify_one();
         drop(state);
         reply.recv().map_err(|_| disconnected())?
+    }
+
+    /// Queue a turn that borrows the whole device. If the session closes first,
+    /// the turn is dropped without running.
+    pub(crate) fn queue_board(&self, turn: BoardTurn) -> Result<(), Error> {
+        let mut state = self.lock();
+        let live = state.live.as_mut().ok_or_else(disconnected)?;
+        let queue = live
+            .queue
+            .as_mut()
+            .ok_or(Error::InvalidMetadata("board tools need a managed probe"))?;
+        queue.submit(Request::Board(turn))?;
+        self.0.schedule.notify_one();
+        Ok(())
     }
 
     pub(crate) fn read_can_stats(&self, observer: usize) -> Result<crate::can::Stats, Error> {

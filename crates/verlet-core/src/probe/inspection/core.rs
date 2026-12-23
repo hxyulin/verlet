@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use probe_rs_target::CoreType;
 
 use super::super::{Memory, MemoryDevice, SourceError};
-use super::{Error, Exception, FaultReport, Halt, MAX_STACK_BYTES, Regions, copy, fault};
+use super::{Error, Halt, MAX_STACK_BYTES, Regions, copy, fault};
 use crate::Value;
+use crate::diagnostic::{CoreRegisters, CoreReport, FaultReport, Stop, Trace};
 
 pub(super) const DFSR: u64 = 0xe000_ed30;
 pub(super) const DHCSR: u64 = 0xe000_edf0;
@@ -24,92 +25,6 @@ const S_LOCKUP: u32 = 1 << 19;
 const EVENTS: u32 = 0b11110;
 
 const TIMEOUT: Duration = Duration::from_millis(100);
-
-/// Why the core was stopped during a capture, and what happened to it after.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
-    /// It had stopped before the capture and stays stopped.
-    AlreadyStopped,
-    /// A breakpoint or another debug event stopped it just before the halt
-    /// request took effect. It stays stopped.
-    DebugEvent,
-    /// Verlet stopped it for this long, then resumed it.
-    Halted(Duration),
-}
-
-/// Integer registers of the interrupted context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CoreRegisters {
-    /// R0 to R12.
-    pub r: [u32; 13],
-    /// The active stack pointer, equal to `msp` or `psp`.
-    pub sp: u32,
-    pub lr: u32,
-    pub pc: u32,
-    pub xpsr: u32,
-    pub msp: u32,
-    pub psp: u32,
-    pub control: u8,
-    pub faultmask: u8,
-    pub basepri: u8,
-    pub primask: u8,
-}
-
-impl CoreRegisters {
-    fn read(memory: &mut dyn Memory) -> Result<Self, SourceError> {
-        let mut words = [0; 16];
-        for (register, word) in (0..).zip(&mut words) {
-            *word = read_core(memory, register)?;
-        }
-        let [r @ .., sp, lr, pc] = words;
-        let xpsr = read_core(memory, 16)?;
-        let msp = read_core(memory, 17)?;
-        let psp = read_core(memory, 18)?;
-        let [primask, basepri, faultmask, control] = read_core(memory, 20)?.to_le_bytes();
-        Ok(Self {
-            r,
-            sp,
-            lr,
-            pc,
-            xpsr,
-            msp,
-            psp,
-            control,
-            faultmask,
-            basepri,
-            primask,
-        })
-    }
-
-    /// The exception being handled. `None` in thread mode.
-    pub fn exception(&self) -> Option<Exception> {
-        Exception::new(self.xpsr)
-    }
-
-    /// Every register by its Arm name, in the order a debugger lists them.
-    pub fn named(&self) -> Vec<(String, u32)> {
-        let general = self
-            .r
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (format!("R{i}"), v));
-        let rest = [
-            ("SP", self.sp),
-            ("LR", self.lr),
-            ("PC", self.pc),
-            ("XPSR", self.xpsr),
-            ("MSP", self.msp),
-            ("PSP", self.psp),
-            ("CONTROL", self.control.into()),
-            ("FAULTMASK", self.faultmask.into()),
-            ("BASEPRI", self.basepri.into()),
-            ("PRIMASK", self.primask.into()),
-        ];
-        general
-            .chain(rest.map(|(name, value)| (name.to_owned(), value)))
-            .collect()
-    }
-}
 
 /// Bytes copied from one stack, starting at its stack pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +46,17 @@ pub struct CoreSnapshot {
 }
 
 impl CoreSnapshot {
+    /// The state to publish or record. It leaves out the stack windows.
+    pub fn report(&self, trace: Option<Trace>) -> CoreReport {
+        CoreReport {
+            stop: self.stop,
+            locked_up: self.locked_up,
+            registers: self.registers,
+            faults: self.faults.clone(),
+            trace,
+        }
+    }
+
     /// An aligned stack word, if the capture covered it.
     #[cfg(feature = "elf")]
     pub(super) fn word(&self, address: u32) -> Option<u32> {
@@ -166,6 +92,31 @@ fn read_core(memory: &mut dyn Memory, register: u32) -> Result<u32, SourceError>
         ));
     }
     memory.read_word(DCRDR)
+}
+
+fn read_registers(memory: &mut dyn Memory) -> Result<CoreRegisters, SourceError> {
+    let mut words = [0; 16];
+    for (register, word) in (0..).zip(&mut words) {
+        *word = read_core(memory, register)?;
+    }
+    let [r @ .., sp, lr, pc] = words;
+    let xpsr = read_core(memory, 16)?;
+    let msp = read_core(memory, 17)?;
+    let psp = read_core(memory, 18)?;
+    let [primask, basepri, faultmask, control] = read_core(memory, 20)?.to_le_bytes();
+    Ok(CoreRegisters {
+        r,
+        sp,
+        lr,
+        pc,
+        xpsr,
+        msp,
+        psp,
+        control,
+        faultmask,
+        basepri,
+        primask,
+    })
 }
 
 /// How to undo a halt request.
@@ -305,7 +256,7 @@ pub(super) fn capture(
         return Err(Error::TooLong(MAX_STACK_BYTES));
     }
     let ((registers, faults, stacks), stop, before) = stopped(device, halt, |memory| {
-        let registers = CoreRegisters::read(memory)?;
+        let registers = read_registers(memory)?;
         let faults = fault::read(memory, core)?;
         let mut stacks = Vec::new();
         for pointer in [registers.msp, registers.psp] {

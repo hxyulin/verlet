@@ -9,7 +9,7 @@ use std::{
 };
 use verlet_core::{CapabilityId, Session};
 use verlet_daemon::{RecordingJob, RecordingState, SessionId, Uuid};
-use verlet_recording::{Capture, Change, Recording, Request};
+use verlet_recording::{Capture, Change, DiagnosticRecord, RecordedDiagnostic, Recording, Request};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Record {
@@ -301,6 +301,9 @@ pub(super) struct Replay {
     /// Choose task events in a recording that also holds signal watches
     #[arg(long)]
     tasks: bool,
+    /// Show only recorded fault status, core captures and stack traces
+    #[arg(long, conflicts_with = "tasks")]
+    diagnostics: bool,
     /// Start at this offset on the recorder clock
     #[arg(long, default_value_t = 0)]
     from_ms: u64,
@@ -362,6 +365,58 @@ impl Replay {
         Ok(())
     }
 
+    fn diagnostic(&self, out: &mut impl Write, item: &RecordedDiagnostic) -> Result<(), CliError> {
+        let elapsed = item.elapsed_us;
+        if self.jsonl {
+            let mut row = match &item.kind {
+                DiagnosticRecord::Missed { count } => json!({
+                    "kind":"missed_diagnostics", "count":count.to_string()
+                }),
+                DiagnosticRecord::Capture(d) => {
+                    // Keep the nested report identical to the live inspection result.
+                    let mut report = super::inspect::diagnostic_json(d);
+                    if d.simulated {
+                        report["mock"] = json!(true);
+                    }
+                    json!({
+                        "kind":"diagnostic", "report": report,
+                        "started_us":d.started_us.to_string(),
+                        "finished_us":d.finished_us.map(|v| v.to_string()),
+                    })
+                }
+            };
+            row["elapsed_us"] = json!(elapsed.to_string());
+            row["sequence"] = json!(item.sequence.to_string());
+            writeln!(out, "{row}")?;
+        } else {
+            write!(
+                out,
+                "[{}.{:06} s] ",
+                elapsed / 1_000_000,
+                elapsed % 1_000_000
+            )?;
+            match &item.kind {
+                DiagnosticRecord::Missed { count } => {
+                    writeln!(out, "{count} diagnostic captures missed")?
+                }
+                DiagnosticRecord::Capture(d) => {
+                    let label = if d.simulated {
+                        "Simulated board · "
+                    } else {
+                        ""
+                    };
+                    writeln!(
+                        out,
+                        "{label}Diagnostic #{}",
+                        item.sequence.saturating_add(1)
+                    )?;
+                    super::inspect::write_diagnostic(out, d, false)?;
+                }
+            }
+        }
+        Ok(out.flush()?)
+    }
+
     fn change(&self, out: &mut impl Write, change: &Change) -> Result<(), CliError> {
         if self.jsonl {
             writeln!(out, "{}", output::change_json(change))?;
@@ -398,6 +453,20 @@ impl Replay {
             }
             !interrupted()
         };
+        let mut diagnostics = recording
+            .diagnostics()
+            .iter()
+            .filter(|d| d.elapsed_us >= from)
+            .peekable();
+        if self.diagnostics {
+            for (i, item) in diagnostics.enumerate() {
+                if self.count.is_some_and(|n| i as u64 >= n.get()) || !wait(item.elapsed_us) {
+                    break;
+                }
+                self.diagnostic(out, item)?;
+            }
+            return Ok(());
+        }
         if let Some(trace) = recording.trace()
             && (self.tasks || recording.streams().is_empty())
         {
@@ -458,21 +527,37 @@ impl Replay {
         out.flush()?;
         let events = recording.seek(from);
         let first = recording.seek(0).len() - events.len();
-        // Recorded writes print in file order. Replay has no session to send them to.
+        // Both journals use the number of preceding signal events as their position.
+        // For entries between the same two samples, use recorder receipt time.
         let mut changes = recording
             .changes()
             .iter()
             .filter(|c| c.elapsed_us >= from)
             .peekable();
-        for (i, e) in events.iter().enumerate() {
-            if self.count.is_some_and(|n| i as u64 >= n.get()) {
-                return Ok(());
-            }
-            while let Some(c) = changes.next_if(|c| c.position <= first + i) {
-                if !wait(c.elapsed_us) {
-                    return Ok(());
+        let mut journals = |out: &mut _, position| -> Result<bool, CliError> {
+            loop {
+                let write = changes.peek().map(|c| (c.position, c.elapsed_us));
+                let capture = diagnostics.peek().map(|d| (d.position, d.elapsed_us));
+                match (write, capture) {
+                    (Some(key), other) if key.0 <= position && other.is_none_or(|k| key <= k) => {
+                        if !wait(key.1) {
+                            return Ok(false);
+                        }
+                        self.change(out, changes.next().expect("peeked change"))?;
+                    }
+                    (_, Some((at, elapsed))) if at <= position => {
+                        if !wait(elapsed) {
+                            return Ok(false);
+                        }
+                        self.diagnostic(out, diagnostics.next().expect("peeked diagnostic"))?;
+                    }
+                    _ => return Ok(true),
                 }
-                self.change(out, c)?;
+            }
+        };
+        for (i, e) in events.iter().enumerate() {
+            if self.count.is_some_and(|n| i as u64 >= n.get()) || !journals(out, first + i)? {
+                return Ok(());
             }
             if !wait(e.elapsed_us) {
                 return Ok(());
@@ -492,11 +577,8 @@ impl Replay {
             }
             out.flush()?;
         }
-        for c in changes {
-            if !wait(c.elapsed_us) {
-                return Ok(());
-            }
-            self.change(out, c)?;
+        if !journals(out, usize::MAX)? {
+            return Ok(());
         }
         if recording.unrecognized() > 0 {
             if self.jsonl {

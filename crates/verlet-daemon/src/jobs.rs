@@ -174,6 +174,13 @@ impl Jobs {
         self.0.iter().any(|job| !job.finished())
     }
 
+    /// Whether a recording of this session is still being written.
+    pub(crate) fn recording(&self, session: SessionId) -> bool {
+        self.0
+            .iter()
+            .any(|job| job.session == session && !job.finished())
+    }
+
     pub(crate) fn start(
         &mut self,
         session: Session,

@@ -9,6 +9,7 @@
 #[cfg(feature = "can")]
 pub mod can;
 mod change;
+mod diagnostic;
 mod recording;
 /// The `verlet.session.v1` messages with the target, catalog and reading conversions.
 pub mod session;
@@ -22,6 +23,9 @@ pub mod pb {
 use std::fmt;
 
 pub use change::{ChangeKind, Checked, Outcome, RecordedWrite};
+pub use diagnostic::{
+    DiagnosticRecord, backtrace, diagnostic, diagnostic_event, parse_backtrace, parse_diagnostic,
+};
 pub use pb::{Event, Finish, Frame, event::Body as Note, frame::Body};
 pub use recording::{
     Stream, change, clock, decode, describe, descriptor, encode, event, frame, journal, select,

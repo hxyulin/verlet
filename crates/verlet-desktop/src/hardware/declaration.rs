@@ -179,6 +179,20 @@ impl Declaration {
         entry.with_identity(self.details.as_ref().and_then(|d| d.identity))
     }
 
+    /// After a new build, never infer a new union choice or carry a manual
+    /// address over to a different interpretation of RAM.
+    pub(crate) fn compatible_with(&self, new: &Self) -> bool {
+        if self.read.ty != new.read.ty {
+            return false;
+        }
+        match (&self.memory, &new.memory) {
+            (Memory::Elf(a), Memory::Elf(b)) => {
+                a.same_interpretation(b) && (a.symbol_id == b.symbol_id || b.union_steps.is_empty())
+            }
+            _ => self.same_read(new),
+        }
+    }
+
     pub fn same_read(&self, other: &Self) -> bool {
         self.read == other.read
             && match (&self.memory, &other.memory) {

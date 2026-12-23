@@ -1,3 +1,5 @@
+mod captures;
+
 use super::{
     C, Ui, charts::Board, dot, grow, heading, ink, line, mono, panel, quiet, small, spacer, toggle,
 };
@@ -25,6 +27,7 @@ impl Playback {
         error: Option<&str>,
         changes: &rxui::ScrollHandle,
         can_scroll: &rxui::ScrollHandle,
+        capture_scroll: &rxui::ScrollHandle,
     ) -> Element {
         let now = Instant::now();
         let pos = self.position(now);
@@ -66,6 +69,9 @@ impl Playback {
                     .key("replay-tasks")
                     .child(timeline),
             );
+        }
+        if self.captures.show && !self.recording.diagnostics().is_empty() {
+            content = content.child(self.captures(cx, pos, capture_scroll));
         }
         if let Some(log) = self.recording.observer() {
             content = content.child(super::can::replay(cx, log, pos, &self.can, can_scroll));
@@ -241,6 +247,15 @@ impl Playback {
                             }))
                     }),
             )
+            .children((!self.recording.diagnostics().is_empty()).then(|| {
+                toggle("Core", self.captures.show)
+                    .key("toggle-replay-core")
+                    .accessibility_label("Core captures")
+                    .on_click(cx.listener(|app, _, _| {
+                        let captures = &mut app.playback().captures;
+                        captures.show = !captures.show;
+                    }))
+            }))
             .child(
                 quiet(format!("In  {}", seconds(self.begin)))
                     .key("loop-in")

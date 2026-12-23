@@ -188,6 +188,17 @@ impl Hardware {
         })
     }
 
+    /// The image for a session's board, which fixes the chip and the probe.
+    pub(super) fn session_image(&self) -> Result<Option<Vec<u8>>, CliError> {
+        if self.chip.is_some()
+            || !self.no_probe_options()
+            || !(self.elf.is_empty() || self.elf.sdk())
+        {
+            return Err(CliError::Arguments(super::board::SESSION_OPTIONS));
+        }
+        self.elf.console_image()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.chip.is_none() && self.empty_except_chip()
     }
@@ -227,12 +238,11 @@ impl Cli {
                     "mock board tools require an STM32H723VG profile",
                 ));
             }
-            let needs_elf = matches!(
-                self.command,
-                Command::Board(
-                    super::board::Command::Flash { .. } | super::board::Command::Verify { .. }
-                ) | Command::Inspect(super::inspect::Command::Backtrace { .. })
-            );
+            let needs_elf = match &self.command {
+                Command::Board(args) => args.command.needs_image(),
+                Command::Inspect(args) => args.command.needs_image(),
+                _ => false,
+            };
             return Ok(super::board::Options {
                 chip: MockBoard::CHIP,
                 endpoint: Some(Endpoint::Mock(MockBoard::new()?)),

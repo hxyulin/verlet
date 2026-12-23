@@ -103,7 +103,16 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::Release(_)
             | B::StartRecording(_)
             | B::Recordings(_)
-            | B::StopRecording(_),
+            | B::StopRecording(_)
+            | B::Board(_)
+            | B::BoardMemory(_)
+            | B::BoardRegister(_)
+            | B::BoardFaults(_)
+            | B::CaptureCore(_)
+            | B::FinishCapture(_)
+            | B::ControlBoard(_)
+            | B::StageImage(_)
+            | B::FlashBoard(_),
         ) => return deny(id, "a browser can only read the served session"),
     };
     Verdict::Forward(pb::Request {
@@ -289,6 +298,15 @@ mod tests {
             B::StartRecording(recording),
             B::Recordings(pb::GetRecordings::default()),
             B::StopRecording(pb::StopRecording::default()),
+            B::Board(pb::GetBoard::default()),
+            B::BoardMemory(pb::ReadBoardMemory::default()),
+            B::BoardRegister(pb::ReadBoardRegister::default()),
+            B::BoardFaults(pb::GetBoard::default()),
+            B::CaptureCore(pb::CaptureCore::default()),
+            B::FinishCapture(pb::FinishCapture::default()),
+            B::ControlBoard(pb::ControlBoard::default()),
+            B::StageImage(pb::StageImage::default()),
+            B::FlashBoard(pb::FlashBoard::default()),
         ] {
             denied(Some(body));
         }

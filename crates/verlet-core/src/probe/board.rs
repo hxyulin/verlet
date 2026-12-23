@@ -1,7 +1,8 @@
 //! Flash, verify, reset and run a board through an otherwise free probe.
 //!
-//! These operations never join a live session. Each one reserves the probe,
-//! does its work and releases it, so a watch cannot lose its core halfway.
+//! Each operation here reserves the probe, does its work and releases it.
+//! [`LiveBoard`](super::live::LiveBoard) offers the same operations on a
+//! session that already holds the probe.
 //! [`Board::plan`] works offline. Everything except [`Board::plan`] and
 //! [`Board::verify`] changes execution and takes a [`Confirmed`].
 //!
@@ -46,6 +47,8 @@ mod mock;
 mod plan;
 #[cfg(feature = "mock")]
 pub use mock::MockBoard;
+#[cfg(feature = "mock")]
+pub(crate) use mock::State as Simulated;
 
 /// Destination of a one-shot board operation. A mock never resolves a USB selector.
 #[derive(Clone, Debug)]
@@ -196,6 +199,8 @@ pub enum BoardError {
     Image(String),
     /// The probe or target did not respond. Flash is unchanged.
     Access(String),
+    /// The session closed before the request reached the board.
+    Closed,
     /// Flashing stopped partway.
     Flash {
         /// `None` means that no erase had started.
@@ -228,6 +233,7 @@ impl BoardError {
             Self::Unsupported(_) => "unsupported_chip",
             Self::Image(_) => "invalid_image",
             Self::Access(_) => "probe_error",
+            Self::Closed => "disconnected",
             Self::Flash { .. } => "flash_failed",
             Self::Mismatch { .. } => "verify_mismatch",
             Self::State { .. } => "core_state",
@@ -249,6 +255,7 @@ impl fmt::Display for BoardError {
             Self::Unsupported(reason) => write!(f, "unsupported chip: {reason}"),
             Self::Image(reason) => write!(f, "cannot flash this image: {reason}"),
             Self::Access(reason) => write!(f, "cannot access the board: {reason}"),
+            Self::Closed => f.write_str("the session has closed. Nothing was sent to the board"),
             Self::Flash {
                 phase,
                 reason,
@@ -294,7 +301,7 @@ impl fmt::Display for BoardError {
 impl std::error::Error for BoardError {}
 
 /// Keep the causes. The outer probe-rs messages rarely name the fault.
-fn chain(error: &dyn std::error::Error) -> String {
+pub(super) fn chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {
@@ -360,6 +367,15 @@ impl Board {
         FlashPlan::new(&self.chip, elf)
     }
 
+    /// Plan the bytes that another process reviewed with [`Self::plan`], as
+    /// address and data pairs.
+    ///
+    /// # Errors
+    /// As [`Self::plan`].
+    pub fn plan_segments(&self, data: Vec<(u64, Vec<u8>)>) -> Result<FlashPlan, BoardError> {
+        FlashPlan::from_segments(&self.chip, data)
+    }
+
     /// Compare flash with the image over MEM-AP. Returns the bytes compared.
     /// The firmware keeps running and no breakpoint changes.
     ///
@@ -399,7 +415,9 @@ impl Board {
                 progress,
             ),
             #[cfg(feature = "mock")]
-            Endpoint::Mock(board) => flash(&mut board.reserve(self.chip())?, plan, after, progress),
+            Endpoint::Mock(board) => {
+                flash(&mut *board.reserve(self.chip())?, plan, after, progress)
+            }
         }
     }
 
@@ -419,11 +437,11 @@ impl Board {
                 .reserve(probe, *speed, || probe.open())?
                 .control(action),
             #[cfg(feature = "mock")]
-            Endpoint::Mock(board) => board.reserve(self.chip())?.control(action),
+            Endpoint::Mock(board) => Ok(board.reserve(self.chip())?.execute(action)),
         }
     }
 
-    fn check(&self, plan: &FlashPlan) -> Result<(), BoardError> {
+    pub(super) fn check(&self, plan: &FlashPlan) -> Result<(), BoardError> {
         if plan.chip() == self.chip.name {
             Ok(())
         } else {
@@ -444,14 +462,56 @@ impl Board {
     ) -> Result<BoardLink<'a, F>, BoardError> {
         speed.check().map_err(access)?;
         let lease = link::Lease::reserve(selector).map_err(|e| busy(e, selector))?;
-        Ok(BoardLink {
+        Ok(self.with_lease(lease, speed, open))
+    }
+
+    fn with_lease<F: FnMut() -> Result<Probe, Error>>(
+        &self,
+        lease: link::Lease,
+        speed: SwdSpeed,
+        open: F,
+    ) -> BoardLink<'_, F> {
+        BoardLink {
             board: self,
-            selector: selector.clone(),
+            selector: lease.selector().clone(),
             speed,
             open,
             _lease: lease,
-        })
+        }
     }
+
+    /// Flash through the probe of a session that has just closed, without
+    /// letting go of its lease in between.
+    pub(super) fn flash_after(
+        &self,
+        link: link::Link,
+        speed: SwdSpeed,
+        plan: &FlashPlan,
+        after: AfterFlash,
+        progress: &mut dyn FnMut(FlashProgress),
+        mut open: impl FnMut(&ProbeSelector) -> Result<Probe, Error>,
+    ) -> Result<CoreState, BoardError> {
+        let lease = link.into_lease().ok_or_else(|| {
+            BoardError::Access("a simulated board has no probe to flash through".into())
+        })?;
+        let selector = lease.selector().clone();
+        flash(
+            &mut self.with_lease(lease, speed, || open(&selector)),
+            plan,
+            after,
+            progress,
+        )
+    }
+}
+
+/// Change execution through a memory port that the caller already holds.
+pub(super) fn execute(
+    memory: &mut dyn ArmMemoryInterface,
+    sequence: &dyn ArmDebugSequence,
+    core: CoreType,
+    action: Action,
+) -> Result<CoreState, BoardError> {
+    cortex::control(memory, sequence, core, action)
 }
 
 fn busy(error: Error, selector: &ProbeSelector) -> BoardError {
@@ -464,7 +524,7 @@ fn busy(error: Error, selector: &ProbeSelector) -> BoardError {
 }
 
 /// The two ways to reach a board. Tests replace the flash algorithm run.
-trait Link {
+pub(super) trait Link {
     /// An error means that the debug session never opened.
     fn program(
         &mut self,
@@ -474,13 +534,13 @@ trait Link {
     fn control(&mut self, action: Action) -> Result<CoreState, BoardError>;
 }
 
-struct Programmed {
+pub(super) struct Programmed {
     failure: Option<(Option<FlashPhase>, String)>,
     /// The core was seen halted before the session closed around it.
     held: bool,
 }
 
-fn flash(
+pub(super) fn flash(
     link: &mut dyn Link,
     plan: &FlashPlan,
     after: AfterFlash,

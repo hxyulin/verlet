@@ -34,13 +34,17 @@ impl From<verlet_core::CheckedWrite> for CheckedWrite {
     }
 }
 
-struct Resource {
+pub(super) struct Resource {
     id: u64,
     _release: Release,
     inner: Arc<Inner>,
 }
 
 impl Resource {
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
     fn check(&self, inner: &Arc<Inner>) -> Result<u64, Error> {
         if !Arc::ptr_eq(&self.inner, inner) {
             return Err(Error::invalid(
@@ -52,7 +56,7 @@ impl Resource {
 }
 
 impl Inner {
-    fn acquire(
+    pub(super) fn acquire(
         self: &Arc<Self>,
         body: request::Body,
     ) -> Result<(Resource, Option<pb::Parameter>), Error> {

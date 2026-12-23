@@ -1,8 +1,9 @@
 use crate::{
-    Change, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA, Stream,
+    Change, DiagnosticRecord, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME,
+    RecordedDiagnostic, SCHEMA, Stream,
     can::{self, Bus, Buses},
     trace::{self, Trace},
-    wire::{self, Body, Frame},
+    wire::{self, Body, Frame, Note},
 };
 use prost::Message;
 use std::{collections::HashMap, fs::File, io::BufReader, path::Path};
@@ -25,6 +26,7 @@ pub struct Recording {
     streams: Vec<Stream>,
     events: Vec<Event>,
     changes: Vec<Change>,
+    diagnostics: Vec<RecordedDiagnostic>,
     buses: Vec<Bus>,
     trace: Option<Trace>,
     observer: Option<crate::ObserverLog>,
@@ -49,6 +51,17 @@ struct Channel {
     next: u64,
     time: u64,
     closed: bool,
+}
+
+/// Checks one journal's sequence and moves past the entry.
+fn advance(next: &mut u64, sequence: u64, span: u64) -> Result<(), Error> {
+    if *next != sequence {
+        return Err(Error::Invalid("inconsistent event sequence"));
+    }
+    *next = sequence
+        .checked_add(span)
+        .ok_or(Error::Invalid("sequence overflow"))?;
+    Ok(())
 }
 
 impl Recording {
@@ -128,9 +141,14 @@ impl Recording {
         let mut streams = Vec::new();
         let mut events = Vec::new();
         let mut changes = Vec::new();
-        let mut unrecognized = 0usize;
-        // The one events channel and the journal sequence its next entry must carry.
-        let mut journal: Option<(u16, u64)> = None;
+        let mut diagnostics = Vec::new();
+        let mut unrecognized = 0u64;
+        // Entries of every kind on the events channel.
+        let mut notes = 0usize;
+        // The one events channel, and the sequences that its next write and
+        // its next core capture must carry.
+        let mut journal = None;
+        let (mut next_change, mut next_diagnostic) = (0u64, 0u64);
         let mut buses = Buses::default();
         let mut observer = crate::observer::Reader::default();
         let mut tasks = trace::Reader::default();
@@ -148,12 +166,8 @@ impl Recording {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
             if crate::observer::claims(&m) {
-                let used = events.len()
-                    + changes.len()
-                    + unrecognized
-                    + buses.events()
-                    + tasks.records()
-                    + observer.events;
+                let used =
+                    events.len() + notes + buses.events() + tasks.records() + observer.events;
                 bytes += m.data.len();
                 if bytes > MAX_BYTES {
                     return Err(Error::Limit);
@@ -163,12 +177,8 @@ impl Recording {
             }
             if can::claims(&m) {
                 // Every bus event counts against the shared event limit.
-                let used = events.len()
-                    + changes.len()
-                    + unrecognized
-                    + buses.events()
-                    + tasks.records()
-                    + observer.events;
+                let used =
+                    events.len() + notes + buses.events() + tasks.records() + observer.events;
                 bytes += buses.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -177,12 +187,8 @@ impl Recording {
             }
             if trace::claims(&m) {
                 // Every trace record counts against the shared event limit.
-                let used = events.len()
-                    + changes.len()
-                    + unrecognized
-                    + buses.events()
-                    + tasks.records()
-                    + observer.events;
+                let used =
+                    events.len() + notes + buses.events() + tasks.records() + observer.events;
                 bytes += tasks.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -191,7 +197,7 @@ impl Recording {
             }
             let schema = m.channel.schema.as_ref();
             if m.channel.topic == EVENT_TOPIC || schema.is_some_and(|s| s.name == EVENT_SCHEMA) {
-                let (channel, next) = journal.get_or_insert((m.channel.id, 0));
+                let channel = journal.get_or_insert(m.channel.id);
                 if m.channel.topic != EVENT_TOPIC
                     || m.channel.message_encoding != "protobuf"
                     || !schema.is_some_and(|s| s.name == EVENT_SCHEMA && s.encoding == "protobuf")
@@ -201,12 +207,7 @@ impl Recording {
                 }
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || events.len()
-                        + changes.len()
-                        + unrecognized
-                        + buses.events()
-                        + tasks.records()
-                        + observer.events
+                    || events.len() + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -216,24 +217,57 @@ impl Recording {
                 }
                 let event = wire::Event::decode(m.data.as_ref())
                     .map_err(|_| Error::Invalid("invalid Verlet protobuf"))?;
+                notes += 1;
                 // Only this channel may carry a body from a later version.
                 let Some(body) = event.body else {
                     unrecognized += 1;
                     continue;
                 };
-                let (sequence, span, kind) = wire::change(body)?;
-                if *next != sequence {
-                    return Err(Error::Invalid("inconsistent write sequence"));
+                let position = events.len();
+                match body {
+                    Note::Diagnostic(entry) => {
+                        let sequence = entry.sequence;
+                        advance(&mut next_diagnostic, sequence, 1)?;
+                        let capture = entry
+                            .diagnostic
+                            .ok_or(Error::Invalid("empty core capture"))?;
+                        // A kind from a later version keeps its sequence.
+                        if capture.kind.is_none() {
+                            unrecognized += 1;
+                            continue;
+                        }
+                        diagnostics.push(RecordedDiagnostic {
+                            elapsed_us,
+                            position,
+                            sequence,
+                            kind: DiagnosticRecord::Capture(Box::new(wire::parse_diagnostic(
+                                capture,
+                            )?)),
+                        });
+                    }
+                    Note::MissedDiagnostics(m) => {
+                        if m.count == 0 {
+                            return Err(Error::Invalid("empty loss report"));
+                        }
+                        advance(&mut next_diagnostic, m.sequence, m.count)?;
+                        diagnostics.push(RecordedDiagnostic {
+                            elapsed_us,
+                            position,
+                            sequence: m.sequence,
+                            kind: DiagnosticRecord::Missed { count: m.count },
+                        });
+                    }
+                    body => {
+                        let (sequence, span, kind) = wire::change(body)?;
+                        advance(&mut next_change, sequence, span)?;
+                        changes.push(Change {
+                            elapsed_us,
+                            position,
+                            sequence,
+                            kind,
+                        });
+                    }
                 }
-                *next = sequence
-                    .checked_add(span)
-                    .ok_or(Error::Invalid("sequence overflow"))?;
-                changes.push(Change {
-                    elapsed_us,
-                    position: events.len(),
-                    sequence,
-                    kind,
-                });
                 continue;
             }
             let frame = Frame::decode(m.data.as_ref())
@@ -242,12 +276,7 @@ impl Recording {
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len()
-                        + changes.len()
-                        + unrecognized
-                        + buses.events()
-                        + tasks.records()
-                        + observer.events
+                    || (events.len() + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
@@ -340,10 +369,11 @@ impl Recording {
             streams,
             events,
             changes,
+            diagnostics,
             buses,
             observer,
             trace,
-            unrecognized: unrecognized as u64,
+            unrecognized,
             start_ns,
             duration_us: (last - start_ns) / 1000,
         })
@@ -375,6 +405,11 @@ impl Recording {
     pub fn changes(&self) -> &[Change] {
         &self.changes
     }
+    /// Core captures that a user requested during the recording, and loss
+    /// reports, in recorder receipt order. They hold no raw stack contents.
+    pub fn diagnostics(&self) -> &[RecordedDiagnostic] {
+        &self.diagnostics
+    }
     /// Recorded CAN buses, each with its declaration and raw events. They
     /// are data only. Nothing in this crate can send a frame.
     pub fn buses(&self) -> &[Bus] {
@@ -394,7 +429,7 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Capture, ChangeKind, Request, wire::Note};
+    use crate::{Capture, ChangeKind, Request};
     use std::{borrow::Cow, io::BufWriter, sync::Arc};
     use verlet_core::{
         Capability, CapabilityId, CheckedWrite, Descriptor, MockHandlers, MockTarget, Operation,
@@ -589,7 +624,7 @@ mod tests {
             } else {
                 vec![m.data.to_vec()]
             }),
-            Err(Error::Invalid("inconsistent write sequence"))
+            Err(Error::Invalid("inconsistent event sequence"))
         ));
         assert!(rewrite(&path, |_, _| vec![vec![0xff]]).is_err());
         assert!(rewrite(&path, |_, _| vec![vec![]]).is_err());

@@ -79,7 +79,7 @@ pub enum WriteEvent {
 #[derive(Default)]
 pub(crate) struct Journal {
     next_reader: u64,
-    readers: BTreeMap<u64, Pending>,
+    readers: BTreeMap<u64, Pending<WriteObservation>>,
 }
 
 impl Journal {
@@ -93,36 +93,58 @@ impl Journal {
         // Filter before eviction and numbering. An older in-flight write can
         // finish between two newer writes without creating a gap for a new reader.
         for (_, pending) in self.readers.range_mut(..until) {
-            if pending.entries.len() == JOURNAL_CAPACITY {
-                pending.entries.pop_front();
-                pending.missed += 1;
-            }
-            pending.entries.push_back(Arc::clone(&write));
+            pending.push(Arc::clone(&write), JOURNAL_CAPACITY);
         }
     }
 }
 
-#[derive(Default)]
-struct Pending {
+/// What one reader has yet to take, bounded by evicting the oldest entries.
+pub(crate) struct Pending<T> {
     next: u64,
     missed: u64,
-    entries: VecDeque<Arc<WriteObservation>>,
+    entries: VecDeque<Arc<T>>,
 }
 
-impl Pending {
-    fn poll(&mut self) -> Option<WriteEvent> {
+impl<T> Default for Pending<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            missed: 0,
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> Pending<T> {
+    pub fn push(&mut self, entry: Arc<T>, capacity: usize) {
+        if self.entries.len() == capacity {
+            self.entries.pop_front();
+            self.missed += 1;
+        }
+        self.entries.push_back(entry);
+    }
+
+    /// The next sequence with its entry, or with the number of evicted entries.
+    pub fn poll(&mut self) -> Option<(u64, Result<Arc<T>, u64>)> {
         let sequence = self.next;
         if self.missed > 0 {
             let count = std::mem::take(&mut self.missed);
             self.next += count;
-            return Some(WriteEvent::Missed { sequence, count });
+            return Some((sequence, Err(count)));
         }
-        let observation = self.entries.pop_front()?;
+        let entry = self.entries.pop_front()?;
         self.next += 1;
-        Some(WriteEvent::Write {
+        Some((sequence, Ok(entry)))
+    }
+}
+
+fn event((sequence, entry): (u64, Result<Arc<WriteObservation>, u64>)) -> WriteEvent {
+    match entry {
+        Ok(observation) => WriteEvent::Write {
             sequence,
             observation,
-        })
+        },
+        Err(count) => WriteEvent::Missed { sequence, count },
     }
 }
 
@@ -148,7 +170,7 @@ impl WriteJournal {
         Self { shared, id }
     }
 
-    fn with_pending<T>(&self, read: impl FnOnce(&mut Pending) -> T) -> T {
+    fn with_pending<T>(&self, read: impl FnOnce(&mut Pending<WriteObservation>) -> T) -> T {
         self.shared.journal(|journal| {
             let pending = journal
                 .readers
@@ -165,7 +187,7 @@ impl WriteJournal {
 
     /// Takes the next write or loss report without waiting.
     pub fn poll(&mut self) -> Option<WriteEvent> {
-        self.with_pending(Pending::poll)
+        self.with_pending(Pending::poll).map(event)
     }
 
     /// Takes only events already waiting, so new writes cannot extend a batch.
@@ -173,8 +195,8 @@ impl WriteJournal {
         self.with_pending(|pending| {
             let mut events =
                 Vec::with_capacity(pending.entries.len() + usize::from(pending.missed > 0));
-            while let Some(event) = pending.poll() {
-                events.push(event);
+            while let Some(next) = pending.poll() {
+                events.push(event(next));
             }
             events
         })

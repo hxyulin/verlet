@@ -21,6 +21,9 @@ use verlet_daemon::{
     serve,
 };
 
+#[path = "daemon/board.rs"]
+mod board;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 /// A server on its own thread, reached through in-memory pipes.

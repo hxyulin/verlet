@@ -424,6 +424,7 @@ impl Desk {
                         } else if let Some(doc) = app.document_mut() {
                             doc.names = snapshot.names;
                             doc.panels = snapshot.panels;
+                            doc.draft = None;
                             doc.loaded = Some(loaded);
                         }
                         app.dashboard.message = Some("Workspace saved".into());

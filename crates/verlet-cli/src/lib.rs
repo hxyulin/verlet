@@ -100,12 +100,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Flash, verify, reset, halt or run a board through a free probe
-    #[command(subcommand)]
-    Board(board::Command),
-    /// Read registers, memory, faults or a stack trace through a free probe
-    #[command(subcommand)]
-    Inspect(inspect::Command),
+    /// Flash, verify, reset, halt or run a board through a free probe or a session
+    Board(board::Args),
+    /// Read registers, memory, faults or a stack trace through a free probe or a session
+    Inspect(inspect::Args),
     /// Browse a chip's peripherals, pin routes and register layouts offline
     Peripherals(peripherals::Peripherals),
     /// List probe selectors without attaching to a target
@@ -605,12 +603,12 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     ) {
         return console::rtt(cli, out);
     }
-    if let Command::Board(command) = &cli.command {
-        board::run(cli, command, out)?;
+    if let Command::Board(args) = &cli.command {
+        board::run(cli, args, out)?;
         return Ok(out.flush()?);
     }
-    if let Command::Inspect(command) = &cli.command {
-        inspect::run(cli, command, out)?;
+    if let Command::Inspect(args) = &cli.command {
+        inspect::run(cli, args, out)?;
         return Ok(out.flush()?);
     }
     // A chip description is local data. Answer before any device, port or

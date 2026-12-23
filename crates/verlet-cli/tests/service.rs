@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "service/board.rs"]
+mod board;
 #[path = "service/can.rs"]
 mod can;
 #[path = "service/mock_profile.rs"]

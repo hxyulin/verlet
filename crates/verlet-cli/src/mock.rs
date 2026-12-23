@@ -66,19 +66,6 @@ pub(super) fn peripherals(
 /// A simulated flash or fault report must stay recognizable when copied.
 /// Each one-shot command emits at most one bounded result, even on refusal.
 pub(super) fn board_output(cli: &Cli, json: bool, out: &mut impl Write) -> Result<(), CliError> {
-    let mut bytes = Vec::new();
-    let result = super::dispatch(cli, &mut bytes);
-    if !bytes.is_empty() {
-        if json {
-            let mut row: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-            row["mock"] = true.into();
-            writeln!(out, "{row}")?;
-        } else {
-            writeln!(out, "Mock board · simulation ends with this command")?;
-            out.write_all(&bytes)?;
-        }
-        out.flush()?;
-    }
-    result
+    let title = "Mock board · simulation ends with this command";
+    super::board::labelled(title, json, out, |bytes| super::dispatch(cli, bytes))
 }

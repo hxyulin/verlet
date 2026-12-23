@@ -22,6 +22,7 @@ pub use verlet_wire::session::{PROTOCOL, pb};
 
 use std::{fmt, str::FromStr};
 
+pub use client::board::LiveBoard;
 pub use client::operations::{
     CheckedWrite, JournalEntry, ParameterSnapshot, Trace, WriteJournal, WritePermit,
 };

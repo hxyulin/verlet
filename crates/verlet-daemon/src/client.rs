@@ -22,6 +22,7 @@ use verlet_wire as wire;
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
+pub(crate) mod board;
 pub(crate) mod operations;
 mod recording;
 
@@ -243,6 +244,8 @@ impl Inner {
                 | request::Body::StartRecording(_)
                 | request::Body::LinkedRecording(_)
                 | request::Body::StopRecording(_)
+                | request::Body::ControlBoard(_)
+                | request::Body::FlashBoard(_)
         );
         let request = self.request(body);
         if request.encoded_len() > frame::MAX_REQUEST {
@@ -744,7 +747,7 @@ impl Client {
             })),
         );
         let mut session = Session {
-            _release: release,
+            _release: Arc::new(release),
             inner: Arc::clone(&self.inner),
             id,
             handle: opened.handle,
@@ -917,7 +920,7 @@ impl SessionStatus {
 /// One catalog snapshot of a daemon session. Dropping it leaves its watches
 /// and the attachment running.
 pub struct Session {
-    _release: Release,
+    _release: Arc<Release>,
     inner: Arc<Inner>,
     id: SessionId,
     handle: u64,

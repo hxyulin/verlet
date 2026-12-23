@@ -1,5 +1,8 @@
 //! Capture typed Verlet watches to MCAP and seek through them without a live session.
 //!
+//! A recording also keeps each core capture that a user requests meanwhile.
+//! [`Recording::diagnostics`] returns them.
+//!
 //! A file can also hold the raw events of CAN buses, one channel per bus.
 //! [`BusCapture`] writes them and [`Recording::buses`] returns them.
 //!
@@ -9,6 +12,7 @@
 mod can;
 mod capture;
 mod change;
+mod diagnostic;
 mod observer;
 pub use observer::{ObserverLog, ObserverWriter};
 mod playback;
@@ -19,19 +23,21 @@ mod trace;
 /// which converts into [`Error::Invalid`].
 pub mod wire {
     pub use verlet_wire::{
-        Body, Event, Finish, Frame, Note, change, clock, decode, describe, descriptor, encode,
-        event, frame, journal, pb, select, selection, start, stream,
+        Body, Event, Finish, Frame, Note, backtrace, change, clock, decode, describe, descriptor,
+        diagnostic, diagnostic_event, encode, event, frame, journal, parse_backtrace,
+        parse_diagnostic, pb, select, selection, start, stream,
     };
 }
 
 pub use can::{Bus, BusCapture, BusStats};
 pub use capture::{Capture, Request, Stats};
 pub use change::Change;
+pub use diagnostic::RecordedDiagnostic;
 pub use playback::{Event, Recording};
 pub use trace::{Trace, TraceRecord, TraceStats, TraceTask, TraceWriter};
 /// The scheduler events and the reducer that rebuilds task lanes from them.
 pub use verlet_trace;
-pub use verlet_wire::{ChangeKind, Checked, Outcome, RecordedWrite, Stream};
+pub use verlet_wire::{ChangeKind, Checked, DiagnosticRecord, Outcome, RecordedWrite, Stream};
 
 /// Capture or playback failure.
 #[derive(Debug, thiserror::Error)]

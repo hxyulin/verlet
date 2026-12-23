@@ -1,8 +1,9 @@
 # Board control
 
 `verlet board` flashes, verifies, resets, halts and resumes one single-core
-Cortex-M board over SWD. Each command takes the probe, does one operation
-and releases it. None of them joins a live session.
+Cortex-M board over SWD. Each command takes a free probe, does one operation
+and releases it. With `--session` it uses the probe of a
+[live session](#use-a-live-session) instead.
 
 With the `mock` feature, [try these tools on a simulated STM32H723VG](mock-profiles.md#try-board-tools-without-a-probe).
 
@@ -86,11 +87,51 @@ result before trying to run the board.
 | `core_state` | The request was sent, but the core did not reach the requested state |
 | `flashed_not_started` | Flash is verified, but the final reset failed |
 
+## Use a live session
+
+```sh
+session=$(verlet attach --chip STM32H723VG --elf firmware.elf --probe <selector>)
+verlet board verify --session "$session" --elf firmware.elf
+verlet board reset-halt --session "$session" --yes
+verlet board run --session "$session" --yes
+verlet board flash --session "$session" --elf next.elf --yes
+```
+
+The session fixes the chip, the probe and its speed, so `--session` takes only
+`--elf` beside it. The daemon keeps the probe for the whole operation.
+A flash through a session reports only its result, without a progress line.
+
+A new boot invalidates what a session knows about its firmware. On a physical
+board these operations therefore close the session for every client:
+
+- `flash`, with or without `--halt`
+- `reset`
+- `run` after `reset-halt`
+
+The command returns after the probe is free. Attach again and discover the
+catalog afresh. `reset-halt` leaves the session open, and so does `run` on a
+core that stopped for any other reason.
+A simulated board does the same work in place and keeps its session.
+
+Flash checks the image, the chip, the reviewed sectors and access before it
+closes the session. A refusal leaves the session open. Once the erase has
+started, the daemon finishes the flash even if the command goes away.
+
+| Code | Meaning |
+| --- | --- |
+| `permission_denied` | Only a client that can detach the session can change its board |
+| `recording_active` | A recording of this session is running. Stop it before `flash`, `reset`, `reset-halt` or a `run` that starts a new boot. |
+| `busy` | Another client is changing this board |
+| `outcome_unknown` | The connection to the daemon broke after the request was sent. Check the board before you retry. |
+| `unsupported_target` | The session has no board tools, as with a serial port |
+| `unsupported_request` | The running daemon predates these tools |
+
 ## Who owns the probe
 
-A board command fails with `probe_busy` while a session holds the probe.
-Close the desktop tab, or run `verlet sessions` and `verlet detach <id>`.
-Attach again afterwards, because the old firmware identity no longer applies.
+A board command without `--session` fails with `probe_busy` while a session
+holds the probe. Name that session, or close the desktop tab or run
+`verlet detach <id>`. Attach again after a flash, because the old firmware
+identity no longer applies.
 
 Every Verlet process of one user shares a lock file per probe in
 `~/.local/state/verlet/probes`, or `%LOCALAPPDATA%\Verlet\probes` on Windows.
@@ -110,9 +151,29 @@ the image bytes, so a rebuild cannot change what the user reviewed.
 after the user accepts `FlashPlan::warnings`, `FLASH_IMPACT` or
 `Action::impact`. All calls that open a probe block the calling thread.
 
-## Still open
+`Session::board` returns the tools of a live session as a
+[`LiveBoard`](../crates/verlet-core/src/probe/live.rs). It has `verify`,
+`control` and `flash`, and the reads of [debug inspection](debug-inspection.md).
+Ask `ends_session` before a reset or run. A `BoardChange` says whether the
+session has ended. `verlet_daemon::Session::board` gives the same methods for a
+shared session.
 
-- Test flash, halt and reset on hardware. Check that a core stays halted after
-  the probe powers down its debug port.
-- Connecting under reset is not supported. Firmware that sleeps deeply or
-  disables SWD can prevent an attachment.
+## Hardware testing backlog
+
+Use a bare DM-MC02 or OmniCtrl2 Pro with a known test image and its ELF.
+Record the chip, probe, SWD speed and firmware revision for each run.
+
+- Join a desktop session from the CLI. Read memory and faults while watching
+  a counter. Check that both clients share one probe.
+- Record a fault report and a halted core with a backtrace. Check that the
+  counter resumes. Replay the MCAP in the desktop and CLI without the ELF.
+  Confirm that reset and flash are blocked during recording.
+- Try reset-halt, inspect the core and run. Separately check that a halted
+  core stays halted after the probe powers down its debug port.
+- Review and cancel a flash, then program and verify the test image. Check
+  that the owning desktop reconnects after flash and reset, restores matching
+  watches with fresh history and requires new write authorization. Check that
+  joined clients see the old session end.
+
+Connecting under reset is not supported. Firmware that sleeps deeply or
+disables SWD can prevent an attachment.

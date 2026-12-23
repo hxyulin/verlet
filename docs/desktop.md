@@ -10,20 +10,34 @@ board or applies a parameter change.
 
 With the `mock` feature, [try these tools on a simulated STM32H723VG](mock-profiles.md#try-board-tools-without-a-probe).
 
-Build from this checkout. Choose **Connect → Board tools** for a single
-operation on a free SWD probe. End any session that owns it first. Leaving
-a shared session running in the service keeps the probe busy.
+Build from this checkout. On a connected tab, choose **Board tools** in the
+status bar. The session owner runs the command, even when the service owns
+the probe. For a free probe, choose **Connect → Board tools** instead.
 
-1. Select the probe, exact chip, SWD clock and action. Check the physical
-   board too. A probe serial number identifies the adapter.
-2. Choose **Review**. This step works offline with the selected probe details.
+1. Choose an action. For a free probe, also select the probe, exact chip and
+   SWD clock. Check the physical board too. A probe serial number identifies
+   the adapter.
+2. Choose **Review**. For a live session, check its ID and target.
    Check the effect on execution and, for **Flash & run**, every sector to
    erase. An erase can remove a bootloader or settings outside the image.
    If a build replaced your ELF, open the new file and review again.
 3. Choose the named action to execute it. Keep the probe and board connected
-   until the result appears. **Return to SWD** keeps the probe, chip, clock
-   and ELF selected. Start a fresh session to discover the new firmware.
-   The desktop does not resume previous watches or grant write access.
+   until the result appears. For a free probe, **Return to SWD** keeps the
+   probe, chip, clock and ELF selected.
+
+Stop recording before changing execution or flash. You can inspect during
+a recording. The file includes successful fault reads, core captures and
+backtraces. A halt can leave a gap in the signal data. During replay,
+choose **Core** to [review the reports](recording.md#recorded-core-captures).
+
+On hardware, **Reset**, **Flash & run** and **Run** after **Reset & halt**
+end the old session for every client. A desktop that opened the probe tries
+to reconnect after success. It starts new histories, restores compatible
+watches and charts and discards old write permissions. After a different
+build, it resolves ELF fields again and skips manual addresses. Review
+missing inputs before tuning. A joined tab needs a new session from the
+owner. If reconnect fails, check the board and reconnect through SWD.
+A reconnect failure alone is no reason to repeat a flash.
 
 **Flash & run** erases the listed sectors, programs the reviewed bytes,
 verifies them and resets the board. **Verify** compares the ELF with flash

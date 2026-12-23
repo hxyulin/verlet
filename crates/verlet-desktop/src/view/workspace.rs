@@ -244,36 +244,6 @@ impl Desk {
         content
     }
 
-    fn settings_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
-        let mut appearance = line()
-            .fill_width()
-            .child(small("Appearance"))
-            .child(spacer());
-        use rxui::ThemeMode;
-        for (mode, title) in [
-            (Some(ThemeMode::System), "System"),
-            (Some(ThemeMode::Light), "Light"),
-            (Some(ThemeMode::Dark), "Dark"),
-            (None, "High contrast"),
-        ] {
-            appearance = appearance.child(
-                super::toggle(title, self.appearance == mode)
-                    .key(format!("appearance-{title}"))
-                    .on_click(cx.listener(move |app, _, cx| {
-                        let result = match mode {
-                            Some(mode) => cx.set_theme_mode(mode),
-                            None => cx.set_theme(rxui::Theme::high_contrast()),
-                        };
-                        match result {
-                            Ok(()) => app.appearance = mode,
-                            Err(error) => app.dashboard.message = Some(error.to_string()),
-                        }
-                    })),
-            );
-        }
-        content.child(appearance).child(super::tools::actions(cx))
-    }
-
     fn share_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
         let shared = self.inspection.is_some();
         let access = "Apps running as you can view all tabs, edit charts, add watches and write parameters to connected targets.";

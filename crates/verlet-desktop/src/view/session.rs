@@ -151,8 +151,8 @@ impl Desk {
         self.menu = (self.menu != Some(menu)).then_some(menu);
     }
 
-    fn open_connect(&mut self, page: ConnectionPage, cx: &mut Context<'_, Self>) {
-        if self.bench().is_some() && page == ConnectionPage::Swd {
+    pub(super) fn open_connect(&mut self, page: ConnectionPage, cx: &mut Context<'_, Self>) {
+        if !self.on_home() && self.bench().is_some() && page == ConnectionPage::Swd {
             self.choose_bench_probe(cx);
             return;
         }
@@ -163,16 +163,23 @@ impl Desk {
         }
     }
 
-    fn can_connect(&self) -> bool {
+    pub(super) fn can_connect(&self) -> bool {
         self.opening.is_none()
-            && self
-                .bench()
-                .is_none_or(|b| b.count() > 0 && b.editing.is_none())
+            && (self.on_home()
+                || self
+                    .bench()
+                    .is_none_or(|b| b.count() > 0 && b.editing.is_none()))
     }
 
     pub(super) fn top_bar(&self, cx: Ui<'_, '_>, anchors: &Anchors) -> Element {
         let busy = self.opening.is_some();
-        let mut tabs = line().gap(2.).scroll_x().min_width(0.).key("session-tabs");
+        // Many tabs give way first. Nothing else in the bar may leave the window.
+        let mut tabs = line()
+            .gap(2.)
+            .scroll_x()
+            .flex_shrink(1.)
+            .min_width(0.)
+            .key("session-tabs");
         let tab_name = |tab: &'_ Tab| -> String {
             let work = &tab.work;
             let target = work.session.target().id.as_str();
@@ -184,16 +191,22 @@ impl Desk {
                 .key(key)
                 .accessibility_label(title)
         };
-        // A tab in front carries its own close button.
-        let entry = |button: Element, front: bool, close: Option<Element>| {
-            let mut item = line().gap(0.).flex_shrink(0.).radius(7.).child(button);
+        // A tab in front keeps its whole name and carries its own close button.
+        // The others share what is left before the strip scrolls.
+        let entry = |button: Element, front: bool, close: Option<Element>, title: String| {
+            let item = line().gap(0.).radius(7.);
             if front {
-                item = item
+                return item
                     .background(C::RowSelectedInactive)
                     .padding_right(3.)
+                    .child(button)
                     .children(close);
             }
-            item
+            item.flex_shrink(1.).min_width(72.).child(rxui::tooltip(
+                cx,
+                button.flex_shrink(1.).min_width(0.),
+                title,
+            ))
         };
         for (i, tab) in self.tabs.iter().enumerate() {
             let name = tab_name(tab);
@@ -203,83 +216,78 @@ impl Desk {
             } else {
                 name
             };
-            let front = self.dashboard.offline.is_none()
+            let front = !self.on_home()
+                && self.dashboard.offline.is_none()
                 && self.media.selected.is_none()
                 && i == self.current;
-            let sid = tab.work.id;
-            let shared = self.tabs.iter().filter(|t| t.work.id == sid).count() > 1;
-            let capturing = self.media.job.as_ref().is_some_and(|j| j.session == sid);
+
             let button = button(
-                line().child(dot(tab.state().color())).child(
-                    label(title.clone())
-                        .font_size(13.)
-                        .font_weight(FontWeight::MEDIUM),
-                ),
+                line()
+                    .min_width(0.)
+                    .flex_shrink(1.)
+                    .child(dot(tab.state().color()))
+                    .child(
+                        label(title.clone())
+                            .font_size(13.)
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_shrink(1.)
+                            .min_width(0.)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
             )
             .height(28.)
             .padding_y(0.)
             .justify_content(JustifyContent::CENTER)
-            .accessibility_label(title)
+            .accessibility_label(title.clone())
             .key(format!("live-{i}"))
             .variant(ButtonVariant::Quiet)
             .color(if front { C::Text } else { C::TextMuted })
             .on_click(cx.listener(move |app, _, _| {
+                app.home = false;
                 app.dashboard.offline = None;
                 app.media.selected = None;
                 app.current = i;
                 app.refresh();
             }));
             let close = close("close", "Close workspace")
-                .disabled(capturing && !shared)
-                .on_click(cx.listener(|app, _, _| app.close()));
-            tabs = tabs.child(entry(button, front, Some(close)));
+                .disabled(!self.can_close_tab())
+                .on_click(cx.listener(|app, _, _| app.close_tab()));
+            tabs = tabs.child(entry(button, front, Some(close), title));
         }
         for (i, b) in self.dashboard.benches.iter().enumerate() {
-            let front = self.dashboard.offline == Some(i);
-            let button = quiet(format!(
+            let front = !self.on_home() && self.dashboard.offline == Some(i);
+            let title = format!(
                 "{}{}   ·   Offline",
                 b.loaded.file.name,
                 if b.dirty { " *" } else { "" }
-            ))
-            .key(format!("bench-{i}"))
-            .color(if front { C::Text } else { C::TextMuted })
-            .on_click(cx.listener(move |app, _, _| {
-                app.media.selected = None;
-                app.dashboard.offline = Some(i);
-            }));
-            let close = close("close-bench", "Close offline workspace").on_click(cx.listener(
-                |app, _, _| {
-                    if let Some(i) = app.dashboard.offline.take() {
-                        app.dashboard.benches.remove(i);
-                        app.dashboard.offline = app
-                            .dashboard
-                            .benches
-                            .len()
-                            .checked_sub(1)
-                            .map(|last| i.min(last));
-                    }
-                },
-            ));
-            tabs = tabs.child(entry(button, front, Some(close)));
+            );
+            let button = quiet(title.clone())
+                .key(format!("bench-{i}"))
+                .color(if front { C::Text } else { C::TextMuted })
+                .on_click(cx.listener(move |app, _, _| {
+                    app.media.selected = None;
+                    app.home = false;
+                    app.dashboard.offline = Some(i);
+                }));
+            let close = close("close-bench", "Close offline workspace")
+                .on_click(cx.listener(|app, _, _| app.close_tab()));
+            tabs = tabs.child(entry(button, front, Some(close), title));
         }
         for (i, file) in self.media.files.iter().enumerate() {
-            let front = self.media.selected == Some(i);
-            let button = quiet(file.charts.document.name().unwrap_or(&file.name).to_owned())
+            let front = !self.on_home() && self.media.selected == Some(i);
+            let title = file.charts.document.name().unwrap_or(&file.name).to_owned();
+            let button = quiet(title.clone())
                 .leading_icon(Icon::PLAY)
                 .key(format!("file-{i}"))
                 .color(if front { C::Text } else { C::TextMuted })
                 .on_click(cx.listener(move |app, _, _| {
+                    app.home = false;
                     app.dashboard.offline = None;
                     app.media.selected = Some(i)
                 }));
-            let close =
-                close("close-file", "Close recording").on_click(cx.listener(move |app, _, _| {
-                    app.media.files.remove(i);
-                    app.media.selected =
-                        app.media.files.len().checked_sub(1).map(|last| i.min(last));
-                    app.refresh();
-                }));
-            tabs = tabs.child(entry(button, front, Some(close)));
+            let close = close("close-file", "Close recording")
+                .on_click(cx.listener(|app, _, _| app.close_tab()));
+            tabs = tabs.child(entry(button, front, Some(close), title));
         }
         let shared = self.inspection.is_some();
         let share = quiet(if shared { "Sharing" } else { "Share" })
@@ -313,13 +321,13 @@ impl Desk {
             )
             .children(busy.then(|| small("Opening…").key("opening")))
             .child(spacer())
-            .child(
+            .children((!self.on_home()).then(|| {
                 quiet("Workspace")
                     .key("workspace")
                     .flex_shrink(0.)
                     .disabled(busy)
-                    .on_click(cx.listener(|app, _, _| app.show_page(Page::Workspace))),
-            )
+                    .on_click(cx.listener(|app, _, _| app.show_page(Page::Workspace)))
+            }))
             .child(rxui::tooltip(
                 cx,
                 if shared {
@@ -333,6 +341,11 @@ impl Desk {
                     "Let other apps on this computer use these tabs"
                 },
             ))
+            .children(self.prefs.update().map(|v| {
+                quiet(format!("Update {v}"))
+                    .color(C::Focus)
+                    .on_click(cx.listener(|app, _, _| app.show_page(Page::Settings)))
+            }))
             .child(
                 icon_button(Icon::SETTINGS)
                     .size(26., 26.)
@@ -390,6 +403,7 @@ impl Desk {
     fn message(&self, cx: Ui<'_, '_>, error: Option<&str>, idle: Element) -> Element {
         if let Some(error) = error {
             return grow(line())
+                .min_width(160.)
                 .gap(2.)
                 .child(failure(cx, error))
                 .child(dismiss_error(cx));
@@ -433,11 +447,18 @@ impl Desk {
         let state = tab.state();
         let mut bar = bar().child(state_mark(state.title(), state.color()));
         let fact = |text: String| small(text).padding_x(6.).flex_shrink(0.);
+        // An error needs the room more than a name that never changes.
+        let yielding = |text: String| {
+            fact(text)
+                .flex_shrink(1.)
+                .min_width(0.)
+                .text_overflow(TextOverflow::Ellipsis)
+        };
         if let Some(chip) = session
             .chip()
             .or_else(|| work.board.as_ref().map(|b| b.chip.as_str()))
         {
-            bar = bar.child(fact(chip.to_owned()));
+            bar = bar.child(rxui::tooltip(cx, yielding(chip.to_owned()), chip));
         }
         if let Some(mode) = work
             .board
@@ -495,7 +516,7 @@ impl Desk {
             }
             bar = bar.child(rxui::tooltip(
                 cx,
-                fact(
+                yielding(
                     if s.owner() {
                         "Private service"
                     } else {
@@ -664,6 +685,10 @@ impl Desk {
         )
         .key("open-file");
         let list = menu()
+            .children(
+                (!self.on_home())
+                    .then(|| item(cx, "home", "Home", ready, |app, _| app.show_home())),
+            )
             .child(item(
                 cx,
                 "open-probe",
@@ -694,37 +719,33 @@ impl Desk {
                 true,
                 |app, _| app.offline_sets.show = true,
             ));
-        // An empty window offers the demos itself.
         #[cfg(any(feature = "mock", test))]
-        let list = if self.tabs.is_empty() && self.board().is_none() && self.bench().is_none() {
-            list
-        } else {
-            list.child(menu_separator())
-                .child(item(cx, "new", "Demo", ready, |app, cx| {
-                    app.open(false, cx)
-                }))
-                .child(item(
-                    cx,
-                    "new-tuning",
-                    "PI tuning demo",
-                    ready,
-                    |app, cx| app.open(true, cx),
-                ))
-                .child(item(
-                    cx,
-                    "new-mock-board",
-                    "Mock board",
-                    ready,
-                    |app, cx| app.open_mock_board(cx),
-                ))
-                .child(item(
-                    cx,
-                    "new-profile",
-                    "Mock profile…",
-                    ready,
-                    |app, cx| app.pick_profile(cx),
-                ))
-        };
+        let list = list
+            .child(menu_separator())
+            .child(item(cx, "new", "Demo", ready, |app, cx| {
+                app.open(false, cx)
+            }))
+            .child(item(
+                cx,
+                "new-tuning",
+                "PI tuning demo",
+                ready,
+                |app, cx| app.open(true, cx),
+            ))
+            .child(item(
+                cx,
+                "new-mock-board",
+                "Mock board",
+                ready,
+                |app, cx| app.open_mock_board(cx),
+            ))
+            .child(item(
+                cx,
+                "new-profile",
+                "Mock profile…",
+                ready,
+                |app, cx| app.pick_profile(cx),
+            ));
         list
     }
 
@@ -850,64 +871,5 @@ impl Desk {
             true,
             |app, _| app.change_panels(Panels::reset),
         )))
-    }
-
-    /// What an empty window offers.
-    pub(super) fn welcome(&self, cx: Ui<'_, '_>) -> Element {
-        let ready = self.opening.is_none();
-        let empty = grow(
-            panel()
-                .gap(12.)
-                .align_items(AlignItems::CENTER)
-                .justify_content(JustifyContent::CENTER),
-        )
-        .child(heading("No open sessions"))
-        .children(
-            self.error
-                .as_ref()
-                .map(|e| small(e.clone()).color(C::Danger).selectable(true)),
-        )
-        .child(
-            line()
-                .child(
-                    button("Connect a board…")
-                        .key("welcome-connect")
-                        .variant(ButtonVariant::Primary)
-                        .disabled(!ready)
-                        .on_click(
-                            cx.listener(|app, _, cx| app.open_connect(ConnectionPage::Swd, cx)),
-                        ),
-                )
-                .child(
-                    button("Open file…")
-                        .key("welcome-open")
-                        .disabled(!ready)
-                        .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
-                ),
-        );
-        #[cfg(any(feature = "mock", test))]
-        let empty = {
-            let demo = |key: &'static str, title: &str| quiet(title).key(key).disabled(!ready);
-            empty.child(
-                line()
-                    .gap(4.)
-                    .child(
-                        demo("new", "Demo").on_click(cx.listener(|app, _, cx| app.open(false, cx))),
-                    )
-                    .child(
-                        demo("new-tuning", "PI tuning demo")
-                            .on_click(cx.listener(|app, _, cx| app.open(true, cx))),
-                    )
-                    .child(
-                        demo("new-mock-board", "Mock board")
-                            .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx))),
-                    )
-                    .child(
-                        demo("new-profile", "Mock profile…")
-                            .on_click(cx.listener(|app, _, cx| app.pick_profile(cx))),
-                    ),
-            )
-        };
-        empty
     }
 }

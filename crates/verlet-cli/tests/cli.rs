@@ -155,10 +155,6 @@ fn structured_failures_leave_stdout_empty() {
             "invalid_arguments",
         ),
         (
-            &["watch", "motor.config", "--count", "1", "--jsonl"],
-            "unsupported_operation",
-        ),
-        (
             &[
                 "watch",
                 "sim.speed",
@@ -270,7 +266,7 @@ fn catalog_and_runtime_agree_on_shapes_but_have_different_operations() {
     let full = find(&catalog, "motor.config").unwrap();
     assert_eq!(
         cfg["operations"],
-        json!([{"operation":"read","output":{"type":1}}])
+        json!([{"operation":"read","output":{"type":1}},{"operation":"subscribe","output":{"type":1}}])
     );
     assert_eq!(cfg["types"], full["types"]);
     assert_eq!(
@@ -370,6 +366,27 @@ fn selected_read_retains_the_fields_limits_without_the_parent_type() {
             "min":0.0, "max":100.0, "time_us":"0", "value":2.0
         })
     );
+}
+
+#[test]
+fn demo_gain_can_be_watched_as_a_scalar() {
+    let output = success(&[
+        "watch",
+        "motor.config",
+        "--select",
+        "kp",
+        "--count",
+        "2",
+        "--jsonl",
+    ]);
+    let frames: Vec<_> = output.lines().map(parse).collect();
+    assert_eq!(frames[0]["types"], json!(["f32"]));
+    assert_eq!(frames[1]["select"], json!([{"field":"kp"}]));
+    assert_eq!(frames.len(), 5);
+    for sample in &frames[3..] {
+        assert_eq!(sample["kind"], "sample");
+        assert_eq!(sample["value"], 2.0);
+    }
 }
 
 #[test]

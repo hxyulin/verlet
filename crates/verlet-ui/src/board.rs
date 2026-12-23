@@ -12,15 +12,14 @@ use crate::{
     layout::{Chart, ChartId, Edit, Layout, SignalId, Source, Trace, view as tiles},
     measure::{Focus, Selection},
     plot::{Plot, Series, Window, held, nearest, visible},
-    style::{self, grow, heading, line, mono, panel, quiet, rule, small, spacer},
+    style::{self, grow, heading, line, panel, quiet, small, spacer},
     tracks::{Track, Tracks},
 };
 pub use analysis::Inspection;
 use rxui::{
     AnchorHandle, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey, Listener,
     PointerButton, PointerInput, TextOverflow, ThemeColor as C, ViewContext, WheelInput, column,
-    icon, icon_button,
-    taffy::prelude::{FlexWrap, JustifyContent},
+    icon, icon_button, taffy::prelude::JustifyContent,
 };
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 use verlet_core::{ClockSource, ScalarType, Type, WatchEvent};
@@ -496,28 +495,29 @@ impl Board {
                 .child(small("Drag a signal here or choose + Chart."));
         }
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
-        let rows = if self.maximized().is_some() {
+        let rows: Vec<&[Chart]> = if self.maximized().is_some() {
             self.shown().map(std::slice::from_ref).collect()
         } else {
             self.layout.rows()
         };
-        let pieces = self
-            .shown()
-            .map(|c| {
-                self.chart(
-                    cx,
-                    c,
-                    self.viewport(c.clock),
-                    right,
-                    shared.is_none(),
-                    &anchor,
-                )
-            })
-            .collect();
         let space = self
             .stack
             .state(cx.cx)
             .map(|s| [s.viewport[0] - 24., s.viewport[1] - 8.]);
+        let pieces = rows
+            .iter()
+            .flat_map(|row| row.iter().enumerate().map(move |(i, c)| (*row, i, c)))
+            .map(|(row, i, c)| {
+                self.chart(
+                    cx,
+                    c,
+                    right,
+                    shared.is_none(),
+                    space.map(|[width, _]| tiles::chart_width(row, i, width)),
+                    &anchor,
+                )
+            })
+            .collect();
         stack = stack.children(tiles::arrange(cx.cx, &rows, pieces, space));
         root = root
             .child(stack)
@@ -536,12 +536,13 @@ impl Board {
         &self,
         cx: &Ui<'_, '_, V>,
         c: &Chart,
-        view: Viewport,
         right: bool,
         tag: bool,
+        width: Option<f32>,
         anchor: &AnchorHandle,
     ) -> tiles::Piece {
         let theme = cx.theme();
+        let view = self.viewport(c.clock);
         let (id, clock, window) = (c.id, c.clock, view.window);
         let hover = self.cursor.filter(|(d, _)| *d == clock).map(|(_, x)| x);
         let linked = self.linked(c).is_some();
@@ -659,10 +660,13 @@ impl Board {
                 .child(rxui::tooltip(cx.cx, name_button, detail))
                 .children(note);
             if dual {
-                entry = entry.child(small(match t.side {
-                    Side::Left => "L",
-                    Side::Right => "R",
-                }));
+                entry = entry.child(
+                    small(match t.side {
+                        Side::Left => "L",
+                        Side::Right => "R",
+                    })
+                    .margin_x(3.),
+                );
             }
             legend = legend.child(entry);
         }
@@ -675,19 +679,15 @@ impl Board {
         );
         plot.guides = self.guides(c, &plot, &theme);
         let chart_name = c.name();
-        let mut title = line()
-            .gap(7.)
-            .height(36.)
-            .flex_basis(if dual { 426. } else { 350. })
-            .flex_grow(1.)
-            .child(tiles::title(
-                cx.cx,
-                id,
-                heading(chart_name.clone())
-                    .font_size(17.)
-                    .max_width(148.)
-                    .text_overflow(TextOverflow::Ellipsis),
-            ));
+        let name = tiles::title(
+            cx.cx,
+            id,
+            heading(chart_name.clone())
+                .font_size(17.)
+                .max_width(148.)
+                .text_overflow(TextOverflow::Ellipsis),
+        );
+        let mut notes = vec![];
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, plot.left), (Side::Right, plot.right)] {
             if let Some(trace) = c.axis(side) {
@@ -695,7 +695,7 @@ impl Board {
                     Side::Left => "L",
                     Side::Right => "R",
                 };
-                title = title.child(
+                notes.push(
                     small(if dual {
                         format!("{side}  {}", unit(trace))
                     } else {
@@ -710,9 +710,8 @@ impl Board {
             }
         }
         if tag {
-            title = title.child(clock_tag(clock));
+            notes.push(clock_tag(clock));
         }
-        let title = title.child(rule()).child(legend);
         let mut actions = line().gap(4.).height(36.);
         if self.layout.maximized == Some(id) {
             actions = actions.child(
@@ -743,13 +742,7 @@ impl Board {
                         .accessibility_label(format!("Chart actions for {chart_name}")),
                 ),
             );
-        let header = line()
-            .fill_width()
-            .padding_y(3.)
-            .gap(2.)
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap)
-            .child(title)
-            .child(actions);
+        let header = chart::header(name, notes, legend, actions);
         let description = format!(
             "{}. {} ms, {clock} clock. Space toggles playback.",
             if names.is_empty() {
@@ -775,51 +768,29 @@ impl Board {
                 self.interact(cx, graph, id, clock, window, primary)
             },
         );
-        let pins = self.pins(c, view, cx);
-        let extra = if offsets.is_empty() { 0. } else { 18. };
-        let mut chart = column()
+        let footer = chart::footer(self.pins(c, view, cx), compact, hover.map(|x| window.at(x)));
+        let below = if footer.is_some() {
+            chart::FOOTER + chart::GAP
+        } else {
+            0.
+        };
+        let chart = column()
             .fill_width()
             .min_height(0.)
-            .gap(3.)
+            .gap(chart::GAP)
             .key(format!("group-{}", id.0))
             .child(header);
-        if !offsets.is_empty() {
-            chart = chart.child(
-                mono(offsets.join("    "))
-                    .color(C::TextMuted)
-                    .selectable(true),
-            );
-        }
-        let chart = chart.child(body).child(chart::ticks(window));
-        // The footer depends on pins and trace count, never on the pointer,
-        // so hovering cannot change the height of a chart.
-        let piece = |element: Element, content: f32| tiles::Piece {
-            element: self.trace_drag.chart(
-                cx.cx,
-                id,
-                element.children(tiles::zones(cx.cx, self.moving, &self.layout, id)),
-            ),
+        let mut children = vec![body, chart::fitted_ticks(window, width)];
+        children.extend(footer);
+        children.extend(tiles::zones(cx.cx, self.moving, &self.layout, id));
+        tiles::Piece {
+            element: self.trace_drag.chart(cx.cx, id, chart),
+            offsets,
+            children,
+            below,
             base: 0.,
-            content: content + extra,
-        };
-        if pins.is_none() && compact {
-            return piece(chart, 146.);
+            content: 146.,
         }
-        let mut footer = line()
-            .height(26.)
-            .fill_width()
-            .border_top(1.)
-            .border_color(C::Divider);
-        footer = match pins {
-            Some(pins) => footer
-                .child(icon(style::PIN.clone()).size(14., 14.).color(C::TextMuted))
-                .child(grow(pins)),
-            None => footer.child(spacer()),
-        };
-        if !compact && let Some(x) = hover {
-            footer = footer.child(mono(format!("{} µs", window.at(x))));
-        }
-        piece(chart.child(footer), 172.)
     }
 
     fn interact<V: Host>(

@@ -136,12 +136,12 @@ fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs.len() == 2 && d.current == 1));
     frame(&mut ui, "tuning", size);
-    // Closing every session brings the demos back to the empty state.
+    // Closing every session returns to Home.
     assert!(ui.click("close").unwrap());
     assert!(ui.click("close").unwrap());
     assert!(ui.read(|d| d.tabs.is_empty()));
     frame(&mut ui, "empty", size);
-    assert!(ui.click("new").unwrap());
+    assert!(ui.click("welcome-demo").unwrap());
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.tabs.len()), 1);
 }
@@ -357,7 +357,8 @@ fn native_controls_and_charts() {
     ui.click("search").unwrap();
     ui.text_input(rxui::TextInputEvent::Insert("config.kp".into()))
         .unwrap();
-    assert!(ui.element("watch").unwrap().is_none());
+    assert!(!ui.semantics("watch").unwrap().unwrap().disabled);
+    assert!(!ui.semantics("plot").unwrap().unwrap().disabled);
     ui.click("read").unwrap();
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
@@ -548,7 +549,8 @@ fn search_preserves_selectors_and_exact_counter_values() {
         .signal
         .as_ref()
         .unwrap();
-    assert!(gain.readable && gain.routes.is_empty());
+    assert!(gain.readable);
+    assert_eq!(gain.routes, ["mock".parse::<BindingId>().unwrap()]);
     assert_eq!(
         tab.work
             .session

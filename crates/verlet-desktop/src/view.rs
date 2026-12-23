@@ -16,8 +16,12 @@ mod browser;
 mod parameters;
 mod picker;
 pub(crate) use picker::Picker;
+mod commands;
 mod playback;
 mod session;
+mod startup;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use commands::native_menu;
 pub(crate) use session::Menu;
 mod tools;
 mod workspace;
@@ -39,10 +43,13 @@ use rxui::{
 };
 pub(crate) use tools::Tools;
 use verlet_core::{Limits, WatchEvent};
-use verlet_ui::style::{grow, heading, line, mono, panel, quiet, rule, small, spacer, toggle};
+use verlet_ui::style::{grow, heading, line, mono, panel, quiet, small, spacer, toggle};
 
 /// Characters that fit the Latest column of the Watches table.
 const LATEST: usize = 17;
+/// One line holds every column from this row width. A narrower row takes two,
+/// so that no value or button ends up outside the pane.
+const WATCH_LINE: f32 = 428.;
 
 type Ui<'a, 'b> = &'a ViewContext<'b, Desk>;
 
@@ -432,8 +439,24 @@ impl Desk {
 }
 
 fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> Element {
+    const PANE: [f32; 2] = [212., 125.];
+    const DIVIDER: f32 = 5.;
+    // RXUI enforces the minimum at each split, but clips the entire dock
+    // if a saved layout needs more space than this window provides.
+    fn minimum(node: &rxui::DockNode) -> [f32; 2] {
+        let rxui::DockNode::Split(split) = node else {
+            return PANE;
+        };
+        let [a, b] = minimum(split.first());
+        let [c, d] = minimum(split.second());
+        match split.axis() {
+            rxui::Axis::Horizontal => [a + DIVIDER + c, b.max(d)],
+            rxui::Axis::Vertical => [a.max(c), b + DIVIDER + d],
+        }
+    }
     let tree = panels.displayed();
-    dock(&tree, |key| {
+    let [width, height] = minimum(tree.root());
+    let dock = dock(&tree, |key| {
         let panel = Panel::from_key(key);
         // The resolver runs for every tab. Only build plots, trees and watch rows for visible panes.
         let content = if panels.visible(panel) {
@@ -450,7 +473,13 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
                     .fill_height()
                     .scroll_y()
                     .child(content.min_height(265.)),
-                Panel::Watches | Panel::Tuning | Panel::Console | Panel::Can => content,
+                // Tuning sets its own minimum. A plain list needs none.
+                Panel::Tuning => column()
+                    .fill_width()
+                    .fill_height()
+                    .scroll_y()
+                    .child(content),
+                Panel::Watches | Panel::Console | Panel::Can => content,
             }
         } else {
             column()
@@ -459,12 +488,15 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
     })
     .key("workspace-dock")
     .content_policy(TabContentPolicy::MountSelected)
-    .divider_size(5.)
-    .min_pane_size(212., 125.)
+    .divider_size(DIVIDER)
+    .min_pane_size(PANE[0], PANE[1])
     .on_event(cx.listener(|app, event: &DockEvent, _| {
         app.change_panels(|dock| dock.apply(event));
     }))
     .into_element()
+    .min_width(width)
+    .min_height(height);
+    grow(column().fill_width().scroll().key("dock-viewport")).child(dock)
 }
 
 fn browser_button(cx: Ui<'_, '_>) -> Element {
@@ -507,11 +539,8 @@ impl View for Desk {
                     return;
                 }
                 if let KeyboardKey::Character(c) = &e.event.key {
-                    if c.eq_ignore_ascii_case("o") {
-                        if !e.event.repeat {
-                            app.pick_file(cx);
-                        }
-                    } else if c.eq_ignore_ascii_case("f")
+                    if c.eq_ignore_ascii_case("f")
+                        && !app.on_home()
                         && app.bench().is_none()
                         && app.media.selected.is_none()
                         && !app.tabs.is_empty()
@@ -527,6 +556,7 @@ impl View for Desk {
                     e.stop_propagation();
                 }
             }));
+        root = self.bind_commands(cx, root);
         root = root.child(
             // Measures the window. RXUI gives a view no size of its own.
             column()
@@ -561,7 +591,10 @@ impl View for Desk {
         }
         if let Some(setup) = &self.setup {
             let elf = self.file_hover && self.drop_target() == Some(crate::files::Target::Firmware);
-            root = root.child(style::dialog(setup.dialog(cx, elf), &cx.theme()));
+            root = root.child(style::dialog(
+                setup.dialog(cx, elf, self.prefs.manual_rtt),
+                &cx.theme(),
+            ));
         }
         if let Some(review) = &self.review {
             root = root.child(style::dialog(review.dialog(cx), &cx.theme()));
@@ -577,6 +610,9 @@ impl View for Desk {
         }
         if self.dashboard.open {
             root = root.child(style::dialog(self.workspace_dialog(cx), &cx.theme()));
+        }
+        if self.on_home() {
+            return root.child(top).child(self.welcome(cx));
         }
         if let Some(active) = self.board() {
             let charts = active.charts();
@@ -651,8 +687,6 @@ impl View for Desk {
             if sets.modal() {
                 root = root.child(style::dialog(sets.review_dialog(cx, tab), &cx.theme()));
             }
-        } else {
-            root = root.child(top).child(self.welcome(cx));
         }
         root
     }
@@ -660,7 +694,11 @@ impl View for Desk {
 
 impl Tab {
     fn table(&self, cx: Ui<'_, '_>) -> Element {
-        let header = line()
+        let width = self.table.state(cx).map(|s| s.viewport[0]);
+        let narrow = width.filter(|w| *w < WATCH_LINE);
+        // A share of the row, the same for the heading and every trend.
+        let trend = width.map_or(84., |w| ((w - 20.) * 0.08).clamp(0., 84.));
+        let mut header = line()
             .gap(6.)
             .fill_width()
             .height(26.)
@@ -674,21 +712,27 @@ impl Tab {
                     .background(C::RowSelectedInactive)
                     .radius(4.),
             )
-            .child(spacer())
-            .child(rxui::tooltip(
-                cx,
-                small("Trend").width_percent(0.08).max_width(84.),
-                "Latest samples over the plot time span. Each watch has its own scale.",
-            ))
-            .child(
-                small("Latest")
-                    .width(132.)
-                    .padding_right(8.)
-                    .text_align(TextAlign::Right),
-            )
-            .child(small("State").width(76.))
-            .child(row().width(74.));
-        let table = virtual_list(self.work.rows.len(), 26., &self.table, cx, |i| {
+            .child(spacer());
+        header = if narrow.is_some() {
+            header.child(small("Latest"))
+        } else {
+            header
+                .child(rxui::tooltip(
+                    cx,
+                    small("Trend").width(trend),
+                    "Latest samples over the plot time span. Each watch has its own scale.",
+                ))
+                .child(
+                    small("Latest")
+                        .width(132.)
+                        .padding_right(8.)
+                        .text_align(TextAlign::Right),
+                )
+                .child(small("State").width(76.))
+                .child(row().width(74.))
+        };
+        let height = if narrow.is_some() { 50. } else { 26. };
+        let table = virtual_list(self.work.rows.len(), height, &self.table, cx, |i| {
             let r = &self.work.rows[i];
             let idx = r.node;
             let visible = self.work.charts.visible(SignalId::Raw(idx));
@@ -702,15 +746,18 @@ impl Tab {
                 },
                 _ => "—".into(),
             };
-            let mut item = line()
-                .gap(6.)
-                .fill_width()
-                .padding_x(10.)
-                .accessibility_role(rxui::SemanticRole::Group)
-                .accessibility_label(format!("Watch {}", node.path))
-                .key(idx)
-                .border_top(1.)
-                .border_color(C::Divider);
+            let mut item = if narrow.is_some() {
+                column().justify_content(JustifyContent::CENTER)
+            } else {
+                line().gap(6.)
+            }
+            .fill_width()
+            .padding_x(10.)
+            .accessibility_role(rxui::SemanticRole::Group)
+            .accessibility_label(format!("Watch {}", node.path))
+            .key(idx)
+            .border_top(1.)
+            .border_color(C::Divider);
             if self.selected == Some(idx) {
                 item = item.background(C::RowSelectedInactive).radius(4.);
             }
@@ -718,11 +765,9 @@ impl Tab {
                 mono(value)
                     .key(format!("latest-{idx}"))
                     .accessibility_label(format!("Latest value for {}", node.path))
-                    .width(132.)
-                    .padding_right(8.)
                     .text_align(TextAlign::Right)
             };
-            item.child(grow(
+            let name = grow(
                 line()
                     .gap(5.)
                     .child(
@@ -758,88 +803,100 @@ impl Tab {
                             node.path, desc.ty, r.binding, r.options.rate_hz, r.acquisition
                         ),
                     )),
-            ))
-            .child(
-                crate::plot::trend(
-                    &r.live,
-                    self.work.span,
-                    cx.theme().color(C::TextMuted),
-                    cx.theme().color(C::Warning),
-                )
-                .width_percent(0.08)
-                .max_width(84.),
-            )
-            .child(reading(cx, latest, &value, LATEST))
-            .child(rxui::tooltip(
-                cx,
-                state_cell(r, self.connected).key(format!("state-{idx}")),
-                r.failure.clone().unwrap_or_else(|| status(r)),
-            ))
-            .child(
-                line()
-                    .width(74.)
-                    .gap(1.)
-                    .child(
-                        icon_button(if visible { Icon::EYE } else { Icon::EYE_OFF })
-                            .size(22., 22.)
-                            .key(format!("visible-{idx}"))
-                            .accessibility_label(format!(
-                                "{} plot for {}",
-                                if visible { "Hide" } else { "Show" },
-                                node.path
-                            ))
-                            .on_click(cx.listener(move |app, _, _| {
-                                let w = &app.active().work;
-                                if let Some(r) = w.row(idx) {
-                                    let source = w.source(r);
-                                    app.edit_chart(Edit::ToggleSignal(source));
-                                }
-                            })),
-                    )
-                    .child(
-                        icon_button(if r.running() {
-                            Icon::SQUARE
-                        } else {
-                            Icon::PLAY
-                        })
+            );
+            let mut state = state_cell(r, self.connected).key(format!("state-{idx}"));
+            if narrow.is_some() {
+                state = state.layout(|s| s.size.width = rxui::taffy::prelude::auto());
+            }
+            let state = rxui::tooltip(cx, state, r.failure.clone().unwrap_or_else(|| status(r)));
+            let buttons = line()
+                .width(74.)
+                .gap(1.)
+                .child(
+                    icon_button(if visible { Icon::EYE } else { Icon::EYE_OFF })
                         .size(22., 22.)
-                        .key(format!("stop-{idx}"))
+                        .key(format!("visible-{idx}"))
                         .accessibility_label(format!(
-                            "{} watch for {}",
-                            if r.running() { "Stop" } else { "Restart" },
+                            "{} plot for {}",
+                            if visible { "Hide" } else { "Show" },
                             node.path
                         ))
-                        .disabled(!self.connected)
-                        .on_click(cx.listener(move |app, _, cx| {
-                            if app.active().work.row(idx).is_some_and(Row::running) {
-                                app.request_watch_action(WatchAction::Stop(idx), cx);
-                            } else {
-                                app.active().select(idx);
-                                app.watch(idx, false);
+                        .on_click(cx.listener(move |app, _, _| {
+                            let w = &app.active().work;
+                            if let Some(r) = w.row(idx) {
+                                let source = w.source(r);
+                                app.edit_chart(Edit::ToggleSignal(source));
                             }
                         })),
-                    )
+                )
+                .child(
+                    icon_button(if r.running() {
+                        Icon::SQUARE
+                    } else {
+                        Icon::PLAY
+                    })
+                    .size(22., 22.)
+                    .key(format!("stop-{idx}"))
+                    .accessibility_label(format!(
+                        "{} watch for {}",
+                        if r.running() { "Stop" } else { "Restart" },
+                        node.path
+                    ))
+                    .disabled(!self.connected)
+                    .on_click(cx.listener(move |app, _, cx| {
+                        if app.active().work.row(idx).is_some_and(Row::running) {
+                            app.request_watch_action(WatchAction::Stop(idx), cx);
+                        } else {
+                            app.active().select(idx);
+                            app.watch(idx, false);
+                        }
+                    })),
+                )
+                .child(
+                    icon_button(Icon::X)
+                        .size(22., 22.)
+                        .key(format!("remove-{idx}"))
+                        .accessibility_label(format!("Remove watch for {}", node.path))
+                        .on_click(cx.listener(move |app, _, cx| {
+                            app.request_watch_action(WatchAction::Remove(idx), cx)
+                        })),
+                );
+            if let Some(width) = narrow {
+                // The padding, the longest state and the gap. A digit is 7.3
+                // wide. A short state leaves more room.
+                let fits = ((width - 20. - 76. - 6.) / 7.3) as usize;
+                let latest = |value: &str| grow(latest(value));
+                return item
+                    .child(line().fill_width().gap(6.).child(name).child(buttons))
                     .child(
-                        icon_button(Icon::X)
-                            .size(22., 22.)
-                            .key(format!("remove-{idx}"))
-                            .accessibility_label(format!("Remove watch for {}", node.path))
-                            .on_click(cx.listener(move |app, _, cx| {
-                                app.request_watch_action(WatchAction::Remove(idx), cx)
-                            })),
-                    ),
-            )
+                        line()
+                            .fill_width()
+                            .gap(6.)
+                            .child(state)
+                            .child(reading(cx, latest, &value, fits)),
+                    );
+            }
+            let latest = |value: &str| latest(value).width(132.).padding_right(8.);
+            item.child(name)
+                .child(
+                    crate::plot::trend(
+                        &r.live,
+                        self.work.span,
+                        cx.theme().color(C::TextMuted),
+                        cx.theme().color(C::Warning),
+                    )
+                    .width(trend),
+                )
+                .child(reading(cx, latest, &value, LATEST))
+                .child(state)
+                .child(buttons)
         });
         let mut panel = panel().background(C::Surface).child(header);
         if self.work.rows.is_empty() {
             panel = panel
                 .child(small("Drag a signal here or choose Watch in the Browser.").padding(16.));
         }
-        row()
-            .fill_width()
-            .fill_height()
-            .scroll_x()
-            .child(panel.min_width(440.).child(table))
+        panel.child(table)
     }
 
     fn plots(&self, cx: Ui<'_, '_>, changes: &rxui::ScrollHandle) -> Element {

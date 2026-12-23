@@ -1,0 +1,304 @@
+//! Home is a view over the tab strip. It owns no sessions.
+use super::*;
+use crate::{
+    hardware::ConnectionPage,
+    preferences::{Appearance, Kind},
+    workspace::Page,
+};
+
+fn section(title: &str) -> Element {
+    line()
+        .fill_width()
+        .height(32.)
+        .child(heading(title))
+        .child(grow(row()).height(1.).background(C::Divider))
+}
+
+impl Desk {
+    pub(super) fn welcome(&self, cx: Ui<'_, '_>) -> Element {
+        let busy = self.opening.is_some();
+        let actions = line()
+            .gap(10.)
+            .child(
+                button("Open file…")
+                    .leading_icon(Icon::FOLDER_OPEN)
+                    .key("welcome-open")
+                    .variant(ButtonVariant::Primary)
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
+            )
+            .child(
+                button("Connect…")
+                    .leading_icon(Icon::PLUS)
+                    .key("welcome-connect")
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| app.open_connect(ConnectionPage::Swd, cx))),
+            );
+        #[cfg(any(feature = "mock", test))]
+        let actions = actions.child(
+            quiet("Try demo")
+                .leading_icon(Icon::PLAY)
+                .key("welcome-demo")
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, cx| app.open(false, cx))),
+        );
+        let mut body = column()
+            .width(668.)
+            .gap(18.)
+            .padding_y(48.)
+            .flex_shrink(0.)
+            .child(
+                line()
+                    .gap(12.)
+                    .child(icon(style::MARK.clone()).size(34., 34.))
+                    .child(heading("Verlet").font_size(28.))
+                    .child(spacer())
+                    .child(mono(crate::updates::CURRENT).color(C::TextMuted)),
+            )
+            .child(actions);
+        if let Some(error) = &self.error {
+            body = body.child(
+                line()
+                    .fill_width()
+                    .child(grow(small(error).color(C::Danger).selectable(true)))
+                    .child(
+                        quiet("Locate…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
+                    )
+                    .child(dismiss_error(cx)),
+            );
+        }
+        if !self.prefs.guided {
+            let tip = |title, desc| {
+                line()
+                    .fill_width()
+                    .height(28.)
+                    .child(label(title).font_size(13.).width(122.))
+                    .child(small(desc))
+            };
+            let guide = column()
+                .fill_width()
+                .gap(4.)
+                .child(
+                    section("Get started").child(
+                        quiet("Skip")
+                            .key("skip-guide")
+                            .on_click(cx.listener(|app, _, _| app.prefs.skip())),
+                    ),
+                )
+                .child(tip(
+                    "Open a file",
+                    "Review an MCAP recording, experiment or saved workspace.",
+                ))
+                .child(tip(
+                    "Connect",
+                    "Join a session or select a probe. Add an ELF to browse signals.",
+                ));
+            #[cfg(any(feature = "mock", test))]
+            let guide = guide.child(tip(
+                "Try the demo",
+                "Drag a signal from Browser onto a chart or into Watches.",
+            ));
+            let policy = if self.prefs.notify {
+                "Verlet checks GitHub for updates on later launches."
+            } else {
+                "Automatic update checks are off."
+            };
+            body = body.child(guide.child(line().child(small(policy)).child(
+                quiet("Settings…").on_click(cx.listener(|app, _, _| app.show_page(Page::Settings))),
+            )));
+        }
+        if !self.prefs.recent.is_empty() {
+            let mut recent = column().fill_width().gap(3.).child(section("Recent"));
+            for (i, entry) in self.prefs.recent.iter().enumerate() {
+                let path = entry.path.clone();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let folder = path
+                    .parent()
+                    .map_or_else(String::new, |p| p.display().to_string());
+                let (kind, glyph) = match entry.kind {
+                    Kind::Recording => ("Recording", Icon::PLAY),
+                    Kind::Workspace => ("Workspace", Icon::FOLDER),
+                    Kind::Experiment => ("Experiment", Icon::FILE_TEXT),
+                };
+                let open = button(
+                    line()
+                        .fill_width()
+                        .gap(14.)
+                        .child(icon(glyph).size(17., 17.))
+                        .child(
+                            grow(column().gap(3.))
+                                .child(
+                                    label(name.clone())
+                                        .color(C::Text)
+                                        .font_size(14.)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                .child(small(folder).text_overflow(TextOverflow::Ellipsis)),
+                        )
+                        .child(small(kind)),
+                )
+                .variant(ButtonVariant::Quiet)
+                .height(54.)
+                .padding_y(0.)
+                .justify_content(JustifyContent::CENTER)
+                .key(format!("recent-{i}"))
+                .accessibility_label(format!("Open {kind} {}", path.display()))
+                .disabled(busy)
+                .on_click(cx.listener(move |app, _, cx| app.open_path(path.clone(), cx)));
+                let path = entry.path.clone();
+                recent = recent.child(
+                    line().fill_width().child(grow(open)).child(
+                        icon_button(Icon::X)
+                            .size(24., 24.)
+                            .key(format!("remove-recent-{i}"))
+                            .accessibility_label(format!("Remove {name} from Recent"))
+                            .on_click(cx.listener(move |app, _, _| {
+                                app.prefs.recent.retain(|r| r.path != path);
+                                app.prefs.save();
+                            })),
+                    ),
+                );
+            }
+            body = body.child(recent);
+        }
+        if self.prefs.guided {
+            body = body.child(
+                line().child(
+                    flush_start(quiet("Get started"), QUIET_INSET)
+                        .key("restore-guide")
+                        .on_click(cx.listener(|app, _, _| app.prefs.guided = false)),
+                ),
+            );
+        }
+        grow(
+            column()
+                .fill_width()
+                .scroll_y()
+                .align_items(AlignItems::CENTER),
+        )
+        .key("home-page")
+        .child(body)
+    }
+
+    pub(super) fn settings_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
+        let p = &self.prefs;
+        let setting = |name| {
+            line()
+                .fill_width()
+                .height(32.)
+                .gap(3.)
+                .child(label(name).font_size(13.))
+                .child(spacer())
+        };
+        let mut appearance = setting("Appearance");
+        for (choice, title) in [
+            (Appearance::System, "System"),
+            (Appearance::Light, "Light"),
+            (Appearance::Dark, "Dark"),
+            (Appearance::Contrast, "High contrast"),
+        ] {
+            appearance = appearance.child(
+                toggle(title, p.appearance == choice)
+                    .key(format!("appearance-{title}"))
+                    .on_click(cx.listener(move |app, _, cx| {
+                        let result = match choice.mode() {
+                            Some(mode) => cx.set_theme_mode(mode),
+                            None => cx.set_theme(rxui::Theme::high_contrast()),
+                        };
+                        match result {
+                            Ok(()) => {
+                                app.prefs.appearance = choice;
+                                app.prefs.save();
+                            }
+                            Err(error) => app.dashboard.message = Some(error.to_string()),
+                        }
+                    })),
+            );
+        }
+        let policy = |title, enabled| {
+            toggle(title, p.notify == enabled)
+                .key(format!("update-{title}"))
+                .on_click(cx.listener(move |app, _, _| {
+                    app.prefs.notify = enabled;
+                    if !enabled {
+                        app.update_check = None;
+                    }
+                    app.prefs.save();
+                }))
+        };
+        let mut body =
+            column()
+                .fill_width()
+                .max_height(410.)
+                .scroll_y()
+                .gap(7.)
+                .child(section("General"))
+                .child(appearance)
+                .child(setting("Language").child(small("English")))
+                .child(
+                    setting("Remember recent files")
+                        .child(
+                            quiet("Clear list")
+                                .key("clear-recent")
+                                .disabled(p.recent.is_empty())
+                                .on_click(cx.listener(|app, _, _| {
+                                    app.prefs.recent.clear();
+                                    app.prefs.save();
+                                })),
+                        )
+                        .child(
+                            toggle(if p.remember { "On" } else { "Off" }, p.remember)
+                                .width(54.)
+                                .border(1., C::InputBorder)
+                                .key("remember-files")
+                                .accessibility_label("Remember recent files")
+                                .on_click(cx.listener(|app, _, _| {
+                                    app.prefs.set_remember(!app.prefs.remember)
+                                })),
+                        ),
+                )
+                .child(section("Updates"))
+                .child(
+                    setting("Automatic updates")
+                        .child(policy("Off", false))
+                        .child(policy("Notify", true))
+                        .child(rxui::tooltip(
+                            cx,
+                            toggle("Auto download", false).disabled(true),
+                            "Package verification is not available in this build.",
+                        )),
+                )
+                .child(small(if p.notify {
+                    "Check GitHub at launch, at most once a day. Install updates manually."
+                } else {
+                    "Only check when you choose Check for updates."
+                }))
+                .child(section("Advanced"))
+                .child(
+                    setting("Manual RTT addresses").child(
+                        toggle(if p.manual_rtt { "On" } else { "Off" }, p.manual_rtt)
+                            .width(54.)
+                            .border(1., C::InputBorder)
+                            .key("manual-rtt")
+                            .accessibility_label("Allow manual RTT addresses")
+                            .on_click(cx.listener(|app, _, _| {
+                                app.prefs.manual_rtt = !app.prefs.manual_rtt;
+                                app.prefs.save();
+                            })),
+                    ),
+                );
+        if let Some(message) = &p.error {
+            body = body.child(small(message).color(C::Danger).selectable(true));
+        }
+        if let Some(version) = p.update() {
+            body = body.child(small(format!("Verlet {version} is available.")).color(C::Focus));
+        }
+        content.child(body).child(super::tools::actions(cx))
+    }
+}

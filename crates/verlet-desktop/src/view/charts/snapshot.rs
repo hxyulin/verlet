@@ -70,6 +70,9 @@ impl Draft {
 
 impl Desk {
     pub(crate) fn selected_view_id(&self) -> Option<api::ViewId> {
+        if self.on_home() {
+            return None;
+        }
         self.bench()
             .map(|b| b.view_id)
             .or_else(|| self.board().map(|b| b.charts().document.view_id))

@@ -4,7 +4,7 @@ use crate::{
     history::Scalar,
     measure::compact,
     plot::{Axis, Color, Plot, Window},
-    style::{grow, line, mono, small},
+    style::{grow, line, mono, rule, small},
 };
 use rxui::{
     Element, PointerInput, TextAlign, TextOverflow, ThemeColor as C, column, custom, row,
@@ -13,6 +13,69 @@ use rxui::{
 
 /// Width of each value axis beside the plot.
 const MARGIN: f32 = 68.;
+/// Space between a value axis and the plot.
+const GUTTER: f32 = 8.;
+/// Advance of one character of a [`mono`] label.
+const ADVANCE: f32 = 7.2;
+/// Characters of a value that fit in [`MARGIN`].
+const DIGITS: usize = 9;
+/// Space between the parts of a chart, from its header to its footer.
+pub const GAP: f32 = 3.;
+/// Height of the time axis and of the note about a value offset.
+pub const LINE: f32 = 17.;
+pub const FOOTER: f32 = 26.;
+/// Least width of a legend. It scrolls when its traces need more.
+const LEGEND: f32 = 80.;
+
+/// One line at every width, so that a resize never takes height from the
+/// plot. The name gives way first, then the `notes` such as its units, and the
+/// legend scrolls.
+pub fn header(name: Element, notes: Vec<Element>, legend: Element, actions: Element) -> Element {
+    let notes = notes
+        .into_iter()
+        .map(|note| note.min_width(0.).flex_shrink(1.));
+    line()
+        .fill_width()
+        .height(42.)
+        .flex_shrink(0.)
+        .gap(2.)
+        .child(
+            grow(line().height(36.).gap(7.).clip())
+                // Flex shrinks all parts at once. This factor leaves the notes whole,
+                // to the last fraction of a pixel, until the name is at its least.
+                .child(name.min_width(40.).flex_shrink(1e9))
+                .children(notes)
+                .child(rule().flex_shrink(0.))
+                .child(legend.min_width(LEGEND)),
+        )
+        .child(actions.flex_shrink(0.))
+}
+
+/// Pins and large legends reserve a row even when the pointer leaves.
+pub fn footer(pins: Option<Element>, compact: bool, time: Option<u64>) -> Option<Element> {
+    if pins.is_none() && compact {
+        return None;
+    }
+    let mut footer = line()
+        .height(FOOTER)
+        .fill_width()
+        .border_top(1.)
+        .border_color(C::Divider);
+    footer = match pins {
+        Some(pins) => footer
+            .child(
+                rxui::icon(crate::style::PIN.clone())
+                    .size(14., 14.)
+                    .color(C::TextMuted),
+            )
+            .child(grow(pins)),
+        None => footer.child(crate::style::spacer()),
+    };
+    if !compact && let Some(us) = time {
+        footer = footer.child(mono(format!("{us} µs")));
+    }
+    Some(footer)
+}
 
 /// The floating panel that follows the pointer, headed by its source time.
 pub fn readout(time_us: u64) -> Element {
@@ -65,14 +128,21 @@ pub fn body(
             .inset(0.)
             .pointer_events(rxui::PointerEvents::None)
             .align_items(AlignItems::FLEX_START);
-        let panel = panel.margin(12.);
+        // A plot too narrow for that keeps the whole panel inside.
+        let beside = |part: f64| {
+            row()
+                .width_percent(part as f32)
+                .min_width(0.)
+                .flex_shrink(1.)
+        };
+        let panel = panel.margin(12.).flex_shrink(0.);
         canvas = canvas.child(if x < 0.5 {
-            layer.child(row().width_percent(x as f32)).child(panel)
+            layer.child(beside(x)).child(panel)
         } else {
             layer
                 .justify_content(JustifyContent::FLEX_END)
                 .child(panel)
-                .child(row().width_percent(1. - x as f32))
+                .child(beside(1. - x))
         });
     }
     grow(line().fill_width())
@@ -86,21 +156,34 @@ pub fn ticks(window: Window) -> Element {
     times(window, 4)
 }
 
-/// Start, middle and end, for a chart that shares its row.
-pub fn short_ticks(window: Window) -> Element {
-    times(window, 2)
+/// As many source times as a chart of this width has room for, at least the
+/// first and the last. The width is unknown until the first layout.
+pub fn fitted_ticks(window: Window, width: Option<f32>) -> Element {
+    let plot = width.map_or(0., |w| w - 2. * (MARGIN + GUTTER));
+    let label = time(window, 1.).len() as f32 * ADVANCE;
+    let spaces = [4, 2]
+        .into_iter()
+        .find(|&n| f32::from(n) * (label + GUTTER) + label <= plot)
+        .unwrap_or(1);
+    times(window, spaces)
+}
+
+fn time(window: Window, fraction: f64) -> String {
+    format!("{:.3} s", window.at(fraction) as f64 / 1e6)
 }
 
 fn times(window: Window, spaces: u8) -> Element {
     line()
         .fill_width()
+        .height(LINE)
+        .flex_shrink(0.)
         .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=spaces).map(|i| {
-            let us = window.at(f64::from(i) / f64::from(spaces));
-            mono(format!("{:.3} s", us as f64 / 1e6)).color(C::TextMuted)
-        }))
-        .padding_left(MARGIN + 8.)
-        .padding_right(MARGIN + 8.)
+        .children(
+            (0..=spaces)
+                .map(|i| mono(time(window, f64::from(i) / f64::from(spaces))).color(C::TextMuted)),
+        )
+        .padding_left(MARGIN + GUTTER)
+        .padding_right(MARGIN + GUTTER)
 }
 
 pub fn span_label(us: u64) -> String {
@@ -139,7 +222,7 @@ fn endpoint_labels(plot: &Plot) -> Element {
                 .height_percent(y)
                 .justify_content(JustifyContent::FLEX_END)
                 .child(
-                    mono(tick(value))
+                    mono(margin_tick(value))
                         .color(ink)
                         .text_align(TextAlign::Right)
                         .flex_shrink(0.)
@@ -162,8 +245,19 @@ pub fn labels(active: bool, axis: Axis, align: TextAlign) -> Element {
     }
     labels.children(
         [axis.high, (axis.high + axis.low) / 2., axis.low]
-            .map(|v| mono(tick(v)).color(C::TextMuted).text_align(align)),
+            .map(|v| mono(margin_tick(v)).color(C::TextMuted).text_align(align)),
     )
+}
+
+/// A value beside the plot. One that three decimals would push into the
+/// plot keeps two.
+fn margin_tick(n: f64) -> String {
+    let text = tick(n);
+    if text.len() > DIGITS {
+        format!("{n:.2}")
+    } else {
+        text
+    }
 }
 
 /// An axis value in at most three decimals.
@@ -175,5 +269,24 @@ pub fn tick(n: f64) -> String {
             .trim_end_matches('0')
             .trim_end_matches('.')
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn margin_values_fit_beside_the_plot() {
+        for (value, text) in [
+            (-54_321.987, "-54321.99"),
+            (12_345.678, "12345.678"),
+            (-1_382.779, "-1382.779"),
+            (-0.0123, "-0.012"),
+            (-123_456.7, "-1.2e5"),
+        ] {
+            assert_eq!(margin_tick(value), text);
+            assert!(text.len() as f32 * ADVANCE <= MARGIN);
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! dividers resize two neighbours inside a stack that can also scroll.
 use super::{
     Chart, ChartId, Edge, Edit, Layout,
-    rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, UNIT},
+    rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, UNIT, shown_share},
 };
 use rxui::{
     Axis, Cursor, Element, FocusEvent, HoverEvent, IntoElement, KeyInput, KeyboardKey, PaintStyle,
@@ -45,10 +45,16 @@ pub trait Host: Sized + 'static {
 
 /// A chart ready to be placed in its row.
 pub struct Piece {
+    /// The outer column with its single-line header.
     pub element: Element,
+    pub offsets: Vec<String>,
+    /// Plot, time labels, optional controls and drop zones in paint order.
+    pub children: Vec<Element>,
+    /// Extra height below the plot for pins or trial controls.
+    pub below: f32,
     /// Height that does not scale, such as a time axis.
     pub base: f32,
-    /// Height the content needs, with `base`.
+    /// Minimum height including `base`, before offsets and controls.
     pub content: f32,
 }
 
@@ -56,6 +62,18 @@ pub struct Piece {
 /// stored rows stay as they are.
 pub fn narrow(width: f32) -> bool {
     width < 2. * MIN_WIDTH + GAP
+}
+
+/// Width of chart `i` of a row in a stack of this inner width.
+pub fn chart_width(row: &[Chart], i: usize, width: f32) -> f32 {
+    match row.get(1).and_then(|c| c.beside) {
+        Some(stored) if !narrow(width) => {
+            let pair = width - GAP;
+            let left = shown_share(stored, pair);
+            pair * if i == 0 { left } else { 1. - left }
+        }
+        _ => width,
+    }
 }
 
 /// Lay out `pieces`, one for each chart of `rows` in order, with a divider
@@ -73,7 +91,31 @@ pub fn arrange<V: Host>(
     let mut slots = vec![];
     let mut elements = vec![];
     for charts in rows {
-        let pieces: Vec<_> = pieces.by_ref().take(charts.len()).collect();
+        let mut pieces: Vec<_> = pieces.by_ref().take(charts.len()).collect();
+        // Match both edges of the plots. A counter may need an offset
+        // above one plot while the other has a footer below it.
+        let offsets = !stacked && pieces.iter().any(|p| !p.offsets.is_empty());
+        let below = pieces.iter().map(|p| p.below).fold(0., f32::max);
+        for p in &mut pieces {
+            if !p.offsets.is_empty() || offsets {
+                let line = if p.offsets.is_empty() {
+                    row()
+                } else {
+                    crate::style::mono(p.offsets.join("    "))
+                        .color(C::TextMuted)
+                        .text_overflow(rxui::TextOverflow::Ellipsis)
+                        .selectable(true)
+                };
+                p.children.insert(0, line.height(crate::chart::LINE));
+                p.content += crate::chart::LINE + crate::chart::GAP;
+            }
+            if !stacked && p.below < below {
+                let padding = below - p.below;
+                p.children
+                    .push(row().height((padding - crate::chart::GAP).max(0.)));
+            }
+            p.content += if stacked { p.below } else { below };
+        }
         let bases = pieces.iter().map(|p| p.base);
         let contents = pieces.iter().map(|p| p.content);
         let (base, content, lanes) = if stacked {
@@ -100,9 +142,13 @@ pub fn arrange<V: Host>(
             .flex_grow(slot.grow(weight))
             .flex_basis(base)
             .min_height(slot.floor(weight));
-        let share = charts.get(1).and_then(|c| c.beside);
+        let pair = (width - GAP).max(0.);
+        let share = charts
+            .get(1)
+            .and_then(|c| c.beside)
+            .map_or(1., |stored| shown_share(stored, pair));
         for (i, (chart, piece)) in charts.iter().zip(pieces).enumerate() {
-            let element = piece.element.min_width(0.);
+            let element = piece.element.min_width(0.).children(piece.children);
             if stacked {
                 line = line.child(
                     element
@@ -113,14 +159,10 @@ pub fn arrange<V: Host>(
                 continue;
             }
             if i > 0 {
-                line = line.child(column_divider(cx, chart.id, (width - GAP).max(0.)));
+                line = line.child(column_divider(cx, chart.id, pair));
             }
-            let grow = match share {
-                Some(share) if i == 0 => share,
-                Some(share) => UNIT - share,
-                None => UNIT,
-            };
-            line = line.child(element.flex_basis(0.).flex_grow(f32::from(grow)));
+            let grow = if i == 0 { share } else { 1. - share };
+            line = line.child(element.flex_basis(0.).flex_grow(grow * f32::from(UNIT)));
         }
         slots.push(slot);
         elements.push(line);

@@ -25,10 +25,13 @@ impl Setup {
         modes: Element,
         focus: FocusHandle,
     ) -> Element {
-        let mut pane = panel()
-            .padding(10.)
+        // The outer panel clips. Padding inside it leaves room for focus rings.
+        let mut pane = column()
+            .fill_width()
+            .fill_height()
+            .min_height(0.)
+            .padding(super::browser::EDGE)
             .gap(6.)
-            .background(C::Surface)
             .child(modes);
         let mut source = line().fill_width().gap(4.);
         source = match &self.image {
@@ -65,7 +68,7 @@ impl Setup {
                     }
                 }))
         };
-        pane.child(
+        pane = pane.child(
             line()
                 .fill_width()
                 .gap(4.)
@@ -111,7 +114,8 @@ impl Setup {
                         })),
                     "Edit names, units, rates and chart placement, or enable a RAM edit.",
                 )),
-        )
+        );
+        panel().background(C::Surface).child(pane)
     }
 
     pub(super) fn symbol_tree(&self, cx: Ui<'_, '_>, focus: Option<FocusHandle>) -> Element {

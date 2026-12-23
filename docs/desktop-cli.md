@@ -51,6 +51,11 @@ it added. The desktop app and workspace files stay in place.
 
 ## Check for updates
 
+The default **Notify** setting checks GitHub on launch after you skip
+the guide or open a tab, at most once a day. A new version appears beside
+the Settings gear. **Off** stops automatic checks. Neither option downloads
+or installs packages.
+
 **Settings → Check for updates…** checks the latest 100
 [GitHub releases](https://github.com/hxyulin/verlet/releases) on request.
 Verlet looks for a newer version with an uploaded host ZIP for your OS and

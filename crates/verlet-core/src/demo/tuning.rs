@@ -155,15 +155,10 @@ pub fn tuning_target() -> Result<MockTarget, Error> {
             )])
             .scheduled_stream(telemetry),
     )?;
-    let config = motor_config();
     let read = controller.clone();
     target.add_capability(
-        Capability::new(
-            "motor.config".parse()?,
-            vec![Role::Parameter],
-            vec![Signature::Read(config.clone()), Signature::Write(config)],
-        ),
-        &[Operation::Read, Operation::Write],
+        motor_config()?,
+        &[Operation::Read, Operation::Write, Operation::Subscribe],
         MockHandlers::default()
             .sample(move |_| {
                 Ok(read
@@ -322,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_session_write_marks_the_rest_of_the_trial() {
-        let target = tuning_target().unwrap();
+        let mut target = tuning_target().unwrap();
         let session = target.open().unwrap();
         let state = |field: &str| {
             let Value::Record(state) = session.read(&"motor.state".parse().unwrap()).unwrap().value
@@ -341,9 +336,18 @@ mod tests {
             panic!()
         };
         fields.insert("kp".into(), Value::F32(1.8));
-        session.write(&id, next).unwrap();
+        let mut gains = session.watch(&id, 1000).unwrap();
+        target.sample_due();
+        assert!(
+            matches!(gains.poll().unwrap(), Some(crate::WatchEvent::Sample(v)) if v.value == base)
+        );
+        session.write(&id, next.clone()).unwrap();
         assert_eq!(state("gains_changed"), Value::Bool(false));
         target.advance_us(1000).unwrap();
+        target.sample_due();
+        assert!(
+            matches!(gains.poll().unwrap(), Some(crate::WatchEvent::Sample(v)) if v.value == next)
+        );
         assert_eq!(state("gains_changed"), Value::Bool(true));
         assert_eq!(state("trial_kp"), Value::F32(0.5));
         target.advance_us(1_299_000).unwrap();

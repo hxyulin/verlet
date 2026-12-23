@@ -509,7 +509,7 @@ on `sim-1` by default. Use the IDs from the capability tree for reads and watche
 | Capability | Type | Behavior |
 | --- | --- | --- |
 | `motor.state` | `MotorState` | Read or watch speed, current and temperature together or select one field. |
-| `motor.config` | `MotorConfig` | Inspect the active gains and their limits. The demo exposes only reads. |
+| `motor.config` | `MotorConfig` | Read or watch the active gains. Only the tuning demo accepts writes. |
 | `sim.speed` | `f32` | Rises from 8 to 12 rad/s in one second and falls back in the next. |
 | `sim.counter` | `u64` | Starts at 9007199254740993 and increments once per millisecond of target time. |
 
@@ -519,7 +519,8 @@ describes a configuration write and a `motor.home` procedure. Neither has a
 runtime binding. The CLI only issues reads and subscriptions.
 
 Pass `--select` separately from the ID. For example, `read motor.config --select kp`
-reads one gain. Nested records and arrays use paths such as `'motors[1].current'`.
+reads one gain. Use `watch motor.config --select kp --count 5` to sample it five times.
+Nested records and arrays use paths such as `'motors[1].current'`.
 
 Each demo command starts a fresh in-process runtime with one mock target at
 time zero. The worker schedules both polls and demo telemetry. At a given

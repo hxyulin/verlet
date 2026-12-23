@@ -291,20 +291,37 @@ impl Setup {
         self.scanned = true;
     }
 
+    pub fn rtt_symbol(&self) -> Result<Option<u64>, String> {
+        self.image.as_ref().map_or(Ok(None), |i| i.rtt.clone())
+    }
+
+    pub fn toggle_options(&mut self) {
+        self.advanced = !self.advanced;
+        if !self.advanced {
+            self.rtt_address.clear();
+            if self.rtt_reconnect.is_none() && !matches!(self.rtt_symbol(), Ok(Some(_))) {
+                self.rtt = false;
+            }
+        }
+        self.error = None;
+    }
+
     pub fn console_address(&self) -> Result<Option<u64>, String> {
         if !self.rtt {
             return Ok(None);
         }
-        let symbol = self
-            .image
-            .as_ref()
-            .map(|i| i.rtt.clone())
-            .transpose()?
-            .flatten();
+        let symbol = self.rtt_symbol()?;
         if self.rtt_address.trim().is_empty() {
             return symbol.map(Some).ok_or_else(|| {
-                "Open an ELF containing _SEGGER_RTT or enter its RAM address".into()
+                if self.advanced {
+                    "Enter the RTT control block address in RAM".into()
+                } else {
+                    "Open the running firmware ELF with a _SEGGER_RTT symbol".into()
+                }
             });
+        }
+        if !self.advanced {
+            return Err("Manual RTT addresses require advanced options".into());
         }
         let address = parse_address(&self.rtt_address)?;
         if symbol.is_some_and(|s| s != address) {
@@ -834,6 +851,7 @@ impl Desk {
             self.current = self.tabs.len();
             self.tabs.push(Tab::from_workspace(work));
         }
+        self.enter_tab();
         self.dashboard.offline = None;
         self.media.selected = None;
         Ok(())
@@ -1055,6 +1073,7 @@ impl Desk {
             let at = NodeRef::capability(row.spec.id.clone());
             tab.show(&at);
         }
+        self.enter_tab();
         self.dashboard.offline = None;
         self.media.selected = None;
         self.current = self.tabs.len();

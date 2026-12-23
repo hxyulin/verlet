@@ -724,3 +724,308 @@ fn native_file_drop_routes_to_the_open_screen() {
     send(&mut ui, Dropped(elf.clone()));
     check_image(&mut ui);
 }
+
+/// Moves a panel beside another one, as a header drag does.
+fn dock(ui: &mut TestUi<Desk>, panel: Panel, onto: Panel, side: rxui::DockSide, at: f32) {
+    use rxui::{DockDropTarget, DockEvent, SplitPosition};
+    let key = |panel: Panel| rxui::Key::from(panel.title());
+    update(ui, |d| {
+        d.change_panels(|dock| {
+            dock.reset();
+            let tree = dock.displayed().into_owned();
+            dock.apply(&DockEvent::Drop {
+                source: tree.group_for(&key(panel)).unwrap(),
+                panel: key(panel),
+                target: DockDropTarget::Split {
+                    group: tree.group_for(&key(onto)).unwrap(),
+                    side,
+                    position: if at > 1. {
+                        SplitPosition::Pixels(at)
+                    } else {
+                        SplitPosition::Fraction(at)
+                    },
+                },
+            });
+            dock.show(panel);
+        })
+    });
+    // The width of a pane reaches its rows one frame later.
+    ui.render().unwrap();
+    ui.render().unwrap();
+}
+
+/// Left, top, right and bottom of an element, all of it on screen.
+fn shown(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) -> [f32; 4] {
+    let key = key.into();
+    let e = ui.element(key.clone()).unwrap().expect("on screen");
+    let (b, c) = (e.bounds, e.clip_bounds);
+    assert!(
+        b.x >= c.x - 0.5
+            && b.y >= c.y - 0.5
+            && b.x + b.width <= c.x + c.width + 0.5
+            && b.y + b.height <= c.y + c.height + 0.5,
+        "{key:?}: {b:?} in {c:?}"
+    );
+    [b.x, b.y, b.x + b.width, b.y + b.height]
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_watches_keep_every_column_in_a_pane_of_any_width() {
+    let mut ui = window(chassis());
+    ui.resize([1920, 1080]);
+    let node = ui.read(|d| d.tabs[0].work.rows[1].node);
+    for (width, lines) in [(212., 2), (300., 2), (438., 2), (442., 1), (1300., 1)] {
+        dock(
+            &mut ui,
+            Panel::Watches,
+            Panel::Analysis,
+            rxui::DockSide::Left,
+            width,
+        );
+        let pane = shown(&mut ui, "watch-drop");
+        for key in ["inspect", "latest", "state", "visible", "stop", "remove"] {
+            let b = shown(&mut ui, format!("{key}-{node}"));
+            assert!(b[0] >= pane[0] && b[2] <= pane[2], "{width} {key}: {b:?}");
+        }
+        let name = shown(&mut ui, format!("inspect-{node}"));
+        let latest = shown(&mut ui, format!("latest-{node}"));
+        let remove = shown(&mut ui, format!("remove-{node}"));
+        assert_eq!(latest[1] >= name[3], lines == 2, "{width}");
+        // The buttons end where the row does, above the value if it wraps.
+        assert!(pane[2] - remove[2] < 40., "{width}: {remove:?}");
+        if lines == 2 {
+            assert!((latest[2] - pane[2] + 22.).abs() < 1., "{latest:?}");
+        } else {
+            // Each heading covers its column.
+            let state = shown(&mut ui, format!("state-{node}"));
+            let heading = |text| {
+                let mut all = ui.ui().elements();
+                let e = all.find(|e| e.text == Some(text) && e.bounds.y < name[1]);
+                e.expect(text).bounds
+            };
+            let trend = heading("Trend");
+            assert!(
+                (trend.x + trend.width + 6. - latest[0]).abs() < 1.,
+                "{width}"
+            );
+            assert!((heading("Latest").x - latest[0]).abs() < 1., "{width}");
+            assert!((heading("State").x - state[0]).abs() < 1., "{width}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_short_or_narrow_tuning_reaches_its_controls() {
+    let mut ui = window(chassis());
+    ui.resize(WIDE);
+    ui.render().unwrap();
+    draft(&mut ui, "tuning.drive.kp", "1.6");
+    draft(&mut ui, "tuning.drive.limit", "5");
+    // The card and the row of buttons below it share their edges.
+    let input = shown(&mut ui, "param-1-0");
+    let write = shown(&mut ui, "param-apply");
+    assert!((input[2] - write[2]).abs() < 0.5, "{input:?} {write:?}");
+
+    // The narrowest pane wraps the footer between the label and the buttons.
+    dock(
+        &mut ui,
+        Panel::Tuning,
+        Panel::Analysis,
+        rxui::DockSide::Left,
+        212.,
+    );
+    let discard = shown(&mut ui, "discard-drafts");
+    let review = shown(&mut ui, "review-drafts");
+    assert_eq!(discard[1], review[1]);
+    let text = ui
+        .ui()
+        .elements()
+        .find(|e| e.text == Some("2 drafts"))
+        .unwrap()
+        .bounds;
+    assert!(text.height < 20., "one line: {text:?}");
+
+    // A pane too short for the editor scrolls to it.
+    dock(
+        &mut ui,
+        Panel::Tuning,
+        Panel::Analysis,
+        rxui::DockSide::Bottom,
+        0.8,
+    );
+    for sets in [false, true] {
+        if sets {
+            click(&mut ui, "parameter-sets");
+        }
+        let key = if sets { "sets-page" } else { "tuning" };
+        let pane = ui.element(key).unwrap().unwrap();
+        let (b, c) = (pane.bounds, pane.clip_bounds);
+        assert!(b.height > c.height, "{b:?} in {c:?}");
+        let over = [c.x + c.width / 2., c.y + 4.];
+        ui.wheel(over, [0., 2000.]).unwrap();
+        ui.render().unwrap();
+        ui.render().unwrap();
+        let end = ui.element(key).unwrap().unwrap().bounds;
+        assert!((end.y + end.height - c.y - c.height).abs() < 1., "{end:?}");
+        if !sets {
+            shown(&mut ui, "param-apply");
+            shown(&mut ui, "review-drafts");
+            ui.wheel(over, [0., -2000.]).unwrap();
+            ui.render().unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_many_tabs_leave_the_rest_of_the_bar_in_the_window() {
+    let mut ui = window(chassis());
+    ui.resize(NARROW);
+    update(&mut ui, |d| {
+        for i in 0..6 {
+            let text = profile().replace("\"chassis\"", &format!("\"chassis_front_left_{i}\""));
+            let target = verlet_core::mock_profile::target(&text).unwrap();
+            let session = super::browse::open(&d.runtime, target);
+            d.tabs
+                .push(Tab::from_workspace(Workspace::empty(session).unwrap()));
+        }
+    });
+    for front in [0, 6] {
+        update(&mut ui, |d| d.current = front);
+        ui.render().unwrap();
+        for i in 0..7 {
+            let b = shown(&mut ui, format!("live-{i}"));
+            // Room for the state and the start of the name.
+            assert!(b[2] - b[0] >= 70., "{i}: {b:?}");
+        }
+        for key in ["close", "open-menu", "workspace", "share", "settings"] {
+            let b = shown(&mut ui, key);
+            assert!(b[2] <= NARROW[0] as f32, "{key}: {b:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_an_error_stays_readable_beside_every_session_fact() {
+    use verlet_daemon::{Access, Attach};
+    super::service::with_service(|cli, desktop| {
+        let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
+        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(session).unwrap();
+        let speed = desk.active().work.slot_by_path("motor.state.speed");
+        desk.active().select(speed.unwrap());
+        desk.watch(speed.unwrap(), true);
+        let mut ui = window(desk);
+        ui.resize(NARROW);
+        update(&mut ui, |d| {
+            let tab = d.active();
+            tab.work.board = Some(Arc::new(crate::hardware::Board {
+                rtt: None,
+                chip: "STM32H723VG".into(),
+                selector: "1234:5678:abc".parse().unwrap(),
+                speed: verlet_core::probe::SwdSpeed::Auto,
+                mode: verlet_core::probe::AttachMode::Debug,
+                image: None,
+                origins: Default::default(),
+            }));
+            tab.work.rows[0].missing = 1_234_567;
+            tab.work.rows[0].failure = Some("Lost".into());
+            tab.error = Some("The probe stopped answering during a read".into());
+            tab.connected = false;
+        });
+        let error = shown(&mut ui, "error");
+        assert!(error[2] - error[0] > 120., "{error:?}");
+        for key in ["dismiss-error", "rejoin", "board-menu", "panels-menu"] {
+            assert!(shown(&mut ui, key)[2] <= NARROW[0] as f32, "{key}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
+    let elf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-core/tests/fixtures/elf/app.elf"
+    );
+    let mut ui = window(chassis());
+    ui.resize(WIDE);
+    update(&mut ui, |d| {
+        d.active().work.board = Some(Arc::new(crate::hardware::Board {
+            rtt: None,
+            chip: "STM32H723VG".into(),
+            selector: "1234:5678:abc".parse().unwrap(),
+            speed: verlet_core::probe::SwdSpeed::Auto,
+            mode: verlet_core::probe::AttachMode::MemAp,
+            image: Some(Arc::new(
+                crate::hardware::Image::indexed(elf.into()).unwrap(),
+            )),
+            origins: Default::default(),
+        }));
+    });
+    dock(
+        &mut ui,
+        Panel::Browser,
+        Panel::Analysis,
+        rxui::DockSide::Left,
+        212.,
+    );
+    let toggle = shown(&mut ui, "toggle-browser");
+    shown(&mut ui, "browser-filter");
+    shown(&mut ui, "show-symbols");
+    let search = shown(&mut ui, "search");
+    assert_eq!(shown(&mut ui, "copy-reference")[2], search[2]);
+    update(&mut ui, Desk::browse_symbols);
+    finish(&mut ui);
+    ui.render().unwrap();
+    assert_eq!(shown(&mut ui, "toggle-browser"), toggle);
+    let find = shown(&mut ui, "find-field");
+    assert_eq!([find[0], find[2]], [search[0], search[2]]);
+    // The panel clips. A focus ring is drawn outside the field.
+    let clip = ui.element("find-field").unwrap().unwrap().clip_bounds;
+    assert!(clip.x <= find[0] - 4. && clip.x + clip.width >= find[2] + 4.);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_oversized_dock_scrolls_to_the_last_panel() {
+    use rxui::{DockDropTarget, DockEvent, DockSide, SplitPosition};
+    let mut ui = window(chassis());
+    ui.resize(NARROW);
+    update(&mut ui, |d| {
+        d.change_panels(|dock| {
+            dock.set_console(true, false);
+            for panel in [Panel::Console, Panel::Watches, Panel::Tuning] {
+                let key = rxui::Key::from(panel.title());
+                let tree = dock.displayed().into_owned();
+                dock.apply(&DockEvent::Drop {
+                    source: tree.group_for(&key).unwrap(),
+                    panel: key,
+                    target: DockDropTarget::Split {
+                        group: tree.group_for(&Panel::Analysis.title().into()).unwrap(),
+                        side: DockSide::Right,
+                        position: SplitPosition::Fraction(0.5),
+                    },
+                });
+            }
+        })
+    });
+    ui.render().unwrap();
+    let scroll = ui.element("dock-viewport").unwrap().unwrap().scroll_range;
+    assert!(scroll[0] >= 120., "{scroll:?}");
+    ui.wheel([480., 95.], [2000., 0.]).unwrap();
+    ui.render().unwrap();
+    let dock = ui.element("workspace-dock").unwrap().unwrap().bounds;
+    assert!(dock.x < 0. && dock.x + dock.width <= 961., "{dock:?}");
+    ui.resize([1440, 900]);
+    ui.render().unwrap();
+    assert_eq!(
+        ui.element("dock-viewport").unwrap().unwrap().scroll_range[0],
+        0.
+    );
+}

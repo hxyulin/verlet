@@ -311,3 +311,108 @@ fn native_controls_rearrange_and_drag_recorded_traces() {
     assert!(ui.click("undo-chart").unwrap());
     assert!(ui.element("row-divider-1").unwrap().is_some());
 }
+
+/// Every label and button that shows, cut to its visible part, by chart.
+fn visible_parts(ui: &mut rxui::TestUi<Stage>, chart: usize) -> Vec<(String, rxui::Bounds)> {
+    ui.prepare().unwrap();
+    let group = rxui::Key::from(format!("group-{chart}"));
+    let elements: Vec<_> = ui.ui().elements().collect();
+    let inside = |mut parent: Option<rxui::ElementId>| {
+        while let Some(e) = elements.iter().find(|e| Some(e.id) == parent) {
+            if e.key == Some(&group) {
+                return true;
+            }
+            parent = e.parent;
+        }
+        false
+    };
+    elements
+        .iter()
+        .filter(|e| e.text.is_some() && inside(e.parent))
+        .filter_map(|e| {
+            let (b, clip) = (e.bounds, e.clip_bounds);
+            let (x, y) = (b.x.max(clip.x), b.y.max(clip.y));
+            let width = (b.x + b.width).min(clip.x + clip.width) - x;
+            let height = (b.y + b.height).min(clip.y + clip.height) - y;
+            (width > 0. && height > 0.).then(|| {
+                let part = rxui::Bounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                (e.text.unwrap().to_owned(), part)
+            })
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and system fonts"]
+fn native_controls_keep_every_chart_part_inside_its_chart() {
+    use rxui::{PointerEvent, TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut board = board();
+    board
+        .edit(Edit::Rename(ChartId(1), None, "Left wheel velocity".into()))
+        .unwrap();
+    board
+        .edit(Edit::Arrange(
+            ChartId(2),
+            ChartId(1),
+            crate::layout::Edge::Right,
+        ))
+        .unwrap();
+    let stage = Stage {
+        board,
+        paused: 0,
+        toggled: 0,
+    };
+    let mut ui = TestUi::new(&graphics, [1100, 700], stage).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.render().unwrap();
+    // Side by side down to 672 pixels, then on top of each other.
+    for width in [1100, 700, 672, 500, 340] {
+        ui.resize([width, 700]);
+        ui.render().unwrap();
+        for chart in [1, 2] {
+            let mut bounds = |key: String| ui.element(key).unwrap().unwrap().bounds;
+            let group = bounds(format!("group-{chart}"));
+            let plot = bounds(format!("chart-{chart}"));
+            // The header keeps one line, so the plot keeps its height.
+            assert!((plot.y - group.y - 45.).abs() < 1., "{width}: {plot:?}");
+            assert!(
+                plot.height >= 60. && plot.width >= 100.,
+                "{width}: {plot:?}"
+            );
+            let parts = visible_parts(&mut ui, chart);
+            assert!(parts.iter().any(|(text, _)| text == "+ Trace"));
+            for (i, (text, a)) in parts.iter().enumerate() {
+                assert!(
+                    a.x >= group.x - 1. && a.x + a.width <= group.x + group.width + 1.,
+                    "{width}: {text} at {a:?} leaves {group:?}"
+                );
+                for (other, b) in &parts[i + 1..] {
+                    let apart = a.x + a.width <= b.x + 1.
+                        || b.x + b.width <= a.x + 1.
+                        || a.y + a.height <= b.y + 1.
+                        || b.y + b.height <= a.y + 1.;
+                    assert!(apart, "{width}: {text} at {a:?} covers {other} at {b:?}");
+                }
+            }
+        }
+    }
+
+    // The readout stays in a plot that is too narrow for it beside the pointer.
+    let plot = ui.element("chart-1").unwrap().unwrap().bounds;
+    let position = [plot.x + plot.width * 0.45, plot.y + plot.height * 0.5];
+    ui.pointer(PointerEvent::Moved(position)).unwrap();
+    ui.prepare().unwrap();
+    let time = ui
+        .ui()
+        .elements()
+        .find(|e| e.text.is_some_and(|t| t.ends_with("µs")))
+        .expect("readout");
+    let (b, clip) = (time.bounds, time.clip_bounds);
+    assert!(b.x + b.width <= clip.x + clip.width, "{b:?} in {clip:?}");
+}

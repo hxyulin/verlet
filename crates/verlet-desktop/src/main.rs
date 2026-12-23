@@ -19,6 +19,7 @@ mod model;
 mod parameters;
 mod peripherals;
 mod plot;
+mod preferences;
 mod reader;
 mod reference;
 mod rig;
@@ -347,8 +348,9 @@ struct Desk {
     tuning: parameters::Tuning,
     inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    // RXUI uses None for an explicit theme, here High contrast.
-    appearance: Option<rxui::ThemeMode>,
+    home: bool,
+    prefs: preferences::Preferences,
+    update_check: Option<Task>,
     watch_warning: Option<view::WatchWarning>,
     review: Option<view::Review>,
     formula: Option<view::Editor>,
@@ -389,7 +391,9 @@ impl Desk {
             offline_sets: Default::default(),
             experiment: Default::default(),
             tuning: Default::default(),
-            appearance: Some(rxui::ThemeMode::System),
+            home: false,
+            prefs: Default::default(),
+            update_check: None,
             inspection: None,
             inspect_wake: None,
             runtime,
@@ -587,6 +591,7 @@ impl Desk {
     /// Shows a mock in a new tab.
     #[cfg(any(feature = "mock", test))]
     fn add_tab(&mut self, tab: Tab) {
+        self.enter_tab();
         self.analysis = None;
         self.dashboard.offline = None;
         self.media.selected = None;
@@ -701,20 +706,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (arg.map(std::path::PathBuf::from), None)
     };
     let runtime = Arc::new(Runtime::new());
-    #[cfg(feature = "mock")]
-    let session = if file.is_none() && joined.is_none() {
-        Some(open_demo(&runtime)?)
-    } else {
-        None
+    let prefs = preferences::Preferences::load();
+    let app = Application::new().themes(view::themes());
+    let app = match prefs.appearance.mode() {
+        Some(mode) => app.theme_mode(mode),
+        None => app.theme(rxui::Theme::high_contrast()),
     };
-    #[cfg(not(feature = "mock"))]
-    let session = None;
+    #[cfg(any(target_os = "macos", windows))]
+    let app = app.menu_bar(view::native_menu());
     let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
     let target = model.clone();
     let closing = model.clone();
     let quitting = model.clone();
     let drops = model.clone();
-    let app = Application::new()
+    let app = app
         .file_drop(move |_, event, cx| {
             if let Some(root) = drops.borrow().as_ref() {
                 root.update(cx, |desk, cx| desk.file_drop(event, cx));
@@ -736,7 +741,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     root.read(cx).board_close_response()
                 })
         })
-        .themes(view::themes())
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {
                 entity.update(cx, |desk, _| {
@@ -757,8 +761,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let wake = cx.wake_handle()?;
             let pump = Pump::new(move || wake.wake().is_ok())
                 .map_err(|e| ApplicationError::Native(Box::new(e)))?;
-            let mut desk = Desk::new(runtime.clone(), pump, session)
+            let mut desk = Desk::new(runtime.clone(), pump, None)
                 .map_err(|e| ApplicationError::Native(e.into()))?;
+            desk.prefs = prefs;
+            let check = desk.prefs.guided;
             if let Some(joined) = joined {
                 desk.accept_service(joined)
                     .map_err(|e| ApplicationError::Native(e.into()))?;
@@ -768,6 +774,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = inspect_wake.wake();
             }));
             let root = cx.new(|_| desk);
+            if check {
+                root.update(cx, |app, cx| app.startup_check(cx));
+            }
             if let Some(path) = file {
                 root.update(cx, |app, cx| app.open_path(path, cx));
             }

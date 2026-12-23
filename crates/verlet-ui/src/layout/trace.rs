@@ -27,6 +27,19 @@ impl Page {
     }
 }
 
+/// Keep both the prefix and the suffix that distinguishes related charts.
+/// The full name remains in the accessible label.
+pub fn destination_label(name: &str) -> String {
+    let mut chars = name.chars();
+    let head: String = chars.by_ref().take(11).collect();
+    let remaining = chars.clone().count();
+    if remaining <= 11 {
+        return name.to_owned();
+    }
+    let tail: String = chars.skip(remaining - 10).collect();
+    format!("{head}…{tail}")
+}
+
 fn divider() -> Element {
     row().fill_width().height(1.).background(C::Divider)
 }
@@ -289,7 +302,8 @@ impl Menu<'_> {
                 .child(grow(
                     column()
                         .child(
-                            label(name.clone())
+                            label(destination_label(&name))
+                                .accessibility_label(name.clone())
                                 .font_size(13.)
                                 .text_overflow(TextOverflow::Ellipsis),
                         )

@@ -1,4 +1,4 @@
-//! Manual, read-only release discovery. Only open links we construct ourselves.
+//! Read-only release discovery. Only open links we construct ourselves.
 use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;

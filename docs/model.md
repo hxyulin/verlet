@@ -13,7 +13,7 @@ with one built-in arm and never writes to a target. Build with the
 cargo run -p verlet-desktop --features mock,experimental-model
 ```
 
-1. Choose **Model** in the chart toolbar, then **Demo signals**. This
+1. Choose **Try demo** on Home, then **Model** in the chart toolbar, then **Demo signals**. This
    watches six mock angles at 100 Hz and applies their calibration.
 2. Drag to orbit and scroll to zoom. The arrow keys also orbit a focused
    view. Space freezes a live view and plays or pauses a recording.

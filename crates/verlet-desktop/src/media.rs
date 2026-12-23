@@ -336,6 +336,8 @@ impl Desk {
                     let mut job = app.media.job.take().expect("completed job");
                     match job.join() {
                         Ok(s) => {
+                            app.prefs
+                                .record(&job.path, crate::preferences::Kind::Recording);
                             app.media.recorded = Some(job.path.clone());
                             app.media.saved = Some(format!(
                                 "Saved {}   ·   {} samples   ·   {} missing",
@@ -366,6 +368,9 @@ impl Desk {
                 app.opening = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(file) => {
+                        app.enter_tab();
+                        app.prefs
+                            .record(&file.path, crate::preferences::Kind::Recording);
                         app.analysis = None;
                         app.dashboard.offline = None;
                         app.media.selected = Some(app.media.files.len());

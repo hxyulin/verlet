@@ -641,8 +641,14 @@ impl Workspace {
             .signal_at(at)
             .and_then(|node| node.signal)
             .ok_or("Select a scalar")?;
+        let bindings = self.index.bindings(&signal.id);
+        if signal.readable && !bindings.iter().any(|b| b.operation == Operation::Subscribe) {
+            return Err(
+                "This value has no live stream. Select it in Browser and choose Read once.".into(),
+            );
+        }
         let route = options
-            .resolve(&signal.id, self.index.bindings(&signal.id))
+            .resolve(&signal.id, bindings)
             .map_err(|e| e.to_string())?;
         Ok(Source {
             // Only an allocated slot can already be on a chart.

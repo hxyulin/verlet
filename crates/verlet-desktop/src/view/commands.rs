@@ -1,0 +1,372 @@
+//! The menu bar resolves actions against the current tab and modal state.
+use super::{Desk, Element, Panel, Panels, Ui};
+use crate::{hardware::ConnectionPage, workspace::Page};
+use rxui::{Command, Shortcut};
+
+struct Home;
+impl Command for Home {}
+struct Open;
+impl Command for Open {}
+struct Connect;
+impl Command for Connect {}
+struct Save;
+impl Command for Save {}
+struct CloseTab;
+impl Command for CloseTab {}
+struct Settings;
+impl Command for Settings {}
+struct Updates;
+impl Command for Updates {}
+struct Guide;
+impl Command for Guide {}
+struct Docs;
+impl Command for Docs {}
+struct Reset;
+impl Command for Reset {}
+struct ShowBrowser;
+impl Command for ShowBrowser {}
+struct ShowAnalysis;
+impl Command for ShowAnalysis {}
+struct ShowWatches;
+impl Command for ShowWatches {}
+struct ShowTuning;
+impl Command for ShowTuning {}
+struct ShowConsole;
+impl Command for ShowConsole {}
+struct ShowCan;
+impl Command for ShowCan {}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn native_menu() -> rxui::NativeMenuBar {
+    #[cfg(target_os = "macos")]
+    use rxui::NativeMenuRole;
+    use rxui::{NativeMenu, NativeMenuBar, standard_commands::*};
+    let bar = NativeMenuBar::new();
+    #[cfg(target_os = "macos")]
+    let bar = bar.menu(
+        NativeMenu::new("Verlet")
+            .role(NativeMenuRole::About)
+            .command::<Updates>("Check for updates…")
+            .separator()
+            .command::<Settings>("Settings…")
+            .separator()
+            .role(NativeMenuRole::Services)
+            .separator()
+            .role(NativeMenuRole::Hide)
+            .role(NativeMenuRole::HideOthers)
+            .role(NativeMenuRole::ShowAll)
+            .separator()
+            .command::<Quit>("Quit Verlet"),
+    );
+    let file = NativeMenu::new("File")
+        .command::<Home>("Home")
+        .command::<Open>("Open file…")
+        .command::<Connect>("Connect…")
+        .separator()
+        .command::<Save>("Save workspace…")
+        .command::<CloseTab>("Close tab");
+    let edit = NativeMenu::new("Edit")
+        .command::<Undo>("Undo")
+        .command::<Redo>("Redo")
+        .separator()
+        .command::<Cut>("Cut")
+        .command::<Copy>("Copy")
+        .command::<Paste>("Paste")
+        .command::<SelectAll>("Select all");
+    #[cfg(windows)]
+    let edit = edit.separator().command::<Settings>("Settings…");
+    let view = NativeMenu::new("View")
+        .command::<ShowBrowser>("Browser")
+        .command::<ShowAnalysis>("Analysis")
+        .command::<ShowWatches>("Watches")
+        .command::<ShowTuning>("Tuning")
+        .command::<ShowConsole>("Console")
+        .command::<ShowCan>("CAN")
+        .separator()
+        .command::<Reset>("Reset panels");
+    let help = NativeMenu::new("Help")
+        .command::<Guide>("Get started")
+        .command::<Docs>("Documentation");
+    #[cfg(windows)]
+    let help = help.separator().command::<Updates>("Check for updates…");
+    bar.menu(file).menu(edit).menu(view).menu(help)
+}
+
+impl Desk {
+    pub(super) fn show_home(&mut self) {
+        self.menu = None;
+        self.home = true;
+        self.error = None;
+    }
+
+    pub(super) fn can_close_tab(&self) -> bool {
+        if self.on_home() {
+            return false;
+        }
+        if self.bench().is_some() || self.media.selected.is_some() {
+            return true;
+        }
+        let sid = self.tabs[self.current].work.id;
+        self.media.job.as_ref().is_none_or(|job| job.session != sid)
+            || self.tabs.iter().filter(|t| t.work.id == sid).count() > 1
+    }
+
+    pub(super) fn close_tab(&mut self) {
+        if !self.can_close_tab() {
+            return;
+        }
+        if let Some(i) = self.dashboard.offline.take() {
+            self.dashboard.benches.remove(i);
+            self.dashboard.offline = self
+                .dashboard
+                .benches
+                .len()
+                .checked_sub(1)
+                .map(|last| i.min(last));
+        } else if let Some(i) = self.media.selected.take() {
+            self.media.files.remove(i);
+            self.media.selected = self
+                .media
+                .files
+                .len()
+                .checked_sub(1)
+                .map(|last| i.min(last));
+            self.refresh();
+        } else {
+            self.close();
+        }
+        if self.on_home() {
+            self.media.selected = self.media.files.len().checked_sub(1);
+            if self.media.selected.is_none() {
+                self.dashboard.offline = self.dashboard.benches.len().checked_sub(1);
+            }
+        }
+    }
+
+    pub(super) fn bind_commands(&self, cx: Ui<'_, '_>, root: Element) -> Element {
+        let ready = !self.control_dialog_open() && self.menu.is_none();
+        let tab = ready && !self.on_home();
+        let board = self.board();
+        let root = root
+            .on_command(
+                cx.command(Home, |app, _, _| app.show_home())
+                    .label("Home")
+                    .enabled(tab),
+            )
+            .on_command(
+                cx.command(Open, |app, _, cx| app.pick_file(cx))
+                    .label("Open file…")
+                    .shortcut(Shortcut::primary("o"))
+                    .enabled(ready),
+            )
+            .on_command(
+                cx.command(Connect, |app, _, cx| {
+                    app.open_connect(ConnectionPage::Swd, cx)
+                })
+                .label("Connect…")
+                .enabled(ready && self.can_connect()),
+            )
+            .on_command(
+                cx.command(Save, |app, _, cx| {
+                    app.show_page(Page::Workspace);
+                    let path = app.bench().map(|b| b.loaded.path.clone()).or_else(|| {
+                        app.board()?
+                            .charts()
+                            .document
+                            .loaded
+                            .as_ref()
+                            .map(|l| l.path.clone())
+                    });
+                    if let Some(path) = path {
+                        app.save_dashboard(path, cx);
+                    } else {
+                        app.save_dashboard_as(cx);
+                    }
+                })
+                .label("Save workspace…")
+                .enabled(tab)
+                .shortcut(Shortcut::primary("s")),
+            )
+            .on_command(
+                cx.command(CloseTab, |app, _, _| app.close_tab())
+                    .label("Close tab")
+                    .enabled(ready && self.can_close_tab())
+                    .shortcut(Shortcut::primary("w")),
+            )
+            .on_command(
+                cx.command(Settings, |app, _, _| app.show_page(Page::Settings))
+                    .label("Settings…")
+                    .enabled(ready)
+                    .shortcut(Shortcut::primary(",")),
+            )
+            .on_command(
+                cx.command(Updates, |app, _, cx| {
+                    app.show_page(Page::Settings);
+                    app.dashboard.tools.check(cx);
+                })
+                .label("Check for updates…")
+                .enabled(ready),
+            )
+            .on_command(
+                cx.command(Guide, |app, _, _| {
+                    app.show_home();
+                    app.prefs.guided = false;
+                })
+                .label("Get started")
+                .enabled(ready),
+            )
+            .on_command(
+                cx.command(Docs, |app, _, cx| {
+                    match cx.open_url(
+                        "https://github.com/hxyulin/verlet/blob/main/docs/guide.md",
+                        |app, result, _| {
+                            if let Err(e) = result {
+                                app.error = Some(e.to_string());
+                            }
+                        },
+                    ) {
+                        Ok(task) => task.detach(),
+                        Err(e) => app.error = Some(e.to_string()),
+                    }
+                })
+                .label("Documentation")
+                .enabled(ready),
+            )
+            .on_command(
+                cx.command(Reset, |app, _, _| app.change_panels(Panels::reset))
+                    .label("Reset panels")
+                    .enabled(tab && board.is_some()),
+            );
+        fn panel(
+            root: Element,
+            cx: Ui<'_, '_>,
+            available: Option<&Panels>,
+            command: impl Command,
+            panel: Panel,
+        ) -> Element {
+            root.on_command(
+                cx.command(command, move |app, _, _| {
+                    app.change_panels(|dock| dock.show(panel))
+                })
+                .label(panel.title())
+                .enabled(available.is_some_and(|dock| dock.has(panel))),
+            )
+        }
+        let dock = board.filter(|_| tab).map(|b| &b.charts().document.dock);
+        let root = panel(root, cx, dock, ShowBrowser, Panel::Browser);
+        let root = panel(root, cx, dock, ShowAnalysis, Panel::Analysis);
+        let root = panel(root, cx, dock, ShowWatches, Panel::Watches);
+        let root = panel(root, cx, dock, ShowTuning, Panel::Tuning);
+        let root = panel(root, cx, dock, ShowConsole, Panel::Console);
+        panel(root, cx, dock, ShowCan, Panel::Can)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        preferences::Kind,
+        tests::{finish, frame},
+    };
+    use rxui::{CommandStatus, TestUi, drawing::GraphicsContext};
+    use std::{path::Path, sync::Arc};
+
+    fn dispatch<C: Command>(ui: &mut TestUi<Desk>) -> CommandStatus {
+        ui.prepare().unwrap();
+        let (runtime, view, _) = ui.parts();
+        view.dispatch_command::<C>(runtime).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter and system fonts"]
+    fn native_home_settings_and_scoped_menu_actions() {
+        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+        let mut desk = Desk::new(
+            Arc::new(crate::Runtime::new()),
+            crate::Pump::new(|| true).unwrap(),
+            None,
+        )
+        .unwrap();
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/pi-gain-step.mcap");
+        let sample = Path::new("/Projects/Tunnel Infantry");
+        desk.prefs
+            .record(&sample.join("Gimbal step response.mcap"), Kind::Recording);
+        desk.prefs
+            .record(&sample.join("Chassis.verlet.toml"), Kind::Workspace);
+        let missing = tempfile::tempdir().unwrap();
+
+        let size = [960, 660];
+        let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+        ui.runtime()
+            .configure_tasks(
+                Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+                || {},
+            )
+            .unwrap();
+        ui.painter_mut().fonts_mut().load_system_fonts();
+        ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+        frame(&mut ui, "home", size);
+        let root = ui.entity().clone();
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                d.prefs.recent.clear();
+                d.prefs.record(&example, Kind::Recording);
+                d.prefs
+                    .record(&missing.path().join("chassis.verlet.toml"), Kind::Workspace);
+            })
+        });
+        assert_eq!(dispatch::<Save>(&mut ui), CommandStatus::Disabled);
+        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Disabled);
+        assert!(ui.click("recent-0").unwrap());
+        assert!(ui.read(|d| d.error.is_some() && !d.prefs.guided));
+        assert!(ui.click("remove-recent-0").unwrap());
+        assert!(ui.click("recent-0").unwrap());
+        finish(&mut ui);
+        assert!(ui.read(|d| !d.on_home() && d.prefs.guided && d.media.selected == Some(0)));
+        assert_eq!(dispatch::<Home>(&mut ui), CommandStatus::Handled);
+        assert!(ui.click("file-0").unwrap());
+        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Handled);
+        assert!(ui.read(|d| d.on_home()));
+        assert_eq!(dispatch::<Guide>(&mut ui), CommandStatus::Handled);
+        assert!(ui.click("skip-guide").unwrap());
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                d.prefs.recent.clear();
+                d.prefs
+                    .record(&sample.join("Gimbal step response.mcap"), Kind::Recording);
+                d.prefs
+                    .record(&sample.join("Chassis.verlet.toml"), Kind::Workspace);
+            })
+        });
+        frame(&mut ui, "returning", size);
+        ui.key(rxui::KeyEvent {
+            key: rxui::KeyboardKey::Character(",".into()),
+            physical_key: Default::default(),
+            pressed: true,
+            repeat: false,
+            modifiers: Shortcut::primary(",").modifiers,
+        })
+        .unwrap();
+        frame(&mut ui, "settings", size);
+        assert!(ui.click("remember-files").unwrap());
+        assert!(ui.read(|d| d.prefs.recent.is_empty()));
+        assert!(ui.click("update-Off").unwrap());
+        assert!(ui.click("manual-rtt").unwrap());
+        assert!(ui.read(|d| d.prefs.manual_rtt && !d.prefs.notify));
+        crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
+        assert!(ui.element("dashboard").unwrap().is_none());
+        assert!(ui.click("welcome-demo").unwrap());
+        finish(&mut ui);
+        assert_eq!(dispatch::<ShowBrowser>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<Home>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<ShowBrowser>(&mut ui), CommandStatus::Disabled);
+        assert!(ui.read(|d| d.tabs.len() == 1 && d.tabs[0].connected));
+        assert!(ui.click("live-0").unwrap());
+        assert_eq!(dispatch::<Settings>(&mut ui), CommandStatus::Handled);
+        assert!(ui.click("cancel-workspace").unwrap());
+        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Handled);
+        assert!(ui.read(|d| d.on_home()));
+    }
+}

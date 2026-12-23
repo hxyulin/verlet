@@ -72,7 +72,21 @@ impl Sets {
         self.page(tab, cx, focus, "Parameter sets")
     }
 
+    // The panel clips. Padding inside it leaves room for focus rings.
     fn page(
+        &self,
+        tab: Option<&Tab>,
+        cx: Ui<'_, '_>,
+        focus: rxui::FocusHandle,
+        title: &str,
+    ) -> Element {
+        panel()
+            .key("sets-page")
+            .background(C::Surface)
+            .child(self.contents(tab, cx, focus, title))
+    }
+
+    fn contents(
         &self,
         tab: Option<&Tab>,
         cx: Ui<'_, '_>,
@@ -106,9 +120,10 @@ impl Sets {
                 sets.show = false;
             }
         }));
-        let mut pane = panel()
-            .key("sets-page")
-            .background(C::Surface)
+        let mut pane = column()
+            .fill_width()
+            .fill_height()
+            .min_height(0.)
             .padding(padding)
             .gap(gap)
             .child(
@@ -320,10 +335,9 @@ impl Sets {
         let wide = self.review.is_some();
         if comparison.is_some() {
             let changed = rows.iter().filter(|row| !row.unchanged()).count();
+            // The legend moves below the buttons in the narrowest pane.
             let filters =
-                line()
-                    .fill_width()
-                    .gap(3.)
+                wrap()
                     .child(
                         toggle(format!("Changed {changed}"), self.changed_only)
                             .key("sets-changed")

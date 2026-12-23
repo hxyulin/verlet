@@ -316,7 +316,7 @@ impl Setup {
         .join(" · ")
     }
 
-    fn connection(&self, cx: Ui<'_, '_>) -> Element {
+    fn connection(&self, cx: Ui<'_, '_>, manual_rtt: bool) -> Element {
         let mut body = self.probe_fields(cx);
         let summary = self.summary();
         body = body.child(field(
@@ -331,8 +331,7 @@ impl Setup {
                 .accessibility_label(format!("Connection options, {summary}"))
                 .accessibility_expanded(self.advanced)
                 .on_click(cx.listener(|app, _, _| {
-                    let setup = app.setup.as_mut().unwrap();
-                    setup.advanced = !setup.advanced;
+                    app.setup.as_mut().unwrap().toggle_options();
                 })),
         ));
         if self.advanced {
@@ -361,11 +360,17 @@ impl Setup {
                         })),
                 ));
         }
-        let symbol = self
-            .image
-            .as_ref()
-            .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
-        if self.restore.is_none() && (self.advanced || symbol.is_some() || self.rtt) {
+        let detected = self.rtt_symbol();
+        if let Err(reason) = &detected
+            && self.advanced
+            && self.restore.is_none()
+        {
+            body = body.child(field("RTT", small(reason.clone()).color(C::Warning)));
+        }
+        if let Ok(symbol) = detected
+            && self.restore.is_none()
+            && ((manual_rtt && self.advanced) || symbol.is_some())
+        {
             let hint = if let Some(address) = symbol {
                 format!(
                     "_SEGGER_RTT at {address:#010x}. Start in Console to read logs and advance the device cursor."
@@ -378,32 +383,29 @@ impl Setup {
                 "Console",
                 rxui::tooltip(
                     cx,
-                    toggle("RTT", self.rtt)
-                        .border(1., C::InputBorder)
-                        .key("enable-rtt")
-                        .accessibility_label(
-                            "Allow RTT console reads to advance the read offset in RAM",
-                        )
-                        .on_click(cx.listener(|app, _, _| {
-                            let setup = app.setup.as_mut().unwrap();
-                            setup.rtt = !setup.rtt;
-                            setup.error = None;
-                        })),
+                    toggle(
+                        if symbol.is_some() {
+                            "RTT"
+                        } else {
+                            "RTT · Manual address"
+                        },
+                        self.rtt,
+                    )
+                    .border(1., C::InputBorder)
+                    .key("enable-rtt")
+                    .accessibility_label(
+                        "Allow RTT console reads to advance the read offset in RAM",
+                    )
+                    .on_click(cx.listener(|app, _, _| {
+                        let setup = app.setup.as_mut().unwrap();
+                        setup.rtt = !setup.rtt;
+                        setup.error = None;
+                    })),
                     hint,
                 ),
             ));
-            if self.rtt && (symbol.is_none() || !self.rtt_address.is_empty()) {
-                let hint = symbol.map(|address| format!("_SEGGER_RTT · {address:#010x}"));
-                let address = self
-                    .input(
-                        cx,
-                        "rtt-address",
-                        "RTT control block address",
-                        |s| &mut s.rtt_address,
-                        &self.rtt_address,
-                    )
-                    .placeholder(hint.unwrap_or_else(|| "RTT address or open ELF".into()));
-                body = body.child(field("Block", grow(address)));
+            if self.advanced && self.rtt && symbol.is_none() {
+                body = body.child(field("Block", grow(self.rtt_input(cx))));
             }
         }
         for warning in self.warnings() {
@@ -430,6 +432,8 @@ impl Setup {
                     .on_click(cx.listener(|app, _, _| {
                         let s = app.setup.as_mut().unwrap();
                         s.image = None;
+                        s.rtt = false;
+                        s.rtt_address.clear();
                         s.browser = Default::default();
                         s.error = None;
                         s.reasons = false;
@@ -661,7 +665,17 @@ impl Setup {
         )
     }
 
-    fn reconnect_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+    fn rtt_input(&self, cx: Ui<'_, '_>) -> Element {
+        self.input(
+            cx,
+            "rtt-address",
+            "RTT control block RAM address",
+            |s| &mut s.rtt_address,
+            &self.rtt_address,
+        )
+    }
+
+    fn reconnect_dialog(&self, cx: Ui<'_, '_>, manual_rtt: bool) -> Overlay {
         let mut body = column().fill_width().padding(14.).gap(10.)
             .child(heading("Reconnect with RTT"))
             .child(small("This restarts the probe session for all its tabs. Watches resume with fresh history. Direct RAM edits must be enabled again."))
@@ -670,20 +684,29 @@ impl Setup {
             body = body
                 .child(small("Debug mode can halt the CPU during reconnect.").color(C::Warning));
         }
-        if let Some(address) = self
-            .image
-            .as_ref()
-            .and_then(|i| i.rtt.as_ref().ok().copied().flatten())
-        {
-            body = body.child(mono(format!("_SEGGER_RTT   {address:#010x}")));
-        } else {
-            body = body.child(self.input(
-                cx,
-                "rtt-address",
-                "RTT control block RAM address",
-                |s| &mut s.rtt_address,
-                &self.rtt_address,
-            ));
+        match self.rtt_symbol() {
+            Ok(Some(address)) => body = body.child(mono(format!("_SEGGER_RTT   {address:#010x}"))),
+            Ok(None) if !manual_rtt => {
+                body = body.child(small("No _SEGGER_RTT symbol. Open the running firmware ELF or enable manual RTT addresses in Settings."));
+            }
+            Ok(None) => {
+                body = body
+                    .child(small("No _SEGGER_RTT symbol found. Connect with the ELF for the running firmware."))
+                    .child(quiet("Advanced · Manual address")
+                        .key("rtt-advanced")
+                        .leading_icon(if self.advanced { rxui::Icon::CHEVRON_DOWN } else { rxui::Icon::CHEVRON_RIGHT })
+                        .accessibility_expanded(self.advanced)
+                        .on_click(cx.listener(|app, _, _| app.setup.as_mut().unwrap().toggle_options())));
+                if self.advanced {
+                    body = body.child(self.rtt_input(cx));
+                    if !self.rtt_address.trim().is_empty()
+                        && let Err(error) = self.console_address()
+                    {
+                        body = body.child(small(error).color(C::Danger));
+                    }
+                }
+            }
+            Err(error) => body = body.child(small(error).color(C::Danger)),
         }
         if let Some(error) = &self.error {
             body = body.child(small(error.clone()).color(C::Danger).selectable(true));
@@ -701,6 +724,7 @@ impl Setup {
                     .child(
                         button("Reconnect")
                             .key("confirm-rtt")
+                            .disabled(!matches!(self.console_address(), Ok(Some(_))))
                             .on_click(cx.listener(|app, _, cx| app.reconnect_rtt(cx))),
                     ),
             ),
@@ -711,9 +735,9 @@ impl Setup {
         .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }
 
-    pub(super) fn dialog(&self, cx: Ui<'_, '_>, dropping: bool) -> Overlay {
+    pub(super) fn dialog(&self, cx: Ui<'_, '_>, dropping: bool, manual_rtt: bool) -> Overlay {
         if self.rtt_reconnect.is_some() {
-            return self.reconnect_dialog(cx);
+            return self.reconnect_dialog(cx, manual_rtt);
         }
         if let Some(form) = &self.build {
             return self.build_dialog(form, cx);
@@ -802,7 +826,7 @@ impl Setup {
             content = content.child(self.serial_form(cx));
         } else {
             if !adding && self.rebind.is_none() {
-                content = content.child(self.connection(cx));
+                content = content.child(self.connection(cx, manual_rtt));
             }
             if choose_transport {
                 content = content.child(self.firmware_source(cx));

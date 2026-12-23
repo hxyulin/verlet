@@ -460,6 +460,9 @@ mod tests {
         let old = desk.tabs[0].work.id;
         desk.offer_rtt();
         assert!(desk.rtt_plan().is_err());
+        desk.setup.as_mut().unwrap().rtt_address = "0x20000000".into();
+        assert!(desk.rtt_plan().is_err());
+        desk.setup.as_mut().unwrap().toggle_options();
         desk.setup.as_mut().unwrap().rtt_address = "0x08000000".into();
         assert!(desk.rtt_plan().is_err());
         assert!(desk.tabs[0].connected);

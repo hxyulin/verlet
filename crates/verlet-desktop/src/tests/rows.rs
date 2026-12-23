@@ -221,3 +221,73 @@ fn an_edit_during_a_drag_keeps_both_undo_steps_in_order() {
     assert_eq!(charts.list(), first);
     assert!(!charts.can_undo());
 }
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_controls_keep_plots_aligned_through_a_resize() {
+    let mut ui = window([1440, 900]);
+    // Only the last row shows the time axis. The plots still have one height.
+    let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
+    assert!((a.height - b.height).abs() < 0.5, "{a:?} {b:?}");
+    assert!((a.x - b.x).abs() < 0.5 && (a.width - b.width).abs() < 0.5);
+
+    // A narrow share from a wide window never squeezes a chart in a small one.
+    drop_title(&mut ui, 2, 1, 0.95, 0.5);
+    let grip = at(bounds(&mut ui, "column-divider-2"), 0.5, 0.5);
+    let to = [grip[0] - 600., grip[1]];
+    ui.pointer(PointerEvent::Pressed(grip)).unwrap();
+    ui.pointer(PointerEvent::Moved(to)).unwrap();
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    for width in [1440, 1250] {
+        ui.resize([width, 900]);
+        ui.render().unwrap();
+        let row = bounds(&mut ui, "chart-row-1");
+        let divider = bounds(&mut ui, "column-divider-2");
+        assert!(divider.x - row.x >= 319., "{width}: {divider:?} in {row:?}");
+        let menu = bounds(&mut ui, "menu-1");
+        assert!(
+            menu.x + menu.width <= divider.x + 1.,
+            "{menu:?} {divider:?}"
+        );
+        let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
+        assert!((a.y - b.y).abs() < 0.5 && (a.height - b.height).abs() < 0.5);
+        // The divider follows the pointer from where it shows.
+        let grip = at(divider, 0.5, 0.5);
+        ui.pointer(PointerEvent::Pressed(grip)).unwrap();
+        ui.pointer(PointerEvent::Moved([grip[0] + 9., grip[1]]))
+            .unwrap();
+        let moved = bounds(&mut ui, "column-divider-2").x - divider.x;
+        ui.pointer(PointerEvent::Released([grip[0] + 9., grip[1]]))
+            .unwrap();
+        assert!((moved - 9.).abs() < 1.5, "{width}: moved {moved}");
+        assert!(ui.click("undo-chart").unwrap());
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_counter_offset_reserves_space_only_in_its_pair() {
+    let mut desk = demo_desk();
+    let counter = desk
+        .active()
+        .work
+        .slot_by_path("firmware.sim.counter")
+        .unwrap();
+    assert!(desk.plot_to(counter, None));
+    until(&mut desk, |w| {
+        w.row(counter).unwrap().live.events.len() >= 3
+    });
+    desk.active().work.freeze();
+    let mut ui = super::picker::open(desk, [1440, 900]);
+    drop_title(&mut ui, 3, 1, 0.95, 0.5);
+    assert!(
+        ui.ui()
+            .elements()
+            .any(|e| e.text.is_some_and(|s| s.contains("Δ from")))
+    );
+    let [a, b] = ["chart-1", "chart-3"].map(|key| bounds(&mut ui, key));
+    assert!(
+        (a.y - b.y).abs() < 0.5 && (a.height - b.height).abs() < 0.5,
+        "{a:?} {b:?}"
+    );
+}

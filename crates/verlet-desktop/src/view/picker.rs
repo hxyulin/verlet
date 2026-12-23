@@ -14,8 +14,6 @@ use verlet_core::{WatchOptions, tree::NodeRef};
 use verlet_ui::style::compact_button;
 
 const WIDTH: f32 = 300.;
-/// Characters of a chart title beside its scale.
-const TITLE: usize = 22;
 
 /// What the open menu plots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +115,15 @@ impl Tab {
                 .on_dismiss(cx.listener(|app, _, _| app.active().picker = None))
                 .into_element()
         });
-        row().child(button).children(menu)
+        row().child(button).children(menu).on_key_down(cx.listener(
+            move |app, e: &rxui::KeyInput, _| {
+                if open && matches!(e.event.key, rxui::KeyboardKey::Escape) {
+                    app.active().picker = None;
+                    e.prevent_default();
+                    e.stop_propagation();
+                }
+            },
+        ))
     }
 
     fn destinations(
@@ -145,10 +151,7 @@ impl Tab {
                 };
             let enabled = status.is_ok() && !full;
             let text = status.map_or_else(|e| e, str::to_owned);
-            let mut caption: String = title.chars().take(TITLE).collect();
-            if caption.len() < title.len() {
-                caption.push('…');
-            }
+            let caption = verlet_ui::layout::trace::destination_label(title);
             let spoken = if text.is_empty() {
                 title.to_owned()
             } else {
@@ -163,6 +166,7 @@ impl Tab {
             )
             .into_element()
             .key(key)
+            .flex_shrink(0.)
             .accessibility_label(spoken)
             .child(small(text).text_overflow(TextOverflow::Ellipsis))
         };
@@ -171,7 +175,11 @@ impl Tab {
         } else {
             "New chart"
         };
-        let mut list = menu().child(item("plot-new".into(), title, None, Ok("")));
+        let mut list =
+            menu()
+                .max_height(268.)
+                .scroll_y()
+                .child(item("plot-new".into(), title, None, Ok("")));
         for chart in charts.list() {
             list = list.child(item(
                 format!("plot-on-{}", chart.id.0),

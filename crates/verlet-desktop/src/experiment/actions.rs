@@ -571,7 +571,7 @@ impl Experiment {
 
     /// Writes the manifest. An existing file is replaced only if it is the
     /// one this experiment last opened or wrote and it has not changed since.
-    pub fn save(&mut self, path: PathBuf) {
+    pub fn save(&mut self, path: PathBuf) -> bool {
         let result = manifest::named(path).and_then(|path| {
             if self.name.trim().is_empty() {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -606,8 +606,12 @@ impl Experiment {
                 });
                 self.saved = Some(saved);
                 self.dirty = false;
+                true
             }
-            Err(error) => self.message = Some(error),
+            Err(error) => {
+                self.message = Some(error);
+                false
+            }
         }
     }
 
@@ -827,6 +831,9 @@ impl Desk {
                 app.experiment.loading = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(opened) => {
+                        app.prefs
+                            .record(&opened.saved.path, crate::preferences::Kind::Experiment);
+                        app.prefs.skip();
                         app.experiment = Experiment::opened(opened);
                         app.rescan(cx);
                     }
@@ -836,12 +843,21 @@ impl Desk {
         ));
     }
 
+    fn write_experiment(&mut self, path: PathBuf) {
+        if self.experiment.save(path)
+            && let Some(saved) = &self.experiment.saved
+        {
+            self.prefs
+                .record(&saved.path, crate::preferences::Kind::Experiment);
+        }
+    }
+
     /// Saves to the open manifest, or asks for a new path.
     pub fn save_experiment(&mut self, new: bool, cx: &mut Context<'_, Self>) {
         let e = &mut self.experiment;
         if let (false, Some(saved)) = (new, &e.saved) {
             let path = saved.path.clone();
-            e.save(path);
+            self.write_experiment(path);
             return;
         }
         let stem = match e.name.trim() {
@@ -855,7 +871,7 @@ impl Desk {
         let reply = |app: &mut Desk,
                      result: Result<Option<PathBuf>, DialogError>,
                      _: &mut Context<'_, Self>| match result {
-            Ok(Some(path)) => app.experiment.save(path),
+            Ok(Some(path)) => app.write_experiment(path),
             Ok(None) => {}
             Err(error) => app.experiment.message = Some(error.to_string()),
         };

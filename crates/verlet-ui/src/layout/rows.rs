@@ -45,6 +45,18 @@ fn floor(weight: u16) -> f32 {
     STEP * (f32::from(weight) / f32::from(UNIT) - 1.).max(0.)
 }
 
+/// The part of a pair's `width` that its left chart shows. A share stored in
+/// a wide window never makes either chart narrower than [`MIN_WIDTH`].
+pub(super) fn shown_share(stored: u16, width: f32) -> f32 {
+    let unit = f32::from(UNIT);
+    let stored = f32::from(stored) / unit;
+    if width <= 0. {
+        return stored;
+    }
+    let least = (MIN_WIDTH / width).clamp(f32::from(*SHARES.start()) / unit, 0.5);
+    stored.clamp(least, 1. - least)
+}
+
 /// The rows of `charts`, each with one or two of them.
 pub fn rows(charts: &[Chart]) -> Vec<&[Chart]> {
     let mut rows = vec![];
@@ -444,11 +456,14 @@ impl<P: Clone + PartialEq> Resizing<P> {
                     return;
                 };
                 let unit = f32::from(UNIT);
-                let least = (MIN_WIDTH / width).clamp(f32::from(*SHARES.start()) / unit, 0.5);
-                let start = f32::from(share) / unit;
-                let to = (start + offset / width).clamp(least.min(start), (1. - least).max(start));
+                let start = shown_share(share, *width);
+                let to = ((start + offset / width) * unit).clamp(0., unit).round() as u16;
+                let to = shown_share(to, *width);
                 g.offset = (to - start) * width;
-                chart.beside = Some((to * unit).round() as u16);
+                // A move too small to store keeps the share of a wider window.
+                if ((to - start) * unit).abs() >= 0.5 {
+                    chart.beside = Some((to * unit).round() as u16);
+                }
             }
         }
     }

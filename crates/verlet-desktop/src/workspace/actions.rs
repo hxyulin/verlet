@@ -116,6 +116,9 @@ impl Desk {
     }
 
     pub fn show_bench(&mut self, bench: bench::Bench) {
+        self.enter_tab();
+        self.prefs
+            .record(&bench.loaded.path, crate::preferences::Kind::Workspace);
         self.close_dashboard();
         self.media.selected = None;
         self.dashboard.offline = Some(self.dashboard.benches.len());
@@ -302,6 +305,9 @@ impl Desk {
             self.dashboard.preview = Some(preview);
             return;
         }
+        self.enter_tab();
+        self.prefs
+            .record(&preview.loaded.path, crate::preferences::Kind::Workspace);
         self.dashboard.offline = None;
         match preview.target {
             Destination::Live(w) => {
@@ -479,6 +485,8 @@ impl Desk {
                 }
                 match outcome.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok((snapshot, loaded)) => {
+                        app.prefs
+                            .record(&loaded.path, crate::preferences::Kind::Workspace);
                         if let Some(b) = app.bench_mut() {
                             b.loaded = loaded;
                             b.dirty = false;

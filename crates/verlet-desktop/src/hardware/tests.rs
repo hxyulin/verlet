@@ -145,6 +145,7 @@ fn native_controls_for_probe_preflight() {
     let mut s = setup();
     s.install(fixture());
     desk.setup = Some(s);
+    desk.prefs.manual_rtt = true;
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
@@ -158,6 +159,13 @@ fn native_controls_for_probe_preflight() {
             "{key}: {b:?}"
         );
     }
+    assert!(ui.element("enable-rtt").unwrap().is_none());
+    assert!(ui.click("connection-options").unwrap());
+    assert!(ui.click("enable-rtt").unwrap());
+    assert!(ui.element("rtt-address").unwrap().is_some());
+    assert!(ui.click("connection-options").unwrap());
+    assert!(ui.element("rtt-address").unwrap().is_none());
+    assert!(!ui.read(|d| d.setup.as_ref().unwrap().rtt));
     assert!(ui.click("connection-options").unwrap());
     assert!(ui.click("debug-mode").unwrap());
     assert_eq!(
@@ -1297,9 +1305,21 @@ fn rtt_address_requires_opt_in_and_matches_the_selected_image() {
     s.rtt = true;
     assert!(s.request(Action::Connect).is_err());
     s.rtt_address = "0x20000000".into();
+    assert!(s.request(Action::Connect).is_err());
+    s.toggle_options();
     s.request(Action::Connect).unwrap().layout().unwrap();
+    s.toggle_options();
+    assert!(s.rtt_address.is_empty());
+    assert_eq!(s.console_address().unwrap(), None);
+    s.toggle_options();
+    s.rtt = true;
+    s.rtt_address = "0x20000000".into();
+    s.install(fixture());
+    assert!(s.rtt_address.is_empty());
+    assert_eq!(s.console_address().unwrap(), None);
     let mut s = rtt_setup("rtt-preflight");
     assert_eq!(s.console_address().unwrap(), Some(0x20000000));
+    s.toggle_options();
     s.rtt_address = "0x20000100".into();
     assert!(s.request(Action::Connect).is_err());
     s.rtt = false;
@@ -1604,6 +1624,32 @@ fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
         let other = cli.open(attached.id).unwrap();
         assert_eq!(other.read_rtt(1, 0).unwrap().bytes, b"ok\n");
     });
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_rtt_without_a_symbol_requires_explicit_advanced_options() {
+    let desk = attached(currents(), Action::Plot(None), "manual-rtt-ui");
+    let mut ui = crate::tests::picker::open(desk, [960, 660]);
+    assert!(ui.click("reconnect-rtt").unwrap());
+    assert!(ui.element("rtt-address").unwrap().is_none());
+    assert!(ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
+    assert!(ui.element("rtt-advanced").unwrap().is_none());
+    assert!(ui.click("cancel-rtt").unwrap());
+    assert!(ui.click("settings").unwrap());
+    assert!(ui.click("manual-rtt").unwrap());
+    assert!(ui.click("cancel-workspace").unwrap());
+    assert!(ui.click("reconnect-rtt").unwrap());
+    assert!(ui.click("rtt-advanced").unwrap());
+    assert!(ui.click("rtt-address").unwrap());
+    ui.text_input(rxui::TextInputEvent::Insert("0x20000000".into()))
+        .unwrap();
+    assert!(!ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
+    assert!(ui.click("rtt-advanced").unwrap());
+    assert!(ui.element("rtt-address").unwrap().is_none());
+    assert!(ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
+    assert!(ui.click("cancel-rtt").unwrap());
+    assert!(ui.read(|d| d.tabs[0].connected));
 }
 
 #[test]

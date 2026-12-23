@@ -17,6 +17,10 @@ const LARGE: usize = 9;
 const ROW: f32 = 28.;
 /// Where text starts below the search box: its margin, border and padding.
 const TEXT: f32 = 19.;
+/// Room for two rows above a whole editor. A shorter pane scrolls as a whole.
+const HEIGHT: f32 = 360.;
+/// Room for a few rows below the controls of a set.
+const SETS: f32 = 440.;
 
 enum Item<'a> {
     Group(String),
@@ -109,7 +113,10 @@ impl Tab {
     pub(super) fn tuning(&self, cx: Ui<'_, '_>) -> Element {
         let state = &self.parameters;
         if state.sets.show {
-            return state.sets.pane(Some(self), cx, state.filter_focus.clone());
+            return state
+                .sets
+                .pane(Some(self), cx, state.filter_focus.clone())
+                .min_height(SETS);
         }
         let query = state.search.trim().to_lowercase();
         let items = items(
@@ -189,14 +196,19 @@ impl Tab {
         // Keep the list origin fixed when the selection changes.
         pane = pane.child(list);
         if let Some(index) = state.opened() {
-            pane = pane.child(self.parameter_editor(cx, index));
+            pane = pane
+                .min_height(HEIGHT)
+                .child(self.parameter_editor(cx, index));
         }
         let drafts = state.drafts().count();
         let footer = || {
+            // The buttons move below a label that has no room beside them.
             line()
                 .fill_width()
-                .height(38.)
+                .min_height(38.)
                 .gap(4.)
+                .padding_y(5.)
+                .layout(|s| s.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
                 .padding_left(TEXT)
                 .padding_right(8.)
                 .flex_shrink(0.)
@@ -219,23 +231,29 @@ impl Tab {
             }
             pane = pane.child(
                 footer()
-                    .child(grow(small(count(drafts as u64, "draft")).color(C::Warning)))
                     .child(
-                        quiet("Discard all")
-                            .key("discard-drafts")
-                            .on_click(cx.listener(|app, _, _| app.discard_drafts())),
+                        small(count(drafts as u64, "draft"))
+                            .color(C::Warning)
+                            .flex_grow(1.),
                     )
-                    .child(review),
+                    .child(
+                        line()
+                            .gap(4.)
+                            .layout(|s| s.margin.left = rxui::taffy::prelude::auto())
+                            .child(
+                                quiet("Discard all")
+                                    .key("discard-drafts")
+                                    .on_click(cx.listener(|app, _, _| app.discard_drafts())),
+                            )
+                            .child(review),
+                    ),
             );
         } else {
             let moved = self.moved();
             if moved > 0 {
                 pane = pane.child(
                     footer()
-                        .child(grow(
-                            small(format!("{moved} changed from baseline"))
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ))
+                        .child(small(format!("{moved} changed from baseline")).flex_grow(1.))
                         .child(
                             quiet("Restore…")
                                 .key("restore-baseline")
@@ -512,7 +530,7 @@ impl Tab {
             .key("param-actions")
             .fill_width()
             .flex_shrink(0.)
-            .padding_x(10.)
+            .padding_x(12.)
             .layout(|s| s.padding.bottom = rxui::taffy::prelude::length(10.))
             .gap(4.)
             .child(rxui::tooltip(cx, refresh, "Read this parameter again"));

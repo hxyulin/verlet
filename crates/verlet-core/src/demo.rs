@@ -55,14 +55,9 @@ pub fn target() -> Result<MockTarget, Error> {
             .scheduled_stream(telemetry),
     )?;
 
-    let config = motor_config();
     target.add_capability(
-        Capability::new(
-            "motor.config".parse()?,
-            vec![Role::Parameter],
-            vec![Signature::Read(config.clone()), Signature::Write(config)],
-        ),
-        &[Operation::Read],
+        motor_config()?,
+        &[Operation::Read, Operation::Subscribe],
         MockHandlers::default().sample(|_| {
             Ok(Value::Record(
                 [
@@ -92,15 +87,24 @@ pub fn target() -> Result<MockTarget, Error> {
     Ok(target)
 }
 
-fn motor_config() -> Descriptor {
+fn motor_config() -> Result<Capability, Error> {
     let float = Descriptor::scalar(ScalarType::F32);
-    Descriptor::record(
+    let config = Descriptor::record(
         "MotorConfig",
         vec![
             Field::new("kp", float.clone().with_limits(Limits::F32(0.0, 100.0))),
             Field::new("ki", float.with_limits(Limits::F32(0.0, 10.0))),
         ],
-    )
+    );
+    Ok(Capability::new(
+        "motor.config".parse()?,
+        vec![Role::Parameter],
+        vec![
+            Signature::Read(config.clone()),
+            Signature::Write(config.clone()),
+            Signature::Subscribe(config),
+        ],
+    ))
 }
 
 fn motor_state(time_us: u64) -> Value {

@@ -69,6 +69,7 @@ pub struct Measure {
 #[derive(Default)]
 pub struct Viewer {
     content: Content,
+    stack: rxui::ScrollHandle,
     /// The pointer as a fraction of the plot width. Charts on the same clock
     /// share one window, so they also share this crosshair.
     hover: Option<(ClockSource, f64)>,
@@ -769,7 +770,8 @@ impl Viewer {
         if let Some(offset) = offset {
             chart = chart.child(mono(offset).color(C::TextMuted));
         }
-        chart.child(body).child(chart::ticks(window))
+        let width = self.stack.state(cx.cx).map(|s| s.viewport[0] - 24.);
+        chart.child(body).child(chart::fitted_ticks(window, width))
     }
 }
 
@@ -792,6 +794,7 @@ impl Viewer {
         let mut stack = grow(
             column()
                 .key("chart-stack")
+                .scroll_handle(self.stack.clone())
                 .fill_width()
                 .scroll_y()
                 .gap(8.)

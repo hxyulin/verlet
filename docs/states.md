@@ -10,7 +10,7 @@ observations are missing. It works on live watches and MCAP recordings.
 cargo run -p verlet-desktop --features mock
 ```
 
-1. Choose **States** above the charts. With no state watches yet, the page
+1. Choose **Try demo** on Home, then **States** above the charts. With no state watches yet, the page
    lists signals you can watch. Choose **Watch** next to `drive.status.mode`.
 2. Choose **+ State** and watch `drive.status.enabled`. The mode cycles
    through 0, 1, 2 and 3 every four seconds. Codes appear as numbers.

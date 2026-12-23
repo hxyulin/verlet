@@ -1,6 +1,6 @@
 # Desktop application
 
-Use **+ → Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
+Launch Verlet without arguments to open **Home**. Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 [workspace](workspaces.md), [experiment](tuning-experiments.md),
 [parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
 the same files as launch arguments. Opening a file never connects to a
@@ -12,6 +12,14 @@ the same address can refer to a different variable or type.
 
 Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
 The standalone macOS and Windows apps bundle the matching command.
+Use **+ → Home** to return without closing tabs or stopping a recording.
+Choose a tab to resume it. **Recent** remembers the last ten workspaces,
+experiments and recordings. Removing an entry leaves the file alone.
+Turn off **Remember recent files** in Settings to clear the list and stop saving paths.
+
+On macOS and Windows the native File, Edit, View and Help menus follow the active
+tab. Use ⌘, on macOS or Ctrl+, on Windows and Linux to open Settings.
+See [desktop startup](desktop-startup.md) for the prototype and planned changes.
 
 ## Board tools
 
@@ -264,9 +272,12 @@ session or detach a CLI attachment to release the port.
 
 ## Read an RTT console
 
-In **Connect → SWD**, enable **RTT** and open the running firmware ELF.
-Verlet uses its `_SEGGER_RTT` symbol. If the symbol is absent, enter the
-control block address in RAM. The [firmware must initialize RTT](guide.md#read-an-rtt-console).
+In **Connect → SWD**, open the running firmware ELF. When Verlet finds
+`_SEGGER_RTT`, enable **RTT** to use its address. If the symbol is missing,
+check that the ELF matches the running firmware. For a known control block
+in RAM, enable **Settings → Manual RTT addresses** first. Expand the
+connection options and enable **RTT**, or choose
+**Advanced · Manual address** when reconnecting. The [firmware must initialize RTT](guide.md#read-an-rtt-console).
 
 Choose **Connect**. The **Console** tab appears beside **Watches**.
 An RTT session without signals opens the console in the main pane.
@@ -335,7 +346,7 @@ other processes running as the same user even with that switch off.
 cargo run -p verlet-desktop --features mock
 ```
 
-The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
+On Home choose **Try demo**. This uses the same [demo target](../crates/verlet-core/src/demo.rs)
 as the CLI and adds `drive.status` for the [States view](states.md) and joint
 angles for the [Model view](model.md), which requires the `experimental-model`
 feature. It opens no USB devices. The two plots show fields from one
@@ -343,7 +354,6 @@ feature. It opens no USB devices. The two plots show fields from one
 
 Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
 Choose **+ → Mock profile…** to open a [mock profile](mock-profiles.md).
-When no tabs are open, these choices appear directly in the empty window.
 When the first complete trial appears, choose **Pin trial** below the
 speed chart. Open `motor.config` in **Tuning**, change a gain and choose **Write to target**. The
 [comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows
@@ -351,9 +361,8 @@ the reference and the latest complete trial. The standard demo exposes
 read-only gains.
 
 **Settings → Appearance** switches all tabs between **System**, **Light**,
-**Dark** and **High contrast**. Verlet starts in **System** each time and
-follows the OS appearance and high contrast settings. Choose **High contrast**
-to force it for this run. Workspace files keep their trace colors across themes.
+**Dark** and **High contrast**. Verlet remembers your choice. **System** follows the OS
+appearance and high contrast settings. Workspace files keep their trace colors across themes.
 
 RXUI exposes the native controls through AccessKit. In the Symbols tree,
 expand a branch or activate a readable field to toggle its check. Use the

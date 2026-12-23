@@ -209,3 +209,36 @@ fn a_pair_shares_one_height_and_equalize_resets_all_rows() {
     l.apply(&mut next, Edit::Equalize(None)).unwrap();
     assert_eq!(weights(&l), [UNIT, UNIT]);
 }
+
+#[test]
+fn a_share_stored_in_a_wide_window_leaves_both_charts_their_least_width() {
+    // 20 % of 1600 pixels is 320. A smaller window shows more of it.
+    assert_eq!(shown_share(200, 1600.), 0.2);
+    assert_eq!(shown_share(200, 800.), 0.4);
+    assert_eq!(shown_share(800, 800.), 0.6);
+    assert_eq!(shown_share(200, 640.), 0.5);
+    // Before the first layout the width is unknown.
+    assert_eq!(shown_share(200, 0.), 0.2);
+
+    let (mut l, mut next) = layout(2);
+    l.apply(
+        &mut next,
+        Edit::Arrange(ChartId(2), ChartId(1), Edge::Right),
+    )
+    .unwrap();
+    l.charts[1].beside = Some(200);
+    let grip = Grip::Column(ChartId(2), 800.);
+    let mut drag = Resizing::default();
+    let _ = drag.apply(&mut l, Resize::Begin(grip));
+    // The divider moves from where it shows. A press changes nothing.
+    let _ = drag.apply(&mut l, Resize::To(0.));
+    assert_eq!(l.charts[1].beside, Some(200));
+    let _ = drag.apply(&mut l, Resize::To(40.));
+    assert_eq!(l.charts[1].beside, Some(450));
+    let _ = drag.apply(&mut l, Resize::Cancel);
+    // The least share is 0.4384 here, which thousandths cannot hold.
+    let grip = Grip::Column(ChartId(2), 730.);
+    let _ = drag.apply(&mut l, Resize::Begin(grip));
+    let _ = drag.apply(&mut l, Resize::To(0.));
+    assert_eq!(l.charts[1].beside, Some(200));
+}

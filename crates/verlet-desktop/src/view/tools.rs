@@ -54,13 +54,17 @@ impl Tools {
         self.remove = false;
     }
 
-    fn check(&mut self, cx: &mut Context<'_, Desk>) {
+    pub(super) fn check(&mut self, cx: &mut Context<'_, Desk>) {
         self.page = Some(Page::Checking);
         self.message = None;
         self.task = Some(cx.spawn_blocking(updates::check, |app, result, _| {
             let tools = &mut app.dashboard.tools;
             tools.task = None;
-            tools.page = Some(Page::Updates(result.map_err(|e| e.to_string()).flatten()));
+            let result = result.map_err(|e| e.to_string()).flatten();
+            if let Ok(v) = &result {
+                app.prefs.checked(v.as_ref());
+            }
+            tools.page = Some(Page::Updates(result));
         }));
     }
 

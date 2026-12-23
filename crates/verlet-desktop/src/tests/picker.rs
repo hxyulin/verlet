@@ -143,3 +143,84 @@ fn native_plot_menu_names_scales_and_refusals() {
         });
     }
 }
+
+#[test]
+fn a_read_only_drop_explains_how_to_read_without_polling() {
+    let calls = super::browser::Calls::default();
+    let runtime = Runtime::new();
+    let session = super::browse::open(&runtime, super::browser::board(&calls));
+    let work = Workspace::empty(session).unwrap();
+    let at = NodeRef::capability("motor.limit".parse().unwrap());
+    let reason = work
+        .plot_source(
+            &at,
+            &verlet_core::WatchOptions {
+                rate_hz: 100,
+                binding: None,
+                clock: None,
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(reason.contains("Read once"), "{reason}");
+    assert_eq!(calls.all(), [0; 3]);
+}
+
+#[test]
+fn demo_gain_plots_from_the_browser() {
+    let mut desk = demo_desk();
+    let kp = super::browse::value(
+        "motor.config",
+        vec![verlet_core::Selector::Field("kp".into())],
+    );
+    desk.active().show(&kp);
+    let index = desk.active().selected.unwrap();
+    assert!(desk.plot_to(index, None), "{:?}", desk.active().error);
+    assert!(desk.active().work.row(index).unwrap().running());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_plot_destinations_keep_long_titles_distinct_and_scroll_to_the_last_chart() {
+    use crate::charts::Edit;
+    let mut desk = chassis();
+    let book = &mut desk.active().work.charts;
+    let chart = book.list()[0].id;
+    let signal = book.list()[0].traces[0].signal;
+    for i in 0..26 {
+        book.edit(Edit::Duplicate(chart)).unwrap();
+        book.edit(Edit::Rename(
+            ChartId(i + 4),
+            None,
+            format!("Chassis right rear closed-loop velocity reference {i}"),
+        ))
+        .unwrap();
+    }
+    book.edit(Edit::Rename(
+        chart,
+        Some(signal),
+        "Right rear measured shaft velocity, reference and feedback".to_owned(),
+    ))
+    .unwrap();
+    let mut ui = open(desk, [960, 660]);
+    show(&mut ui, "drive.rr.target");
+    click(&mut ui, "plot-to");
+    let first = ui.element("plot-on-4").unwrap().unwrap();
+    assert!(first.clip_bounds.height <= 300.);
+    let first_id = first.id;
+    let labels = row_texts(&mut ui, first_id);
+    assert!(
+        labels.iter().any(|label| label.ends_with(" 0")),
+        "{labels:?}"
+    );
+    key(&mut ui, rxui::KeyboardKey::End);
+    ui.render().unwrap();
+    let last = ui.element("plot-on-29").unwrap().unwrap();
+    assert!(last.bounds.y >= last.clip_bounds.y);
+    assert!(last.bounds.y + last.bounds.height <= last.clip_bounds.y + last.clip_bounds.height);
+    key(&mut ui, rxui::KeyboardKey::Escape);
+    ui.render().unwrap();
+    assert!(ui.element("plot-destinations").unwrap().is_none());
+    click(&mut ui, format!("trace-1-{signal}"));
+    click(&mut ui, "trace-destinations");
+}

@@ -88,6 +88,63 @@ The compiler rejects a malformed ID or unit, an aliased type, an unknown
 role or operation, and a mirror that binds `write` or an undeclared
 operation.
 
+### Proposed enum signals
+
+This API is a design sketch. Today the SDK can publish the integer tag.
+The host can also [discover enum names from DWARF](elf.md) when debug
+information is available.
+
+For a Rust enum with no payload, derive the labels once on the type.
+
+```rust,ignore
+#[derive(verlet_firmware::Variants)]
+#[repr(i8)]
+enum Mode {
+    Fault = -1,
+    Idle = 0,
+    Tracking = 4,
+}
+
+// Attach labels to an existing i8 signal.
+verlet_firmware::variants! { "drive.mode": Mode }
+```
+
+The derive supplies the table. The declaration binds it to a signal. This
+lets two signals share a type and keeps `Scalar` sealed. A mirror continues
+to store the integer, so it does not need a valid zero variant.
+
+Use the compiler's discriminants, including implicit values and constant
+expressions. Require an explicit signed or unsigned 8-, 16- or 32-bit
+representation. Reject payloads and unspecified layouts. A payload enum
+can publish a separate integer tag chosen by a match.
+
+For C, C++ or a protocol where the firmware only knows some values, attach
+a table to an integer signal. A Rust declaration could look like this.
+
+```rust,ignore
+verlet_firmware::variants! {
+    "drive.mode": u8, open { 0 => "Idle", 4 => "Tracking" }
+}
+```
+
+Both forms should emit the same ELF metadata. Store the signal ID, integer
+type, table policy and tag names. A C macro or C++ template can emit the
+same record. Require the actual storage width and signedness. Allow C
+aliases with the first name as the display label. Reject out-of-range tags,
+duplicate names and a mismatch with the signal's declared type.
+
+- **Closed** lists every expected tag. Show an unexpected tag as
+  `Invalid (7)` and preserve the sample.
+- **Open** lists known tags. Show any other tag as `Unknown (7)`. A Rust
+  `#[non_exhaustive]` annotation can default the table to open. It does
+  not make an arbitrary byte a valid Rust enum value.
+
+Keep the raw integer in subscriptions and recordings. Carry the table
+alongside the schema for the CLI, States, watches and replay. Reuse the
+host's DWARF tag labels where no SDK table exists. Never transmute a raw
+integer into a Rust enum. Start with read and subscribe. Parameter writes
+need separate firmware validation even for an open table.
+
 ## Name an existing field
 
 ```rust

@@ -17,9 +17,7 @@ pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
     color.ink(&cx.theme())
 }
 
-pub(super) use verlet_ui::style::{
-    CHART, CLOCK, MEASURE, PIN, SIGNAL, dialog, name_button, swatch,
-};
+pub(super) use verlet_ui::style::{CHART, CLOCK, MEASURE, SIGNAL, dialog, name_button, swatch};
 
 fn glyph(path: &str) -> Icon {
     Icon::from_svg_path([24., 24.], path).expect("valid built-in icon")

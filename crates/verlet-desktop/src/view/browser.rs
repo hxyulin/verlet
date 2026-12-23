@@ -23,6 +23,8 @@ use verlet_core::{
 use verlet_ui::style::{compact_button, count};
 
 const ROW: f32 = 24.;
+/// The header, the details and Symbols start and end here.
+pub(super) const EDGE: f32 = 8.;
 /// Fits the controls of a watched signal. A steady height keeps the row that
 /// was just selected from sliding under the details.
 const DETAILS: f32 = 232.;
@@ -157,6 +159,9 @@ impl Tab {
                         }
                     }))
                     .into_element()
+                    // The narrowest pane has less room beside Symbols.
+                    .flex_shrink(1.)
+                    .min_width(72.)
                     .key("browser-filter"),
             );
         }
@@ -255,7 +260,7 @@ impl Tab {
             .background(C::Surface)
             .child(
                 column()
-                    .padding(8.)
+                    .padding(EDGE)
                     .gap(6.)
                     .fill_width()
                     .flex_shrink(0.)
@@ -296,7 +301,7 @@ impl Tab {
         );
         let mut row = line()
             .fill_width()
-            .padding_x(10.)
+            .padding_x(EDGE)
             .min_height(30.)
             .child(label)
             .child(spacer());
@@ -766,7 +771,12 @@ impl Tab {
                     e.stop_propagation();
                 }
             }));
-        let body = column().fill_width().flex_shrink(0.).gap(6.).padding(10.);
+        let body = column()
+            .fill_width()
+            .flex_shrink(0.)
+            .gap(6.)
+            .padding_x(EDGE)
+            .padding_y(10.);
         if let Some(at) = self.browse.resource()
             && !matches!(at, Resource::Metric(..))
         {

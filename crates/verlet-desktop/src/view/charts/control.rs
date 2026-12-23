@@ -575,6 +575,7 @@ impl Desk {
         } else {
             return Err(Error::new(Code::ShareUnavailable, "Tab closed"));
         }
+        self.home = false;
         Ok(())
     }
 }

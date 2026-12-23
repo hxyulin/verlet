@@ -13,8 +13,8 @@ mod snapshot;
 mod states;
 mod trigger;
 use super::{
-    C, Ui, grow, heading, ink, line, mono, panel, quiet, rule, small, spacer, status, style,
-    toggle, trace_ink,
+    C, Ui, grow, heading, ink, line, mono, panel, quiet, small, spacer, status, style, toggle,
+    trace_ink,
 };
 use crate::{
     Desk,
@@ -36,7 +36,10 @@ use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
 pub(super) use verlet_ui::chart::span_label;
 use verlet_ui::{
-    chart::{body, fraction, labels, reading, readout, short_ticks, tick, ticks},
+    chart::{
+        FOOTER, GAP, LINE, body, fitted_ticks, fraction, header, labels, reading, readout, tick,
+        ticks,
+    },
     layout::view::{self as rows, Piece},
     plot::held,
 };
@@ -137,15 +140,17 @@ pub(super) enum Board<'a> {
     Replay(&'a Playback, u64),
 }
 
-/// Height of the time axis under a chart.
-const AXIS: f32 = 18.;
+/// Height of the time axis under a chart. Rows with and without one give
+/// their plots the same height.
+const AXIS: f32 = LINE + GAP;
 
 /// Padding around the chart stack.
 const PADDING: [f32; 2] = [12., 4.];
 
 /// Where a chart sits in the stack.
 struct Layout {
-    beside: bool,
+    /// Unknown until the first layout.
+    width: Option<f32>,
     right: bool,
     tag: bool,
     axis: bool,
@@ -472,7 +477,7 @@ impl<'a> Board<'a> {
         let mut pieces = vec![];
         for (row, charts) in shown.iter().enumerate() {
             let full = |row: usize| stacked || shown.get(row).is_none_or(|r| r.len() == 1);
-            for c in *charts {
+            for (i, c) in charts.iter().enumerate() {
                 let group = match c.clock {
                     ClockSource::Host => &mut host,
                     ClockSource::Target => &mut target,
@@ -488,7 +493,7 @@ impl<'a> Board<'a> {
                         next.clock != c.clock || self.chart_view(next, view).isolated.is_some()
                     });
                 let layout = Layout {
-                    beside: !full(row),
+                    width: space.map(|[width, _]| rows::chart_width(charts, i, width)),
                     right,
                     tag: shared.is_none(),
                     axis,
@@ -553,7 +558,7 @@ impl<'a> Board<'a> {
         c: &Chart,
         view: Viewport,
         Layout {
-            beside,
+            width,
             right,
             tag,
             axis,
@@ -753,10 +758,13 @@ impl<'a> Board<'a> {
                 entry = entry.child(small(note).color(tone).flex_shrink(0.));
             }
             if dual {
-                entry = entry.child(small(match t.side {
-                    Side::Left => "L",
-                    Side::Right => "R",
-                }));
+                entry = entry.child(
+                    small(match t.side {
+                        Side::Left => "L",
+                        Side::Right => "R",
+                    })
+                    .margin_x(3.),
+                );
             }
             legend = legend.child(entry);
         }
@@ -774,24 +782,15 @@ impl<'a> Board<'a> {
             }
         }
         let (left_axis, right_axis) = (plot.left, plot.right);
-        let mut title = line()
-            .gap(7.)
-            .height(36.)
-            .flex_basis(match (beside, dual) {
-                // Half a row keeps its actions in the header. The legend scrolls.
-                (true, _) => 180.,
-                (false, true) => 426.,
-                (false, false) => 350.,
-            })
-            .flex_grow(1.)
-            .child(rows::title(
-                cx,
-                id,
-                heading(chart_name.clone())
-                    .font_size(17.)
-                    .max_width(148.)
-                    .text_overflow(TextOverflow::Ellipsis),
-            ));
+        let name = rows::title(
+            cx,
+            id,
+            heading(chart_name.clone())
+                .font_size(17.)
+                .max_width(148.)
+                .text_overflow(TextOverflow::Ellipsis),
+        );
+        let mut notes = vec![];
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, left_axis), (Side::Right, right_axis)] {
             if let Some(trace) = c.axis(side) {
@@ -799,7 +798,7 @@ impl<'a> Board<'a> {
                     Side::Left => "L",
                     Side::Right => "R",
                 };
-                title = title.child(
+                notes.push(
                     small(if dual {
                         format!("{side}  {}", unit(trace))
                     } else {
@@ -814,9 +813,8 @@ impl<'a> Board<'a> {
             }
         }
         if tag {
-            title = title.child(clock_tag(clock));
+            notes.push(clock_tag(clock));
         }
-        let title = title.child(rule()).child(legend);
         let mut actions = line().gap(4.).height(36.);
         if self.charts().maximized() == Some(id) {
             actions =
@@ -847,13 +845,7 @@ impl<'a> Board<'a> {
                         .accessibility_label(format!("Chart actions for {chart_name}")),
                 ),
             );
-        let header = line()
-            .fill_width()
-            .padding_y(3.)
-            .gap(2.)
-            .layout(|style| style.flex_wrap = rxui::taffy::prelude::FlexWrap::Wrap)
-            .child(title)
-            .child(actions);
+        let header = header(name, notes, legend, actions);
         let describe = |graph: Element| {
             graph
                 .key(format!("chart-{}", id.0))
@@ -887,64 +879,34 @@ impl<'a> Board<'a> {
             hover.zip(readout),
             |graph| self.interact(cx, describe(graph), clock, view, hover, primary),
         );
-        let ticks = axis.then(|| {
-            if beside {
-                short_ticks(window)
-            } else {
-                ticks(window)
-            }
-        });
+        let ticks = axis.then(|| fitted_ticks(window, width));
         let base = if axis { AXIS } else { 0. };
-        let pins = self.pins(c, view, cx);
+        let footer =
+            verlet_ui::chart::footer(self.pins(c, view, cx), compact, hover.map(|x| window.at(x)));
         let trials = self.trial_strip(c, cx);
-        let extra = if offsets.is_empty() { 0. } else { 18. }
+        let below = if footer.is_some() { FOOTER + GAP } else { 0. }
             + if trials.is_some() {
                 reference::STRIP
             } else {
                 0.
             };
-        let mut chart = column().fill_width().gap(3.).key(id.0).child(header);
-        if !offsets.is_empty() {
-            chart = chart.child(
-                mono(offsets.join("    "))
-                    .color(C::TextMuted)
-                    .selectable(true),
-            );
-        }
-        let mut chart = chart.child(body).children(ticks);
-        if let Some(trials) = trials {
-            chart = chart.child(trials);
-        }
-        // The footer depends on pins and trace count, never on the pointer, so
-        // hovering cannot change the height of a chart.
-        let zones = rows::zones(cx, self.charts().moving, self.charts().layout(), id);
-        let content = floor + base + extra;
-        if pins.is_none() && compact {
-            return Piece {
-                element: chart.children(zones),
-                base,
-                content,
-            };
-        }
-        let mut footer = line()
-            .height(26.)
-            .fill_width()
-            .border_top(1.)
-            .border_color(C::Divider);
-        if let Some(pins) = pins {
-            footer = footer
-                .child(icon(style::PIN.clone()).size(14., 14.).color(C::TextMuted))
-                .child(grow(pins));
-        } else {
-            footer = footer.child(spacer());
-        }
-        if !compact && let Some(x) = hover {
-            footer = footer.child(mono(format!("{} µs", window.at(x))));
-        }
+        let mut children = vec![body];
+        children.extend(ticks);
+        children.extend(trials);
+        children.extend(footer);
+        children.extend(rows::zones(
+            cx,
+            self.charts().moving,
+            self.charts().layout(),
+            id,
+        ));
         Piece {
-            element: chart.child(footer).children(zones),
+            element: column().fill_width().gap(GAP).key(id.0).child(header),
+            offsets,
+            children,
+            below,
             base,
-            content: content + 26.,
+            content: floor + base,
         }
     }
 

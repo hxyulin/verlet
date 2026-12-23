@@ -424,6 +424,9 @@ impl Setup {
             Ok(page) => self.browser.reset_page(page),
             Err(e) => self.error = Some(e),
         }
+        // A manual control block address belongs to the previous image.
+        self.rtt_address.clear();
+        self.rtt &= matches!(image.rtt, Ok(Some(_)));
         self.image = Some(image);
     }
 

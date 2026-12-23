@@ -7,6 +7,7 @@
 
 mod layout;
 mod search;
+mod value;
 
 use std::{borrow::Cow, collections::BTreeMap, fmt, ops::Range, sync::OnceLock};
 
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 pub use layout::{Access, Array, Enum, Field, Register, Variant};
 pub use search::{Hit, PAGE, Page};
+pub use value::FieldValue;
 
 /// The description format this crate reads.
 pub const FORMAT: u32 = 1;
@@ -33,6 +35,8 @@ pub enum Error {
         peripheral: String,
         register: String,
     },
+    /// The path must index each array of this register, within its length.
+    RegisterIndex { register: String },
     /// The description is malformed or uses another format version.
     Invalid(String),
 }
@@ -44,6 +48,7 @@ impl Error {
             Self::UnknownChip(_) => "unknown_chip",
             Self::UnknownPeripheral(_) => "unknown_peripheral",
             Self::UnknownRegister { .. } => "unknown_register",
+            Self::RegisterIndex { .. } => "register_index",
             Self::Invalid(_) => "invalid_description",
         }
     }
@@ -62,6 +67,9 @@ impl fmt::Display for Error {
                 peripheral,
                 register,
             } => write!(f, "{peripheral} has no register named {register}"),
+            Self::RegisterIndex { register } => {
+                write!(f, "name one element of {register}, counting from 0")
+            }
             Self::Invalid(reason) => write!(f, "invalid chip description: {reason}"),
         }
     }

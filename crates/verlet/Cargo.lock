@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "addr2line"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
+dependencies = [
+ "cpp_demangle",
+ "gimli 0.34.1",
+ "rustc-demangle",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2675,6 +2686,7 @@ dependencies = [
 name = "verlet-core"
 version = "0.1.0-alpha"
 dependencies = [
+ "addr2line",
  "cpp_demangle",
  "defmt-decoder",
  "gimli 0.34.1",

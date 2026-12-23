@@ -125,7 +125,7 @@ pub enum Error {
     WriteBusy(CapabilityId),
     /// The caller revoked this write before dispatch.
     WriteCancelled(CapabilityId),
-    /// Another owner holds this probe interface in this process.
+    /// Another owner holds this probe interface, in this process or another.
     ProbeBusy,
     /// A live image differs from the selected ELF.
     ArtifactMismatch,

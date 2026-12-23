@@ -6,6 +6,41 @@ Use **Open** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 the same files as launch arguments. Opening a file never connects to a
 board or applies a parameter change.
 
+## Board tools
+
+With the `mock` feature, [try these tools on a simulated STM32H723VG](mock-profiles.md#try-board-tools-without-a-probe).
+
+Build from this checkout. Choose **Connect → Board tools** for a single
+operation on a free SWD probe. End any session that owns it first. Leaving
+a shared session running in the service keeps the probe busy.
+
+1. Select the probe, exact chip, SWD clock and action. Check the physical
+   board too. A probe serial number identifies the adapter.
+2. Choose **Review**. This step works offline with the selected probe details.
+   Check the effect on execution and, for **Flash & run**, every sector to
+   erase. An erase can remove a bootloader or settings outside the image.
+   If a build replaced your ELF, open the new file and review again.
+3. Choose the named action to execute it. Keep the probe and board connected
+   until the result appears. **Return to SWD** keeps the probe, chip, clock
+   and ELF selected. Start a fresh session to discover the new firmware.
+   The desktop does not resume previous watches or grant write access.
+
+**Flash & run** erases the listed sectors, programs the reviewed bytes,
+verifies them and resets the board. **Verify** compares the ELF with flash
+without stopping the core. **Reset & halt** leaves the core stopped.
+Choose **Run** to resume it. See [board control](board-control.md).
+
+**Read memory** shows up to 4096 bytes from RAM or flash. **Read faults**
+decodes the current fault registers. Both leave a running core running.
+**Read register** reads one named peripheral register on a supported part
+(currently STM32H723VG). Check its address and width first. Reading a
+register can clear flags or consume FIFO data.
+
+**Inspect core** and **Backtrace** can halt the core while copying state.
+The result tells you whether it resumed. **Backtrace** uses the selected
+ELF and reports where unwinding ended. For larger reads or a capture that must never halt a running core, use the
+[inspection CLI](debug-inspection.md).
+
 ## Connect a board
 
 ```sh
@@ -835,6 +870,5 @@ whole catalog and the probe.
    This test opens a real MEM-AP connection. It never flashes the board.
 
 The [docking tests](../crates/verlet-desktop/src/docking.rs) exercise panel
-grouping, splitting, resizing and workspace storage. Floating windows,
-individual dockable charts, flashing
-and core control remain separate work.
+grouping, splitting, resizing and workspace storage. Floating windows and
+individual dockable charts remain separate work.

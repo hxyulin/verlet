@@ -196,6 +196,22 @@ To inspect a union, name the member explicitly, for example
 when the active member or initialization state is unknown.
 See [ELF and DWARF discovery](elf.md) for the Rust API and limits.
 
+## Flash and inspect a board
+
+Build from this checkout. The published alpha predates these commands.
+You can review a flash plan without a probe or an attached board.
+
+```sh
+verlet board flash --chip STM32H723VG --elf firmware.elf --dry-run
+```
+
+Check the sectors, boot address and warnings against your board's flash
+layout. [Board control](board-control.md) covers verify, flash, reset and run.
+[Debug inspection](debug-inspection.md) covers memory, peripheral registers,
+fault status and call stacks. Both use a free SWD probe. Close the owning
+desktop tab or detach the owning service session before using it.
+You can also use [Connect → Board tools](desktop.md#board-tools).
+
 ## Read and watch a board
 
 **MEM-AP is the default.** It opens the Arm memory port. Opting into

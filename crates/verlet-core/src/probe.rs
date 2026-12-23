@@ -21,6 +21,7 @@ use crate::{
     SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
+pub mod board;
 mod can;
 pub(crate) use can::CanStreams;
 mod diagnostics;
@@ -33,6 +34,7 @@ pub use crate::Identity;
 pub(crate) use identity::BootCheck;
 use identity::Monitor;
 pub use identity::{FirmwareIdentity, FirmwareStatus, Health};
+pub mod inspection;
 mod link;
 mod mailbox;
 pub(crate) use mailbox::Port as SdkPort;
@@ -53,6 +55,15 @@ pub(crate) trait Memory {
     /// Issue and flush exactly one scalar store. Never widen it or retry it.
     fn write(&mut self, _address: u64, _value: &Value) -> Result<(), SourceError> {
         Err(SourceError::Failed("memory writes unavailable".into()))
+    }
+
+    /// Read one byte or halfword without touching its neighbors.
+    fn read_narrow(
+        &mut self,
+        _address: u64,
+        _width: inspection::RegisterWidth,
+    ) -> Result<u32, SourceError> {
+        Err(SourceError::Failed("narrow reads unavailable".into()))
     }
 
     fn read_word(&mut self, address: u64) -> Result<u32, SourceError> {
@@ -217,6 +228,16 @@ impl From<NonZeroU32> for SwdSpeed {
 }
 
 impl SwdSpeed {
+    /// CMSIS-DAP encodes its maximum clock as a 32-bit frequency in Hz.
+    fn check(self) -> Result<(), Error> {
+        match self {
+            Self::Khz(khz) if khz.get().checked_mul(1000).is_none() => Err(Error::InvalidMetadata(
+                "SWD speed exceeds a 32-bit frequency",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn configure(
         self,
         mut set: impl FnMut(u32) -> Result<u32, DebugProbeError>,
@@ -398,7 +419,9 @@ impl ProbeSelector {
             .collect()
     }
 
+    /// Open the interface under a lease that the caller already holds.
     fn open(&self) -> Result<Probe, Error> {
+        link::exclude_processes(self)?;
         let probes = Lister::new().list_all();
         let mut matches = probes.iter().filter(|info| self.0.matches_probe(info));
         let info = matches
@@ -848,14 +871,7 @@ impl ProbeLayout {
             }
         };
         let speed_khz = speed_khz.into();
-        // CMSIS-DAP encodes its maximum clock as a 32-bit frequency in Hz.
-        if let SwdSpeed::Khz(khz) = speed_khz
-            && khz.get().checked_mul(1000).is_none()
-        {
-            return Err(Error::InvalidMetadata(
-                "SWD speed exceeds a 32-bit frequency",
-            ));
-        }
+        speed_khz.check()?;
         let lease = link::Lease::reserve(selector)?;
         check()?;
         let mut probe = open()?;

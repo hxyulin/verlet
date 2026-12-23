@@ -22,6 +22,42 @@ cargo run --features mock -- --mock-profile docs/examples/mock/rig.toml read pac
 selects the built-in demos. In the desktop, choose **+ → Mock profile…**.
 **Open…** treats a TOML file as a workspace, so it does not load profiles.
 
+## Try board tools without a probe
+
+Build with the `mock` feature. Open **+ → Mock board** in the desktop,
+or choose **Mock board** in the empty window. This opens the tools without
+scanning USB. **Connect → Board tools → Mock board** also opens a fresh
+simulation and discards the previous probe selection.
+
+The STM32H723VG starts in a HardFault handler. Choose **Backtrace → Review →
+Backtrace** to follow the saved exception frame to a division by zero in
+`unwind.c`. **Read memory** starts at the stack pointer. **Read register**
+starts at `USART1.CR1`. Unspecified RAM and peripheral registers read as zero.
+The board models flash and debug registers. It does not execute instructions,
+model peripheral side effects or drive a watch session.
+
+Use **Back** to keep the same board between actions. **Reset & halt** clears
+the fault and stops at the reset vector. **Run** releases the core. **Open
+ELF** selects another build for comparison or programming. Flashing erases
+the planned sectors in memory. **Reload fault** restores the bundled image
+and fault. Closing the dialog discards the board.
+
+Each CLI command starts with a fresh copy. A profile with
+`target.chip = "STM32H723VG"` can replace `--mock` here. The profile selects
+the chip only. Its signal generators do not populate debug memory.
+Do not pass a probe or SWD options. JSON results include `"mock": true`.
+
+```sh
+verlet --mock inspect fault
+verlet --mock inspect backtrace --halt --json
+verlet --mock inspect register USART1.CR1
+verlet --mock inspect memory 0x24000fc8 56
+verlet --mock board reset-halt --yes
+verlet --mock board flash --dry-run
+verlet --mock board flash --yes --halt
+verlet --mock board verify
+```
+
 ## Write a profile
 
 ```toml

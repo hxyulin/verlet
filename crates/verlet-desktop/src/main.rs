@@ -632,7 +632,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = None;
     let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
     let target = model.clone();
+    let closing = model.clone();
+    let quitting = model.clone();
     let app = Application::new()
+        .close_requested(move |_, cx| {
+            closing
+                .borrow()
+                .as_ref()
+                .map_or(rxui::CloseResponse::Close, |root| {
+                    root.read(cx).board_close_response()
+                })
+        })
+        .quit_requested(move |cx| {
+            quitting
+                .borrow()
+                .as_ref()
+                .map_or(rxui::CloseResponse::Close, |root| {
+                    root.read(cx).board_close_response()
+                })
+        })
         .themes(view::themes())
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {

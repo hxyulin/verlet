@@ -43,7 +43,7 @@ pub use layout::{Encoding, FieldInfo, Inspection, ResolvedLeaf, TypeInfo};
 pub use names::{Language, Names, escaped};
 pub use tags::{Alternative, Guard, TAG, Tag};
 
-const MAX_FILE: u64 = 256 << 20;
+pub(crate) const MAX_FILE: u64 = 256 << 20;
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_NAME: usize = 16_384;
 const MAX_DEPTH: usize = 128;

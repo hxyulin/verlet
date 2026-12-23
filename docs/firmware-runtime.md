@@ -876,8 +876,8 @@ changes the device descriptor the vision PC sees. Check that adding the vendor i
 
 ### The updater
 
-- Verlet takes no part in an update. It has no flash, reset or bootloader
-  message, and the first protocol version reserves none.
+- The runtime protocol has no flash, reset or bootloader message.
+  [Board control](board-control.md) programs flash over a separate SWD probe.
 - A bootloader must enumerate and recover with no application and no
   Verlet catalog. It owns its own USB descriptors.
 - `embassy-usb` 0.6.0 ships a DFU class with a runtime mode and a

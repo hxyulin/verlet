@@ -1,4 +1,5 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
+mod tools;
 use super::{C, Desk, Ui, dialog_header, grow, heading, line, mono, quiet, small, spacer, toggle};
 use crate::hardware::{Action, ConnectionPage, Setup};
 use rxui::{
@@ -163,7 +164,7 @@ impl Setup {
         )
     }
 
-    fn connection(&self, cx: Ui<'_, '_>) -> Element {
+    fn probe_fields(&self, cx: Ui<'_, '_>) -> Element {
         let probes = select_keyed(cx, "probe-list")
             .accessibility_label("Probe")
             .options(
@@ -213,7 +214,7 @@ impl Setup {
                         .unwrap_or_default();
                 }
             }));
-        let mut body = column()
+        column()
             .gap(8.)
             .fill_width()
             .child(
@@ -247,21 +248,29 @@ impl Setup {
                         )
                     }))
                     .child(speeds.width(118.))
-                    .child(
-                        toggle("MEM-AP", self.mode == AttachMode::MemAp)
-                            .key("mem-ap")
-                            .on_click(cx.listener(|app, _, _| {
-                                app.setup.as_mut().unwrap().mode = AttachMode::MemAp
-                            })),
-                    )
-                    .child(
-                        toggle("Debug", self.mode == AttachMode::Debug)
-                            .key("debug-mode")
-                            .on_click(cx.listener(|app, _, _| {
-                                app.setup.as_mut().unwrap().mode = AttachMode::Debug
-                            })),
-                    ),
-            );
+                    .children((self.page != ConnectionPage::Tools).then(|| {
+                        line()
+                            .gap(4.)
+                            .child(
+                                toggle("MEM-AP", self.mode == AttachMode::MemAp)
+                                    .key("mem-ap")
+                                    .on_click(cx.listener(|app, _, _| {
+                                        app.setup.as_mut().unwrap().mode = AttachMode::MemAp
+                                    })),
+                            )
+                            .child(
+                                toggle("Debug", self.mode == AttachMode::Debug)
+                                    .key("debug-mode")
+                                    .on_click(cx.listener(|app, _, _| {
+                                        app.setup.as_mut().unwrap().mode = AttachMode::Debug
+                                    })),
+                            )
+                    })),
+            )
+    }
+
+    fn connection(&self, cx: Ui<'_, '_>) -> Element {
+        let mut body = self.probe_fields(cx);
         let mut ownership = line().gap(6.).fill_width().child(
             toggle("Use the Verlet service", self.service)
                 .key("use-service")
@@ -621,7 +630,12 @@ impl Setup {
         } else {
             ConnectionPage::Swd
         };
-        let title = if choose_transport {
+        if page == ConnectionPage::Tools && !self.tools.editing() {
+            return self.board_dialog(cx);
+        }
+        let title = if self.tools.simulated() {
+            "Mock board"
+        } else if choose_transport {
             "Connect"
         } else if self.rebind.is_some() {
             "Rebind signal"
@@ -631,11 +645,16 @@ impl Setup {
             "Connect probe"
         };
         let mut header = dialog_header().child(heading(title));
-        if choose_transport && self.busy.is_none() && self.picker.is_none() {
+        if choose_transport
+            && !self.tools.simulated()
+            && self.busy.is_none()
+            && self.picker.is_none()
+        {
             for (name, key, choice) in [
                 ("SWD", "transport-swd", ConnectionPage::Swd),
                 ("Serial", "transport-serial", ConnectionPage::Serial),
                 ("Join session", "transport-join", ConnectionPage::Join),
+                ("Board tools", "transport-tools", ConnectionPage::Tools),
             ] {
                 header = header.child(toggle(name, page == choice).key(key).on_click(cx.listener(
                     move |app, _, cx| {
@@ -658,6 +677,11 @@ impl Setup {
         );
         if self.busy.is_some() || self.picker.is_some() {
             content = content.child(small("Opening…"));
+        } else if page == ConnectionPage::Tools {
+            if !self.tools.simulated() {
+                content = content.child(self.probe_fields(cx));
+            }
+            content = content.child(self.tools_form(cx));
         } else if page == ConnectionPage::Join {
             content = content.child(self.session_form(cx));
         } else if page == ConnectionPage::Serial {

@@ -350,3 +350,52 @@ fn malformed_descriptions_are_rejected() {
     assert!(invalid(nested.map(|()| h723())).contains("too deep"));
     assert!(invalid(expand("not json").map(|()| h723())).contains("invalid chip description"));
 }
+
+#[test]
+fn a_path_locates_one_register_element() {
+    let d = h723();
+    let address = |instance: &str, path: &str| {
+        let p = d.peripheral(instance).unwrap();
+        d.locate(p, path).map(|(_, address)| address - p.address)
+    };
+    assert_eq!(address("GPIOA", "moder"), Ok(0));
+    assert_eq!(address("GPIOA", "AFR[1]"), Ok(0x24));
+    assert_eq!(address("DMA1", "ST[2].CR"), Ok(0x10 + 2 * 24));
+    for (instance, path) in [
+        ("GPIOA", "AFR"),
+        ("GPIOA", "AFR[2]"),
+        ("GPIOA", "MODER[0]"),
+        ("DMA1", "ST.CR"),
+        ("DMA1", "ST.CR[2]"),
+    ] {
+        let error = address(instance, path).unwrap_err();
+        assert_eq!(error.code(), "register_index", "{path}");
+    }
+    for path in ["AFR[", "AFR[x]", "NOPE"] {
+        assert_eq!(
+            address("GPIOA", path).unwrap_err().code(),
+            "unknown_register"
+        );
+    }
+}
+
+#[test]
+fn a_register_value_splits_into_named_fields() {
+    let d = h723();
+    let gpio = d.peripheral("GPIOA").unwrap();
+    let (moder, _) = d.locate(gpio, "MODER").unwrap();
+    let fields = d.decode(gpio, &moder, 0xa000_0001).unwrap();
+    assert_eq!(fields.len(), 16);
+    assert_eq!((fields[0].value, fields[0].ranges[0]), (1, (0, 1)));
+    assert_eq!(fields[0].variant.as_deref(), Some("OUTPUT"));
+    assert_eq!((fields[15].value, fields[15].ranges[0]), (2, (30, 31)));
+    // Every layout of the part must decode, including split fields.
+    for p in d.peripherals() {
+        for r in d.registers(p).unwrap() {
+            for f in d.decode(p, &r, u64::MAX >> (64 - r.bits)).unwrap() {
+                let width: u32 = f.ranges.iter().map(|(low, high)| high - low + 1).sum();
+                assert_eq!(f.value, u64::MAX >> (64 - width), "{} {}", p.name, r.name);
+            }
+        }
+    }
+}

@@ -2,11 +2,13 @@
 
 #[cfg(test)]
 use verlet_core::demo;
+mod board;
 mod can;
 mod capture;
 mod console;
 mod desktop;
 mod hardware;
+mod inspect;
 mod mcp;
 #[cfg(any(feature = "mock", test))]
 mod mock;
@@ -56,7 +58,7 @@ struct Cli {
     /// Serial baud rate (default 115200 for console, 921600 for runtime)
     #[arg(long, global = true, value_name = "RATE", value_parser = parse_baud)]
     baud: Option<u32>,
-    /// Use the built-in sim-1 demo or attach the pi-demo controller
+    /// Use a built-in demo, or a simulated STM32H723VG for board and inspect
     #[cfg(any(feature = "mock", test))]
     #[arg(long, global = true)]
     mock: bool,
@@ -98,6 +100,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Flash, verify, reset, halt or run a board through a free probe
+    #[command(subcommand)]
+    Board(board::Command),
+    /// Read registers, memory, faults or a stack trace through a free probe
+    #[command(subcommand)]
+    Inspect(inspect::Command),
     /// Browse a chip's peripherals, pin routes and register layouts offline
     Peripherals(peripherals::Peripherals),
     /// List probe selectors without attaching to a target
@@ -561,6 +569,12 @@ pub fn run_cli() -> ExitCode {
         Err(error) => error.exit(),
     };
 
+    #[cfg(any(feature = "mock", test))]
+    if cli.mocked() && matches!(cli.command, Command::Board(_) | Command::Inspect(_)) {
+        let result = mock::board_output(&cli, structured, &mut io::stdout().lock());
+        return finish(result, structured, &mut io::stderr().lock());
+    }
+
     // The MCP transport owns stdout on its own worker. The service prints
     // nothing itself, and a lock held here would block any worker that does.
     let result = if matches!(cli.command, Command::Mcp { .. } | Command::Daemon { .. }) {
@@ -590,6 +604,14 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Rtt(_) | Command::Attach { rtt: true, .. }
     ) {
         return console::rtt(cli, out);
+    }
+    if let Command::Board(command) = &cli.command {
+        board::run(cli, command, out)?;
+        return Ok(out.flush()?);
+    }
+    if let Command::Inspect(command) = &cli.command {
+        inspect::run(cli, command, out)?;
+        return Ok(out.flush()?);
     }
     // A chip description is local data. Answer before any device, port or
     // service code can run.
@@ -1065,6 +1087,8 @@ fn run_live(
         Command::Write { .. }
         | Command::WriteRam { .. }
         | Command::Probes { .. }
+        | Command::Board(_)
+        | Command::Inspect(_)
         | Command::Peripherals(_)
         | Command::Symbols { .. } => {
             return Err(CliError::Arguments("probe discovery requires no session"));

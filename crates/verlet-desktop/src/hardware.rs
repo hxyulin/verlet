@@ -14,6 +14,7 @@ use verlet_core::{
 pub const DEFAULT_POLL_HZ: u32 = 50;
 
 pub mod browser;
+pub mod tools;
 use crate::charts::{ChartId, SignalId, Source};
 pub struct Image {
     pub path: PathBuf,
@@ -92,9 +93,11 @@ pub enum ConnectionPage {
     Swd,
     Serial,
     Join,
+    Tools,
 }
 
 pub struct Setup {
+    pub tools: tools::Tools,
     pub rtt: bool,
     pub rtt_address: String,
     pub page: ConnectionPage,
@@ -138,6 +141,7 @@ impl Default for Setup {
             rtt: false,
             rtt_address: String::new(),
             page: ConnectionPage::Swd,
+            tools: Default::default(),
             serial_console: false,
             port: String::new(),
             runtime_baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
@@ -818,6 +822,9 @@ impl Desk {
     }
 
     pub fn dismiss_picker(&mut self) {
+        if self.board_operation_running() {
+            return;
+        }
         if let Some(mut setup) = self.setup.take()
             && let Some(sid) = setup.session
             && let Some(tab) = self.tabs.get_mut(self.current)

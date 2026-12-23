@@ -6,11 +6,15 @@ use std::num::NonZeroU32;
 use clap::Args;
 use serde_json::json;
 use verlet_core::elf::ElfIndex;
+use verlet_core::probe::board::Endpoint;
 use verlet_core::probe::{AttachMode, MemorySignal, ProbeMemory, ProbeSelector, SwdSpeed};
 use verlet_core::{CheckedWrite, MemoryRead, MemoryType, Runtime, ScalarType};
 
 use super::symbols::{Origin, Origins};
 use super::{Cli, CliError, Command, capabilities, output, path, run_managed};
+
+pub(super) const INSPECT_OPTIONS: &str =
+    "inspect takes --chip, --probe, --speed-khz and --elf only";
 
 #[derive(Debug, Args)]
 pub(super) struct Hardware {
@@ -160,6 +164,30 @@ impl Hardware {
         Ok((self.chip.as_deref(), image))
     }
 
+    /// Board commands choose their own attachment and take no signals.
+    pub(super) fn board(&self) -> Result<super::board::Options<'_>, CliError> {
+        if self.attach.is_some()
+            || !self.signals.is_empty()
+            || !self.memory.is_empty()
+            || !self.view.is_empty()
+            || !(self.elf.is_empty() || self.elf.sdk())
+        {
+            return Err(CliError::Arguments(
+                "board commands take --chip, --probe, --speed-khz and --elf only",
+            ));
+        }
+        Ok(super::board::Options {
+            chip: self
+                .chip
+                .as_deref()
+                .ok_or(CliError::Arguments("board commands need an exact --chip"))?,
+            endpoint: self.probe.clone().map(|probe| {
+                Endpoint::Swd(probe, self.speed_khz.map(SwdSpeed::Khz).unwrap_or_default())
+            }),
+            image: self.elf.console_image()?,
+        })
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.chip.is_none() && self.empty_except_chip()
     }
@@ -175,6 +203,60 @@ impl Hardware {
             && self.signals.is_empty()
             && self.memory.is_empty()
             && self.view.is_empty()
+    }
+}
+
+impl Cli {
+    pub(super) fn board_options(&self) -> Result<super::board::Options<'_>, CliError> {
+        let hw = &self.hardware;
+        #[cfg(any(feature = "mock", test))]
+        if self.mocked() {
+            use verlet_core::probe::board::MockBoard;
+            if !hw.no_probe_options() || hw.chip.is_some() {
+                return Err(CliError::Arguments(
+                    "a mock board cannot use --chip or probe options",
+                ));
+            }
+            if self.mock_profile.is_some()
+                && !super::mock::local(self)?
+                    .open()?
+                    .chip()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(MockBoard::CHIP))
+            {
+                return Err(CliError::Arguments(
+                    "mock board tools require an STM32H723VG profile",
+                ));
+            }
+            let needs_elf = matches!(
+                self.command,
+                Command::Board(
+                    super::board::Command::Flash { .. } | super::board::Command::Verify { .. }
+                ) | Command::Inspect(super::inspect::Command::Backtrace { .. })
+            );
+            return Ok(super::board::Options {
+                chip: MockBoard::CHIP,
+                endpoint: Some(Endpoint::Mock(MockBoard::new()?)),
+                image: hw
+                    .elf
+                    .console_image()?
+                    .or_else(|| needs_elf.then(|| MockBoard::ELF.to_vec())),
+            });
+        }
+        if !matches!(self.command, Command::Inspect(_)) {
+            return hw.board();
+        }
+        if hw.attach.is_some() {
+            return Err(CliError::Arguments(
+                "inspect always uses mem-ap, because a debug attach clears breakpoints and fault evidence",
+            ));
+        }
+        hw.board().map_err(|error| match error {
+            CliError::Arguments(_) if hw.chip.is_none() => {
+                CliError::Arguments("inspect needs an exact --chip")
+            }
+            CliError::Arguments(_) => CliError::Arguments(INSPECT_OPTIONS),
+            other => other,
+        })
     }
 }
 
@@ -589,6 +671,8 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Console(_)
         | Command::Trace(_)
         | Command::Probes { .. }
+        | Command::Board(_)
+        | Command::Inspect(_)
         | Command::Peripherals(_)
         | Command::Symbols { .. }
         | Command::Detach { .. }

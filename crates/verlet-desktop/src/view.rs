@@ -348,6 +348,13 @@ impl Desk {
                     })),
             )
             .child(
+                quiet("Mock board")
+                    .key("new-mock-board")
+                    .text_align(TextAlign::Left)
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx))),
+            )
+            .child(
                 quiet("Mock profile…")
                     .key("new-profile")
                     .accessibility_label("Open a mock profile")

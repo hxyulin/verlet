@@ -40,8 +40,12 @@ The probe driver reserves the selected interface before opening it. Call
 `ProbeTarget::open` to share that owner. A second `ProbeTarget::attach` on the
 same selector fails while it is busy. Runtime clients share either kind of
 attachment by opening its session ID. The managed probe worker holds the
-reservation until it has released the interface. Flashing and core control will need exclusive access through
-that owner. Leave active captures running if the request cannot be granted.
+reservation until it has released the interface. [Board control](board-control.md)
+and [debug inspection](debug-inspection.md) acquire the same reservation
+for a single operation. They report `probe_busy` while a session owns it.
+This includes other Verlet processes running as the same user with the
+new probe lock. Stop older versions and other debuggers separately.
+After changing firmware, open a fresh session and rediscover its catalog.
 
 ## What crosses the boundary
 

@@ -179,7 +179,9 @@ Clients consume the same schema and samples whether they come from hardware or a
 Start with built-in support for a simulated device, probes and serial ports.
 The [probe-rs driver](probe-rs.md) owns the probe and reads declared RAM
 addresses. [ELF and DWARF discovery](elf.md) resolves typed memory reads on
-the host. Defer core control and the external plugin API.
+the host. [Board control](board-control.md) and [inspection](debug-inspection.md)
+take a short exclusive lease on a free probe. A live session never hands
+its probe to those operations. The external plugin API remains future work.
 
 ## First milestone
 

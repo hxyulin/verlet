@@ -127,13 +127,18 @@ the fake core. The probe still configures the debug port and access port.
 Switching to the MEM-AP after calling `Probe::attach` is too late. The
 session has already cleared breakpoints and will do so again on drop.
 The direct path gives up the high-level core, flashing and RTT APIs.
+[Board tools](desktop.md#board-tools) take a separate, exclusive lease.
+Flash programming opens a full probe-rs session. Verification, core
+control and [inspection](debug-inspection.md) use MEM-AP directly.
+Control and capture can write debug registers. These operations never
+run as part of a live watch.
 The [RTT console](guide.md#read-an-rtt-console) uses probe-rs memory
 transfers directly. Consuming an [RTT up channel][rtt] writes its read
 offset into RAM, so the attachment must opt in. See the
 [worker and ring checks](firmware-runtime.md#rtt-on-the-probe-verlet-already-owns).
 
-If a later operation requires a full `probe_rs::Session`, an opt-in
-breakpoint policy is feasible. Keep automatic cleanup as the upstream
+For full `probe_rs::Session` attachments, a future opt-in breakpoint
+policy is feasible. Keep automatic cleanup as the upstream
 default. Store the policy when constructing the session so it applies on
 every exit, including failed setup. Skip only the two automatic clears.
 Keep device shutdown hooks and explicit breakpoint operations intact.
@@ -319,7 +324,7 @@ after in-flight work, even if sessions or watches still exist.
 
 - Trace open, one read, repeated polls, failed setup and close. Reject any
   core halt, step, reset, breakpoint change or target-memory write in the
-  MEM-AP path. Test busy probes and inaccessible RAM without escalation.
+  MEM-AP watch path. Test busy probes and inaccessible RAM without escalation.
 - Attach two readers, drop one and confirm the transfer count stays at one
   per deadline. Rejoin, unplug during a read and check both clients' terminal
   errors.

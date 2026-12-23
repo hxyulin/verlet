@@ -4,7 +4,7 @@
 
 [package]
 name = "verlet"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -31,6 +31,6 @@ link = ["verlet-core/link"]
 serial = ["link", "verlet-core/serial"]
 
 [dependencies]
-verlet-cli = { version = "=0.1.0-alpha", path = "../verlet-cli", optional = true }
-verlet-core = { version = "=0.1.0-alpha", path = "../verlet-core" }
-verlet-firmware = { version = "=0.1.0-alpha", path = "../verlet-firmware" }
+verlet-cli = { version = "=0.1.0-alpha.2", path = "../verlet-cli", optional = true }
+verlet-core = { version = "=0.1.0-alpha.2", path = "../verlet-core" }
+verlet-firmware = { version = "=0.1.0-alpha.2", path = "../verlet-firmware" }

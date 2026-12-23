@@ -15,7 +15,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -23,16 +23,16 @@ repository = "https://github.com/hxyulin/verlet"
 publish = ["crates-io"]
 
 [workspace.dependencies]
-verlet-can = { path = "crates/verlet-can", version = "=0.1.0-alpha" }
-verlet-chip = { path = "crates/verlet-chip", version = "=0.1.0-alpha" }
-verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha" }
-verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha" }
-verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha" }
-verlet-inspect = { path = "crates/verlet-inspect", version = "=0.1.0-alpha" }
-verlet-ui = { path = "crates/verlet-ui", version = "=0.1.0-alpha" }
-verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha" }
-verlet-trace = { path = "crates/verlet-trace", version = "=0.1.0-alpha" }
-verlet-wire = { path = "crates/verlet-wire", version = "=0.1.0-alpha" }
+verlet-can = { path = "crates/verlet-can", version = "=0.1.0-alpha.2" }
+verlet-chip = { path = "crates/verlet-chip", version = "=0.1.0-alpha.2" }
+verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha.2" }
+verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha.2" }
+verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha.2" }
+verlet-inspect = { path = "crates/verlet-inspect", version = "=0.1.0-alpha.2" }
+verlet-ui = { path = "crates/verlet-ui", version = "=0.1.0-alpha.2" }
+verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha.2" }
+verlet-trace = { path = "crates/verlet-trace", version = "=0.1.0-alpha.2" }
+verlet-wire = { path = "crates/verlet-wire", version = "=0.1.0-alpha.2" }
 
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }

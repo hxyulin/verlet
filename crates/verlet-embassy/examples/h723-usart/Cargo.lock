@@ -969,7 +969,7 @@ checksum = "77439c1b53d2303b20d9459b1ade71a83c716e3f9c34f3228c00e6f185d6c002"
 
 [[package]]
 name = "verlet-embassy"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "critical-section",
  "embassy-futures",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-embassy-macros"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -992,11 +992,11 @@ dependencies = [
 
 [[package]]
 name = "verlet-firmware"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "verlet-trace"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "void"

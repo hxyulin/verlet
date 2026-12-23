@@ -5260,7 +5260,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "verlet-can"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "sha2",
@@ -5270,7 +5270,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-chip"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -5279,7 +5279,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-cli"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "critical-section",
@@ -5306,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-core"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "addr2line",
  "command-group",
@@ -5329,7 +5329,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-daemon"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "ctrlc",
@@ -5348,7 +5348,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-desktop"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "critical-section",
  "flate2",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-embassy"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "critical-section",
  "embassy-executor",
@@ -5399,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-embassy-macros"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5408,7 +5408,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-firmware"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "object 0.40.0",
  "serde_json",
@@ -5417,7 +5417,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-inspect"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "rustix 1.1.6",
@@ -5432,7 +5432,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-recording"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "mcap",
  "prost",
@@ -5446,11 +5446,11 @@ dependencies = [
 
 [[package]]
 name = "verlet-trace"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "verlet-ui"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "indexmap",
  "pollster 0.4.0",
@@ -5466,7 +5466,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-web"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "pollster 0.4.0",
  "prost",
@@ -5481,7 +5481,7 @@ dependencies = [
 
 [[package]]
 name = "verlet-wire"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"
 dependencies = [
  "prost",
  "prost-build",

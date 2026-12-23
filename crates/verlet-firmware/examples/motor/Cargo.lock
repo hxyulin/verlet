@@ -11,4 +11,4 @@ dependencies = [
 
 [[package]]
 name = "verlet-firmware"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.2"

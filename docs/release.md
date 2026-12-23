@@ -1,6 +1,7 @@
 # Alpha releases
 
-The `0.1.0-alpha` host tools ship together in one ZIP per platform.
+The next local candidate is `0.1.0-alpha.2`. The published `0.1.0-alpha`
+remains available. The host tools ship together in one ZIP per platform.
 Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
@@ -32,6 +33,29 @@ and checks its pinned SHA-256 digest before use.
 Find the downloads in `target/dist`. If the [site icon](assets/verlet.svg)
 changes, run `uv run .github/scripts/icons.py` and commit the regenerated
 assets in `crates/verlet-desktop/icons`.
+
+## Before beta
+
+Keep the next build on the 0.1.0 alpha line while checking these workflows.
+
+- Exercise the [board control checklist](board-control.md#hardware-testing-backlog)
+  on a physical board. Use a single binary and a multi-board project. Check
+  review cancellation, digest mismatch, flash, verify, reset and reconnect.
+  Restore matching watches and make changed types and missing inputs visible.
+- Record while a desktop, CLI and MCP share a session. Apply a parameter,
+  refuse a stale edit, stop recording and compare the replay. Check a
+  disconnect during capture and confirm a failed file is reported.
+- Open a saved workspace and MCAP from alpha.2. Check docks, long signal
+  names, keyboard tuning, charts and trial comparisons at 960 × 660.
+- Download and verify the alpha archives on each supported platform.
+  Start the packaged desktop from the OS launcher, build a trusted project,
+  test the CLI install action where available and check update discovery.
+- Resolve any bug that can select the wrong device, flash unreviewed bytes
+  or lose a recording. Extend the workflow's version check before a beta.
+
+Damiao adapter transmission remains experimental. A USB transfer alone
+does not establish delivery on CAN. Keep physical reverse transmission
+and the separate UART bench check in the hardware backlog.
 
 ## Rehearse locally
 

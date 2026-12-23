@@ -305,7 +305,7 @@ cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" read motor.kp --json
 cargo run -- --elf "$ELF" --chip "$CHIP" --probe "$PROBE" watch motor.speed --rate 50 --count 10 --jsonl
 ```
 
-In the desktop connection dialog choose **Load N SDK signals**. The live
+In the desktop connection dialog choose **Connect**. The live
 catalog starts with only the published operations and no active watches.
 `motor.kp` appears read-only in the Browser. Its declaration includes
 `write`, but the mirror publishes only `read`. The speed mirror also allows

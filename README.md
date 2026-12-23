@@ -99,9 +99,10 @@ cargo run --locked -- --elf crates/verlet-core/tests/fixtures/elf/app.elf symbol
 ```
 
 Run `cargo run --locked -p verlet-desktop` and choose
-[Connect](docs/desktop.md#connect-a-board). Select a field from the running
-build's ELF or enter a typed RAM address. **+ Add** plots another signal
-through the same connection. The [CLI](docs/guide.md#read-and-watch-a-board)
+[Connect](docs/desktop.md#connect-a-board). Verlet assumes you trust the
+hardware and firmware. Open the ELF you flashed. In **Browser → Symbols**,
+check a field and choose **Watch** or **Plot**. You can also enter a typed
+RAM address. The [CLI](docs/guide.md#read-and-watch-a-board)
 and desktop default to MEM-AP with automatic SWD clock selection.
 
 We tested live reads and recording on an STM32H723VG with a J-Link OB.
@@ -144,7 +145,7 @@ checkout for either mode. The published alpha predates serial support.
 | Save a tuning baseline, compare values and restore selected changes | [Parameter sets](docs/parameter-sets.md) |
 | Publish signals and tune parameters from Rust firmware | [Firmware SDK](docs/firmware-sdk.md) |
 | Profile Embassy tasks and replay execution events | [Executor hooks](crates/verlet-embassy/README.md#task-profiling) · [Capture over serial](docs/guide.md#capture-an-embassy-task-trace) · [Task timelines](docs/task-timeline.md) |
-| Inspect a transition or joint pose | [States](docs/states.md) · [Model](docs/model.md) |
+| Inspect a transition or joint pose | [States](docs/states.md) · [Experimental model](docs/model.md) |
 | Share a session between Rust clients | [Rust examples](docs/guide.md#mock-a-target-in-rust) · [Runtime](docs/runtime.md) |
 
 See the [design index](docs/guide.md#design-and-reference) for the architecture,

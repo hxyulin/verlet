@@ -6,6 +6,10 @@ Use **+ → Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a re
 the same files as launch arguments. Opening a file never connects to a
 board or applies a parameter change.
 
+Verlet assumes you trust the hardware and firmware. The build ID check
+helps catch a different problem. If the ELF and running build differ,
+the same address can refer to a different variable or type.
+
 Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
 The standalone macOS and Windows apps bundle the matching command.
 
@@ -91,29 +95,27 @@ For a new SWD connection, follow these steps.
    [MEM-AP attachment](probe-rs.md) avoids initializing core debugging.
    **Debug** may halt cores and clear breakpoints. Its warning stays visible
    when the options are collapsed. Verlet never switches modes on its own.
-3. Choose **Open ELF…**. Expand a root or press Enter in the search box
-   to [find fields](hardware-workspaces.md#symbol-browser). Check the
-   physical member, type and address. Selecting a union arm chooses an
-   interpretation of its bytes. Guarded enum payloads are unavailable.
-   Alternatively, choose **Address** and enter a typed decimal or hex RAM
-   address. Use the [CLI](guide.md#read-and-watch-a-board) for pointer chains.
-4. Check one or more leaves. Review their IDs, units and poll rates.
-   **Watch** adds table rows. **Plot** also places traces. For a manual
-   address use **Connect & plot**. Verlet checks the reads before attachment.
-   **Firmware unverified** means the board has supplied no build identity.
+3. Optionally choose **Open ELF…** or **Build…**. Choose **Connect**.
+   The session opens without watches. With an [SDK image](firmware-sdk.md#find-signals-from-the-host),
+   the Browser lists its declared signals and parameters. Without an ELF,
+   you can use board tools or add a raw address.
+4. **No build ID** means Verlet cannot match this ELF to the running
+   firmware. Use the ELF you flashed. **No ELF** means no image is open.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
    and the last heartbeat check. Use **Sets** in Tuning to
    [save, compare and restore tuning values](parameter-sets.md).
-5. Choose **Symbols** in the Browser on a live probe tab to add more fields or an address.
-   **Review selection** lists all checked fields, including filtered ones.
-   Existing plots and recordings continue through the same connection.
+5. For other fields, choose **Symbols** in the Browser. Expand a root or
+   press Enter in the search box to [find fields](hardware-workspaces.md#symbol-browser).
+   Check the physical member, type and address. Selecting a union arm chooses
+   an interpretation of its bytes. **Watch** adds all checked fields,
+   including filtered ones. **Plot** also places traces. Choose **Options…**
+   to change names, units, rates or chart placement before adding them.
+   Use **Raw address…** for a typed RAM address and the
+   [CLI](guide.md#read-and-watch-a-board) for pointer chains.
    **Record** snapshots the current watches, so start a new recording to
    include later additions. Recordings preserve the address and type, plus
    the ELF fingerprint and physical path for selected fields.
 
-For [SDK firmware](firmware-sdk.md#find-signals-from-the-host), choose
-**Load N SDK signals** to connect with the declared IDs, units and roles.
-Choose **Browse symbols** to inspect other fields in the same ELF.
 The inspector identifies [direct fields and mirrors](signal-declarations.md)
 alongside the address. Open the matching ELF with full debug information.
 Unavailable direct fields leave the other signals usable.
@@ -216,8 +218,8 @@ lists those instances first and opens their metrics.
 Searching for a pin, an instance or a register finds chip resources next to
 signals. Browsing the branch reads nothing from the target.
 
-Declared instances need a session that was connected with **Load N SDK
-signals**. A restored workspace or a raw-symbol session shows the chip
+Declared instances need a session opened with the SDK catalog from the ELF.
+A restored workspace or a raw-symbol session shows the chip
 resources only. Serial sessions and replays have no Peripherals branch.
 
 ## Inspect CAN traffic
@@ -259,11 +261,13 @@ In **Connect → SWD**, enable **RTT** and open the running firmware ELF.
 Verlet uses its `_SEGGER_RTT` symbol. If the symbol is absent, enter the
 control block address in RAM. The [firmware must initialize RTT](guide.md#read-an-rtt-console).
 
-Load the SDK catalog or select fields as usual. The **Console** tab appears
-beside **Watches**. For a plain image without a build identity, choose
-**Console only** to open RTT in the main pane without selecting any signals.
+Choose **Connect**. The **Console** tab appears beside **Watches**.
+An RTT session without signals opens the console in the main pane.
 You can also [join a CLI session](#share-a-probe-with-the-cli) created with
-`verlet attach --rtt`. An existing attachment without RTT needs a reconnect.
+`verlet attach --rtt`. If the Browser shows **RTT console · Off**, the session
+owner can choose **Reconnect…** after stopping any recording. Reconnecting
+restarts the session for all its tabs. Watches resume with fresh history.
+Enable direct RAM edits again if needed. The console waits for **Start**.
 
 1. Select an up channel and **Text**, **Hex** or **defmt**. The desktop
    selects defmt when it finds a format table. On a joined session, choose
@@ -326,7 +330,8 @@ cargo run -p verlet-desktop --features mock
 
 The native window starts with the same [demo target](../crates/verlet-core/src/demo.rs)
 as the CLI and adds `drive.status` for the [States view](states.md) and joint
-angles for the [Model view](model.md). It opens no USB devices. The two plots show fields from one
+angles for the [Model view](model.md), which requires the `experimental-model`
+feature. It opens no USB devices. The two plots show fields from one
 100 Hz telemetry stream. Choose **+ → Demo** to open another independent session.
 
 Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
@@ -347,7 +352,7 @@ RXUI exposes the native controls through AccessKit. In the Symbols tree,
 expand a branch or activate a readable field to toggle its check. Use the
 field's full name and checked state when navigating with assistive software.
 Only mounted rows appear in the tree. Search or scroll to bring more into
-view and look up controls again after filtering. In **Review selection**,
+view and look up controls again after filtering. In **Options…**,
 each ID, unit and rate input names the field it edits.
 
 Focus a chart for its visible trace names, clock and time span. Each trace's

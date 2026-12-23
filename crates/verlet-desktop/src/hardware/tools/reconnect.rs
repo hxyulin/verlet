@@ -148,14 +148,8 @@ impl Reconnect {
             Action::Firmware
         } else if !items.is_empty() {
             Action::Watch
-        } else if board.rtt.is_some()
-            && !board.image.as_ref().is_some_and(|i| i.requires_identity())
-        {
-            Action::Console
         } else {
-            return Err(
-                "No compatible signals or RTT address. Select signals again in SWD.".into(),
-            );
+            Action::Connect
         };
         Ok(Request {
             board,
@@ -196,6 +190,93 @@ impl Reconnect {
 }
 
 impl Desk {
+    pub fn offer_rtt(&mut self) {
+        let Some(tab) = self.tabs.get(self.current) else {
+            return;
+        };
+        let Some(board) = &tab.work.board else { return };
+        if !tab.connected
+            || !tab.work.rtt_off()
+            || self.opening.is_some()
+            || tab.work.session.remote().is_some_and(|r| !r.owner())
+        {
+            return;
+        }
+        self.setup = Some(crate::hardware::Setup {
+            rtt: true,
+            rtt_reconnect: Some(tab.work.id),
+            mode: board.mode,
+            image: board.image.clone(),
+            ..Default::default()
+        });
+    }
+
+    fn rtt_plan(&self) -> Result<(SessionId, Reconnect), String> {
+        let setup = self.setup.as_ref().ok_or("No RTT request")?;
+        let old = setup.rtt_reconnect.ok_or("No RTT request")?;
+        let tab = self
+            .tabs
+            .get(self.current)
+            .filter(|t| t.connected && t.work.id == old && t.work.rtt_off())
+            .ok_or("Session changed. Open RTT again.")?;
+        if self.opening.is_some() || tab.work.session.remote().is_some_and(|r| !r.owner()) {
+            return Err("Only the session owner can reconnect an idle probe.".into());
+        }
+        if self.media.job.as_ref().is_some_and(|j| j.session == old) {
+            return Err("Stop recording before reconnecting.".into());
+        }
+        let mut board = tab.work.board.clone().ok_or("No probe")?;
+        Arc::make_mut(&mut board).rtt = setup.console_address()?;
+        let plan = Reconnect {
+            board,
+            session: tab.work.session.clone(),
+            flashed: None,
+        };
+        // Check the address against the chip before releasing the current session.
+        plan.request()?.layout()?;
+        Ok((old, plan))
+    }
+
+    pub fn reconnect_rtt(&mut self, cx: &mut rxui::Context<'_, Self>) {
+        let (old, plan) = match self.rtt_plan() {
+            Ok(plan) => plan,
+            Err(error) => {
+                if let Some(s) = &mut self.setup {
+                    s.error = Some(error);
+                }
+                return;
+            }
+        };
+        self.setup = None;
+        self.retire_tabs(old, Ok(()));
+        let runtime = self.runtime.clone();
+        self.opening = Some(cx.spawn_blocking(
+            move || {
+                if let Some(remote) = plan.session.remote() {
+                    remote.disconnect()?;
+                } else if let SessionId::Local(id) = old
+                    && !runtime
+                        .detach_and_wait(id, std::time::Duration::from_secs(5))
+                        .map_err(|e| e.to_string())?
+                {
+                    return Err("Timed out waiting for the probe to close.".into());
+                }
+                plan.connect(runtime)
+            },
+            move |app, result, _| {
+                app.opening = None;
+                let fresh = result.map_err(|e| e.to_string()).and_then(|r| r);
+                let new = fresh.as_ref().ok().and_then(|f| f.pending.session().id());
+                app.finish_reconnect(old, fresh);
+                if let Some(tab) = app.tabs.get_mut(app.current)
+                    && Some(tab.work.id) == new
+                {
+                    tab.open_entry(crate::actions::Entry::Console);
+                }
+            },
+        ));
+    }
+
     /// Opens the same probe again for the current tab and every tab that
     /// shared its session. A failure leaves them as they are.
     pub fn reconnect(&mut self, cx: &mut rxui::Context<'_, Self>) {
@@ -371,6 +452,44 @@ mod tests {
                 .visible(Panel::Watches)
         );
         crate::tests::until(&mut desk, |w| w.rows.iter().all(|r| r.live.total > 1));
+    }
+
+    #[test]
+    fn rtt_preflight_keeps_the_probe_until_an_address_is_valid() {
+        let mut desk = attached(currents(), Action::Plot(None), "rtt-preflight-watches");
+        let old = desk.tabs[0].work.id;
+        desk.offer_rtt();
+        assert!(desk.rtt_plan().is_err());
+        desk.setup.as_mut().unwrap().rtt_address = "0x08000000".into();
+        assert!(desk.rtt_plan().is_err());
+        assert!(desk.tabs[0].connected);
+        assert_eq!(desk.tabs[0].work.id, old);
+        desk.setup.as_mut().unwrap().rtt_address = "0x20000000".into();
+        let (sid, reconnect) = desk.rtt_plan().unwrap();
+        assert_eq!(sid, old);
+        assert!(desk.tabs[0].work.board.as_ref().unwrap().rtt.is_none());
+        assert_eq!(reconnect.board.rtt, Some(0x20000000));
+        desk.setup = None;
+        lose(&mut desk);
+        let fresh = open(&desk, &reconnect);
+        desk.finish_reconnect(old, Ok(fresh));
+        assert!(desk.tabs[0].connected);
+        assert_eq!(desk.tabs[0].work.rows.len(), 2);
+        assert_eq!(desk.tabs[0].work.charts.list().len(), 1);
+        assert!(!desk.tabs[0].console.as_ref().unwrap().running());
+        assert!(!desk.tabs[0].work.rtt_off());
+    }
+
+    #[test]
+    fn reconnect_before_the_first_watch_keeps_the_elf() {
+        let mut desk = attached(currents(), Action::Connect, "reconnect-idle");
+        assert!(desk.tabs[0].work.rows.is_empty());
+        let old = lose(&mut desk);
+        let fresh = open(&desk, &Reconnect::for_tab(&desk.tabs[0]).unwrap());
+        desk.finish_reconnect(old, Ok(fresh));
+        assert!(desk.tabs[0].connected);
+        desk.browse_symbols();
+        assert!(desk.tabs[0].symbols.is_some());
     }
 
     #[test]

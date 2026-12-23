@@ -163,7 +163,7 @@ mirror and two checked parameters. The CLI and desktop use one shared
 probe connection for all three kinds of storage. Only a separately validated
 mailbox can add an SDK write operation.
 
-Choose **Load N SDK signals** in the desktop. The inspector shows the source,
+Choose **Connect** in the desktop. The inspector shows the source,
 address and physical path. Recordings label the origin with `sdk_source`
 (`direct` or `mirror`). When reopening a workspace, Verlet checks the SDK
 ID and flags a changed source, unit or interpretation for review. A raw ELF

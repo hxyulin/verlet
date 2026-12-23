@@ -14,7 +14,7 @@ cargo run --locked -p verlet-desktop --features mock
 
 ## Edit an SDK parameter
 
-Choose **Load N SDK signals** with the matching ELF. Select a parameter in the
+Choose **Connect** with the matching ELF. Select a parameter in the
 **Browser** and choose **Edit in Tuning**, or select it in the **Tuning**
 panel. This reads the current value. Change the draft and choose **Write to
 target**. Selecting a row in the Browser reads nothing. The menu above the

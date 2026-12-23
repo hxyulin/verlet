@@ -139,6 +139,7 @@ pub struct Setup {
     pub build: Option<build::Form>,
     pub tools: tools::Tools,
     pub rtt: bool,
+    pub rtt_reconnect: Option<SessionId>,
     pub rtt_address: String,
     pub page: ConnectionPage,
     pub serial_console: bool,
@@ -160,8 +161,6 @@ pub struct Setup {
     pub chip: String,
     pub image: Option<Arc<Image>>,
     pub manual: bool,
-    /// Shows the symbol tree beside an SDK catalog that could be loaded instead.
-    pub browse: bool,
     /// Lists every catalog signal that cannot be read, with its reason.
     pub reasons: bool,
     /// Shows the attach options that rarely change.
@@ -184,6 +183,7 @@ impl Default for Setup {
         Self {
             build: None,
             rtt: false,
+            rtt_reconnect: None,
             rtt_address: String::new(),
             page: ConnectionPage::Swd,
             tools: Default::default(),
@@ -205,7 +205,6 @@ impl Default for Setup {
             chip: String::new(),
             image: None,
             manual: true,
-            browse: false,
             reasons: false,
             advanced: false,
             query: String::new(),
@@ -292,16 +291,6 @@ impl Setup {
         self.scanned = true;
     }
 
-    // With a firmware identity the probe worker needs a signal declaration
-    // to install its boot monitor. Use the catalog or a field in that case.
-    pub fn console_only(&self) -> bool {
-        self.rtt
-            && self.session.is_none()
-            && self.restore.is_none()
-            && self.rebind.is_none()
-            && !self.image.as_ref().is_some_and(|i| i.requires_identity())
-    }
-
     pub fn console_address(&self) -> Result<Option<u64>, String> {
         if !self.rtt {
             return Ok(None);
@@ -324,19 +313,22 @@ impl Setup {
         Ok(Some(address))
     }
 
-    fn request(&self, action: Action) -> Result<Request, String> {
+    fn request(&self, mut action: Action) -> Result<Request, String> {
         if self.service && matches!(action, Action::EditRam) {
             return Err("Direct RAM editing requires a local connection".into());
         }
         let rtt = self.console_address()?;
         let mut items = Vec::new();
-        if matches!(action, Action::Console) {
-            if !self.console_only() {
-                return Err("Enable RTT on a new connection".into());
+        if matches!(action, Action::Connect | Action::Firmware) {
+            if self.session.is_some() || self.restore.is_some() || self.rebind.is_some() {
+                return Err("Expected a new SWD connection".into());
             }
-        } else if matches!(action, Action::Firmware) {
-            let image = self.image.as_ref().ok_or("Open an ELF first")?;
-            items = image.sdk_items()?;
+            if let Some(image) = &self.image {
+                items = image.sdk_items()?;
+                if !items.is_empty() || image.has_can() {
+                    action = Action::Firmware;
+                }
+            }
         } else if self.manual {
             let read = MemoryRead::at(parse_address(&self.address)?, self.ty);
             items.push(Item::new(
@@ -373,14 +365,7 @@ impl Setup {
                 items.push(item);
             }
         }
-        if items.is_empty()
-            && !matches!(action, Action::Console)
-            && !(matches!(action, Action::Firmware)
-                && self
-                    .image
-                    .as_ref()
-                    .is_some_and(|i| !i.index.can().observers().is_empty()))
-        {
+        if items.is_empty() && !matches!(action, Action::Connect | Action::Firmware) {
             return Err("Select at least one readable field".into());
         }
         let selector = self
@@ -411,7 +396,7 @@ impl Setup {
 
 #[derive(Clone, Copy)]
 pub enum Action {
-    Console,
+    Connect,
     Firmware,
     EditRam,
     Watch,
@@ -631,7 +616,13 @@ impl Board {
             };
             Attach::Sdk(swd, self.stm32())
         } else {
-            let (signals, identity) = memory(entries)?;
+            let (signals, mut identity) = memory(entries)?;
+            if signals.is_empty() {
+                identity = self
+                    .image
+                    .as_ref()
+                    .and_then(|i| i.index.artifact().identity());
+            }
             let swd = self.swd(signals)?;
             match identity {
                 Some(id) => Attach::Identified(swd, id),
@@ -684,6 +675,18 @@ impl Request {
 
     fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
         let chip = &self.board.chip;
+        if matches!(self.action, Action::Connect) {
+            let identity = self
+                .board
+                .image
+                .as_ref()
+                .and_then(|i| i.index.artifact().identity());
+            return self
+                .board
+                .memory()
+                .and_then(|m| m.idle_layout(chip.parse()?, identity))
+                .map_err(|e| e.to_string());
+        }
         let firmware = matches!(self.action, Action::Firmware);
         let layout = self
             .board
@@ -838,6 +841,9 @@ impl Desk {
     /// Shows the symbols of this board's image in the Browser, or asks for an
     /// address when there is no image.
     pub fn browse_symbols(&mut self) {
+        if !self.active().connected {
+            return;
+        }
         self.change_panels(|dock| dock.show(crate::docking::Panel::Browser));
         self.active().show_symbols = true;
         if self.active().symbols.is_some() {
@@ -933,6 +939,25 @@ impl Desk {
                 }
             },
         ));
+    }
+
+    /// Apply the sidebar selection without opening the optional settings dialog.
+    pub fn apply_symbols(&mut self, action: Action) -> bool {
+        let Some(mut setup) = self.active().symbols.take() else {
+            return false;
+        };
+        let sid = self.active().work.id;
+        let result = setup
+            .request(action)
+            .and_then(|request| self.extend_probe(sid, request));
+        let tab = self.active();
+        if result.is_ok() {
+            setup.browser.applied(&tab.work);
+        }
+        let applied = result.is_ok();
+        setup.error = result.err();
+        tab.symbols = Some(setup);
+        applied
     }
 
     pub fn submit_probe(&mut self, action: Action, cx: &mut Context<'_, Self>) {

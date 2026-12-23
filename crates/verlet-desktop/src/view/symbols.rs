@@ -1,9 +1,9 @@
-//! Shared ELF tree for the live sidebar, a first connection and explicit rebinding.
+//! Shared ELF tree for the live sidebar, selection review and explicit rebinding.
 use super::{C, Desk, Ui, grow, heading, line, mono, panel, quiet, small, spacer, toggle};
 use crate::{
     charts::ChartId,
     hardware::{
-        Setup,
+        Action, Setup,
         browser::{PAGE, Pick},
     },
 };
@@ -51,23 +51,59 @@ impl Setup {
         if let Some(e) = &self.error {
             pane = pane.child(small(e.clone()).color(C::Danger));
         }
+        let n = self.browser.picks.len();
+        let apply = |label: &str, key: &'static str, action: Action, hint: &'static str| {
+            rxui::tooltip(
+                cx,
+                button(format!("{label} {n}"))
+                    .key(key)
+                    .disabled(n == 0)
+                    .on_click(cx.listener(move |app, _, _| {
+                        if app.apply_symbols(action) && matches!(action, Action::Plot(_)) {
+                            app.show_chart_page();
+                        }
+                    })),
+                hint,
+            )
+        };
         pane.child(
-            button(format!("Review selection ({})", self.browser.picks.len()))
-                .key("review-symbols")
-                .disabled(self.browser.picks.is_empty())
-                .on_click(cx.listener(|app, _, _| {
-                    let tab = app.active();
-                    if let Some(mut s) = tab.symbols.take() {
-                        s.browser.charts = tab
-                            .work
-                            .charts
-                            .list()
-                            .iter()
-                            .map(|c| (c.id, c.name()))
-                            .collect();
-                        app.setup = Some(s);
-                    }
-                })),
+            line()
+                .fill_width()
+                .gap(4.)
+                .scroll_x()
+                .child(apply(
+                    "Watch",
+                    "symbols-watch",
+                    Action::Watch,
+                    "Add the checked fields to Watches using their current rates.",
+                ))
+                .child(apply(
+                    "Plot",
+                    "symbols-plot",
+                    Action::Plot(None),
+                    "Watch the checked fields and plot them by unit.",
+                ))
+                .child(spacer())
+                .child(rxui::tooltip(
+                    cx,
+                    quiet("Options…")
+                        .key("review-symbols")
+                        .disabled(n == 0)
+                        .on_click(cx.listener(|app, _, _| {
+                            let tab = app.active();
+                            if let Some(mut s) = tab.symbols.take() {
+                                s.browser.charts = tab
+                                    .work
+                                    .charts
+                                    .list()
+                                    .iter()
+                                    .map(|c| (c.id, c.name()))
+                                    .collect();
+                                app.setup = Some(s);
+                            }
+                        })),
+                    "Edit names, units, rates and chart placement, or enable a RAM edit.",
+                )),
         )
     }
 
@@ -99,24 +135,30 @@ impl Setup {
         let mut controls = line()
             .fill_width()
             .gap(3.)
-            .child(
+            .child(rxui::tooltip(
+                cx,
                 toggle("Roots", !page.members)
                     .key("roots")
                     .on_click(cx.listener(|app, _, cx| app.search_symbols(0, false, None, cx))),
-            )
-            .child(
+                "Search top-level variables. Expand one to see its fields.",
+            ))
+            .child(rxui::tooltip(
+                cx,
                 toggle("Fields", page.members && page.scope.is_none())
                     .key("members")
                     .on_click(cx.listener(|app, _, cx| app.search_symbols(0, true, None, cx))),
-            );
+                "Search fields across the ELF. Press Enter in the search box to switch here.",
+            ));
         if let Some(id) = b.focused().map(|n| n.id).or(page.scope) {
-            controls = controls.child(
+            controls = controls.child(rxui::tooltip(
+                cx,
                 toggle("Branch", page.scope.is_some())
                     .key("branch")
                     .on_click(
                         cx.listener(move |app, _, cx| app.search_symbols(0, true, Some(id), cx)),
                     ),
-            );
+                "Search only within the focused branch.",
+            ));
         }
         body = body.child(controls);
         let start = page.start;

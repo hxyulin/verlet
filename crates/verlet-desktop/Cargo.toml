@@ -18,6 +18,7 @@ pkg-fmt = "zip"
 bin-dir = "{ bin }{ binary-ext }"
 
 [features]
+experimental-model = []
 mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]

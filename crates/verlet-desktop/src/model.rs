@@ -418,11 +418,18 @@ impl Workspace {
         })
     }
 
+    pub fn rtt_off(&self) -> bool {
+        self.index.actions().iter().any(|action| matches!(action,
+            SessionAction::ReadRttUp(access) if access.reason() == Some(verlet_core::ActionReason::RttDisabled)))
+    }
+
     /// Whether a row is what the filter asks for, beyond leading to one.
     pub fn matches(&self, filter: Filter, at: &NodeRef) -> bool {
         match (filter, at) {
             // The Console panel picks the channel.
             (_, NodeRef::Action(ActionKey::RttUp { channel: Some(_) })) => false,
+            // An off console has its own non-selectable row with a reconnect action.
+            (_, NodeRef::Action(ActionKey::RttUp { channel: None })) if self.rtt_off() => false,
             (Filter::All, _) => self.index.node(at).is_some(),
             (Filter::Session, _) => {
                 matches!(at, NodeRef::SessionGroup | NodeRef::Action(_))

@@ -781,6 +781,36 @@ impl ProbeMemory {
         if signals.is_empty() && self.rtt.is_none() && can.observers().is_empty() {
             return Err(Error::InvalidMetadata("empty memory layout"));
         }
+        let identity = signals
+            .iter()
+            .find_map(|s| s.identity)
+            .or(can.identity().filter(|_| !can.observers().is_empty()));
+        self.make_layout(id, signals, can, identity)
+    }
+
+    /// Attach before choosing any signals. An ELF identity still guards the
+    /// session so later additions must match the running firmware.
+    ///
+    /// # Errors
+    /// Rejects inaccessible identity storage and a pending CAN catalog.
+    pub fn idle_layout(
+        self,
+        id: TargetId,
+        identity: Option<Identity>,
+    ) -> Result<ProbeLayout, Error> {
+        if !self.can.is_empty() {
+            return Err(Error::InvalidMetadata("use a CAN layout for observers"));
+        }
+        self.make_layout(id, Vec::new(), Default::default(), identity)
+    }
+
+    fn make_layout(
+        self,
+        id: TargetId,
+        signals: Vec<ProbeEntry>,
+        can: crate::can::Observers,
+        identity: Option<Identity>,
+    ) -> Result<ProbeLayout, Error> {
         let target = Target {
             id,
             connection: Connection {
@@ -793,10 +823,6 @@ impl ProbeMemory {
         // Catalog snapshots never hold the link. The managed worker also
         // retains it until teardown so clients cannot close the USB handle.
         let link = Arc::new(Mutex::new(None::<Link>));
-        let identity = signals
-            .iter()
-            .find_map(|s| s.identity)
-            .or(can.identity().filter(|_| !can.observers().is_empty()));
         if identity.is_some_and(|id| !id.accessible(&self.ram)) {
             return Err(Error::InvalidMetadata(
                 "firmware identity outside accessible RAM",
@@ -1040,6 +1066,9 @@ impl Runtime {
                 .ok_or(Error::Source(SourceError::Disconnected))?;
             let session = target.owner.enable_queue(link.scatter)?;
             Ok((session, move || {
+                // Until the first read is added, only the worker keeps the
+                // catalog's weak link alive. The USB handle stays in `link`.
+                let _guard = guard;
                 // Client requests only queue, so the worker needs no lock. The
                 // owner disconnects clients before the link closes.
                 if let Some(ending) = target.owner.run_probe(&mut link) {

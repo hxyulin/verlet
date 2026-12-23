@@ -32,7 +32,7 @@ fn only_a_confirmed_image_records_boot_provenance() {
     let image = Arc::new(Image::indexed(path).unwrap());
     let expected = image.index.artifact().identity().unwrap();
     setup.install(image);
-    let req = setup.request(Action::Firmware).unwrap();
+    let req = setup.request(Action::Connect).unwrap();
     let origin = &req.items[0].origin;
     let live = verlet_core::probe::FirmwareIdentity {
         build_id: expected.build_id,
@@ -142,23 +142,16 @@ fn native_controls_for_probe_preflight() {
     use rxui::{TestUi, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
-    let image = fixture();
     let mut s = setup();
-    s.install(image.clone());
-    s.browser
-        .reset_page(image.members(None, "motors[1].current").unwrap());
-    let f = 0;
+    s.install(fixture());
     desk.setup = Some(s);
     let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     ui.render().unwrap();
-    assert!(ui.click(format!("field-{f}")).unwrap());
-    assert_eq!(
-        ui.read(|d| d.setup.as_ref().unwrap().browser.picks.len()),
-        1
-    );
-    for key in ["chip", "find-field", "submit-probe", "cancel-probe"] {
+    assert!(ui.element("find-field").unwrap().is_none());
+    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+    for key in ["chip", "open-elf", "submit-probe", "cancel-probe"] {
         let b = ui.element(key).unwrap().unwrap().bounds;
         assert!(
             b.y >= 0. && b.y + b.height <= 660. && b.width > 0.,
@@ -172,16 +165,14 @@ fn native_controls_for_probe_preflight() {
         AttachMode::Debug
     );
     assert!(ui.click("mem-ap").unwrap());
-    assert!(ui.click("manual").unwrap());
-    assert!(ui.click("submit-probe").unwrap());
-    assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
+    assert!(ui.element("address").unwrap().is_none());
     assert!(ui.click("cancel-probe").unwrap());
     assert!(ui.read(|d| d.setup.is_none() && d.tabs.is_empty()));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
-fn native_connect_promotes_the_sdk_catalog_and_keeps_symbols_one_step_away() {
+fn native_connect_loads_sdk_without_a_variable_picker() {
     use rxui::{TestUi, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
@@ -195,23 +186,79 @@ fn native_connect_promotes_the_sdk_catalog_and_keeps_symbols_one_step_away() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
     crate::tests::frame(&mut ui, "connect-catalog", size);
-    assert!(!ui.semantics("load-mirrors").unwrap().unwrap().disabled);
-    for hidden in ["find-field", "submit-probe", "watch-fields", "edit-ram"] {
+    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+    for hidden in [
+        "find-field",
+        "manual",
+        "watch-fields",
+        "edit-ram",
+        "load-mirrors",
+    ] {
         assert!(ui.element(hidden).unwrap().is_none(), "{hidden}");
     }
-    assert!(ui.click("browse-symbols").unwrap());
-    crate::tests::frame(&mut ui, "connect-symbols", size);
-    for key in ["load-mirrors", "find-field", "submit-probe", "cancel-probe"] {
-        let b = ui.element(key).unwrap().unwrap().bounds;
-        assert!(b.y >= 0. && b.y + b.height <= 660., "{key}: {b:?}");
-    }
-    // Raw addresses keep their own RAM edit beside the address.
-    assert!(ui.click("manual").unwrap());
-    crate::tests::frame(&mut ui, "connect-address", size);
-    assert!(ui.element("load-mirrors").unwrap().is_none());
-    for key in ["address", "edit-ram", "submit-probe"] {
-        assert!(ui.element(key).unwrap().is_some(), "{key}");
-    }
+    let request = ui.read(|d| d.setup.as_ref().unwrap().request(Action::Connect).unwrap());
+    assert!(matches!(request.action, Action::Firmware));
+    assert!(!request.items.is_empty());
+    assert!(ui.click("clear-elf").unwrap());
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().image.is_none()));
+    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+}
+
+#[test]
+fn connect_first_then_watch_a_symbol_on_the_same_probe() {
+    let mut s = setup();
+    s.install(fixture());
+    assert!(s.request(Action::Watch).is_err());
+    let mut desk = attached(s, Action::Connect, "idle-symbols");
+    let tab = desk.active();
+    let sid = tab.work.id;
+    assert!(tab.work.rows.is_empty() && tab.work.charts.list().is_empty());
+    assert!(!tab.show_symbols);
+    desk.browse_symbols();
+    let picker = desk.active().symbols.as_mut().unwrap();
+    assert!(picker.request(Action::Connect).is_err());
+    select(picker, "motors[0].current");
+    desk.apply_symbols(Action::Watch);
+    assert!(desk.setup.is_none());
+    assert!(
+        desk.active()
+            .symbols
+            .as_ref()
+            .unwrap()
+            .browser
+            .picks
+            .is_empty()
+    );
+    until(&mut desk, |w| w.rows[0].live.total > 0);
+    assert_eq!(desk.active().work.id, sid);
+}
+
+#[test]
+fn private_service_connects_without_an_elf_then_adds_an_address() {
+    crate::tests::service::with_service(|_, desktop| {
+        let mut s = setup();
+        s.probes[0] = "1234:5678:idle-service".parse().unwrap();
+        s.service = true;
+        let req = s.request(Action::Connect).unwrap();
+        assert_eq!(req.layout().unwrap().discovery().count(), 0);
+        let pending = req
+            .board
+            .attach_with(desktop, &req.signals(), false)
+            .unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, req).unwrap();
+        let sid = desk.active().work.id;
+        assert!(desk.active().work.rows.is_empty());
+        desk.browse_symbols();
+        let mut extra = desk.setup.take().unwrap();
+        extra.name = "bench.current".into();
+        extra.address = "0x24000100".into();
+        desk.extend_probe(sid, extra.request(Action::Plot(None)).unwrap())
+            .unwrap();
+        until(&mut desk, |w| w.rows[0].live.total > 0);
+        assert_eq!(desk.active().work.id, sid);
+    });
 }
 
 #[test]
@@ -759,12 +806,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks.len()),
         2
     );
-    assert!(access_action(
-        &mut ui,
-        "Review selection (2)",
-        Action::Click,
-        None
-    ));
+    assert!(access_action(&mut ui, "Options…", Action::Click, None));
     let rate = ui
         .semantics("pick-Hz-0")
         .unwrap()
@@ -795,6 +837,11 @@ fn native_symbol_sidebar_and_bulk_review() {
     assert!(ui.read(|d| d.setup.is_none()
         && d.tabs[0].work.rows.len() == 3
         && d.tabs[0].work.charts.list().len() == 1));
+    assert!(ui.click("symbols-plot").unwrap());
+    assert!(ui.read(|d| d.setup.is_none()
+        && d.tabs[0].symbols.as_ref().unwrap().browser.picks.is_empty()
+        && d.tabs[0].work.rows.len() == 3
+        && d.tabs[0].work.charts.list().len() == 2));
 }
 
 #[test]
@@ -844,7 +891,7 @@ fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
         )
         .unwrap(),
     ));
-    let mut desk = attached(s, Action::Firmware, "sdk");
+    let mut desk = attached(s, Action::Connect, "sdk");
     let tab = &desk.tabs[0];
     assert!(tab.work.rows.is_empty());
     assert_eq!(tab.work.session.discovery().count(), 3);
@@ -930,7 +977,7 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
-    let desk = attached(s, Action::Firmware, "swd");
+    let desk = attached(s, Action::Connect, "swd");
     let tab = &desk.tabs[0];
     use verlet_inspect::snapshot::Scalar;
     assert_eq!(tab.parameters.rows.len(), 2);
@@ -985,7 +1032,7 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
-    let desk = attached(s, Action::Firmware, "sdk-limits");
+    let desk = attached(s, Action::Connect, "sdk-limits");
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
     ui.runtime()
@@ -1039,7 +1086,7 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
-    let mut desk = attached(s, Action::Firmware, "legacy-set");
+    let mut desk = attached(s, Action::Connect, "legacy-set");
     let mut journal = desk.tabs[0].work.session.local().write_journal();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gain.verlet-params.toml");
@@ -1092,7 +1139,7 @@ fn sdk_watches_keep_storage_and_paths_through_workspace_and_recording() {
         .unwrap(),
     );
     setup.install(image.clone());
-    let request = setup.request(Action::Firmware).unwrap();
+    let request = setup.request(Action::Connect).unwrap();
     assert_eq!(request.items.len(), 4);
     request.layout().unwrap();
     for (item, source) in request
@@ -1134,7 +1181,7 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
             )
             .unwrap(),
         ));
-        let req = s.request(Action::Firmware).unwrap();
+        let req = s.request(Action::Connect).unwrap();
         req.layout().unwrap();
         let admin = desktop.clone();
         let pending = req
@@ -1184,7 +1231,7 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         desk.close();
         assert!(admin.open(id).is_err());
         // A different connection can now take the same physical probe.
-        let request = s.request(Action::Firmware).unwrap();
+        let request = s.request(Action::Connect).unwrap();
         request
             .board
             .attach_with(cli, &request.signals(), true)
@@ -1206,7 +1253,7 @@ fn rtt_setup(serial: &str) -> Setup {
 }
 
 fn rtt_desk(serial: &str) -> Desk {
-    rtt_attach(rtt_setup(serial).request(Action::Console).unwrap())
+    rtt_attach(rtt_setup(serial).request(Action::Connect).unwrap())
 }
 
 /// A local probe whose RAM holds the RTT fixture.
@@ -1246,15 +1293,15 @@ fn wait_console(desk: &mut Desk, done: impl Fn(&crate::console::Console) -> bool
 #[test]
 fn rtt_address_requires_opt_in_and_matches_the_selected_image() {
     let mut s = setup();
-    assert!(s.request(Action::Console).is_err());
+    s.request(Action::Connect).unwrap().layout().unwrap();
     s.rtt = true;
-    assert!(s.request(Action::Console).is_err());
+    assert!(s.request(Action::Connect).is_err());
     s.rtt_address = "0x20000000".into();
-    s.request(Action::Console).unwrap().layout().unwrap();
+    s.request(Action::Connect).unwrap().layout().unwrap();
     let mut s = rtt_setup("rtt-preflight");
     assert_eq!(s.console_address().unwrap(), Some(0x20000000));
     s.rtt_address = "0x20000100".into();
-    assert!(s.request(Action::Console).is_err());
+    assert!(s.request(Action::Connect).is_err());
     s.rtt = false;
     assert_eq!(s.console_address().unwrap(), None);
 }
@@ -1494,7 +1541,7 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
     use verlet_core::Availability;
     use verlet_daemon::{Access, Attach};
     crate::tests::service::with_probe_ram(rtt_fixture::words(), |cli, desktop| {
-        let req = rtt_setup("rtt-observed").request(Action::Console).unwrap();
+        let req = rtt_setup("rtt-observed").request(Action::Connect).unwrap();
         let target = Attach::Swd(req.board.swd(vec![]).unwrap());
         let attached = cli
             .attach_rtt(target, Access::User, true, req.board.rtt.unwrap())
@@ -1538,7 +1585,7 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
 fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
     use verlet_daemon::{Access, Attach};
     crate::tests::service::with_probe_ram(rtt_fixture::words(), |cli, desktop| {
-        let req = rtt_setup("rtt-joined").request(Action::Console).unwrap();
+        let req = rtt_setup("rtt-joined").request(Action::Connect).unwrap();
         let target = Attach::Swd(req.board.swd(vec![]).unwrap());
         let attached = cli
             .attach_rtt(target, Access::User, true, req.board.rtt.unwrap())
@@ -1561,6 +1608,38 @@ fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_rtt_off_and_states_guide_the_first_connection() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut s = rtt_setup("rtt-off-ui");
+    s.rtt = false;
+    let desk = attached(s, Action::Connect, "rtt-off-ui");
+    let size = [1040, 680];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    crate::tests::frame(&mut ui, "rtt-off", size);
+    assert!(ui.element(crate::browse::key(&CONSOLE)).unwrap().is_none());
+    assert!(ui.element("rtt-off").unwrap().is_some());
+    assert!(ui.click("charts-symbols").unwrap());
+    assert!(ui.element("find-field").unwrap().is_some());
+    assert!(ui.click("show-capabilities").unwrap());
+    assert!(ui.click("reconnect-rtt").unwrap());
+    crate::tests::frame(&mut ui, "rtt-reconnect", size);
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().console_address() == Ok(Some(0x20000000))));
+    assert!(ui.click("cancel-rtt").unwrap());
+    assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected));
+    assert!(ui.click("page-states").unwrap());
+    crate::tests::frame(&mut ui, "states-first", size);
+    assert!(ui.click("states-symbols").unwrap());
+    assert!(ui.element("find-field").unwrap().is_some());
+    assert!(ui.element("symbols-watch").unwrap().is_some());
+    assert!(ui.element("symbols-plot").unwrap().is_some());
+    crate::tests::frame(&mut ui, "symbols-first", size);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_rtt_console() {
     use rxui::{TestUi, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
@@ -1576,7 +1655,7 @@ fn native_rtt_console() {
     assert!(ui.click("connection-options").unwrap());
     assert!(ui.click("enable-rtt").unwrap());
     crate::tests::frame(&mut ui, "rtt-setup", size);
-    assert!(ui.element("rtt-only").unwrap().is_some());
+    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
     assert!(ui.click("cancel-probe").unwrap());
     assert!(ui.click("rtt-start").unwrap());
     let root = ui.entity().clone();
@@ -1781,7 +1860,7 @@ fn can_desk() -> Desk {
         })
         .collect();
     s.install(image);
-    let req = s.request(Action::Firmware).unwrap();
+    let req = s.request(Action::Connect).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let id = desk
         .runtime

@@ -254,14 +254,26 @@ fn probe_diagnostics(cx: Ui<'_, '_>, stats: verlet_core::probe::ProbeDiagnostics
     pane
 }
 
+fn no_build_id(cx: Ui<'_, '_>) -> Element {
+    rxui::tooltip(
+        cx,
+        small("No build ID").color(C::TextMuted),
+        "Verlet cannot match this ELF to the running firmware. If the builds differ, addresses and types may be wrong. Use the ELF you flashed.",
+    )
+}
+
 fn firmware_status(cx: Ui<'_, '_>, tab: &Tab, actions: &Actions) -> Element {
     // The owner offers the inspection only for a monitored build identity.
     let Some(firmware) = tab.firmware().filter(|_| actions.has(Entry::Firmware)) else {
-        return rxui::tooltip(
-            cx,
-            small("Firmware unverified").color(C::Warning),
-            "This attachment has no running build ID. Verify the selected image before editing.",
-        );
+        return if tab.work.board.as_ref().is_some_and(|b| b.image.is_none()) {
+            rxui::tooltip(
+                cx,
+                small("No ELF").color(C::TextMuted),
+                "This session opened without a firmware image. Open Symbols to add an ELF or a RAM address.",
+            )
+        } else {
+            no_build_id(cx)
+        };
     };
     let color = match firmware.tone {
         Tone::Good => C::Success,

@@ -129,8 +129,14 @@ impl<'a> Board<'a> {
                 line()
                     .gap(2.)
                     .child(page("Charts", Page::Charts))
-                    .child(page("States", Page::States))
-                    .child(page("Model", Page::Model)),
+                    .child(rxui::tooltip(
+                        cx,
+                        page("States", Page::States),
+                        "See changes in watched booleans and unitless integers.",
+                    ))
+                    .children(
+                        cfg!(feature = "experimental-model").then(|| page("Model", Page::Model)),
+                    ),
             )
             .child(spacer())
             .child(toolbar)
@@ -341,10 +347,36 @@ impl<'a> Board<'a> {
                 .padding_y(4.),
         );
         if book.list().is_empty() {
-            stack = stack
-                .justify_content(JustifyContent::CENTER)
-                .child(heading("No charts"))
-                .child(small("Choose + Chart or plot a signal from the browser."));
+            stack = stack.justify_content(JustifyContent::CENTER);
+            if let Self::Live(w) = self
+                && !w.has_signals()
+                && let Some(board) = &w.board
+            {
+                let (title, hint, action) = if board.image.is_some() {
+                    (
+                        "No SDK signals in this session",
+                        "Check a field in Symbols and choose Watch or Plot.",
+                        "Browse symbols",
+                    )
+                } else {
+                    (
+                        "No signals yet",
+                        "Open a firmware ELF or enter a RAM address.",
+                        "Add a signal…",
+                    )
+                };
+                stack = stack.child(heading(title)).child(small(hint)).child(
+                    line().child(
+                        quiet(action)
+                            .key("charts-symbols")
+                            .on_click(cx.listener(|app, _, _| app.browse_symbols())),
+                    ),
+                );
+            } else {
+                stack = stack
+                    .child(heading("No charts"))
+                    .child(small("Choose + Chart or plot a signal from the browser."));
+            }
         }
         // One shared clock is stated once. Only a mixed stack labels each chart.
         let mut clocks = self.shown().map(|c| c.clock);

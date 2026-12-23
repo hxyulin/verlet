@@ -339,8 +339,8 @@ fn native_connect_keeps_risky_options_in_view() {
     }
     update(&mut ui, |d| d.setup.as_mut().unwrap().refresh(vec![]));
     assert_eq!(label(&mut ui, "scan-probes"), "Refresh");
-    click(&mut ui, "manual");
-    assert!(ui.element("address").unwrap().is_some());
+    assert!(ui.element("manual").unwrap().is_none());
+    assert!(ui.semantics("submit-probe").unwrap().unwrap().disabled);
     let dialog = ui.element("probe-setup").unwrap().unwrap().id;
     assert!(
         row_texts(&mut ui, dialog)

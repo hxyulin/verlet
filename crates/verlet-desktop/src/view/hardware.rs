@@ -359,9 +359,25 @@ impl Setup {
                             setup.service = !setup.service;
                             setup.error = None;
                         })),
-                ))
-                .child(field(
-                    "Console",
+                ));
+        }
+        let symbol = self
+            .image
+            .as_ref()
+            .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
+        if self.restore.is_none() && (self.advanced || symbol.is_some() || self.rtt) {
+            let hint = if let Some(address) = symbol {
+                format!(
+                    "_SEGGER_RTT at {address:#010x}. Start in Console to read logs and advance the device cursor."
+                )
+            } else {
+                "Read logs from a SEGGER RTT buffer. Supply an ELF or its control block address."
+                    .to_owned()
+            };
+            body = body.child(field(
+                "Console",
+                rxui::tooltip(
+                    cx,
                     toggle("RTT", self.rtt)
                         .border(1., C::InputBorder)
                         .key("enable-rtt")
@@ -373,12 +389,10 @@ impl Setup {
                             setup.rtt = !setup.rtt;
                             setup.error = None;
                         })),
-                ));
-            if self.rtt {
-                let symbol = self
-                    .image
-                    .as_ref()
-                    .and_then(|i| i.rtt.as_ref().ok().copied().flatten());
+                    hint,
+                ),
+            ));
+            if self.rtt && (symbol.is_none() || !self.rtt_address.is_empty()) {
                 let hint = symbol.map(|address| format!("_SEGGER_RTT · {address:#010x}"));
                 let address = self
                     .input(
@@ -398,9 +412,53 @@ impl Setup {
         body
     }
 
-    /// An attached session already loaded its catalog, so it goes straight to symbols.
-    fn browsing(&self) -> bool {
-        self.browse || self.session.is_some() || !self.browser.picks.is_empty()
+    fn firmware_source(&self, cx: Ui<'_, '_>) -> Element {
+        let label = self
+            .image
+            .as_ref()
+            .map_or_else(|| "Optional".into(), |i| i.label());
+        let mut body = column().fill_width().gap(6.).child(
+            field(
+                "Firmware",
+                grow(small(label).text_overflow(TextOverflow::Ellipsis)),
+            )
+            .children(self.image.as_ref().map(|_| {
+                rxui::icon_button(rxui::Icon::X)
+                    .key("clear-elf")
+                    .size(22., 22.)
+                    .accessibility_label("Remove firmware ELF")
+                    .on_click(cx.listener(|app, _, _| {
+                        let s = app.setup.as_mut().unwrap();
+                        s.image = None;
+                        s.browser = Default::default();
+                        s.error = None;
+                        s.reasons = false;
+                    }))
+            }))
+            .child(self.build_buttons(cx))
+            .child(
+                flush_end(quiet("Open ELF…"), QUIET_INSET)
+                    .key("open-elf")
+                    .on_click(cx.listener(|app, _, cx| app.choose_elf(cx))),
+            ),
+        );
+        if let Some(image) = &self.image {
+            match image.firmware() {
+                Ok(caps) if !caps.is_empty() || image.has_can() => {
+                    body = body.child(self.catalog(cx, caps));
+                }
+                Err(error) => body = body.child(small(error).color(C::Danger).selectable(true)),
+                _ => {
+                    let message = if !self.browser.page.rows.is_empty() {
+                        "No SDK signals. After connecting, choose Browser → Symbols to watch ELF fields."
+                    } else {
+                        "No SDK signals or static symbols found. Check the ELF for debug information."
+                    };
+                    body = body.child(small(message).key("elf-discovery"));
+                }
+            }
+        }
+        body
     }
 
     /// Direct RAM writes belong beside the one address or field they target.
@@ -429,53 +487,14 @@ impl Setup {
             .filter_map(|cap| cap.unavailable().map(|(_, r)| (&cap.declaration().id, r)))
             .collect();
         let can = self.image.as_ref().is_some_and(|i| i.has_can());
-        let guidance = if n == 0 && !can {
-            small("No declared signal is readable over SWD.").color(C::Warning)
-        } else if self.probes.is_empty() {
-            small(if self.scanned {
-                "Connect a probe to load the catalog."
-            } else {
-                "Find probes to load the catalog."
-            })
-            .color(C::Warning)
-        } else if self.selected.is_none() {
-            small("Choose a probe to load the catalog.").color(C::Warning)
-        } else {
-            small("Connects without starting watches.")
-        };
-        let mut block = column()
-            .fill_width()
-            .gap(6.)
-            .padding(10.)
-            .radius(8.)
-            .background(C::Raised)
-            .border(1., C::Border)
-            .child(
-                line()
-                    .fill_width()
-                    .gap(10.)
-                    .child(
-                        button(if can && n == 0 {
-                            "Load CAN observers".to_string()
-                        } else {
-                            format!("Load {n} SDK signals")
-                        })
-                        .key("load-mirrors")
-                        .variant(rxui::ButtonVariant::Primary)
-                        .flex_shrink(0.)
-                        .disabled((n == 0 && !can) || self.selected.is_none())
-                        .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::Firmware, cx))),
-                    )
-                    .child(grow(
-                        column()
-                            .gap(2.)
-                            .child(small(format!(
-                                "{} declared · {n} readable · {writable} writable",
-                                caps.len()
-                            )))
-                            .child(guidance),
-                    )),
-            );
+        let mut summary = format!(
+            "{} declared · {n} readable · {writable} writable",
+            caps.len()
+        );
+        if can {
+            summary.push_str(" · CAN observers");
+        }
+        let mut block = column().fill_width().gap(6.).child(small(summary));
         match unavailable.as_slice() {
             [] => {}
             [(id, reason)] => {
@@ -568,25 +587,7 @@ impl Setup {
             small(self.image.as_ref().map_or_else(String::new, |i| i.label()))
                 .text_overflow(TextOverflow::Ellipsis),
         ));
-        let mut catalog = None;
-        if !self.manual
-            && self.rebind.is_none()
-            && let Some(image) = &self.image
-        {
-            match image.firmware() {
-                Ok(caps) if !caps.is_empty() || image.has_can() => {
-                    catalog = Some(self.catalog(cx, caps))
-                }
-                Err(error) => {
-                    body = body.child(small(error).color(C::Danger).selectable(true));
-                }
-                _ => {}
-            }
-        }
-        if self.session.is_none() {
-            source = source.child(self.build_buttons(cx));
-        }
-        if self.session.is_none() || self.image.is_none() {
+        if self.image.is_none() {
             source = source.child(
                 flush_end(quiet("Open ELF…"), QUIET_INSET)
                     .key("open-elf")
@@ -594,25 +595,7 @@ impl Setup {
             );
         }
         if self.rebind.is_none() {
-            if !self.manual && self.image.is_none() {
-                return body.child(field("Firmware", grow(source)));
-            }
             body = body.child(source);
-        }
-        let promoted = catalog.is_some();
-        body = body.children(catalog);
-        if promoted && !self.browsing() {
-            // The catalog covers the usual connection. Raw symbols stay one step away.
-            return body.child(
-                line().fill_width().child(spacer()).child(
-                    flush_end(quiet("Browse symbols"), QUIET_INSET)
-                        .key("browse-symbols")
-                        .trailing_icon(rxui::Icon::CHEVRON_DOWN)
-                        .on_click(cx.listener(|app, _, _| {
-                            app.setup.as_mut().unwrap().browse = true;
-                        })),
-                ),
-            );
         }
         if self.manual {
             body = body.child(
@@ -678,7 +661,60 @@ impl Setup {
         )
     }
 
+    fn reconnect_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+        let mut body = column().fill_width().padding(14.).gap(10.)
+            .child(heading("Reconnect with RTT"))
+            .child(small("This restarts the probe session for all its tabs. Watches resume with fresh history. Direct RAM edits must be enabled again."))
+            .child(small("Reading the console advances the RTT cursor in target RAM."));
+        if self.mode == AttachMode::Debug {
+            body = body
+                .child(small("Debug mode can halt the CPU during reconnect.").color(C::Warning));
+        }
+        if let Some(address) = self
+            .image
+            .as_ref()
+            .and_then(|i| i.rtt.as_ref().ok().copied().flatten())
+        {
+            body = body.child(mono(format!("_SEGGER_RTT   {address:#010x}")));
+        } else {
+            body = body.child(self.input(
+                cx,
+                "rtt-address",
+                "RTT control block RAM address",
+                |s| &mut s.rtt_address,
+                &self.rtt_address,
+            ));
+        }
+        if let Some(error) = &self.error {
+            body = body.child(small(error.clone()).color(C::Danger).selectable(true));
+        }
+        modal(
+            body.child(
+                line()
+                    .fill_width()
+                    .child(spacer())
+                    .child(
+                        quiet("Cancel")
+                            .key("cancel-rtt")
+                            .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
+                    )
+                    .child(
+                        button("Reconnect")
+                            .key("confirm-rtt")
+                            .on_click(cx.listener(|app, _, cx| app.reconnect_rtt(cx))),
+                    ),
+            ),
+        )
+        .key("reconnect-rtt-dialog")
+        .width(434.)
+        .accessibility_label("Reconnect with RTT")
+        .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
+    }
+
     pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+        if self.rtt_reconnect.is_some() {
+            return self.reconnect_dialog(cx);
+        }
         if let Some(form) = &self.build {
             return self.build_dialog(form, cx);
         }
@@ -690,22 +726,14 @@ impl Setup {
             .map(|p| p.field.read.ty)
             .filter(|ty| self.rebind.is_some() && *ty != self.ty);
         let n = self.browser.picks.len();
-        let bulk = !self.manual && self.rebind.is_none() && self.restore.is_none();
-        let choosing = bulk && self.image.is_none();
-        // Wait for a source, then promote the SDK catalog until the tree opens.
-        let collapsed = choosing
-            || bulk
-                && !self.browsing()
-                && self.image.as_ref().is_some_and(|i| {
-                    i.has_can() || i.firmware().is_ok_and(|caps| !caps.is_empty())
-                });
+        let bulk = adding && !self.manual && self.image.is_some();
+        let choose_transport = !adding && self.restore.is_none() && self.rebind.is_none();
         let disabled = if self.rebind.is_some() {
             n != 1
         } else {
-            self.selected.is_none() || bulk && n == 0
+            self.selected.is_none() || self.chip.trim().is_empty() || bulk && n == 0
         };
         let target = self.browser.target;
-        let choose_transport = !adding && self.restore.is_none() && self.rebind.is_none();
         let page = if choose_transport {
             self.page
         } else {
@@ -776,72 +804,66 @@ impl Setup {
             if !adding && self.rebind.is_none() {
                 content = content.child(self.connection(cx));
             }
-            if self.restore.is_none() && (self.rebind.is_none() || self.image.is_some()) {
+            if choose_transport {
+                content = content.child(self.firmware_source(cx));
+            } else if adding || self.rebind.is_some() && self.image.is_some() {
                 content = content.child(self.fields(cx));
             }
             if let Some(error) = &self.error {
                 content = content.child(small(error.clone()).color(C::Danger).selectable(true));
             }
-            if !choosing || self.console_only() {
-                content = content.child(
-                    line()
-                        .fill_width()
-                        .child(
-                            if self.image.as_ref().is_some_and(|i| i.requires_identity())
-                                && !self.manual
-                            {
-                                small("Requires matching firmware")
-                            } else {
-                                small("Firmware unverified").color(C::Warning)
-                            },
-                        )
-                        .child(spacer())
-                        .children(self.console_only().then(|| {
-                            quiet("Console only")
-                                .key("rtt-only")
-                                .disabled(self.selected.is_none())
-                                .on_click(
-                                    cx.listener(|app, _, cx| app.submit_probe(Action::Console, cx)),
-                                )
-                        }))
-                        .child(if bulk && !collapsed {
-                            quiet(format!("Watch {n}"))
-                                .key("watch-fields")
-                                .disabled(disabled)
-                                .on_click(
-                                    cx.listener(|app, _, cx| app.submit_probe(Action::Watch, cx)),
-                                )
-                        } else {
-                            rxui::row()
-                        })
-                        .child(if collapsed {
-                            rxui::row()
-                        } else {
-                            button(if let Some(r) = &self.restore {
-                                format!("Connect {} of {}", r.ready, r.total)
-                            } else if let Some(ty) = change_type {
-                                format!("Change {} to {ty}", self.ty)
-                            } else if self.rebind.is_some() {
-                                "Use field".into()
-                            } else if bulk {
-                                format!("Plot {n}")
-                            } else if adding {
-                                "Add & plot".into()
-                            } else {
-                                "Connect & plot".into()
-                            })
-                            .key("submit-probe")
-                            .disabled(disabled)
-                            .on_click(cx.listener(
-                                move |app, _, cx| app.submit_probe(Action::Plot(target), cx),
-                            ))
-                        }),
+            let hint = if self.image.as_ref().is_some_and(|i| i.requires_identity())
+                && (choose_transport || !self.manual)
+            {
+                rxui::tooltip(
+                    cx,
+                    small("Build ID available"),
+                    "Verlet compares the running build ID and heartbeat with this ELF when connecting.",
+                )
+            } else if self.image.is_some() && !self.manual {
+                super::no_build_id(cx)
+            } else {
+                rxui::row()
+            };
+            let mut footer = line().fill_width().child(hint).child(spacer());
+            if bulk {
+                footer = footer.child(
+                    quiet(format!("Watch {n}"))
+                        .key("watch-fields")
+                        .disabled(disabled)
+                        .on_click(cx.listener(|app, _, cx| app.submit_probe(Action::Watch, cx))),
                 );
             }
+            let label = if let Some(r) = &self.restore {
+                format!("Connect {} of {}", r.ready, r.total)
+            } else if let Some(ty) = change_type {
+                format!("Change {} to {ty}", self.ty)
+            } else if self.rebind.is_some() {
+                "Use field".into()
+            } else if bulk {
+                format!("Plot {n}")
+            } else if adding {
+                "Add & plot".into()
+            } else {
+                "Connect".into()
+            };
+            let action = if choose_transport {
+                Action::Connect
+            } else {
+                Action::Plot(target)
+            };
+            content = content.child(
+                footer.child(
+                    button(label)
+                        .key("submit-probe")
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |app, _, cx| app.submit_probe(action, cx))),
+                ),
+            );
         }
         modal(content)
             .accessibility_label(title)
-            .width(if page == ConnectionPage::Swd && bulk && !collapsed {
+            .width(if page == ConnectionPage::Swd && bulk {
                 890.
             } else {
                 614.

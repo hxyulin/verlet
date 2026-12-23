@@ -29,7 +29,11 @@ impl Desk {
                 b.count(),
                 b.rows.len()
             )))
-            .child(small("Firmware unverified").color(C::Warning))
+            .child(rxui::tooltip(
+                cx,
+                small("Offline"),
+                "Verlet checks the running build ID on connection when the firmware supplies one.",
+            ))
             .child(spacer());
         let compatible = b
             .rows

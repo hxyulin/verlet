@@ -168,13 +168,15 @@ impl Tab {
         }
         header = header.child(spacer());
         if !symbols && self.work.board.is_some() {
-            header = header.child(
+            header = header.child(rxui::tooltip(
+                cx,
                 quiet("Symbols")
                     .key("show-symbols")
                     .padding_x(6.)
                     .disabled(!self.connected)
                     .on_click(cx.listener(|app, _, _| app.browse_symbols())),
-            );
+                "Watch variables from the firmware ELF or add a raw RAM address.",
+            ));
         }
         header.child(super::browser_button(cx))
     }
@@ -261,7 +263,54 @@ impl Tab {
                     .child(query),
             )
             .child(area)
+            .children(self.rtt_off_row(cx))
             .child(self.details(cx, actions))
+    }
+
+    fn rtt_off_row(&self, cx: Ui<'_, '_>) -> Option<Element> {
+        if !self.connected
+            || !self.work.rtt_off()
+            || !matches!(self.browse.filter(), Filter::All | Filter::Session)
+            || !self
+                .search
+                .to_lowercase()
+                .split_whitespace()
+                .all(|s| "rtt console".contains(s))
+        {
+            return None;
+        }
+        let owner =
+            self.work.board.is_some() && self.work.session.remote().is_none_or(|r| r.owner());
+        let reason = if owner {
+            "RTT was off when this probe connected. Reconnect with RTT to read logs from the board."
+        } else {
+            "The session owner must reconnect with RTT enabled. For CLI sessions use attach --rtt."
+        };
+        let label = rxui::tooltip(
+            cx,
+            small("RTT console · Off")
+                .key("rtt-off")
+                .accessibility_description(reason)
+                .color(C::TextMuted),
+            reason,
+        );
+        let mut row = line()
+            .fill_width()
+            .padding_x(10.)
+            .min_height(30.)
+            .child(label)
+            .child(spacer());
+        if owner {
+            row = row.child(rxui::tooltip(
+                cx,
+                quiet("Reconnect…")
+                    .key("reconnect-rtt")
+                    .accessibility_label("Reconnect with RTT")
+                    .on_click(cx.listener(|app, _, _| app.offer_rtt())),
+                reason,
+            ));
+        }
+        Some(row)
     }
 
     fn tree(&self, cx: Ui<'_, '_>, actions: &Actions) -> Element {
@@ -326,7 +375,7 @@ impl Tab {
                     }
                 };
                 // The name tells rows apart. The rest gets the space it leaves.
-                item.child(name.flex_shrink(1.).min_width(0.)).child(grow(
+                let row = item.child(name.flex_shrink(1.).min_width(0.)).child(grow(
                     mono(text)
                         .font_size(11.)
                         .text_align(TextAlign::End)
@@ -335,7 +384,14 @@ impl Tab {
                             Tone::Plain => C::TextMuted,
                             tone => super::map::ink(&theme, tone),
                         }),
-                ))
+                ));
+                if tone == Tone::Warn
+                    && let NodeRef::Action(key) = at
+                    && let Some(reason) = self.session_detail((*key).into(), actions).refusal
+                {
+                    return rxui::tooltip(cx, row, reason);
+                }
+                row
             },
         )
         .fill_width()

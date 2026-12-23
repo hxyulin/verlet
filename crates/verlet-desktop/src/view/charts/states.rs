@@ -170,16 +170,58 @@ impl<'a> Board<'a> {
         let states = &self.charts().states;
         states.keep(&signals);
         let Some(&first) = signals.first() else {
-            return root.child(
-                grow(column().fill_width().gap(6.))
-                    .justify_content(JustifyContent::CENTER)
-                    .align_items(rxui::taffy::prelude::AlignItems::CENTER)
-                    .child(heading("No states"))
-                    .child(small(match self {
-                        Self::Live(_) => "Watch a bool, or an integer without a unit.",
-                        Self::Replay(..) => "No matching bools, or integers without a unit.",
-                    })),
-            );
+            let mut empty = grow(column().fill_width().gap(8.).padding_x(12.))
+                .justify_content(JustifyContent::CENTER)
+                .align_items(rxui::taffy::prelude::AlignItems::CENTER);
+            match self {
+                Self::Live(w) => {
+                    empty = empty
+                        .child(heading("Watch a state to see its timeline"))
+                        .child(small(
+                            "Choose a boolean or a unitless integer, such as a mode or fault code.",
+                        ))
+                        .child(small("Select the field in the Browser and choose Watch."));
+                    let mut buttons = line();
+                    if w.has_signals() || w.board.is_none() {
+                        buttons =
+                            buttons.child(quiet("Browse signals").key("states-signals").on_click(
+                                cx.listener(|app, _, _| {
+                                    app.change_panels(|dock| {
+                                        dock.show(crate::docking::Panel::Browser)
+                                    });
+                                    let tab = app.active();
+                                    tab.show_symbols = false;
+                                    tab.narrow(String::new(), crate::browse::Filter::Signals);
+                                }),
+                            ));
+                    }
+                    if let Some(board) = &w.board {
+                        let label = if board.image.is_some() {
+                            "Browse symbols"
+                        } else {
+                            "Add a signal…"
+                        };
+                        buttons = buttons.child(
+                            quiet(label)
+                                .key("states-symbols")
+                                .on_click(cx.listener(|app, _, _| app.browse_symbols())),
+                        );
+                    }
+                    empty = empty.child(buttons);
+                }
+                Self::Replay(p, _) if !p.search.is_empty() => {
+                    empty = empty.child(heading("No states match the search")).child(
+                        quiet("Clear search")
+                            .key("states-clear")
+                            .on_click(cx.listener(|app, _, _| app.playback().search.clear())),
+                    );
+                }
+                Self::Replay(..) => {
+                    empty = empty.child(heading("This recording has no state signals"))
+                        .child(small("Watch a boolean or a unitless integer before starting a new recording."));
+                }
+            }
+            return root.child(empty);
         };
         let focus = states
             .focus

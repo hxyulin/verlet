@@ -35,6 +35,17 @@ symbols of the running firmware. After a confirmed flash, the desktop that
 opened the probe tries to reconnect and resolve compatible watches. A joined
 client needs to join the new session. Check missing inputs before tuning.
 
+### Build tools on macOS
+
+Finder can give apps a shorter `PATH` than your terminal. Verlet keeps the
+inherited directories first. If macOS supplies only system paths, the
+first build or target discovery reads `PATH` once from your noninteractive
+login shell in your home directory. This runs your login startup files.
+Verlet also checks Cargo's bin directories, `~/.local/bin` and Homebrew's
+bin and Rustup directories. PolyFW needs both `plfw` and `cargo` for discovery.
+For a custom toolchain, quit Verlet and run
+`~/Applications/Verlet.app/Contents/MacOS/Verlet` from the configured shell.
+
 ## PolyFW
 
 Install [PolyFW](https://github.com/inaku-Gyan/polyfw) with support for
@@ -66,7 +77,7 @@ verlet build --output out/board.elf -- make board
 In the desktop, choose **Command**. Enter a command such as `make board`
 and type the output path or browse to an existing ELF. The command field
 uses shell-style quoting to split arguments, including on Windows. Put paths
-with spaces or backslashes in single quotes. No shell runs implicitly.
+with spaces or backslashes in single quotes. Verlet passes the arguments directly to the program.
 
 For repeatable builds, add `verlet-build.toml` beside the project manifest.
 Each preset can run a different program. For example, a project with

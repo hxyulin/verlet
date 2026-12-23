@@ -22,7 +22,8 @@
 
 A matching local file verifies the host artifact. An ELF with an
 [SDK identity block](firmware-identity.md) also requires a live build
-match before connection. Legacy images remain **Firmware unverified**. To use recorded data
+match before connection. **No build ID** means you need to check that
+the ELF is the one you flashed. To use recorded data
 instead, choose **Workspace → Use recording** from the offline tab.
 
 Try the [two-motor example](examples/gimbal.verlet.toml) offline. Choose
@@ -150,7 +151,7 @@ completions. Use the existing scheduler for polling and batched RAM reads.
 ## Symbol browser
 
 Open an ELF at startup or in **Connect**. On a live probe tab, **Symbols**
-switches the left pane from the session's capabilities to the ELF. **Address**
+switches the left pane from the session's capabilities to the ELF. **Raw address…**
 opens the manual reader. Browsing an ELF never reads device memory.
 Tabs sharing one probe keep their own ELF. Check the file name and the
 first eight digits of its SHA-256 above the search box. Hover for the path.
@@ -177,10 +178,10 @@ first eight digits of its SHA-256 above the search box. Hover for the path.
   inspects it. Expanding a record selects none of its children.
 
 Checks follow the exact image, root and physical selectors through filters.
-Changing the ELF clears them. **Rebind** accepts one leaf. For new watches,
-choose **Review selection** on a live tab or edit the selection directly in
-the connection dialog. Clear individual checks or the whole list there.
-Edit each ID and optional unit. A blank rate inherits **Default Hz** (50
+Changing the ELF clears them. **Rebind** accepts one leaf. On a live tab,
+choose **Watch** or **Plot** directly. Use **Options…** to clear individual
+checks or the whole list, edit IDs and units, or choose a chart.
+A blank rate inherits **Default Hz** (50
 initially). The desktop accepts up to 32 watches across live tabs.
 
 **Watch** adds rows without plots. **Plot** adds traces to the selected
@@ -193,8 +194,8 @@ Choose a different ID to give the same field another unit label.
 Undo removes the placements from one batch together. It keeps the watches.
 An ongoing capture retains its original stream list.
 
-Try the [paged fixture](../crates/verlet-core/tests/fixtures/elf/paged/paged.elf)
-offline. Expanding `history` and jumping to 4999 reaches its final element.
+In the [paged fixture](../crates/verlet-core/tests/fixtures/elf/paged/paged.elf),
+try the array browser. Expanding `history` and jumping to 4999 reaches its final element.
 A whole-file search for all fields exceeds the result budget. Selecting
 `heartbeat` and searching **Branch** returns just that field.
 

@@ -41,17 +41,7 @@ fn command(dir: &Path, program: &str) -> Command {
             }
         }
     }
-    // GUI launchers often give the application only the system PATH.
-    let mut paths: Vec<_> = env::var_os("PATH")
-        .map(|v| env::split_paths(&v).collect())
-        .unwrap_or_default();
-    if let Some(home) = env::var_os("CARGO_HOME") {
-        paths.push(PathBuf::from(home).join("bin"));
-    }
-    if let Some(home) = env::home_dir() {
-        paths.push(home.join(".cargo/bin"));
-    }
-    if let Ok(path) = env::join_paths(paths) {
+    if let Ok(path) = env::join_paths(build_paths(env::var_os("PATH").as_deref())) {
         cmd.env("PATH", path);
     }
     cmd.current_dir(dir)
@@ -59,6 +49,83 @@ fn command(dir: &Path, program: &str) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+// Keep the caller's toolchain first. Finder can supply only the system PATH,
+// and plfw needs to find Cargo even when plfw itself is in ~/.cargo/bin.
+fn build_paths(inherited: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = inherited.into_iter().flat_map(env::split_paths).collect();
+    #[cfg(target_os = "macos")]
+    if paths.iter().all(|p| {
+        matches!(
+            p.to_str(),
+            Some("/usr/bin" | "/bin" | "/usr/sbin" | "/sbin")
+        )
+    }) {
+        static LOGIN: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+        paths.extend_from_slice(LOGIN.get_or_init(|| login_paths().unwrap_or_default()));
+    }
+    if let Some(home) = env::var_os("CARGO_HOME") {
+        paths.push(PathBuf::from(home).join("bin"));
+    }
+    if let Some(home) = env::home_dir() {
+        paths.push(home.join(".cargo/bin"));
+        #[cfg(target_os = "macos")]
+        paths.push(home.join(".local/bin"));
+    }
+    #[cfg(target_os = "macos")]
+    for prefix in ["/opt/homebrew", "/usr/local"] {
+        paths.push(Path::new(prefix).join("opt/rustup/bin"));
+        paths.push(Path::new(prefix).join("bin"));
+    }
+    paths
+}
+
+// Only for a system-only launch, on the first explicit build operation.
+// Read PATH from the user's login environment in their home directory.
+// Never send project data or the build command through the shell.
+#[cfg(target_os = "macos")]
+fn login_paths() -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+    let shell = env::var_os("SHELL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/bin/zsh".into());
+    if !shell.is_absolute() {
+        return None;
+    }
+    let mut child = Command::new(shell)
+        .args(["-lc", r#"exec /usr/bin/printf '\0%s\0' "$PATH""#])
+        .current_dir(env::home_dir()?)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .group_spawn()
+        .ok()?;
+    let pipe = child.inner().stdout.take()?;
+    // A startup script can prompt, hang or leave stdout open in a background job.
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let mut reader = io::BufReader::new(pipe.take(64 * 1024));
+        let mut bytes = Vec::new();
+        if reader.skip_until(0).is_ok()
+            && reader.read_until(0, &mut bytes).is_ok()
+            && bytes.pop() == Some(0)
+        {
+            let _ = tx.send(bytes);
+        }
+    });
+    let result = rx.recv_timeout(Duration::from_secs(3));
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let bytes = result.ok()?;
+    Some(
+        env::split_paths(std::ffi::OsStr::from_bytes(&bytes))
+            .filter(|p| p.is_absolute())
+            .collect(),
+    )
 }
 
 // Drain both pipes even after a limit is hit. Never select an artifact from a
@@ -170,6 +237,9 @@ fn run(
             }
         }
         if !status.success() {
+            if cmd.get_program() == "plfw" {
+                polyfw::explain_missing_cargo(&cmd, &mut diagnostics);
+            }
             let prefix = if diagnostics.is_empty() {
                 String::new()
             } else {
@@ -377,6 +447,22 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_builds_include_homebrew_rustup_after_inherited_tools() {
+        let paths = build_paths(Some("/my tools/bin:/usr/bin:/bin:/usr/sbin:/sbin".as_ref()));
+        assert_eq!(paths[0], Path::new("/my tools/bin"));
+        assert_eq!(paths[4], Path::new("/sbin"));
+        for path in [
+            "/opt/homebrew/opt/rustup/bin",
+            "/usr/local/opt/rustup/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ] {
+            assert!(paths.contains(&PathBuf::from(path)));
+        }
+    }
+
     #[test]
     fn diagnostics_keep_the_final_error() {
         let log = tail(format!("{}final message", "a".repeat(100_000)).as_bytes()).unwrap();

@@ -2,14 +2,15 @@
 
 The model view poses a small example arm from joint angle signals. It uses
 the watches of a live tab or the fields of a recording. It is a prototype
-with one built-in arm and never writes to a target.
+with one built-in arm and never writes to a target. Build with the
+`experimental-model` feature to show it in the desktop app.
 
 ![Example arm with measured and commanded poses](assets/model-dark.png)
 
 ## Try the mock arm
 
 ```sh
-cargo run -p verlet-desktop --features mock
+cargo run -p verlet-desktop --features mock,experimental-model
 ```
 
 1. Choose **Model** in the chart toolbar, then **Demo signals**. This

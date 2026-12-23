@@ -161,6 +161,10 @@ fn native_controls_for_the_model_view() {
     ui.painter_mut().fonts_mut().load_system_fonts();
     let themes = crate::view::themes();
     ui.parts().1.set_theme(themes.dark).unwrap();
+    if !cfg!(feature = "experimental-model") {
+        assert!(ui.element("page-model").unwrap().is_none());
+        return;
+    }
     assert!(ui.click("page-model").unwrap());
     let empty = ui.render().unwrap();
     assert!(ui.click("rig-demo").unwrap());

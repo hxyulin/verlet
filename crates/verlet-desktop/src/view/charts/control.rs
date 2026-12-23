@@ -296,6 +296,11 @@ impl Desk {
                         return Err(invalid("Replay has no watch panel"));
                     }
                     Destination::Watches => Panel::Watches,
+                    Destination::Model if !cfg!(feature = "experimental-model") => {
+                        return Err(invalid(
+                            "The Model page requires the experimental-model feature",
+                        ));
+                    }
                     Destination::Charts | Destination::States | Destination::Model => {
                         self.turn_page(match destination {
                             Destination::States => Page::States,

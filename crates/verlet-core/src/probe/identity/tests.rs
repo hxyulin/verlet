@@ -124,7 +124,7 @@ fn recovery_invalidates_the_edit_generation_and_preserves_the_last_check() {
 fn even_an_idle_owner_checks_health_and_retires_all_clients_on_restart() {
     let owner = ProbeMemory::new(CHIP)
         .unwrap()
-        .layout_entries("board".parse().unwrap(), vec![entry(EXPECTED)])
+        .idle_layout("board".parse().unwrap(), Some(EXPECTED))
         .unwrap()
         .into_owner();
     let session = owner.enable_queue(false).unwrap();

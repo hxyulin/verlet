@@ -335,10 +335,21 @@ pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
     }
     let target = swd.target.parse()?;
     let manual = !swd.signals.is_empty() || swd.identified.is_some();
-    // RTT and CAN observers need no signal beside them.
-    let alone = rtt.is_some() || !can.observers().is_empty();
+    // An initial attachment may have no reads yet. Keep extensions strict.
+    let idle = swd.signals.is_empty()
+        && swd.sdk.is_empty()
+        && can.is_empty()
+        && swd.identified.as_ref().is_none_or(|v| v.signals.is_empty());
     memory = memory.with_can(can);
-    let layout = if swd.sdk.is_empty() && (manual || !alone) {
+    let layout = if idle {
+        let identity = swd
+            .identified
+            .map(|v| parse_identity(v.identity.ok_or_else(Error::malformed)?))
+            .transpose()?;
+        memory
+            .idle_layout(target, identity)?
+            .with_stm32(parse_stm32(swd.stm32))
+    } else if swd.sdk.is_empty() && manual {
         memory.layout_entries(target, entries(swd.signals, swd.identified)?)?
     } else {
         if manual {

@@ -3,9 +3,32 @@ use super::{Capture, Output, Plan, command, run};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    env,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::AtomicBool,
 };
+
+// PolyFW 0.6 can return only the OS error when it cannot spawn cargo metadata.
+// Check the failed command's PATH without running a second tool.
+pub(super) fn explain_missing_cargo(cmd: &Command, diagnostics: &mut String) {
+    let Some((_, Some(path))) = cmd.get_envs().find(|(key, _)| *key == "PATH") else {
+        return;
+    };
+    let dir = cmd.get_current_dir().unwrap_or(Path::new("."));
+    let cargo = format!("cargo{}", env::consts::EXE_SUFFIX);
+    if env::split_paths(path).any(|bin| dir.join(bin).join(&cargo).is_file()) {
+        return;
+    }
+    if !diagnostics.is_empty() {
+        diagnostics.push_str("\n\n");
+    }
+    diagnostics.push_str(
+        "PolyFW started, but Cargo was not found on the build PATH. \
+         Install Cargo or launch Verlet from a terminal where cargo works.\nPATH=",
+    );
+    diagnostics.push_str(&path.to_string_lossy());
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Polyfw {
@@ -103,6 +126,16 @@ impl Polyfw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_cargo_preserves_the_original_error_and_shows_the_child_path() {
+        let mut cmd = Command::new("plfw");
+        cmd.env("PATH", "missing-toolchain/bin");
+        let mut error = "os error 2".to_owned();
+        explain_missing_cargo(&cmd, &mut error);
+        assert!(error.starts_with("os error 2\n\nPolyFW started, but Cargo was not found"));
+        assert!(error.ends_with("PATH=missing-toolchain/bin"));
+    }
+
     #[test]
     fn explicit_selection_uses_reported_path_even_before_first_build() {
         let dir = std::env::current_dir().unwrap();

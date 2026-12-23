@@ -1,6 +1,7 @@
 # Verlet guide
 
-Run the commands from the repository root. Rustup selects the pinned toolchain.
+Start with [installation](install.md) for the published alpha or [replay an example](https://hxyulin.github.io/verlet/app/#example) in your browser.
+This guide follows the development build. Run Cargo commands from the repository root. Rustup selects the pinned toolchain.
 
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
 - [Browse STM32 peripherals offline](#browse-peripherals-offline)
@@ -18,8 +19,8 @@ Run the commands from the repository root. Rustup selects the pinned toolchain.
 cargo run -p verlet-desktop --features mock
 ```
 
-The [native desktop app](desktop.md) opens a mock session with live speed
-and current charts. Choose **+ Trace** on the speed chart and select current
+On the [desktop](desktop.md) Home screen, choose **Try demo** to open a
+mock session with live speed and current charts. Choose **+ Trace** on the speed chart and select current
 to overlay it on the right axis. **Freeze** holds the charts while **Latest**
 keeps updating. Choose **Live** to follow incoming samples again.
 

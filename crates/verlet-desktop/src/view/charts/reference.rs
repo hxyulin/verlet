@@ -177,7 +177,10 @@ impl<'a> Board<'a> {
         let mut control = line()
             .height(24.)
             .flex_shrink(0.)
-            .child(button.height(22.).padding_x(6.));
+            .child(super::super::flush_start(
+                button.height(22.).padding_x(6.),
+                7.,
+            ));
         let note = match (found.skipped, shared) {
             (Some((marker, state)), _) => Some((format!("Trial {marker} skipped"), reason(state))),
             (None, Some((us, false))) => Some(("Compared over".into(), ms(us as f64))),

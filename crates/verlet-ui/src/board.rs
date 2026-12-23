@@ -757,6 +757,8 @@ impl Board {
         let active = |side| c.traces.iter().any(|t| t.side == side && c.visible(t));
         let primary = c.traces.iter().find(|t| c.visible(t)).map(|t| t.signal);
         let body = chart::body(
+            cx.cx,
+            id.0,
             plot,
             [active(Side::Left), active(Side::Right)],
             !right,

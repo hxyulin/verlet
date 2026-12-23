@@ -817,6 +817,38 @@ fn native_watches_keep_every_column_in_a_pane_of_any_width() {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
+    let mut ui = window(chassis());
+    // The captions leave before a control does.
+    for size in [[760, 560], [820, 560], NARROW, WIDE] {
+        ui.resize(size);
+        ui.render().unwrap();
+        ui.render().unwrap();
+        frame(&mut ui, "toolbar", size);
+        for key in [
+            "page-charts",
+            "freeze",
+            "measure",
+            "undo-chart",
+            "add-chart",
+        ] {
+            shown(&mut ui, key);
+        }
+        let measure = ui.semantics("measure").unwrap().unwrap();
+        assert_eq!(measure.label, Some("Measure"), "{size:?}");
+        click(&mut ui, "measure");
+        shown(&mut ui, "add-chart");
+        click(&mut ui, "measure");
+        assert!(ui.read(|d| d.tabs[0].work.charts.selection.is_none()));
+        click(&mut ui, "freeze");
+        if ui.read(|d| d.tabs[0].work.frozen) {
+            click(&mut ui, "freeze");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_short_or_narrow_tuning_reaches_its_controls() {
     let mut ui = window(chassis());
     ui.resize(WIDE);

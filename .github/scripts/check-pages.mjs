@@ -1,6 +1,6 @@
 // Exercise the packaged viewer without a probe or GPU.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Script } from "node:vm";
@@ -22,14 +22,31 @@ for (const file of ["live.html", "live.js"]) {
 }
 
 // A project site is mounted under /verlet/, not at the origin root.
-for (const path of ["index.html", "app/index.html"]) {
+const viewerOnly = process.argv.includes("--viewer-only");
+const pages = ["index.html", "app/index.html"];
+if (!viewerOnly) {
+  const docs = readdirSync(resolve(root, "docs"));
+  assert.ok(docs.some(file => file.startsWith("searchindex-")), "Missing docs search index");
+  pages.push(...docs.filter(file => file.endsWith(".html") && file !== "404.html")
+    .map(file => "docs/" + file));
+}
+const ids = new Map();
+for (const path of pages) {
   const page = new URL(path, "https://example.org/verlet/");
-  for (const [, ref] of read(path).toString().matchAll(/(?:src|href)="([^"]+)"/g)) {
+  for (const [, ref] of read(path).toString().matchAll(/\s(?:src|href)="([^"]+)"/g)) {
     const url = new URL(ref, page);
     if (url.origin !== page.origin) continue;
     assert.ok(url.pathname.startsWith("/verlet/"), ref);
-    const file = url.pathname.slice("/verlet/".length);
-    read(url.pathname.endsWith("/") ? file + "index.html" : file);
+    let file = url.pathname.slice("/verlet/".length);
+    if (viewerOnly && file.startsWith("docs/")) continue;
+    if (file.endsWith("/")) file += "index.html";
+    assert.ok(existsSync(resolve(root, file)), `${path} links to missing ${file}`);
+    if (file.startsWith("docs/") && url.hash && file.endsWith(".html")) {
+      if (!ids.has(file)) {
+        ids.set(file, new Set(Array.from(read(file).toString().matchAll(/\sid="([^"]+)"/g), m => m[1])));
+      }
+      assert.ok(ids.get(file).has(decodeURIComponent(url.hash.slice(1))), `${path} links to missing ${ref}`);
+    }
   }
 }
 

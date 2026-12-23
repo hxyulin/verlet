@@ -1,14 +1,13 @@
 # Desktop startup and settings
 
-The desktop prototype opens Home, keeps live sessions running behind it and
+The desktop opens Home, keeps live sessions running behind it and
 stores preferences and recent paths together in one versioned, atomically
 replaced `desktop.json`. The file lives under `~/Library/Application Support/Verlet`
 on macOS, `%LOCALAPPDATA%/Verlet` on Windows and `$XDG_CONFIG_HOME/verlet`
 on Linux (default `~/.config/verlet`).
 
-The sections below describe the intended behavior. The prototype offers
-English only. Notify and Off work. Auto download stays disabled until the
-verification step is ready. Model visibility still depends on the build
+The development build offers English, Notify and Off. The sections below
+include plans for translation and automatic installation. Model visibility still depends on the build
 feature. Edit commands target text fields. The native menu bar is available
 on macOS and Windows. Linux keeps the in-app controls.
 
@@ -67,7 +66,7 @@ device choices and chart layouts in the workspace.
 | General | Language | System, falling back to English. Offer only complete translations. Hide the picker while English is the only choice. |
 | General | Appearance | System. Keep Light, Dark and High contrast. Follow OS changes only in System mode. |
 | General | Remember recent files | On. Turning this off clears stored paths. Offer Clear recent files separately. |
-| Updates | Automatic updates | Notify. Also offer Auto download and Off. Show last check, current version and Check now. |
+| Updates | Update checks | Notify. Off disables scheduled checks. Show the current version and Check for updates. |
 | Tools | Command line | Reuse install, status and removal where the bundled CLI supports them. |
 | Advanced | Manual RTT addresses | Off. When enabled, show manual entry only in expanded options if the ELF has no RTT symbol. |
 | Advanced | Experimental views | Off. Show individual switches for features present in the build, starting with the model viewer. |
@@ -80,29 +79,65 @@ Use stable message keys for translated commands, menus, dialogs, accessibility
 labels and errors. Keep user labels, symbols, units and machine output intact.
 Test long translations and missing keys before exposing a second language.
 
-### Updates
+## Automatic installation proposal
 
-Use the existing GitHub release selection rules. Prerelease builds may
-suggest newer prereleases. Stable builds only suggest stable versions.
-Show the default policy and its Settings link on first use. Defer scheduled
-checks until after first use. Opening a file directly can bypass onboarding,
-so expose the same setting on every tab.
+**Status**. [Notify and Off](desktop-cli.md#check-for-updates) ship in the
+development build. Downloads and installation are still manual.
 
-- **Notify** checks in the background at most once a day and places a quiet
-  indicator on the gear. Show the version and release link in Settings.
-- **Auto download** also stages the matching desktop package in the user's
-  cache. Show progress, Cancel and Reveal in folder. The user installs it
-  and decides when to restart. Never interrupt a recording or a probe job.
-- **Off** cancels pending work and makes no automatic requests. **Check now**
-  remains available and only fetches release information.
+Keep **Notify** as the default when upgrading. Preserve the existing Off
+choice. Offer **Auto download** only for formats with verified staging.
+After enabling it, the user can choose **Install on quit** for a specific
+version or keep working and use **Restart and install** later. A scheduled
+check or download must never restart Verlet. Keep the release page accessible
+even if the automatic path fails.
 
-Match OS, CPU and package format. For a download, verify the signature of
-`SHA256SUMS` with the embedded [release public key](../release-key.pem), then verify the exact asset
-against its entry before exposing the file. Discard partial or invalid files.
-Keep the release link available when the asset is missing or the install is
-managed externally. Bound downloads and timeouts. Surface failures in
-Settings without repeated startup dialogs. Ship Notify and Off first if the
-verified download path is still under test.
+### 1. Download and verify
+
+Use the existing GitHub release and prerelease rules. Derive the filename
+from a build-time package identifier, the host and the newer semantic
+version. Never infer ownership from the executable name alone. Treat
+unknown formats as manual installs. Require a complete uploaded asset,
+`SHA256SUMS` and `SHA256SUMS.sig`. The original alpha has no signature.
+
+- Build release URLs from the fixed repository and canonical tag. Limit
+  redirects to GitHub's HTTPS asset hosts. Bound time, bytes and disk use.
+  Use a private per-user staging directory and an exclusive update lock.
+- Verify the exact manifest bytes with the [release public key](../release-key.pem)
+  embedded in the running build. Require exactly one entry for the expected
+  filename. Stream the asset to a temporary file and compare its SHA-256
+  digest before making it available. Recheck before installation.
+- Show progress and Cancel in Settings. Cancel or Off clears partial files
+  and any queued install. Leave the current installation intact on failure.
+  Offer Retry or View release with the reason. Keep staged updates out of
+  shared workspaces, CLI automation and MCP.
+
+### 2. Replace only a supported installation
+
+| Format | Proposed behavior |
+| --- | --- |
+| macOS app | Pilot on a writable app bundle. Evaluate [Sparkle](https://sparkle-project.org/documentation/) for replacement and relaunch. It needs an update feed, ordered build numbers and signed archives. Our signed checksum list alone cannot serve as its archive signature. Plan Developer ID signing and notarization for distribution. |
+| Windows portable EXE | Use a separate verified helper after the desktop exits. Stage beside the existing executable. Use [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) with a backup and handle partial failures. Defer if another process holds a file. Offer the existing **Update command** for a separately installed CLI. |
+| Linux AppImage | Resolve the original writable image outside its mounted filesystem. Check the installation identity, preserve executable permissions and keep a backup on the same filesystem. |
+| Debian package, ZIP, Cargo or source | Show the matching package or install instructions. Leave upgrades to the owner of that installation. |
+
+The first installer should handle one platform end to end. Keep a manual
+fallback for read-only locations and installations that need elevation.
+A macOS CLI link continues to work when the bundle stays at the same path.
+Do not replace a running daemon, stop a shared session or modify an unrelated CLI.
+
+### 3. Quit, recover and test
+
+Run the normal close checks before handing off. Defer while a board operation,
+recording, build, parameter write or unsaved edit blocks closing. A cancelled
+quit cancels the handoff. A crash must never count as consent to install.
+
+Keep a recovery record and the previous version until the new desktop
+confirms its first successful launch. On replacement or startup failure,
+restore the previous build and show the reason. Avoid retry loops. Test
+interrupted downloads, duplicate manifest entries, bad signatures, wrong
+architectures, downgrades, disk full, locked files, an interrupted swap,
+a failed relaunch and a running recording. Rehearse upgrades with two
+disposable builds and a separate test key before enabling each format.
 
 ## Native menus and dialogs
 

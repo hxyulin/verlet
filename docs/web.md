@@ -154,10 +154,14 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/web-tools
 ```
 
-Build the WebAssembly module and assemble the site. Node.js 22.12 or
+The Pages build also renders the Markdown guides with mdBook. The chapter
+order lives in [the sidebar](../site/SUMMARY.md). To build the manual alone,
+run the first two commands below. Node.js 22.12 or
 newer can run the optional check against the generated bindings.
 
 ```sh
+cargo install mdbook --version "=0.5.4" --locked
+python3 .github/scripts/docs.py
 cargo build --locked --release --target wasm32-unknown-unknown -p verlet-web
 PATH="$PWD/target/web-tools/bin:$PATH" sh .github/scripts/pages.sh
 node .github/scripts/check-pages.mjs

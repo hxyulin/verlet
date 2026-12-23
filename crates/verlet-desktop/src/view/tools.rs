@@ -10,7 +10,7 @@ use rxui::{ButtonVariant, Context, Element, IntoElement, Overlay, Task, button, 
 pub(crate) struct Tools {
     page: Option<Page>,
     task: Option<Task>,
-    message: Option<String>,
+    pub(super) message: Option<String>,
     remove: bool,
     add_path: bool,
 }
@@ -30,13 +30,7 @@ pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
         .padding_y(5.)
         .child(small(format!("Verlet {}", updates::CURRENT)))
         .child(spacer())
-        .child(
-            quiet("Command line…")
-                .key("command-line")
-                .on_click(cx.listener(|app, _, cx| {
-                    app.dashboard.tools.load_cli(cx, None);
-                })),
-        )
+        .child(command_button(cx).key("command-line"))
         .child(
             crate::view::flush_end(quiet("Check for updates…"), crate::view::QUIET_INSET)
                 .key("check-updates")
@@ -44,6 +38,13 @@ pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
                     app.dashboard.tools.check(cx);
                 })),
         )
+}
+
+pub(super) fn command_button(cx: Ui<'_, '_>) -> Element {
+    quiet("Command line…").on_click(cx.listener(|app, _, cx| {
+        app.show_page(crate::workspace::Page::Settings);
+        app.dashboard.tools.load_cli(cx, None);
+    }))
 }
 
 impl Tools {
@@ -172,13 +173,32 @@ impl Tools {
 
     fn command(&self, cx: Ui<'_, '_>, mut body: Element, scan: &Scan) -> Element {
         let plan = match scan {
+            Scan::Adjacent(path) => {
+                let test = if cfg!(windows) {
+                    r".\verlet.exe --version"
+                } else {
+                    "./verlet --version"
+                };
+                return body
+                    .child(heading("CLI found beside the desktop app"))
+                    .child(copy_row(cx, path.display().to_string(), "Copy path"))
+                    .child(small(
+                        "Open a terminal in that folder and check the version.",
+                    ))
+                    .child(copy_row(cx, test.into(), "Copy test command"))
+                    .child(small(
+                        "To run verlet from anywhere, add that folder to PATH.",
+                    ));
+            }
             Scan::Unbundled => {
-                body = body.child(small(
-                    "This app has no bundled CLI. Download the matching host ZIP.",
-                ));
+                body = body.child(small("This build does not include the CLI."));
                 if !updates::host().is_empty() {
                     let zip = format!("verlet-{}-{}.zip", updates::CURRENT, updates::host());
-                    body = body.child(mono(zip).selectable(true));
+                    body = body
+                        .child(small(
+                            "For a matching release, extract the CLI from this ZIP.",
+                        ))
+                        .child(copy_row(cx, zip, "Copy filename"));
                 }
                 return body.child(open_release(
                     cx,
@@ -257,7 +277,9 @@ impl Tools {
                 #[cfg(unix)]
                 {
                     body = body
-                        .child(small("Add the folder to PATH in this terminal first."))
+                        .child(small(
+                            "If your terminal cannot find verlet, run this first.",
+                        ))
                         .child(copy_row(
                             cx,
                             r#"export PATH="$HOME/.local/bin:$PATH""#.into(),
@@ -276,9 +298,9 @@ impl Tools {
             }
             return body
                 .child(small(if cfg!(windows) {
-                    "Test in a new terminal."
+                    "Check the version in a new terminal."
                 } else {
-                    "Test in your terminal."
+                    "Check the version in your terminal."
                 }))
                 .child(copy_row(cx, "verlet --version".into(), "Copy test command"))
                 .child(
@@ -368,7 +390,7 @@ fn copy_row(cx: Ui<'_, '_>, text: String, label: &str) -> Element {
         )
 }
 
-fn open_release(cx: Ui<'_, '_>, label: &str, url: String) -> Element {
+pub(super) fn open_release(cx: Ui<'_, '_>, label: &str, url: String) -> Element {
     line()
         .child(spacer())
         .child(
@@ -421,7 +443,22 @@ fn native_command_line_dialog() {
     assert!(ui.element("check-updates").unwrap().is_some());
     assert!(ui.click("command-line").unwrap());
     finish(&mut ui);
-    assert!(ui.element("open-releases").unwrap().is_some());
+    assert!(
+        ui.element("open-releases").unwrap().is_some()
+            || ui.element("copy-Copy path").unwrap().is_some()
+    );
+    ui.runtime().update(|cx| {
+        root.update(cx, |app, _| {
+            app.dashboard.tools.page = Some(Page::Command(Ok(Scan::Adjacent(
+                temp.path().join("Tools with spaces/verlet"),
+            ))));
+        })
+    });
+    assert!(ui.element("copy-Copy path").unwrap().is_some());
+    assert!(ui.element("copy-Copy test command").unwrap().is_some());
+    for key in ["cli-confirm", "cli-remove", "open-releases"] {
+        assert!(ui.element(key).unwrap().is_none(), "{key}");
+    }
     ui.runtime().update(|cx| {
         root.update(cx, |app, _| {
             app.dashboard.tools.page = Some(Page::Command(Ok(Scan::Ready(plan))));

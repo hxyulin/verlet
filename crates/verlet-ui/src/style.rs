@@ -58,11 +58,16 @@ pub fn small(text: impl Into<String>) -> Element {
 pub fn heading(text: impl Into<String>) -> Element {
     label(text).font_size(14.).font_weight(FontWeight::SEMIBOLD)
 }
+/// Prefer platform fonts for readings and formula inputs. A generic medium
+/// monospace request can pick a different developer font on every machine.
+pub static MONO: LazyLock<FontFamily> = LazyLock::new(|| match std::env::consts::OS {
+    "macos" => "Menlo".into(),
+    "windows" => "Consolas".into(),
+    "linux" => "DejaVu Sans Mono".into(),
+    _ => FontFamily::Monospace,
+});
 pub fn mono(text: impl Into<String>) -> Element {
-    label(text)
-        .font_weight(FontWeight::MEDIUM)
-        .font_family(FontFamily::Monospace)
-        .font_size(12.)
+    label(text).font_family(MONO.clone()).font_size(12.)
 }
 pub fn panel() -> Element {
     column()
@@ -129,6 +134,7 @@ pub fn swatch(width: f32, color: Color) -> Element {
         .align_items(AlignItems::CENTER)
         .flex_shrink(0.)
 }
+/// The fill marks the selection. Its caption stays lighter than a heading.
 pub fn toggle(text: impl Into<String>, selected: bool) -> Element {
     let button = quiet(text)
         .height(25.)
@@ -138,7 +144,7 @@ pub fn toggle(text: impl Into<String>, selected: bool) -> Element {
         button
             .background(C::RowSelected)
             .color(C::Text)
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
     } else {
         button
     }
@@ -280,4 +286,47 @@ pub fn ink(i: usize, theme: &Theme) -> Color {
     };
     let (r, g, b) = palette[i % palette.len()];
     rgb8(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rxui::{ElementId, Runtime, TextMeasure, TextRequest, Ui, UiError, View, ViewContext};
+
+    struct Samples;
+    impl View for Samples {
+        fn view(&self, _: &mut ViewContext<'_, Self>) -> impl IntoElement {
+            column()
+                .child(heading("Chart").key("heading"))
+                .child(toggle("On", true).key("on"))
+                .child(toggle("Off", false).key("off"))
+                .child(small("rad/s").key("small"))
+        }
+    }
+
+    struct Measure;
+    impl TextMeasure for Measure {
+        fn measure(&mut self, _: ElementId, r: TextRequest<'_>) -> Result<[f32; 2], UiError> {
+            Ok([r.text.len() as f32 * 8., 20.])
+        }
+    }
+
+    #[test]
+    fn captions_step_down_from_heading_to_selection_to_plain() {
+        let mut runtime = Runtime::new();
+        let root = runtime.update(|cx| cx.new(|_| Samples));
+        let mut ui = Ui::new(&mut runtime, root).unwrap();
+        ui.prepare(&mut runtime, [400., 300.], &mut Measure)
+            .unwrap();
+        let weight = |key: &'static str| {
+            ui.elements()
+                .find(|e| e.key == Some(&key.into()))
+                .unwrap_or_else(|| panic!("{key}"))
+                .text_style
+                .weight
+        };
+        assert!(weight("heading") > weight("on"));
+        assert!(weight("on") > weight("off"));
+        assert_eq!(weight("off"), weight("small"));
+    }
 }

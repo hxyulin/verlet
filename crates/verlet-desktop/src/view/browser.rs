@@ -41,6 +41,8 @@ fn kind(descriptor: &Descriptor) -> String {
 
 /// Average advance of a tree label.
 const CHAR: f32 = 7.;
+/// Advance of the monospace text beside it.
+const HINT: f32 = 6.7;
 
 /// Drops the start that a name shares with a sibling when an ellipsis at the
 /// end would leave the two looking alike. `shared` and `fits` count characters.
@@ -376,7 +378,12 @@ impl Tab {
                 let (text, tone) = match hint {
                     Some(hint) => (hint.clone(), Tone::Plain),
                     None => {
-                        let look = self.look(at, actions);
+                        // The name takes its share first, then a gap.
+                        let name = node.label.chars().count() as f32 * CHAR;
+                        let room = width.map_or(usize::MAX, |w| {
+                            ((w - used - name - 6.) / HINT).max(0.) as usize
+                        });
+                        let look = self.look(at, actions, room);
                         (look.text, look.tone)
                     }
                 };
@@ -486,7 +493,7 @@ impl Tab {
                     {
                         item = item.child(watch_icon(r));
                     }
-                    look = self.look(&signal, actions);
+                    look = self.look(&signal, actions, usize::MAX);
                     // Two instances can have the same metric.
                     if let NodeRef::Value { capability, .. } = &signal {
                         name = name.accessibility_label(format!("{instance} {text}, {capability}"));
@@ -679,8 +686,9 @@ impl Tab {
     }
 
     /// The right side of a row: a value this client already has, the type,
-    /// or the reason in one word why nothing can reach it.
-    fn look(&self, at: &NodeRef, actions: &Actions) -> Summary {
+    /// or the reason in one word why nothing can reach it. `room` counts the
+    /// characters that a value has.
+    fn look(&self, at: &NodeRef, actions: &Actions, room: usize) -> Summary {
         let plain = |text: String| Summary {
             text,
             tone: Tone::Plain,
@@ -730,7 +738,11 @@ impl Tab {
                 .iter()
                 .find_map(|o| o.selected?.unit.as_ref())
                 .map_or_else(String::new, |u| format!(" {u}"));
-            return plain(format!("{}{unit}", sample.value));
+            let exact = format!("{}{unit}", sample.value);
+            let short = (exact.chars().count() > room)
+                .then(|| super::rounded(&sample.value, &unit, room))
+                .flatten();
+            return plain(short.unwrap_or(exact));
         }
         let field = match select.as_slice() {
             [] => Some(None),

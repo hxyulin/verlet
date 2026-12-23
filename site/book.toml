@@ -1,0 +1,20 @@
+[book]
+title = "Verlet"
+language = "en"
+
+[build]
+create-missing = false
+
+[output.html]
+site-url = "/verlet/docs/"
+default-theme = "light"
+preferred-dark-theme = "coal"
+no-section-label = true
+git-repository-url = "https://github.com/hxyulin/verlet"
+additional-css = ["verlet.css"]
+
+[output.html.print]
+enable = false
+
+[output.html.playground]
+runnable = false

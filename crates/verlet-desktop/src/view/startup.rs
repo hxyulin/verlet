@@ -105,9 +105,19 @@ impl Desk {
             } else {
                 "Automatic update checks are off."
             };
-            body = body.child(guide.child(line().child(small(policy)).child(
-                quiet("Settings…").on_click(cx.listener(|app, _, _| app.show_page(Page::Settings))),
-            )));
+            body = body.child(
+                guide.child(
+                    line()
+                        .fill_width()
+                        .child(small(policy))
+                        .child(spacer())
+                        .child(super::tools::command_button(cx).key("welcome-command"))
+                        .child(
+                            quiet("Settings…")
+                                .on_click(cx.listener(|app, _, _| app.show_page(Page::Settings))),
+                        ),
+                ),
+            );
         }
         if !self.prefs.recent.is_empty() {
             let mut recent = column().fill_width().gap(3.).child(section("Recent"));
@@ -188,7 +198,7 @@ impl Desk {
 
     pub(super) fn settings_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
         let p = &self.prefs;
-        let setting = |name| {
+        let setting = |name: &str| {
             line()
                 .fill_width()
                 .height(32.)
@@ -265,19 +275,23 @@ impl Desk {
                 )
                 .child(section("Updates"))
                 .child(
-                    setting("Automatic updates")
+                    setting("Update checks")
                         .child(policy("Off", false))
-                        .child(policy("Notify", true))
-                        .child(rxui::tooltip(
-                            cx,
-                            toggle("Auto download", false).disabled(true),
-                            "Package verification is not available in this build.",
-                        )),
+                        .child(policy("Notify", true)),
                 )
                 .child(small(if p.notify {
                     "Check GitHub at launch, at most once a day. Install updates manually."
                 } else {
                     "Only check when you choose Check for updates."
+                }))
+                .children(p.update().map(|version| {
+                    setting(&format!("Verlet {version} is available")).child(
+                        super::tools::open_release(
+                            cx,
+                            "View release",
+                            format!("{}/tag/v{version}", crate::updates::RELEASES),
+                        ),
+                    )
                 }))
                 .child(section("Advanced"))
                 .child(
@@ -296,8 +310,8 @@ impl Desk {
         if let Some(message) = &p.error {
             body = body.child(small(message).color(C::Danger).selectable(true));
         }
-        if let Some(version) = p.update() {
-            body = body.child(small(format!("Verlet {version} is available.")).color(C::Focus));
+        if let Some(message) = &self.dashboard.tools.message {
+            body = body.child(small(message).color(C::Danger).selectable(true));
         }
         content.child(body).child(super::tools::actions(cx))
     }

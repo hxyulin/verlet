@@ -704,55 +704,65 @@ impl Viewer {
             window.span as f64 / 1000.
         );
         let title = group.unit.clone();
-        let body = chart::body(plot, [true, false], true, hover.zip(panel), |graph| {
-            graph
-                .key(format!("chart-{index}"))
-                .accessibility_role(rxui::SemanticRole::Image)
-                .accessibility_label(format!("{title} over time"))
-                .accessibility_description(description)
-                .on_key_down(cx.on(|app, e: &KeyInput| match e.event.key {
-                    KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight if app.measure.is_some() => {
-                        app.step(e.event.key == KeyboardKey::ArrowRight);
-                        e.prevent_default();
-                    }
-                    KeyboardKey::Escape if app.measure.is_some() => {
-                        app.measure = None;
-                        e.prevent_default();
-                    }
-                    _ => {}
-                }))
-                .on_pointer_move(cx.on(move |app, e: &PointerInput| {
-                    let x = chart::fraction(e);
-                    app.hover = Some((clock, x));
-                    app.drag_to(clock, window.at(x));
-                }))
-                .on_hover(cx.on(|app, e: &HoverEvent| {
-                    if !e.hovered {
-                        app.hover = None;
-                    }
-                }))
-                .on_wheel(cx.on(|app, e: &WheelInput| {
-                    if e.delta[1] != 0. && matches!(app.content, Content::Replay(_)) {
-                        app.zoom((f64::from(e.delta[1]) * 0.005).exp());
-                        e.prevent_default();
-                    }
-                }))
-                .on_pointer_down(cx.on(move |app, e: &PointerInput| {
-                    if e.button != Some(PointerButton::Primary) {
-                        return;
-                    }
-                    e.capture_pointer();
-                    e.focus();
-                    let us = window.at(chart::fraction(e));
-                    if e.modifiers.shift {
-                        app.press_new(clock, us);
-                    } else {
-                        app.press(clock, us);
-                    }
-                }))
-                .on_pointer_up(cx.on(|app, _| app.release()))
-                .on_pointer_cancel(cx.on(|app, _| app.release()))
-        });
+        let body = chart::body(
+            cx.cx,
+            index,
+            plot,
+            [true, false],
+            true,
+            hover.zip(panel),
+            |graph| {
+                graph
+                    .key(format!("chart-{index}"))
+                    .accessibility_role(rxui::SemanticRole::Image)
+                    .accessibility_label(format!("{title} over time"))
+                    .accessibility_description(description)
+                    .on_key_down(cx.on(|app, e: &KeyInput| match e.event.key {
+                        KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight
+                            if app.measure.is_some() =>
+                        {
+                            app.step(e.event.key == KeyboardKey::ArrowRight);
+                            e.prevent_default();
+                        }
+                        KeyboardKey::Escape if app.measure.is_some() => {
+                            app.measure = None;
+                            e.prevent_default();
+                        }
+                        _ => {}
+                    }))
+                    .on_pointer_move(cx.on(move |app, e: &PointerInput| {
+                        let x = chart::fraction(e);
+                        app.hover = Some((clock, x));
+                        app.drag_to(clock, window.at(x));
+                    }))
+                    .on_hover(cx.on(|app, e: &HoverEvent| {
+                        if !e.hovered {
+                            app.hover = None;
+                        }
+                    }))
+                    .on_wheel(cx.on(|app, e: &WheelInput| {
+                        if e.delta[1] != 0. && matches!(app.content, Content::Replay(_)) {
+                            app.zoom((f64::from(e.delta[1]) * 0.005).exp());
+                            e.prevent_default();
+                        }
+                    }))
+                    .on_pointer_down(cx.on(move |app, e: &PointerInput| {
+                        if e.button != Some(PointerButton::Primary) {
+                            return;
+                        }
+                        e.capture_pointer();
+                        e.focus();
+                        let us = window.at(chart::fraction(e));
+                        if e.modifiers.shift {
+                            app.press_new(clock, us);
+                        } else {
+                            app.press(clock, us);
+                        }
+                    }))
+                    .on_pointer_up(cx.on(|app, _| app.release()))
+                    .on_pointer_cancel(cx.on(|app, _| app.release()))
+            },
+        );
         let header = line()
             .fill_width()
             .height(36.)

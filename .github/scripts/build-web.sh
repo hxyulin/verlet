@@ -10,6 +10,6 @@ print(next(p["version"] for p in packages if p["name"] == "wasm-bindgen"))
 ')
 cargo install wasm-bindgen-cli --version "=$version" --locked
 sh .github/scripts/pages.sh
-node .github/scripts/check-pages.mjs
+node .github/scripts/check-pages.mjs target/pages "$@"
 node --input-type=module --check < target/web-dist/viewer.js
 node --input-type=module --check < target/web-dist/live.js

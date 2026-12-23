@@ -1,0 +1,22 @@
+/* Keep the manual legible beside the compact application. */
+:root {
+    --content-max-width: 880px;
+    --mono-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+html.coal {
+    --bg: #101011;
+    --fg: #dddde0;
+    --sidebar-bg: #161617;
+    --sidebar-active: #7fe8c2;
+    --links: #7fe8c2;
+    --table-header-bg: #242427;
+    --table-alternate-bg: #18181a;
+    --table-border-color: #353538;
+}
+body { font-family: system-ui, sans-serif; }
+.content h1, .content h2, .content h3 { font-weight: 610; letter-spacing: -.025em; }
+.content h2 { margin-top: 1.8em; }
+.content table { margin-inline: 0; }
+.content td, .content th { padding: .55em .8em; text-align: left; }
+.content :is(td, p, li) { overflow-wrap: anywhere; }
+.content pre { overflow-wrap: normal; }

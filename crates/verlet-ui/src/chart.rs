@@ -122,7 +122,9 @@ pub fn reading(name: &str, ink: Color, value: Element) -> Element {
 /// key, description and listeners. A chart without a right axis prints each
 /// trace's last value in that margin instead. `hover` places a [`readout`] at
 /// a fraction of the width, on the side away from the crosshair.
-pub fn body(
+pub fn body<V: 'static>(
+    cx: &rxui::ViewContext<'_, V>,
+    chart: usize,
     plot: Plot,
     active: [bool; 2],
     endpoints: bool,
@@ -130,7 +132,7 @@ pub fn body(
     graph: impl FnOnce(Element) -> Element,
 ) -> Element {
     let (left, right) = (plot.left, plot.right);
-    let values = endpoints.then(|| endpoint_labels(&plot));
+    let values = endpoints.then(|| endpoint_labels(cx, chart, &plot));
     let graph = graph(grow(custom(plot)).fill_height().clip().focusable(true));
     let mut canvas = grow(row().fill_height().clip()).child(graph);
     if let Some((x, panel)) = hover {
@@ -211,21 +213,47 @@ pub fn fraction(e: &PointerInput) -> f64 {
     f64::from((e.local_position[0] / e.bounds.width.max(1.)).clamp(0., 1.))
 }
 
-/// Only a single-axis chart has a free right margin. Suppress colliding
-/// readings instead of shifting them away from their trace.
-fn endpoint_labels(plot: &Plot) -> Element {
+const LABEL_HEIGHT: f32 = 16.;
+
+/// Keep the label inside the frame. A percentage alone cannot tell us
+/// whether two labels overlap after a chart is resized.
+fn endpoint_position(fraction: f32, height: f32, used: &[f32]) -> Option<f32> {
+    if !fraction.is_finite() || height < LABEL_HEIGHT {
+        return None;
+    }
+    let gap = LABEL_HEIGHT / height;
+    let y = fraction.clamp(gap / 2., 1. - gap / 2.);
+    used.iter().all(|p| (p - y).abs() >= gap).then_some(y)
+}
+
+/// Only a single-axis chart has a free right margin.
+fn endpoint_labels<V: 'static>(
+    cx: &rxui::ViewContext<'_, V>,
+    chart: usize,
+    plot: &Plot,
+) -> Element {
     let axis = plot.left;
-    let mut column = column().width(MARGIN).fill_height().clip();
+    // Measure this margin through its viewport. Only the labels change on resize.
+    let margin = cx
+        .use_keyed_state(chart, |_| rxui::ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let height = margin.state(cx).map_or(0., |s| s.viewport[1]);
+    let mut column = column()
+        .width(MARGIN)
+        .fill_height()
+        .scroll_y()
+        .scroll_handle(margin)
+        .pointer_events(rxui::PointerEvents::None);
     let mut positions: Vec<f32> = Vec::new();
     for (sample, ink) in plot.endpoints() {
         let Some(value) = sample.value.number(axis.base) else {
             continue;
         };
-        // Boolean endpoints sit on the frame. Keep the label inside the plot.
-        let y = (((axis.high - value) / (axis.high - axis.low)) as f32).clamp(0.06, 0.94);
-        if positions.iter().any(|p| (p - y).abs() < 0.1) {
+        let fraction = ((axis.high - value) / (axis.high - axis.low)) as f32;
+        let Some(y) = endpoint_position(fraction, height, &positions) else {
             continue;
-        }
+        };
         positions.push(y);
         column = column.child(
             rxui::column()
@@ -238,8 +266,8 @@ fn endpoint_labels(plot: &Plot) -> Element {
                         .color(ink)
                         .text_align(TextAlign::Right)
                         .flex_shrink(0.)
-                        .height(16.)
-                        .margin_y(-8.),
+                        .height(LABEL_HEIGHT)
+                        .margin_y(-LABEL_HEIGHT / 2.),
                 ),
         );
     }
@@ -287,6 +315,16 @@ pub fn tick(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_charts_suppress_overlapping_endpoint_labels() {
+        assert_eq!(endpoint_position(0.5, 0., &[]), None);
+        let first = endpoint_position(0.75, 56., &[]).unwrap();
+        assert_eq!(endpoint_position(0.89, 56., &[first]), None);
+        assert_eq!(endpoint_position(0.89, 256., &[first]), Some(0.89));
+        assert_eq!(endpoint_position(0., 64., &[]), Some(0.125));
+        assert_eq!(endpoint_position(1., 64., &[]), Some(0.875));
+    }
 
     #[test]
     fn margin_values_fit_beside_the_plot() {

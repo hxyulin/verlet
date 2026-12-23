@@ -266,3 +266,43 @@ fn native_a_lone_legend_name_uses_the_free_header() {
         .bounds;
     assert!(name.width <= 196., "{name:?}");
 }
+
+#[test]
+fn a_float_loses_digits_before_its_meaning() {
+    use crate::view::rounded;
+    let f = |n: f32, unit: &str, fits| rounded(&Value::F32(n), unit, fits);
+    assert_eq!(f(2.9e-15, " rad/s", 17).unwrap(), "2.90000e-15 rad/s");
+    assert_eq!(f(-4.966_733_5, " rad/s", 12).unwrap(), "-4.967 rad/s");
+    // The cell cuts the unit, never the exponent.
+    assert_eq!(f(2.9e-15, " rad/s", 11).unwrap(), "2.9000e-15 rad/s");
+    // One decimal would read as zero.
+    assert_eq!(f(0.012_345_67, "", 6).unwrap(), "0.0123");
+    assert_eq!(f(0.012_345_67, "", 3), None);
+    assert_eq!(f(0., "", 3).unwrap(), "0.0");
+    assert_eq!(f(1e30, "", 6).unwrap(), "1.0e30");
+    // An integer is exact or cut with an ellipsis, never rounded.
+    assert_eq!(rounded(&Value::U64(u64::MAX), "", 8), None);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_empty_watches_show_only_the_hint() {
+    let mut ui = window(wide_desk());
+    let headings = |ui: &mut TestUi<Desk>| {
+        let all = ui.ui().elements();
+        all.filter(|e| matches!(e.text, Some("Latest" | "Trend")))
+            .count()
+    };
+    frame(&mut ui, "watches-empty", [1180, 780]);
+    assert_eq!(headings(&mut ui), 0);
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |d, _| {
+            show(d, "big.counter");
+            let index = d.active().selected.unwrap();
+            d.watch(index, false);
+        });
+    });
+    ui.render().unwrap();
+    assert_eq!(headings(&mut ui), 2);
+}

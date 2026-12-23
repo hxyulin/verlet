@@ -392,7 +392,7 @@ impl Editor {
                 .child(grow(
                     text_input(self.draft.expression.clone())
                         .accessibility_label("Formula expression")
-                        .font_family(rxui::FontFamily::Monospace)
+                        .font_family(verlet_ui::style::MONO.clone())
                         .font_size(14.)
                         .key("formula-expression")
                         .focus_handle(self.focus.clone())

@@ -59,7 +59,7 @@
     .resources a:last-child { padding-right: 0; }
     .resources a + a { border-left: 1px solid var(--line); }
     .resources strong { font-weight: 560; font-size: 17px; letter-spacing: -.02em; }
-    .resources strong::after { content: " ↗"; font-size: 14px; color: var(--muted); }
+    .resources strong::after { content: " →"; font-size: 14px; color: var(--muted); }
     .resources p { margin: 7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.65; }
     footer { padding: 26px 0; font-size: 12px; }
     @media (max-width: 890px) {
@@ -84,7 +84,7 @@
   <header>
     <div class="brand"><img src="./verlet.svg" alt="">Verlet</div>
     <nav aria-label="Project">
-      <a href="https://github.com/hxyulin/verlet/blob/main/docs/guide.md">Guide</a>
+      <a href="./docs/guide.html">Guide</a>
       <a href="https://github.com/hxyulin/verlet">GitHub ↗</a>
     </nav>
   </header>
@@ -95,7 +95,7 @@
         <p>Watch live signals over SWD and tune your firmware. Replay MCAP recordings locally in your browser.</p>
         <div class="actions">
           <a class="primary" href="./app/">Open web app <span aria-hidden="true">→</span></a>
-          <a href="https://github.com/hxyulin/verlet/releases">Download Verlet</a>
+          <a href="./docs/">Download Verlet</a>
         </div>
       </div>
       <figure>
@@ -147,13 +147,13 @@
       </figure>
     </div>
     <div class="resources">
-      <a href="https://github.com/hxyulin/verlet/blob/main/docs/desktop.md">
+      <a href="./docs/desktop.html">
         <strong>Desktop</strong><p>Plot multiple signals, measure intervals and compare tuning runs.</p>
       </a>
-      <a href="https://github.com/hxyulin/verlet/blob/main/docs/guide.md#share-a-session-between-cli-processes">
+      <a href="./docs/guide.html#share-a-session-between-cli-processes">
         <strong>Command line</strong><p>Share a probe across terminals and record a session to MCAP.</p>
       </a>
-      <a href="https://github.com/hxyulin/verlet/blob/main/docs/firmware-sdk.md">
+      <a href="./docs/firmware-sdk.html">
         <strong>Firmware SDK</strong><p>Declare typed signals and writable parameters in Rust firmware.</p>
       </a>
     </div>

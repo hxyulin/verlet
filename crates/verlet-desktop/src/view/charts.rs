@@ -147,6 +147,21 @@ const AXIS: f32 = LINE + GAP;
 /// Padding around the chart stack.
 const PADDING: [f32; 2] = [12., 4.];
 
+/// The toolbar keeps its captions from this width of the pane. Below it, the
+/// clock and Measure show only their icons, so that Undo and + Chart stay in view.
+const CAPTIONS: f32 = if cfg!(feature = "experimental-model") {
+    650.
+} else {
+    590.
+};
+
+/// Measures the toolbar, which every page of the pane shares.
+pub(super) fn toolbar_scroll(cx: Ui<'_, '_>) -> rxui::ScrollHandle {
+    cx.use_keyed_state("chart-toolbar", |_| rxui::ScrollHandle::new())
+        .read(cx)
+        .clone()
+}
+
 /// Where a chart sits in the stack.
 struct Layout {
     /// Unknown until the first layout.
@@ -183,6 +198,8 @@ impl<'a> Board<'a> {
         line()
             .fill_width()
             .height(38.)
+            .key("chart-toolbar")
+            .scroll_handle(toolbar_scroll(cx))
             .scroll_x()
             .padding_x(12.)
             .flex_shrink(0.)
@@ -361,21 +378,34 @@ impl<'a> Board<'a> {
         }
         let anchor = AnchorHandle::new();
         let measuring = book.selection.is_some();
+        let icons = toolbar_scroll(cx)
+            .state(cx)
+            .is_some_and(|s| s.viewport[0] < CAPTIONS);
+        let compact = icons && !measuring;
+        let measure = if compact {
+            icon_button(style::MEASURE.clone()).accessibility_label("Measure")
+        } else if icons {
+            quiet("Done").padding_x(5.)
+        } else {
+            quiet(if measuring { "Done" } else { "Measure" })
+                .leading_icon(style::MEASURE.clone())
+                .padding_x(5.)
+        }
+        .key("measure")
+        .disabled(!measuring && book.list().is_empty())
+        .on_click(cx.listener(move |app, _, _| {
+            if measuring {
+                app.charts().selection = None;
+            } else {
+                app.start_measure(None, None);
+            }
+        }));
         let toolbar = toolbar
-            .child(
-                quiet(if measuring { "Done" } else { "Measure" })
-                    .leading_icon(style::MEASURE.clone())
-                    .padding_x(5.)
-                    .key("measure")
-                    .disabled(!measuring && book.list().is_empty())
-                    .on_click(cx.listener(move |app, _, _| {
-                        if measuring {
-                            app.charts().selection = None;
-                        } else {
-                            app.start_measure(None, None);
-                        }
-                    })),
-            )
+            .child(if compact {
+                rxui::tooltip(cx, measure, "Measure")
+            } else {
+                measure
+            })
             .child(
                 icon_button(Icon::ROTATE_CCW)
                     .key("undo-chart")
@@ -420,7 +450,8 @@ impl<'a> Board<'a> {
             stack = book
                 .trace_drag
                 .new_chart(cx, stack)
-                .justify_content(JustifyContent::CENTER);
+                .justify_content(JustifyContent::CENTER)
+                .align_items(rxui::taffy::prelude::AlignItems::CENTER);
             if let Self::Live(w) = self
                 && !w.has_signals()
                 && let Some(board) = &w.board
@@ -460,7 +491,12 @@ impl<'a> Board<'a> {
             Some(clock) => line()
                 .gap(10.)
                 .flex_shrink(0.)
-                .child(clock_tag(clock))
+                .child(if icons {
+                    let text = format!("{clock} clock");
+                    rxui::tooltip(cx, clock_icon().accessibility_label(text.clone()), text)
+                } else {
+                    clock_tag(clock)
+                })
                 .child(toolbar),
             None => toolbar,
         };
@@ -879,6 +915,8 @@ impl<'a> Board<'a> {
             .find(|t| c.visible(t) && self.charts().missing(t.signal).is_none())
             .map(|t| (c.id, t.signal));
         let body = body(
+            cx,
+            id.0,
             plot,
             [active(Side::Left), active(Side::Right)],
             !right,
@@ -1038,12 +1076,14 @@ fn clock_tag(clock: ClockSource) -> Element {
     line()
         .gap(4.)
         .flex_shrink(0.)
-        .child(
-            icon(style::CLOCK.clone())
-                .size(13., 13.)
-                .color(C::TextMuted),
-        )
+        .child(clock_icon())
         .child(small(format!("{clock} clock")))
+}
+
+fn clock_icon() -> Element {
+    icon(style::CLOCK.clone())
+        .size(13., 13.)
+        .color(C::TextMuted)
 }
 
 fn unit(t: &Trace) -> String {

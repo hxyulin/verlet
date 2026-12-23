@@ -20,6 +20,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the searchable manual
+        run: |
+          cargo install mdbook --version "=0.5.4" --locked
+          python3 .github/scripts/docs.py
       - name: Build and check the site
         run: sh .github/scripts/build-web.sh
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

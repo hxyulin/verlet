@@ -35,6 +35,7 @@ struct Layout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scan {
     Unbundled,
+    Adjacent(PathBuf),
     #[cfg(unix)]
     MoveApp,
     Conflict(PathBuf),
@@ -223,7 +224,21 @@ impl Plan {
 }
 
 pub fn scan() -> io::Result<Scan> {
-    platform::scan()
+    match platform::scan()? {
+        Scan::Unbundled => Ok(nearby_command(&env::current_exe()?)),
+        scan => Ok(scan),
+    }
+}
+
+// Host ZIPs put the CLI beside the desktop. A neighbour is informational
+// only. Never run it, create a receipt for it or offer to remove it.
+fn nearby_command(desktop: &Path) -> Scan {
+    let cli = desktop.with_file_name(format!("verlet{}", env::consts::EXE_SUFFIX));
+    if cli.is_file() {
+        Scan::Adjacent(cli)
+    } else {
+        Scan::Unbundled
+    }
 }
 
 // Keep unrelated entries verbatim, including expandable registry strings.
@@ -268,6 +283,19 @@ pub(crate) fn test_plan(root: &Path) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_zip_command_is_informational_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let desktop = temp.path().join("Verlet tools/desktop");
+        let cli = desktop.with_file_name(format!("verlet{}", env::consts::EXE_SUFFIX));
+        assert_eq!(nearby_command(&desktop), Scan::Unbundled);
+        fs::create_dir_all(&cli).unwrap();
+        assert_eq!(nearby_command(&desktop), Scan::Unbundled);
+        fs::remove_dir(&cli).unwrap();
+        fs::write(&cli, "fixture").unwrap();
+        assert_eq!(nearby_command(&desktop), Scan::Adjacent(cli));
+    }
 
     #[test]
     fn windows_path_edits_preserve_variables_spelling_and_user_changes() {

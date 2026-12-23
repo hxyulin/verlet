@@ -85,10 +85,43 @@ fn breakable(name: &str) -> String {
 /// clipped number reads as a different number. `fits` counts characters.
 fn reading(cx: Ui<'_, '_>, cell: impl Fn(&str) -> Element, value: &str, fits: usize) -> Element {
     if value.chars().count() > fits {
-        rxui::tooltip(cx, cell(value).text_overflow(TextOverflow::Ellipsis), value)
+        shortened(cx, cell(value), value)
     } else {
         cell(value).selectable(true)
     }
+}
+
+/// A cell that does not show all of `exact`. The tooltip does.
+fn shortened(cx: Ui<'_, '_>, cell: Element, exact: &str) -> Element {
+    rxui::tooltip(cx, cell.text_overflow(TextOverflow::Ellipsis), exact)
+}
+
+/// A float with its unit for a cell of `fits` characters. One that is too long
+/// loses digits, because the start of `0.0000000000000029` reads as zero. If
+/// that is not enough, the ellipsis falls on the unit. Integers stay whole.
+pub(crate) fn rounded(value: &verlet_core::Value, unit: &str, fits: usize) -> Option<String> {
+    let verlet_core::Value::F32(n) = value else {
+        return None;
+    };
+    let size = f64::from(n.abs());
+    let number = |fits: usize| {
+        (1..=6)
+            .rev()
+            .map(|digits| {
+                // Too few decimals would also print a small value as zero.
+                let least = 0.1f64.powi(digits as i32).max(1e-3);
+                if size != 0. && !(least..1e6).contains(&size) {
+                    format!("{n:.digits$e}")
+                } else {
+                    format!("{n:.digits$}")
+                }
+            })
+            .find(|text| text.len() <= fits)
+    };
+    fits.checked_sub(unit.chars().count())
+        .and_then(number)
+        .or_else(|| number(fits.checked_sub(1)?))
+        .map(|text| text + unit)
 }
 
 /// A name followed by what describes it. The description moves to its own line
@@ -739,9 +772,21 @@ impl Tab {
             let node = &self.work.nodes[idx];
             let signal = node.signal.as_ref().expect("watched scalar");
             let desc = &signal.descriptor;
-            let value = match r.live.events.last() {
-                Some(WatchEvent::Sample(s)) => desc.display_value(&s.value),
-                _ => "—".into(),
+            let sample = match r.live.events.last() {
+                Some(WatchEvent::Sample(s)) => Some(&s.value),
+                _ => None,
+            };
+            let value = sample.map_or_else(|| "—".into(), |v| desc.display_value(v));
+            let reading = |cell: &dyn Fn(&str) -> Element, fits: usize| {
+                if value.chars().count() <= fits {
+                    return cell(&value).selectable(true);
+                }
+                let unit = desc
+                    .unit
+                    .as_ref()
+                    .map_or_else(String::new, |u| format!(" {u}"));
+                let short = sample.and_then(|v| rounded(v, &unit, fits));
+                shortened(cx, cell(short.as_deref().unwrap_or(&value)), &value)
             };
             let mut item = if narrow.is_some() {
                 column().justify_content(JustifyContent::CENTER)
@@ -870,7 +915,7 @@ impl Tab {
                             .fill_width()
                             .gap(6.)
                             .child(state)
-                            .child(reading(cx, latest, &value, fits)),
+                            .child(reading(&latest, fits)),
                     );
             }
             let latest = |value: &str| latest(value).width(132.).padding_right(8.);
@@ -884,16 +929,22 @@ impl Tab {
                     )
                     .width(trend),
                 )
-                .child(reading(cx, latest, &value, LATEST))
+                .child(reading(&latest, LATEST))
                 .child(state)
                 .child(buttons)
         });
-        let mut panel = panel().background(C::Surface).child(header);
+        let panel = panel().background(C::Surface);
         if self.work.rows.is_empty() {
-            panel = panel
-                .child(small("Drag a signal here or choose Watch in the Browser.").padding(16.));
+            // The empty list still measures the pane for the first watch.
+            return panel
+                .child(
+                    small("Drag a signal here or choose Watch in the Browser.")
+                        .padding_x(10.)
+                        .padding_y(8.),
+                )
+                .child(table.scrollbars(false));
         }
-        panel.child(table)
+        panel.child(header).child(table)
     }
 
     fn plots(&self, cx: Ui<'_, '_>, changes: &rxui::ScrollHandle) -> Element {
@@ -908,6 +959,29 @@ impl Tab {
                 crate::view::charts::span_label(work.span),
             ));
         }
+        // The experimental Model tab takes one caption's worth of space.
+        let compact = cfg!(feature = "experimental-model")
+            && charts::toolbar_scroll(cx)
+                .state(cx)
+                .is_some_and(|s| s.viewport[0] < 560.);
+        let action = if work.frozen { "Live" } else { "Freeze" };
+        let glyph = if work.frozen { Icon::PLAY } else { Icon::PAUSE };
+        let freeze = if compact {
+            icon_button(glyph).accessibility_label(action)
+        } else {
+            button(line().gap(5.).child(icon(glyph)).child(label(action)))
+                .padding_x(7.)
+                .height(26.)
+                .padding_y(0.)
+                .justify_content(JustifyContent::CENTER)
+        }
+        .key("freeze")
+        .variant(if work.frozen {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Quiet
+        })
+        .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze()));
         let toolbar = line()
             .gap(3.)
             .flex_shrink(0.)
@@ -921,25 +995,11 @@ impl Tab {
                     }
                 },
             )))
-            .child(
-                button(
-                    line()
-                        .gap(5.)
-                        .child(icon(if work.frozen { Icon::PLAY } else { Icon::PAUSE }))
-                        .child(label(if work.frozen { "Live" } else { "Freeze" })),
-                )
-                .padding_x(7.)
-                .key("freeze")
-                .height(26.)
-                .padding_y(0.)
-                .justify_content(JustifyContent::CENTER)
-                .variant(if work.frozen {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Quiet
-                })
-                .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze())),
-            );
+            .child(if compact {
+                rxui::tooltip(cx, freeze, action)
+            } else {
+                freeze
+            });
         charts::Board::Live(work).view(cx, toolbar, changes)
     }
 }

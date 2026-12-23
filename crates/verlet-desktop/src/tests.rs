@@ -82,7 +82,7 @@ pub(crate) fn finish(ui: &mut TestUi<Desk>) {
 }
 
 /// Renders a frame. VERLET_UI_FRAMES names a directory that keeps it as raw
-/// RGBA for visual review of a layout.
+/// linear RGBA8. Convert RGB to sRGB for visual review.
 pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
     let pixels = ui.render().unwrap();
     assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);

@@ -1,7 +1,9 @@
 # Command line and updates
 
-Open **Settings → Command line…** to review where Verlet will install
-`verlet` for your account. Choose **Install command** to confirm. The
+For the first alpha, follow [the ZIP instructions](install.md). In the
+development build, choose **Command line…** on first launch or open
+**Settings → Command line…** later. Check the destination and choose
+**Install command** to confirm. The
 standalone macOS and Windows apps include the matching CLI and its web
 viewer. Installation needs no network connection. It leaves sharing and
 running sessions alone.
@@ -34,9 +36,10 @@ recordings and close the processes using the CLI before retrying.
 
 ## Other installations and removal
 
-Linux packages, host ZIPs and ordinary source builds offer **Open downloads**.
-The [host ZIP](release.md#install-after-publication) contains the CLI
-alongside the desktop executable.
+The [host ZIP](install.md) contains the CLI alongside the desktop executable.
+When the desktop finds a command beside it, it shows the path and a test
+command to run from that directory. It leaves that file alone. Linux packages
+and source builds without a nearby command offer **Open downloads**.
 
 Verlet checks its destination and the commands visible on the app's PATH.
 If it finds a different installation, such as one managed by Cargo, it
@@ -53,7 +56,8 @@ it added. The desktop app and workspace files stay in place.
 
 The default **Notify** setting checks GitHub on launch after you skip
 the guide or open a tab, at most once a day. A new version appears beside
-the Settings gear. **Off** stops automatic checks. Neither option downloads
+the Settings gear. Select the version, then **View release** in Settings to see what changed.
+**Off** stops automatic checks. Neither option downloads
 or installs packages.
 
 **Settings → Check for updates…** checks the latest 100

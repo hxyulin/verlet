@@ -218,7 +218,7 @@ impl Desk {
             .on_command(
                 cx.command(Docs, |app, _, cx| {
                     match cx.open_url(
-                        "https://github.com/hxyulin/verlet/blob/main/docs/guide.md",
+                        "https://hxyulin.github.io/verlet/docs/guide.html",
                         |app, result, _| {
                             if let Err(e) = result {
                                 app.error = Some(e.to_string());
@@ -317,6 +317,11 @@ mod tests {
                     .record(&missing.path().join("chassis.verlet.toml"), Kind::Workspace);
             })
         });
+        assert!(ui.click("welcome-command").unwrap());
+        finish(&mut ui);
+        assert!(ui.element("desktop-tools").unwrap().is_some());
+        assert!(ui.click("tools-back").unwrap());
+        assert!(ui.click("cancel-workspace").unwrap());
         assert_eq!(dispatch::<Save>(&mut ui), CommandStatus::Disabled);
         assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Disabled);
         assert!(ui.click("recent-0").unwrap());
@@ -352,7 +357,14 @@ mod tests {
         frame(&mut ui, "settings", size);
         assert!(ui.click("remember-files").unwrap());
         assert!(ui.read(|d| d.prefs.recent.is_empty()));
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                d.prefs.checked(Some(&semver::Version::new(1, 2, 3)))
+            })
+        });
+        assert!(ui.element("open-releases").unwrap().is_some());
         assert!(ui.click("update-Off").unwrap());
+        assert!(ui.element("open-releases").unwrap().is_none());
         assert!(ui.click("manual-rtt").unwrap());
         assert!(ui.read(|d| d.prefs.manual_rtt && !d.prefs.notify));
         crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);

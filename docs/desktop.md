@@ -1,5 +1,7 @@
 # Desktop application
 
+For the first alpha, see [Install Verlet](install.md). This page covers the development build.
+
 Launch Verlet without arguments to open **Home**. Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 [workspace](workspaces.md), [experiment](tuning-experiments.md),
 [parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
@@ -19,7 +21,7 @@ Turn off **Remember recent files** in Settings to clear the list and stop saving
 
 On macOS and Windows the native File, Edit, View and Help menus follow the active
 tab. Use ⌘, on macOS or Ctrl+, on Windows and Linux to open Settings.
-See [desktop startup](desktop-startup.md) for the prototype and planned changes.
+See [desktop startup](desktop-startup.md) for settings and planned updates.
 
 ## Board tools
 

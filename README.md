@@ -14,7 +14,7 @@
 [![Recording format](https://img.shields.io/badge/Recording-MCAP-10b981?style=flat-square)](docs/recording.md)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=flat-square)](#license)
 
-[Website](https://hxyulin.github.io/verlet/) · [Open web app](https://hxyulin.github.io/verlet/app/) · [Quick start](#quick-start) · [Hardware](#hardware) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
+[Website](https://hxyulin.github.io/verlet/) · [Open web app](https://hxyulin.github.io/verlet/app/) · [Install](docs/install.md) · [Quick start](#quick-start) · [Hardware](#hardware) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -25,8 +25,8 @@
 
 ## Quick start
 
-Download the [alpha binaries](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha)
-and run `verlet-desktop` from the ZIP. This checkout also builds
+Choose the [download for your computer](docs/install.md), extract the ZIP and
+run `verlet-desktop`. This checkout also builds
 [desktop downloads](docs/release.md#desktop-downloads) for Linux, Windows and macOS.
 
 To install just the CLI, choose one of these commands.

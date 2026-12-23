@@ -79,6 +79,8 @@ message Attach {
     RttProbe rtt = 6;
     // Older daemons must refuse this target instead of sending a runtime handshake.
     Serial serial_console = 7;
+    // Distinct target so older daemons cannot attach another mock instead.
+    MockProfile mock_profile = 8;
   }
 }
 
@@ -116,6 +118,10 @@ message ConsoleChunk {
 }
 
 message Mock { string name = 1; }
+
+// A mock described by the text of a TOML profile, at most 256 KiB. The client
+// reads the file. The daemon opens no path for it and checks the text itself.
+message MockProfile { string toml = 1; }
 
 // Memory declarations. The daemon validates them again before opening USB.
 message Swd {

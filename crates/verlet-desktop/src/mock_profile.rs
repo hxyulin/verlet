@@ -1,0 +1,54 @@
+//! Opens a mock described by a TOML profile in a new tab.
+
+use std::path::{Path, PathBuf};
+
+use rxui::{Context, FileDialog};
+use verlet_core::{Runtime, mock_profile};
+
+use crate::{Desk, Tab, model::Workspace};
+
+impl Desk {
+    pub(crate) fn pick_profile(&mut self, cx: &mut Context<'_, Self>) {
+        self.error = None;
+        let dialog = FileDialog::new()
+            .title("Open a mock profile")
+            .filter("Mock profile", ["toml"]);
+        match cx.pick_file(dialog, |app, result, cx| match result {
+            Ok(Some(path)) => app.open_profile(path, cx),
+            Err(e) => app.error = Some(e.to_string()),
+            Ok(None) => {}
+        }) {
+            Ok(t) => t.detach(),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub(crate) fn open_profile(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        if self.opening.is_some() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        self.error = None;
+        self.opening = Some(cx.spawn_blocking(
+            move || attach(&runtime, &path),
+            |app, outcome, _| {
+                app.opening = None;
+                let work = outcome.map_err(|e| e.to_string()).and_then(|work| work);
+                match work {
+                    // The catalog is the author's, so no watch starts by itself.
+                    Ok(work) => app.add_tab(Tab::from_workspace(work)),
+                    Err(e) => app.error = Some(e),
+                }
+            },
+        ));
+    }
+}
+
+pub(crate) fn attach(runtime: &Runtime, path: &Path) -> Result<Workspace, String> {
+    let refuse = |e: String| format!("{}: {e}", path.display());
+    let text = mock_profile::read(path).map_err(|e| refuse(e.to_string()))?;
+    let target = mock_profile::target(&text).map_err(|e| refuse(e.to_string()))?;
+    let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
+    let session = runtime.client().open(id).map_err(|e| e.to_string())?;
+    Workspace::empty(session)
+}

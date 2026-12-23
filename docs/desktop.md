@@ -241,7 +241,8 @@ angles for the [Model view](model.md). It opens no USB devices. The two plots sh
 100 Hz telemetry stream. Choose **+ → Demo** to open another independent session.
 
 Choose **+ → PI tuning demo** to [tune the controller](parameter-tuning.md).
-When no tabs are open, both demos appear directly in the empty window.
+Choose **+ → Mock profile…** to open a [mock profile](mock-profiles.md).
+When no tabs are open, these choices appear directly in the empty window.
 When the first complete trial appears, choose **Pin trial** below the
 speed chart. Choose **Edit record** on `motor.config`, change a gain and choose **Apply**. The
 [comparison strip](parameter-tuning.md#compare-with-a-pinned-trial) shows

@@ -1,0 +1,47 @@
+# A virtual STM32H723VG with the signals of the h723-usart firmware example
+# and one motor. docs/mock-profiles.md explains every key.
+
+[target]
+id = "h723"
+chip = "STM32H723VG"
+
+[[signals]]
+id = "motor.speed"
+type = "f32"
+unit = "rad/s"
+source = { sine = { frequency = 2, amplitude = 100 } }
+subscriptions = [{ id = "telemetry", acquisition = "stream" }]
+
+[[signals]]
+id = "motor.current"
+type = "f32"
+unit = "A"
+source = { noise = { seed = 7, min = -0.5, max = 0.5 } }
+
+[[signals]]
+id = "telemetry.rx.overruns"
+type = "u32"
+source = { counter = { period_ms = 5000 } }
+
+[[signals]]
+id = "telemetry.rx.framing"
+type = "u32"
+source = { constant = 0 }
+
+[[signals]]
+id = "telemetry.rx.noise"
+type = "u32"
+source = { counter = { period_ms = 1500 } }
+
+[[parameters]]
+id = "motor.kp"
+type = "f32"
+default = 1.5
+min = 0
+max = 20
+
+# The declarations a firmware image makes with stm32::peripherals!.
+[peripherals.USART1]
+rx_overrun = "telemetry.rx.overruns"
+rx_framing = "telemetry.rx.framing"
+rx_noise = "telemetry.rx.noise"

@@ -374,6 +374,17 @@ impl Shared {
                     format!("this daemon has no mock target named {}", mock.name),
                 ))
             }
+            #[cfg(feature = "mock")]
+            pb::attach::Target::MockProfile(profile) => {
+                let target = verlet_core::mock_profile::target(&profile.toml)
+                    .map_err(|e| Error::new(e.code(), e.to_string()))?;
+                Ok(self.runtime.attach_mock(target)?)
+            }
+            #[cfg(not(feature = "mock"))]
+            pb::attach::Target::MockProfile(_) => Err(Error::new(
+                "unsupported_target",
+                "this daemon was built without mock targets",
+            )),
             pb::attach::Target::Swd(swd) => self.probe(swd, None),
             pb::attach::Target::Rtt(rtt) => self.probe(
                 rtt.swd.ok_or_else(|| Error::invalid("missing RTT probe"))?,

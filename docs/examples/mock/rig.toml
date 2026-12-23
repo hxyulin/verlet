@@ -1,0 +1,63 @@
+# A battery test rig with no microcontroller description. It covers records,
+# arrays, 64-bit integers, switches and a sensor that drops out.
+
+[target]
+id = "rig"
+
+[[signals]]
+id = "pack.status"
+fields = [
+  { name = "closed", type = "bool", source = { counter = { period_ms = 4000 } } },
+  { name = "uptime_ns", type = "u64", source = { counter = { period_ms = 1, start = 9007199254740993, step = 1000000 } } },
+  { name = "charge", type = "f32", unit = "%", source = { ramp = { from = 100, to = 20, period_ms = 60000 } } },
+]
+record = "PackStatus"
+
+[[signals]]
+id = "pack.cells"
+path = "pack.cell_voltage"
+type = "f32"
+unit = "V"
+length = 4
+sources = [
+  { sine = { frequency = 0.1, amplitude = 0.05, offset = 3.7 } },
+  { sine = { frequency = 0.1, amplitude = 0.05, offset = 3.7, phase = 1.57 } },
+  { noise = { seed = 11, min = 3.68, max = 3.72, period_ms = 20 } },
+  { constant = 3.7 },
+]
+
+[[signals]]
+id = "chamber.temperature"
+type = "i16"
+unit = "cdegC"
+source = { ramp = { from = -500, to = 4500, period_ms = 30000 } }
+subscriptions = [
+  { id = "fast", acquisition = "stream", max_rate_hz = 200 },
+  { id = "slow", acquisition = "poll", max_rate_hz = 10, clock = "host" },
+]
+# The sensor bus is busy for 200 ms of every 5 s.
+faults = [{ gap = "sensor bus busy", at_ms = 2000, for_ms = 200, every_ms = 5000 }]
+
+[[parameters]]
+id = "rig.serial"
+type = "u64"
+default = 18446744073709551615
+
+[[parameters]]
+id = "rig.limits"
+record = "Limits"
+fields = [
+  { name = "current", type = "f32", unit = "A", default = 10, min = 0, max = 40 },
+  { name = "timeout_ms", type = "u64", default = 250, max = 10000 },
+  { name = "relays", type = "bool", length = 3, default = [true, false, false] },
+]
+
+# A set point that can be read, written and plotted.
+[[parameters]]
+id = "chamber.target"
+type = "f32"
+unit = "degC"
+default = 25
+min = -5
+max = 45
+operations = ["read", "write", "subscribe"]

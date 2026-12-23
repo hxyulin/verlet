@@ -41,7 +41,7 @@ pub(super) fn serial_target(cli: &Cli, port: &str, console: bool) -> Result<Atta
 /// keeps the port open for other clients after the command exits.
 pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), CliError> {
     #[cfg(any(feature = "mock", test))]
-    if cli.mock {
+    if cli.mocked() {
         return Err(CliError::Arguments(
             "--serial cannot be combined with --mock",
         ));

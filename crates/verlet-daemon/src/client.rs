@@ -44,6 +44,9 @@ pub enum Attach {
     Demo,
     /// The writable PI controller demo. The daemon needs its mock feature.
     Tuning,
+    /// The text of a mock profile. The daemon needs its `mock` feature. It
+    /// checks the text and opens no file on behalf of a client.
+    MockProfile(String),
     /// Declared RAM reads through a debug probe.
     Swd(Swd),
     /// Memory reads that require a matching firmware publication.
@@ -578,7 +581,9 @@ impl Client {
             Attach::SerialConsole { .. } => Some(verlet_core::Interface::Console),
             _ => None,
         };
+        let profile = matches!(target, Attach::MockProfile(_));
         let target = match target {
+            Attach::MockProfile(toml) => pb::attach::Target::MockProfile(pb::MockProfile { toml }),
             Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
                 name: "pi-demo".into(),
             }),
@@ -639,6 +644,14 @@ impl Client {
                 return Err(Error::new(
                     "unsupported_target",
                     "the running daemon lacks RTT support. Stop it and retry",
+                ));
+            }
+            Err(e)
+                if profile && e.code() == "invalid_request" && e.message() == "missing target" =>
+            {
+                return Err(Error::new(
+                    "unsupported_target",
+                    "the running daemon lacks mock profiles. Stop it and retry",
                 ));
             }
             // A daemon from before serial attachments decodes no target.

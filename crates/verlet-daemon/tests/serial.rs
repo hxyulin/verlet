@@ -771,6 +771,20 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
     drop(client);
     assert_eq!(daemon.join().unwrap().len(), 1);
 
+    // A daemon without profiles must not attach the demo in their place.
+    let missing = no_target.clone();
+    let (stream, daemon) = old_daemon(move |attach| {
+        assert!(attach.mock.is_none() && attach.swd.is_none() && attach.serial.is_none());
+        missing.clone()
+    });
+    let client = Client::over(stream).unwrap();
+    let profile = Attach::MockProfile("[target]\nid = \"a\"".into());
+    let refused = client.attach(profile, Access::User, false).unwrap_err();
+    assert_eq!(refused.code(), "unsupported_target");
+    assert!(refused.message().contains("mock profiles"), "{refused}");
+    drop(client);
+    assert_eq!(daemon.join().unwrap().len(), 1);
+
     // A daemon predating serial support sees neither mock nor SWD.
     let (stream, daemon) = old_daemon(move |attach| {
         assert_eq!((&attach.mock, &attach.swd), (&None, &None));

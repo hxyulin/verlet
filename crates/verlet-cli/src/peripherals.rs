@@ -33,7 +33,7 @@ pub(super) struct Peripherals {
     skip: usize,
     /// Use the chip and the declarations of a session
     #[arg(long, value_name = "SESSION")]
-    session: Option<SessionId>,
+    pub(super) session: Option<SessionId>,
     /// Print a JSON object
     #[arg(long)]
     json: bool,
@@ -385,7 +385,17 @@ fn print(out: &mut impl Write, indent: &str, rows: &[Vec<String>]) -> std::io::R
 impl Peripherals {
     pub(super) fn run(&self, hardware: &Hardware, out: &mut impl Write) -> Result<(), CliError> {
         let (chip, stm32) = self.source(hardware)?;
-        let d = match (Description::builtin(&chip), &stm32) {
+        self.show(&chip, stm32, out)
+    }
+
+    /// Prints what the arguments select for one chip and its declarations.
+    pub(super) fn show(
+        &self,
+        chip: &str,
+        stm32: Option<Associations>,
+        out: &mut impl Write,
+    ) -> Result<(), CliError> {
+        let d = match (Description::builtin(chip), &stm32) {
             (Ok(d), _) => d,
             // The declarations stand without a description. Everything else
             // this command prints comes from one.
@@ -397,7 +407,7 @@ impl Peripherals {
                         .as_deref()
                         .is_none_or(|name| stm32.instance(name).is_some()) =>
             {
-                return self.undescribed(&chip, stm32, out);
+                return self.undescribed(chip, stm32, out);
             }
             (Err(e), _) => return Err(e.into()),
         };

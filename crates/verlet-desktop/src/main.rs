@@ -10,6 +10,8 @@ mod hardware;
 mod history;
 mod measure;
 mod media;
+#[cfg(any(feature = "mock", test))]
+mod mock_profile;
 mod model;
 mod parameters;
 mod peripherals;
@@ -505,11 +507,7 @@ impl Desk {
                         });
                 match result {
                     Ok(tab) => {
-                        app.analysis = None;
-                        app.dashboard.offline = None;
-                        app.media.selected = None;
-                        app.current = app.tabs.len();
-                        app.tabs.push(tab);
+                        app.add_tab(tab);
                         if tuning {
                             let gains = "motor.config".parse().expect("demo ID");
                             app.active().show(&NodeRef::capability(gains));
@@ -519,6 +517,16 @@ impl Desk {
                 }
             },
         ));
+    }
+
+    /// Shows a mock in a new tab.
+    #[cfg(any(feature = "mock", test))]
+    fn add_tab(&mut self, tab: Tab) {
+        self.analysis = None;
+        self.dashboard.offline = None;
+        self.media.selected = None;
+        self.current = self.tabs.len();
+        self.tabs.push(tab);
     }
 
     fn disconnect(&mut self, sid: SessionId) {

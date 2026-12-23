@@ -91,6 +91,8 @@ pub mod link;
 mod map;
 mod memory;
 mod mock;
+#[cfg(feature = "mock")]
+pub mod mock_profile;
 mod owner;
 mod presentation;
 #[cfg(feature = "probe-rs")]

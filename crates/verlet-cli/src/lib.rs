@@ -1,12 +1,14 @@
 //! The `verlet` command-line client.
 
-#[cfg(any(feature = "mock", test))]
+#[cfg(test)]
 use verlet_core::demo;
 mod capture;
 mod console;
 mod desktop;
 mod hardware;
 mod mcp;
+#[cfg(any(feature = "mock", test))]
+mod mock;
 mod operations;
 mod output;
 mod peripherals;
@@ -57,8 +59,20 @@ struct Cli {
     #[cfg(any(feature = "mock", test))]
     #[arg(long, global = true)]
     mock: bool,
+    /// Use the mock target that a TOML profile describes
+    #[cfg(any(feature = "mock", test))]
+    #[arg(long, global = true, value_name = "FILE")]
+    mock_profile: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+#[cfg(any(feature = "mock", test))]
+impl Cli {
+    /// Whether the command names a mock instead of a device.
+    fn mocked(&self) -> bool {
+        self.mock || self.mock_profile.is_some()
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -372,6 +386,9 @@ enum CliError {
     Arguments(&'static str),
     /// Declared operations that `capabilities --check` found unusable.
     Check(Vec<Unusable>, Vec<Problem>),
+    /// A mock profile that did not load, with a stable code.
+    #[cfg(any(feature = "mock", test))]
+    Profile(&'static str, String),
     Io(io::Error),
 }
 
@@ -426,6 +443,8 @@ impl CliError {
             Self::AmbiguousTarget(_) => "ambiguous_target",
             Self::Arguments(_) => "invalid_arguments",
             Self::Check(..) => "check_failed",
+            #[cfg(any(feature = "mock", test))]
+            Self::Profile(code, _) => code,
             Self::Io(_) => "io_error",
         }
     }
@@ -447,6 +466,8 @@ impl fmt::Display for CliError {
             Self::Stopped(reason) => f.write_str(reason),
             Self::AmbiguousTarget(id) => write!(f, "multiple sessions for target {id}"),
             Self::Arguments(reason) => f.write_str(reason),
+            #[cfg(any(feature = "mock", test))]
+            Self::Profile(_, message) => f.write_str(message),
             Self::Check(rows, problems) => {
                 f.write_str(check_message(rows, problems))?;
                 for row in rows {
@@ -553,6 +574,11 @@ fn install_interrupt_handler() -> Result<(), CliError> {
 }
 
 fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
+    // Clap misses a conflict between global options around a subcommand.
+    #[cfg(any(feature = "mock", test))]
+    if cli.mock && cli.mock_profile.is_some() {
+        return Err(CliError::Arguments("choose --mock or --mock-profile"));
+    }
     if let Command::Console(args) = &cli.command {
         return console::serial(cli, args, out);
     }
@@ -571,6 +597,11 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         let mock = false;
         if mock || cli.serial.is_some() || cli.baud.is_some() || cli.target.is_some() {
             return Err(CliError::Arguments(peripherals::OFFLINE));
+        }
+        #[cfg(any(feature = "mock", test))]
+        if let Some(path) = &cli.mock_profile {
+            mock::peripherals(path, args, &cli.hardware, out)?;
+            return Ok(out.flush()?);
         }
         args.run(&cli.hardware, out)?;
         return Ok(out.flush()?);
@@ -612,7 +643,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             _ => None,
         };
         #[cfg(any(feature = "mock", test))]
-        if cli.mock {
+        if cli.mocked() {
             return Err(CliError::Arguments(if session.is_some() {
                 "a service session cannot be combined with --mock"
             } else {
@@ -639,7 +670,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     if let Command::Replay(args) = &cli.command {
         #[cfg(any(feature = "mock", test))]
-        if cli.mock {
+        if cli.mocked() {
             return Err(CliError::Arguments("replay cannot open a mock target"));
         }
         if !cli.hardware.is_empty() || cli.target.is_some() {
@@ -657,7 +688,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         );
     }
     #[cfg(any(feature = "mock", test))]
-    if cli.mock {
+    if cli.mocked() {
         if !cli.hardware.is_empty()
             || matches!(
                 cli.command,
@@ -673,20 +704,14 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             ));
         }
         if let Command::Attach { .. } | Command::Serve(_) = cli.command {
-            let target = match cli.target.as_ref().map(TargetId::as_str) {
-                Some("pi-demo") => verlet_daemon::Attach::Tuning,
-                Some("sim-1") | None => verlet_daemon::Attach::Demo,
-                Some(_) => {
-                    return Err(Error::UnknownTarget(cli.target.clone().expect("checked")).into());
-                }
-            };
+            let target = mock::shared(cli)?;
             return match &cli.command {
                 Command::Serve(args) => args.run(Some(target), out),
                 Command::Attach { json, .. } => service::attach(target, *json, out),
                 _ => unreachable!("checked above"),
             };
         }
-        return run(cli, demo::target()?, out);
+        return run(cli, mock::local(cli)?, out);
     }
     if let Command::Serve(_) = cli.command
         && cli.hardware.is_empty()
@@ -742,7 +767,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         return None;
     }
     #[cfg(any(feature = "mock", test))]
-    if cli.mock {
+    if cli.mocked() {
         return Some(Err(CliError::Arguments(
             "a service session cannot be combined with --mock",
         )));

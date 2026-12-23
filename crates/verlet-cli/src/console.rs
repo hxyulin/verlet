@@ -80,7 +80,7 @@ fn table(
 
 pub(super) fn serial(cli: &Cli, args: &Stream, out: &mut impl Write) -> Result<(), CliError> {
     #[cfg(any(feature = "mock", test))]
-    if cli.mock {
+    if cli.mocked() {
         return Err(CliError::Arguments("console cannot use --mock"));
     }
     if args.session.is_some() == cli.serial.is_some() {
@@ -120,7 +120,7 @@ pub(super) fn serial(cli: &Cli, args: &Stream, out: &mut impl Write) -> Result<(
 
 pub(super) fn rtt(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     #[cfg(any(feature = "mock", test))]
-    if cli.mock {
+    if cli.mocked() {
         return Err(CliError::Arguments("RTT cannot use --mock"));
     }
     if cli.serial.is_some() || cli.baud.is_some() {

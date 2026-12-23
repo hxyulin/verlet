@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "service/mock_profile.rs"]
+mod mock_profile;
 #[cfg(unix)]
 #[path = "service/serial.rs"]
 mod serial;

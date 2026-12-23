@@ -346,6 +346,17 @@ impl Desk {
                         app.open(true, cx)
                     })),
             )
+            .child(
+                quiet("Mock profile…")
+                    .key("new-profile")
+                    .accessibility_label("Open a mock profile")
+                    .text_align(TextAlign::Left)
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, cx| {
+                        app.demos = false;
+                        app.pick_profile(cx)
+                    })),
+            )
     }
 }
 

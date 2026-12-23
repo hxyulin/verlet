@@ -1213,6 +1213,7 @@ fn native_controls_for_formula_edits() {
 mod aligned;
 pub(crate) mod browse;
 mod browser;
+mod mock_profile;
 mod peripherals;
 
 #[test]

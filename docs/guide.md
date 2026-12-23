@@ -7,7 +7,7 @@ Run the commands from the repository root. Rustup selects the pinned toolchain.
 - [Inspect a layout](#inspect-a-hardware-layout), [search firmware](#discover-signals-in-firmware) or [read a board](#read-and-watch-a-board)
 - [Read a raw serial console](#read-a-raw-serial-console) or [read RTT over SWD](#read-an-rtt-console)
 - [Connect over serial](#connect-over-serial) or [share a board with the desktop](desktop.md#share-a-probe-with-the-cli)
-- [Try the mock CLI](#try-the-mock-target) or [use structured output](#use-the-cli-from-a-script)
+- [Try the mock CLI](#try-the-mock-target), [describe your own mock](mock-profiles.md) or [use structured output](#use-the-cli-from-a-script)
 - [Choose a Rust API and pin a revision](api.md)
 - [Mock a target in Rust](#mock-a-target-in-rust) or [share a session](#share-a-managed-session)
 - [Design and reference](#design-and-reference)
@@ -452,6 +452,8 @@ cargo run --features mock -- --mock watch motor.state --select speed --rate 10 -
 cargo run --features mock -- --mock watch motor.state --select current --binding telemetry --count 2 --jsonl
 cargo run --features mock -- --mock read sim.speed
 ```
+
+To mock your own signals without Rust, write a [mock profile](mock-profiles.md).
 
 The `targets` command lists available targets. Other commands open a fresh session
 on `sim-1` by default. Use the IDs from the capability tree for reads and watches.

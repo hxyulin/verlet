@@ -1250,6 +1250,8 @@ fn declared_peripherals_match_a_local_session_and_never_fail_an_attach() {
     assert!(mock.chip().is_none() && mock.stm32().is_none());
 }
 
+#[path = "daemon/mock_profiles.rs"]
+mod mock_profiles;
 #[path = "daemon/operations.rs"]
 mod operations;
 

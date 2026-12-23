@@ -158,6 +158,21 @@ impl Job {
         })
     }
 
+    /// Stop, wait for the file and report a capture that did not complete.
+    pub(crate) fn finalize(&self) -> Result<(), Error> {
+        use pb::recording_job::State;
+        match self.status(true)?.state {
+            Some(State::Failed(e)) => Err(Error::new(
+                &e.code,
+                format!(
+                    "detached, but recording {} failed: {}",
+                    self.file, e.message
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn finished(&self) -> bool {
         self.progress
             .lock()
@@ -292,5 +307,41 @@ impl Jobs {
                 job.clone()
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(state: RecordingState) -> Job {
+        let session = verlet_core::MockTarget::new("bench".parse().unwrap());
+        let runtime = verlet_core::Runtime::new();
+        Job {
+            id: Uuid::new_v4(),
+            session: runtime.attach_mock(session).unwrap(),
+            owner: None,
+            file: "/captures/run.mcap".into(),
+            stop: AtomicBool::new(false),
+            progress: Mutex::new(Progress {
+                stats: Stats {
+                    streams: 1,
+                    ..Stats::default()
+                },
+                state: Some(state),
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    #[test]
+    fn finalizing_reports_the_file_that_did_not_complete() {
+        assert_eq!(job(RecordingState::Complete).finalize(), Ok(()));
+        let full = Error::new("io_error", "no space left on device");
+        let error = job(RecordingState::Failed(full)).finalize().unwrap_err();
+        assert_eq!(error.code(), "io_error");
+        for part in ["detached", "/captures/run.mcap", "no space left"] {
+            assert!(error.message().contains(part), "{error}");
+        }
     }
 }

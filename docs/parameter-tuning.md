@@ -28,6 +28,11 @@ invalidates the edit. **Refresh** after a checked write to start another
 edit. If the board restarts, reconnect before editing. A matched build
 with an unknown boot ID allows observation only for SDK parameters.
 
+Without firmware identity, an external reflash can leave a session using
+addresses from an older build. Disconnect before flashing with another tool.
+Reconnect with the matching ELF and read the values again before editing.
+The file digest on a flash plan cannot identify the running board.
+
 For parameters with declared bounds, the editor shows the inclusive range
 beside the type and unit. An invalid draft disables **Apply**. For a pair
 of allowed values such as drive direction, select a button to change the

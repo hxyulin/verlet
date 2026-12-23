@@ -1258,6 +1258,8 @@ fn declared_peripherals_match_a_local_session_and_never_fail_an_attach() {
 
 #[path = "daemon/can.rs"]
 mod can;
+#[path = "daemon/handoff.rs"]
+mod handoff;
 #[path = "daemon/mock_profiles.rs"]
 mod mock_profiles;
 #[path = "daemon/operations.rs"]

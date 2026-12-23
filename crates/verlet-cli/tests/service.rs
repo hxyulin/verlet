@@ -23,6 +23,8 @@ mod mock_profile;
 #[cfg(unix)]
 #[path = "service/serial.rs"]
 mod serial;
+#[path = "service/tuning.rs"]
+mod tuning;
 
 /// A fake probe's RAM with two RTT up channels that hold pending bytes.
 #[path = "fixtures/rtt/mod.rs"]

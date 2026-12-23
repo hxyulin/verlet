@@ -682,7 +682,8 @@ after the command exits. The command prints a session ID. Any `read` or
 Two watches of one signal at one rate share one subscription.
 Open the same session in a [local browser](serve.md) with
 `verlet serve --session <id>` or connect an [MCP client](desktop-ipc.md#connect-an-assistant-to-a-daemon-session)
-with `verlet mcp --session <id>`.
+with `verlet mcp --session <id>`. Session MCP is read-only. To change a
+parameter, use the CLI or [desktop sharing](desktop-ipc.md).
 
 ```sh
 verlet --mock attach                      # prints a session ID
@@ -739,7 +740,13 @@ requested and effective rates. Add `--json` for scripts. Without a session,
 without opening USB.
 
 The service holds the probe until `verlet detach`. A direct command on the
-same probe reports `probe_busy` meanwhile. `attach` starts the service when
+same probe reports `probe_busy` meanwhile. Detach refuses with `busy` while
+a client changes board state. Otherwise it finishes active recordings and
+waits up to two seconds for the worker to release the device. A recording
+error identifies the failed file. With `session_closing`, the session has
+ended but the device is still in use. Wait before attaching it again.
+
+`attach` starts the service when
 none is running, and the service exits ten seconds after its last session
 and client are gone. `attach`, `detach` and `sessions` accept `--json`.
 `read` and `watch` print the same text, JSON and JSON Lines with and

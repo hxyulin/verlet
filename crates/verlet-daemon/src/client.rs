@@ -702,7 +702,9 @@ impl Client {
     /// any connection for a kept user session.
     ///
     /// # Errors
-    /// Returns `unknown_session` or `permission_denied`.
+    /// Returns `unknown_session`, `permission_denied` or `busy` during a board
+    /// change. A recording error or `session_closing` means the session ended,
+    /// but a file failed to finish or the worker still holds the device.
     pub fn detach(&self, id: SessionId) -> Result<(), Error> {
         let detach = pb::Detach {
             session: Some(convert::session_ref(id)),

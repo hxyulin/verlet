@@ -1,6 +1,6 @@
 use std::sync::{Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use verlet_core::{
     Binding, Capability, CapabilityId, ClockSource, Descriptor, Error, GapReason, MockHandlers,
@@ -121,12 +121,18 @@ fn detach_rejects_work_immediately_and_retires_after_the_callback_returns() {
     assert_eq!(client.sessions().unwrap()[0].state, SessionState::Closing);
     assert_eq!(client.open(id).unwrap_err(), RuntimeError::Closing(id));
     assert_eq!(watch.recv_timeout(WAIT), Err(disconnected()));
+    // Waiting reports a device that is still in use, then its release.
+    assert_eq!(
+        runtime.detach_and_wait(id, Duration::from_millis(20)),
+        Ok(false)
+    );
     release.send(()).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while client.sessions().unwrap().iter().any(|s| s.id == id) {
-        assert!(Instant::now() < deadline, "worker did not retire");
-        thread::yield_now();
+    // The worker may retire between the send and our next lookup.
+    match runtime.detach_and_wait(id, WAIT) {
+        Err(RuntimeError::UnknownSession(retired)) => assert_eq!(retired, id),
+        result => assert_eq!(result, Ok(true)),
     }
+    assert!(client.sessions().unwrap().iter().all(|s| s.id != id));
     assert_eq!(
         client.open(id).unwrap_err(),
         RuntimeError::UnknownSession(id)

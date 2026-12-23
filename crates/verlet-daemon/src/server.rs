@@ -36,6 +36,8 @@ const BATCH_BYTES: usize = 256 * 1024;
 /// How long the drain thread sleeps when no watch had an event.
 const DRAIN_PAUSE: Duration = Duration::from_millis(4);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a detach waits for the worker to let go of its probe or port.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Bounds of one daemon instance.
 #[derive(Debug, Clone)]
@@ -1039,15 +1041,30 @@ impl Conn {
                     "only the attaching connection can detach this session",
                 ));
             }
+            // A flash holds the probe to its end. Reporting a detached session
+            // meanwhile would invite the user to unplug the board.
+            if attachment.changing {
+                return Err(Error::new("busy", "a client is changing the board state"));
+            }
             state.sessions.remove(&number).expect("present").core
         };
         let writers = self.shared.lock().jobs.stopping(Some(core));
+        // The jobs leave with their session, so this is the last chance to
+        // report a file that could not be completed.
+        let mut unfinished = None;
         for writer in writers {
-            let _ = writer.status(true);
+            unfinished = unfinished.or(writer.finalize().err());
         }
-        // The runtime may already have retired a session that lost its device.
-        let _ = self.shared.runtime.detach(core);
-        Ok(())
+        // The caller may reflash or attach the device next, so answer only
+        // once it is free. A session that lost its device has retired already.
+        match self.shared.runtime.detach_and_wait(core, RELEASE_TIMEOUT) {
+            Ok(true) | Err(RuntimeError::UnknownSession(_)) => unfinished.map_or(Ok(()), Err),
+            Ok(false) => Err(Error::new(
+                "session_closing",
+                format!("session {id} has ended, but its device is still in use"),
+            )),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn open(&self, open: pb::Open) -> Result<pb::Opened, Error> {
@@ -1121,6 +1138,34 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A simulated flash is too short to detach into. Hold its reservation.
+    #[cfg(feature = "mock")]
+    #[tokio::test]
+    async fn a_board_change_keeps_its_session_until_it_ends() {
+        let server = Server::new(Limits::default());
+        let target = verlet_core::MockTarget::new("bench".parse().unwrap());
+        let (id, _) = server.attach_mock(target, Access::User).unwrap();
+        let (near, far) = tokio::io::duplex(4096);
+        server.accept(far);
+        let reserve = |held| {
+            let mut state = server.shared.lock();
+            state.sessions.get_mut(&id.number).unwrap().changing = held;
+        };
+        reserve(true);
+        let client = tokio::task::spawn_blocking(move || crate::Client::over(near).unwrap())
+            .await
+            .unwrap();
+        let detach = || {
+            let client = client.clone();
+            tokio::task::spawn_blocking(move || client.detach(id))
+        };
+        assert_eq!(detach().await.unwrap().unwrap_err().code(), "busy");
+        assert!(server.shared.lock().sessions.contains_key(&id.number));
+        reserve(false);
+        detach().await.unwrap().unwrap();
+        assert!(server.shared.lock().sessions.is_empty());
+    }
 
     #[tokio::test]
     async fn failed_worker_replies_and_releases_idle_guard() {

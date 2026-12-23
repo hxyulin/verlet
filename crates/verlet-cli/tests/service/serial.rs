@@ -1,5 +1,5 @@
 //! A real OS serial path with the firmware runtime at the other end.
-use super::{Mcp, Service, lines};
+use super::{Duration, Instant, Mcp, Service, lines, sleep};
 use serde_json::{Value, json};
 use verlet_embassy::trace::{Kind, Label, Profiler};
 use verlet_firmware::runtime::Config;
@@ -426,4 +426,60 @@ fn raw_serial_console_shares_bytes_with_no_handshake() {
         ""
     );
     assert_eq!(cable.bytes_to_read().unwrap(), 0);
+}
+
+#[test]
+fn a_replaced_board_ends_its_session_and_attaches_again_on_the_same_port() {
+    let service = Service::started(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    // A stable name, such as those udev makes, follows whichever board is there.
+    let port = dir.path().join("board");
+    let mut first = board::Board::start();
+    std::os::unix::fs::symlink(&first.path, &port).unwrap();
+    let attach = ["attach", "--serial", port.to_str().unwrap()];
+    let old = service.success(&attach).trim_end().to_owned();
+    let path = dir.path().join("lost.mcap");
+    let start = [
+        "record",
+        "loop.ticks",
+        "--rate",
+        "100",
+        "-o",
+        path.to_str().unwrap(),
+    ];
+    service.success(&[&start[..], &["--session", &old]].concat());
+    let mut agent = Mcp::start(&service, &old);
+    agent.ok("session_read", json!({"capabilities": ["loop.ticks"]}));
+
+    first.unplug();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !service.sessions().is_empty() {
+        assert!(Instant::now() < deadline, "the lost board is still listed");
+        sleep(Duration::from_millis(20));
+    }
+    // The fixture allows one board at a time.
+    drop(first);
+    let second = board::Board::start();
+    std::fs::remove_file(&port).unwrap();
+    std::os::unix::fs::symlink(&second.path, &port).unwrap();
+    let new = service.success(&attach).trim_end().to_owned();
+    assert_ne!(new, old);
+
+    // The old ID never reaches the replacement, from a command or an agent.
+    let read = ["read", "loop.ticks", "--json", "--session"];
+    service.error(&[&read[..], &[&old]].concat(), 1, "unknown_session");
+    agent.fails(
+        "session_read",
+        json!({"capabilities": ["loop.ticks"]}),
+        "unknown_session",
+    );
+    service.success(&[&read[..], &[&new]].concat());
+
+    // The capture kept its prefix and says why it ended.
+    let recording = verlet_recording::Recording::open(&path).unwrap();
+    assert!(!recording.seek(0).is_empty());
+    assert_eq!(
+        recording.streams()[0].failure.as_ref().unwrap().0,
+        "source_failed"
+    );
 }

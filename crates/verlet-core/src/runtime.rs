@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crate::{Connection, Error, MockStream, MockTarget, Session, Target, Watch};
 
@@ -151,6 +152,8 @@ struct Registry {
     sessions: BTreeMap<SessionId, Managed>,
     stopped: bool,
     failed: Option<SessionId>,
+    /// Signalled whenever a worker retires its session.
+    retired: Arc<Condvar>,
 }
 
 /// Owns independent, automatically paced sessions. Dropping the runtime
@@ -325,6 +328,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// [`Self::detach`], then wait until the worker has released the probe or
+    /// port. Another owner can open the device once this returns `true`.
+    ///
+    /// Returns `false` if in-flight work still holds the device after
+    /// `timeout`. The session has closed either way. Never call this from a
+    /// provider callback, which runs on the worker being waited for.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::UnknownSession`] for foreign or retired IDs, and
+    /// [`RuntimeError::Stopped`] if the runtime shuts down.
+    pub fn detach_and_wait(&self, id: SessionId, timeout: Duration) -> Result<bool, RuntimeError> {
+        self.detach(id)?;
+        let registry = self.registry.lock().expect("runtime registry poisoned");
+        let retired = Arc::clone(&registry.retired);
+        let (registry, _) = retired
+            .wait_timeout_while(registry, timeout, |r| {
+                !r.stopped && r.sessions.contains_key(&id)
+            })
+            .expect("runtime registry poisoned");
+        if registry.stopped {
+            return Err(RuntimeError::Stopped);
+        }
+        Ok(!registry.sessions.contains_key(&id))
+    }
+
     /// Extend the published catalog without reopening the transport or changing
     /// existing routes. Existing clients retain their discovery snapshot.
     ///
@@ -397,6 +425,7 @@ impl Runtime {
             },
         );
         drop(state);
+        previous.retired.notify_all();
         for managed in previous.sessions.values() {
             match &managed.publication {
                 Publication::Opening(reply) => {
@@ -454,6 +483,7 @@ impl Drop for Retire {
             if thread::panicking() && retired.is_some() {
                 registry.failed.get_or_insert(self.id);
             }
+            registry.retired.notify_all();
             drop(registry);
             drop(retired);
         }

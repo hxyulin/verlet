@@ -72,6 +72,11 @@ access as its attachment. A private session requires its
 token on another connection. The daemon stops jobs when the administrator
 of a nonpersistent attachment disconnects.
 
+Stop a recording and check its status before disconnecting if you need the
+job result. After the session ends, status requests return `unknown_session`.
+Open the MCAP to check for a terminal error. A forced daemon exit can leave
+the file without a footer. Verlet cannot recover an unfinished MCAP.
+
 On a service tab, desktop **Record** uses `Session::record_connected`.
 This writer also stops when its client connection closes, including on
 a persistent CLI session. Other jobs continue. A local desktop tab still

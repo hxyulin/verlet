@@ -35,9 +35,13 @@ device. SDK 1.1.0 prints the serial in its inventory. An unknown inventory
 format or ambiguous selection fails before channel enable. Discovery can
 reopen the device twice if the SDK returns empty firmware or timing data.
 
-The helper waits for an explicit receive request on stdin. It checks the
-rates before enabling channel zero and again after enabling. It never calls
-a timing setter or send function. It disables the channel on expiry,
+The helper accepts one request on stdin. It checks the rates before
+enabling channel zero and again after enabling. It never sets timing.
+Only [bench-send](../../docs/can.md#isolated-classic-can-bench) can transmit.
+That request repeats the exact serial and selects a fixed pattern. The helper
+checks for unexpected traffic for 200 ms and submits one Classic frame at a
+time. It waits at most 750 ms for the matching send callback before giving up.
+It spaces submissions by at least 20 ms. Capture uses a separate request. It disables the channel on expiry,
 interruption or stdin closure. The host treats a missing completion line
 or abnormal process exit as a failed capture. Check the command's exit
 status even if a partial MCAP is readable.
@@ -67,3 +71,16 @@ Expect 2,048 received FD frames, 12 backend drops, one echo, one send
 completion and one error. The last three callbacks run during shutdown.
 Compare the events after removing the first line from both files and
 the summary from the live output.
+
+For the bench path, use the same scripted helper. It checks the identifier,
+width, format, length and bytes for run `0x123456`. No device is involved.
+
+```sh
+export VERLET_DAMIAO_HELPER="$PWD/burst"
+adapter=damiao:0123456789ABCDEF0123456789ABCDEF
+DM_TEST_TX=challenge "$ROOT/target/debug/verlet" can bench-send "$adapter" --run-id 1193046 --yes --json
+DM_TEST_TX=vectors "$ROOT/target/debug/verlet" can bench-send "$adapter" --run-id 1193046 --yes --vectors --json
+```
+
+With the challenge command, each of `DM_TEST_TX=refused`, `missing`,
+`wrong` and `error` must fail with `can_transmission_incomplete`.

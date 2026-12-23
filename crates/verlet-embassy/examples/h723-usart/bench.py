@@ -1,8 +1,9 @@
-"""Check a flashed DM-MC02 against a Damiao receiver on an isolated CAN1 bus."""
+"""Check a flashed DM-MC02 against a Damiao adapter on an isolated CAN1 bus."""
 
 import argparse
 import json
 from pathlib import Path
+import secrets
 import subprocess
 
 
@@ -33,12 +34,63 @@ def check_capture(events, summary, run, sweep):
             and all(summary[k] == 0 for k in ("tx_echoes", "bus_errors", "reader_drops",
                                               "backend_drops", "send_completions")),
             f"Unexpected capture totals: {summary}")
+    check_frames(events, frames, 0x5A1)
+
+
+def check_frames(events, frames, identifier):
     require(len(events) == len(frames), f"Unexpected bus events: {events}")
     for i, (event, (extended, data)) in enumerate(zip(events, frames)):
-        require(event["kind"] == "rx" and event["format"] == "classic"
-                and not event["remote"] and event["id"] == 0x5A1
+        require(event.get("kind", event.get("type")) in ("rx", "frame")
+                and event["format"] == "classic"
+                and not event["remote"] and event["id"] == identifier
                 and event["extended"] == extended and event["dlc"] == len(data)
                 and event["data"] == list(data), f"Frame {i} differs: {event}")
+
+
+def reverse(args, session):
+    # A probe copies only a few slots per read. Drain to a fresh cursor before
+    # arming, then reuse that cursor to save the verified daemon history.
+    def drain(cursor=None):
+        events = []
+        for _ in range(16):
+            position = [] if cursor is None else ["--cursor", cursor]
+            page = session("can", "chassis.can", *position)
+            require(page["missed"] == "0" and page["stats"]["coherent"], "Observer gap")
+            events.extend(page["events"])
+            cursor = page["next"]
+            if not page["more"]:
+                return cursor, page["stats"], events
+        raise SystemExit("Observer did not drain. Check that the bus is isolated.")
+
+    start, baseline, _ = drain()
+    run = secrets.randbelow(0xFFFFFF) + 1
+    frames = list(expected(run, args.sweep))
+    cursor, before = start, baseline
+    received = []
+    for vectors in ([False, True] if args.sweep else [False]):
+        wanted = frames[1:] if vectors else frames[:1]
+        flags = ["--vectors"] if vectors else []
+        command = ["can", "bench-send", args.adapter, "--run-id", str(run), *flags, "--yes", "--json"]
+        # Read the observer even if the adapter lost its completion callback.
+        result = subprocess.run(["verlet", *command], text=True, stdout=subprocess.PIPE)
+        cursor, after, events = drain(cursor)
+        reply = json.loads(result.stdout) if result.returncode == 0 else None
+        print(json.dumps({"run": run, "vectors": vectors, "stats": after,
+                          "events": len(events), "adapter": reply}), flush=True)
+        require(reply is not None, "Adapter did not confirm the run. Stopped without retrying.")
+        require(reply["status"] == "sdk_completed" and reply["send_completions"] == len(wanted),
+                "Incomplete SDK callbacks")
+        require(int(after["frames"]) - int(before["frames"]) == len(wanted)
+                and int(after["bytes"]) - int(before["bytes"]) == sum(len(data) for _, data in wanted)
+                and all(before[k] == after[k] for k in ("errors", "fifo_losses", "queue_drops", "restarts")),
+                "Unexpected change in receiver counters")
+        check_frames(events, wanted, 0x5A2)
+        received.extend(events)
+        before = after
+    saved = session("can", "chassis.can", "--cursor", start, "--limit", str(len(received)),
+                    "--output", args.output)
+    require(saved["events"] == received, "Recorded observer history differs")
+    print(f"Run {run} passed. The board received all {len(received)} requested frames.")
 
 
 def exercise(args, sid):
@@ -57,6 +109,8 @@ def exercise(args, sid):
             "Firmware mismatch")
     before = snapshot()
     require(not before["active"] and before["sweep"] == 0, f"Expected idle defaults: {before}")
+    if args.reverse:
+        return reverse(args, session)
     run = int(before["run_id"]) + 1
     require(run <= 0xFFFFFF, "No run IDs left in this boot")
     # The CLI flushes its bus header after checking timing and enabling the receiver.
@@ -100,6 +154,8 @@ def main():
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--elf", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reverse", action="store_true",
+                        help="send from Damiao and verify board reception over SWD")
     parser.add_argument("--sweep", action="store_true", help="append 18 Classic CAN frames")
     args = parser.parse_args()
     require(not args.output.exists(), "Choose a new MCAP path")

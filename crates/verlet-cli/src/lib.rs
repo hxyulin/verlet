@@ -180,7 +180,7 @@ enum Command {
     Rtt(console::Rtt),
     /// Receive raw serial logs from --serial PORT or a session opened with attach --console
     Console(console::Stream),
-    /// Discover adapters, capture a bus or inspect a firmware CAN history
+    /// Capture CAN, run a bench test or inspect a firmware CAN history
     Can(can::Args),
     /// Close a session of the shared service for every client
     Detach {
@@ -451,6 +451,7 @@ impl CliError {
             Self::Can(error) => match error {
                 verlet_can::damiao::Error::ListenOnlyUnsupported => "listen_only_unsupported",
                 verlet_can::damiao::Error::Mismatch => "can_adapter_mismatch",
+                verlet_can::damiao::Error::Transmission(_) => "can_transmission_incomplete",
                 verlet_can::damiao::Error::Busy => "can_adapter_busy",
                 _ => "can_adapter_error",
             },

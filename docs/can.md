@@ -34,7 +34,7 @@ all links. Only the second use case needs it. The first can ship on its own.
 - `nusb` 0.2.9 is already in `Cargo.lock` through probe-rs.
 - The [`verlet-can`](../crates/verlet-can/src/lib.rs) crate holds frames, a
   bounded capture ring, a virtual bus and the frame decoder. It can open
-  the Damiao helper for receive-only captures.
+  the Damiao helper for captures and fixed bench transmissions.
 - [`verlet-recording`](../crates/verlet-recording/src/can.rs) writes and
   reads one `/verlet/can/<bus>` channel per bus. Use `verlet can replay` for raw bus files.
 - `verlet-core` and the daemon read the
@@ -63,7 +63,7 @@ and stores captures on the USB host.
 **The adapter can acknowledge frames and send error flags.** The SDK
 has no confirmed silent mode. Without `--read-only`, the command returns
 `listen_only_unsupported` before opening hardware. Verify the bus rate first.
-The CLI offers no data transmit command.
+Capture and replay never send data frames.
 
 A capture lasts 1 to 60,000 ms. The default is five seconds. The CLI owns
 the adapter directly for that interval. Other Verlet processes on the host
@@ -77,6 +77,34 @@ backend queue losses and display cursor losses. The SDK supplies no reliable
 device drop counter. A quiet bus yields zero events. Raw MCAP stores the bus
 settings and events. Use the command status to detect an interrupted driver
 or incomplete recording.
+
+### Isolated Classic CAN bench
+
+`can bench-send` is a separate, experimental command for the
+[DM-MC02 test firmware](../crates/verlet-embassy/examples/h723-usart/README.md#dm-mc02-classic-can-bench).
+Use only an isolated two-node bus without motors. The command fixes the
+rate at 1 Mbit/s and the ID at `0x5A2`. It accepts no raw payloads or
+repeat count. `can adapters --json` reports `bench_send` when the helper
+understands this request and the adapter reports matching timing.
+This flag does not establish that the adapter can transmit.
+
+```sh
+# Plan offline. Use a fresh run number between 1 and 16777215.
+verlet can bench-send "$adapter" --run-id 42 --json
+# Send one standard challenge after checking the wiring.
+verlet can bench-send "$adapter" --run-id 42 --yes --json
+```
+
+The challenge contains `VLT1` followed by the run number as a little-endian
+32-bit integer. `--vectors` sends only the 18 length and ID-width cases.
+The [bench runner](bench.md) checks the challenge over SWD before it
+requests the vectors. Use that runner for hardware tests.
+
+`sdk_completed` means the helper matched every SDK callback and closed the
+channel. Confirm delivery separately with the board observer. If the command
+reports `can_transmission_incomplete`, some frames may already have gone out.
+Read the receiver before starting a new run. Verlet never retries a send.
+The desktop, daemon, MCP server and web viewer have no transmit operation.
 
 ## Frames recorded by firmware
 

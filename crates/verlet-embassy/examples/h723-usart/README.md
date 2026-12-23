@@ -147,8 +147,22 @@ the first byte with `i`, then truncate to the requested length.
 A failed send stops the run. Automatic retransmission and bus-off recovery
 are disabled. The board requests cancellation if a transmission is still
 pending after 10 ms. The receiver retains the same `chassis.can` history
-as the passive image. The Damiao helper only receives data, so this test
-covers board-to-adapter traffic.
+as the passive image.
+
+### Adapter to board
+
+The experimental reverse test uses a fresh run ID and sends the challenge
+on `0x5A2` from the adapter. It verifies delivery through the board's SWD
+observer. With `--sweep` the remaining 18 frames require a matching challenge.
+The output is an observer MCAP. Use ordinary replay for this file.
+
+```sh
+python3 bench.py --elf "$elf" --probe "$probe" --adapter "$adapter" --reverse --sweep --output board-rx.mcap
+verlet replay board-rx.mcap --instant --jsonl
+```
+
+The [first hardware run](../../../../docs/bench.md#first-extension) stopped
+before the sweep because the board received no challenge.
 
 ## Host test
 

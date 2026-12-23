@@ -2,8 +2,8 @@
 
 The [DM-MC02 Classic CAN bench](../crates/verlet-embassy/examples/h723-usart/README.md#dm-mc02-classic-can-bench)
 tests the board transmitter, [Damiao receiver](can.md#damiao-usb2fdcan)
-and MCAP replay. Adapter transmission, CAN FD and the combined UART image
-remain planned.
+and MCAP replay. The [reverse check](can.md#isolated-classic-can-bench)
+is experimental. CAN FD and the combined UART image remain planned.
 Start with the DM-MC02, its SWD probe and the Damiao adapter on CAN1.
 The other board and UART cable add independent tests. Keep the CAN cable in place throughout the routine suite.
 
@@ -75,11 +75,19 @@ zero received frames. The controller cancelled the request and the board
 returned to idle. Check board power and wiring before retrying. The runner
 reads FDCAN1.PSR after a failed send, which clears its last error code.
 
-The next milestone is a single round trip. Extend the board's eight-byte
-challenge with a bounded reply from the adapter. It must return the same
-bytes on a different ID. Check the response in `chassis.can` through SWD.
-Use a new challenge on every run so an old capture cannot pass. This tests
-both directions without depending on the UART driver, UI or a motor.
+For the reverse direction, `bench.py --reverse --sweep` drains old history,
+sends one numbered adapter challenge and checks it in `chassis.can` over SWD.
+Only a match allows the 18 vectors. It compares the observer counters,
+frame order, widths, DLCs and bytes, then saves the board history to MCAP.
+
+On the Apple silicon bench with SDK 1.1.0 and adapter firmware `app v1.0.0.5`,
+the SDK accepted the request and USB completed the 30-byte transfer. No send
+callback arrived. CAN1 recorded zero frames and no receive errors. The helper
+stopped before the vectors. The same result held after a USB reset and after
+reapplying the same timing in a separate diagnostic. The helper never sets
+timing. A separate test with the adapter GUI also left the board observer at
+zero frames and zero receive errors over 108 seconds. This does not isolate
+the cause. Repeat the reverse check on a second host or firmware version.
 
 ## Test images
 

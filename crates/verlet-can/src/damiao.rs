@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Failure to identify, start or finish a capture.
+/// Failure to identify the adapter or run a capture or bench request.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// No process could be started, or a pipe failed.
@@ -41,6 +41,12 @@ pub enum Error {
         "adapter or timing mismatch. Check 'verlet can adapters' and specify the reported rates"
     )]
     Mismatch,
+    /// The helper predates the fixed bench protocol.
+    #[error("install the updated verlet-damiao helper for bench transmission")]
+    BenchUnsupported,
+    /// The helper may have submitted part or all of the pattern.
+    #[error("bench transmission incomplete ({0}). Check the receiver before another run")]
+    Transmission(Box<Error>),
     /// A channel must only be opened with explicit permission to acknowledge.
     #[error(
         "Damiao cannot confirm silent monitoring. Use --read-only to allow ACK and error flags"
@@ -59,6 +65,35 @@ pub struct Device {
     pub bitrate: u32,
     /// Data rate in bits per second, absent in Classic mode.
     pub data_bitrate: Option<u32>,
+    /// The helper understands the bench command and timing is Classic 1 Mbit/s.
+    pub bench_send: bool,
+}
+
+/// Fixed Classic CAN patterns for an isolated DM-MC02 bench on ID 0x5a2.
+#[derive(Debug, Clone, Copy)]
+pub enum BenchPattern {
+    /// One standard frame with the VLT1 prefix and little-endian run ID.
+    Challenge,
+    /// Standard then extended frames of lengths 0 through 8, 20 ms apart.
+    Vectors,
+}
+
+impl BenchPattern {
+    /// Number of frames requested, excluding any controller-level retransmissions.
+    pub fn frames(self) -> usize {
+        match self {
+            Self::Challenge => 1,
+            Self::Vectors => 18,
+        }
+    }
+
+    /// Pattern name on the helper protocol.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Challenge => "challenge",
+            Self::Vectors => "vectors",
+        }
+    }
 }
 
 const POLL: Duration = Duration::from_millis(25);
@@ -194,9 +229,11 @@ impl Adapter {
                 return Ok(None);
             }
             let mut words = hello.trim_end().splitn(5, ' ');
-            if words.next() != Some("dm1") {
-                return Err(Error::Invalid);
-            }
+            let supports_bench = match words.next() {
+                Some("dm1") => false,
+                Some("dm2") => true,
+                _ => return Err(Error::Invalid),
+            };
             let serial = words.next().ok_or(Error::Invalid)?;
             let bitrate = number(words.next())?;
             let data: u32 = number(words.next())?;
@@ -211,6 +248,7 @@ impl Adapter {
             }
             let device = Device {
                 selector: format!("damiao:{serial}"),
+                bench_send: supports_bench && bitrate == 1_000_000 && data == 0,
                 firmware: firmware.into(),
                 bitrate,
                 data_bitrate: (data != 0).then_some(data),
@@ -227,6 +265,55 @@ impl Adapter {
     /// Identity and current timing.
     pub fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Send a fixed pattern once on an isolated Classic 1 Mbit/s bus.
+    /// Success requires one SDK completion per frame and a clean shutdown.
+    /// Only the receiving board can confirm delivery.
+    ///
+    /// # Errors
+    /// Rejects an unknown adapter, wrong timing or a run outside 1..=0xffffff.
+    /// A transmission failure may have sent frames. Never retry automatically.
+    pub fn bench_send(
+        mut self,
+        selector: &str,
+        run: u32,
+        pattern: BenchPattern,
+        stop: impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        let d = &self.device;
+        if d.selector != selector || d.bitrate != 1_000_000 || d.data_bitrate.is_some() {
+            return Err(Error::Mismatch);
+        }
+        if !d.bench_send {
+            return Err(Error::BenchUnsupported);
+        }
+        if !(1..=0xff_ffff).contains(&run) || stop() {
+            return Err(Error::Invalid);
+        }
+        let serial = selector.strip_prefix("damiao:").ok_or(Error::Invalid)?;
+        let helper = &mut self.helper;
+        let mut send = || -> Result<(), Error> {
+            writeln!(
+                helper.child.stdin.as_mut().unwrap(),
+                "bench {serial} {run:06x} {}",
+                pattern.name()
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            if helper.next(deadline, &stop)?.trim_end() != "started" {
+                return Err(Error::Invalid);
+            }
+            for _ in 0..pattern.frames() {
+                if decode(&helper.next(deadline, &stop)?)?.is_some() {
+                    return Err(Error::Invalid);
+                }
+            }
+            if helper.next(deadline, &stop)?.trim_end() != "done" {
+                return Err(Error::Invalid);
+            }
+            helper.close()
+        };
+        send().map_err(|e| Error::Transmission(Box::new(e)))
     }
 
     /// Enable normal receive mode for 1 to 60000 ms. The controller can ACK

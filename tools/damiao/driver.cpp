@@ -1,5 +1,5 @@
 // Process boundary for the DM Device SDK 1.1.0 packed C++ ABI. One process,
-// one single-channel USB2CANFD. No transmit or configuration calls.
+// one single-channel USB2CANFD. Only the fixed bench request can send frames.
 #include "dmcan.h"
 #include <algorithm>
 #include <array>
@@ -64,7 +64,10 @@ static void receive(dmcan_device_handle *, usb_rx_frame_t *f) {
     if (f && f->head.channel == 0)
         push(f->head.dir ? "echo" : "rx", f);
 }
-static void sent(dmcan_device_handle *, usb_rx_frame_t *) { push("sent", nullptr); }
+static void sent(dmcan_device_handle *, usb_rx_frame_t *f) {
+    if (f && f->head.channel == 0)
+        push("sent", f);
+}
 static void error(dmcan_device_handle *, usb_rx_frame_t *) { push("error", nullptr); }
 
 static bool pop(Entry &e) {
@@ -122,7 +125,59 @@ static int fail(const char *reason) {
     return 1;
 }
 
-static int capture(dmcan_device_handle *d, unsigned ms, unsigned nominal, unsigned data) {
+// A separate request on a dedicated connection. No caller-supplied IDs,
+// payloads, rates, periodic sends or SDK queue operations.
+struct Bench {
+    unsigned run;
+    bool vectors;
+};
+
+static const char *transmit(dmcan_device_handle *d, Bench bench) {
+    const unsigned count = bench.vectors ? 18 : 1;
+    auto next = Clock::now();
+    for (unsigned i = 0; i < count; ++i) {
+        while (!stopped() && Clock::now() < next)
+            std::this_thread::sleep_for(1ms);
+        if (stopped())
+            return "interrupted";
+        Entry e;
+        if (pop(e))
+            return "unexpected_traffic";
+        const bool ext = i >= 9;
+        const unsigned len = bench.vectors ? i % 9 : 8;
+        uint8_t bytes[64]{};
+        std::memcpy(bytes + (bench.vectors ? 4 : 0), "VLT1", 4);
+        for (unsigned n = 0; n < 4; ++n)
+            bytes[(bench.vectors ? 0 : 4) + n] = bench.run >> (8 * n);
+        bytes[0] ^= i;
+        if (!dmcan_device_send_can(d, 0, 0x5a2, false, ext, false, false, len, bytes))
+            return "send_refused";
+        next = Clock::now() + 20ms;
+        // Never resubmit, even on ambiguous USB failure. Only advance after
+        // the SDK reports this exact frame. The board checks actual delivery.
+        auto until = Clock::now() + 750ms;
+        while (!pop(e)) {
+            if (stopped() || Clock::now() >= until)
+                return "send_unconfirmed";
+            std::this_thread::sleep_for(1ms);
+        }
+        if (!std::strcmp(e.kind, "error"))
+            return "bus_error";
+        if (e.lost || std::strcmp(e.kind, "sent") != 0)
+            return "unexpected_traffic";
+        auto h = e.frame.head;
+        if (h.can_id != 0x5a2 || h.ext != ext || h.canfd || h.rtr || h.dlc != len ||
+            std::memcmp(bytes, e.frame.payload, len))
+            return "wrong_completion";
+        report(e);
+        if (std::fflush(stdout))
+            return "output_closed";
+    }
+    return nullptr;
+}
+
+static int channel(dmcan_device_handle *d, unsigned ms, unsigned nominal, unsigned data,
+                   const Bench *bench = nullptr) {
     auto matches = [&]() {
         dmcan_channel_can_info_t info{};
         return timing(d, info) && info.can_baudrate == nominal && info.canfd == bool(data) &&
@@ -139,14 +194,18 @@ static int capture(dmcan_device_handle *d, unsigned ms, unsigned nominal, unsign
         accepting = true;
     }
     bool enabled = dmcan_device_enable_channel(d, 0);
+    // Check for other traffic before starting an isolated bench pattern.
+    if (bench && enabled)
+        std::this_thread::sleep_for(200ms);
     bool valid = enabled && matches();
     if (valid) {
         std::puts("started");
-        std::fflush(stdout);
+        valid = std::fflush(stdout) == 0;
     }
+    const char *failure = valid && bench ? transmit(d, *bench) : nullptr;
     auto deadline = Clock::now() + std::chrono::milliseconds(ms);
     auto check = start + 1s;
-    while (valid && !stopped() && Clock::now() < deadline) {
+    while (!bench && valid && !stopped() && Clock::now() < deadline) {
         if (Clock::now() >= check) {
             valid = matches();
             check = Clock::now() + 1s;
@@ -182,6 +241,8 @@ static int capture(dmcan_device_handle *d, unsigned ms, unsigned nominal, unsign
         return fail("enable_failed");
     if (!valid)
         return fail("timing_lost");
+    if (failure)
+        return fail(failure);
     std::puts("done");
     return 0;
 }
@@ -201,17 +262,32 @@ static int inspect(dmcan_device_handle *d, const char *serial) {
     if (!confirmed)
         return fail("timing_unconfirmed");
     version[std::strcspn(version, "\r\n")] = 0;
-    std::printf("dm1 %s %u %u %s\n", serial, info.can_baudrate,
+    std::printf("dm2 %s %u %u %s\n", serial, info.can_baudrate,
                 info.canfd ? info.canfd_baudrate : 0, version);
     std::fflush(stdout);
     char cmd[96];
     unsigned ms, nominal, data;
     if (!std::fgets(cmd, sizeof cmd, stdin))
         return 0;
+    if (std::strncmp(cmd, "bench ", 6) == 0) {
+        char target[33]{}, pattern[10]{};
+        char number[7]{};
+        int end = 0;
+        if (std::sscanf(cmd, "bench %32[0-9A-Fa-f] %6[0-9a-f] %9[a-z]%n",
+                        target, number, pattern, &end) != 3 ||
+            std::strcmp(cmd + end, "\n") || std::strcmp(target, serial) ||
+            std::strlen(number) != 6 || !std::strcmp(number, "000000") ||
+            (std::strcmp(pattern, "challenge") && std::strcmp(pattern, "vectors")))
+            return fail("invalid_request");
+        unsigned run = 0;
+        std::sscanf(number, "%x", &run);
+        Bench bench{run, std::strcmp(pattern, "vectors") == 0};
+        return channel(d, 0, 1000000, 0, &bench);
+    }
     if (std::sscanf(cmd, "read_only %u %u %u", &ms, &nominal, &data) != 3 || !ms || ms > 60000 ||
         !nominal)
         return fail("invalid_request");
-    return capture(d, ms, nominal, data);
+    return channel(d, ms, nominal, data);
 }
 
 // SDK 1.1 exposes the USB serial only through its device listing. Refuse

@@ -7,7 +7,7 @@
 //! - [`VirtualBus`] is an in-process bus with a simulated clock.
 //! - [`Description`] and [`Decoder`] turn frames into typed records.
 //!
-//! The crate has no transmit path. The optional Damiao driver runs out of process.
+//! The optional Damiao helper supports capture and fixed bench transmissions.
 //!
 //! ```
 //! use std::num::NonZeroUsize;

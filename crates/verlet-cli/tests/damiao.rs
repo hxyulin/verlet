@@ -164,3 +164,72 @@ fn no_retry_after_enable_and_no_success_on_disconnect() {
         assert_eq!(fs::read_to_string(tmp.path().join("runs")).unwrap(), "x\n");
     }
 }
+
+const BENCH: &str = "dm2 0123456789ABCDEF0123456789ABCDEF 1000000 0 app v1.0.0.5";
+
+fn bench(cmd: &mut Command) -> &mut Command {
+    cmd.args(["bench-send", ID, "--run-id", "1193046", "--json"])
+}
+
+#[test]
+fn bench_plan_is_offline_and_wrong_timing_cannot_arm() {
+    let (tmp, mut cmd) = fixture("touch opened");
+    let out = bench(&mut cmd).arg("--vectors").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(plan["status"], "planned");
+    assert_eq!(plan["frames"], 18);
+    assert_eq!(plan["id"], 0x5a2);
+    assert!(!tmp.path().join("opened").exists());
+    for (hello, code) in [
+        (HEADER.into(), "can_adapter_mismatch"),
+        (BENCH.replace("dm2", "dm1"), "can_adapter_error"),
+        (BENCH.replace("0123", "BBBB"), "can_adapter_mismatch"),
+        (BENCH.replace("1000000", "500000"), "can_adapter_mismatch"),
+    ] {
+        let (tmp, mut cmd) = fixture(&format!(
+            "echo '{hello}'\nif read -r line; then touch armed; fi"
+        ));
+        error(bench(&mut cmd).arg("--yes").output().unwrap(), code);
+        assert!(!tmp.path().join("armed").exists());
+    }
+}
+
+#[test]
+fn bench_requires_every_completion_and_clean_shutdown_without_retry() {
+    for (vectors, tail, ok) in [
+        (false, "echo 'sent 1'; echo done", true),
+        (false, "echo 'echo 1 1442 0 0 -'; echo done", false),
+        (false, "echo 'sent 1'; echo done; exit 1", false),
+        (false, "echo 'sent 1'; echo 'sent 2'; echo done", false),
+        (false, "echo 'fail send_unconfirmed'", false),
+        (true, "echo 'sent 1'; echo done", false),
+        (
+            true,
+            "i=0; while [ $i -lt 18 ]; do echo 'sent 1'; i=$((i+1)); done; echo done",
+            true,
+        ),
+    ] {
+        let name = if vectors { "vectors" } else { "challenge" };
+        let (tmp, mut cmd) = fixture(&format!(
+            "echo '{BENCH}'\nread -r line\necho \"$line\" >> requests\necho started\n{tail}"
+        ));
+        let cmd = bench(&mut cmd).arg("--yes");
+        if vectors {
+            cmd.arg("--vectors");
+        }
+        let out = cmd.output().unwrap();
+        if ok {
+            assert!(out.status.success(), "{out:?}");
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["status"], "sdk_completed");
+            assert_eq!(result["send_completions"], if vectors { 18 } else { 1 });
+        } else {
+            error(out, "can_transmission_incomplete");
+        }
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("requests")).unwrap(),
+            format!("bench 0123456789ABCDEF0123456789ABCDEF 123456 {name}\n")
+        );
+    }
+}

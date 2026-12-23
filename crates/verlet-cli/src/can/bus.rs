@@ -10,7 +10,7 @@ use std::{
 use serde_json::{Value, json};
 use verlet_can::{
     Body, BusEvent, Filter, FrameKind, FrameReceive, Ring,
-    damiao::{Adapter, Device, Error},
+    damiao::{Adapter, BenchPattern, Device, Error},
 };
 use verlet_recording::{BusCapture, Recording};
 
@@ -28,6 +28,22 @@ pub(super) enum Action {
         file: PathBuf,
         #[arg(long)]
         jsonl: bool,
+    },
+    /// Plan a fixed Classic CAN test on an isolated 1 Mbit/s bus. Pass --yes to send
+    BenchSend {
+        /// Exact Damiao selector from can adapters
+        adapter: String,
+        /// Number carried in the test pattern
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=0xff_ffff))]
+        run_id: u32,
+        /// Send the 18 length and ID-width vectors instead of a single challenge
+        #[arg(long)]
+        vectors: bool,
+        /// Transmit once on ID 0x5A2. Keep motors and other nodes disconnected
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Capture frames from a physical CAN adapter
     Dump {
@@ -66,11 +82,60 @@ fn open() -> Result<Option<Adapter>, CliError> {
 
 fn description(d: &Device) -> Value {
     json!({"selector":d.selector,"sdk":"1.1.0","firmware":d.firmware,"channel":0,
-           "bitrate":d.bitrate,"data_bitrate":d.data_bitrate,"modes":["read_only"]})
+           "bitrate":d.bitrate,"data_bitrate":d.data_bitrate,"modes":["read_only"],"bench_send":d.bench_send})
 }
 
 impl Action {
     pub(super) fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
+        if let Self::BenchSend {
+            adapter,
+            run_id,
+            vectors,
+            yes,
+            json,
+        } = self
+        {
+            let pattern = if *vectors {
+                BenchPattern::Vectors
+            } else {
+                BenchPattern::Challenge
+            };
+            let status = if *yes {
+                crate::install_interrupt_handler()?;
+                open()?
+                    .ok_or(CliError::Can(Error::Mismatch))?
+                    .bench_send(adapter, *run_id, pattern, || {
+                        INTERRUPTED.load(Ordering::Relaxed)
+                    })
+                    .map_err(CliError::Can)?;
+                "sdk_completed"
+            } else {
+                "planned"
+            };
+            let note = if *yes {
+                "Check the board observer for delivery."
+            } else {
+                "Isolated bus only. Pass --yes to send."
+            };
+            let frames = pattern.frames();
+            if *json {
+                let result = json!({
+                    "status": status, "adapter": adapter, "run_id": run_id,
+                    "pattern": pattern.name(), "id": 0x5a2, "format": "classic",
+                    "bitrate": 1000000, "frames": frames,
+                    "send_completions": if *yes { frames } else { 0 }
+                });
+                writeln!(out, "{result}")?;
+            } else {
+                let unit = if frames == 1 { "frame" } else { "frames" };
+                writeln!(
+                    out,
+                    "{status}  {adapter}  Classic 1000000 bit/s  0x5A2  {}  run {run_id}  {frames} {unit}. {note}",
+                    pattern.name()
+                )?;
+            }
+            return Ok(());
+        }
         if let Self::Replay { file, jsonl } = self {
             let recording = Recording::open_buses(file)?;
             for bus in recording.buses() {

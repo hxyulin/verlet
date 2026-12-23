@@ -1,6 +1,7 @@
 //! Stable signal IDs and checked parameter writes for `no_std` firmware,
 //! read by a debug probe through the matching ELF.
 //!
+//! Use [`variants!`] to attach enum names to an integer signal.
 //! Start with three macros.
 //!
 //! | Macro | Use it for | Host operations |
@@ -85,6 +86,11 @@ mod snapshot;
 #[cfg(feature = "stm32")]
 pub mod stm32;
 pub mod swd;
+mod variants;
+
+pub use variants::Variants;
+#[cfg(feature = "derive")]
+pub use verlet_firmware_macros::Variants;
 
 pub use mirror::{Mirror, Scalar};
 pub use parameter::{Parameter, Reader, Reject, State, Writer};
@@ -97,4 +103,5 @@ pub mod __private {
     pub use crate::runtime::catalog::names::{bound, exposed, role};
     pub use crate::runtime::catalog::{Exposed, Slot};
     pub use crate::signals::check_index;
+    pub use crate::variants::Record;
 }

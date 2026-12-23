@@ -101,8 +101,9 @@ either publication mode.
 - **github** creates an immutable prerelease with four host ZIPs, five desktop
   downloads, `SHA256SUMS` and its detached Ed25519 signature, `SHA256SUMS.sig`.
   GitHub locks the tag and assets when the draft is published.
-- **crates-io** publishes only the firmware SDK. Set `CARGO_REGISTRY_TOKEN`
-  in the `crates-io` environment with permission to publish that crate.
+- **crates-io** publishes `verlet-firmware-macros` and `verlet-firmware` in
+  dependency order. Set `CARGO_REGISTRY_TOKEN` in the `crates-io`
+  environment with permission to publish both crates.
   Check the exact version before approval. Each version can be published once.
 
 Each mode rebuilds from the selected ref. Publication requires the tag to
@@ -158,7 +159,8 @@ to the person installing the download.
 Publish the matching RXUI dependencies first. Review each version and dry run.
 The workspace requires exact prerelease versions. Keep the standalone
 `crates/verlet` manifest in sync. Cargo can publish the workspace in dependency
-order. If publishing individually, publish `verlet-chip` before `verlet-cli`,
+order. If publishing individually, publish `verlet-firmware-macros` before
+`verlet-firmware`, `verlet-chip` before `verlet-cli`,
 `verlet-can` and `verlet-trace` before `verlet-core` and `verlet-recording`, and both `verlet-trace` and
 `verlet-embassy-macros` before `verlet-embassy`. Publish `verlet-ui` before
 `verlet-desktop` and `verlet-web`.

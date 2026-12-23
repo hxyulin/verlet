@@ -328,3 +328,23 @@ fn native_controls_for_states() {
     assert!(ui.click("play").unwrap());
     assert_eq!(pinned(&mut ui), None);
 }
+
+#[test]
+fn state_lanes_show_names_and_preserve_unknown_codes() {
+    use verlet_core::{ScalarType, VariantPolicy, VariantTable};
+    let table = VariantTable::new(
+        ScalarType::U8,
+        VariantPolicy::Open,
+        vec![(1, "Tracking".into())],
+    )
+    .unwrap();
+    let d = Descriptor::scalar(ScalarType::U8)
+        .with_variants(table)
+        .unwrap();
+    assert_eq!(state_text(&d, Scalar::Integer(1)), "Tracking");
+    assert_eq!(state_text(&d, Scalar::Integer(2)), "Unknown (2)");
+    assert_eq!(
+        Scalar::Integer(1).variant(&d).as_deref(),
+        Some("Tracking (1)")
+    );
+}

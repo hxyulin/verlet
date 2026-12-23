@@ -12,7 +12,7 @@ use crate::{
 use verlet_core::{
     Acquisition, BindingId, CallError, Capability, CapabilityId, Catalog, ClockSource, Descriptor,
     Field, GapReason, Length, Limits, Observed, Sample, ScalarType, Selector, Signature, Source,
-    TargetId, Type, Value, Watch, WatchEvent, WriteEvent,
+    TargetId, Type, Value, VariantPolicy, VariantTable, Watch, WatchEvent, WriteEvent,
 };
 
 /// Declaration and completion status of one subscription.
@@ -48,6 +48,17 @@ pub struct Stream {
 pub fn describe(d: &Descriptor) -> pb::Descriptor {
     let mut out = pb::Descriptor {
         unit: d.unit.as_ref().map(ToString::to_string),
+        variants: d.variants.as_ref().map(|table| pb::VariantTable {
+            open: Some(table.policy() == VariantPolicy::Open),
+            tags: table
+                .tags()
+                .iter()
+                .map(|(tag, name)| pb::Variant {
+                    tag: *tag,
+                    name: name.clone(),
+                })
+                .collect(),
+        }),
         limits: d.limits.map(|l| match l {
             Limits::F32(low, high) => Range::Floats(pb::FloatRange { low, high }),
             Limits::F32Either(first, second) => Range::Either(pb::FloatPair { first, second }),
@@ -120,8 +131,29 @@ pub fn descriptor(d: pb::Descriptor) -> Result<Descriptor, Error> {
             _ => return Err(BAD),
         }),
     };
+    let variants = d
+        .variants
+        .map(|table| {
+            let Type::Scalar(ty) = ty else {
+                return Err(BAD);
+            };
+            let policy = if table.open.ok_or(BAD)? {
+                VariantPolicy::Open
+            } else {
+                VariantPolicy::Closed
+            };
+            VariantTable::new(
+                ty,
+                policy,
+                table.tags.into_iter().map(|t| (t.tag, t.name)).collect(),
+            )
+            .map(std::sync::Arc::new)
+            .map_err(|_| BAD)
+        })
+        .transpose()?;
     Ok(Descriptor {
         ty,
+        variants,
         unit: d.unit.map(|u| u.parse()).transpose().map_err(|_| BAD)?,
         limits: d.limits.map(|r| match r {
             Range::Floats(f) => Limits::F32(f.low, f.high),
@@ -480,6 +512,23 @@ pub fn change(body: Note) -> Result<(u64, u64, ChangeKind), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_missing_policy_or_out_of_range_enum_metadata() {
+        let mut d = describe(&Descriptor::scalar(ScalarType::U8));
+        d.variants = Some(pb::VariantTable {
+            open: None,
+            tags: vec![pb::Variant {
+                tag: 1,
+                name: "Run".to_owned(),
+            }],
+        });
+        assert!(descriptor(d.clone()).is_err());
+        let table = d.variants.as_mut().unwrap();
+        table.open = Some(false);
+        table.tags[0].tag = -1;
+        assert!(descriptor(d).is_err());
+    }
 
     #[test]
     fn pair_constraints_survive_the_recording_schema() {

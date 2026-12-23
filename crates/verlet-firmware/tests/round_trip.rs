@@ -344,3 +344,75 @@ fn direct_and_automatic_signals_coexist_with_checked_parameters() {
     let flags = parse(bytes).section_by_name(".verlet").unwrap().flags();
     assert!(matches!(flags, SectionFlags::Elf { sh_flags, .. } if !sh_flags.contains(SHF_ALLOC)));
 }
+
+const VARIANTS: &[u8] = include_bytes!("fixtures/variants.elf");
+
+#[test]
+fn enum_tables_describe_mirrors_without_changing_loadable_bytes_or_ram() {
+    use verlet_core::{Operation, VariantPolicy};
+    let plain = include_bytes!("fixtures/modes.elf");
+    assert_eq!(footprint(VARIANTS), footprint(plain));
+    assert_eq!(declarations(VARIANTS), declarations(plain));
+    let file = parse(VARIANTS);
+    let flags = file.section_by_name(".verlet.ext").unwrap().flags();
+    assert!(matches!(flags, SectionFlags::Elf { sh_flags, .. } if !sh_flags.contains(SHF_ALLOC)));
+    let index = ElfIndex::from_bytes(VARIANTS).unwrap();
+    assert!(
+        index.variant_problems().is_empty(),
+        "{:?}",
+        index.variant_problems()
+    );
+    let caps = index.firmware().unwrap();
+    for op in [Operation::Read, Operation::Subscribe] {
+        let table = |i: usize| {
+            caps[i]
+                .declaration()
+                .signature(op)
+                .unwrap()
+                .output()
+                .unwrap()
+                .variants
+                .as_deref()
+                .unwrap()
+        };
+        assert_eq!(table(0).policy(), VariantPolicy::Closed);
+        assert_eq!(table(0).name(-1), Some("Reverse"));
+        assert_eq!(table(0).name(0), Some("Idle"));
+        assert_eq!(table(0).name(4), Some("Forward"));
+        assert_eq!(table(0).display(7), "Invalid (7)");
+        assert_eq!(table(1).policy(), VariantPolicy::Open);
+        assert_eq!(table(1).name(1), Some("Limited"));
+        assert_eq!(table(1).tags()[2].1, "Saturated");
+        assert_eq!(table(1).name(i64::from(u32::MAX)), Some("Fault"));
+        assert_eq!(table(1).display(7), "Unknown (7)");
+    }
+}
+
+#[test]
+fn a_bad_enum_table_does_not_hide_the_scalar_or_other_tables() {
+    for (from, to) in [
+        (r#""policy":"closed""#, r#""policy":"broken""#),
+        (r#""type":"i8","policy""#, r#""type":"u8","policy""#),
+        ("Reverse", "Forward"),
+        (r#"[-1,"Reverse"]"#, r#"[999,"Short!"]"#),
+    ] {
+        let index = patched(VARIANTS, from, to);
+        let caps = index.firmware().unwrap();
+        assert_eq!(index.variant_problems().len(), 1, "{to}");
+        assert!(caps[0].read_binding().is_some());
+        assert!(
+            caps[0].declaration().operations[0]
+                .output()
+                .unwrap()
+                .variants
+                .is_none()
+        );
+        assert!(
+            caps[1].declaration().operations[0]
+                .output()
+                .unwrap()
+                .variants
+                .is_some()
+        );
+    }
+}

@@ -66,6 +66,25 @@ verlet_firmware::signals! {
     "motor.count": u32 = COUNTERS[79];
 }
 
+#[cfg(feature = "modes")]
+#[cfg_attr(feature = "variants", derive(verlet_firmware::Variants))]
+#[repr(i8)]
+enum Mode {
+    Reverse = -1,
+    Idle,
+    Forward = 1 << 2,
+}
+
+#[cfg(feature = "variants")]
+verlet_firmware::variants! { "motor.mode": Mode }
+
+#[cfg(feature = "variants")]
+verlet_firmware::variants! {
+    "motor.status": u32, open {
+        0 => "OK", 1 => "Limited", 1 => "Saturated", u32::MAX => "Fault"
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn control_step(target: f32, speed: f32, kp: f32) -> f32 {
     #[cfg(feature = "state")]
@@ -75,6 +94,18 @@ pub extern "C" fn control_step(target: f32, speed: f32, kp: f32) -> f32 {
 
     let demand = kp * (target - speed);
     let output = demand.clamp(-1.0, 1.0);
+    #[cfg(feature = "modes")]
+    {
+        let mode = if output > 0.0 {
+            Mode::Forward
+        } else if output < 0.0 {
+            Mode::Reverse
+        } else {
+            Mode::Idle
+        };
+        verlet_firmware::watch!("motor.mode": i8 = mode as i8);
+        verlet_firmware::watch!("motor.status": u32 = u32::from(output != demand));
+    }
 
     #[cfg(feature = "mirrors")]
     {

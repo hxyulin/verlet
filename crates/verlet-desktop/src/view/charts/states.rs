@@ -16,7 +16,8 @@ use rxui::{
     virtual_list,
 };
 use std::{sync::Arc, time::Instant};
-use verlet_core::ClockSource;
+use verlet_core::{ClockSource, Descriptor};
+use verlet_ui::history::Scalar;
 use verlet_ui::style::row_button;
 
 const ROW: f32 = 24.;
@@ -447,20 +448,23 @@ impl<'a> Board<'a> {
         } else {
             name
         };
+        let display = |v| state_text(self.descriptor(id), v);
         let (text, color, detail) = match selected.and_then(|us| self.state_at(raw, &timeline, us))
         {
-            Some(Reading::Held(v)) => (v.to_string(), C::Text, String::new()),
+            Some(Reading::Held(v)) => (
+                display(v),
+                C::Text,
+                v.variant(self.descriptor(id)).unwrap_or_default(),
+            ),
             Some(Reading::Between(a, b)) => (
-                format!("{a} → {b}"),
+                format!("{} → {}", display(a), display(b)),
                 C::TextMuted,
                 "Changed between these samples".into(),
             ),
             Some(Reading::Gap) => ("Gap".into(), C::Warning, "No sample here".into()),
-            Some(Reading::Last(v, us)) => (
-                v.to_string(),
-                C::TextMuted,
-                format!("Last sample at {us} µs"),
-            ),
+            Some(Reading::Last(v, us)) => {
+                (display(v), C::TextMuted, format!("Last sample at {us} µs"))
+            }
             None => ("—".into(), C::TextMuted, String::new()),
         };
         let value = mono(text)
@@ -511,7 +515,7 @@ impl<'a> Board<'a> {
                 .or_else(|| view.playhead.filter(|_| marks.is_empty()))
                 .map(|us| (us, text)),
         );
-        let labels = labels(&timeline, window);
+        let labels = labels(&timeline, window, self.descriptor(SignalId::Raw(raw)));
         let graph = grow(custom(Ribbon {
             timeline,
             window,
@@ -667,7 +671,11 @@ impl<'a> Board<'a> {
                     (format!("Gap ×{count}"), C::Warning, reason.clone())
                 }
                 Kind::Change { from, to } => (
-                    format!("{from} → {to}"),
+                    format!(
+                        "{} → {}",
+                        state_text(self.descriptor(SignalId::Raw(raw)), *from),
+                        state_text(self.descriptor(SignalId::Raw(raw)), *to)
+                    ),
                     C::Text,
                     match timeline.dwell(mark) {
                         Some((least, Some(most))) if least == most => duration(least),
@@ -730,8 +738,20 @@ impl<'a> Board<'a> {
 #[cfg(test)]
 mod tests;
 
+// Keep the lanes compact. The value tooltip includes the raw tag.
+fn state_text(d: &Descriptor, value: Scalar) -> String {
+    if let (Some(table), Scalar::Integer(n)) = (&d.variants, value)
+        && let Ok(tag) = i64::try_from(n)
+    {
+        return table
+            .name(tag)
+            .map_or_else(|| table.display(tag), str::to_owned);
+    }
+    value.to_string()
+}
+
 /// Values wide enough to print, as start and width fractions of the window.
-fn labels(timeline: &Timeline, window: Window) -> Vec<(f64, f64, String)> {
+fn labels(timeline: &Timeline, window: Window, descriptor: &Descriptor) -> Vec<(f64, f64, String)> {
     let x = |us: u64| us.saturating_sub(window.start) as f64 / window.span as f64;
     timeline
         .visible(window)
@@ -745,7 +765,7 @@ fn labels(timeline: &Timeline, window: Window) -> Vec<(f64, f64, String)> {
             if right - left < 0.04 {
                 return None;
             }
-            let text = value.to_string();
+            let text = state_text(descriptor, value);
             (right - left > 0.03 + 0.015 * text.len() as f64).then_some((left, right - left, text))
         })
         .collect()

@@ -52,12 +52,12 @@ impl States {
     }
 }
 
-/// Integers with a unit are counters or measurements, not codes.
+/// Explicit variant names identify state codes even when the signal has a unit.
 pub fn is_state(descriptor: &Descriptor) -> bool {
     match &descriptor.ty {
         Type::Scalar(ScalarType::Bool) => true,
         Type::Scalar(ScalarType::F32) => false,
-        Type::Scalar(_) => descriptor.unit.is_none(),
+        Type::Scalar(_) => descriptor.variants.is_some() || descriptor.unit.is_none(),
         _ => false,
     }
 }

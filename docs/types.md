@@ -112,6 +112,12 @@ a zero-based index into a local `types` table. The descriptor carries any
 A two-value `choices` array allows only those exact alternatives. Resolve
 the index in the table that describes the value.
 
+For [enum signals](firmware-sdk.md#enum-signals) the descriptor also carries
+`"variants":{"policy":"open","tags":[[0,"Idle"],[4,"Tracking"]]}`.
+Tags follow declaration order. A sample still contains the exact integer,
+including values missing from the table. The first matching name is the
+display label.
+
 - Each capability has one table for all its [operations](capabilities.md#mock-capability-metadata).
 - Each read includes the types needed for its value. A scalar needs one entry.
 - Each watch sends the table once. Match the stream's `schema` to the schema

@@ -1,6 +1,6 @@
 # Declare signals and parameters from Rust firmware
 
-`verlet-firmware` is a `no_std` crate with no dependencies. It gives values
+`verlet-firmware` is a `no_std` crate with no dependencies by default. It gives values
 in firmware stable IDs, types and units. A debug probe reads them through
 the matching ELF. The crate assumes no chip, board or runtime.
 
@@ -80,7 +80,7 @@ IDs from other providers keep the [general rules](capabilities.md).
 
 A value is `bool`, `f32`, or an 8-, 16- or 32-bit integer, written by its
 built-in name. The host reads one value in one aligned transfer of at most
-32 bits. The crate has no `u64`, `i64`, `f64`, `usize`, enum, array or
+32 bits. Publish enums as integer tags. The crate has no `u64`, `i64`, `f64`, `usize`, array or
 record values. Declare array elements one by one. An `swd_parameters!` row
 is `f32` only.
 
@@ -88,62 +88,69 @@ The compiler rejects a malformed ID or unit, an aliased type, an unknown
 role or operation, and a mirror that binds `write` or an undeclared
 operation.
 
-### Proposed enum signals
+### Enum signals
 
-This API is a design sketch. Today the SDK can publish the integer tag.
-The host can also [discover enum names from DWARF](elf.md) when debug
-information is available.
+Enable the SDK's `derive` feature to get names from a fieldless Rust enum.
+Use the enum's integer representation in `watch!` or `signals!`. Bind the
+table to the same signal ID with `variants!`.
 
-For a Rust enum with no payload, derive the labels once on the type.
-
-```rust,ignore
+```rust
 #[derive(verlet_firmware::Variants)]
 #[repr(i8)]
 enum Mode {
     Fault = -1,
-    Idle = 0,
-    Tracking = 4,
+    Idle,
+    Tracking = 1 << 2,
 }
 
-// Attach labels to an existing i8 signal.
 verlet_firmware::variants! { "drive.mode": Mode }
-```
 
-The derive supplies the table. The declaration binds it to a signal. This
-lets two signals share a type and keeps `Scalar` sealed. A mirror continues
-to store the integer, so it does not need a valid zero variant.
-
-Use the compiler's discriminants, including implicit values and constant
-expressions. Require an explicit signed or unsigned 8-, 16- or 32-bit
-representation. Reject payloads and unspecified layouts. A payload enum
-can publish a separate integer tag chosen by a match.
-
-For C, C++ or a protocol where the firmware only knows some values, attach
-a table to an integer signal. A Rust declaration could look like this.
-
-```rust,ignore
-verlet_firmware::variants! {
-    "drive.mode": u8, open { 0 => "Idle", 4 => "Tracking" }
+fn publish(mode: Mode) {
+    verlet_firmware::watch!("drive.mode": i8 = mode as i8);
 }
 ```
 
-Both forms should emit the same ELF metadata. Store the signal ID, integer
-type, table policy and tag names. A C macro or C++ template can emit the
-same record. Require the actual storage width and signedness. Allow C
-aliases with the first name as the display label. Reject out-of-range tags,
-duplicate names and a mismatch with the signal's declared type.
+Rust computes the discriminants, including implicit values and constant
+expressions. The example displays `Tracking (4)`. Multiple signals can
+use the same enum. The derive requires `repr(i8)`, `repr(u8)`, `repr(i16)`,
+`repr(u16)`, `repr(i32)` or `repr(u32)`. For a payload enum, publish a
+separate integer tag with a `match`. If you rename the SDK dependency,
+add `#[verlet(crate = my_sdk)]` to the enum.
 
-- **Closed** lists every expected tag. Show an unexpected tag as
-  `Invalid (7)` and preserve the sample.
-- **Open** lists known tags. Show any other tag as `Unknown (7)`. A Rust
-  `#[non_exhaustive]` annotation can default the table to open. It does
-  not make an arbitrary byte a valid Rust enum value.
+For integer codes from C, C++ or an external protocol, declare the names
+in Rust without the derive feature. This example labels an existing
+`u8` signal. The first name for a tag wins, so 4 displays as `Tracking (4)`.
+Tools can also read the alias `Active`.
 
-Keep the raw integer in subscriptions and recordings. Carry the table
-alongside the schema for the CLI, States, watches and replay. Reuse the
-host's DWARF tag labels where no SDK table exists. Never transmute a raw
-integer into a Rust enum. Start with read and subscribe. Parameter writes
-need separate firmware validation even for an open table.
+```rust
+verlet_firmware::variants! {
+    "drive.status": u8, open { 0 => "Idle", 4 => "Tracking", 4 => "Active" }
+}
+```
+
+- **Closed** means the list is exhaustive. An unlisted tag displays as
+  `Invalid (7)`. This is the default for a derived enum.
+- **Open** means the table lists known tags. An unlisted tag displays as
+  `Unknown (7)`. Rust's `#[non_exhaustive]` selects this policy.
+
+Override either default with `#[verlet(open)]` or `#[verlet(closed)]`.
+Both policies preserve the original sample. The SDK never converts an
+arbitrary integer into a Rust enum. Tables only label reads and subscriptions.
+
+The host loads version 1 `variants` records from the non-loadable
+`.verlet.ext` ELF section. It accepts 1 to 256 unique names of up to 128
+UTF-8 bytes per table. All extension records together must fit in 64 KiB.
+Check the linked image with `verlet --elf app.elf --chip STM32H723VG capabilities --check`.
+A missing signal or type mismatch produces a diagnostic. The scalar remains
+readable if its binding is valid. Without an explicit table, direct
+fieldless enum signals can use [DWARF names](elf.md#enums-and-options)
+as an open table.
+
+The [CLI](types.md#host-output), watches, [States](states.md) and MCAP
+replay use the table on the descriptor. Sample data stays integer. The
+serial runtime catalog carries only the integer type. See the
+[motor example](../crates/verlet-firmware/examples/motor/src/main.rs)
+with the `variants` feature for both forms.
 
 ## Name an existing field
 

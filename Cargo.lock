@@ -5484,6 +5484,15 @@ dependencies = [
  "object 0.40.0",
  "serde_json",
  "verlet-core",
+ "verlet-firmware-macros",
+]
+
+[[package]]
+name = "verlet-firmware-macros"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

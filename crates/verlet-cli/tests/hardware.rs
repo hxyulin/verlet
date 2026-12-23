@@ -965,3 +965,27 @@ fn check_needs_a_memory_map_and_bindings_to_inspect() {
     assert!(checked.status.success() && checked.stderr.is_empty());
     assert_eq!(plain.stdout, checked.stdout);
 }
+
+#[test]
+fn sdk_enum_names_are_metadata_on_both_integer_operations() {
+    let elf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-firmware/tests/fixtures/variants.elf"
+    );
+    let caps = success(run(&["--elf", elf, "capabilities", "--json"]));
+    for op in [0, 1] {
+        let table = &caps[0]["operations"][op]["output"]["variants"];
+        assert_eq!(table["policy"], "closed");
+        assert_eq!(table["tags"][0], json!([-1, "Reverse"]));
+        let table = &caps[1]["operations"][op]["output"]["variants"];
+        assert_eq!(table["policy"], "open");
+        assert_eq!(table["tags"][3], json!([u32::MAX, "Fault"]));
+    }
+    let listing = run(&["--elf", elf, "capabilities"]);
+    assert!(listing.status.success());
+    assert!(
+        String::from_utf8(listing.stdout)
+            .unwrap()
+            .contains("Reverse=-1")
+    );
+}

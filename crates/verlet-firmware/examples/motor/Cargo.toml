@@ -19,6 +19,8 @@ identity = ["swd"]
 state = []
 direct = ["state"]
 watch = []
+modes = []
+variants = ["modes", "verlet-firmware/derive"]
 stm32 = ["verlet-firmware/stm32"]
 can = ["stm32", "verlet-firmware/can"]
 

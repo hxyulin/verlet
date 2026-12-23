@@ -102,6 +102,8 @@ pub struct Descriptor {
     pub unit: Option<Unit>,
     /// Optional scalar input constraints.
     pub limits: Option<Limits>,
+    /// Optional names for an integer tag. The scalar remains the sample type.
+    pub variants: Option<std::sync::Arc<crate::VariantTable>>,
 }
 
 impl Descriptor {
@@ -111,6 +113,7 @@ impl Descriptor {
             ty: Type::Scalar(ty),
             unit: None,
             limits: None,
+            variants: None,
         }
     }
 
@@ -120,6 +123,7 @@ impl Descriptor {
             ty: Type::InvocationId,
             unit: None,
             limits: None,
+            variants: None,
         }
     }
 
@@ -132,6 +136,7 @@ impl Descriptor {
             },
             unit: None,
             limits: None,
+            variants: None,
         }
     }
 
@@ -144,6 +149,7 @@ impl Descriptor {
             },
             unit: None,
             limits: None,
+            variants: None,
         }
     }
 
@@ -167,6 +173,13 @@ impl Descriptor {
         }
         if !matches!(self.ty, Type::Scalar(_)) && self.unit.is_some() {
             return Err(Error::InvalidMetadata("unit on a composite value"));
+        }
+        if let Some(table) = &self.variants
+            && self.ty != Type::Scalar(table.ty())
+        {
+            return Err(Error::InvalidMetadata(
+                "variant representation differs from signal",
+            ));
         }
         match (&self.ty, self.limits) {
             (_, None) => {}

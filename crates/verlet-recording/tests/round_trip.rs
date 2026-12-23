@@ -236,3 +236,38 @@ fn refuses_overwrite_and_preserves_reader_overrun() {
     assert!(capture.write(&path, None, || true).is_err());
     assert_eq!(Recording::open(&path).unwrap().seek(0).len(), 2);
 }
+
+#[test]
+fn replay_preserves_enum_policy_aliases_and_unlisted_integers() {
+    use verlet_core::{VariantPolicy, VariantTable};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("states.mcap");
+    let table = VariantTable::new(
+        ScalarType::I8,
+        VariantPolicy::Open,
+        vec![(-1, "Fault".into()), (-1, "Error".into())],
+    )
+    .unwrap();
+    let desc = Descriptor::scalar(ScalarType::I8)
+        .with_variants(table)
+        .unwrap();
+    let mut board = board(desc.clone(), |t| Ok(Value::I8(if t == 0 { -1 } else { 7 })));
+    let session = board.open().unwrap();
+    let capture = Capture::subscribe(&session, [request("test")]).unwrap();
+    board.sample_due();
+    board.advance_us(10_000).unwrap();
+    board.sample_due();
+    capture.write(&path, NonZeroU64::new(2), || false).unwrap();
+    let replay = Recording::open(&path).unwrap();
+    let stored = &replay.streams()[0].descriptor;
+    assert_eq!(stored, &desc);
+    let events = replay.seek(0);
+    assert_eq!(events.len(), 2);
+    for (event, (tag, text)) in events.iter().zip([(-1, "Fault (-1)"), (7, "Unknown (7)")]) {
+        let WatchEvent::Sample(s) = &event.observation else {
+            panic!()
+        };
+        assert_eq!(s.value, Value::I8(tag));
+        assert_eq!(stored.display_value(&s.value), text);
+    }
+}

@@ -107,6 +107,9 @@ fn value_ref(schema: &Schema<'_>, descriptor: &Descriptor) -> Json {
 }
 
 fn add_constraints(result: &mut Json, descriptor: &Descriptor) {
+    if let Some(table) = &descriptor.variants {
+        result["variants"] = json!({"policy": table.policy().as_str(), "tags": table.tags()});
+    }
     if let Some(unit) = &descriptor.unit {
         result["unit"] = json!(unit.to_string());
     }
@@ -144,7 +147,8 @@ fn types_json(schema: &Schema<'_>) -> Json {
                     .id(&element.ty)
                     .expect("schema includes the array element type");
                 let mut array = json!({"array":index.index()});
-                if element.unit.is_some() || element.limits.is_some() {
+                if element.unit.is_some() || element.limits.is_some() || element.variants.is_some()
+                {
                     let mut metadata = json!({});
                     add_constraints(&mut metadata, element);
                     array["element"] = metadata;
@@ -415,6 +419,18 @@ fn write_children(out: &mut impl Write, group: PathGroup<'_>, prefix: &str) -> i
 
 fn describe(descriptor: &Descriptor) -> String {
     let mut label = descriptor.ty.to_string();
+    if let Some(table) = &descriptor.variants {
+        let tags = table
+            .tags()
+            .iter()
+            .map(|(tag, name)| format!("{name}={tag}"))
+            .collect::<Vec<_>>();
+        label.push_str(&format!(
+            " · {} {{{}}}",
+            table.policy().as_str(),
+            tags.join(", ")
+        ));
+    }
     if let Some(unit) = &descriptor.unit {
         label.push_str(&format!(" · {unit}"));
     }
@@ -501,10 +517,7 @@ pub(crate) fn reading_json(target: &TargetId, reading: &Reading<'_>) -> Json {
 }
 
 fn show_value(value: &Value, d: &Descriptor) -> String {
-    match &d.unit {
-        Some(unit) => format!("{value} {unit}"),
-        None => value.to_string(),
-    }
+    d.display_value(value)
 }
 
 pub(crate) fn write_reading(out: &mut impl Write, reading: &Reading<'_>) -> io::Result<()> {
@@ -1031,6 +1044,39 @@ bench
             String::from_utf8(text).unwrap(),
             expected.replace("{route}", route)
         );
+    }
+
+    #[test]
+    fn enum_names_belong_to_the_descriptor_and_human_output_only() {
+        use verlet_core::{ScalarType, VariantPolicy, VariantTable};
+        let table = VariantTable::new(
+            ScalarType::I8,
+            VariantPolicy::Closed,
+            vec![(-1, "Fault".into())],
+        )
+        .unwrap();
+        let d = Descriptor::scalar(ScalarType::I8)
+            .with_variants(table)
+            .unwrap();
+        let mut schema = Schema::default();
+        let array = Descriptor::array(d.clone(), Length::Fixed(2));
+        schema.include(&array.ty);
+        let metadata = types_json(&schema);
+        let array = &metadata[schema.id(&array.ty).unwrap().index()];
+        assert_eq!(array["element"]["variants"]["tags"], json!([[-1, "Fault"]]));
+        for (tag, label) in [(-1, "Fault (-1)"), (7, "Invalid (7)")] {
+            let event = WatchEvent::Sample(Sample {
+                sequence: 0,
+                time_us: 0,
+                value: Value::I8(tag),
+            });
+            let mut out = Vec::new();
+            write_event(&mut out, &event, &d).unwrap();
+            assert!(String::from_utf8(out).unwrap().contains(label));
+            let row = event_json(&event);
+            assert_eq!(row["value"], tag);
+            assert!(row.get("variants").is_none());
+        }
     }
 
     #[test]

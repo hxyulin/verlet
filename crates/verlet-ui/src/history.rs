@@ -123,6 +123,17 @@ pub enum Scalar {
 }
 
 impl Scalar {
+    /// Display an integer tag from live or replay history without a float conversion.
+    pub fn variant(self, descriptor: &verlet_core::Descriptor) -> Option<String> {
+        let Self::Integer(n) = self else { return None };
+        Some(
+            descriptor
+                .variants
+                .as_ref()?
+                .display(i64::try_from(n).ok()?),
+        )
+    }
+
     pub fn integer(self) -> Option<i128> {
         match self {
             Self::Integer(n) => Some(n),

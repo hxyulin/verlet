@@ -1,6 +1,6 @@
 # verlet-firmware
 
-A dependency-free `no_std` SDK for [Verlet](https://github.com/hxyulin/verlet).
+A `no_std` SDK for [Verlet](https://github.com/hxyulin/verlet) with no dependencies by default.
 Name existing scalar fields, publish an intermediate value, or let an SWD
 probe replace a gain on the control tick. The host reads the matching ELF to
 discover IDs, types, units and limits.
@@ -86,7 +86,11 @@ CHASSIS.record(now_us, &Frame::classic(Id::Standard(0x201), data)?);
 
 - A value is `bool`, `f32`, `u8`, `i8`, `u16`, `i16`, `u32` or `i32`, written
   by that name. A type alias does not compile.
-- There is no `u64`, `i64`, `f64`, `usize`, enum, array or record value. The
+- Publish an enum as an integer. Label an existing signal with
+  `verlet_firmware::variants! { "motor.mode": u8, open { 0 => "Idle", 1 => "Run" } }`.
+  With the `derive` feature, add `#[derive(verlet_firmware::Variants)]` to a
+  fieldless `#[repr(u8)]` enum and use `verlet_firmware::variants! { "motor.mode": Mode }`.
+- There is no `u64`, `i64`, `f64`, `usize`, array or record value. The
   host reads one value in one aligned transfer of at most 32 bits. Declare
   array elements one by one.
 - A writable parameter is `f32`. Its rule is `range = min..=max`, both ends

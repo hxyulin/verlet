@@ -89,9 +89,21 @@ pub fn readout(time_us: u64) -> Element {
         .child(small(format!("{time_us} µs")))
 }
 
+/// Draw discrete observations without inventing intermediate states.
+pub fn step(descriptor: &verlet_core::Descriptor) -> bool {
+    use verlet_core::{ScalarType, Type};
+    descriptor.variants.is_some() || matches!(descriptor.ty, Type::Scalar(ScalarType::Bool))
+}
+
 /// An exact reading in the color of its trace.
-pub fn value(value: Scalar, ink: Color) -> Element {
-    mono(compact(value)).color(ink)
+pub fn value(value: Scalar, ink: Color, descriptor: &verlet_core::Descriptor) -> Element {
+    match value.variant(descriptor) {
+        Some(text) => mono(text)
+            .color(ink)
+            .max_width(140.)
+            .text_overflow(TextOverflow::Ellipsis),
+        None => mono(compact(value)).color(ink),
+    }
 }
 
 /// One trace's row in a [`readout`].

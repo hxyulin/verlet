@@ -13,7 +13,7 @@ use verlet_core::{
     Availability, ClockSource, Descriptor, MAX_RATE_HZ, Operation, Selector, Signature, Value,
 };
 #[cfg(any(target_arch = "wasm32", test))]
-use verlet_core::{GapReason, Sample, ScalarType, Type, WatchEvent};
+use verlet_core::{GapReason, Sample, WatchEvent};
 #[cfg(any(target_arch = "wasm32", test))]
 use verlet_ui::{Snapshot, plot::Window, viewer::Feed};
 use verlet_wire::{
@@ -270,11 +270,10 @@ impl Live {
                 .next()
                 .unwrap_or_default()
                 .to_owned(),
-            unit: descriptor.unit.as_ref().map(ToString::to_string),
+            descriptor: descriptor.clone(),
             clock: *clock,
             data: Snapshot::new(events),
             window: Window::new(end, self.window_us, 0),
-            step: matches!(descriptor.ty, Type::Scalar(ScalarType::Bool)),
         })
     }
 
@@ -828,6 +827,7 @@ mod tests {
             },
             unit: None,
             limits: None,
+            variants: None,
         }
     }
 
@@ -1117,7 +1117,10 @@ mod tests {
         viewer.toggle_measure();
         assert!(viewer.measure().is_some());
         live.disconnect();
-        assert_eq!(live.feed().unwrap().unit.as_deref(), Some("rad/s"));
+        assert_eq!(
+            live.feed().unwrap().descriptor.unit,
+            Some(Unit::RadiansPerSecond)
+        );
 
         live.watch(1, 100).unwrap();
         viewer.follow(live.feed());
@@ -1419,6 +1422,7 @@ mod tests {
             },
             unit: None,
             limits: None,
+            variants: None,
         };
         let mut unknown = row("c", wide.clone(), 10);
         unknown.bindings[0].status = "ready".into();

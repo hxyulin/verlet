@@ -156,3 +156,38 @@ fn every_firmware_rejection_is_a_host_rejection_that_changed_nothing() {
     bench.session.write(&bench.id, Value::F32(3.0)).unwrap();
     assert_eq!(bench.kp.get(), 3.0);
 }
+
+#[cfg(feature = "derive")]
+#[test]
+fn enum_derive_uses_compiler_discriminants_and_exhaustiveness() {
+    use sdk::Variants;
+    use verlet_firmware as sdk;
+    #[derive(Variants)]
+    #[repr(i16)]
+    #[non_exhaustive]
+    #[verlet(crate = sdk)]
+    enum Status {
+        Fault = -2,
+        Busy,
+        Ready = 1 << 10,
+    }
+    #[derive(Variants)]
+    #[repr(u8)]
+    #[non_exhaustive]
+    #[verlet(closed)]
+    enum Local {
+        Idle,
+    }
+    #[derive(Variants)]
+    #[repr(u32)]
+    #[verlet(open)]
+    enum Protocol {
+        Error = u32::MAX,
+    }
+    assert_eq!(
+        Status::TAGS,
+        &[(-2, "Fault"), (-1, "Busy"), (1024, "Ready")]
+    );
+    assert_eq!(Protocol::TAGS, &[(4294967295, "Error")]);
+    const { assert!(Status::OPEN && !Local::OPEN && Protocol::OPEN) };
+}

@@ -107,6 +107,8 @@ pub mod probe;
 mod provider;
 mod runtime;
 mod schema;
+mod variants;
+pub use variants::{VariantPolicy, VariantTable};
 #[cfg(any(feature = "elf", feature = "probe-rs"))]
 mod sdk_storage;
 mod session;

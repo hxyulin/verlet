@@ -372,6 +372,14 @@ fn sdk_capabilities(
         .map(|(cap, bindings)| (*cap, bindings.as_slice()))
         .collect::<Vec<_>>();
     capabilities(out, &target, &entries, json)?;
+    if !json {
+        for problem in index.variant_problems() {
+            writeln!(out, "Warning: {problem}")?;
+        }
+    }
+    if check && !index.variant_problems().is_empty() {
+        return Err(verlet_core::elf::Error::Invalid(index.variant_problems().join("; ")).into());
+    }
     if !json && !catalog && entries.iter().any(|(_, b)| b.is_empty()) {
         writeln!(
             out,

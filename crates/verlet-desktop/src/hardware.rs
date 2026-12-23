@@ -26,6 +26,10 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn variant_problems(&self) -> &[String] {
+        self.index.variant_problems()
+    }
+
     pub fn check_rtt(
         &self,
         address: u64,

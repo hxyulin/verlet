@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-In a separate firmware project, use the dependency-free SDK.
+In a separate firmware project, use the SDK with its default features.
 
 ```toml
 [dependencies]

@@ -511,6 +511,7 @@ impl Desk {
         let Some(signal) = &tab.work.nodes[index].signal else {
             return;
         };
+        let descriptor = signal.descriptor.clone();
         let (id, path) = (signal.id.clone(), signal.selection.clone());
         let session = tab.work.session.clone();
         let token = tab.work.charts.document.token.clone();
@@ -518,9 +519,13 @@ impl Desk {
         tab.error = None;
         tab.read_task = Some(cx.spawn_blocking(
             move || {
-                session
-                    .read_selected(&id, &path)
-                    .map(|r| format!("{}  ·  {} µs", r.value, r.time_us))
+                session.read_selected(&id, &path).map(|r| {
+                    format!(
+                        "{}  ·  {} µs",
+                        descriptor.display_value(&r.value),
+                        r.time_us
+                    )
+                })
             },
             move |app, result, _| {
                 if let Some(tab) = app

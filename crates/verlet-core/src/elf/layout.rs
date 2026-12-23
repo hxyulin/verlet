@@ -463,7 +463,7 @@ impl DebugInfo {
         loop {
             let node = self.underlying(key)?;
             let ty = self.layout(key)?;
-            if ty.memory_type().is_some() && !matches!(ty.encoding, Encoding::Enum { .. }) {
+            if ty.memory_type().is_some() {
                 return if steps.next().is_none() {
                     Ok(path)
                 } else {

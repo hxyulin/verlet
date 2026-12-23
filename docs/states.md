@@ -27,8 +27,10 @@ arrows search the whole recording and move the playhead to each change.
 
 ## Choose signals
 
-A live tab lists its watched bools and its integers without a unit. An
-integer with a unit, such as `sim.counter`, counts as a measurement.
+A live tab lists watched bools, integers without a unit and
+[enum signals](firmware-sdk.md#enum-signals). State lanes and changes use
+the first declared name for each tag. Hover a held value to see its number.
+An integer with a unit and no labels, such as `sim.counter`, counts as a measurement.
 A recording lists matching fields without adding them to a chart.
 **Search signals** narrows both the browser and this list. The view shows at
 most 32 fields.

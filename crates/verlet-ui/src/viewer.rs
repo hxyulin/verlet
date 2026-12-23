@@ -16,7 +16,7 @@ use rxui::{
     text_input,
 };
 use std::{cell::Cell, rc::Rc};
-use verlet_core::{ClockSource, ScalarType, Type};
+use verlet_core::{ClockSource, Descriptor};
 
 /// Most traces shown at once. The palette repeats after five.
 pub const MAX_SHOWN: usize = 8;
@@ -29,11 +29,10 @@ const MAX_SPAN: u64 = 9_999_000;
 #[derive(Clone)]
 pub struct Feed {
     pub label: String,
-    pub unit: Option<String>,
+    pub descriptor: Descriptor,
     pub clock: ClockSource,
     pub data: Snapshot,
     pub window: Window,
-    pub step: bool,
 }
 
 struct Replay {
@@ -82,7 +81,7 @@ struct Trace {
     /// A wider cut for statistics, with one observation beyond each cursor.
     track: Option<usize>,
     ink: usize,
-    step: bool,
+    descriptor: Descriptor,
 }
 
 struct Group {
@@ -189,7 +188,7 @@ impl Viewer {
         };
         if !matches!(&self.content, Content::Live(old)
             if old.clock == feed.clock && old.label == feed.label
-            && old.unit == feed.unit && old.data.latest() <= feed.data.latest())
+            && old.descriptor == feed.descriptor && old.data.latest() <= feed.data.latest())
         {
             self.hover = None;
             self.measure = None;
@@ -211,7 +210,7 @@ impl Viewer {
         match &self.content {
             Content::Empty => {}
             Content::Live(feed) => groups.push(Group {
-                unit: feed.unit.clone().unwrap_or_else(|| NO_UNIT.into()),
+                unit: unit(&feed.descriptor),
                 clock: feed.clock,
                 window: feed.window,
                 playhead: feed.data.latest(),
@@ -220,7 +219,7 @@ impl Viewer {
                     data: History::Raw(feed.data.clone()),
                     track: None,
                     ink: 1,
-                    step: feed.step,
+                    descriptor: feed.descriptor.clone(),
                 }],
             }),
             Content::Replay(r) => {
@@ -234,7 +233,7 @@ impl Viewer {
                         data: History::Raw(r.tracks.history(track, window)),
                         track: Some(index),
                         ink,
-                        step: matches!(track.descriptor.ty, Type::Scalar(ScalarType::Bool)),
+                        descriptor: track.descriptor.clone(),
                     };
                     match groups
                         .iter_mut()
@@ -389,7 +388,10 @@ impl Viewer {
                 let at = self.inspected(g.clock, g.window);
                 g.traces.iter().map(move |t| {
                     let text = reading(&t.data, g, at).map(|event| match event {
-                        Event::Sample(s) => s.value.to_string(),
+                        Event::Sample(s) => s
+                            .value
+                            .variant(&t.descriptor)
+                            .unwrap_or_else(|| s.value.to_string()),
                         Event::Gap { count, reason, .. } => {
                             format!("Gap · {count} missing ({reason})")
                         }
@@ -647,7 +649,7 @@ impl Viewer {
                 );
             match reading(&trace.data, group, inspected) {
                 Some(Event::Sample(sample)) => {
-                    let value = chart::value(sample.value, color);
+                    let value = chart::value(sample.value, color, &trace.descriptor);
                     match panel.take() {
                         Some(p) => {
                             panel = Some(p.child(chart::reading(&trace.label, color, value)));
@@ -670,7 +672,7 @@ impl Viewer {
                 data: trace.data.clone(),
                 ink: color,
                 side: Side::Left,
-                step: trace.step,
+                step: chart::step(&trace.descriptor),
             });
         }
         let cursor = hover.or_else(|| {
@@ -884,7 +886,7 @@ mod tests {
             ("rad/s", "No unit")
         );
         assert!(groups[0].window == groups[1].window);
-        assert!(groups[1].traces[0].step);
+        assert!(chart::step(&groups[1].traces[0].descriptor));
 
         viewer.seek(at(&viewer, 5));
         assert_eq!(values(&viewer), ["5", "true"]);
@@ -1009,11 +1011,11 @@ mod tests {
         let feed = |events: Vec<WatchEvent>| {
             Some(Feed {
                 label: "motor.speed".into(),
-                unit: Some("rad/s".into()),
+                descriptor: Descriptor::scalar(verlet_core::ScalarType::F32)
+                    .with_unit(verlet_core::Unit::RadiansPerSecond),
                 clock: ClockSource::Host,
                 window: Window::new(events.last().unwrap().time_us(), 1_000, 0),
                 data: Snapshot::new(events.into()),
-                step: false,
             })
         };
         let mut viewer = viewer();

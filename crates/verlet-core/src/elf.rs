@@ -32,6 +32,7 @@ mod storage;
 mod tags;
 #[cfg(test)]
 mod tests;
+mod variants;
 
 use object::{Object, ObjectSegment};
 use sha2::{Digest, Sha256};
@@ -310,6 +311,7 @@ pub struct ElfIndex {
     debug: DebugInfo,
     roots: Vec<Symbol>,
     firmware: Result<Vec<FirmwareCapability>, String>,
+    variant_problems: Vec<String>,
     stm32: crate::stm32::Associations,
     can: crate::can::Observers,
     definitions: HashMap<Definition, usize>,
@@ -430,6 +432,7 @@ impl ElfIndex {
             debug,
             roots,
             firmware: Ok(Vec::new()),
+            variant_problems: Vec::new(),
             stm32: Default::default(),
             can: Default::default(),
             definitions: HashMap::new(),
@@ -462,7 +465,11 @@ impl ElfIndex {
             }
         }
         // Raw DWARF browsing remains independent of SDK metadata.
-        index.firmware = firmware::load(&file, &index).map_err(|e| e.to_string());
+        let mut catalog = firmware::load(&file, &index).map_err(|e| e.to_string());
+        if let Ok(entries) = &mut catalog {
+            index.variant_problems = variants::load(&file, &index, entries);
+        }
+        index.firmware = catalog;
         index.stm32 = stm32::load(&file, &index);
         index.can = can::load(&file, &index);
         Ok(index)

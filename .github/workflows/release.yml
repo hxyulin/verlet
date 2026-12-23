@@ -41,7 +41,7 @@ jobs:
         run: |
           cmp LICENSE-MIT crates/verlet-firmware/LICENSE-MIT
           cmp LICENSE-APACHE crates/verlet-firmware/LICENSE-APACHE
-          cargo publish --locked --dry-run -p verlet-firmware
+          cargo publish --locked --dry-run -p verlet-firmware-macros -p verlet-firmware
 
   viewer:
     runs-on: ubuntu-latest
@@ -203,4 +203,4 @@ jobs:
       - name: Publish only the firmware SDK
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked -p verlet-firmware
+        run: cargo publish --locked -p verlet-firmware-macros -p verlet-firmware

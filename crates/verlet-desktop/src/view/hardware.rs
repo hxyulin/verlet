@@ -447,6 +447,9 @@ impl Setup {
             ),
         );
         if let Some(image) = &self.image {
+            if let Some(problem) = image.variant_problems().first() {
+                body = body.child(small(problem.clone()).color(C::Warning).selectable(true));
+            }
             match image.firmware() {
                 Ok(caps) if !caps.is_empty() || image.has_can() => {
                     body = body.child(self.catalog(cx, caps));

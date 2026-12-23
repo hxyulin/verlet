@@ -73,15 +73,15 @@ impl SdkSignal {
             return Err(invalid);
         }
         let mut scalar = Descriptor::scalar(self.ty.into());
-        scalar.unit = cap
-            .operations
-            .iter()
-            .find_map(Signature::output)
-            .ok_or(Error::InvalidMetadata(
-                "SDK scalar needs a read or subscription",
-            ))?
-            .unit
-            .clone();
+        let output =
+            cap.operations
+                .iter()
+                .find_map(Signature::output)
+                .ok_or(Error::InvalidMetadata(
+                    "SDK scalar needs a read or subscription",
+                ))?;
+        scalar.unit = output.unit.clone();
+        scalar.variants = output.variants.clone();
         for sig in &cap.operations {
             match sig {
                 Signature::Read(d) | Signature::Subscribe(d) if d == &scalar => (),

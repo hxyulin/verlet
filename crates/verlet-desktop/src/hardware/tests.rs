@@ -2047,3 +2047,23 @@ fn native_symbols_choose_one_chart_for_every_checked_field() {
         assert!(setup.browser.picks.is_empty() && setup.error.is_none());
     });
 }
+
+#[test]
+fn sdk_enum_labels_reach_the_probe_watch_and_desktop_slot() {
+    let mut setup = setup();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../verlet-firmware/tests/fixtures/variants.elf");
+    setup.install(Arc::new(Image::indexed(path).unwrap()));
+    let mut desk = attached(setup, Action::Connect, "enum");
+    let work = &mut desk.tabs[0].work;
+    let slot = work.slot_by_path("motor.mode").unwrap();
+    let signal = work.nodes[slot].signal.as_ref().unwrap();
+    let watch = work.session.local().watch(&signal.id, 10).unwrap();
+    assert_eq!(watch.descriptor(), &signal.descriptor);
+    assert_eq!(
+        signal.descriptor.display_value(&Value::I8(-1)),
+        "Reverse (-1)"
+    );
+    assert!(crate::states::is_state(&signal.descriptor));
+    assert!(verlet_ui::chart::step(&signal.descriptor));
+}

@@ -22,7 +22,7 @@ use rxui::{
     icon, icon_button, taffy::prelude::JustifyContent,
 };
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
-use verlet_core::{ClockSource, ScalarType, Type, WatchEvent};
+use verlet_core::{ClockSource, WatchEvent};
 
 const MIN_SPAN: u64 = 10_000;
 const MAX_SPAN: u64 = 9_999_000;
@@ -623,8 +623,13 @@ impl Board {
                 let data = self.data(signal, window);
                 match Self::readout(&data, view, inspected) {
                     Some(Event::Sample(v)) => {
-                        detail.push_str(&format!(" · {} {} @ {} µs", v.value, unit(t), v.time_us));
-                        let value = chart::value(v.value, color);
+                        let descriptor = &self.track(signal).descriptor;
+                        let text = v
+                            .value
+                            .variant(descriptor)
+                            .unwrap_or_else(|| v.value.to_string());
+                        detail.push_str(&format!(" · {text} {} @ {} µs", unit(t), v.time_us));
+                        let value = chart::value(v.value, color, descriptor);
                         match readout.take() {
                             Some(panel) => {
                                 readout = Some(panel.child(chart::reading(name, color, value)));
@@ -648,10 +653,7 @@ impl Board {
                     data,
                     ink: color,
                     side: t.side,
-                    step: matches!(
-                        self.track(signal).descriptor.ty,
-                        Type::Scalar(ScalarType::Bool)
-                    ),
+                    step: chart::step(&self.track(signal).descriptor),
                 });
             } else {
                 detail.push_str(" · Hidden");

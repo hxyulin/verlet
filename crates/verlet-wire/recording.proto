@@ -49,7 +49,14 @@ message Descriptor {
     UnsignedRange integers = 9;
     FloatPair either = 10;
   }
+  VariantTable variants = 11;
 }
+// Labels describe integer samples. Older readers still see the exact integer.
+message VariantTable {
+  optional bool open = 1;
+  repeated Variant tags = 2;
+}
+message Variant { sint64 tag = 1; string name = 2; }
 message Field { string name = 1; Descriptor output = 2; }
 message FloatPair { float first = 1; float second = 2; }
 message FloatRange { float low = 1; float high = 2; }

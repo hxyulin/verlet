@@ -33,7 +33,7 @@ use rxui::{
     taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
-use verlet_core::{ClockSource, Descriptor, ScalarType, Type};
+use verlet_core::{ClockSource, Descriptor};
 pub(super) use verlet_ui::chart::span_label;
 use verlet_ui::{
     chart::{
@@ -699,7 +699,13 @@ impl<'a> Board<'a> {
                 let incomplete = self.charts().incomplete(signal);
                 let state = match event {
                     Some(Event::Sample(v)) => {
-                        detail.push_str(&format!(" · {} {}", v.value, unit(t)));
+                        detail.push_str(&format!(
+                            " · {} {}",
+                            v.value
+                                .variant(self.descriptor(signal))
+                                .unwrap_or_else(|| v.value.to_string()),
+                            unit(t)
+                        ));
                         // The pending tail already reports the last settled timestamp.
                         if waiting.is_none()
                             || data.events().iter().next_back().map(Event::time) != Some(v.time_us)
@@ -737,7 +743,7 @@ impl<'a> Board<'a> {
                 if inspected.is_some()
                     && let Some(Event::Sample(v)) = event
                 {
-                    let value = verlet_ui::chart::value(v.value, color);
+                    let value = verlet_ui::chart::value(v.value, color, self.descriptor(signal));
                     if let Some(panel) = readout.take() {
                         readout = Some(panel.child(reading(name, color, value)));
                     } else {
@@ -749,7 +755,7 @@ impl<'a> Board<'a> {
                     data,
                     ink: color,
                     side: t.side,
-                    step: matches!(self.descriptor(signal).ty, Type::Scalar(ScalarType::Bool)),
+                    step: verlet_ui::chart::step(self.descriptor(signal)),
                 });
             } else {
                 entry = entry.child(rxui::tooltip(cx, name_button, format!("{detail} · Hidden")));

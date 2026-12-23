@@ -12,7 +12,11 @@ categories = ["embedded", "no-std", "development-tools::debugging"]
 include = ["src/**", "build.rs", "verlet.x", "verlet-identity.x", "README.md", "LICENSE-*"]
 description = "Capability declarations, scalar mirrors and writable parameters for no_std firmware"
 
+[dependencies]
+verlet-firmware-macros = { path = "../verlet-firmware-macros", version = "=0.1.0-alpha.2", optional = true }
+
 [features]
+derive = ["dep:verlet-firmware-macros"]
 # Lets a host on the link take profiler records: `runtime::Trace` and
 # `Config::trace`. Without it the runtime holds no code or state for them.
 trace = []

@@ -600,6 +600,28 @@ mod tests {
     const SPEED: &str = r#"{"v":1,"id":"motor.speed","type":"f32","roles":["signal"],"operations":["read","subscribe"],"mirror":{"symbol":"verlet.motor.speed","operations":["subscribe"]}}"#;
 
     #[test]
+    fn direct_enum_signals_infer_open_names_without_an_explicit_table() {
+        let bytes = include_bytes!("../../tests/fixtures/elf/enums/enums.elf");
+        let index = ElfIndex::from_bytes(bytes).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let mut rows = parse(&index, r#"{"v":4,"id":"drive.mode","type":"u8","roles":["signal"],"operations":["read","subscribe"],"direct":{"root":"commands::MODE","path":[],"operations":["read","subscribe"]}}"#).unwrap();
+        assert!(
+            rows[0].read_binding().is_some(),
+            "{:?}",
+            rows[0].unavailable()
+        );
+        assert!(super::super::variants::load(&file, &index, &mut rows).is_empty());
+        let table = rows[0].declaration().operations[0]
+            .output()
+            .unwrap()
+            .variants
+            .as_deref()
+            .unwrap();
+        assert_eq!(table.policy(), crate::VariantPolicy::Open);
+        assert_eq!(table.name(7), Some("Fault"));
+    }
+
+    #[test]
     fn identity_images_require_the_loadable_note_and_never_fall_back_to_v1() {
         let bytes = include_bytes!("../../../verlet-firmware/tests/fixtures/identity.elf");
         let index = ElfIndex::from_bytes(bytes).unwrap();

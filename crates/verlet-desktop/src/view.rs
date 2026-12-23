@@ -740,10 +740,7 @@ impl Tab {
             let signal = node.signal.as_ref().expect("watched scalar");
             let desc = &signal.descriptor;
             let value = match r.live.events.last() {
-                Some(WatchEvent::Sample(s)) => match &desc.unit {
-                    Some(unit) => format!("{} {unit}", s.value),
-                    None => s.value.to_string(),
-                },
+                Some(WatchEvent::Sample(s)) => desc.display_value(&s.value),
                 _ => "—".into(),
             };
             let mut item = if narrow.is_some() {

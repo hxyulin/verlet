@@ -326,15 +326,9 @@ impl Browser {
 /// What a signal reads at the cursor or the playhead, and whether that is
 /// a value.
 fn reading(board: &Board, track: usize) -> (String, bool) {
-    let unit = board.tracks().tracks[track].descriptor.unit.as_ref();
+    let descriptor = &board.tracks().tracks[track].descriptor;
     match board.reading(track) {
-        Some(WatchEvent::Sample(s)) => (
-            match unit {
-                Some(unit) => format!("{} {unit}", s.value),
-                None => s.value.to_string(),
-            },
-            true,
-        ),
+        Some(WatchEvent::Sample(s)) => (descriptor.display_value(&s.value), true),
         Some(WatchEvent::Gap { count, reason, .. }) => (format!("Gap ×{count} · {reason}"), false),
         None => ("—".into(), false),
     }

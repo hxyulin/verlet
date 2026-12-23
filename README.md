@@ -138,6 +138,7 @@ checkout for either mode. The published alpha predates serial support.
 | Compare two tuning runs offline | [PI recording walkthrough](docs/desktop.md#compare-recorded-trials) · [Measurements](docs/tuning-experiments.md) |
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |
 | Analyze captures and control the desktop from a script or assistant | [Local CLI and MCP](docs/desktop-ipc.md) |
+| Set up an agent and try it on a simulated target | [Agent setup](docs/agent-onboarding.md) · [Verlet skill](skills/verlet/SKILL.md) |
 | Automate a capture or replay | [CLI guide](docs/guide.md#use-the-cli-from-a-script) · [MCAP](docs/recording.md) |
 | Resolve a firmware variable | [ELF and DWARF](docs/elf.md) · [Manual addresses](docs/guide.md#inspect-a-hardware-layout) |
 | Save a tuning baseline, compare values and restore selected changes | [Parameter sets](docs/parameter-sets.md) |

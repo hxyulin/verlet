@@ -6,6 +6,9 @@ Use **Open** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 the same files as launch arguments. Opening a file never connects to a
 board or applies a parameter change.
 
+Open **Workspace** to [install the CLI or check for updates](desktop-cli.md).
+The standalone macOS and Windows apps bundle the matching command.
+
 ## Board tools
 
 With the `mock` feature, [try these tools on a simulated STM32H723VG](mock-profiles.md#try-board-tools-without-a-probe).

@@ -15,6 +15,7 @@ mod bench;
 mod browser;
 mod parameters;
 mod playback;
+mod tools;
 mod workspace;
 use crate::{
     Desk, Tab,
@@ -32,6 +33,7 @@ use rxui::{
     taffy::prelude::{AlignItems, JustifyContent},
     text_input, virtual_list,
 };
+pub(crate) use tools::Tools;
 use verlet_core::{Limits, WatchEvent};
 use verlet_ui::style::{grow, heading, line, mono, panel, quiet, rule, small, spacer, toggle};
 

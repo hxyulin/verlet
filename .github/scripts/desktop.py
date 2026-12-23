@@ -1,6 +1,7 @@
 """Build and check desktop downloads from the native release executable."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -42,6 +43,10 @@ def macos(tmp, version, arch):
     shutil.copyfile(ICONS / "verlet.icns", resources / "verlet.icns")
     (contents / "MacOS").mkdir()
     shutil.copy(BINARY, contents / "MacOS/Verlet")
+    helper = contents / "Helpers/verlet"
+    helper.parent.mkdir()
+    shutil.copy(BINARY.with_name("verlet"), helper)
+    run("codesign", "--force", "--sign", "-", helper)
     numeric = version.split("-")[0]
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "io.github.hxyulin.verlet",
@@ -61,12 +66,28 @@ def macos(tmp, version, arch):
     extracted = tmp / "unpacked/Verlet.app"
     run("codesign", "--verify", "--strict", extracted)
     check(extracted / "Contents/MacOS/Verlet", version)
+    helper = extracted / "Contents/Helpers/verlet"
+    run("codesign", "--verify", "--strict", helper)
+    command = tmp / "Test bin/verlet"
+    command.parent.mkdir()
+    command.symlink_to(helper)
+    if subprocess.check_output([command, "--version"], text=True, timeout=30).strip() != f"verlet-cli {version}":
+        raise ValueError("Wrong CLI in the macOS bundle")
+    rows = subprocess.check_output(
+        [command, "--mock", "watch", "motor.state", "--select", "speed", "--count", "1", "--jsonl"],
+        text=True, timeout=30,
+    )
+    if not any(json.loads(row)["kind"] == "sample" for row in rows.splitlines()):
+        raise ValueError("Missing demo sample from the linked CLI")
 
 
 def windows(version):
     exe = DIST / f"Verlet-{version}-Windows-x86_64.exe"
     shutil.copyfile(BINARY.with_suffix(".exe"), exe)
     check(exe, version)
+    digest = subprocess.check_output([exe, "--bundled-cli-sha256"], text=True, timeout=30)
+    if digest.strip() != hashlib.sha256(BINARY.with_name("verlet.exe").read_bytes()).hexdigest():
+        raise ValueError("The Windows app must embed the release CLI")
 
 
 def linux(tmp, version):

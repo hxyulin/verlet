@@ -9,6 +9,7 @@ to reduce USB round trips on CMSIS-DAP probes.
 
 The next release adds standalone downloads alongside the existing host ZIPs.
 Each desktop build includes the demo and can start its own daemon.
+The macOS and Windows apps can [install the matching CLI](desktop-cli.md).
 Check the download against `SHA256SUMS` before opening it.
 
 | Platform | Download | Open Verlet |
@@ -23,15 +24,10 @@ compatible system libraries, a graphical session and a GPU driver.
 The Windows executable is unsigned. The macOS bundle has an ad hoc signature
 and no notarization. Windows and macOS may block downloaded builds.
 
-To package only the desktop on a supported host, use Python 3.11 or newer.
+To build the packages, follow the [local rehearsal](#rehearse-locally).
 On Ubuntu install `desktop-file-utils`, `dpkg-dev` and `squashfs-tools`.
 The Linux script downloads the [AppImage runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108)
 and checks its pinned SHA-256 digest before use.
-
-```sh
-cargo build --locked --release -p verlet-desktop --features mock
-python3 .github/scripts/desktop.py
-```
 
 Find the downloads in `target/dist`. If the [site icon](assets/verlet.svg)
 changes, run `uv run .github/scripts/icons.py` and commit the regenerated
@@ -46,6 +42,10 @@ From the repository root, use the pinned Rust toolchain and Python 3.11 or newer
 cargo publish --dry-run --locked --workspace
 VERLET_WEB_DIST="$PWD/target/web-dist" cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
 python3 .github/scripts/package.py
+# On Windows (Git Bash), embed the CLI after creating the host ZIP.
+if [ "$OSTYPE" = msys ]; then
+  VERLET_BUNDLED_CLI="$(pwd -W)/target/release/verlet.exe" cargo build --release --locked -p verlet-desktop --features mock --bin verlet-desktop
+fi
 python3 .github/scripts/desktop.py
 ```
 
@@ -58,7 +58,9 @@ binstall URL and paths, extracts the ZIP, verifies all three versions and
 reads a mock signal. It starts the extracted CLI on an isolated endpoint and
 checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes the tracking demo and both licenses.
 The desktop script checks the version inside each download. It also validates
-the Linux launcher and verifies the extracted macOS signature.
+the Linux launcher, verifies both macOS signatures and watches a demo signal
+through a temporary link to the bundled helper. On Windows it compares the
+SHA-256 digest of the decompressed CLI with the release executable.
 
 ## Run the workflow
 

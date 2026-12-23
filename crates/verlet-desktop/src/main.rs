@@ -10,6 +10,7 @@ mod docking;
 mod experiment;
 mod hardware;
 mod history;
+mod install;
 mod measure;
 mod media;
 #[cfg(any(feature = "mock", test))]
@@ -23,6 +24,7 @@ mod reference;
 mod rig;
 mod scope;
 mod session;
+mod updates;
 use session::{Session, SessionId};
 mod can;
 mod console;
@@ -624,6 +626,11 @@ fn window_options() -> WindowOptions {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let arg = args.next();
+    #[cfg(all(windows, verlet_bundled_cli))]
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--bundled-cli-sha256")) {
+        println!("{}", install::bundled_digest()?);
+        return Ok(());
+    }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--daemon")) {
         return Ok(verlet_daemon::serve(
             &verlet_daemon::Endpoint::from_env(),

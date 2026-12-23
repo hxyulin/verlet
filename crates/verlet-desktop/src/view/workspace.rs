@@ -11,6 +11,9 @@ use rxui::{
 impl Desk {
     pub(super) fn workspace_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
         let state = &self.dashboard;
+        if let Some(dialog) = state.tools.dialog(cx) {
+            return dialog;
+        }
         let busy = self.opening.is_some() || state.saving.is_some();
         let title = if state.disconnect.is_some() {
             "Disconnect session"
@@ -272,7 +275,10 @@ impl Desk {
                         })),
                 );
             }
-            content = content.child(actions).child(small(access));
+            content = content
+                .child(actions)
+                .child(small(access))
+                .child(super::tools::actions(cx));
         }
         if let Some(message) = &state.message {
             content = content.child(small(message.clone()).color(C::Text).selectable(true));

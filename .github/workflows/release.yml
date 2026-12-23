@@ -83,6 +83,11 @@ jobs:
           VERLET_WEB_DIST: ${{ github.workspace }}/target/web-dist
         run: cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
       - run: python .github/scripts/package.py
+      - name: Bundle the matching console executable in the portable Windows app
+        if: runner.os == 'Windows'
+        env:
+          VERLET_BUNDLED_CLI: ${{ github.workspace }}/target/release/verlet.exe
+        run: cargo build --release --locked -p verlet-desktop --features mock --bin verlet-desktop
       - name: Install Linux desktop packaging tools
         if: runner.os == 'Linux'
         run: |

@@ -13,6 +13,7 @@ pub struct Manager {
     pub query: String,
     pub message: Option<String>,
     pub saving: Option<Task>,
+    pub tools: crate::view::Tools,
     dialog: Option<rxui::DialogTask>,
     pub demo: Option<verlet_core::SessionId>,
     pub disconnect: Option<crate::SessionId>,
@@ -199,6 +200,7 @@ impl Desk {
     }
 
     pub fn close_dashboard(&mut self) {
+        self.dashboard.tools = Default::default();
         self.back_to_sources();
         self.dashboard.open = false;
         self.dashboard.dialog = None;

@@ -1,0 +1,443 @@
+//! Local user actions, kept out of workspace files and shared desktop commands.
+use super::{C, Desk, Ui, dialog_header, heading, line, mono, quiet, small, spacer};
+use crate::{
+    install::{self, Action, Plan, Scan},
+    updates,
+};
+use rxui::{ButtonVariant, Context, Element, IntoElement, Overlay, Task, button, column, modal};
+
+#[derive(Default)]
+pub(crate) struct Tools {
+    page: Option<Page>,
+    task: Option<Task>,
+    message: Option<String>,
+    remove: bool,
+    add_path: bool,
+}
+
+enum Page {
+    Command(Result<Scan, String>),
+    Updates(Result<Option<semver::Version>, String>),
+    Checking,
+    Working(&'static str),
+}
+
+pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
+    line()
+        .fill_width()
+        .border_top(1.)
+        .border_color(C::Border)
+        .padding_y(5.)
+        .child(small(format!("Verlet {}", updates::CURRENT)))
+        .child(spacer())
+        .child(
+            quiet("Command line…")
+                .key("command-line")
+                .on_click(cx.listener(|app, _, cx| {
+                    app.dashboard.tools.load_cli(cx, None);
+                })),
+        )
+        .child(
+            quiet("Check for updates…")
+                .key("check-updates")
+                .on_click(cx.listener(|app, _, cx| {
+                    app.dashboard.tools.check(cx);
+                })),
+        )
+}
+
+impl Tools {
+    fn back(&mut self) {
+        if !self.remove {
+            *self = Self::default();
+        }
+        self.remove = false;
+    }
+
+    fn check(&mut self, cx: &mut Context<'_, Desk>) {
+        self.page = Some(Page::Checking);
+        self.message = None;
+        self.task = Some(cx.spawn_blocking(updates::check, |app, result, _| {
+            let tools = &mut app.dashboard.tools;
+            tools.task = None;
+            tools.page = Some(Page::Updates(result.map_err(|e| e.to_string()).flatten()));
+        }));
+    }
+
+    fn load_cli(&mut self, cx: &mut Context<'_, Desk>, change: Option<(Plan, Action)>) {
+        self.remove = false;
+        self.message = None;
+        let (label, success) = match &change {
+            None => ("Looking for the command…", None),
+            Some((_, Action::Remove)) => ("Removing command…", Some("Command removed.")),
+            Some(_) => ("Installing command…", Some("Command installed.")),
+        };
+        self.page = Some(Page::Working(label));
+        self.task = Some(cx.spawn_blocking(
+            move || match change {
+                Some((plan, action)) => plan.apply(action),
+                None => install::scan(),
+            },
+            move |app, result, _| {
+                let tools = &mut app.dashboard.tools;
+                tools.task = None;
+                let scan = result
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| s.map_err(|e| e.to_string()));
+                if scan.is_ok() {
+                    tools.message = success.map(String::from);
+                }
+                tools.add_path = true;
+                tools.page = Some(Page::Command(scan));
+            },
+        ));
+    }
+
+    pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Option<Overlay> {
+        let page = self.page.as_ref()?;
+        let title = match page {
+            Page::Updates(_) => "Updates",
+            Page::Checking => "Checking GitHub releases…",
+            Page::Working(label) => label,
+            Page::Command(_) if self.remove => "Remove command?",
+            Page::Command(_) => "Command line",
+        };
+        let busy = matches!(page, Page::Working(_));
+        let mut body = column().fill_width().padding(12.).gap(12.).child(
+            dialog_header().child(heading(title)).child(spacer()).child(
+                quiet(if self.remove { "Cancel" } else { "Back" })
+                    .key("tools-back")
+                    .disabled(busy)
+                    .on_click(cx.listener(|app, _, _| app.dashboard.tools.back())),
+            ),
+        );
+        body = match page {
+            Page::Checking | Page::Working(_) => body,
+            Page::Command(Err(e)) | Page::Updates(Err(e)) => {
+                let updates = matches!(page, Page::Updates(_));
+                body.child(small(e).color(C::Danger).selectable(true))
+                    .child(line().child(spacer()).child(
+                        button("Try again").key("tools-retry").on_click(cx.listener(
+                            move |app, _, cx| {
+                                if updates {
+                                    app.dashboard.tools.check(cx)
+                                } else {
+                                    app.dashboard.tools.load_cli(cx, None)
+                                }
+                            },
+                        )),
+                    ))
+            }
+            Page::Updates(Ok(version)) => {
+                let current = updates::CURRENT;
+                let (status, label, url) = match version {
+                    Some(v) => (
+                        format!("Verlet {v} is available. You have {current}."),
+                        "View release",
+                        format!("{}/tag/v{v}", updates::RELEASES),
+                    ),
+                    None => (
+                        format!("Verlet {current} is up to date."),
+                        "All releases",
+                        updates::RELEASES.to_owned(),
+                    ),
+                };
+                body.child(heading(status))
+                    .child(open_release(cx, label, url))
+            }
+            Page::Command(Ok(scan)) => self.command(cx, body, scan),
+        };
+        if let Some(message) = &self.message {
+            body = body.child(small(message).selectable(true));
+        }
+        Some(
+            modal(body)
+                .key("desktop-tools")
+                .width(540.)
+                .accessibility_label(title)
+                .on_dismiss(cx.listener(move |app, _, _| {
+                    if !busy {
+                        app.dashboard.tools.back()
+                    }
+                })),
+        )
+    }
+
+    fn command(&self, cx: Ui<'_, '_>, mut body: Element, scan: &Scan) -> Element {
+        let plan = match scan {
+            Scan::Unbundled => {
+                body = body.child(small(
+                    "This app has no bundled CLI. Download the matching host ZIP.",
+                ));
+                if !updates::host().is_empty() {
+                    let zip = format!("verlet-{}-{}.zip", updates::CURRENT, updates::host());
+                    body = body.child(mono(zip).selectable(true));
+                }
+                return body.child(open_release(
+                    cx,
+                    "Open downloads",
+                    updates::RELEASES.to_owned(),
+                ));
+            }
+            #[cfg(unix)]
+            Scan::MoveApp => {
+                return body.child(small(
+                    "Move Verlet.app to /Applications or ~/Applications and reopen it to install the command.",
+                ));
+            }
+            Scan::Conflict(path) => {
+                return body
+                    .child(heading("Another command already exists"))
+                    .child(copy_row(cx, path.display().to_string(), "Copy path"))
+                    .child(small("Verlet will leave this command untouched."));
+            }
+            Scan::Ready(plan) => plan,
+        };
+        let label = if plan.current() {
+            "Installed"
+        } else if !plan.present {
+            "Not installed"
+        } else if cfg!(windows) {
+            "Different build"
+        } else {
+            "Link moved"
+        };
+        body = body
+            .child(
+                line()
+                    .fill_width()
+                    .child(heading("verlet"))
+                    .child(small(updates::CURRENT))
+                    .child(spacer())
+                    .child(small(label).color(if plan.current() {
+                        C::Success
+                    } else {
+                        C::TextMuted
+                    })),
+            )
+            .child(path_row(
+                if cfg!(windows) { "Executable" } else { "Link" },
+                plan.destination(),
+            ));
+        if self.remove {
+            if plan.added_path() {
+                body = body.child(small(
+                    "Verlet will also remove its unchanged entry from your user PATH.",
+                ));
+            }
+            return body
+                .child(small("Your desktop app and workspaces stay in place."))
+                .child(line().child(spacer()).child(apply_button(
+                    cx,
+                    plan,
+                    Action::Remove,
+                    "Remove command",
+                )));
+        }
+        #[cfg(unix)]
+        {
+            body = body.child(path_row("Target", plan.helper()));
+        }
+        let remove = quiet("Remove command…")
+            .key("cli-remove")
+            .color(C::Danger)
+            .on_click(cx.listener(|app, _, _| {
+                app.dashboard.tools.remove = true;
+                app.dashboard.tools.message = None;
+            }));
+        if plan.current() {
+            if !plan.on_path {
+                #[cfg(unix)]
+                {
+                    body = body
+                        .child(small("Add the folder to PATH in this terminal first."))
+                        .child(copy_row(
+                            cx,
+                            r#"export PATH="$HOME/.local/bin:$PATH""#.into(),
+                            "Copy",
+                        ));
+                }
+                #[cfg(windows)]
+                {
+                    body = body.child(apply_button(
+                        cx,
+                        plan,
+                        Action::Install { add_path: true },
+                        "Add to user PATH",
+                    ));
+                }
+            }
+            return body
+                .child(small(if cfg!(windows) {
+                    "Test in a new terminal."
+                } else {
+                    "Test in your terminal."
+                }))
+                .child(copy_row(cx, "verlet --version".into(), "Copy test command"))
+                .child(
+                    line().fill_width().child(remove).child(spacer()).child(
+                        button("Done")
+                            .key("cli-done")
+                            .on_click(cx.listener(|app, _, _| app.dashboard.tools.back())),
+                    ),
+                );
+        }
+        #[cfg(windows)]
+        if !plan.on_path {
+            body = body.child(
+                rxui::checkbox(self.add_path, "Add this folder to my user PATH")
+                    .key("cli-path")
+                    .on_change(cx.listener(|app, _, _| {
+                        app.dashboard.tools.add_path = !app.dashboard.tools.add_path;
+                    }))
+                    .into_element(),
+            );
+        }
+        #[cfg(unix)]
+        {
+            body = body.child(small(
+                "Replacing Verlet.app at the same location also updates the command.",
+            ));
+        }
+        let action = Action::Install {
+            add_path: cfg!(windows) && self.add_path && !plan.on_path,
+        };
+        let label = if !plan.present {
+            "Install command"
+        } else if cfg!(windows) {
+            "Update command"
+        } else {
+            "Repair link"
+        };
+        let mut row = line().fill_width();
+        if plan.managed() {
+            row = row.child(remove);
+        }
+        body.child(
+            row.child(spacer())
+                .child(apply_button(cx, plan, action, label)),
+        )
+    }
+}
+
+fn path_row(label: &str, path: &std::path::Path) -> Element {
+    line()
+        .fill_width()
+        .child(small(label).width(76.))
+        .child(super::grow(
+            mono(path.display().to_string()).selectable(true),
+        ))
+}
+
+fn apply_button(cx: Ui<'_, '_>, plan: &Plan, action: Action, label: &str) -> Element {
+    let plan = plan.clone();
+    button(label.to_owned())
+        .key("cli-confirm")
+        .variant(if matches!(action, Action::Remove) {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        })
+        .on_click(cx.listener(move |app, _, cx| {
+            app.dashboard
+                .tools
+                .load_cli(cx, Some((plan.clone(), action)))
+        }))
+}
+
+fn copy_row(cx: Ui<'_, '_>, text: String, label: &str) -> Element {
+    line()
+        .fill_width()
+        .child(super::grow(mono(text.clone()).selectable(true)))
+        .child(
+            quiet(label)
+                .key(format!("copy-{label}"))
+                .on_click(cx.listener(move |app, _, cx| {
+                    app.dashboard.tools.message = Some(match cx.write_clipboard_text(&text) {
+                        Ok(()) => "Copied.".into(),
+                        Err(e) => e.to_string(),
+                    });
+                })),
+        )
+}
+
+fn open_release(cx: Ui<'_, '_>, label: &str, url: String) -> Element {
+    line()
+        .child(spacer())
+        .child(
+            button(label.to_owned())
+                .key("open-releases")
+                .on_click(cx.listener(move |app, _, cx| {
+                    match cx.open_url(url.clone(), |app, result, _| {
+                        app.dashboard.tools.task = None;
+                        app.dashboard.tools.message = result.err().map(|e| e.to_string());
+                    }) {
+                        Ok(task) => app.dashboard.tools.task = Some(task),
+                        Err(e) => app.dashboard.tools.message = Some(e.to_string()),
+                    }
+                })),
+        )
+}
+
+#[cfg(all(test, unix))]
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_command_line_dialog() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let plan = install::test_plan(temp.path());
+    let dest = plan.destination().to_owned();
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [960, 660], crate::tests::demo_desk()).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    let root = ui.entity().clone();
+    let finish = |ui: &mut TestUi<Desk>| {
+        let start = Instant::now();
+        while ui.runtime().pending_tasks() > 0 {
+            ui.runtime().poll_tasks();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    assert!(ui.click("workspace").unwrap());
+    assert!(ui.element("check-updates").unwrap().is_some());
+    assert!(ui.click("command-line").unwrap());
+    finish(&mut ui);
+    assert!(ui.element("open-releases").unwrap().is_some());
+    ui.runtime().update(|cx| {
+        root.update(cx, |app, _| {
+            app.dashboard.tools.page = Some(Page::Command(Ok(Scan::Ready(plan))));
+        })
+    });
+    assert!(ui.click("cli-confirm").unwrap());
+    finish(&mut ui);
+    assert!(dest.is_symlink());
+    assert!(ui.click("cli-remove").unwrap());
+    assert!(ui.click("tools-back").unwrap());
+    assert!(dest.is_symlink());
+    assert!(ui.click("cli-remove").unwrap());
+    assert!(ui.click("cli-confirm").unwrap());
+    finish(&mut ui);
+    assert!(!dest.is_symlink());
+    assert!(ui.click("tools-back").unwrap());
+    assert!(ui.read(|d| d.inspection.is_none()));
+    ui.runtime().update(|cx| {
+        root.update(cx, |app, _| {
+            app.dashboard.tools.page = Some(Page::Updates(Ok(Some(semver::Version::new(1, 2, 3)))));
+        })
+    });
+    assert!(ui.element("open-releases").unwrap().is_some());
+    assert!(ui.click("tools-back").unwrap());
+    assert!(ui.click("cancel-workspace").unwrap());
+}

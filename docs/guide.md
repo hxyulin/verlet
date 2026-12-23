@@ -635,6 +635,41 @@ The [complete Rust example](../crates/verlet-core/src/runtime.rs) runs without
 hardware. Separate CLI invocations have separate runtimes unless they name
 a session of the shared service.
 
+## Use a remote probe over SSH
+
+Put `--remote HOST` first. Install a current Verlet CLI on both machines.
+Use an SSH alias or `user@host` that works without a password prompt.
+The probe host needs a POSIX-compatible login shell. Check the host key
+and authentication with a normal SSH login first.
+
+```sh
+verlet --remote bench probes
+session=$(verlet --remote bench --chip STM32H723VG --probe "$probe" \
+  --elf /home/dev/firmware.elf attach)
+verlet --remote bench capabilities --session "$session" --map
+verlet --remote bench watch loop.ticks --session "$session" --rate 50 --count 100 --jsonl
+verlet --remote bench detach "$session"
+```
+
+Set `probe` to a selector from the first command. Use the matching ELF and a
+signal from the remote catalog. The daemon on the bench owns the probe and
+samples locally. A new SSH connection can join an existing session. All
+paths, including recording destinations, refer to files on the bench.
+Shell redirection such as `> samples.jsonl` saves the output locally.
+Set `VERLET_REMOTE_BIN` locally to the absolute path of the remote executable
+if the SSH login cannot find `verlet` on its PATH.
+
+For a read-only agent, keep the session attached and run
+`verlet --remote bench mcp --session "$session"` as the stdio server.
+The CLI itself has the remote account's normal permissions, including
+board control. Use a separate [SSH tunnel](serve.md#external-access) for
+the browser. The shortcut forwards standard streams only.
+
+SSH runs in batch mode without a terminal. Remote exit codes and output
+pass through unchanged. SSH itself can write plain text to stderr even
+with `--json`. After a connection failure, check `verlet --remote bench sessions`
+and the target state before repeating a write. The shortcut never retries.
+
 ## Share a session between CLI processes
 
 `verlet attach` hands the target to a [service](daemon.md) that keeps it

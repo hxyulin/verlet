@@ -15,6 +15,7 @@ mod mock;
 mod operations;
 mod output;
 mod peripherals;
+mod remote;
 mod serve;
 mod serve_assets;
 mod service;
@@ -45,7 +46,10 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Inspect and watch values on embedded targets.
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(
+    version,
+    after_help = "Use verlet --remote <HOST> [OPTIONS] <COMMAND> to run over SSH. All paths refer to the remote host."
+)]
 struct Cli {
     /// Target name for this layout (defaults to board)
     #[arg(long, global = true, value_name = "ID")]
@@ -556,6 +560,14 @@ pub fn run_cli() -> ExitCode {
         .skip(1)
         .take_while(|arg| arg != OsStr::new("--"))
         .any(|arg| arg == OsStr::new("--json") || arg == OsStr::new("--jsonl"));
+
+    // Let the installed CLI on the probe host parse its own flags and
+    // report its own version, even if it has different features enabled.
+    match remote::run() {
+        Ok(Some(status)) => return status,
+        Ok(None) => {}
+        Err(error) => return finish(Err(error), structured, &mut io::stderr().lock()),
+    }
 
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

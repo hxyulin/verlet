@@ -131,6 +131,7 @@ checkout for either mode. The published alpha predates serial support.
 | Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
 | Watch a live signal in a local browser or query it from an agent | [Local viewer](docs/serve.md) · [Session MCP](docs/desktop-ipc.md#connect-an-assistant-to-a-daemon-session) |
 | Share a probe, tune parameters and record across processes | [Desktop and CLI](docs/desktop.md#share-a-probe-with-the-cli) · [Session guide](docs/guide.md#share-a-session-between-cli-processes) |
+| Use a probe on another machine | [CLI and MCP over SSH](docs/guide.md#use-a-remote-probe-over-ssh) · [Browser tunnel](docs/serve.md#external-access) |
 | Tune a simulated PI controller from the desktop, CLI or MCP | [Parameter tuning](docs/parameter-tuning.md) |
 | Compare two tuning runs offline | [PI recording walkthrough](docs/desktop.md#compare-recorded-trials) · [Measurements](docs/tuning-experiments.md) |
 | Combine signals sampled at different rates | [Formulas](docs/derived-signals.md) · [Time alignment](docs/multi-input-formulas.md) |

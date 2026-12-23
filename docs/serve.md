@@ -104,8 +104,9 @@ tunnel and open the printed URL on the viewing machine.
 ssh -N -L 8740:127.0.0.1:8740 bench
 ```
 
-For agent-only work, SSH can carry stdio directly with
-`ssh -T bench verlet mcp --session "$session"`.
+For agent-only work, the [remote CLI](guide.md#use-a-remote-probe-over-ssh)
+carries MCP over SSH without a port forward. Run
+`verlet --remote bench mcp --session "$session"` on the viewing machine.
 
 An existing HTTPS reverse proxy can also forward the root path and
 WebSocket upgrades to the same loopback listener. Preserve the browser's

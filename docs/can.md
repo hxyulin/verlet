@@ -237,9 +237,14 @@ multiplexer are providers.
 
 ### Recommendation
 
-Use adapters that speak the gs_usb protocol. Start with a candleLight
-firmware device on an STM32F072 (candleLight, CANable 1.0 with candleLight
-firmware and similar boards) for Classic CAN at up to 1 Mbit/s.
+Start the [hardware bench](bench.md) with the available Damiao USB2FDCAN
+and its factory firmware. Its vendor SDK is a separate backend. Verify UART
+and CAN coexistence and explicit `read_only` mode before offering it to
+clients. The first bench tests use isolated links and fixed patterns.
+
+For the open driver path, use adapters that speak the gs_usb protocol.
+A candleLight firmware device on an STM32F072 (CANable 1.0 with candleLight
+firmware and similar boards) supports Classic CAN at up to 1 Mbit/s.
 
 | Platform | Backend | Driver install |
 | --- | --- | --- |
@@ -248,8 +253,8 @@ firmware and similar boards) for Classic CAN at up to 1 Mbit/s.
 | Windows | gs_usb in user space over `nusb` | Verify that the firmware's WCID descriptors select WinUSB |
 | All | In-process virtual bus | None. Used by tests and the demo |
 
-Both backends implement one trait in a new `verlet-can` crate. `verlet-core`
-uses it behind a `can` feature, the way it uses probe-rs behind `probe`.
+Feed the same `verlet-can` capture ring from each backend. Keep device
+discovery and driver dependencies out of the portable frame types.
 
 Reasons, checked against the sources listed under [references](#references):
 
@@ -270,8 +275,8 @@ Reasons, checked against the sources listed under [references](#references):
 
 ### CAN FD
 
-The gs_usb driver in `verlet-can` handles FD frames from its first version.
-The first hardware does not. The mainline candleLight firmware supports
+Plan FD support from the first version of the gs_usb driver.
+The mainline candleLight firmware supports
 bxCAN parts only. Its README says STM32G0B1 and STM32G431 boards are not
 supported, and the two pull requests that add FD (#139 and #176) are open.
 
@@ -847,7 +852,7 @@ verlet write motor.kp 1.8 --expect 0.5 --session "$node"
 | Stage | Status | Scope | Tests |
 | --- | --- | --- | --- |
 | 1 | [Implemented](#stage-1-status) | `verlet-can`: frame types, virtual bus, description parser, decoder, `CanBatch` recording and replay | Hardware-free. Decode vectors for both byte orders, signed and packed fields. DLC table. Timestamp unwrap across 2^32. Drop accounting at each stage. Replay equals capture byte for byte |
-| 2 | Proposed | gs_usb and SocketCAN backends, `attach_can`, daemon `Attach`, CLI `can` commands | Hardware-free. A scripted gs_usb device model behind the USB trait, including feature bits, overflow flag and disconnect. SocketCAN on `vcan` in Linux CI |
+| 2 | Proposed | Damiao first, then gs_usb and SocketCAN backends, `attach_can`, daemon `Attach`, CLI `can` commands | Scripted SDK callbacks, the [DM-MC02 bench](bench.md), then a simulated gs_usb device and Linux `vcan` |
 | 3 | Proposed | Passive capture on a bench bus | Hardware. Compare against `candump` on the same bus. Prove listen-only: a lone transmitter must report missing ACKs. Open the adapter on macOS and Windows. Count drops at full bus load for 10 minutes |
 | 4 | Proposed | Desktop bus tab, web table, MCP frame tools | Hardware-free on the virtual bus and on replay |
 | 5 | Proposed | Verlet over CAN codec and host multiplexer | Hardware-free. Simulated nodes on the virtual bus: frame loss, reordering, duplicate address, reset during a write, lost reply, budget refusal, lease expiry, two nodes with separate identities |

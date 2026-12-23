@@ -1437,6 +1437,7 @@ fn mcp_session_tools_return_the_cli_records() {
 fn an_mcp_sample_shares_the_schedule_of_a_cli_watch() {
     let service = Service::started(&[]);
     let id = service.attach_mock();
+    let mut mcp = Mcp::start(&service, &id);
     let mut watcher = service
         .command(&[
             "watch",
@@ -1461,15 +1462,14 @@ fn an_mcp_sample_shares_the_schedule_of_a_cli_watch() {
         head.push(serde_json::from_str::<Value>(&line).unwrap());
     }
 
-    // The agent joins while the CLI is streaming.
-    let mut mcp = Mcp::start(&service, &id);
-    let sample = mcp.ok(
-        "session_sample",
-        json!({"capability":"sim.counter","rate_hz":200,"count":40}),
+    // Join the live watch and keep draining its stdout while MCP collects.
+    // The mock advances one tick per wakeup, even on a busy runner.
+    let call = mcp.send(
+        "tools/call",
+        json!({"name":"session_sample","arguments":{
+            "capability":"sim.counter","rate_hz":200,"count":40,"timeout_ms":10_000
+        }}),
     );
-    assert_eq!(sample["complete"], true);
-    let events = sample["events"].as_array().unwrap();
-    assert_eq!(events.len(), 40);
 
     let records: Vec<Value> = head
         .into_iter()
@@ -1483,6 +1483,12 @@ fn an_mcp_sample_shares_the_schedule_of_a_cli_watch() {
         output.status.success() && output.stderr.is_empty(),
         "{output:?}"
     );
+    let (sample, failed) = mcp.result(call, "session_sample");
+    assert!(!failed, "{sample}");
+    let events = sample["events"].as_array().unwrap();
+    assert_eq!(sample["ended"], "count", "received {} events", events.len());
+    assert_eq!(sample["complete"], true);
+    assert_eq!(events.len(), 40);
     // The CLI saw every slot while the agent sampled.
     assert_eq!(
         records.iter().filter(|r| r["kind"] == "sample").count(),

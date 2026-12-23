@@ -734,8 +734,12 @@ fn a_stalled_viewer_is_bounded_and_does_not_slow_another() {
     block_on(async {
         let mut stalled = Viewer::pair(&serving).await;
         let handle = stalled.open().await;
-        // Several watches fill the queues between the target and this socket sooner.
-        for _ in 0..8 {
+        // Fill the stalled connection with 16,384 frames across 32 readers.
+        // A mock tick can take a full Windows timer interval, so use fan-out
+        // rather than waiting for thousands of ticks before the stall timeout.
+        const READERS: usize = 32;
+        const TICKS: u64 = 512;
+        for _ in 0..READERS {
             stalled.watch(handle).await;
         }
         // Without acknowledgements exactly one window of messages arrives.
@@ -753,7 +757,7 @@ fn a_stalled_viewer_is_bounded_and_does_not_slow_another() {
         let mut first = None;
         let deadline = tokio::time::sleep(Duration::from_secs(20));
         tokio::pin!(deadline);
-        while samples <= 2000 {
+        while samples < TICKS {
             tokio::select! {
                 message = stalled.socket.next() => panic!("past the 32-message window: {message:?}"),
                 () = &mut deadline => panic!("healthy viewer stalled at {samples} samples"),

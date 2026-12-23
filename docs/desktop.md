@@ -17,13 +17,17 @@ Build from this checkout. On a connected tab, choose **Board tools** in the
 status bar. The session owner runs the command, even when the service owns
 the probe. For a free probe, choose **Connect → Board tools** instead.
 
+Choose **Open ELF…** for an existing image and **Reload ELF** after an external rebuild.
+To [build from a project](firmware-builds.md), choose **Build…**.
+The build selects an ELF and leaves the running board alone.
+
 1. Choose an action. For a free probe, also select the probe, exact chip and
    SWD clock. Check the physical board too. A probe serial number identifies
    the adapter.
 2. Choose **Review**. For a live session, check its ID and target.
    Check the effect on execution and, for **Flash & run**, every sector to
    erase. An erase can remove a bootloader or settings outside the image.
-   If a build replaced your ELF, open the new file and review again.
+   If a build replaced your ELF, choose **Reload ELF** and review again.
 3. Choose the named action to execute it. Keep the probe and board connected
    until the result appears. For a free probe, **Return to SWD** keeps the
    probe, chip, clock and ELF selected.

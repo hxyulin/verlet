@@ -63,6 +63,8 @@ macro_rules! wire_names {
 }
 
 mod binding;
+#[cfg(all(feature = "firmware-build", not(target_family = "wasm")))]
+pub mod build;
 #[cfg(any(feature = "serial", feature = "probe-rs"))]
 mod byte_history;
 #[cfg(any(feature = "elf", feature = "probe-rs", feature = "can"))]

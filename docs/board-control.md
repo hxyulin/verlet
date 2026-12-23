@@ -45,6 +45,12 @@ Add `--json` for structured output. Addresses are hexadecimal strings.
 
 ## Review a flash plan
 
+A [firmware build](firmware-builds.md) and the flash plan both report the
+SHA-256 of the complete ELF. Pass the reviewed digest as `--sha256 HEX`
+to `board flash` and `board verify` to reject a file replaced between
+commands. A mismatch returns `image_mismatch` before any write or verify.
+The plan owns the bytes used for the operation.
+
 The plan lists every byte range to write and every sector to erase.
 Flashing erases only those sectors and never the whole chip. probe-rs gets no
 permission for unlock sequences that erase the chip.

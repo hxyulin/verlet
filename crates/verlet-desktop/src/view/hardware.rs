@@ -1,4 +1,5 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
+mod build;
 mod tools;
 use super::{C, Desk, Ui, dialog_header, grow, heading, line, mono, quiet, small, spacer, toggle};
 use crate::hardware::{Action, ConnectionPage, Setup};
@@ -513,6 +514,9 @@ impl Setup {
                 _ => {}
             }
         }
+        if self.session.is_none() {
+            source = source.child(self.build_buttons(cx));
+        }
         if self.session.is_none() || self.image.is_none() {
             source = source.child(
                 quiet("Open ELF…")
@@ -603,6 +607,9 @@ impl Setup {
     }
 
     pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> Overlay {
+        if let Some(form) = &self.build {
+            return self.build_dialog(form, cx);
+        }
         let adding = self.session.is_some();
         let change_type = self
             .browser

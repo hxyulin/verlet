@@ -387,3 +387,169 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     assert!(ui.click("board-close").unwrap());
     assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected && d.tabs[0].work.id == id));
 }
+
+#[test]
+#[ignore = "builds the H723 example with the installed Arm toolchain and requires a GPU"]
+fn native_build_review_and_flash_on_the_mock_board() {
+    use rxui::{TestUi, drawing::GraphicsContext};
+    fn settle(ui: &mut TestUi<Desk>) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while ui.runtime().pending_tasks() > 0 {
+            ui.runtime().poll_tasks();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ui.render().unwrap();
+    }
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = crate::tests::demo_desk();
+    let mut setup = Setup {
+        page: ConnectionPage::Tools,
+        chip: MockBoard::CHIP.into(),
+        ..Setup::default()
+    };
+    setup.tools.mock = Some(MockBoard::new().unwrap());
+    setup.tools.tool = Tool::Flash;
+    desk.setup = Some(setup);
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.click("open-build").unwrap());
+    let root = ui.entity().clone();
+    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../verlet-firmware/examples/h723")
+        .canonicalize()
+        .unwrap();
+    ui.runtime()
+        .update(|cx| root.update(cx, |desk, cx| desk.discover_project(project, cx)));
+    settle(&mut ui);
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, _| {
+            let s = desk.setup.as_mut().unwrap();
+            let recipe = &mut s.build.as_mut().unwrap().recipe;
+            assert_eq!(
+                recipe.binary().map(|b| b.bin.as_str()),
+                Some("h723"),
+                "{:?}",
+                s.error
+            );
+            recipe.options.profile = "release".into();
+            recipe.options.locked = true;
+        })
+    });
+    crate::tests::frame(&mut ui, "cargo-form", size);
+    assert!(ui.click("build-firmware").unwrap());
+    settle(&mut ui);
+    let hash = ui.read(|desk| {
+        let s = desk.setup.as_ref().unwrap();
+        assert!(
+            s.build.is_none() && s.tools.editing() && s.tools.simulated(),
+            "{:?}",
+            s.error
+        );
+        s.image.as_ref().unwrap().index.artifact().fingerprint()
+    });
+    crate::tests::frame(&mut ui, "cargo-built", size);
+    assert!(ui.click("board-review").unwrap());
+    settle(&mut ui);
+    assert!(ui.click("board-confirm").unwrap());
+    settle(&mut ui);
+    ui.read(|desk|{
+        assert!(matches!(&desk.setup.as_ref().unwrap().tools.phase,Phase::Finished(Ok(s)) if s.contains("Flashed and verified")));
+    });
+    assert!(ui.click("board-back").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click("open-build").unwrap());
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, _| {
+            let form = desk.setup.as_mut().unwrap().build.as_mut().unwrap();
+            assert_eq!(form.recipe.options.profile, "release");
+            form.recipe.options.features = "not-a-feature".into();
+        })
+    });
+    ui.render().unwrap();
+    assert!(ui.click("build-firmware").unwrap());
+    settle(&mut ui);
+    ui.read(|desk| {
+        let s = desk.setup.as_ref().unwrap();
+        assert!(
+            s.build.is_some()
+                && s.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("not-a-feature"))
+        );
+        assert_eq!(
+            s.image.as_ref().unwrap().index.artifact().fingerprint(),
+            hash
+        );
+    });
+    assert!(ui.element("board-review").unwrap().is_none());
+    crate::tests::frame(&mut ui, "build-failure", size);
+    assert!(ui.element("copy-build-error").unwrap().is_some());
+    assert!(ui.click("close-build").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click("reload-elf").unwrap());
+    settle(&mut ui);
+    ui.read(|desk| {
+        assert_eq!(
+            desk.setup
+                .as_ref()
+                .unwrap()
+                .image
+                .as_ref()
+                .unwrap()
+                .index
+                .artifact()
+                .fingerprint(),
+            hash
+        )
+    });
+
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let source = ui.read(|desk| {
+            desk.setup
+                .as_ref()
+                .unwrap()
+                .image
+                .as_ref()
+                .unwrap()
+                .path
+                .clone()
+        });
+        std::fs::copy(source, dir.path().join("app.elf")).unwrap();
+        std::fs::write(
+            dir.path().join("verlet-build.toml"),
+            r#"
+[presets.bench]
+command=["cp","app.elf","{board}.elf"]
+elf="{board}.elf"
+vars.board={default="chassis",choices=["chassis","gimbal"]}
+vars.trace={default=true}
+vars.mode={default="bench"}
+"#,
+        )
+        .unwrap();
+        assert!(ui.click("open-build").unwrap());
+        ui.runtime()
+            .update(|cx| root.update(cx, |desk, cx| desk.discover_project(dir.path().into(), cx)));
+        settle(&mut ui);
+        crate::tests::frame(&mut ui, "custom-build", size);
+        assert!(ui.click("build-firmware").unwrap());
+        settle(&mut ui);
+        ui.read(|desk| {
+            let s = desk.setup.as_ref().unwrap();
+            assert!(s.build.is_none(), "{:?}", s.error);
+            assert!(s.image.as_ref().unwrap().path.ends_with("chassis.elf"));
+        });
+    }
+}

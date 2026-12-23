@@ -330,6 +330,11 @@ fn extent(start: u64, len: u64) -> Result<Range<u64>, Error> {
     Ok(start..start.checked_add(len).ok_or(Problem::Overflow)?)
 }
 
+/// SHA-256 of a complete file, including its debug information.
+pub fn image_digest(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 /// Read one bounded image for clients that also need the original ELF bytes.
 pub fn read_image(path: impl AsRef<Path>) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();

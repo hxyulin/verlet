@@ -37,7 +37,7 @@ verlet-daemon.workspace = true
 ctrlc.workspace = true
 clap.workspace = true
 serde_json.workspace = true
-verlet-core = { workspace = true, features = ["probe-rs-batch", "elf", "serial", "console"] }
+verlet-core = { workspace = true, features = ["probe-rs-batch", "firmware-build", "serial", "console"] }
 
 [dev-dependencies]
 verlet-firmware = { workspace = true, features = ["can"] }

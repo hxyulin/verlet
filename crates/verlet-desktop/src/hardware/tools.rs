@@ -191,6 +191,7 @@ impl Setup {
             || self.rebind.is_some()
             || self.session.is_some()
             || self.busy.is_some()
+            || self.build.is_some()
             || self.picker.is_some()
             || !self.tools.editing()
         {
@@ -259,10 +260,9 @@ impl Setup {
 impl Image {
     // The path can point to a new build by the time the user requests a review.
     fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
-        use sha2::{Digest, Sha256};
         let bytes = verlet_core::elf::read_image(&self.path).map_err(|e| e.to_string())?;
-        if verlet_core::elf::hex(&Sha256::digest(&bytes)) != self.index.artifact().fingerprint() {
-            return Err("The ELF changed. Open it again to review the new build.".into());
+        if verlet_core::elf::image_digest(&bytes) != self.index.artifact().fingerprint() {
+            return Err("The ELF changed. Choose Reload ELF to review the new build.".into());
         }
         Ok(bytes)
     }
@@ -306,6 +306,11 @@ impl Desk {
     }
 
     pub fn board_close_response(&self) -> CloseResponse {
+        if let Some(build) = self.setup.as_ref().and_then(|s| s.build.as_ref())
+            && build.cancel()
+        {
+            return CloseResponse::KeepOpen;
+        }
         if self.board_operation_running() {
             CloseResponse::KeepOpen
         } else {

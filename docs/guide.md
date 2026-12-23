@@ -587,6 +587,7 @@ writes one object with `code` and `message` to stderr.
 | --- | --- |
 | 1 | `unknown_target`, `ambiguous_target`, `unknown_capability`, `invalid_selection`, `element_absent`, `invalid_result`, `unsupported_operation`, `unknown_binding`, `clock_mismatch`, `binding_unavailable`, `invalid_rate`, `sample_gap`, `source_failed`, `disconnected`, `invalid_metadata`, `duplicate_capability`, `time_overflow`, `io_error`, `recording_error`, `recording_limit` |
 | 1 (ELF) | `invalid_elf`, `elf_limit`, `unknown_symbol`, `ambiguous_symbol`, `stale_symbol`, `artifact_mismatch`, `missing_debug_info`, `dynamic_location`, `conflicting_evidence`, `unsupported_type`, `unsupported_image`, `outside_storage`, `outside_ram`, `unaligned`, `member_required`, `invalid_member`, `guarded_payload`, `address_overflow` |
+| 1 (firmware build) | `build_failed`, `image_mismatch` |
 | 1 (probe) | `probe_busy`, `queue_full` |
 | 1 (runtime) | `runtime_stopped`, `unknown_session`, `session_closing`, `worker_start_failed`, `worker_panicked`, `session_id_exhausted` |
 | 2 | `invalid_arguments` |

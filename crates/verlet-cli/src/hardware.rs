@@ -681,6 +681,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Console(_)
         | Command::Trace(_)
         | Command::Probes { .. }
+        | Command::Build(_)
         | Command::Board(_)
         | Command::Inspect(_)
         | Command::Peripherals(_)

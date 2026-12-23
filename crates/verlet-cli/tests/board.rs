@@ -199,3 +199,139 @@ fn simulated_board_uses_the_same_consent_and_reports_its_origin() {
         "{text}"
     );
 }
+
+#[test]
+fn digest_pins_a_review_to_the_complete_elf_before_any_device_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = firmware(dir.path());
+    let elf = ["--elf", path.to_str().unwrap()];
+    let review = ["board", "flash", "--dry-run", "--json"];
+    let result = run(None, &[&review, &CHIP, &elf]);
+    let plan: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let hash = plan["sha256"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    let expected = ["--sha256", hash];
+    assert!(
+        run(None, &[&review, &CHIP, &elf, &expected])
+            .status
+            .success()
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.push(0);
+    std::fs::write(&path, bytes).unwrap();
+    for command in [
+        &review[..],
+        &["board", "flash", "--yes", "--json"],
+        &["board", "verify", "--json"],
+    ] {
+        let output = run(None, &[command, &CHIP, &PROBE, &elf, &expected]);
+        assert!(output.stdout.is_empty());
+        error(&output, 1, "image_mismatch");
+    }
+}
+
+#[test]
+fn a_build_rejects_device_options_before_running_cargo() {
+    for option in [
+        &CHIP,
+        &PROBE,
+        &["--target", "board"],
+        &["--serial", "fake"],
+        &["--elf", "missing"],
+    ] {
+        error(
+            &run(None, &[&["build", "--json"], option]),
+            2,
+            "invalid_arguments",
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_presets_preserve_arguments_and_report_the_output_state() {
+    let dir = tempfile::tempdir().unwrap();
+    firmware(dir.path());
+    let manifest = dir.path().join("verlet-build.toml");
+    std::fs::write(
+        &manifest,
+        r#"
+[presets.board]
+command=["sh","-c",'echo "$MODE"; cp app.elf "$1"',"build","{name}.elf"]
+vars.name={default="chassis"}
+vars.mode={default="dev",choices=["dev","release"]}
+env.MODE="{mode}"
+elf="{name}.elf"
+chip="STM32H723VGTx"
+"#,
+    )
+    .unwrap();
+    let args = ["build", "--json", "--project", dir.path().to_str().unwrap()];
+    let list = run(None, &[&args, &["--list"]]);
+    assert!(list.status.success(), "{list:?}");
+    assert!(!dir.path().join("chassis.elf").exists());
+    let preset = [
+        "--preset",
+        "board",
+        "--set",
+        "name=gimbal $(false)",
+        "--set",
+        "mode=release",
+    ];
+    for state in ["created", "unchanged", "changed"] {
+        if state == "changed" {
+            std::fs::write(dir.path().join("gimbal $(false).elf"), b"old").unwrap();
+        }
+        let out = run(None, &[&args, &preset]);
+        assert!(out.status.success(), "{out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["output_state"], state);
+        assert_eq!(v["diagnostics"], "release");
+        assert_eq!(v["chip"], "STM32H723VGTx");
+        assert_eq!(v["sha256"].as_str().unwrap().len(), 64);
+    }
+    let bad = run(None, &[&args, &["--preset", "board", "--set", "mode=typo"]]);
+    assert!(error(&bad, 1, "build_failed").contains("dev, release"));
+    let bad = run(
+        None,
+        &[
+            &args,
+            &[
+                "--output",
+                "app.elf",
+                "--",
+                "sh",
+                "-c",
+                "echo stdout-note; echo stderr-note >&2; exit 9",
+            ],
+        ],
+    );
+    let message = error(&bad, 1, "build_failed");
+    assert!(message.contains("stdout-note\n"));
+    assert!(message.contains("stderr-note\n") && message.contains("exit status: 9"));
+    assert!(bad.stdout.is_empty());
+    let missing = run(None, &[&args, &["--output", "missing.elf", "--", "true"]]);
+    assert!(error(&missing, 1, "build_failed").contains("missing.elf"));
+    let bad = run(
+        None,
+        &[&args, &["--output", "verlet-build.toml", "--", "true"]],
+    );
+    assert!(error(&bad, 1, "build_failed").contains("Invalid output ELF"));
+}
+
+#[test]
+fn mixed_build_flags_are_rejected_before_discovery() {
+    for args in [
+        &["--preset", "chassis", "--release"][..],
+        &["--firmware", "chassis", "--bin", "app"],
+        &["--builder", "cargo", "--output", "test.elf"],
+        &["--list", "--", "make"],
+        &["--preset", "board", "--", "tool"],
+    ] {
+        error(
+            &run(None, &[&["build", "--json"], args]),
+            2,
+            "invalid_arguments",
+        );
+    }
+}

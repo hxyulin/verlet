@@ -11,6 +11,7 @@ exclude = ["build.rs"]
 description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]
+firmware-build = ["elf", "dep:command-group", "dep:toml"]
 # The demo targets and mock targets from a TOML profile.
 mock = ["dep:serde", "dep:toml"]
 console = ["dep:defmt-decoder"]
@@ -23,6 +24,9 @@ link = ["dep:verlet-firmware", "dep:verlet-trace"]
 serial = ["link", "dep:serialport"]
 # The pinned driver provides independent block and scattered reads.
 probe-rs-batch = ["probe-rs"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+command-group = { version = "5", optional = true }
 
 [dependencies]
 defmt-decoder = { version = "1.2", optional = true }

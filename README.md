@@ -127,6 +127,7 @@ checkout for either mode. The published alpha predates serial support.
 
 | Task | Start here |
 | --- | --- |
+| Build with Cargo, PolyFW or a custom command, or bring an ELF | [Firmware builds](docs/firmware-builds.md) |
 | Flash, reset or inspect a Cortex-M board from a checkout | [Board tools](docs/desktop.md#board-tools) · [Board CLI](docs/board-control.md) · [Debug inspection](docs/debug-inspection.md) |
 | Arrange charts, measure signals and inspect a spectrum | [Desktop](docs/desktop.md) · [Workspaces](docs/workspaces.md) |
 | Watch a live signal in a local browser or query it from an agent | [Local viewer](docs/serve.md) · [Session MCP](docs/desktop-ipc.md#connect-an-assistant-to-a-daemon-session) |

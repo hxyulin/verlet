@@ -14,9 +14,11 @@ use verlet_core::{
 pub const DEFAULT_POLL_HZ: u32 = 50;
 
 pub mod browser;
+pub mod build;
 pub mod tools;
 use crate::charts::{ChartId, SignalId, Source};
 pub struct Image {
+    unchanged: bool,
     pub path: PathBuf,
     index: Arc<ElfIndex>,
     pub rtt: Result<Option<u64>, String>,
@@ -48,7 +50,11 @@ impl Image {
 
     pub fn label(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        format!("{name} · {:.8}", self.index.artifact().fingerprint())
+        let prefix = if self.unchanged { "Unchanged · " } else { "" };
+        format!(
+            "{prefix}{name} · {:.8}",
+            self.index.artifact().fingerprint()
+        )
     }
 
     pub fn firmware(&self) -> Result<&[verlet_core::elf::FirmwareCapability], String> {
@@ -85,13 +91,18 @@ impl Image {
 
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
         let bytes = verlet_core::elf::read_image(&path).map_err(|e| e.to_string())?;
-        let index = Arc::new(ElfIndex::from_bytes(&bytes).map_err(|e| e.to_string())?);
+        Self::snapshot(path, &bytes)
+    }
+
+    fn snapshot(path: PathBuf, bytes: &[u8]) -> Result<Self, String> {
+        let index = Arc::new(ElfIndex::from_bytes(bytes).map_err(|e| e.to_string())?);
         // Resolve symbols and the format table from the same snapshot, even
         // if a build replaces the file before the user opens the console.
-        let rtt = verlet_core::elf::rtt_address(&bytes).map_err(|e| e.to_string());
-        let defmt = verlet_core::console::Table::parse(&bytes).map(|t| t.map(Arc::new));
+        let rtt = verlet_core::elf::rtt_address(bytes).map_err(|e| e.to_string());
+        let defmt = verlet_core::console::Table::parse(bytes).map(|t| t.map(Arc::new));
         Ok(Self {
             path,
+            unchanged: false,
             index,
             rtt,
             defmt,
@@ -125,6 +136,7 @@ pub enum ConnectionPage {
 }
 
 pub struct Setup {
+    pub build: Option<build::Form>,
     pub tools: tools::Tools,
     pub rtt: bool,
     pub rtt_address: String,
@@ -166,6 +178,7 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            build: None,
             rtt: false,
             rtt_address: String::new(),
             page: ConnectionPage::Swd,
@@ -214,6 +227,12 @@ pub fn parse_address(text: &str) -> Result<u64, String> {
 }
 
 impl Setup {
+    fn select_image(&mut self, image: Image) {
+        self.install(Arc::new(image));
+        self.name.clear();
+        self.unit.clear();
+    }
+
     pub fn baud(&self) -> &str {
         if self.serial_console {
             &self.console_baud
@@ -828,6 +847,10 @@ impl Desk {
     }
 
     pub fn dismiss_picker(&mut self) {
+        if self.setup.as_ref().is_some_and(|s| s.build.is_some()) {
+            self.close_build();
+            return;
+        }
         if self.board_operation_running() {
             return;
         }
@@ -872,11 +895,7 @@ impl Desk {
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(image) => {
-                        s.install(Arc::new(image));
-                        s.name.clear();
-                        s.unit.clear();
-                    }
+                    Ok(image) => s.select_image(image),
                     Err(e) => s.error = Some(e),
                 }
             },

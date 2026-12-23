@@ -3,6 +3,7 @@
 #[cfg(test)]
 use verlet_core::demo;
 mod board;
+mod build;
 mod can;
 mod capture;
 mod console;
@@ -87,6 +88,8 @@ impl Cli {
 #[derive(Debug, Subcommand)]
 #[command(defer = true)]
 enum Command {
+    /// Build trusted firmware with Cargo, PolyFW, a preset or a command without opening a probe
+    Build(Box<build::Args>),
     /// Inspect and control tabs on a shared desktop
     #[command(subcommand)]
     Desktop(desktop::Action),
@@ -385,6 +388,8 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    Build(String),
+    ImageMismatch(String),
     Edit(&'static str, String),
     Rtt(String),
     Console(String),
@@ -446,6 +451,8 @@ impl CliError {
     fn code(&self) -> &str {
         match self {
             Self::Edit(code, _) => code,
+            Self::Build(_) => "build_failed",
+            Self::ImageMismatch(_) => "image_mismatch",
             Self::Rtt(_) => "rtt_error",
             Self::Console(_) => "console_error",
             Self::Can(error) => match error {
@@ -477,9 +484,11 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edit(_, message) | Self::Rtt(message) | Self::Console(message) => {
-                f.write_str(message)
-            }
+            Self::Edit(_, message)
+            | Self::ImageMismatch(message)
+            | Self::Build(message)
+            | Self::Rtt(message)
+            | Self::Console(message) => f.write_str(message),
             Self::Can(error) => error.fmt(f),
             Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
@@ -626,6 +635,9 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Rtt(_) | Command::Attach { rtt: true, .. }
     ) {
         return console::rtt(cli, out);
+    }
+    if let Command::Build(args) = &cli.command {
+        return args.run(cli, out);
     }
     if let Command::Board(args) = &cli.command {
         board::run(cli, args, out)?;
@@ -1103,7 +1115,7 @@ fn run_live(
     };
     match &cli.command {
         Command::Record(args) => args.run(&open()?, origins, out)?,
-        Command::Desktop(_) | Command::Mcp { .. } | Command::Replay(_) => {
+        Command::Build(_) | Command::Desktop(_) | Command::Mcp { .. } | Command::Replay(_) => {
             return Err(CliError::Arguments("command does not use a session"));
         }
         Command::Write { .. }

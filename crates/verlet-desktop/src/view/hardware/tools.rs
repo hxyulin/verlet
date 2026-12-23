@@ -42,6 +42,7 @@ impl Setup {
                         .child(grow(
                             mono(self.board_image_label()).text_overflow(TextOverflow::Ellipsis),
                         ))
+                        .child(self.build_buttons(cx))
                         .child(
                             quiet("Open ELF…")
                                 .key("board-elf")
@@ -104,7 +105,7 @@ impl Setup {
                     if mock { "   ·   Simulated" } else { "" }
                 ),
                 None if mock => "STM32H723VG   ·   Simulated in memory".into(),
-                None => "Disconnect the probe from any active session first.".into(),
+                None => "Use a free probe or open Board tools from a live tab.".into(),
             }))
             .child(spacer());
         #[cfg(any(feature = "mock", test))]

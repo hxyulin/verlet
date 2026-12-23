@@ -85,7 +85,11 @@ jobs:
       - name: Check the DM-MC02 CAN bench controls
         if: runner.os == 'Linux'
         run: |
-          elf=crates/verlet-embassy/examples/h723-usart/target/thumbv7em-none-eabihf/release/dm-mc02-can
+          cargo run --locked -p verlet-cli -- build --project crates/verlet-embassy/examples/h723-usart --bin dm-mc02-can --features can --release --locked --json > "$RUNNER_TEMP/build.json"
+          elf=$(jq -er .elf "$RUNNER_TEMP/build.json")
+          digest=$(jq -er .sha256 "$RUNNER_TEMP/build.json")
+          cargo run --locked -p verlet-cli -- board flash --chip STM32H723VG --elf "$elf" --sha256 "$digest" --dry-run --json > "$RUNNER_TEMP/plan.json"
+          jq -e --arg digest "$digest" '.status == "planned" and .sha256 == $digest' "$RUNNER_TEMP/plan.json"
           cargo run --locked -p verlet-cli -- --chip STM32H723VG --elf "$elf" capabilities --check --json > "$RUNNER_TEMP/dm-can.json"
           jq -e '
             (map(select(any(.bindings[]; .operation == "write" and .status == "available")) | .id) | sort) == ["bench.run_id", "bench.sweep"] and

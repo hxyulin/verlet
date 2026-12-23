@@ -29,6 +29,9 @@ pub(super) struct Args {
 pub(super) enum Command {
     /// Erase the needed sectors, write --elf, verify it and reset
     Flash {
+        /// Require the exact SHA-256 of the reviewed ELF file
+        #[arg(long)]
+        sha256: Option<String>,
         /// Print the plan without opening a probe
         #[arg(long, conflicts_with_all = ["yes", "halt"])]
         dry_run: bool,
@@ -42,6 +45,9 @@ pub(super) enum Command {
     },
     /// Compare flash with --elf while the firmware keeps running
     Verify {
+        /// Require the exact SHA-256 of the reviewed ELF file
+        #[arg(long)]
+        sha256: Option<String>,
         #[command(flatten)]
         format: Format,
     },
@@ -60,7 +66,7 @@ impl Command {
 
     fn json(&self) -> bool {
         match self {
-            Self::Flash { format, .. } | Self::Verify { format } => format.json,
+            Self::Flash { format, .. } | Self::Verify { format, .. } => format.json,
             Self::Reset(args) | Self::ResetHalt(args) | Self::Run(args) => args.format.json,
         }
     }
@@ -309,31 +315,40 @@ fn execute(
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     let board = Board::new(chip)?;
-    let plan = || {
+    let plan = |expected: &Option<String>| {
         let image = image.ok_or(CliError::Arguments(
             "flash and verify need the firmware image, --elf FILE",
         ))?;
-        Ok::<_, CliError>(board.plan(image)?)
+        let digest = verlet_core::elf::image_digest(image);
+        if let Some(expected) = expected
+            && !expected.eq_ignore_ascii_case(&digest)
+        {
+            return Err(CliError::ImageMismatch(format!(
+                "ELF SHA-256 is {digest}. Review the image again before continuing."
+            )));
+        }
+        Ok::<_, CliError>((board.plan(image)?, digest))
     };
     let (args, action) = match command {
         Command::Flash {
+            sha256,
             dry_run,
             halt,
             confirm,
             format,
         } => {
-            let plan = plan()?;
+            let (plan, digest) = plan(sha256)?;
             if *dry_run {
-                return write_plan(out, &plan, format.json);
+                return write_plan(out, &plan, &digest, format.json);
             }
             route.check()?;
             if !confirm.yes {
-                write_plan(out, &plan, format.json)?;
+                write_plan(out, &plan, &digest, format.json)?;
                 out.flush()?;
                 return Err(unconfirmed(FLASH_IMPACT, route.ends_session(None)?));
             }
             if !format.json {
-                write_plan(out, &plan, false)?;
+                write_plan(out, &plan, &digest, false)?;
                 out.flush()?;
             }
             defer_interrupts()?;
@@ -347,7 +362,7 @@ fn execute(
             bar.finish();
             let change = change?;
             if format.json {
-                let mut row = plan_json(&plan);
+                let mut row = plan_json(&plan, &digest);
                 row["status"] = json!("verified");
                 route.add_result(&mut row, change);
                 writeln!(out, "{row}")?;
@@ -361,14 +376,14 @@ fn execute(
             }
             return Ok(());
         }
-        Command::Verify { format } => {
-            let plan = plan()?;
+        Command::Verify { sha256, format } => {
+            let (plan, digest) = plan(sha256)?;
             let bytes = route.verify(&board, &plan)?;
             if format.json {
                 writeln!(
                     out,
                     "{}",
-                    json!({"chip": board.chip(), "status": "verified", "bytes": bytes})
+                    json!({"chip": board.chip(), "sha256": digest, "status": "verified", "bytes": bytes})
                 )?;
             } else {
                 writeln!(out, "Flash matches all {bytes} bytes of the image")?;
@@ -415,7 +430,7 @@ fn core_json(state: CoreState) -> Json {
     json!({"halted": state.halted, "pc": state.pc.map(|pc| hex(pc.into()))})
 }
 
-fn plan_json(plan: &FlashPlan) -> Json {
+fn plan_json(plan: &FlashPlan, digest: &str) -> Json {
     let segments: Vec<_> = plan
         .segments()
         .map(|r| json!({"address": hex(r.start), "size": r.end - r.start}))
@@ -434,6 +449,7 @@ fn plan_json(plan: &FlashPlan) -> Json {
     };
     json!({
         "chip": plan.chip(),
+        "sha256": digest,
         "status": "planned",
         "segments": segments,
         "erase": sectors,
@@ -446,12 +462,17 @@ fn plan_json(plan: &FlashPlan) -> Json {
     })
 }
 
-fn write_plan(out: &mut impl Write, plan: &FlashPlan, json: bool) -> Result<(), CliError> {
+fn write_plan(
+    out: &mut impl Write,
+    plan: &FlashPlan,
+    digest: &str,
+    json: bool,
+) -> Result<(), CliError> {
     if json {
-        writeln!(out, "{}", plan_json(plan))?;
+        writeln!(out, "{}", plan_json(plan, digest))?;
         return Ok(());
     }
-    writeln!(out, "{}", plan.chip())?;
+    writeln!(out, "{}\n  SHA-256  {digest}", plan.chip())?;
     for range in plan.segments() {
         writeln!(
             out,

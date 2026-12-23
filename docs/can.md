@@ -1,10 +1,9 @@
 # CAN inspection and Verlet over CAN
 
-Two parts of this page exist. A debug probe can read the
-[frames that firmware records in RAM](#frames-recorded-by-firmware). For a
-CAN adapter, [stage 1](#stage-1-status) exists: frame types, a virtual bus, a
-capture ring, the description parser and decoder, and bus recording and
-replay. It needs no hardware and nothing attaches it to a session yet.
+Use a [Damiao USB2FDCAN](#damiao-usb2fdcan) to capture traffic directly,
+or use SWD to inspect [frames that firmware records in RAM](#frames-recorded-by-firmware).
+The [frame model, decoder, ring and recording APIs](#stage-1-status)
+also work with a virtual bus.
 
 Everything else below is a design proposal unless a sentence says it exists.
 The proposal covers two use cases in order.
@@ -34,14 +33,50 @@ all links. Only the second use case needs it. The first can ship on its own.
   example of the trace role. Nothing implements it.
 - `nusb` 0.2.9 is already in `Cargo.lock` through probe-rs.
 - The [`verlet-can`](../crates/verlet-can/src/lib.rs) crate holds frames, a
-  bounded capture ring, a virtual bus and the frame decoder. It opens no
-  adapter and has no transmit path.
+  bounded capture ring, a virtual bus and the frame decoder. It can open
+  the Damiao helper for receive-only captures.
 - [`verlet-recording`](../crates/verlet-recording/src/can.rs) writes and
-  reads one `/verlet/can/<bus>` channel per bus. No CLI command, daemon
-  message or desktop view uses the recordings yet.
+  reads one `/verlet/can/<bus>` channel per bus. Use `verlet can replay` for raw bus files.
 - `verlet-core` and the daemon read the
   [CAN observers of an attached image](#frames-recorded-by-firmware) through
   a debug probe. The desktop, CLI and session MCP adapter share these histories.
+
+## Damiao USB2FDCAN
+
+[Install the SDK helper](../tools/damiao/README.md) on the USB host.
+Connect one single-channel adapter. List its selector and current timing
+before enabling it. Use the exact selector and the rates of your bus.
+
+```sh
+verlet can adapters --json
+verlet can dump "$adapter" --read-only --bitrate 1000000 --duration-ms 5000 \
+  --jsonl --output bus.mcap
+verlet can replay bus.mcap --jsonl
+```
+
+For CAN FD add `--data-bitrate 2000000` if the adapter and bus use a
+2 Mbit/s data phase. Omitting the option requires Classic CAN. The command
+refuses a mismatch and never changes the adapter's saved timing. The
+[remote CLI](guide.md#use-a-remote-probe-over-ssh) runs the same commands
+and stores captures on the USB host.
+
+**The adapter can acknowledge frames and send error flags.** The SDK
+has no confirmed silent mode. Without `--read-only`, the command returns
+`listen_only_unsupported` before opening hardware. Verify the bus rate first.
+The CLI offers no data transmit command.
+
+A capture lasts 1 to 60,000 ms. The default is five seconds. The CLI owns
+the adapter directly for that interval. Other Verlet processes on the host
+cannot open it as the same user. This path does not attach a daemon session.
+Use Ctrl-C to end a local capture early.
+
+JSON Lines starts with bus metadata. Each event carries its sequence and
+host time in microseconds. SDK timestamps have unverified units. The final
+summary separates received frames, echoes, send completions, bus errors,
+backend queue losses and display cursor losses. The SDK supplies no reliable
+device drop counter. A quiet bus yields zero events. Raw MCAP stores the bus
+settings and events. Use the command status to detect an interrupted driver
+or incomplete recording.
 
 ## Frames recorded by firmware
 
@@ -852,7 +887,7 @@ verlet write motor.kp 1.8 --expect 0.5 --session "$node"
 | Stage | Status | Scope | Tests |
 | --- | --- | --- | --- |
 | 1 | [Implemented](#stage-1-status) | `verlet-can`: frame types, virtual bus, description parser, decoder, `CanBatch` recording and replay | Hardware-free. Decode vectors for both byte orders, signed and packed fields. DLC table. Timestamp unwrap across 2^32. Drop accounting at each stage. Replay equals capture byte for byte |
-| 2 | Proposed | Damiao first, then gs_usb and SocketCAN backends, `attach_can`, daemon `Attach`, CLI `can` commands | Scripted SDK callbacks, the [DM-MC02 bench](bench.md), then a simulated gs_usb device and Linux `vcan` |
+| 2 | Direct Damiao capture implemented | Remaining work includes gs_usb and SocketCAN backends, `attach_can`, daemon `Attach`, CLI `can` commands | Scripted SDK callbacks, the [DM-MC02 bench](bench.md), then a simulated gs_usb device and Linux `vcan` |
 | 3 | Proposed | Passive capture on a bench bus | Hardware. Compare against `candump` on the same bus. Prove listen-only: a lone transmitter must report missing ACKs. Open the adapter on macOS and Windows. Count drops at full bus load for 10 minutes |
 | 4 | Proposed | Desktop bus tab, web table, MCP frame tools | Hardware-free on the virtual bus and on replay |
 | 5 | Proposed | Verlet over CAN codec and host multiplexer | Hardware-free. Simulated nodes on the virtual bus: frame loss, reordering, duplicate address, reset during a write, lost reply, budget refusal, lease expiry, two nodes with separate identities |
@@ -876,7 +911,7 @@ cargo test -p verlet-can -p verlet-recording
 **Frames and events.** `Frame` checks its parts at construction and exposes
 them through accessors, so every `Frame` is one a bus can carry. `CanId`
 keeps the width in the value. `BusEvent` and `Body` match the sketch. The
-loss stages are `adapter`, `kernel` and `reader`.
+loss stages are `adapter`, `kernel`, `backend` and `reader`.
 
 **Capture ring.** `Ring` is the bus owner's side. `Ring::ingest` takes one
 adapter `Report`, assigns the sequence, unwraps a 32-bit adapter counter and
@@ -886,8 +921,8 @@ updates the bus totals. `Ring::frames(filter)` returns a `Frames` cursor with
 - A full ring discards its oldest event. A cursor that fell behind receives
   one `reader` loss event. Its sequence is the first skipped sequence and its
   count is the number of ring events skipped, before filtering.
-- `Ring::stats` counts frames, echoes, bus errors and the `adapter` and
-  `kernel` loss reports, with the lost frames where the stage counts them.
+- `Ring::stats` counts frames, echoes, bus errors and the `adapter`,
+  `kernel` and `backend` loss reports, with the lost frames where the stage counts them.
   It never contains a reader's own loss.
 - A filter holds up to 64 `id/mask` patterns with the ID width, a direction
   and a frame format. Loss, state and bus error events always pass.
@@ -946,8 +981,8 @@ the events to a `Decoder` made from the stored or any other description.
   and checks every frame, name and description again. Sequences may skip,
   because a recorder can use a filter.
 - `Recording::open` still requires a watch stream. It reads the buses of a
-  mixed file and rejects a file with buses only as `no Verlet streams`. The
-  CLI, desktop and web viewer therefore open the same files as before.
+  mixed file and rejects a file with buses only as `no Verlet streams`. Use
+  `verlet can replay` for a bus-only recording.
 
 Not in stage 1:
 

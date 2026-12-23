@@ -1,4 +1,5 @@
-//! Shared, bounded reads of a firmware CAN history.
+//! Firmware CAN histories and direct adapter captures.
+mod bus;
 use crate::{CliError, INTERRUPTED};
 use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering, time::Duration};
@@ -10,9 +11,12 @@ use verlet_daemon::{Session, SessionId};
 use verlet_recording::ObserverWriter;
 
 #[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct Args {
-    #[arg(long)]
-    pub session: SessionId,
+    #[command(subcommand)]
+    bus: Option<bus::Action>,
+    #[arg(long, required = true)]
+    session: Option<SessionId>,
     /// Omit to list observers without reading the device
     observer: Option<CapabilityId>,
     /// Read counters only
@@ -124,7 +128,12 @@ pub fn page(id: &CapabilityId, b: &Batch) -> Value {
 }
 
 impl Args {
-    pub fn run(&self, s: &Session, out: &mut impl Write) -> Result<(), CliError> {
+    pub fn run(&self, out: &mut impl Write) -> Result<(), CliError> {
+        if let Some(action) = &self.bus {
+            return action.run(out);
+        }
+        let session = crate::service::open(self.session.expect("required for an observer"))?;
+        let s = &session;
         let structured = self.json || self.jsonl;
         let Some(id) = &self.observer else {
             if structured {

@@ -180,7 +180,7 @@ enum Command {
     Rtt(console::Rtt),
     /// Receive raw serial logs from --serial PORT or a session opened with attach --console
     Console(console::Stream),
-    /// Inspect or record CAN histories of a shared session
+    /// Discover adapters, capture a bus or inspect a firmware CAN history
     Can(can::Args),
     /// Close a session of the shared service for every client
     Detach {
@@ -388,6 +388,7 @@ enum CliError {
     Edit(&'static str, String),
     Rtt(String),
     Console(String),
+    Can(verlet_can::damiao::Error),
     Parameter(Box<verlet_inspect::ParameterReply>),
     Inspection(verlet_inspect::Error),
     Recording(verlet_recording::Error),
@@ -447,6 +448,12 @@ impl CliError {
             Self::Edit(code, _) => code,
             Self::Rtt(_) => "rtt_error",
             Self::Console(_) => "console_error",
+            Self::Can(error) => match error {
+                verlet_can::damiao::Error::ListenOnlyUnsupported => "listen_only_unsupported",
+                verlet_can::damiao::Error::Mismatch => "can_adapter_mismatch",
+                verlet_can::damiao::Error::Busy => "can_adapter_busy",
+                _ => "can_adapter_error",
+            },
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
@@ -472,6 +479,7 @@ impl fmt::Display for CliError {
             Self::Edit(_, message) | Self::Rtt(message) | Self::Console(message) => {
                 f.write_str(message)
             }
+            Self::Can(error) => error.fmt(f),
             Self::Parameter(reply) => f.write_str(&desktop::parameter::describe(&reply.parameter)),
             Self::Inspection(e) => e.fmt(f),
             Self::Recording(error) => error.fmt(f),
@@ -833,7 +841,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         | Command::Watch {
             session: Some(id), ..
         } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
-        Command::Can(args) => service::open(args.session).and_then(|s| args.run(&s, out)),
+        Command::Can(args) => args.run(out),
         Command::Trace(args) => service::open(args.session.expect("checked in dispatch"))
             .and_then(|session| args.run(&session, out)),
         Command::Record(args) => args.start(out),

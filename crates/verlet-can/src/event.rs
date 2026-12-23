@@ -38,12 +38,14 @@ pub enum Stage {
     Adapter,
     /// The operating system's receive queue overflowed.
     Kernel,
+    /// The host driver could not queue a callback.
+    Backend,
     /// This reader fell behind the capture ring. Only that reader sees the
     /// event. Its count is the number of ring events the reader skipped,
     /// before filtering, starting at the event's sequence.
     Reader,
 }
-names!(Stage { Adapter => "adapter", Kernel => "kernel", Reader => "reader" });
+names!(Stage { Adapter => "adapter", Kernel => "kernel", Backend => "backend", Reader => "reader" });
 
 /// The controller's fault confinement state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,7 +155,7 @@ pub struct Report {
     /// The adapter's time, if it has a clock.
     pub adapter: Option<Stamp>,
     /// The frame, loss or state. A backend reports loss at the
-    /// [adapter](Stage::Adapter) or [kernel](Stage::Kernel) stage.
+    /// [adapter](Stage::Adapter), [kernel](Stage::Kernel) or [backend](Stage::Backend) stage.
     pub body: Body,
 }
 

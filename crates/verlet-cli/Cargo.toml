@@ -31,6 +31,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 tokio.workspace = true
 verlet-inspect = { workspace = true, features = ["clap"] }
 verlet-chip.workspace = true
+verlet-can.workspace = true
 verlet-recording.workspace = true
 verlet-daemon.workspace = true
 ctrlc.workspace = true

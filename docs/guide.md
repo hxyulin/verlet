@@ -282,6 +282,10 @@ Omit `--unit` when the unit is unknown.
 
 ## Inspect CAN and CAN FD
 
+For direct USB capture, use [Damiao USB2FDCAN](can.md#damiao-usb2fdcan).
+Run `verlet can adapters` to check the adapter's selector and bitrates.
+Use `verlet can replay bus.mcap` for raw bus recordings.
+
 Attach an ELF with [receive observers](can-observer.md). List them before
 choosing a source. The example reads through the debug probe. It sends
 nothing on the bus.

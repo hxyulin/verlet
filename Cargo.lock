@@ -5273,6 +5273,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "verlet-can",
  "verlet-chip",
  "verlet-core",
  "verlet-daemon",

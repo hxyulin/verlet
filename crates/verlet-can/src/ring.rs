@@ -32,6 +32,8 @@ pub struct Stats {
     pub adapter: Loss,
     /// Receive queue overflows in the operating system.
     pub kernel: Loss,
+    /// Reports lost in the host driver callback queue.
+    pub backend: Loss,
     /// Bus errors that the adapter reported.
     pub bus_errors: u64,
     /// The latest controller state, if the adapter reported one.
@@ -114,6 +116,7 @@ impl Ring {
                 let loss = match stage {
                     Stage::Adapter => Some(&mut stats.adapter),
                     Stage::Kernel => Some(&mut stats.kernel),
+                    Stage::Backend => Some(&mut stats.backend),
                     Stage::Reader => None,
                 };
                 if let Some(loss) = loss {

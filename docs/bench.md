@@ -1,9 +1,9 @@
 # Hardware bench plan
 
-Proposed acceptance tests. The hardware runner, combined DM-MC02 image and
-Damiao backend still need implementation. Start with the DM-MC02, its SWD
-probe and the Damiao adapter on CAN1. The other board and UART cable add
-independent tests. Keep the CAN cable in place throughout the routine suite.
+The [Damiao receiver](can.md#damiao-usb2fdcan) is available. The hardware
+runner and combined DM-MC02 image still need implementation.
+Start with the DM-MC02, its SWD probe and the Damiao adapter on CAN1.
+The other board and UART cable add independent tests. Keep the CAN cable in place throughout the routine suite.
 
 ## Wire once
 
@@ -60,24 +60,12 @@ Use the existing serial backend for UART. Start CAN with the
 Check [firmware compatibility](https://github.com/dmBots/dm-tools/blob/master/USB2CANFD/SDK/UPDATE.md)
 before enabling a channel. Never change adapter firmware as part of a test.
 
-1. Prototype a local helper against a user-supplied SDK. Have it enumerate,
-   read back timing, start and stop one channel, and copy callback data into
-   bounded storage. Keep the SDK's packed C bitfields and library loading
-   outside the portable crates. Confirm redistribution terms before bundling.
-2. Feed reports into the existing [capture ring](can.md#stage-1-status).
-   Separate received frames from transmit echoes, send completions and errors.
-   Preserve ID width, DLC, FD flags and payload. Use host time until adapter
-   timestamp units and reset behavior are measured. Count helper overflow
-   separately. Do not claim a device loss count the SDK cannot supply.
-3. Require explicit [read-only normal mode](can.md#access-modes) for a
-   controller that can ACK. Reject hardware listen-only until proven.
-   Limit test transmission to a separate, finite bench routine. A general
-   transmit API, motor commands and Verlet-over-CAN are outside this pass.
-
-First test the translation without hardware. Replay scripted SDK callbacks
-for both directions, invalid DLC, disconnect, queue overflow and shutdown
-with a callback pending. Verify a slow cursor cannot stall the other reader.
-Save a bus MCAP and compare the decoded events with the input.
+The [helper](../tools/damiao/README.md) verified device selection, firmware
+and timing on Metis with firmware `app v1.0.0.5`. The adapter reported Classic
+CAN at 1 Mbit/s. Capture enabled and disabled the receiver on a quiet bus.
+The callback burst test covers FD, echoes and loss in software. Check the
+direction flag, FD lengths and frame contents against real traffic next.
+Keep transmission in a separate finite bench routine.
 
 The first hardware milestone is a single round trip. Use a DM-only CAN
 fixture before integrating the other tasks. Arm the board over SWD to send

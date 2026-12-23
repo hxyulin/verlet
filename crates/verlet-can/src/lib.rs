@@ -1,4 +1,4 @@
-//! CAN frames and bus captures for Verlet, without hardware.
+//! CAN frames and bus captures for Verlet.
 //!
 //! - [`Frame`] and [`BusEvent`] keep everything an adapter reports.
 //! - [`Ring`] is the bounded capture that one bus owner fills. Each reader
@@ -7,7 +7,7 @@
 //! - [`VirtualBus`] is an in-process bus with a simulated clock.
 //! - [`Description`] and [`Decoder`] turn frames into typed records.
 //!
-//! The crate has no transmit path. Physical adapters are not part of it yet.
+//! The crate has no transmit path. The optional Damiao driver runs out of process.
 //!
 //! ```
 //! use std::num::NonZeroUsize;
@@ -48,6 +48,8 @@
 //! ```
 #![warn(missing_docs)]
 
+#[cfg(not(target_family = "wasm"))]
+pub mod damiao;
 mod decode;
 pub mod description;
 mod event;

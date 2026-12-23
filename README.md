@@ -26,7 +26,10 @@
 ## Quick start
 
 Download the [alpha binaries](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha)
-or install the CLI with one of these commands.
+and run `verlet-desktop` from the ZIP. This checkout also builds
+[desktop downloads](docs/release.md#desktop-downloads) for Linux, Windows and macOS.
+
+To install just the CLI, choose one of these commands.
 
 ```sh
 # Prebuilt CLI from GitHub

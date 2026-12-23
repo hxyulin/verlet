@@ -5,6 +5,38 @@ Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
 
+## Desktop downloads
+
+The next release adds standalone downloads alongside the existing host ZIPs.
+Each desktop build includes the demo and can start its own daemon.
+Check the download against `SHA256SUMS` before opening it.
+
+| Platform | Download | Open Verlet |
+| --- | --- | --- |
+| Linux x86-64 | `.AppImage` | Mark the file executable and launch it. Without FUSE, pass `--appimage-extract-and-run`. |
+| Debian or Ubuntu amd64 | `.deb` | Run `sudo apt install ./verlet-desktop_<version>_amd64.deb` and open Verlet from the application menu. |
+| Windows x86-64 | `.exe` | Run the portable executable directly. |
+| macOS | `.app.zip` | Choose `aarch64` for Apple silicon or `x86_64` for Intel. Unzip and drag Verlet.app into Applications. |
+
+Linux binaries use the Ubuntu 24.04 build environment. Both formats need
+compatible system libraries, a graphical session and a GPU driver.
+The Windows executable is unsigned. The macOS bundle has an ad hoc signature
+and no notarization. Windows and macOS may block downloaded builds.
+
+To package only the desktop on a supported host, use Python 3.11 or newer.
+On Ubuntu install `desktop-file-utils`, `dpkg-dev` and `squashfs-tools`.
+The Linux script downloads the [AppImage runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108)
+and checks its pinned SHA-256 digest before use.
+
+```sh
+cargo build --locked --release -p verlet-desktop --features mock
+python3 .github/scripts/desktop.py
+```
+
+Find the downloads in `target/dist`. If the [site icon](assets/verlet.svg)
+changes, run `uv run .github/scripts/icons.py` and commit the regenerated
+assets in `crates/verlet-desktop/icons`.
+
 ## Rehearse locally
 
 From the repository root, use the pinned Rust toolchain and Python 3.11 or newer.
@@ -14,6 +46,7 @@ From the repository root, use the pinned Rust toolchain and Python 3.11 or newer
 cargo publish --dry-run --locked --workspace
 VERLET_WEB_DIST="$PWD/target/web-dist" cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
 python3 .github/scripts/package.py
+python3 .github/scripts/desktop.py
 ```
 
 Cargo verifies the workspace packages without uploading them. The SDK includes both
@@ -24,8 +57,8 @@ The packaging script writes the native ZIP to `target/dist`. It checks the
 binstall URL and paths, extracts the ZIP, verifies all three versions and
 reads a mock signal. It starts the extracted CLI on an isolated endpoint and
 checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes the tracking demo and both licenses.
-It contains command-line executables, including the native desktop executable.
-The alpha has no signed installer or notarized macOS app bundle.
+The desktop script checks the version inside each download. It also validates
+the Linux launcher and verifies the extracted macOS signature.
 
 ## Run the workflow
 
@@ -39,7 +72,7 @@ dry-run artifacts. Protect the `github-release` and `crates-io` environments
 with required reviewers and tag restrictions. Select the matching existing
 tag, such as `v0.1.0-alpha`, when dispatching either publication mode.
 
-- **github** creates a GitHub prerelease with the four archives and
+- **github** creates a GitHub prerelease with four host ZIPs, five desktop downloads and
   `SHA256SUMS`. It requires a fresh release tag and uses the workflow token.
 - **crates-io** publishes only the firmware SDK. Set `CARGO_REGISTRY_TOKEN`
   in the `crates-io` environment with permission to publish that crate.

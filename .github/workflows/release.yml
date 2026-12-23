@@ -83,10 +83,17 @@ jobs:
           VERLET_WEB_DIST: ${{ github.workspace }}/target/web-dist
         run: cargo build --release --locked -p verlet-cli -p verlet-daemon -p verlet-desktop --features mock --bins
       - run: python .github/scripts/package.py
+      - name: Install Linux desktop packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils dpkg-dev squashfs-tools
+      - name: Package and check the desktop app
+        run: python .github/scripts/desktop.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-${{ matrix.os }}
-          path: target/dist/*.zip
+          path: target/dist/
           if-no-files-found: error
           compression-level: 0
 
@@ -105,7 +112,12 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
             test -s "verlet-${TAG#v}-$target.zip"
           done
-          sha256sum verlet-*.zip > SHA256SUMS
+          version=${TAG#v}
+          sha256sum verlet-*.zip \
+            "Verlet-$version-Linux-x86_64.AppImage" "verlet-desktop_${version}_amd64.deb" \
+            "Verlet-$version-Windows-x86_64.exe" \
+            "Verlet-$version-macOS-aarch64.app.zip" "Verlet-$version-macOS-x86_64.app.zip" \
+            > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,7 +142,8 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "Verlet $TAG" --generate-notes verlet-*.zip SHA256SUMS
+            --title "Verlet $TAG" --generate-notes \
+            verlet-*.zip Verlet-*.app.zip Verlet-*.AppImage verlet-desktop_*.deb Verlet-*.exe SHA256SUMS
 
   sdk:
     if: inputs.mode == 'crates-io'

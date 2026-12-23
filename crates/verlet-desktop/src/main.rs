@@ -1,4 +1,6 @@
 //! Native desktop client. No hardware is opened by the demo.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod acquire;
 mod actions;
 mod analysis;
@@ -601,6 +603,24 @@ impl Desk {
     }
 }
 
+fn window_options() -> WindowOptions {
+    use rxui::host::winit::window::{Icon, Window};
+    let pixels: &[u8; 64 * 64 * 4] = include_bytes!("../icons/verlet.rgba");
+    let icon = Icon::from_rgba(pixels.to_vec(), 64, 64).expect("valid Verlet window icon");
+    let attrs = Window::default_attributes().with_window_icon(Some(icon));
+    // Match the desktop entry on Wayland and the WM_CLASS on X11.
+    #[cfg(target_os = "linux")]
+    let attrs = {
+        use rxui::host::winit::platform::wayland::WindowAttributesExtWayland;
+        attrs.with_name("verlet-desktop", "verlet-desktop")
+    };
+    WindowOptions::new()
+        .native_attributes(attrs)
+        .title("Verlet")
+        .size(1180., 780.)
+        .min_size(960., 660.)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let arg = args.next();
@@ -694,13 +714,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 root.update(cx, |app, cx| app.open_path(path, cx));
             }
             *model.borrow_mut() = Some(root.clone());
-            cx.open_window(
-                WindowOptions::new()
-                    .title("Verlet")
-                    .size(1180., 780.)
-                    .min_size(960., 660.),
-                root,
-            )?;
+            cx.open_window(window_options(), root)?;
             Ok(())
         });
     drop(model);

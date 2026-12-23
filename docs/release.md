@@ -10,7 +10,7 @@ to reduce USB round trips on CMSIS-DAP probes.
 The next release adds standalone downloads alongside the existing host ZIPs.
 Each desktop build includes the demo and can start its own daemon.
 The macOS and Windows apps can [install the matching CLI](desktop-cli.md).
-Check the download against `SHA256SUMS` before opening it.
+[Verify the download](#verify-a-download) before opening it.
 
 | Platform | Download | Open Verlet |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ Check the download against `SHA256SUMS` before opening it.
 
 Linux binaries use the Ubuntu 24.04 build environment. Both formats need
 compatible system libraries, a graphical session and a GPU driver.
-The Windows executable is unsigned. The macOS bundle has an ad hoc signature
+The Windows executable has no Authenticode signature. The macOS bundle has an ad hoc signature
 and no notarization. Windows and macOS may block downloaded builds.
 
 To build the packages, follow the [local rehearsal](#rehearse-locally).
@@ -66,22 +66,68 @@ SHA-256 digest of the decompressed CLI with the release executable.
 
 Use **Actions → Alpha release**. The default **dry-run** mode builds and
 tests packages, uploads workflow artifacts and verifies the checksums.
+It rehearses signing with a disposable key and discards the test signature.
 It requires no publication credentials. The matrix covers Linux x86-64,
 Windows x86-64 and both Apple silicon and Intel macOS.
 
 For a release, check that normal CI passes on the commit and review the
-dry-run artifacts. Protect the `github-release` and `crates-io` environments
-with required reviewers and tag restrictions. Select the matching existing
-tag, such as `v0.1.0-alpha`, when dispatching either publication mode.
+dry-run artifacts. Select the matching existing tag when dispatching
+either publication mode.
 
-- **github** creates a GitHub prerelease with four host ZIPs, five desktop downloads and
-  `SHA256SUMS`. It requires a fresh release tag and uses the workflow token.
+- **github** creates an immutable prerelease with four host ZIPs, five desktop
+  downloads, `SHA256SUMS` and its detached Ed25519 signature, `SHA256SUMS.sig`.
+  GitHub locks the tag and assets when the draft is published.
 - **crates-io** publishes only the firmware SDK. Set `CARGO_REGISTRY_TOKEN`
   in the `crates-io` environment with permission to publish that crate.
   Check the exact version before approval. Each version can be published once.
 
 Each mode rebuilds from the selected ref. Publication requires the tag to
 match the workspace alpha version. Use a new version and tag for corrections.
+
+## Release signing
+
+The `github-release` environment accepts only `v*` tags and requires
+`@hxyulin` to approve each deployment. Administrators cannot bypass review.
+Before approving, check the tagged commit, workflow, signing script and
+public key. A workflow running from the tag can read the environment secret
+after approval.
+
+Only the signing step receives `VERLET_RELEASE_SIGNING_KEY`, an Ed25519
+private key in PEM format. It signs the exact bytes of `SHA256SUMS`.
+The job verifies the signature against the [public key](../release-key.pem)
+before it creates the release. The secret never goes into the desktop app,
+build jobs or release assets.
+
+GitHub does not provide a way to read the stored key back. If the secret is
+lost or compromised, suspend signing, generate a new key pair and replace
+the environment secret and public key together. Publish the new fingerprint
+through a trusted channel. Keep the old public key for older releases.
+
+## Verify a download
+
+The original `v0.1.0-alpha` predates signing and immutability. It has checksums
+only. For subsequent signed releases, put the download, `SHA256SUMS` and
+`SHA256SUMS.sig` in one directory. Use `release-key.pem` from a checkout
+you trust. Keep a copy separate from the files you download.
+
+The first signing key's SHA-256 fingerprint (DER public key) is
+`5312cedde9b7d8d8ae96af0b326f75c8cd5a2a816ec072b96f5fcddce032743b`.
+Check it with `openssl pkey -pubin -in release-key.pem -outform DER | openssl dgst -sha256`.
+
+With OpenSSL 3 or later, verify the manifest before checking a file against it.
+Replace the key path with the path to your trusted copy.
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey /path/to/release-key.pem \
+  -in SHA256SUMS -sigfile SHA256SUMS.sig
+```
+
+Continue only if OpenSSL reports `Signature Verified Successfully`. On Linux
+or macOS, run `shasum -a 256 --check --ignore-missing SHA256SUMS` and require
+an `OK` line for the exact file you downloaded. On Windows, compare the
+result of `Get-FileHash -Algorithm SHA256 .\<filename>` with its entry.
+The desktop update checker opens the release page. It leaves these checks
+to the person installing the download.
 
 ## Publish the complete crate set
 
@@ -111,8 +157,8 @@ publishing the whole workspace.
 ## Install after publication
 
 Download the ZIP matching your Rust host triple from the
-[release page](https://github.com/hxyulin/verlet/releases), verify the
-archive against `SHA256SUMS` and extract it. Run `verlet-desktop tracking.verlet.toml`
+[release page](https://github.com/hxyulin/verlet/releases),
+[verify the archive](#verify-a-download) and extract it. Run `verlet-desktop tracking.verlet.toml`
 from that directory to open the demo.
 
 Install one copy of the CLI. Both `verlet` and `verlet-cli` install `verlet`.

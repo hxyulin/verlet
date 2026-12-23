@@ -106,28 +106,46 @@ jobs:
     needs: [preflight, binaries]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: host-*
           merge-multiple: true
+          path: dist
       - name: Check the complete target matrix
+        working-directory: dist
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
         run: |
-          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
-            test -s "verlet-${TAG#v}-$target.zip"
-          done
           version=${TAG#v}
-          sha256sum verlet-*.zip \
-            "Verlet-$version-Linux-x86_64.AppImage" "verlet-desktop_${version}_amd64.deb" \
-            "Verlet-$version-Windows-x86_64.exe" \
-            "Verlet-$version-macOS-aarch64.app.zip" "Verlet-$version-macOS-x86_64.app.zip" \
-            > SHA256SUMS
+          assets=()
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
+            assets+=("verlet-$version-$target.zip")
+          done
+          assets+=(
+            "Verlet-$version-Linux-x86_64.AppImage" "verlet-desktop_${version}_amd64.deb"
+            "Verlet-$version-Windows-x86_64.exe"
+            "Verlet-$version-macOS-aarch64.app.zip" "Verlet-$version-macOS-x86_64.app.zip"
+          )
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
+      - name: Rehearse signing with a disposable key
+        working-directory: dist
+        shell: bash
+        run: |
+          key=$(openssl genpkey -algorithm ED25519)
+          printf '%s\n' "$key" | openssl pkey -pubout -out test-key.pem
+          printf '%s\n' "$key" | sh ../.github/scripts/sign-release.sh test-key.pem
+          rm test-key.pem SHA256SUMS.sig
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksums
-          path: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
 
   prerelease:
     if: inputs.mode == 'github'
@@ -137,18 +155,41 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: host-*
           merge-multiple: true
-      - run: sha256sum --check SHA256SUMS
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums
+          path: dist
+      - run: sha256sum --check --strict SHA256SUMS
+        working-directory: dist
+      - name: Sign and verify the release checksums
+        working-directory: dist
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.VERLET_RELEASE_SIGNING_KEY }}
+        run: |
+          test -n "$SIGNING_KEY"
+          printf '%s\n' "$SIGNING_KEY" | sh ../.github/scripts/sign-release.sh ../release-key.pem
       - name: Create the GitHub prerelease
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
         run: |
+          assets=()
+          while read -r _ file; do assets+=("$file"); done < SHA256SUMS
+          test "${#assets[@]}" -eq 9
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "Verlet $TAG" --generate-notes \
-            verlet-*.zip Verlet-*.app.zip Verlet-*.AppImage verlet-desktop_*.deb Verlet-*.exe SHA256SUMS
+            "${assets[@]}" SHA256SUMS SHA256SUMS.sig
 
   sdk:
     if: inputs.mode == 'crates-io'

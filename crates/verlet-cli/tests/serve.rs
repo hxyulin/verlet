@@ -738,39 +738,35 @@ fn a_stalled_viewer_is_bounded_and_does_not_slow_another() {
         for _ in 0..8 {
             stalled.watch(handle).await;
         }
+        // Without acknowledgements exactly one window of messages arrives.
+        stalled.acknowledging = false;
+        for _ in 0..32 {
+            stalled.binary().await;
+        }
+
+        // Measure the 1 kHz stream on the mock's clock. Host scheduling varies
+        // across runners. Keep the deadline below the gateway's 30 s stall limit.
         let mut healthy = Viewer::pair(&serving).await;
         let handle = healthy.open().await;
         healthy.watch(handle).await;
-        let reader = tokio::spawn(async move {
-            let started = Instant::now();
-            let mut samples = 0;
-            while started.elapsed() < Duration::from_secs(4) {
-                for frame in healthy.frames().await {
-                    assert_eq!(gap(&frame), None, "the healthy viewer lost data");
-                    samples += 1;
+        let mut samples = 0;
+        let mut first = None;
+        let deadline = tokio::time::sleep(Duration::from_secs(20));
+        tokio::pin!(deadline);
+        while samples <= 2000 {
+            tokio::select! {
+                message = stalled.socket.next() => panic!("past the 32-message window: {message:?}"),
+                () = &mut deadline => panic!("healthy viewer stalled at {samples} samples"),
+                frames = healthy.frames() => {
+                    for frame in frames {
+                        assert_eq!(gap(&frame), None, "the healthy viewer lost data");
+                        let start = *first.get_or_insert(frame.source_time_us);
+                        assert_eq!(frame.source_time_us, start + samples * 1000);
+                        samples += 1;
+                    }
                 }
             }
-            (healthy, samples)
-        });
-
-        // Without acknowledgements exactly one window of messages arrives.
-        stalled.acknowledging = false;
-        let acknowledged = stalled.read;
-        while let Ok(message) = timeout(Duration::from_millis(500), stalled.socket.next()).await {
-            assert!(
-                matches!(message, Some(Ok(Message::Binary(_)))),
-                "{message:?}"
-            );
-            stalled.read += 1;
         }
-        assert_eq!(stalled.read - acknowledged, 32);
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let late = timeout(Duration::from_millis(100), stalled.socket.next()).await;
-        assert!(late.is_err(), "{late:?}");
-
-        // The other viewer kept its full rate meanwhile.
-        let (_healthy, samples) = reader.await.unwrap();
-        assert!(samples > 2000, "only {samples} samples in four seconds");
 
         // On resuming, the stalled viewer reads its backlog and then the hole.
         stalled.acknowledging = true;

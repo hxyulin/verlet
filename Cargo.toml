@@ -34,7 +34,7 @@ verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha" 
 verlet-trace = { path = "crates/verlet-trace", version = "=0.1.0-alpha" }
 verlet-wire = { path = "crates/verlet-wire", version = "=0.1.0-alpha" }
 
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
 prost = "0.14"

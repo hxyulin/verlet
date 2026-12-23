@@ -12,7 +12,16 @@ use crate::{Receive, Runtime, SessionId, Unit, mock_profile};
 
 const CHIP: &str = "STM32H723VG";
 const WAIT: Duration = Duration::from_secs(5);
-const PROFILE: &str = include_str!("../../../../../docs/examples/mock/h723.toml");
+const PROFILE: &str = r#"
+[target]
+id = "h723"
+chip = "STM32H723VG"
+
+[[signals]]
+id = "speed"
+type = "f32"
+source = { constant = 2.5 }
+"#;
 
 fn selector(name: &str) -> ProbeSelector {
     format!("0000:0000:live-{name}").parse().unwrap()
@@ -140,13 +149,7 @@ fn exercise(session: &Session) {
 fn a_profile_session_has_one_lasting_board_and_keeps_its_signals() {
     let runtime = Runtime::new();
     let session = runtime.client().open(profile(&runtime)).unwrap();
-    let watched = session
-        .capabilities()
-        .find(|c| c.signature(crate::Operation::Subscribe).is_some())
-        .unwrap()
-        .id
-        .clone();
-    let mut watch = session.watch(&watched, 100).unwrap();
+    let mut watch = session.watch(&"speed".parse().unwrap(), 100).unwrap();
     exercise(&session);
     assert!(matches!(watch.recv_timeout(WAIT), Ok(Receive::Event(_))));
     let board = session.board().unwrap();

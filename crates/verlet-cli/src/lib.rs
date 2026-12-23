@@ -78,7 +78,10 @@ impl Cli {
     }
 }
 
+// Eagerly building every argument alongside the desktop subcommands overflows
+// the Windows main thread's 1 MiB stack in debug builds.
 #[derive(Debug, Subcommand)]
+#[command(defer = true)]
 enum Command {
     /// Inspect and control tabs on a shared desktop
     #[command(subcommand)]
@@ -1261,6 +1264,18 @@ mod tests {
     use verlet_core::{
         Descriptor, Length, Limits, MockSignal, Operation, ScalarType, SourceError, Unit, Value,
     };
+
+    #[test]
+    fn command_tree_fits_the_windows_main_stack() {
+        use clap::CommandFactory;
+
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| Cli::command().debug_assert())
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     fn execute(signal: MockSignal, args: &[&str]) -> (ExitCode, Vec<Json>, Vec<Json>) {
         let mut target = MockTarget::new("bench".parse().unwrap());

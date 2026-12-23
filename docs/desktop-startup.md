@@ -66,7 +66,7 @@ device choices and chart layouts in the workspace.
 | General | Language | System, falling back to English. Offer only complete translations. Hide the picker while English is the only choice. |
 | General | Appearance | System. Keep Light, Dark and High contrast. Follow OS changes only in System mode. |
 | General | Remember recent files | On. Turning this off clears stored paths. Offer Clear recent files separately. |
-| Updates | Update checks | Notify. Off disables scheduled checks. Show the current version and Check for updates. |
+| Updates | Update checks | Notify. Off disables scheduled checks. Standalone builds offer Auto download. |
 | Tools | Command line | Reuse install, status and removal where the bundled CLI supports them. |
 | Advanced | Manual RTT addresses | Off. When enabled, show manual entry only in expanded options if the ELF has no RTT symbol. |
 | Advanced | Experimental views | Off. Show individual switches for features present in the build, starting with the model viewer. |
@@ -81,8 +81,8 @@ Test long translations and missing keys before exposing a second language.
 
 ## Automatic installation proposal
 
-**Status**. [Notify and Off](desktop-cli.md#check-for-updates) ship in the
-development build. Downloads and installation are still manual.
+The development build supports [verified downloads](desktop-cli.md#check-for-updates).
+Installation remains manual. The following design covers the next step.
 
 Keep **Notify** as the default when upgrading. Preserve the existing Off
 choice. Offer **Auto download** only for formats with verified staging.

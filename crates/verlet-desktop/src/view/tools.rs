@@ -58,14 +58,19 @@ impl Tools {
     pub(super) fn check(&mut self, cx: &mut Context<'_, Desk>) {
         self.page = Some(Page::Checking);
         self.message = None;
-        self.task = Some(cx.spawn_blocking(updates::check, |app, result, _| {
-            let tools = &mut app.dashboard.tools;
-            tools.task = None;
+        self.task = Some(cx.spawn_blocking(updates::check, |app, result, cx| {
+            app.dashboard.tools.task = None;
             let result = result.map_err(|e| e.to_string()).flatten();
             if let Ok(v) = &result {
-                app.prefs.checked(v.as_ref());
+                app.update_check = None;
+                app.checked_release(v.as_ref(), cx);
+                if v.is_some() && app.prefs.policy() == crate::preferences::Policy::AutoDownload {
+                    // Reveal the progress and cancellation controls in Settings.
+                    app.dashboard.tools.page = None;
+                    return;
+                }
             }
-            tools.page = Some(Page::Updates(result));
+            app.dashboard.tools.page = Some(Page::Updates(result));
         }));
     }
 

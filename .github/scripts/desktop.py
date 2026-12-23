@@ -79,6 +79,25 @@ def macos(tmp, version, arch):
     )
     if not any(json.loads(row)["kind"] == "sample" for row in rows.splitlines()):
         raise ValueError("Missing demo sample from the linked CLI")
+    image = DIST / f"Verlet-{version}-macOS-{arch}.dmg"
+    source = tmp / "image"
+    source.mkdir()
+    run("ditto", app, source / "Verlet.app")
+    (source / "Applications").symlink_to("/Applications")
+    run("hdiutil", "create", "-ov", "-volname", "Verlet", "-format", "UDZO",
+        "-fs", "HFS+", "-srcfolder", source, image)
+    run("hdiutil", "verify", image)
+    mount = tmp / "mounted"
+    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
+    try:
+        if (mount / "Applications").readlink() != Path("/Applications"):
+            raise ValueError("Missing Applications shortcut in disk image")
+        bundled = mount / "Verlet.app"
+        run("codesign", "--verify", "--strict", bundled)
+        run("codesign", "--verify", "--strict", bundled / "Contents/Helpers/verlet")
+        check(bundled / "Contents/MacOS/Verlet", version)
+    finally:
+        run("hdiutil", "detach", mount)
 
 
 def windows(version):

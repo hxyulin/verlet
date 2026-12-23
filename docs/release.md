@@ -18,7 +18,7 @@ The macOS and Windows apps can [install the matching CLI](desktop-cli.md).
 | Linux x86-64 | `.AppImage` | Mark the file executable and launch it. Without FUSE, pass `--appimage-extract-and-run`. |
 | Debian or Ubuntu amd64 | `.deb` | Run `sudo apt install ./verlet-desktop_<version>_amd64.deb` and open Verlet from the application menu. |
 | Windows x86-64 | `.exe` | Run the portable executable directly. |
-| macOS | `.app.zip` | Choose `aarch64` for Apple silicon or `x86_64` for Intel. Unzip and drag Verlet.app into Applications. |
+| macOS | `.dmg` or `.app.zip` | Choose `aarch64` for Apple silicon or `x86_64` for Intel. Open the disk image, drag Verlet.app onto Applications and eject the image. The ZIP contains the same app. |
 
 Linux binaries use the Ubuntu 24.04 build environment. Both formats need
 compatible system libraries, a graphical session and a GPU driver.
@@ -68,8 +68,9 @@ VERLET_WEB_DIST="$PWD/target/web-dist" cargo build --release --locked -p verlet-
 python3 .github/scripts/package.py
 # On Windows (Git Bash), embed the CLI after creating the host ZIP.
 if [ "$OSTYPE" = msys ]; then
-  VERLET_BUNDLED_CLI="$(pwd -W)/target/release/verlet.exe" cargo build --release --locked -p verlet-desktop --features mock --bin verlet-desktop
+  export VERLET_BUNDLED_CLI="$(pwd -W)/target/release/verlet.exe"
 fi
+VERLET_DESKTOP_PACKAGE=standalone cargo build --release --locked -p verlet-desktop --features mock --bin verlet-desktop
 python3 .github/scripts/desktop.py
 ```
 
@@ -83,7 +84,8 @@ reads a mock signal. It starts the extracted CLI on an isolated endpoint and
 checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes the tracking demo and both licenses.
 The desktop script checks the version inside each download. It also validates
 the Linux launcher, verifies both macOS signatures and watches a demo signal
-through a temporary link to the bundled helper. On Windows it compares the
+through a temporary link to the bundled helper. It verifies the DMG, mounts
+it read-only and checks the Applications shortcut and both executables. On Windows it compares the
 SHA-256 digest of the decompressed CLI with the release executable.
 
 ## Run the workflow
@@ -98,7 +100,7 @@ For a release, check that normal CI passes on the commit and review the
 dry-run artifacts. Select the matching existing tag when dispatching
 either publication mode.
 
-- **github** creates an immutable prerelease with four host ZIPs, five desktop
+- **github** creates an immutable prerelease with four host ZIPs, seven desktop
   downloads, `SHA256SUMS` and its detached Ed25519 signature, `SHA256SUMS.sig`.
   GitHub locks the tag and assets when the draft is published.
 - **crates-io** publishes `verlet-firmware-macros` and `verlet-firmware` in
@@ -121,7 +123,9 @@ Only the signing step receives `VERLET_RELEASE_SIGNING_KEY`, an Ed25519
 private key in PEM format. It signs the exact bytes of `SHA256SUMS`.
 The job verifies the signature against the [public key](../release-key.pem)
 before it creates the release. The secret never goes into the desktop app,
-build jobs or release assets.
+build jobs or release assets. The workflow checks that the public key
+in `crates/verlet-desktop/release-key.pem` matches the repository key.
+Update both copies together when rotating the key.
 
 GitHub does not provide a way to read the stored key back. If the secret is
 lost or compromised, suspend signing, generate a new key pair and replace
@@ -151,8 +155,8 @@ Continue only if OpenSSL reports `Signature Verified Successfully`. On Linux
 or macOS, run `shasum -a 256 --check --ignore-missing SHA256SUMS` and require
 an `OK` line for the exact file you downloaded. On Windows, compare the
 result of `Get-FileHash -Algorithm SHA256 .\<filename>` with its entry.
-The desktop update checker opens the release page. It leaves these checks
-to the person installing the download.
+[Auto download](desktop-cli.md#check-for-updates) performs both checks
+before it offers the file. Verify files downloaded in a browser yourself.
 
 ## Publish the complete crate set
 

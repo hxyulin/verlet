@@ -363,10 +363,37 @@ mod tests {
             })
         });
         assert!(ui.element("open-releases").unwrap().is_some());
+        if crate::updates::Package::current().is_some() {
+            // Test preferences have no backing path, so no network job can start.
+            assert!(ui.click("update-Auto download").unwrap());
+            assert_eq!(
+                ui.read(|d| d.prefs.policy()),
+                crate::preferences::Policy::AutoDownload
+            );
+            ui.runtime().update(|cx| {
+                root.update(cx, |app, _| {
+                    app.download = crate::updates::Download::Failed(
+                        "The release signature is invalid.".into(),
+                    );
+                })
+            });
+            frame(&mut ui, "download-error", size);
+            assert!(ui.element("retry-update").unwrap().is_some());
+            ui.runtime().update(|cx| {
+                root.update(cx, |app, _| {
+                    app.download = crate::updates::Download::Ready("Verlet.dmg".into());
+                })
+            });
+            frame(&mut ui, "download-ready", size);
+            assert!(ui.element("reveal-update").unwrap().is_some());
+        }
         assert!(ui.click("update-Off").unwrap());
+        assert!(ui.element("reveal-update").unwrap().is_none());
         assert!(ui.element("open-releases").unwrap().is_none());
         assert!(ui.click("manual-rtt").unwrap());
-        assert!(ui.read(|d| d.prefs.manual_rtt && !d.prefs.notify));
+        assert!(
+            ui.read(|d| d.prefs.manual_rtt && d.prefs.policy() == crate::preferences::Policy::Off)
+        );
         crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
         assert!(ui.element("dashboard").unwrap().is_none());
         assert!(ui.click("welcome-demo").unwrap());

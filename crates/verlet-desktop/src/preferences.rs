@@ -1,5 +1,8 @@
 //! User-local desktop state. A workspace cannot change these choices.
-use crate::Desk;
+use crate::{
+    Desk,
+    updates::{Package, Source},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -41,6 +44,29 @@ pub struct Recent {
     pub kind: Kind,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Policy {
+    Off,
+    #[default]
+    Notify,
+    AutoDownload,
+}
+
+// Earlier desktop.json files stored a boolean named "notify".
+fn read_policy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Policy, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Legacy(bool),
+        Current(Policy),
+    }
+    Saved::deserialize(d).map(|p| match p {
+        Saved::Legacy(false) => Policy::Off,
+        Saved::Legacy(true) => Policy::Notify,
+        Saved::Current(policy) => policy,
+    })
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -50,7 +76,8 @@ pub struct Preferences {
     pub guided: bool,
     pub remember: bool,
     pub recent: Vec<Recent>,
-    pub notify: bool,
+    #[serde(alias = "notify", deserialize_with = "read_policy")]
+    updates: Policy,
     checked: Option<u64>,
     available: Option<String>,
     #[serde(skip)]
@@ -68,7 +95,7 @@ impl Default for Preferences {
             guided: false,
             remember: true,
             recent: Vec::new(),
-            notify: true,
+            updates: Policy::Notify,
             checked: None,
             available: None,
             path: None,
@@ -178,8 +205,20 @@ impl Preferences {
         self.save();
     }
 
+    pub fn policy(&self) -> Policy {
+        if self.updates == Policy::AutoDownload && Package::current().is_none() {
+            Policy::Notify
+        } else {
+            self.updates
+        }
+    }
+
+    pub fn update_folder(&self) -> Option<PathBuf> {
+        Some(self.path.as_ref()?.parent()?.join("updates"))
+    }
+
     fn due(&self, time: u64) -> bool {
-        self.notify
+        self.updates != Policy::Off
             && self.guided
             && self.error.is_none()
             && self
@@ -197,7 +236,7 @@ impl Preferences {
         let version = self.available.as_deref()?;
         let offered = semver::Version::parse(version).ok()?;
         let current = semver::Version::parse(crate::updates::CURRENT).ok()?;
-        (self.notify
+        (self.updates != Policy::Off
             && offered.cmp_precedence(&current).is_gt()
             && (!current.pre.is_empty() || offered.pre.is_empty()))
         .then_some(version)
@@ -217,8 +256,21 @@ impl Desk {
         self.prefs.skip();
     }
 
+    pub fn set_policy(&mut self, policy: Policy, cx: &mut rxui::Context<'_, Self>) {
+        if self.prefs.policy() == policy {
+            return;
+        }
+        self.prefs.updates = policy;
+        self.prefs.save();
+        if policy == Policy::Off {
+            self.update_check = None;
+        }
+        self.stage_release(Source::GitHub, cx);
+    }
+
     pub fn startup_check(&mut self, cx: &mut rxui::Context<'_, Self>) {
         if !self.prefs.due(now()) {
+            self.stage_release(Source::Cache, cx);
             return;
         }
         self.prefs.checked = Some(now());
@@ -226,12 +278,14 @@ impl Desk {
         if self.prefs.error.is_some() {
             return;
         }
-        self.update_check = Some(cx.spawn_blocking(crate::updates::check, |app, result, _| {
+        self.update_check = Some(cx.spawn_blocking(crate::updates::check, |app, result, cx| {
             app.update_check = None;
-            if app.prefs.notify
+            if app.prefs.policy() != Policy::Off
                 && let Ok(Ok(version)) = result
             {
-                app.prefs.checked(version.as_ref());
+                app.checked_release(version.as_ref(), cx);
+            } else {
+                app.stage_release(Source::Cache, cx);
             }
         }));
     }
@@ -279,6 +333,26 @@ mod tests {
     }
 
     #[test]
+    fn preserve_old_settings_and_require_explicit_downloads() {
+        assert_eq!(Preferences::default().updates, Policy::Notify);
+        for (json, expected) in [
+            (r#"{"notify":false}"#, Policy::Off),
+            (r#"{"notify":true}"#, Policy::Notify),
+            (r#"{"updates":"AutoDownload"}"#, Policy::AutoDownload),
+        ] {
+            let prefs: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.updates, expected);
+            let saved = serde_json::to_vec(&prefs).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Preferences>(&saved)
+                    .unwrap()
+                    .updates,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn notify_only_after_onboarding_and_once_a_day() {
         let mut p = Preferences::default();
         assert!(!p.due(1));
@@ -287,7 +361,7 @@ mod tests {
         p.checked = Some(10);
         assert!(!p.due(86409));
         assert!(p.due(86410));
-        p.notify = false;
+        p.updates = Policy::Off;
         assert!(!p.due(86410));
     }
 }

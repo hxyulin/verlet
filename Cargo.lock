@@ -5422,9 +5422,11 @@ name = "verlet-desktop"
 version = "0.1.0-alpha.2"
 dependencies = [
  "critical-section",
+ "data-encoding",
  "flate2",
  "indexmap",
  "pollster 0.4.0",
+ "ring",
  "rxui",
  "semver",
  "serde",

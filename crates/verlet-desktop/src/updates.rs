@@ -1,7 +1,81 @@
-//! Read-only release discovery. Only open links we construct ourselves.
+//! Release discovery and opt-in staging. Only use URLs we construct ourselves.
+mod download;
+use crate::{Desk, preferences::Policy};
+use download::Progress;
+pub use download::{Package, Source};
 use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
+
+#[derive(Default)]
+pub enum Download {
+    #[default]
+    Idle,
+    Running {
+        progress: Arc<Progress>,
+        _task: rxui::Task,
+    },
+    Ready(PathBuf),
+    Failed(String),
+}
+
+impl Download {
+    pub fn cancel(&mut self) {
+        if let Self::Running { progress, .. } = self {
+            progress.cancelled.store(true, Relaxed);
+        }
+        *self = Self::Idle;
+    }
+}
+
+impl Desk {
+    pub fn checked_release(&mut self, version: Option<&Version>, cx: &mut rxui::Context<'_, Self>) {
+        let unchanged = self
+            .prefs
+            .update()
+            .and_then(|v| Version::parse(v).ok())
+            .as_ref()
+            == version;
+        self.prefs.checked(version);
+        if unchanged && matches!(self.download, Download::Running { .. }) {
+            return;
+        }
+        self.stage_release(Source::GitHub, cx);
+    }
+
+    pub fn stage_release(&mut self, source: Source, cx: &mut rxui::Context<'_, Self>) {
+        self.download.cancel();
+        if self.prefs.policy() != Policy::AutoDownload {
+            return;
+        }
+        let (Some(package), Some(version), Some(folder)) = (
+            Package::current(),
+            self.prefs.update().and_then(|v| Version::parse(v).ok()),
+            self.prefs.update_folder(),
+        ) else {
+            return;
+        };
+        let progress = Arc::new(Progress::default());
+        let worker = progress.clone();
+        let task = cx.spawn_blocking(
+            move || download::download(&folder, package, &version, source, &worker),
+            |app, result, _| {
+                app.download = match result.map_err(|e| e.to_string()).flatten() {
+                    Ok(file) => Download::Ready(file),
+                    Err(message) => Download::Failed(message),
+                };
+            },
+        );
+        self.download = Download::Running {
+            progress,
+            _task: task,
+        };
+    }
+}
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES: &str = "https://github.com/hxyulin/verlet/releases";

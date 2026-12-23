@@ -27,6 +27,7 @@ The rest of this guide covers the development build. The first alpha opens a
 live demo automatically. In a newer build, choose **Try demo** on Home.
 [Standalone desktop packages](release.md#desktop-downloads), Settings and
 the [in-app CLI installer](desktop-cli.md) are coming in the next alpha.
+On macOS, the next alpha will also include a DMG with an Applications shortcut.
 
 ## Test the CLI without a board
 

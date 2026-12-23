@@ -57,12 +57,25 @@ it added. The desktop app and workspace files stay in place.
 The default **Notify** setting checks GitHub on launch after you skip
 the guide or open a tab, at most once a day. A new version appears beside
 the Settings gear. Select the version, then **View release** in Settings to see what changed.
-**Off** stops automatic checks. Neither option downloads
-or installs packages.
+**Off** stops automatic checks. Neither option downloads packages.
+
+Choose **Auto download** in a standalone macOS app, Windows portable app
+or Linux AppImage to fetch a DMG, EXE or AppImage in the background.
+Verlet checks the [release signature](release.md#release-signing) and
+the package checksum before offering **Show file**. Open Settings to
+see progress, cancel a download or retry a failure. Switching back to
+Notify or Off cancels a pending download. Previously verified files stay
+in the local update folder beside `desktop.json` until the next download.
+
+Install manually. On macOS, quit Verlet, open the DMG, drag Verlet.app
+onto Applications and eject the disk image. On Windows, quit before
+replacing your portable executable. On Linux, mark the AppImage executable.
+For Debian, host ZIPs and source builds, use your original installation method.
 
 **Settings → Check for updates…** checks the latest 100
 [GitHub releases](https://github.com/hxyulin/verlet/releases) on request.
 Verlet looks for a newer version with an uploaded host ZIP for your OS and
 CPU. Alpha builds include prereleases. Stable builds only suggest stable
 releases. **View release** opens the release page in your browser.
-You choose when to download, replace and restart the app.
+A manual check also starts the download when Auto download is selected.
+Verlet never runs the package, restarts the desktop or stops a session.

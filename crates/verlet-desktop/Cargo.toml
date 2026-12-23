@@ -29,6 +29,8 @@ verlet-recording.workspace = true
 verlet-ui = { workspace = true, features = ["inspect"] }
 verlet-core = { workspace = true, features = ["probe-rs-batch", "firmware-build", "serial", "console"] }
 rxui = { workspace = true, features = ["native-dialogs", "desktop-services", "native-menus"] }
+ring = "0.17"
+data-encoding = "2"
 sha2 = "0.10"
 shlex = "2"
 semver = "1"

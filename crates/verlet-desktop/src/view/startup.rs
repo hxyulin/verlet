@@ -2,7 +2,8 @@
 use super::*;
 use crate::{
     hardware::ConnectionPage,
-    preferences::{Appearance, Kind},
+    preferences::{Appearance, Kind, Policy},
+    updates::{Download, Package, Source},
     workspace::Page,
 };
 
@@ -100,7 +101,7 @@ impl Desk {
                 "Try the demo",
                 "Drag a signal from Browser onto a chart or into Watches.",
             ));
-            let policy = if self.prefs.notify {
+            let policy = if self.prefs.policy() != Policy::Off {
                 "Verlet checks GitHub for updates on later launches."
             } else {
                 "Automatic update checks are off."
@@ -231,82 +232,127 @@ impl Desk {
                     })),
             );
         }
-        let policy = |title, enabled| {
-            toggle(title, p.notify == enabled)
+        let policy = |title, choice| {
+            toggle(title, p.policy() == choice)
                 .key(format!("update-{title}"))
-                .on_click(cx.listener(move |app, _, _| {
-                    app.prefs.notify = enabled;
-                    if !enabled {
-                        app.update_check = None;
-                    }
-                    app.prefs.save();
-                }))
+                .on_click(cx.listener(move |app, _, cx| app.set_policy(choice, cx)))
         };
-        let mut body =
-            column()
-                .fill_width()
-                .max_height(410.)
-                .scroll_y()
-                .gap(7.)
-                .child(section("General"))
-                .child(appearance)
-                .child(setting("Language").child(small("English")))
-                .child(
-                    setting("Remember recent files")
-                        .child(
-                            quiet("Clear list")
-                                .key("clear-recent")
-                                .disabled(p.recent.is_empty())
-                                .on_click(cx.listener(|app, _, _| {
-                                    app.prefs.recent.clear();
-                                    app.prefs.save();
-                                })),
-                        )
-                        .child(
-                            toggle(if p.remember { "On" } else { "Off" }, p.remember)
-                                .width(54.)
-                                .border(1., C::InputBorder)
-                                .key("remember-files")
-                                .accessibility_label("Remember recent files")
-                                .on_click(cx.listener(|app, _, _| {
-                                    app.prefs.set_remember(!app.prefs.remember)
-                                })),
-                        ),
-                )
-                .child(section("Updates"))
-                .child(
-                    setting("Update checks")
-                        .child(policy("Off", false))
-                        .child(policy("Notify", true)),
-                )
-                .child(small(if p.notify {
-                    "Check GitHub at launch, at most once a day. Install updates manually."
-                } else {
-                    "Only check when you choose Check for updates."
-                }))
-                .children(p.update().map(|version| {
-                    setting(&format!("Verlet {version} is available")).child(
-                        super::tools::open_release(
-                            cx,
-                            "View release",
-                            format!("{}/tag/v{version}", crate::updates::RELEASES),
-                        ),
-                    )
-                }))
-                .child(section("Advanced"))
-                .child(
-                    setting("Manual RTT addresses").child(
-                        toggle(if p.manual_rtt { "On" } else { "Off" }, p.manual_rtt)
-                            .width(54.)
-                            .border(1., C::InputBorder)
-                            .key("manual-rtt")
-                            .accessibility_label("Allow manual RTT addresses")
+        let choices = setting("Update checks")
+            .child(policy("Off", Policy::Off))
+            .child(policy("Notify", Policy::Notify))
+            .children(Package::current().map(|_| policy("Auto download", Policy::AutoDownload)));
+        let mut body = column()
+            .fill_width()
+            .max_height(410.)
+            .scroll_y()
+            .gap(7.)
+            .child(section("General"))
+            .child(appearance)
+            .child(setting("Language").child(small("English")))
+            .child(
+                setting("Remember recent files")
+                    .child(
+                        quiet("Clear list")
+                            .key("clear-recent")
+                            .disabled(p.recent.is_empty())
                             .on_click(cx.listener(|app, _, _| {
-                                app.prefs.manual_rtt = !app.prefs.manual_rtt;
+                                app.prefs.recent.clear();
                                 app.prefs.save();
                             })),
+                    )
+                    .child(
+                        toggle(if p.remember { "On" } else { "Off" }, p.remember)
+                            .width(54.)
+                            .border(1., C::InputBorder)
+                            .key("remember-files")
+                            .accessibility_label("Remember recent files")
+                            .on_click(
+                                cx.listener(|app, _, _| {
+                                    app.prefs.set_remember(!app.prefs.remember)
+                                }),
+                            ),
                     ),
-                );
+            )
+            .child(section("Updates"))
+            .child(choices)
+            .child(small(match p.policy() {
+                Policy::Off => "Only check when you choose Check for updates.",
+                Policy::Notify => {
+                    "Check GitHub at launch, at most once a day. Install updates manually."
+                }
+                Policy::AutoDownload => {
+                    "Download and verify updates in the background. You choose when to install."
+                }
+            }))
+            .children(p.update().map(|version| {
+                let mut row = setting(&format!("Verlet {version} is available"));
+                match &self.download {
+                    Download::Running { progress, .. } => {
+                        cx.request_animation_frame();
+                        let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
+                        row = row
+                            .child(small(format!("{:.1} MiB", bytes as f64 / 1048576.)))
+                            .child(
+                                quiet("Cancel")
+                                    .key("cancel-update")
+                                    .on_click(cx.listener(|app, _, _| app.download.cancel())),
+                            );
+                    }
+                    Download::Ready(file) => {
+                        let path = file.clone();
+                        row = row.child(small("Verified").color(C::Success)).child(
+                            quiet("Show file")
+                                .key("reveal-update")
+                                .on_click(cx.listener(move |app, _, cx| {
+                                    match cx.reveal_file(path.clone(), |app, result, _| {
+                                        app.dashboard.tools.message =
+                                            result.err().map(|e| e.to_string());
+                                    }) {
+                                        Ok(task) => task.detach(),
+                                        Err(e) => app.dashboard.tools.message = Some(e.to_string()),
+                                    }
+                                })),
+                        );
+                    }
+                    Download::Idle | Download::Failed(_) if p.policy() == Policy::AutoDownload => {
+                        let title = if matches!(self.download, Download::Idle) {
+                            "Download"
+                        } else {
+                            "Retry"
+                        };
+                        row = row.child(quiet(title).key("retry-update").on_click(cx.listener(
+                            |app, _, cx| {
+                                app.stage_release(Source::GitHub, cx);
+                            },
+                        )));
+                    }
+                    _ => {}
+                }
+                row.child(super::tools::open_release(
+                    cx,
+                    "View release",
+                    format!("{}/tag/v{version}", crate::updates::RELEASES),
+                ))
+            }))
+            .children(if let Download::Failed(error) = &self.download {
+                Some(small(error).color(C::Danger).selectable(true))
+            } else {
+                None
+            })
+            .child(section("Advanced"))
+            .child(
+                setting("Manual RTT addresses").child(
+                    toggle(if p.manual_rtt { "On" } else { "Off" }, p.manual_rtt)
+                        .width(54.)
+                        .border(1., C::InputBorder)
+                        .key("manual-rtt")
+                        .accessibility_label("Allow manual RTT addresses")
+                        .on_click(cx.listener(|app, _, _| {
+                            app.prefs.manual_rtt = !app.prefs.manual_rtt;
+                            app.prefs.save();
+                        })),
+                ),
+            );
         if let Some(message) = &p.error {
             body = body.child(small(message).color(C::Danger).selectable(true));
         }

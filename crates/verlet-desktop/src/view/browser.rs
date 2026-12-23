@@ -35,6 +35,27 @@ fn kind(descriptor: &Descriptor) -> String {
     }
 }
 
+/// Average advance of a tree label.
+const CHAR: f32 = 7.;
+
+/// Drops the start that a name shares with a sibling when an ellipsis at the
+/// end would leave the two looking alike. `shared` and `fits` count characters.
+fn squeeze(name: &str, shared: usize, fits: usize) -> Option<String> {
+    const HEAD: usize = 3;
+    let chars: Vec<_> = name.chars().collect();
+    let tail = fits.checked_sub(HEAD + 1).filter(|n| *n > HEAD)?;
+    if chars.len() <= fits || shared + 1 < fits {
+        return None;
+    }
+    let start = shared.min(chars.len() - tail);
+    let part = |c: &[char]| c.iter().collect::<String>();
+    Some(format!(
+        "{}…{}",
+        part(&chars[..HEAD]),
+        part(&chars[start..])
+    ))
+}
+
 /// A procedure's input or result with the fields of a record.
 fn shape(descriptor: &Descriptor) -> String {
     let Type::Record { name, fields } = &descriptor.ty else {
@@ -273,15 +294,18 @@ impl Tab {
             }
         });
         let theme = cx.theme();
+        let width = self.scroll.state(cx).map(|s| s.viewport[0]);
         virtual_tree(
             &self.browse.state,
             ROW,
             &self.scroll,
             cx,
             change,
-            |_, node, _| {
-                let (at, hint) = match self.browse.item(&node.key) {
-                    Some(Item::Node { at, hint, .. }) => (at, hint),
+            |_, node, info| {
+                let (at, hint, shared) = match self.browse.item(&node.key) {
+                    Some(Item::Node {
+                        at, hint, shared, ..
+                    }) => (at, hint, *shared),
                     Some(Item::Resource { at, hint, .. }) => {
                         return self.resource_row(cx, node.label.clone(), at, hint, actions);
                     }
@@ -290,18 +314,24 @@ impl Tab {
                     }
                     None => return small(node.label.clone()),
                 };
-                let mut name = label(node.label.clone())
+                let watched = self.work.signal_slot(at).and_then(|i| self.work.row(i));
+                let used =
+                    (info.level as f32 - 1.) * 16. + if watched.is_some() { 59. } else { 39. };
+                let fits = width.map_or(usize::MAX, |w| ((w - used).max(0.) / CHAR) as usize);
+                let short = squeeze(&node.label, shared, fits);
+                let mut name = label(short.unwrap_or_else(|| node.label.clone()))
                     .font_size(13.)
                     .text_overflow(TextOverflow::Ellipsis);
-                // The visible label can repeat. The reference cannot.
-                if let NodeRef::Value { capability, select } = at {
-                    name = name.accessibility_label(reference(capability, select));
-                }
+                // The visible label can repeat or lose its middle. The reference cannot.
+                name = name.accessibility_label(match at {
+                    NodeRef::Value { capability, select } => reference(capability, select),
+                    _ => node.label.clone(),
+                });
                 if matches!(at, NodeRef::Group(_) | NodeRef::SessionGroup) {
                     name = name.font_weight(FontWeight::SEMIBOLD);
                 }
                 let mut item = line().fill_width().gap(6.).padding_right(19.);
-                if let Some(r) = self.work.signal_slot(at).and_then(|i| self.work.row(i)) {
+                if let Some(r) = watched {
                     item = item.child(watch_icon(r));
                 }
                 let (text, tone) = match hint {
@@ -690,13 +720,13 @@ impl Tab {
             .work
             .descriptor(at)
             .or_else(|| operations.iter().find_map(|o| o.selected));
-        let mut title = line().fill_width().gap(6.).child(grow(rxui::tooltip(
-            cx,
-            heading(path.clone())
-                .font_size(13.)
-                .text_overflow(TextOverflow::Ellipsis),
-            path,
-        )));
+        // Similar subsystems differ in one part of a long path. Show all of it.
+        let mut title = super::caption(
+            heading(super::breakable(&path))
+                .key("details-title")
+                .accessibility_label(path)
+                .font_size(13.),
+        );
         if let Some(primary) = primary {
             title = title.child(mono(kind(primary)).font_size(11.).color(C::TextMuted));
         }
@@ -760,9 +790,10 @@ impl Tab {
                         .accessibility_description(effect)
                         .disabled(!draft && (!self.connected || row.busy() || reason.is_some()))
                         .on_click(cx.listener(move |app, _, cx| {
-                            app.edit_parameter(index, cx);
-                            // The button is gone. Stay in the details.
+                            // The button goes away. Stay in the details if no
+                            // draft takes the focus.
                             let _ = app.active().details_focus.clone().focus(cx);
+                            app.edit_parameter(index, cx);
                         })),
                     effect,
                 ));
@@ -819,7 +850,9 @@ impl Tab {
         let text = reference(&capability.id, select);
         let copied = text.clone();
         pane.child(
+            // The controls above come and go. A key keeps focus on the button.
             line()
+                .key("reference")
                 .fill_width()
                 .gap(2.)
                 .child(grow(
@@ -1041,6 +1074,21 @@ fn find_read<'a>(
 mod tests {
     use super::*;
     use verlet_core::{Capability, ClockSource, ScalarType, tree::Tree};
+
+    #[test]
+    fn sibling_names_keep_the_part_that_differs() {
+        let (gain, reverse) = ("proportional_gain", "proportional_gain_reverse");
+        assert_eq!(squeeze(gain, 17, 12).unwrap(), "pro…nal_gain");
+        assert_eq!(squeeze(reverse, 17, 12).unwrap(), "pro…_reverse");
+        // Names that fit, or that already differ before the cut, stay whole.
+        assert_eq!(squeeze(gain, 17, 17), None);
+        assert_eq!(squeeze("front_left_steering_module", 6, 12), None);
+        assert_eq!(squeeze(gain, 17, 4), None);
+        assert_eq!(
+            squeeze("größe_größe_größe_a", 18, 12).unwrap(),
+            "grö…_größe_a"
+        );
+    }
 
     #[test]
     fn a_row_names_a_state_only_when_no_operation_can_run() {

@@ -4,6 +4,9 @@ mod sets;
 use super::*;
 use verlet_inspect::Outcome;
 
+/// Characters that fit the Active column in the narrowest Browser.
+const ACTIVE: usize = 12;
+
 impl Tab {
     pub(super) fn parameter_editor(
         &self,
@@ -25,14 +28,41 @@ impl Tab {
         if r.open && editable && info.write_binding.as_deref() == Some("debug-ram") {
             list = list.child(small("Direct RAM · bypasses firmware validation").color(C::Warning));
         }
+        // Focus needs an element before the read delivers the first draft.
+        let slot = |i: usize, input: Element| {
+            if i > 0 {
+                return input;
+            }
+            grow(line())
+                .key(format!("param-draft-{index}"))
+                .focus_handle(self.parameters.draft_focus.clone())
+                .child(input)
+        };
+        if editable && !info.fields.is_empty() && (!r.open || r.draft.is_empty()) {
+            list = list.child(
+                line()
+                    .key(format!("param-values-{index}-0"))
+                    .layout(|style| style.position = rxui::taffy::style::Position::Absolute)
+                    .child(
+                        slot(0, row().size(1., 1.))
+                            .focusable(r.open)
+                            .accessibility_label(format!("Reading {}", info.id))
+                            .on_focus_change(cx.listener(move |app, e: &rxui::FocusEvent, _| {
+                                if !e.focused {
+                                    app.active().parameters.rows[index].awaiting = None;
+                                }
+                            })),
+                    ),
+            );
+        }
         if r.open && !r.draft.is_empty() {
-            let mut header = line()
-                .fill_width()
-                .gap(4.)
-                .child(spacer())
-                .child(small(if stale { "Last read" } else { "Active" }).width(58.));
+            let mut header = line().fill_width().gap(4.).child(grow(small(if stale {
+                "Last read"
+            } else {
+                "Active"
+            })));
             if editable {
-                header = header.child(small("Draft").width(78.))
+                header = header.child(grow(small("Draft")))
             }
             list = list.child(header);
             for (i, f) in info.fields.iter().enumerate() {
@@ -42,20 +72,13 @@ impl Tab {
                 } else {
                     C::Text
                 };
+                let active =
+                    |value: &str| grow(mono(value)).key(format!("param-active-{index}-{i}"));
                 let mut values = line()
+                    .key(format!("param-values-{index}-{i}"))
                     .gap(4.)
                     .fill_width()
-                    .child(grow(
-                        mono(name).color(tag).text_overflow(TextOverflow::Ellipsis),
-                    ))
-                    .child(rxui::tooltip(
-                        cx,
-                        mono(r.active(i))
-                            .width(58.)
-                            .selectable(true)
-                            .text_overflow(TextOverflow::Ellipsis),
-                        r.active(i),
-                    ));
+                    .child(reading(cx, active, &r.active(i), ACTIVE));
                 let mut detail = f.ty.clone();
                 if let Some(unit) = &f.unit {
                     detail.push_str(&format!(" · {unit}"));
@@ -66,8 +89,17 @@ impl Tab {
                 if let Some([a, b]) = &f.choices {
                     detail.push_str(&format!(" · {a} or {b}"));
                 }
+                let title = mono(breakable(name))
+                    .key(format!("param-name-{index}-{i}"))
+                    .accessibility_label(name)
+                    .color(tag);
+                list = list.child(caption(title).child(if editable && !r.valid(i) {
+                    small(format!("Expected {detail}")).color(C::Danger)
+                } else {
+                    small(detail.clone()).font_size(11.)
+                }));
                 if let Some(choices) = f.choices.as_ref().filter(|_| editable) {
-                    let mut options = line().width(78.).gap(2.);
+                    let mut options = grow(line()).gap(2.);
                     for (n, choice) in choices.iter().enumerate() {
                         let value = choice.to_string();
                         options = options.child(grow(
@@ -84,28 +116,23 @@ impl Tab {
                                 })),
                         ));
                     }
-                    values = values.child(options);
+                    values = values.child(slot(i, options));
                 } else if editable {
-                    values = values.child(
-                        text_input(r.draft[i].clone())
+                    values = values.child(slot(
+                        i,
+                        grow(text_input(r.draft[i].clone()))
                             .key(format!("param-{index}-{i}"))
-                            .width(78.)
                             .disabled(blocked)
                             .accessibility_label(format!("{} {name} draft", info.id))
-                            .accessibility_description(detail.clone())
+                            .accessibility_description(detail)
                             .on_change(cx.listener(move |app, e: &TextChangeEvent, _| {
                                 let row = &mut app.active().parameters.rows[index];
                                 row.draft[i] = e.value.clone();
                                 row.error = None;
                             })),
-                    );
+                    ));
                 }
                 list = list.child(values);
-                list = if editable && !r.valid(i) {
-                    list.child(small(format!("Expected {detail}")).color(C::Danger))
-                } else {
-                    list.child(small(detail).font_size(11.))
-                };
                 if r.changed(i) {
                     list = list.child(small(format!("{name} changed on target")).color(C::Warning));
                 }
@@ -127,7 +154,7 @@ impl Tab {
             }
         }
         if r.open {
-            let mut actions = line().fill_width().gap(4.);
+            let mut actions = line().key("param-actions").fill_width().gap(4.);
             if editable && r.conflict() {
                 actions = actions.child(
                     grow(button("Rebase"))
@@ -143,7 +170,11 @@ impl Tab {
                         .key("param-apply")
                         .variant(ButtonVariant::Primary)
                         .disabled(blocked || stale || !r.can_apply())
-                        .on_click(cx.listener(move |app, _, cx| app.apply_parameter(index, cx))),
+                        .on_click(cx.listener(move |app, _, cx| {
+                            app.apply_parameter(index, cx);
+                            // The request disables this button. Stay in the details.
+                            let _ = app.active().details_focus.clone().focus(cx);
+                        })),
                 );
             }
             actions = actions
@@ -152,7 +183,11 @@ impl Tab {
                         .padding_x(4.)
                         .key("param-refresh")
                         .disabled(blocked || info.fields.is_empty())
-                        .on_click(cx.listener(move |app, _, cx| app.read_parameter(index, cx))),
+                        .on_click(cx.listener(move |app, _, cx| {
+                            app.read_parameter(index, cx);
+                            // The request disables this button. Stay in the details.
+                            let _ = app.active().details_focus.clone().focus(cx);
+                        })),
                 )
                 .child(
                     // Both leave the editor. Only a draft has something to lose.

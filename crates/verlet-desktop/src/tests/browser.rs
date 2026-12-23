@@ -222,7 +222,7 @@ fn retype(ui: &mut TestUi<Desk>, text: &str) {
 }
 
 /// Whether focus is on an element or inside it.
-fn focused_in(ui: &mut TestUi<Desk>, name: &'static str) -> bool {
+pub(super) fn focused_in(ui: &mut TestUi<Desk>, name: &'static str) -> bool {
     let Some(area) = ui.element(name).unwrap().map(|e| e.id) else {
         return false;
     };

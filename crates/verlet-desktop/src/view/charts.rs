@@ -440,6 +440,8 @@ impl<'a> Board<'a> {
         let references = series.len();
         let mut visible_names = Vec::new();
         let chart_name = c.name();
+        // A lone trace has the header to itself.
+        let alone = c.traces.len() == 1;
         let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
         let mut readout = hover
             .filter(|_| self.charts().selection.is_none() && compact)
@@ -466,7 +468,9 @@ impl<'a> Board<'a> {
             let color = trace_ink(t.color, cx);
             let name_button = style::name_button(name)
                 .key(format!("trace-{}-{}", id.0, signal))
-                .max_width(196.)
+                .max_width(if alone { f32::MAX } else { 196. })
+                .min_width(0.)
+                .flex_shrink(1.)
                 .color(if shown { C::Text } else { C::TextDisabled });
             let name_button = if let Some(selection) = &self.charts().selection
                 && shown
@@ -497,19 +501,26 @@ impl<'a> Board<'a> {
             } else {
                 self.trigger(cx, anchor, Menu::Trace(id, signal), name_button)
             };
-            let mut entry = line().gap(2.).height(24.).flex_shrink(0.).child(
-                style::swatch(
-                    22.,
-                    if shown {
-                        color
-                    } else {
-                        cx.theme().color(C::TextMuted)
-                    },
-                )
-                .key(format!("swatch-{}-{}", id.0, signal))
-                .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
-                .on_click(cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal)))),
-            );
+            let mut entry = line()
+                .gap(2.)
+                .height(24.)
+                .min_width(0.)
+                .flex_shrink(if alone { 1. } else { 0. })
+                .child(
+                    style::swatch(
+                        22.,
+                        if shown {
+                            color
+                        } else {
+                            cx.theme().color(C::TextMuted)
+                        },
+                    )
+                    .key(format!("swatch-{}-{}", id.0, signal))
+                    .accessibility_label(format!("{} {name}", if shown { "Hide" } else { "Show" }))
+                    .on_click(
+                        cx.listener(move |app, _, _| app.edit_chart(Edit::Toggle(id, signal))),
+                    ),
+                );
             let mut detail = format!("{} · {clock} clock", self.detail(signal));
             let mut note = None;
             if let Self::Live(w) = self
@@ -588,7 +599,7 @@ impl<'a> Board<'a> {
                 entry = entry.child(rxui::tooltip(cx, name_button, format!("{detail} · Hidden")));
             }
             if let Some((note, tone)) = note {
-                entry = entry.child(small(note).color(tone));
+                entry = entry.child(small(note).color(tone).flex_shrink(0.));
             }
             if dual {
                 entry = entry.child(small(match t.side {

@@ -110,7 +110,10 @@ impl Playback {
             .child(small("Replay   ·   Read only"))
             .child(small(counts.join("   ·   ")));
         if let Some(text) = diagnostic {
-            status = status.child(grow(small(text).color(C::Danger)));
+            status = status.child(super::failure(cx, &text));
+            if error.is_some() {
+                status = status.child(super::dismiss_error(cx));
+            }
         } else {
             status = status.child(spacer()).child(small(self.name.clone()));
         }

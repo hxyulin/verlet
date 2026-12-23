@@ -76,6 +76,8 @@ pub enum Item {
         hint: Option<String>,
         /// False for a row that only leads to search results.
         found: bool,
+        /// Characters at the start of the label that a sibling also has.
+        shared: usize,
     },
     Resource {
         at: Resource,
@@ -221,6 +223,22 @@ struct Listed {
     found: bool,
 }
 
+/// For each label, the longest start in characters that another one has too.
+fn shared_starts(labels: &[String]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..labels.len()).collect();
+    order.sort_unstable_by_key(|&i| &labels[i]);
+    let mut shared = vec![0; labels.len()];
+    // The closest match of a label is next to it in sorted order.
+    for pair in order.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let same = labels[a].chars().zip(labels[b].chars());
+        let n = same.take_while(|(x, y)| x == y).count();
+        shared[a] = shared[a].max(n);
+        shared[b] = shared[b].max(n);
+    }
+    shared
+}
+
 struct Build<'a> {
     work: &'a Workspace,
     filter: Filter,
@@ -241,17 +259,24 @@ impl Build<'_> {
         for (node, ..) in &named {
             *counts.entry(node.name.as_ref()).or_default() += 1;
         }
+        let labels: Vec<_> = named
+            .iter()
+            .map(|(node, ..)| {
+                let mut label = match &node.at {
+                    NodeRef::Action(key) => title(*key).to_owned(),
+                    _ => node.name.to_string(),
+                };
+                if counts[node.name.as_ref()] > 1
+                    && let NodeRef::Value { capability, .. } = &node.at
+                {
+                    let _ = write!(label, " · {capability}");
+                }
+                label
+            })
+            .collect();
+        let shared = shared_starts(&labels);
         let mut added = Vec::new();
-        for (node, hint, found) in &named {
-            let mut label = match &node.at {
-                NodeRef::Action(key) => title(*key).to_owned(),
-                _ => node.name.to_string(),
-            };
-            if counts[node.name.as_ref()] > 1
-                && let NodeRef::Value { capability, .. } = &node.at
-            {
-                let _ = write!(label, " · {capability}");
-            }
+        for (((node, hint, found), label), shared) in named.iter().zip(labels).zip(shared) {
             let key = key(&node.at);
             let branch = self.work.branches(self.filter, node);
             self.nodes.push(TreeNode {
@@ -266,6 +291,7 @@ impl Build<'_> {
                     at: node.at.clone(),
                     hint: hint.clone(),
                     found: *found,
+                    shared,
                 },
             );
             added.push((key, node.at.clone(), branch));

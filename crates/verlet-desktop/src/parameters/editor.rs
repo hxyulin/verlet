@@ -1,9 +1,11 @@
 use super::*;
-use rxui::{Context, Task};
+use rxui::{Context, FocusHandle, FocusPlacement, Task};
 
 pub struct Panel {
     pub sets: sets::Sets,
     pub rows: Vec<Row>,
+    /// The first draft of the open editor, or the place it will take.
+    pub draft_focus: FocusHandle,
     pub(super) lifetime: Arc<()>,
 }
 
@@ -11,6 +13,7 @@ impl Panel {
     pub fn new(session: &Session) -> Self {
         let mut panel = Self {
             sets: Default::default(),
+            draft_focus: FocusHandle::new(),
             lifetime: Arc::new(()),
             rows: vec![],
         };
@@ -33,6 +36,7 @@ impl Panel {
                     task: None,
                     error: None,
                     open: false,
+                    awaiting: None,
                 }),
         );
     }
@@ -48,6 +52,9 @@ pub struct Row {
     pub error: Option<String>,
     /// The editor shows below the row. A draft outlives a closed editor.
     pub open: bool,
+    /// Where Edit put focus. The first draft takes it once the read arrives,
+    /// unless the user has moved on.
+    pub awaiting: Option<FocusPlacement>,
 }
 
 fn evidence(s: &Option<ParameterSnapshot>) -> Option<(verlet_core::probe::FirmwareIdentity, u32)> {
@@ -236,9 +243,17 @@ impl Desk {
     pub fn edit_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let tab = self.active();
         tab.browse.choose();
+        let place = tab.parameters.draft_focus.placement(cx).ok();
         let row = &mut tab.parameters.rows[index];
         row.open = true;
-        if row.edits() == 0 {
+        let read = row.edits() == 0;
+        if read {
+            row.awaiting.clone_from(&place);
+        }
+        if let Some(place) = place {
+            let _ = place.focus(cx);
+        }
+        if read {
             self.read_parameter(index, cx);
         }
     }
@@ -283,7 +298,7 @@ impl Desk {
                     endpoint.read(&spec).map(|_| false)
                 }
             },
-            move |app, result, _| {
+            move |app, result, cx| {
                 app.sync_parameters();
                 if let Some(tab) = app
                     .tabs
@@ -292,6 +307,11 @@ impl Desk {
                 {
                     let row = &mut tab.parameters.rows[index];
                     row.task = None;
+                    if let Some(place) = row.awaiting.take()
+                        && !row.draft.is_empty()
+                    {
+                        let _ = place.focus(cx);
+                    }
                     match result {
                         Ok(Ok(true)) => row.discard(),
                         Ok(Ok(false)) => (),

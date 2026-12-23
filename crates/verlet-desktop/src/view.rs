@@ -37,6 +37,9 @@ pub(crate) use tools::Tools;
 use verlet_core::{Limits, WatchEvent};
 use verlet_ui::style::{grow, heading, line, mono, panel, quiet, rule, small, spacer, toggle};
 
+/// Characters that fit the Latest column of the Watches table.
+const LATEST: usize = 17;
+
 type Ui<'a, 'b> = &'a ViewContext<'b, Desk>;
 
 fn dialog_header() -> Element {
@@ -45,6 +48,54 @@ fn dialog_header() -> Element {
         .height(36.)
         .border_bottom(1.)
         .border_color(C::Border)
+}
+
+/// Lets an identifier wrap after a separator. It has no other place to break.
+/// Give the element the plain name as its accessible label.
+fn breakable(name: &str) -> String {
+    name.replace('.', ".\u{200b}").replace('_', "_\u{200b}")
+}
+
+/// A value in a narrow cell. Selectable text clips without an ellipsis, and a
+/// clipped number reads as a different number. `fits` counts characters.
+fn reading(cx: Ui<'_, '_>, cell: impl Fn(&str) -> Element, value: &str, fits: usize) -> Element {
+    if value.chars().count() > fits {
+        rxui::tooltip(cx, cell(value).text_overflow(TextOverflow::Ellipsis), value)
+    } else {
+        cell(value).selectable(true)
+    }
+}
+
+/// A name followed by what describes it. The description moves to its own line
+/// when both do not fit, and a long name wraps instead of losing its end.
+fn caption(name: Element) -> Element {
+    line()
+        .fill_width()
+        .gap(6.)
+        .layout(|style| style.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
+        .child(name.flex_shrink(1.).min_width(0.))
+}
+
+/// One line for a status bar. The tooltip holds the full message.
+fn failure(cx: Ui<'_, '_>, message: &str) -> Element {
+    grow(rxui::tooltip(
+        cx,
+        small(message)
+            .key("error")
+            .color(C::Danger)
+            .min_width(0.)
+            .text_overflow(TextOverflow::Ellipsis)
+            .accessibility_live(rxui::LivePoliteness::Polite),
+        message,
+    ))
+}
+
+fn dismiss_error(cx: Ui<'_, '_>) -> Element {
+    icon_button(Icon::X)
+        .size(22., 22.)
+        .key("dismiss-error")
+        .accessibility_label("Dismiss error")
+        .on_click(cx.listener(|app, _, _| app.dismiss_error()))
 }
 
 fn dot(color: impl Into<rxui::StyleColor>) -> Element {
@@ -371,6 +422,15 @@ impl Desk {
 }
 
 impl Desk {
+    /// Drops the error in the status bar. A tab error hidden behind it shows next.
+    pub(crate) fn dismiss_error(&mut self) {
+        if self.error.take().is_none()
+            && let Some(tab) = self.tabs.get_mut(self.current)
+        {
+            tab.error = None;
+        }
+    }
+
     fn change_panels(&mut self, change: impl FnOnce(&mut Panels)) {
         let charts = self.charts();
         let was_visible = charts.document.dock.visible(Panel::Analysis);
@@ -914,7 +974,7 @@ impl View for Desk {
                     .child(small(format!("{failed} failed")).color(C::Danger));
             }
             if let Some(error) = self.error.as_ref().or(tab.error.as_ref()) {
-                bottom = bottom.child(grow(label(error.clone()).font_size(12.).color(C::Danger)));
+                bottom = bottom.child(failure(cx, error)).child(dismiss_error(cx));
             } else if let Some(job) = self.media.job.as_ref().filter(|j| j.session == sid) {
                 bottom = bottom.child(grow(
                     small(format!("Recording   ·   {}", job.path.display()))
@@ -1028,6 +1088,14 @@ impl Tab {
             if self.selected == Some(idx) {
                 item = item.background(C::RowSelectedInactive).radius(4.);
             }
+            let latest = |value: &str| {
+                mono(value)
+                    .key(format!("latest-{idx}"))
+                    .accessibility_label(format!("Latest value for {}", node.path))
+                    .width(132.)
+                    .padding_right(8.)
+                    .text_align(TextAlign::Right)
+            };
             item.child(grow(
                 line()
                     .gap(5.)
@@ -1070,15 +1138,7 @@ impl Tab {
                 .width_percent(0.08)
                 .max_width(84.),
             )
-            .child(
-                mono(value)
-                    .accessibility_label(format!("Latest value for {}", node.path))
-                    .width(132.)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .padding_right(8.)
-                    .text_align(TextAlign::Right)
-                    .selectable(true),
-            )
+            .child(reading(cx, latest, &value, LATEST))
             .child(rxui::tooltip(
                 cx,
                 state_cell(r).key(format!("state-{idx}")),

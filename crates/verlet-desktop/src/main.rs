@@ -433,6 +433,8 @@ impl Desk {
     }
 
     fn watch(&mut self, index: Index, plot: bool) {
+        // The status bar shows this error first. It would hide a new one.
+        self.error = None;
         let available = self.count() < MAX_ROWS;
         let tab = &mut self.tabs[self.current];
         tab.browse.choose();
@@ -462,6 +464,7 @@ impl Desk {
     }
 
     fn read(&mut self, index: Index, cx: &mut Context<'_, Self>) {
+        self.error = None;
         let tab = self.active();
         tab.browse.choose();
         let Some(signal) = &tab.work.nodes[index].signal else {

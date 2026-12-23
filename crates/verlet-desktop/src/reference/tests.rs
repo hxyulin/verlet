@@ -311,6 +311,18 @@ fn native_controls_pin_and_unpin_a_trial() {
         .unwrap();
     assert_eq!(pinned.state, State::Complete);
     ui.render().unwrap();
+    // Every column fits the narrowest window.
+    ui.resize([960, 660]);
+    crate::tests::frame(&mut ui, "trials", [960, 660]);
+    let strip = ui.element("trial-strip").unwrap().unwrap().bounds;
+    let table = ui.element("trial-table").unwrap().unwrap().bounds;
+    assert!(
+        table.x + table.width <= strip.x + strip.width
+            && table.y + table.height <= strip.y + strip.height,
+        "{table:?} in {strip:?}"
+    );
+    ui.resize([1180, 780]);
+    ui.render().unwrap();
     assert!(ui.semantics("pin-trial").unwrap().is_none());
     assert!(ui.click("unpin-trial").unwrap());
     assert!(ui.read(|d| d.tabs[0].work.compare.pinned().is_none()));

@@ -1215,6 +1215,7 @@ pub(crate) mod browse;
 mod browser;
 mod mock_profile;
 mod peripherals;
+mod readable;
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]

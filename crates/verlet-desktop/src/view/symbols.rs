@@ -362,9 +362,13 @@ impl Setup {
                 .child(heading(title))
                 .child(spacer())
                 .children(self.ram_edit(cx))
-                .child(quiet("Clear").key("clear-fields").on_click(
-                    cx.listener(|app, _, _| app.setup.as_mut().unwrap().browser.picks.clear()),
-                )),
+                .child(
+                    crate::view::flush_end(quiet("Clear"), crate::view::QUIET_INSET)
+                        .key("clear-fields")
+                        .on_click(cx.listener(|app, _, _| {
+                            app.setup.as_mut().unwrap().browser.picks.clear()
+                        })),
+                ),
         );
         let mut list = column().fill_width().gap(5.).height(181.).scroll_y();
         if count == 0 {

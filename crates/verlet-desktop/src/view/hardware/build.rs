@@ -30,7 +30,7 @@ impl Setup {
                 .child(heading("Build firmware"))
                 .child(spacer())
                 .child(
-                    quiet(if busy { "Cancel" } else { "Back" })
+                    flush_end(quiet(if busy { "Cancel" } else { "Back" }), QUIET_INSET)
                         .key("close-build")
                         .on_click(cx.listener(|app, _, _| app.close_build())),
                 ),
@@ -54,7 +54,7 @@ impl Setup {
                         .selectable(true),
                     ))
                     .child(
-                        quiet("Choose folder…")
+                        flush_end(quiet("Choose folder…"), QUIET_INSET)
                             .key("choose-project")
                             .on_click(cx.listener(|app, _, cx| app.choose_project(cx))),
                     ),
@@ -88,7 +88,7 @@ impl Setup {
                         .child(small("Builder").width(74.))
                         .child(grow(select.into_element()))
                         .child(
-                            quiet("Refresh")
+                            flush_end(quiet("Refresh"), QUIET_INSET)
                                 .key("refresh-project")
                                 .on_click(cx.listener(|app, _, cx| {
                                     let r =
@@ -303,7 +303,7 @@ impl Setup {
                             &recipe.output,
                         )))
                         .child(
-                            quiet("Browse…")
+                            flush_end(quiet("Browse…"), QUIET_INSET)
                                 .key("browse-output")
                                 .on_click(cx.listener(|app, _, cx| app.choose_output(cx))),
                         ),
@@ -370,20 +370,29 @@ impl Setup {
             if recipe.builder.is_some() {
                 let mut actions = line().fill_width();
                 if self.error.is_some() {
-                    actions = actions.child(quiet("Open ELF…").key("build-open-elf").on_click(
-                        cx.listener(|app, _, cx| {
-                            app.close_build();
-                            app.choose_elf(cx);
-                        }),
-                    ));
+                    actions = actions.child(
+                        flush_start(quiet("Open ELF…"), QUIET_INSET)
+                            .key("build-open-elf")
+                            .on_click(cx.listener(|app, _, cx| {
+                                app.close_build();
+                                app.choose_elf(cx);
+                            })),
+                    );
                 }
                 if plan.is_ok() {
                     actions = actions.child(
-                        quiet(if form.details {
-                            "Hide details"
-                        } else {
-                            "Build details"
-                        })
+                        flush_start(
+                            quiet(if form.details {
+                                "Hide details"
+                            } else {
+                                "Build details"
+                            }),
+                            if self.error.is_some() {
+                                0.
+                            } else {
+                                QUIET_INSET
+                            },
+                        )
                         .key("build-details")
                         .on_click(cx.listener(|app, _, _| {
                             let form = app.setup.as_mut().unwrap().build.as_mut().unwrap();

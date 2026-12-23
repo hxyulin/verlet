@@ -17,34 +17,35 @@ const TOOLS: [Tool; 10] = [
 
 impl Setup {
     pub(super) fn tools_form(&self, cx: Ui<'_, '_>) -> Element {
-        let mut form = column().fill_width().gap(10.).child(
-            line().fill_width().child(small("Action").width(50.)).child(
-                select_keyed(cx, "board-tool")
-                    .accessibility_label("Board action")
-                    .options(TOOLS.iter().enumerate().map(|(i, t)| choice(i, t.label())))
-                    .selected(TOOLS.iter().position(|t| *t == self.tools.tool).unwrap())
-                    .width(182.)
-                    .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
-                        if let Key::Integer(i) = e.key {
-                            let s = app.setup.as_mut().unwrap();
-                            s.tools.tool = TOOLS[i as usize];
-                            s.error = None;
-                        }
-                    })),
-            ),
-        );
+        let mut form = column().fill_width().gap(10.).child(field(
+            "Action",
+            select_keyed(cx, "board-tool")
+                .accessibility_label("Board action")
+                .options(TOOLS.iter().enumerate().map(|(i, t)| choice(i, t.label())))
+                .selected(TOOLS.iter().position(|t| *t == self.tools.tool).unwrap())
+                .width(182.)
+                .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
+                    if let Key::Integer(i) = e.key {
+                        let s = app.setup.as_mut().unwrap();
+                        s.tools.tool = TOOLS[i as usize];
+                        s.error = None;
+                    }
+                }))
+                .into_element()
+                .key("board-tool"),
+        ));
         match self.tools.tool {
             Tool::Flash | Tool::Verify | Tool::Backtrace => {
                 form = form.child(
                     line()
                         .fill_width()
-                        .child(small("ELF").width(50.))
+                        .child(small("ELF").width(58.).flex_shrink(0.))
                         .child(grow(
                             mono(self.board_image_label()).text_overflow(TextOverflow::Ellipsis),
                         ))
                         .child(self.build_buttons(cx))
                         .child(
-                            quiet("Open ELF…")
+                            flush_end(quiet("Open ELF…"), QUIET_INSET)
                                 .key("board-elf")
                                 .on_click(cx.listener(|app, _, cx| app.choose_elf(cx))),
                         ),
@@ -54,7 +55,7 @@ impl Setup {
                 form = form.child(
                     line()
                         .fill_width()
-                        .child(small("Register").width(50.))
+                        .child(small("Register").width(58.).flex_shrink(0.))
                         .child(grow(self.input(
                             cx,
                             "board-register",
@@ -68,7 +69,7 @@ impl Setup {
                 form = form.child(
                     line()
                         .fill_width()
-                        .child(small("Address").width(50.))
+                        .child(small("Address").width(58.).flex_shrink(0.))
                         .child(grow(self.input(
                             cx,
                             "board-address",
@@ -132,7 +133,7 @@ impl Setup {
         } else {
             label.to_owned()
         };
-        let back = quiet("Back")
+        let back = flush_start(quiet("Back"), QUIET_INSET)
             .key("board-back")
             .on_click(cx.listener(|app, _, _| {
                 let s = app.setup.as_mut().unwrap();

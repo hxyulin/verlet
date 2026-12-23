@@ -15,6 +15,8 @@ const ACTIVE: usize = 12;
 /// Characters of the large value of a scalar.
 const LARGE: usize = 9;
 const ROW: f32 = 28.;
+/// Where text starts below the search box: its margin, border and padding.
+const TEXT: f32 = 19.;
 
 enum Item<'a> {
     Group(String),
@@ -175,7 +177,7 @@ impl Tab {
         }
         let list = virtual_list(items.len(), ROW, &state.scroll, cx, |i| match &items[i] {
             Item::Group(name) => small(name.clone())
-                .padding_x(12.)
+                .padding_x(TEXT)
                 .layout(|s| s.padding.top = rxui::taffy::prelude::length(7.))
                 .text_overflow(TextOverflow::Ellipsis),
             Item::Row(index, name) => self.tuning_row(cx, *index, name),
@@ -187,7 +189,8 @@ impl Tab {
                 .fill_width()
                 .height(38.)
                 .gap(4.)
-                .padding_x(10.)
+                .padding_left(TEXT)
+                .padding_right(8.)
                 .flex_shrink(0.)
                 .border_top(1.)
                 .border_color(C::Divider)
@@ -292,17 +295,19 @@ impl Tab {
             }
             unit = info.fields[0].unit.clone();
         }
-        row = row.child(
+        // A record has no unit. Its name needs the room.
+        row = row.children((!record).then(|| {
             small(unit.unwrap_or_default())
                 .font_size(11.)
                 .width(64.)
                 .flex_shrink(0.)
-                .text_overflow(TextOverflow::Ellipsis),
-        );
+                .text_overflow(TextOverflow::Ellipsis)
+        }));
         verlet_ui::style::row_button(ROW, row)
             .key(format!("tune-{index}"))
             .fill_width()
-            .padding_x(12.)
+            // The border of the button takes the last pixel.
+            .padding_x(TEXT - 1.)
             .radius(0.)
             .background(if r.open {
                 C::RowSelectedInactive
@@ -331,7 +336,7 @@ impl Tab {
             .accessibility_role(rxui::SemanticRole::Group)
             .accessibility_label(format!("Tuning {}", info.id))
             .focus_handle(self.parameters.focus.clone())
-            .margin_x(6.)
+            .margin_x(8.)
             .layout(|s| s.margin.bottom = rxui::taffy::prelude::length(6.))
             .padding(10.)
             .gap(8.)
@@ -409,7 +414,21 @@ impl Tab {
         for i in 0..r.draft.len() {
             card = self.conflict(cx, card, index, i, blocked);
         }
-        card = card.child(self.result(r, editable));
+        // The plot link shares the line of a short result.
+        let plot = scalar.then(|| self.plot_link(cx, index)).flatten();
+        card = card.child(
+            line()
+                .fill_width()
+                .layout(|s| s.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
+                .child(
+                    self.result(r, editable)
+                        .layout(|s| s.size.width = rxui::taffy::prelude::auto())
+                        .flex_grow(1.),
+                )
+                .children(
+                    plot.map(|plot| plot.layout(|s| s.margin.left = rxui::taffy::prelude::auto())),
+                ),
+        );
         let stale = r.needs_refresh(&self.work.session);
         let mut actions = line().key("param-actions").fill_width().gap(4.);
         if editable && r.conflict() {
@@ -447,12 +466,15 @@ impl Tab {
             )
             .child(
                 // Both leave the editor. Only a draft has something to lose.
-                quiet(if r.edits() > 0 || r.kept() {
-                    "Discard"
-                } else {
-                    "Close"
-                })
-                .padding_x(6.)
+                flush_end(
+                    quiet(if r.edits() > 0 || r.kept() {
+                        "Discard"
+                    } else {
+                        "Close"
+                    })
+                    .padding_x(6.),
+                    7.,
+                )
                 .key("param-discard")
                 .disabled(r.busy())
                 .on_click(cx.listener(move |app, _, _| {
@@ -470,27 +492,15 @@ impl Tab {
                 Some(old) => format!("Restore {old}"),
                 None => "Restore previous".into(),
             };
-            quiet(title)
+            flush_start(quiet(title).padding_x(6.), 7.)
                 .key("param-restore")
-                .padding_x(6.)
                 .accessibility_description("Fills the draft. Nothing is written yet.")
                 .disabled(blocked || stale)
                 .on_click(
                     cx.listener(move |app, _, _| app.active().parameters.rows[index].restore()),
                 )
         });
-        let plot = scalar.then(|| self.plot_link(cx, index)).flatten();
-        if restore.is_some() || plot.is_some() {
-            card = card.child(
-                line()
-                    .fill_width()
-                    .gap(4.)
-                    .children(restore)
-                    .child(spacer())
-                    .children(plot),
-            );
-        }
-        card
+        card.children(restore.map(|b| line().fill_width().child(b)))
     }
 
     /// The trace that shows this parameter, or the button that adds it.
@@ -528,9 +538,8 @@ impl Tab {
                 .resolve(id, self.work.tree_index().bindings(id))
                 .is_ok();
         Some(
-            quiet("Plot")
+            flush_end(quiet("Plot").padding_x(6.), 7.)
                 .leading_icon(style::CHART.clone())
-                .padding_x(6.)
                 .key("param-plot")
                 .accessibility_label(format!("Plot {id}"))
                 .disabled(!self.connected || !ready)
@@ -823,7 +832,7 @@ impl Tab {
         }
         if r.edits() > 0 || r.kept() {
             let text = if !self.connected {
-                "Draft kept. Nothing was written."
+                "Draft kept. Not written."
             } else if r.kept() {
                 "Draft kept from before the reconnect. Read again to continue."
             } else {

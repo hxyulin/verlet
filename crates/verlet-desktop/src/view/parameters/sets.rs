@@ -9,6 +9,7 @@ impl Desk {
         rxui::modal(
             self.offline_sets
                 .pane(None, cx, self.search_focus.clone())
+                .background(C::Raised)
                 .height(490.),
         )
         .key("compare-sets")
@@ -33,7 +34,7 @@ impl Sets {
         rxui::modal(
             self.page(Some(tab), cx, tab.parameters.review_focus.clone(), title)
                 .background(C::Raised)
-                .height(480.),
+                .height(self.review_height()),
         )
         .key("sets-review")
         .accessibility_label(title)
@@ -43,6 +44,19 @@ impl Sets {
                 app.sets_mut(false).leave_review();
             }
         }))
+    }
+
+    /// Room for the rows without a window full of nothing below two of them.
+    /// Filters leave the height alone.
+    fn review_height(&self) -> f32 {
+        let rows = match (&self.review, &self.progress, &self.report) {
+            (Some(review), ..) => review.desired.parameters.len(),
+            (_, Some(progress), _) => progress.total,
+            (.., Some(report)) => report.rows.len(),
+            _ => 0,
+        };
+        let details = if self.details { 90. } else { 0. };
+        (230. + details + 44. * rows as f32).clamp(300., 480.)
     }
 
     pub(in crate::view) fn pane(
@@ -68,19 +82,34 @@ impl Sets {
         let offline = tab.is_none();
         let busy = self.busy();
         let reviewing = self.review.is_some() || self.results;
-        let mut pane = panel().background(C::Surface).padding(10.).gap(6.).child(
-            line()
-                .fill_width()
-                .child(heading(title))
-                .child(spacer())
-                .child(
-                    quiet(if reviewing {
-                        "Back"
-                    } else if offline {
-                        "Close"
-                    } else {
-                        "Done"
-                    })
+        let dialog = offline || self.modal();
+        let (header, padding, gap) = if dialog {
+            (crate::view::dialog_header(), 14., 10.)
+        } else {
+            (line().fill_width(), 10., 6.)
+        };
+        let mut pane = panel()
+            .background(C::Surface)
+            .padding(padding)
+            .gap(gap)
+            .child(
+                header.child(heading(title)).child(spacer()).child(
+                    // The narrow panel has less room beside its edge.
+                    flush_end(
+                        quiet(if reviewing {
+                            "Back"
+                        } else if offline {
+                            "Close"
+                        } else {
+                            "Done"
+                        })
+                        .padding_x(if dialog {
+                            QUIET_INSET - 1.
+                        } else {
+                            6.
+                        }),
+                        if dialog { QUIET_INSET } else { 7. },
+                    )
                     .key("sets-close")
                     .disabled(busy)
                     .on_click(cx.listener(move |app, _, _| {
@@ -92,7 +121,7 @@ impl Sets {
                         }
                     })),
                 ),
-        );
+            );
         if let Some(message) = &self.message {
             pane = pane.child(small(message.clone()).selectable(true));
         }
@@ -128,7 +157,9 @@ impl Sets {
             }
             if let Some(review) = &self.review {
                 pane = self.review_header(pane, tab, review, cx);
-                return self.differences(pane, &review.desired, false, cx, focus);
+                return self
+                    .differences(pane, &review.desired, false, cx, focus)
+                    .children(self.review_actions(tab, review, cx));
             }
             if self.selecting {
                 return self.selection(pane, tab, cx, focus);
@@ -216,7 +247,7 @@ impl Sets {
             }
         }
         let secondary = |text: &str, key: &'static str| quiet(text).key(key).padding_x(4.);
-        let mut more = wrap();
+        let mut more = flush_start(wrap(), 5.);
         if tab.is_some() {
             more = more.child(
                 secondary(if busy { "Reading…" } else { "Read active" }, "sets-read")
@@ -289,9 +320,11 @@ impl Sets {
         } else {
             "Other"
         };
+        // The review window has room for one line per parameter.
+        let wide = self.review.is_some();
         if comparison.is_some() {
             let changed = rows.iter().filter(|row| !row.unchanged()).count();
-            pane = pane.child(
+            let filters =
                 line()
                     .fill_width()
                     .gap(3.)
@@ -309,23 +342,23 @@ impl Sets {
                                 app.sets_mut(offline).changed_only = false
                             })),
                     )
-                    .child(spacer())
-                    // One legend replaces a label on every value.
-                    .child(small(format!("{other} → Set")).font_size(11.)),
-            );
+                    .child(spacer());
+            pane = pane.child(if wide {
+                filters.child(self.filter(cx, offline, focus.clone()).width(260.))
+            } else {
+                // One legend replaces a label on every value.
+                filters.child(small(format!("{other} → Set")).font_size(11.))
+            });
         }
-        pane = pane.child(self.filter(cx, offline, focus));
-        // The review window has room for one line per parameter.
-        let wide = self.review.is_some();
+        if !wide {
+            pane = pane.child(self.filter(cx, offline, focus));
+        }
         let mut list = grow(
             column()
                 .fill_width()
                 .gap(if wide { 0. } else { 2. })
                 .scroll_y(),
         );
-        if wide {
-            pane = pane.child(table_head(other));
-        }
         let filter = self.search.trim().to_lowercase();
         let mut visible = false;
         for (i, row) in rows.iter().enumerate() {
@@ -457,6 +490,13 @@ impl Sets {
                 "No matching parameters"
             }));
         }
+        if wide {
+            // The head and its rows form one table without a gap.
+            list = grow(column().fill_width())
+                .child(table_head(other))
+                .child(thin_rule())
+                .child(list);
+        }
         pane.child(list)
     }
 
@@ -475,32 +515,37 @@ impl Sets {
             .firmware_identity()
             .map(|id| verlet_core::elf::hex(&id.build_id));
         let details = self.details;
-        pane = pane
-            .child(heading(review.desired.name.clone()).text_overflow(TextOverflow::Ellipsis))
-            .child(
-                wrap()
-                    .gap(6.)
-                    .child(small(target))
-                    // A probe without a firmware catalog can only stage drafts.
-                    .child(if review.legacy {
-                        small("Legacy SWD · stage only").color(C::Warning)
-                    } else {
-                        build_note(build, board.as_deref(), true)
-                    })
-                    .child(spacer())
-                    .child(
-                        quiet(if details { "Hide details" } else { "Details" })
-                            .key("set-details")
-                            .padding_x(3.)
-                            .font_size(11.)
-                            .accessibility_label("Attachment details")
-                            .accessibility_expanded(details)
-                            .on_click(cx.listener(|app, _, _| {
-                                let sets = app.sets_mut(false);
-                                sets.details = !sets.details;
-                            })),
-                    ),
-            );
+        pane = pane.child(
+            wrap()
+                .gap(8.)
+                .child(
+                    small(review.desired.name.clone())
+                        .color(C::Text)
+                        .min_width(0.)
+                        .text_overflow(TextOverflow::Ellipsis),
+                )
+                .child(small(target))
+                // A probe without a firmware catalog can only stage drafts.
+                .child(if review.legacy {
+                    small("Legacy SWD · stage only").color(C::Warning)
+                } else {
+                    build_note(build, board.as_deref(), true)
+                })
+                .child(spacer())
+                .child(
+                    flush_end(
+                        quiet(if details { "Hide details" } else { "Details" }).padding_x(3.),
+                        4.,
+                    )
+                    .key("set-details")
+                    .accessibility_label("Attachment details")
+                    .accessibility_expanded(details)
+                    .on_click(cx.listener(|app, _, _| {
+                        let sets = app.sets_mut(false);
+                        sets.details = !sets.details;
+                    })),
+                ),
+        );
         if details {
             let probe = tab
                 .work
@@ -508,7 +553,7 @@ impl Sets {
                 .as_ref()
                 .map_or_else(|| "mock".to_owned(), |b| b.selector.to_string());
             let duration = review.active.elapsed.unwrap_or_default().as_millis();
-            let mut facts = column().fill_width().gap(2.).padding_left(2.);
+            let mut facts = column().fill_width().gap(2.);
             for (name, value) in [
                 ("Probe", probe),
                 (
@@ -540,8 +585,13 @@ impl Sets {
         if !tab.connected || !review.current(session) {
             return pane.child(small("Attachment changed. Start a new review.").color(C::Danger));
         }
-        if review.legacy {
-            return pane;
+        pane
+    }
+
+    /// The decision closes the dialog, below everything that it covers.
+    fn review_actions(&self, tab: &Tab, review: &Review, cx: Ui<'_, '_>) -> Option<Element> {
+        if review.legacy || !tab.connected || !review.current(&tab.work.session) {
+            return None;
         }
         let count = review.selected.len();
         let filter = self.search.trim().to_lowercase();
@@ -550,20 +600,21 @@ impl Sets {
             .iter()
             .filter(|id| !id.to_lowercase().contains(&filter))
             .count();
+        let mut actions = wrap().flex_shrink(0.);
         if count > 1 {
-            pane = pane.child(small("Sequential writes can span control ticks.").color(C::Warning));
+            actions =
+                actions.child(small("Sequential writes can span control ticks.").color(C::Warning));
         }
-        let mut actions = wrap().child(
-            button(format!(
-                "Write {count} change{} to target",
-                if count == 1 { "" } else { "s" }
-            ))
-            .key("set-apply")
-            .font_size(12.)
-            .variant(ButtonVariant::Primary)
-            .disabled(count == 0 || hidden > 0 || self.busy())
-            .on_click(cx.listener(|app, _, cx| app.apply_set(cx))),
-        );
+        actions = actions.child(spacer());
+        let write = button(format!(
+            "Write {count} change{} to target",
+            if count == 1 { "" } else { "s" }
+        ))
+        .key("set-apply")
+        .font_size(12.)
+        .variant(ButtonVariant::Primary)
+        .disabled(count == 0 || hidden > 0 || self.busy())
+        .on_click(cx.listener(|app, _, cx| app.apply_set(cx)));
         if review
             .desired
             .compare(Some(&review.active))
@@ -601,7 +652,7 @@ impl Sets {
                     .on_click(cx.listener(|app, _, _| app.sets_mut(false).search.clear())),
             );
         }
-        pane.child(actions)
+        Some(actions.child(write))
     }
 
     fn results_pane(
@@ -622,17 +673,13 @@ impl Sets {
         let failures = report.rows.iter().filter(|r| failed(&r.outcome)).count();
         let mut summary = wrap()
             .gap(6.)
-            .child(heading(format!("{n} of {} verified", report.rows.len())));
+            .child(small(format!("{n} of {} verified", report.rows.len())).color(C::Text));
         if failures > 0 {
             summary = summary.child(small(format!("{failures} need attention")).color(C::Danger));
         }
-        pane = pane.child(summary);
-        if let Some(message) = &report.stopped {
-            pane = pane.child(small(message.clone()).color(C::Warning).selectable(true));
-        }
-        let mut actions = wrap();
+        let mut actions = Vec::new();
         if n > 0 {
-            actions = actions.child(
+            actions.push(
                 quiet("Undo last apply…")
                     .key("set-undo")
                     .padding_x(4.)
@@ -641,7 +688,7 @@ impl Sets {
             );
         }
         if report.purpose != Purpose::Undo && report.stopped.is_some() {
-            actions = actions.child(
+            actions.push(
                 quiet("Review remaining")
                     .key("set-remaining")
                     .padding_x(4.)
@@ -649,7 +696,12 @@ impl Sets {
                     .on_click(cx.listener(|app, _, cx| app.read_set(Purpose::Remaining, cx))),
             );
         }
-        pane = pane.child(actions);
+        // The last action ends on the edge of the dialog.
+        let last = actions.pop().map(|b| flush_end(b, 5.));
+        pane = pane.child(summary.child(spacer()).children(actions).children(last));
+        if let Some(message) = &report.stopped {
+            pane = pane.child(small(message.clone()).color(C::Warning).selectable(true));
+        }
         let mut list = grow(column().fill_width().gap(2.).scroll_y());
         // Rows that need a decision lead. The rest keep their apply order.
         let ordered = report
@@ -882,7 +934,7 @@ fn table_head(other: &str) -> Element {
         .gap(8.)
         .flex_shrink(0.)
         .child(row_space(20.))
-        .child(grow(small("Parameter").font_size(11.)))
+        .child(grow(small("Parameter").font_size(11.).padding_left(3.)))
         .child(cell(other, NUMBER).text_align(TextAlign::Right))
         .child(cell("New", NUMBER).text_align(TextAlign::Right))
         .child(cell("Unit", UNIT))

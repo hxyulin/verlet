@@ -38,7 +38,7 @@ pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
                 })),
         )
         .child(
-            quiet("Check for updates…")
+            crate::view::flush_end(quiet("Check for updates…"), crate::view::QUIET_INSET)
                 .key("check-updates")
                 .on_click(cx.listener(|app, _, cx| {
                     app.dashboard.tools.check(cx);
@@ -103,12 +103,15 @@ impl Tools {
             Page::Command(_) => "Command line",
         };
         let busy = matches!(page, Page::Working(_));
-        let mut body = column().fill_width().padding(12.).gap(12.).child(
+        let mut body = column().fill_width().padding(14.).gap(12.).child(
             dialog_header().child(heading(title)).child(spacer()).child(
-                quiet(if self.remove { "Cancel" } else { "Back" })
-                    .key("tools-back")
-                    .disabled(busy)
-                    .on_click(cx.listener(|app, _, _| app.dashboard.tools.back())),
+                crate::view::flush_end(
+                    quiet(if self.remove { "Cancel" } else { "Back" }),
+                    crate::view::QUIET_INSET,
+                )
+                .key("tools-back")
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, _| app.dashboard.tools.back())),
             ),
         );
         body = match page {

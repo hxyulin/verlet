@@ -1,7 +1,10 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
 mod build;
 mod tools;
-use super::{C, Desk, Ui, dialog_header, grow, heading, line, mono, quiet, small, spacer, toggle};
+use super::{
+    C, Desk, QUIET_INSET, Ui, dialog_header, flush_end, flush_start, grow, heading, line, mono,
+    quiet, small, spacer, toggle,
+};
 use crate::hardware::{Action, ConnectionPage, Setup};
 use rxui::{
     ChoiceEvent, Element, IntoElement, Key, Overlay, TextChangeEvent, TextOverflow, button, choice,
@@ -24,10 +27,16 @@ const TYPES: [MemoryType; 8] = [
 ];
 const SPEEDS: [u32; 6] = [0, 10000, 4000, 2000, 1000, 400];
 
+/// Toggles in one outline. The outline starts where an input would.
+fn choices(toggles: Element) -> Element {
+    toggles.gap(0.).radius(6.).border(1., C::InputBorder)
+}
+
 /// One row of the connection form.
 fn field(name: &str, control: Element) -> Element {
     line()
         .fill_width()
+        .min_height(28.)
         .child(small(name).width(58.).flex_shrink(0.))
         .child(control)
 }
@@ -54,7 +63,7 @@ impl Setup {
 
     fn session_form(&self, cx: Ui<'_, '_>) -> Element {
         let mut row = line().gap(8.).fill_width().child(
-            quiet("Refresh")
+            flush_start(quiet("Refresh"), QUIET_INSET)
                 .key("refresh-sessions")
                 .on_click(cx.listener(|app, _, cx| app.list_sessions(cx))),
         );
@@ -87,7 +96,7 @@ impl Setup {
                         .into_element(),
                 ))
                 .child(
-                    quiet("Join")
+                    flush_end(quiet("Join"), QUIET_INSET)
                         .key("join-service")
                         .on_click(cx.listener(move |app, _, cx| app.join_service(id, cx))),
                 );
@@ -109,7 +118,7 @@ impl Setup {
         } else {
             "/dev/ttyUSB0"
         };
-        let mut modes = line().gap(4.);
+        let mut modes = choices(line());
         for (name, key, raw) in [
             ("Verlet runtime", "serial-runtime", false),
             ("Raw console", "serial-console", true),
@@ -122,36 +131,40 @@ impl Setup {
                 }),
             ));
         }
-        let mut form = column().fill_width().gap(10.).child(modes).child(
-            line()
-                .fill_width()
-                .gap(8.)
-                .child(small("Port"))
-                .child(grow(self.input(
-                    cx,
-                    "serial-port",
-                    hint,
-                    |s| &mut s.port,
-                    &self.port,
-                )))
-                .child(small("Baud"))
-                .child(
-                    self.input(
+        let mut form = column()
+            .fill_width()
+            .gap(10.)
+            .child(line().child(modes))
+            .child(
+                line()
+                    .fill_width()
+                    .gap(8.)
+                    .child(small("Port"))
+                    .child(grow(self.input(
                         cx,
-                        "serial-baud",
-                        "Serial baud rate",
-                        |s| {
-                            if s.serial_console {
-                                &mut s.console_baud
-                            } else {
-                                &mut s.runtime_baud
-                            }
-                        },
-                        self.baud(),
-                    )
-                    .width(100.),
-                ),
-        );
+                        "serial-port",
+                        hint,
+                        |s| &mut s.port,
+                        &self.port,
+                    )))
+                    .child(small("Baud"))
+                    .child(
+                        self.input(
+                            cx,
+                            "serial-baud",
+                            "Serial baud rate",
+                            |s| {
+                                if s.serial_console {
+                                    &mut s.console_baud
+                                } else {
+                                    &mut s.runtime_baud
+                                }
+                            },
+                            self.baud(),
+                        )
+                        .width(100.),
+                    ),
+            );
         if let Some(error) = &self.error {
             form = form.child(small(error.clone()).color(C::Danger).selectable(true));
         }
@@ -206,11 +219,14 @@ impl Setup {
             .fill_width()
             .child(
                 field("Probe", grow(probe)).child(
-                    quiet(if self.scanned || !self.probes.is_empty() {
-                        "Refresh"
-                    } else {
-                        "Find probes"
-                    })
+                    flush_end(
+                        quiet(if self.scanned || !self.probes.is_empty() {
+                            "Refresh"
+                        } else {
+                            "Find probes"
+                        }),
+                        QUIET_INSET,
+                    )
                     .key("scan-probes")
                     .on_click(cx.listener(|app, _, cx| app.scan_probes(cx))),
                 ),
@@ -305,14 +321,13 @@ impl Setup {
         let summary = self.summary();
         body = body.child(field(
             "",
-            quiet(summary.clone())
+            flush_start(quiet(summary.clone()).padding_x(4.), 5.)
                 .leading_icon(if self.advanced {
                     rxui::Icon::CHEVRON_DOWN
                 } else {
                     rxui::Icon::CHEVRON_RIGHT
                 })
                 .key("connection-options")
-                .padding_x(4.)
                 .accessibility_label(format!("Connection options, {summary}"))
                 .accessibility_expanded(self.advanced)
                 .on_click(cx.listener(|app, _, _| {
@@ -321,7 +336,7 @@ impl Setup {
                 })),
         ));
         if self.advanced {
-            let mut modes = line().gap(4.);
+            let mut modes = choices(line());
             for (name, key, mode) in [
                 ("MEM-AP", "mem-ap", AttachMode::MemAp),
                 ("Debug", "debug-mode", AttachMode::Debug),
@@ -336,6 +351,7 @@ impl Setup {
                 .child(field(
                     "Session",
                     toggle("Use the Verlet service", self.service)
+                        .border(1., C::InputBorder)
                         .key("use-service")
                         .accessibility_description("The session stays private to this desktop")
                         .on_click(cx.listener(|app, _, _| {
@@ -347,6 +363,7 @@ impl Setup {
                 .child(field(
                     "Console",
                     toggle("RTT", self.rtt)
+                        .border(1., C::InputBorder)
                         .key("enable-rtt")
                         .accessibility_label(
                             "Allow RTT console reads to advance the read offset in RAM",
@@ -520,45 +537,37 @@ impl Setup {
     fn fields(&self, cx: Ui<'_, '_>) -> Element {
         let mut body = column().fill_width().gap(8.);
         let mut source =
-            line()
-                .fill_width()
-                .child(
-                    toggle("Address", self.manual)
-                        .key("manual")
-                        .on_click(cx.listener(|app, _, _| {
-                            let s = app.setup.as_mut().unwrap();
-                            if s.manual {
-                                return;
-                            }
-                            s.manual = true;
-                            s.name.clear();
-                            s.unit.clear();
+            choices(line()).child(toggle("Address", self.manual).key("manual").on_click(
+                cx.listener(|app, _, _| {
+                    let s = app.setup.as_mut().unwrap();
+                    if s.manual {
+                        return;
+                    }
+                    s.manual = true;
+                    s.name.clear();
+                    s.unit.clear();
 
-                            s.error = None;
-                        })),
-                );
-        if let Some(image) = &self.image {
-            source = source
-                .child(
-                    toggle("ELF", !self.manual)
-                        .key("from-elf")
-                        .on_click(cx.listener(|app, _, _| {
-                            let s = app.setup.as_mut().unwrap();
-                            if !s.manual {
-                                return;
-                            }
-                            s.manual = false;
-                            s.name.clear();
-                            s.unit.clear();
-                            s.error = None;
-                        })),
-                )
-                .child(grow(
-                    small(image.label()).text_overflow(TextOverflow::Ellipsis),
-                ));
-        } else {
-            source = source.child(spacer());
+                    s.error = None;
+                }),
+            ));
+        if self.image.is_some() {
+            source = source.child(toggle("ELF", !self.manual).key("from-elf").on_click(
+                cx.listener(|app, _, _| {
+                    let s = app.setup.as_mut().unwrap();
+                    if !s.manual {
+                        return;
+                    }
+                    s.manual = false;
+                    s.name.clear();
+                    s.unit.clear();
+                    s.error = None;
+                }),
+            ));
         }
+        let mut source = line().fill_width().child(source).child(grow(
+            small(self.image.as_ref().map_or_else(String::new, |i| i.label()))
+                .text_overflow(TextOverflow::Ellipsis),
+        ));
         let mut catalog = None;
         if !self.manual
             && self.rebind.is_none()
@@ -579,7 +588,7 @@ impl Setup {
         }
         if self.session.is_none() || self.image.is_none() {
             source = source.child(
-                quiet("Open ELF…")
+                flush_end(quiet("Open ELF…"), QUIET_INSET)
                     .key("open-elf")
                     .on_click(cx.listener(|app, _, cx| app.choose_elf(cx))),
             );
@@ -596,7 +605,7 @@ impl Setup {
             // The catalog covers the usual connection. Raw symbols stay one step away.
             return body.child(
                 line().fill_width().child(spacer()).child(
-                    quiet("Browse symbols")
+                    flush_end(quiet("Browse symbols"), QUIET_INSET)
                         .key("browse-symbols")
                         .trailing_icon(rxui::Icon::CHEVRON_DOWN)
                         .on_click(cx.listener(|app, _, _| {
@@ -633,7 +642,7 @@ impl Setup {
                             }))
                             .width(98.),
                     )
-                    .children(self.ram_edit(cx)),
+                    .children(self.ram_edit(cx).map(|b| flush_end(b, QUIET_INSET))),
             );
         } else if self.image.is_some() {
             let tree = self.symbol_tree(cx, None);
@@ -718,7 +727,8 @@ impl Setup {
         } else {
             "Connect probe"
         };
-        let mut header = dialog_header().child(heading(title));
+        let mut header = dialog_header()
+            .child(heading(title).layout(|s| s.margin.right = rxui::taffy::prelude::length(6.)));
         if choose_transport
             && self.tools.live.is_none()
             && !self.tools.simulated()
@@ -746,7 +756,7 @@ impl Setup {
         }
         let mut content = column().fill_width().padding(14.).gap(10.).child(
             header.child(spacer()).child(
-                quiet("Cancel")
+                flush_end(quiet("Cancel"), QUIET_INSET)
                     .key("cancel-probe")
                     .on_click(cx.listener(|app, _, _| app.dismiss_picker())),
             ),

@@ -141,7 +141,7 @@ impl Inspection {
             );
         }
         header = header.child(
-            quiet("Close")
+            crate::view::flush_end(quiet("Close"), crate::view::QUIET_INSET)
                 .key("close-analysis")
                 .on_click(cx.listener(|app, _, _| app.analysis = None)),
         );
@@ -149,7 +149,7 @@ impl Inspection {
             .fill_width()
             .min_height(456.)
             .gap(12.)
-            .padding(12.)
+            .padding(14.)
             .child(header);
         match &self.result {
             None => content = content.child(small("Analyzing samples…")),

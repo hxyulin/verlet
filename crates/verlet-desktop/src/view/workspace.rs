@@ -1,4 +1,6 @@
-use super::{C, Ui, grow, heading, line, quiet, small, spacer};
+use super::{
+    C, QUIET_INSET, Ui, flush_end, flush_start, grow, heading, line, quiet, small, spacer,
+};
 use crate::{
     Desk,
     workspace::{Active, Destination, Page, Preview},
@@ -30,12 +32,12 @@ impl Desk {
                 Page::Share => "Share",
             }
         };
-        let mut content = column().fill_width().padding(12.).gap(12.).child(
+        let mut content = column().fill_width().padding(14.).gap(12.).child(
             super::dialog_header()
                 .child(heading(title))
                 .child(spacer())
                 .child(
-                    quiet("Close")
+                    flush_end(quiet("Close"), QUIET_INSET)
                         .key("cancel-workspace")
                         .disabled(busy)
                         .on_click(cx.listener(|app, _, _| app.close_dashboard())),
@@ -223,7 +225,11 @@ impl Desk {
             }
             let span = board.span().clamp(100_000, 10_000_000);
             content = content.child(controls).child(
-                quiet(format!("Use {:.3} s as default view", span as f64 / 1e6))
+                line().child(
+                    flush_start(
+                        quiet(format!("Use {:.3} s as default view", span as f64 / 1e6)),
+                        QUIET_INSET,
+                    )
                     .key("default-view")
                     .on_click(cx.listener(move |app, _, _| {
                         if let Some(d) = app.document_mut() {
@@ -232,6 +238,7 @@ impl Desk {
                         app.dashboard.message =
                             Some("Default view updated. Save to keep it.".into());
                     })),
+                ),
             );
         }
         content
@@ -364,7 +371,8 @@ impl Desk {
                 );
             }
             return body.child(list).child(
-                quiet("Back").on_click(cx.listener(|app, _, _| app.dashboard.rebind = None)),
+                flush_start(quiet("Back"), QUIET_INSET)
+                    .on_click(cx.listener(|app, _, _| app.dashboard.rebind = None)),
             );
         }
         if let Destination::Replay(p) = &review.target
@@ -412,7 +420,7 @@ impl Desk {
                             .child(small(text).color(color)),
                     ))
                     .child(
-                        quiet("Rebind")
+                        flush_end(quiet("Rebind"), QUIET_INSET)
                             .key(format!("rebind-{i}"))
                             .on_click(cx.listener(move |app, _, _| {
                                 app.dashboard.rebind = Some(i);
@@ -425,10 +433,12 @@ impl Desk {
         body.child(list).child(
             line()
                 .fill_width()
-                .child(quiet("Back").on_click(cx.listener(|app, _, _| {
-                    app.back_to_sources();
-                    app.dashboard.message = None;
-                })))
+                .child(
+                    flush_start(quiet("Back"), QUIET_INSET).on_click(cx.listener(|app, _, _| {
+                        app.back_to_sources();
+                        app.dashboard.message = None;
+                    })),
+                )
                 .child(spacer())
                 .child(small(format!("{missing} unresolved")))
                 .child(

@@ -447,14 +447,18 @@ impl<'a> Board<'a> {
         } else {
             format!("{} Hz", decimal(1e6 / a.abs_diff(b) as f64))
         };
-        let mut content = column().gap(8.).fill_width().padding(10.).child(
+        let mut content = column().gap(8.).fill_width().padding(14.).child(
             crate::view::dialog_header()
                 .child(heading("Measurements").font_size(16.))
                 .child(spacer())
                 .child(small(format!("Cursor reciprocal   {reciprocal}")))
-                .child(quiet("Close").key("close-measures").on_click(
-                    cx.listener(|app, _, _| app.charts().selection.as_mut().unwrap().more = false),
-                )),
+                .child(
+                    crate::view::flush_end(quiet("Close"), crate::view::QUIET_INSET)
+                        .key("close-measures")
+                        .on_click(cx.listener(|app, _, _| {
+                            app.charts().selection.as_mut().unwrap().more = false
+                        })),
+                ),
         );
         let stats = s.stats(s.focus.signal).unwrap();
         content = content.child(

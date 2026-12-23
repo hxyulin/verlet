@@ -272,7 +272,7 @@ impl Review {
         };
         let mut body = column()
             .fill_width()
-            .padding(16.)
+            .padding(14.)
             .gap(12.)
             .child(small("Local client request"))
             .child(heading(title))

@@ -391,7 +391,7 @@ impl<'a> Board<'a> {
         if let Some(selection) = &book.selection {
             root = root.child(self.strip(selection, cx));
             if selection.more {
-                root = root.child(self.details(selection, cx));
+                root = root.child(style::dialog(self.details(selection, cx), &cx.theme()));
             }
         }
         root = root.child(stack);

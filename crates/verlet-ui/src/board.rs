@@ -414,7 +414,7 @@ impl Board {
         if let Some(selection) = &self.selection {
             root = root.child(self.strip(selection, cx));
             if selection.more {
-                root = root.child(self.details(selection, cx));
+                root = root.child(style::dialog(self.details(selection, cx), &cx.theme()));
             }
         }
         let mut stack = grow(
@@ -442,7 +442,7 @@ impl Board {
             root = root.child(self.popup(cx, anchor, menu));
         }
         if let Some(analysis) = &self.analysis {
-            root = root.child(analysis.dialog(cx));
+            root = root.child(style::dialog(analysis.dialog(cx), &cx.theme()));
         }
         root
     }

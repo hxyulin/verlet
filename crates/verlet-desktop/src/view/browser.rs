@@ -993,7 +993,9 @@ impl Tab {
             pane = pane.child(small(reason.clone()).color(C::Warning).selectable(true));
         }
         if let Some(row) = self.work.row(index) {
-            let route = if self.route.as_ref() == Some(&row.binding) {
+            // The row above already names a chosen or an only route.
+            let named = self.route.as_ref() == Some(&row.binding) || signal.routes.len() == 1;
+            let route = if named {
                 String::new()
             } else {
                 format!("{}  ·  ", row.binding)

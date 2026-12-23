@@ -162,7 +162,7 @@ impl Experiment {
             }
         }
         header.child(
-            quiet("Close")
+            crate::view::flush_end(quiet("Close"), crate::view::QUIET_INSET)
                 .key("close-experiment")
                 .on_click(cx.listener(|app, _, _| app.experiment.show = false)),
         )

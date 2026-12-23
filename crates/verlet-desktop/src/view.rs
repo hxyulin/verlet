@@ -44,6 +44,20 @@ const LATEST: usize = 17;
 
 type Ui<'a, 'b> = &'a ViewContext<'b, Desk>;
 
+/// Padding and border of a quiet button, which has no visible edge at rest.
+const QUIET_INSET: f32 = 13.;
+
+/// Starts the caption of a quiet button on the edge of its column. Only the
+/// hover shape reaches past it.
+fn flush_start(button: Element, inset: f32) -> Element {
+    button.layout(|s| s.margin.left = rxui::taffy::prelude::length(-inset))
+}
+
+/// Ends the caption of a quiet button on the edge of its column.
+fn flush_end(button: Element, inset: f32) -> Element {
+    button.layout(|s| s.margin.right = rxui::taffy::prelude::length(-inset))
+}
+
 fn dialog_header() -> Element {
     line()
         .fill_width()
@@ -511,28 +525,28 @@ impl View for Desk {
         );
         root = root.children(self.open_menu(cx, &anchors).map(IntoElement::into_element));
         if self.offline_sets.show {
-            root = root.child(self.offline_sets_dialog(cx));
+            root = root.child(style::dialog(self.offline_sets_dialog(cx), &cx.theme()));
         }
         if self.experiment.show {
-            root = root.child(self.experiment_dialog(cx));
+            root = root.child(style::dialog(self.experiment_dialog(cx), &cx.theme()));
         }
         if let Some(setup) = &self.setup {
-            root = root.child(setup.dialog(cx));
+            root = root.child(style::dialog(setup.dialog(cx), &cx.theme()));
         }
         if let Some(review) = &self.review {
-            root = root.child(review.dialog(cx));
+            root = root.child(style::dialog(review.dialog(cx), &cx.theme()));
         }
         if let Some(warning) = &self.watch_warning {
-            root = root.child(warning.dialog(cx));
+            root = root.child(style::dialog(warning.dialog(cx), &cx.theme()));
         }
         if let Some(editor) = &self.formula {
-            root = root.child(editor.dialog(cx));
+            root = root.child(style::dialog(editor.dialog(cx), &cx.theme()));
         }
         if let Some(analysis) = &self.analysis {
-            root = root.child(analysis.dialog(cx));
+            root = root.child(style::dialog(analysis.dialog(cx), &cx.theme()));
         }
         if self.dashboard.open {
-            root = root.child(self.workspace_dialog(cx));
+            root = root.child(style::dialog(self.workspace_dialog(cx), &cx.theme()));
         }
         if let Some(b) = self.bench() {
             return root.child(top).child(self.offline_view(b, cx));
@@ -590,7 +604,7 @@ impl View for Desk {
             }
             let sets = &tab.parameters.sets;
             if sets.modal() {
-                root = root.child(sets.review_dialog(cx, tab));
+                root = root.child(style::dialog(sets.review_dialog(cx, tab), &cx.theme()));
             }
         } else {
             root = root.child(top).child(self.welcome(cx));

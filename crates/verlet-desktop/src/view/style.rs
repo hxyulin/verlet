@@ -16,7 +16,7 @@ pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
 }
 
 pub(super) use verlet_ui::style::{
-    CHART, CLOCK, MEASURE, PIN, SIGNAL, contrast, name_button, swatch,
+    CHART, CLOCK, MEASURE, PIN, SIGNAL, contrast, dialog, name_button, swatch,
 };
 
 fn glyph(path: &str) -> Icon {
@@ -67,4 +67,80 @@ fn contrast_follows_wcag_for_linear_colors() {
     // #777 on white sits just under the 4.5 text threshold.
     let gray = contrast(rgb8(0x77, 0x77, 0x77), white);
     assert!((4.4..4.5).contains(&gray), "{gray}");
+}
+
+/// Each pair has to stay apart on the panel and on a popup.
+#[test]
+fn popups_fields_and_rows_stand_out_from_what_is_behind_them() {
+    let set = themes();
+    for (name, theme) in [("dark", &set.dark), ("light", &set.light)] {
+        let ratio = |a, b| contrast(theme.color(a), theme.color(b));
+        for under in [C::Background, C::Surface, C::Raised] {
+            for (role, least) in [
+                (C::InputBorder, 3.),
+                (C::Focus, 4.5),
+                (C::Text, 4.5),
+                (C::TextMuted, 4.5),
+                (C::Danger, 4.5),
+                (C::Warning, 4.5),
+                (C::Success, 4.5),
+                (C::RowHover, 1.1),
+                (C::RowSelectedInactive, 1.25),
+                (C::RowSelected, 1.4),
+            ] {
+                let got = ratio(role, under);
+                assert!(got >= least, "{name}: {role:?} on {under:?} is {got:.2}");
+            }
+        }
+        for row in [C::RowHover, C::RowSelectedInactive, C::RowSelected] {
+            assert!(ratio(C::TextMuted, row) >= 4.5, "{name}: {row:?}");
+        }
+        for level in [rxui::Elevation::Popover, rxui::Elevation::Modal] {
+            let ring = theme.shadow(level).unwrap();
+            assert_eq!(ring.color, C::InputBorder.into());
+            assert_eq!((ring.blur, ring.spread), (0., 1.));
+        }
+    }
+}
+
+/// Renders the connect dialog in every appearance and samples the window behind it.
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_dialog_dims_the_window_and_shows_its_edge() {
+    use crate::hardware::{ConnectionPage, Setup};
+    let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
+    let size = [960, 660];
+    let set = themes();
+    for (name, theme) in [
+        ("dark", set.dark),
+        ("light", set.light),
+        ("high-contrast", Theme::high_contrast()),
+    ] {
+        let mut ui = rxui::TestUi::new(&graphics, size, crate::tests::demo_desk()).unwrap();
+        ui.painter_mut().fonts_mut().load_system_fonts();
+        ui.parts().1.set_theme(theme).unwrap();
+        crate::tests::frame(&mut ui, &format!("{name}-window"), size);
+        let clear = ui.render().unwrap();
+        assert!(ui.click("open-menu").unwrap());
+        crate::tests::frame(&mut ui, &format!("{name}-menu"), size);
+        let root = ui.entity().clone();
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                d.menu = None;
+                d.setup = Some(Setup::for_connection(ConnectionPage::Swd));
+            })
+        });
+        crate::tests::frame(&mut ui, &format!("{name}-dialog"), size);
+        let dimmed = ui.render().unwrap();
+        let sum = |p: &[u8]| {
+            p[..size[0] as usize * 40 * 4]
+                .iter()
+                .map(|&v| u64::from(v))
+                .sum::<u64>()
+        };
+        // Alpha adds 255 to every pixel in both sums.
+        let alpha = u64::from(size[0]) * 40 * 255;
+        let (clear, dimmed) = (sum(&clear) - alpha, sum(&dimmed) - alpha);
+        assert!(dimmed * 100 <= clear * 55, "{name}: {dimmed} of {clear}");
+    }
 }

@@ -248,7 +248,7 @@ fn native_session_bar_names_each_state_and_keeps_a_lost_draft() {
         assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
         let result = ui.element("param-result").unwrap().unwrap().id;
         let text = row_texts(&mut ui, result).join("\n");
-        assert_eq!(text, "Draft kept. Nothing was written.");
+        assert_eq!(text, "Draft kept. Not written.");
         frame(&mut ui, "link-lost", size);
     }
     let text = ui.read(|d| d.tabs[0].parameters.rows[limit].draft[0].clone());
@@ -448,4 +448,51 @@ fn native_a_watch_button_appears_only_for_a_change() {
     let rate = ui.read(|d| d.tabs[0].work.rows[1].options.rate_hz);
     assert_eq!(rate, 50);
     assert!(ui.element("watch").unwrap().is_none());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_dialogs_share_the_edges_of_their_columns() {
+    // A quiet button keeps its padding outside the column. See view::QUIET_INSET.
+    const INSET: f32 = 13.;
+    fn span(ui: &mut TestUi<Desk>, key: &'static str) -> [f32; 2] {
+        let b = ui.element(key).unwrap().expect(key).bounds;
+        [b.x, b.x + b.width]
+    }
+    fn same(a: f32, b: f32) {
+        assert!((a - b).abs() < 1., "{a} and {b}");
+    }
+    let mut ui = window(chassis());
+    ui.resize(NARROW);
+    ui.render().unwrap();
+    for (open, name) in [
+        ("workspace", "workspace"),
+        ("settings", "settings"),
+        ("share", "share"),
+    ] {
+        click(&mut ui, open);
+        frame(&mut ui, name, NARROW);
+        if open == "workspace" {
+            let save = span(&mut ui, "save-workspace");
+            let view = span(&mut ui, "default-view");
+            same(view[0] + INSET, save[0]);
+        }
+        click(&mut ui, "cancel-workspace");
+    }
+    update(&mut ui, |d| {
+        d.setup = Some(crate::hardware::Setup::for_connection(
+            crate::hardware::ConnectionPage::Swd,
+        ))
+    });
+    ui.render().unwrap();
+    let chip = span(&mut ui, "chip");
+    for key in ["cancel-probe", "scan-probes", "open-elf"] {
+        same(span(&mut ui, key)[1] - INSET, chip[1]);
+    }
+    click(&mut ui, "transport-tools");
+    frame(&mut ui, "connect-tools", NARROW);
+    let chip = span(&mut ui, "chip");
+    same(span(&mut ui, "board-tool")[0], chip[0]);
+    click(&mut ui, "transport-serial");
+    frame(&mut ui, "connect-serial", NARROW);
 }

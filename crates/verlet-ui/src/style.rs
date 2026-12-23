@@ -1,8 +1,9 @@
 //! Window chrome is neutral. Status and plot colors carry the signal.
 use crate::plot::Color;
 use rxui::{
-    ButtonVariant, Element, FontFamily, FontWeight, Icon, IntoElement, TextAlign, TextOverflow,
-    Theme, ThemeColor as C, ThemeSet, button, column, label, rgb8, row,
+    BoxShadow, ButtonVariant, Element, FontFamily, FontWeight, Icon, IntoElement, Overlay,
+    TextAlign, TextOverflow, Theme, ThemeColor as C, ThemeSet, ThemeShadows, button, column, label,
+    rgb8, row,
     taffy::prelude::{AlignItems, JustifyContent},
 };
 use std::sync::LazyLock;
@@ -147,6 +148,15 @@ pub fn rule() -> Element {
     row().width(1.).height(16.).background(C::Divider)
 }
 
+/// A dialog over a dimmed window. RXUI blends its fixed scrim in linear light,
+/// which leaves dark content almost as bright as before.
+pub fn dialog(overlay: Overlay, theme: &Theme) -> Element {
+    let dark = theme.color(C::Background)[1] < 0.3;
+    overlay
+        .into_element()
+        .background([0., 0., 0., if dark { 0.75 } else { 0.5 }])
+}
+
 /// Graphite and paper. A system high contrast preference overrides both.
 pub fn themes() -> ThemeSet {
     ThemeSet {
@@ -155,6 +165,16 @@ pub fn themes() -> ThemeSet {
         follow_accent: false,
         ..ThemeSet::default() // Keep the system high contrast override.
     }
+}
+
+/// Raised surfaces take their border from Divider, which also draws plot grids.
+/// A hard ring gives popups and dialogs a stronger edge without a brighter grid.
+/// A drop shadow does not show on black.
+fn outline(s: &mut ThemeShadows) {
+    let ring = Some(BoxShadow::new(C::InputBorder).spread(1.));
+    s.control = None;
+    s.popover = ring;
+    s.modal = ring;
 }
 
 fn gray(n: u8) -> Color {
@@ -166,19 +186,19 @@ fn graphite() -> Theme {
         .colors(|c| {
             c.background = gray(2);
             c.surface = gray(9);
-            c.raised = gray(16);
-            c.control = gray(23);
-            c.control_hover = gray(36);
+            c.raised = gray(22);
+            c.control = gray(32);
+            c.control_hover = gray(48);
             c.control_pressed = gray(13);
             c.control_disabled = gray(17);
             c.text = gray(245);
             c.text_muted = gray(169);
             c.text_disabled = gray(128);
-            c.border = gray(46);
-            c.border_disabled = gray(32);
+            c.border = gray(72);
+            c.border_disabled = gray(42);
             c.input = gray(5);
-            c.input_border = gray(58);
-            c.divider = gray(32);
+            c.input_border = gray(100);
+            c.divider = gray(40);
             c.accent = gray(235);
             c.accent_hover = gray(255);
             c.accent_pressed = gray(209);
@@ -188,15 +208,16 @@ fn graphite() -> Theme {
             c.selection_text = gray(255);
             c.caret = c.text;
             c.preedit = c.text;
-            c.row_hover = gray(25);
-            c.row_selected = gray(41);
-            c.row_selected_inactive = gray(29);
+            c.row_hover = gray(38);
+            c.row_selected = gray(54);
+            c.row_selected_inactive = gray(46);
             c.accent_subtle = gray(32);
             c.danger = rgb8(255, 116, 122);
             c.warning = rgb8(255, 189, 82);
             c.success = rgb8(102, 220, 145);
         })
         .metrics(|m| m.radius_large = 12.)
+        .shadows(outline)
 }
 
 fn paper() -> Theme {
@@ -212,11 +233,11 @@ fn paper() -> Theme {
             c.text = gray(22);
             c.text_muted = gray(78);
             c.text_disabled = gray(125);
-            c.border = gray(197);
+            c.border = gray(168);
             c.border_disabled = gray(212);
             c.input = gray(255);
-            c.input_border = gray(184);
-            c.divider = gray(220);
+            c.input_border = gray(140);
+            c.divider = gray(212);
             c.accent = gray(32);
             c.accent_hover = gray(50);
             c.accent_pressed = gray(5);
@@ -228,14 +249,14 @@ fn paper() -> Theme {
             c.preedit = c.text;
             c.row_hover = gray(231);
             c.row_selected = gray(206);
-            c.row_selected_inactive = gray(226);
+            c.row_selected_inactive = gray(218);
             c.accent_subtle = gray(226);
             c.danger = rgb8(184, 23, 50);
             c.warning = rgb8(137, 75, 0);
             c.success = rgb8(0, 105, 55);
         })
         .metrics(|m| m.radius_large = 12.)
-        .shadows(|s| s.control = None)
+        .shadows(outline)
 }
 
 // The order follows charts::COLOR_NAMES. Keep the hue of saved traces.

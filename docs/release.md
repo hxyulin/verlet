@@ -39,6 +39,34 @@ Find the downloads in `target/dist`. If the [site icon](assets/verlet.svg)
 changes, run `uv run .github/scripts/icons.py` and commit the regenerated
 assets in `crates/verlet-desktop/icons`.
 
+## Package manager rollout
+
+These are proposed channels. Keep GitHub Releases as the source of the
+versioned files and hashes. Generate manifests from the published assets
+after verifying the signed checksum list. Test installation, upgrade and
+removal before submitting an update. Check which copy of `verlet` wins on
+PATH when the desktop CLI installer or Cargo already installed one.
+
+### WinGet
+
+Start with a preview package for Windows x64. Use the host ZIP with
+`InstallerType: zip` and `NestedInstallerType: portable`. List
+`verlet.exe`, `verletd.exe` and `verlet-desktop.exe` at the archive root
+with their corresponding [command aliases](https://raw.githubusercontent.com/microsoft/winget-cli/master/schemas/JSON/manifests/v1.10.0/manifest.installer.1.10.0.json).
+Check all three commands and launch the GUI on a clean Windows account.
+Validate the [manifest](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)
+and [submit it for review](https://learn.microsoft.com/en-us/windows/package-manager/package/repository).
+
+### Homebrew
+
+Start with a [project tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
+A CLI formula can install `verlet` and `verletd` from the matching host ZIP.
+For the app, [sign and notarize](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+the macOS distribution and test a cask with architecture-specific DMG URLs
+and checksums. Test Gatekeeper on a clean Mac before recommending the cask.
+Review [Homebrew's cask criteria](https://docs.brew.sh/Acceptable-Casks)
+before submitting to its public catalog.
+
 ## Before beta
 
 Keep the next build on the 0.1.0 alpha line while checking these workflows.
@@ -137,6 +165,11 @@ tests packages, uploads workflow artifacts and verifies the checksums.
 It rehearses signing with a disposable key and discards the test signature.
 It requires no publication credentials. The matrix covers Linux x86-64,
 Windows x86-64 and both Apple silicon and Intel macOS.
+
+The [asset list](../.github/scripts/release-assets.sh) drives both the
+rehearsal and publication. Each job checks the complete manifest before
+signing. Put release notes in [`.github/releases/<tag>.md`](../.github/releases/v0.1.0-alpha.2.md)
+before tagging. Without that file, GitHub generates the notes.
 
 For a release, check that normal CI passes on the commit and review the
 dry-run artifacts. Select the matching existing tag when dispatching

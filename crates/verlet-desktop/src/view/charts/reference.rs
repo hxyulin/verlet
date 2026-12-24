@@ -95,6 +95,11 @@ impl<'a> Board<'a> {
         let Some((work, trace)) = self.compared(c) else {
             return Vec::new();
         };
+        // The guide has no trial strip. Avoid extracting trials on every
+        // frame just to draw an empty overlay.
+        if work.compare.pinned().is_none() {
+            return Vec::new();
+        }
         let Some(found) = work.compare.found(work) else {
             return Vec::new();
         };

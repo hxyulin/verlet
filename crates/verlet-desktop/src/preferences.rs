@@ -138,7 +138,7 @@ impl Preferences {
         }
     }
 
-    fn read(path: PathBuf) -> Self {
+    pub(crate) fn read(path: PathBuf) -> Self {
         let read = || -> io::Result<Self> {
             let mut prefs: Self = match fs::read(&path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -267,6 +267,7 @@ impl Desk {
 
     pub fn enter_tab(&mut self) {
         self.home = false;
+        self.intro = None;
         self.prefs.skip();
     }
 

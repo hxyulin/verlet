@@ -1,5 +1,5 @@
 use super::{Board, Chart, Edit, Menu, Side, SignalId, Ui, grow, line, quiet, small};
-use crate::charts::Source;
+use crate::{charts::Source, onboarding::Control};
 use rxui::{
     AnchorHandle, Element, IntoElement, Overlay, PopoverPlacement, TextAlign, TextChangeEvent,
     TextOverflow, column, label, popover, text_input,
@@ -82,17 +82,20 @@ impl Board<'_> {
         let search = &self.charts().input;
         let query = search.trim().to_lowercase();
         let mut content = column().fill_width().gap(4.).child(
-            text_input(search.clone())
-                .accessibility_label("Search signals to plot")
-                .key("chart-search")
-                .fill_width()
-                .placeholder(match self {
-                    Self::Live(_) => "Search watches",
-                    Self::Replay(..) => "Search recording",
-                })
-                .on_change(
-                    cx.listener(|app, e: &TextChangeEvent, _| app.charts().input = e.value.clone()),
-                ),
+            self.gate(
+                Control::Other,
+                text_input(search.clone())
+                    .accessibility_label("Search signals to plot")
+                    .key("chart-search")
+                    .fill_width()
+                    .placeholder(match self {
+                        Self::Live(_) => "Search watches",
+                        Self::Replay(..) => "Search recording",
+                    })
+                    .on_change(cx.listener(|app, e: &TextChangeEvent, _| {
+                        app.charts().input = e.value.clone()
+                    })),
+            ),
         );
         let ids: Vec<_> = match self {
             Self::Live(w) => w.rows.iter().map(|r| SignalId::Raw(r.node)).collect(),
@@ -164,8 +167,11 @@ impl Board<'_> {
             let name = label(self.label(id).to_owned())
                 .font_size(13.)
                 .text_overflow(TextOverflow::Ellipsis);
+            let control = self
+                .lesson()
+                .map_or(Control::Other, |lesson| lesson.control(id.raw()));
             // Key the outer row too. Filtering must preserve the button's place in Tab order.
-            choices = choices.child(choice(
+            let item = choice(
                 rxui::tooltip(
                     cx,
                     row_button(
@@ -188,7 +194,8 @@ impl Board<'_> {
                     self.detail(id),
                 )
                 .key(format!("picker-row-{id}")),
-            ));
+            );
+            choices = choices.child(self.gate(control, item));
         }
         if count == 0 {
             choices = choices.child(small("No matching signals").padding(8.));
@@ -196,20 +203,30 @@ impl Board<'_> {
         content = content.child(choices);
         let destination = to.map(|c| c.id);
         content = content.child(
-            quiet("Formula…")
-                .leading_icon(super::style::FORMULA.clone())
-                .key("new-formula")
-                .fill_width()
-                .on_click(cx.listener(move |app, _, cx| app.new_formula(destination, None, cx))),
+            self.gate(
+                Control::Other,
+                quiet("Formula…")
+                    .leading_icon(super::style::FORMULA.clone())
+                    .key("new-formula")
+                    .fill_width()
+                    .on_click(
+                        cx.listener(move |app, _, cx| app.new_formula(destination, None, cx)),
+                    ),
+            ),
         );
         if to.is_some() {
-            content = content.child(quiet("Add to a new chart instead").fill_width().on_click(
-                cx.listener(move |app, _, _| {
-                    app.charts().menu = Some(Menu::Add(None));
-                }),
-            ));
+            content = content.child(
+                self.gate(
+                    Control::Other,
+                    quiet("Add to a new chart instead")
+                        .fill_width()
+                        .on_click(cx.listener(move |app, _, _| {
+                            app.charts().menu = Some(Menu::Add(None));
+                        })),
+                ),
+            );
         }
-        if matches!(self, Self::Live(_)) {
+        if matches!(self, Self::Live(_)) && self.lesson().is_none() {
             content =
                 content.child(small("Use Watch in the browser to add another signal.").padding(4.));
         }

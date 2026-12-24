@@ -582,7 +582,7 @@ impl Desk {
         if self.inspection.is_none() {
             return;
         }
-        let allowed = if self.control_dialog_open() {
+        let allowed = if self.control_dialog_open() || self.intro.is_some() {
             None
         } else {
             self.selected_view_id()

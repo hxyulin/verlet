@@ -8,6 +8,9 @@ mod charts;
 mod console;
 mod hardware;
 mod map;
+mod onboarding;
+#[cfg(any(feature = "mock", test))]
+pub(crate) use onboarding::pointer::Pointer;
 mod symbols;
 mod tasks;
 pub(crate) use charts::{Editor, Inspection};
@@ -32,6 +35,7 @@ use crate::{
     charts::{Edit, SignalId},
     docking::{self, DIVIDER, PANE, Panel, Panels},
     model::{Index, Row},
+    onboarding::Control,
     plot::Color,
 };
 use rxui::{
@@ -576,6 +580,12 @@ fn file_hint(text: &'static str) -> Element {
 
 impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
+        #[cfg(any(feature = "mock", test))]
+        if let Some(tab) = self.tabs.get(self.current)
+            && tab.work.lesson.is_some()
+        {
+            return self.lesson_view(cx, tab);
+        }
         self.sync_parameter_access();
         // The dock picks its default by the width of the window.
         if let Some(board) = self.board() {
@@ -589,7 +599,8 @@ impl View for Desk {
         let mut root = panel()
             .background(C::Background)
             .on_key_down_capture(cx.listener(|app, e: &KeyInput, cx| {
-                if app.control_dialog_open() || !e.event.modifiers.primary() {
+                if app.control_dialog_open() || app.intro.is_some() || !e.event.modifiers.primary()
+                {
                     return;
                 }
                 if let KeyboardKey::Character(c) = &e.event.key {
@@ -654,8 +665,31 @@ impl View for Desk {
         if self.dashboard.open {
             root = root.child(style::dialog(self.workspace_dialog(cx), &cx.theme()));
         }
+        if let Some(intro) = &self.intro {
+            root = root
+                .on_key_down(cx.listener(|app, e: &KeyInput, cx| {
+                    if e.event.key == KeyboardKey::Escape && app.escape_intro(cx) {
+                        e.prevent_default();
+                        e.stop_propagation();
+                    }
+                }))
+                .child(self.intro_view(cx, intro));
+            if !intro.reopened {
+                return root;
+            }
+        }
+        // The view below Welcome keeps its place and its focus.
+        let below = panel()
+            .key("below")
+            .inert(self.intro.is_some())
+            .focus_handle(self.below.handle.clone())
+            .on_focus_change(cx.listener(|app, e: &rxui::FocusEvent, cx| {
+                app.below.focused = e.focused;
+                cx.unchanged();
+            }))
+            .child(top);
         if self.on_home() {
-            return root.child(top).child(self.welcome(cx));
+            return root.child(below.child(self.home_view(cx)));
         }
         if let Some(active) = self.board() {
             let charts = active.charts();
@@ -664,16 +698,16 @@ impl View for Desk {
                 .children(charts.moving.and_then(|m| m.cursor(charts.list())));
         }
         if let Some(b) = self.bench() {
-            return root.child(top).child(self.offline_view(b, cx));
+            return root.child(below.child(self.offline_view(b, cx)));
         }
         if let Some(i) = self.media.selected {
             let file = &self.media.files[i];
-            return root.child(top).children(second).child(grow(file.view(
+            return root.child(below.children(second).child(grow(file.view(
                 cx,
                 &self.changes,
                 &self.replay_can,
                 &self.replay_captures,
-            )));
+            ))));
         }
         if let Some(tab) = self.tabs.get(self.current) {
             // Cached owner facts. Building them asks neither the target nor the daemon.
@@ -720,14 +754,15 @@ impl View for Desk {
                     .child(trace.view(cx, tab.trace_control(actions))),
                 None => body.child(dock),
             };
-            root = root.child(top).children(second).child(body);
+            let mut below = below.children(second).child(body);
             if tab.connected
                 && tab.show_diagnostics
                 && actions.has(Entry::Probe)
                 && let Some(stats) = tab.work.session.probe_diagnostics()
             {
-                root = root.child(probe_diagnostics(cx, stats));
+                below = below.child(probe_diagnostics(cx, stats));
             }
+            root = root.child(below);
             let sets = &tab.parameters.sets;
             if sets.modal() {
                 root = root.child(style::dialog(sets.review_dialog(cx, tab), &cx.theme()));
@@ -990,24 +1025,46 @@ impl Tab {
             ButtonVariant::Quiet
         })
         .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze()));
+        let freeze = match &work.lesson {
+            Some(lesson) => freeze.focus_handle(lesson.freeze.clone()),
+            None => freeze,
+        };
+        let freeze = if compact {
+            rxui::tooltip(cx, freeze, action)
+        } else {
+            freeze
+        };
+        let freeze = match &work.lesson {
+            // The guide points here. The button can have an anchor of its own.
+            Some(lesson) => work.gate(
+                Control::Freeze,
+                row()
+                    .child(freeze)
+                    .anchor_handle(lesson.anchors.freeze.clone()),
+            ),
+            None => freeze,
+        };
         let toolbar = line()
             .gap(3.)
             .flex_shrink(0.)
-            .child(range.width(76.).selected(work.span).on_change(cx.listener(
-                |app, e: &ChoiceEvent, _| {
-                    if let Key::Integer(span) = e.key {
-                        let w = &mut app.active().work;
-                        w.span = span as u64;
-                        w.host_offset = 0;
-                        w.target_offset = 0;
-                    }
-                },
-            )))
-            .child(if compact {
-                rxui::tooltip(cx, freeze, action)
-            } else {
-                freeze
-            });
+            .child(
+                work.gate(
+                    Control::Other,
+                    range
+                        .width(76.)
+                        .selected(work.span)
+                        .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
+                            if let Key::Integer(span) = e.key {
+                                let w = &mut app.active().work;
+                                w.span = span as u64;
+                                w.host_offset = 0;
+                                w.target_offset = 0;
+                            }
+                        }))
+                        .into_element(),
+                ),
+            )
+            .child(freeze);
         charts::Board::Live(work).view(cx, toolbar, changes)
     }
 }

@@ -214,7 +214,8 @@ impl Desk {
     }
 
     pub(super) fn open_connect(&mut self, page: ConnectionPage, cx: &mut Context<'_, Self>) {
-        if !self.on_home() && self.bench().is_some() && page == ConnectionPage::Swd {
+        let bench = self.intro.is_none() && !self.on_home() && self.bench().is_some();
+        if bench && page == ConnectionPage::Swd {
             self.choose_bench_probe(cx);
             return;
         }
@@ -227,7 +228,8 @@ impl Desk {
 
     pub(super) fn can_connect(&self) -> bool {
         self.opening.is_none()
-            && (self.on_home()
+            && (self.intro.is_some()
+                || self.on_home()
                 || self
                     .bench()
                     .is_none_or(|b| b.count() > 0 && b.editing.is_none()))

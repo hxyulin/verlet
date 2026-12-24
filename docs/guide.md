@@ -19,6 +19,10 @@ This guide follows the development build. Run Cargo commands from the repository
 cargo run -p verlet-desktop --features mock
 ```
 
+Choose **Start guide** on the welcome screen to
+[plot a motor's requested and measured speeds together](desktop-startup.md#guided-motor-demo).
+You can also choose **Skip to Home** and follow the steps below.
+
 On the [desktop](desktop.md) Home screen, choose **Try demo** to open a
 mock session with live speed and current charts. Choose **+ Trace** on the speed chart and select current
 to overlay it on the right axis. **Freeze** holds the charts while **Latest**

@@ -4,7 +4,6 @@ use crate::{
     hardware::ConnectionPage,
     preferences::{Appearance, Kind, Policy},
     updates::{Download, Package, Source},
-    workspace::Page,
 };
 
 fn section(title: &str) -> Element {
@@ -16,7 +15,21 @@ fn section(title: &str) -> Element {
 }
 
 impl Desk {
-    pub(super) fn welcome(&self, cx: Ui<'_, '_>) -> Element {
+    /// Why a file or a connection did not open, and the way to fix it.
+    pub(super) fn open_error(&self, cx: Ui<'_, '_>, error: &str) -> Element {
+        line()
+            .fill_width()
+            .key("open-error")
+            .child(grow(small(error).color(C::Danger).selectable(true)))
+            .child(self.recovery_button(cx, error).unwrap_or_else(|| {
+                quiet("Locate…")
+                    .disabled(self.opening.is_some())
+                    .on_click(cx.listener(|app, _, cx| app.pick_file(cx)))
+            }))
+            .child(dismiss_error(cx))
+    }
+
+    pub(super) fn home_view(&self, cx: Ui<'_, '_>) -> Element {
         let busy = self.opening.is_some();
         let actions = line()
             .gap(10.)
@@ -58,67 +71,7 @@ impl Desk {
             )
             .child(actions);
         if let Some(error) = &self.error {
-            body = body.child(
-                line()
-                    .fill_width()
-                    .child(grow(small(error).color(C::Danger).selectable(true)))
-                    .child(self.recovery_button(cx, error).unwrap_or_else(|| {
-                        quiet("Locate…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|app, _, cx| app.pick_file(cx)))
-                    }))
-                    .child(dismiss_error(cx)),
-            );
-        }
-        if !self.prefs.guided {
-            let tip = |title, desc| {
-                line()
-                    .fill_width()
-                    .height(28.)
-                    .child(label(title).font_size(13.).width(122.))
-                    .child(small(desc))
-            };
-            let guide = column()
-                .fill_width()
-                .gap(4.)
-                .child(
-                    section("Get started").child(
-                        quiet("Skip")
-                            .key("skip-guide")
-                            .on_click(cx.listener(|app, _, _| app.prefs.skip())),
-                    ),
-                )
-                .child(tip(
-                    "Open a file",
-                    "Replay a recording or open a saved workspace.",
-                ))
-                .child(tip(
-                    "Connect",
-                    "Join a running board or select a probe and your firmware file.",
-                ));
-            #[cfg(any(feature = "mock", test))]
-            let guide = guide.child(tip(
-                "Try the demo",
-                "Drag a signal from Browser onto a chart or into Watches.",
-            ));
-            let policy = if self.prefs.policy() != Policy::Off {
-                "Verlet checks GitHub for updates on later launches."
-            } else {
-                "Automatic update checks are off."
-            };
-            body = body.child(
-                guide.child(
-                    line()
-                        .fill_width()
-                        .child(small(policy))
-                        .child(spacer())
-                        .child(super::tools::command_button(cx).key("welcome-command"))
-                        .child(
-                            quiet("Settings…")
-                                .on_click(cx.listener(|app, _, _| app.show_page(Page::Settings))),
-                        ),
-                ),
-            );
+            body = body.child(self.open_error(cx, error));
         }
         if let Some(layout) = self.prefs.layouts.iter().find(|l| l.path.is_none()) {
             body = body.child(
@@ -204,15 +157,13 @@ impl Desk {
             }
             body = body.child(recent);
         }
-        if self.prefs.guided {
-            body = body.child(
-                line().child(
-                    flush_start(quiet("Get started"), QUIET_INSET)
-                        .key("restore-guide")
-                        .on_click(cx.listener(|app, _, _| app.prefs.guided = false)),
-                ),
-            );
-        }
+        body = body.child(
+            line().child(
+                flush_start(quiet("Welcome to Verlet"), QUIET_INSET)
+                    .key("open-welcome")
+                    .on_click(cx.listener(|app, _, cx| app.open_welcome(cx))),
+            ),
+        );
         grow(
             column()
                 .fill_width()

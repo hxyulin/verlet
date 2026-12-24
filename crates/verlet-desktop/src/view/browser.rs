@@ -9,6 +9,7 @@ use crate::{
     browse::{Filter, Flat, GROUP_GAP, HEADING, Heading, Item, ROW, reference},
     charts::{Edit, SignalId},
     model::Index,
+    onboarding::Control,
     peripherals::{Peripherals, Resource, dma_route},
 };
 use rxui::{
@@ -192,6 +193,10 @@ impl Desk {
     /// that a chart shows is hidden there and stays watched.
     fn toggle_plot(&mut self, index: Index) {
         let tab = self.active();
+        // The guide asks for a drag. One press would skip it.
+        if tab.work.lesson.is_some() {
+            return;
+        }
         let shown = tab.work.charts.visible(SignalId::Raw(index));
         if let Some(r) = tab
             .work
@@ -379,10 +384,10 @@ impl Tab {
         };
         panel()
             .background(C::Surface)
-            .child(find)
+            .child(self.work.gate(Control::Other, find))
             .child(area.min_height(LIST).padding_x(4.))
             .children(self.rtt_off_row(cx))
-            .child(self.details(cx, actions))
+            .children((self.work.lesson.is_none()).then(|| self.details(cx, actions)))
     }
 
     fn rtt_off_row(&self, cx: Ui<'_, '_>) -> Option<Element> {
@@ -528,12 +533,29 @@ impl Tab {
             if state.active() == Some(&node.key) {
                 slot = slot.accessibility_handle(active.clone());
             }
-            slot.child(body)
+            let slot = slot.child(body);
+            let Some(lesson) = &self.work.lesson else {
+                return slot;
+            };
+            let signal = match self.browse.item(&node.key) {
+                Some(Item::Node { at, .. }) => self.work.signal_slot(at),
+                _ => None,
+            };
+            let control = lesson.control(signal);
+            let slot = self.work.gate(control, slot);
+            if control == Control::Command {
+                slot.anchor_handle(lesson.anchors.command.clone())
+            } else {
+                slot
+            }
         })
         .fill_width()
         .fill_height();
-        grow(column().fill_width())
-            .focusable(true)
+        let tree = grow(column().fill_width());
+        if self.work.lesson.is_some() {
+            return tree.child(list);
+        }
+        tree.focusable(true)
             .focus_handle(self.tree_focus.clone())
             .accessibility_role(SemanticRole::Tree)
             .accessibility_label("Browser")
@@ -856,7 +878,8 @@ impl Tab {
             (Some(r), None) => watch_icon(r),
             (None, None) => row(),
         };
-        if !can_plot {
+        // In the guide a drag starts anywhere on the row.
+        if !can_plot || self.work.lesson.is_some() {
             return gutter(mark);
         }
         let at = at.clone();

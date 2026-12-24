@@ -1,12 +1,13 @@
 # Desktop startup and settings
 
-The desktop opens Home, keeps live sessions running behind it and
-stores preferences and recent paths together in one versioned, atomically
+The desktop keeps live sessions running behind Home. It stores preferences
+and recent paths together in one versioned, atomically
 replaced `desktop.json`. The file lives under `~/Library/Application Support/Verlet`
 on macOS, `%LOCALAPPDATA%/Verlet` on Windows and `$XDG_CONFIG_HOME/verlet`
 on Linux (default `~/.config/verlet`).
 
-The development build offers English, Notify and Off. The sections below
+The development build offers English, Notify and Off. Standalone builds
+also offer Auto download. The sections below
 include plans for translation and automatic installation. Model visibility still depends on the build
 feature. Edit commands target text fields. The native menu bar is available
 on macOS and Windows. Linux keeps the in-app controls.
@@ -17,7 +18,8 @@ On an ordinary launch, first try to [resume the last joined session](desktop.md)
 An explicit file or session takes priority. When that session has ended,
 offer the layout on Home without opening a new probe.
 
-Show Home in the empty window on launch and after the last tab closes.
+After the first visit, Home appears whenever you start with an empty
+window or close the last tab.
 Keep the app bar and Settings gear. Hide the dock, session controls and
 empty plotting area until a tab opens. A file argument, file drop or
 `--session` follows the existing open path directly. If it fails, show the
@@ -42,49 +44,46 @@ already represents a project. Reuse it without introducing a project format.
   through Connect. Never run builds, attach probes, restore sharing, flash
   firmware or apply gains on launch.
 
-## First use proposal
+## First launch
 
-The desktop currently explains the Home buttons under **Get started**.
-Replace those tips with **Welcome to Verlet** on the first empty launch.
-Use the existing window. Keep **Skip to Home** visible and let Escape do
-the same thing. A launch file, an explicit session or a resumed session
-takes priority. Keep any error and recovery controls visible if opening fails.
+**Welcome to Verlet** appears the first time you start with an empty
+window. Opening a file or joining a session takes you directly to that
+work. Choose **Skip to Home** or press Escape to go straight to Home.
 
-Offer one hands-on example and two direct paths into the app.
+- **Start guide** opens a simulated motor. Packaged builds include it.
+  When building from source, enable the `mock` feature.
+- **Connect a board** lets you join a session or select a probe. You can
+  choose which signals to watch after connecting.
+- **Open a file** accepts a recording, workspace, experiment, parameter
+  set or firmware ELF.
 
-- **Start guide** opens a simulated motor. Show a small speed response next
-  to the button. Omit this choice in builds without the mock feature.
-- **Connect a board** opens the existing Connect view. Let the user join a
-  session or select a probe without first choosing a variable.
-- **Open a file** opens the system picker. Support the same files and drops
-  as Home, including firmware, recordings and workspaces.
-
-Put the current update policy, **Command line…** and **Settings…** in the
-footer. Closing these tools or cancelling the picker returns to Welcome.
-Installing the CLI is optional. Keep appearance and update choices in Settings.
+You can [install the CLI](desktop-cli.md) or change Settings at any time.
+Neither step is required for the guide.
 
 ### Guided motor demo
 
-Use a private simulation with one speed chart. Demonstrate each action with
-a virtual pointer, then let the user perform it. Keep **Show me** and
-**End guide** available. With reduced motion, show static markers instead.
+How far does the motor run past its requested speed? The guide lets you
+answer this with a simulated motor. A second pointer demonstrates each
+action. Use your own mouse or keyboard to try it. **Show me** repeats the
+hint. With reduced motion enabled, look for the numbered markers and outlines.
 
-1. Drag `command` onto the speed chart or use **+ Trace** to add it.
-   Space on a new signal would create a separate chart.
-2. Choose **Freeze** when a complete run is available. Mark the measured
-   peak and compare it with the requested speed.
-3. Choose **Live** to resume. Offer **Explore the demo** to open a regular
-   simulation with all controls available.
+1. Drag `command` from the Browser onto the `speed` chart. With the
+   keyboard, choose **+ Trace** and select `command`. Both lines now
+   share a scale. The command shows what you asked the motor to do.
+2. Once the motor finishes a run, choose **Freeze**. The chart holds
+   still while the motor keeps running. Compare the highest measured
+   speed with the requested speed. The difference is the overshoot.
+3. Choose **Live** to follow the motor again. To change the gains and
+   [compare trials](parameter-tuning.md#compare-with-a-pinned-trial),
+   choose **Explore the demo**.
 
-Keep the guide separate from real sessions, saved layouts and the resume
-choice. Real recordings continue in the background. Closing the guide
-returns to the previous workspace if it was opened from Help during a
-session. On first launch it goes to Home.
+Only the controls for the current step are active. **End guide** leaves
+the simulation. Escape cancels an active drag or closes the picker first.
+The guide has its own session. It leaves your layout, connected hardware
+and running recordings alone.
 
-Reuse the existing completion preference. Skip or a successful open marks
-Welcome as seen. Preserve that choice across upgrades. **Help → Welcome to
-Verlet** can reopen it without changing the preference or the update schedule.
-Keep an entry on Home for platforms without a native Help menu.
+You can reopen the guide from Home or from **Help → Welcome to Verlet**
+on macOS and Windows.
 
 ## Settings
 

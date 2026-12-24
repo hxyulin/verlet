@@ -3,9 +3,15 @@ Verlet quick start
 Extract the entire ZIP. On Windows, open verlet-desktop.exe. On macOS or
 Linux, open a terminal in this folder and run ./verlet-desktop.
 
-Try a recording first
+Try Verlet without a board
 
-1. Drag pi-gain-step.mcap onto the window. No board is needed.
+Choose Start guide on the welcome screen to compare a simulated motor's
+speed with its target. Choose Show me to repeat a hint. You can leave
+with End guide or go straight to the examples with Skip to Home.
+
+Replay a recording
+
+1. Drag pi-gain-step.mcap onto the window.
 2. Press Play. Drag across the time bar to inspect a point in the recording.
 3. Return to Home. Choose Try demo to see live signals.
 4. Drag a signal from Browser onto a chart. Choose Record, save to a new

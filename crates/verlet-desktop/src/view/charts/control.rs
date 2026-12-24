@@ -250,6 +250,11 @@ impl Desk {
             || self.watch_warning.is_some()
             || self.formula.is_some()
             || self.analysis.is_some()
+            || self.guiding()
+            || self
+                .tabs
+                .get(self.current)
+                .is_some_and(|t| t.work.lesson.is_some())
     }
 
     pub(crate) fn control(
@@ -258,7 +263,10 @@ impl Desk {
         share_id: ShareId,
         command: Command,
     ) -> Result<Applied, Error> {
-        if self.control_dialog_open() || self.board().is_some_and(|a| a.charts().menu.is_some()) {
+        if self.control_dialog_open()
+            || self.intro.is_some()
+            || self.board().is_some_and(|a| a.charts().menu.is_some())
+        {
             return Err(Error::new(
                 Code::Busy,
                 "Finish the open desktop dialog first",

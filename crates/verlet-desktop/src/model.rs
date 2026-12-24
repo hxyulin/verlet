@@ -267,6 +267,8 @@ pub struct Workspace {
     pub charts: Charts,
     pub compare: crate::reference::Compare,
     pub dragging: Option<u64>,
+    /// The guided motor demo sets this on its own workspace.
+    pub lesson: Option<Box<crate::onboarding::Lesson>>,
 }
 
 impl Workspace {
@@ -290,6 +292,7 @@ impl Workspace {
             charts: Charts::default(),
             compare: Default::default(),
             dragging: None,
+            lesson: None,
         };
         workspace.sync_actions();
         Ok(workspace)
@@ -847,6 +850,9 @@ impl Workspace {
     }
 
     pub fn toggle_freeze(&mut self) {
+        if self.lesson.as_ref().is_some_and(|l| l.settling()) {
+            return;
+        }
         if self.frozen {
             self.follow()
         } else {

@@ -2,7 +2,11 @@
 
 For the first alpha, see [Install Verlet](install.md). This page covers the development build.
 
-Launch Verlet without arguments to resume your last shared session or open **Home**. Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
+On first launch, choose **Start guide** to [compare a simulated motor's speed with its target](desktop-startup.md#guided-motor-demo)
+or **Skip to Home** to explore on your own. Later launches resume your last
+shared session or open **Home**.
+
+Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 [workspace](workspaces.md), [experiment](tuning-experiments.md),
 [parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
 the same files as launch arguments. Opening a file never connects to a

@@ -23,18 +23,19 @@ before opening it. This first alpha predates release signing. macOS and
 Windows may block the executables. If your computer requires a signed app,
 use the browser demo or [build from source](guide.md#plot-the-demo-on-desktop).
 
-The rest of this guide covers the development build. The first alpha opens a
-live demo automatically. In a newer build, choose **Try demo** on Home.
+The first alpha opens a live demo automatically. The rest of this guide
+covers the development build.
 [Standalone desktop packages](release.md#desktop-downloads), Settings and
 the [in-app CLI installer](desktop-cli.md) are coming in the next alpha.
 On macOS, the next alpha will also include a DMG with an Applications shortcut.
 
 ## Try the next alpha build
 
-The development ZIP includes **START-HERE.txt**. Drag **pi-gain-step.mcap**
-onto the desktop window to try replay before connecting a board. Choose
-**Try demo** on Home to explore live charts. The [agent skill](agent-onboarding.md)
-is in the ZIP alongside the programs.
+On first launch, choose **Start guide** to
+[plot the speed of a simulated motor](desktop-startup.md#guided-motor-demo).
+You can also choose **Skip to Home** and drag **pi-gain-step.mcap** onto
+the window to replay a recording. The development ZIP includes that file,
+**START-HERE.txt** and the [agent skill](agent-onboarding.md).
 
 Run `verlet doctor` to check which CLI you started, whether it includes
 the browser viewer and which sessions and tabs are shared. The first

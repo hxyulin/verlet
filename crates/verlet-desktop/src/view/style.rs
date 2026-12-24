@@ -25,6 +25,13 @@ fn glyph(path: &str) -> Icon {
 
 pub(super) static MARK: LazyLock<Icon> =
     LazyLock::new(|| glyph("M0 6H3L8 16 16 2H19L8 22Z M13 19 22 3H24L15 21Z").fill());
+/// The pointer that acts out a task of the guide.
+#[cfg(any(feature = "mock", test))]
+pub(super) static POINTER: LazyLock<Icon> = LazyLock::new(|| {
+    Icon::from_svg_path([25., 29.], "M3 2v20l5.4-4.8 3.6 8 4.2-1.9-3.6-7.8H20z")
+        .expect("valid built-in icon")
+        .fill()
+});
 pub(super) static FORMULA: LazyLock<Icon> =
     LazyLock::new(|| glyph("M4 21q4 1 5-8l1-5q1-7 6-5M5 10h9m0 4 7 7m0-7-7 7"));
 

@@ -16,6 +16,7 @@ mod media;
 #[cfg(any(feature = "mock", test))]
 mod mock_profile;
 mod model;
+mod onboarding;
 mod parameters;
 mod peripherals;
 mod plot;
@@ -113,6 +114,14 @@ fn demo_target() -> Result<verlet_core::MockTarget, verlet_core::Error> {
 #[cfg(any(feature = "mock", test))]
 fn open_demo(runtime: &Runtime) -> Result<verlet_core::Session, String> {
     let target = demo_target().map_err(|e| e.to_string())?;
+    let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
+    runtime.client().open(id).map_err(|e| e.to_string())
+}
+
+/// The PI motor of the tuning demo and of the guide.
+#[cfg(any(feature = "mock", test))]
+fn open_tuning(runtime: &Runtime) -> Result<verlet_core::Session, String> {
+    let target = verlet_core::demo::tuning_target().map_err(|e| e.to_string())?;
     let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
     runtime.client().open(id).map_err(|e| e.to_string())
 }
@@ -359,6 +368,9 @@ struct Desk {
     inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     home: bool,
+    /// Welcome or the guide, over the view that the other fields choose.
+    intro: Option<onboarding::Intro>,
+    below: onboarding::Below,
     prefs: preferences::Preferences,
     layout_timer: Option<Task>,
     update_check: Option<Task>,
@@ -402,6 +414,8 @@ impl Desk {
             experiment: Default::default(),
             tuning: Default::default(),
             home: false,
+            intro: None,
+            below: Default::default(),
             prefs: Default::default(),
             layout_timer: None,
             update_check: None,
@@ -567,12 +581,11 @@ impl Desk {
         self.error = None;
         self.opening = Some(cx.spawn_blocking(
             move || {
-                if !tuning {
-                    return open_demo(&runtime);
+                if tuning {
+                    open_tuning(&runtime)
+                } else {
+                    open_demo(&runtime)
                 }
-                let target = verlet_core::demo::tuning_target().map_err(|e| e.to_string())?;
-                let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
-                runtime.client().open(id).map_err(|e| e.to_string())
             },
             move |app, outcome, _| {
                 app.opening = None;
@@ -768,7 +781,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {
-                entity.update(cx, |desk, _| {
+                entity.update(cx, |desk, cx| {
                     if desk.pump.pending() {
                         desk.refresh();
                     }
@@ -779,6 +792,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for tab in &mut desk.tabs {
                         tab.can.sync(tab.connected);
                     }
+                    #[cfg(any(feature = "mock", test))]
+                    desk.refresh_guide(cx);
+                    #[cfg(not(any(feature = "mock", test)))]
+                    let _ = cx;
                 });
             }
         })
@@ -805,6 +822,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 desk.schedule_layout_save(cx);
                 if resume {
                     desk.resume_last(cx);
+                    desk.greet();
                 }
             });
             if check {

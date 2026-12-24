@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use rxui::{Context, FileDialog};
-use verlet_core::{Runtime, mock_profile};
+use verlet_core::{Runtime, Session, mock_profile};
 
 use crate::{Desk, Tab, model::Workspace};
 
@@ -30,10 +30,13 @@ impl Desk {
         let runtime = self.runtime.clone();
         self.error = None;
         self.opening = Some(cx.spawn_blocking(
-            move || attach(&runtime, &path),
+            move || open(&runtime, &path),
             |app, outcome, _| {
                 app.opening = None;
-                let work = outcome.map_err(|e| e.to_string()).and_then(|work| work);
+                let work = outcome
+                    .map_err(|e| e.to_string())
+                    .and_then(|session| session)
+                    .and_then(Workspace::empty);
                 match work {
                     // The catalog is the author's, so no watch starts by itself.
                     Ok(work) => app.add_tab(Tab::from_workspace(work)),
@@ -44,11 +47,15 @@ impl Desk {
     }
 }
 
-pub(crate) fn attach(runtime: &Runtime, path: &Path) -> Result<Workspace, String> {
+fn open(runtime: &Runtime, path: &Path) -> Result<Session, String> {
     let refuse = |e: String| format!("{}: {e}", path.display());
     let text = mock_profile::read(path).map_err(|e| refuse(e.to_string()))?;
     let target = mock_profile::target(&text).map_err(|e| refuse(e.to_string()))?;
     let id = runtime.attach_mock(target).map_err(|e| e.to_string())?;
-    let session = runtime.client().open(id).map_err(|e| e.to_string())?;
-    Workspace::empty(session)
+    runtime.client().open(id).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn attach(runtime: &Runtime, path: &Path) -> Result<Workspace, String> {
+    open(runtime, path).and_then(Workspace::empty)
 }

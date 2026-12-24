@@ -97,7 +97,7 @@ pub(crate) fn native_menu() -> rxui::MenuBar {
         .separator()
         .command::<Reset>("Reset panels");
     let help = Menu::new("Help")
-        .command::<Guide>("Get started")
+        .command::<Guide>("Welcome to Verlet")
         .command::<Docs>("Documentation");
     #[cfg(windows)]
     let help = help.separator().command::<Updates>("Check for updates…");
@@ -109,6 +109,9 @@ impl Desk {
         self.remember_layout();
         self.forget_resume();
         self.menu = None;
+        if self.intro.take().is_some() {
+            self.prefs.skip();
+        }
         self.home = true;
         self.error = None;
     }
@@ -161,13 +164,13 @@ impl Desk {
 
     pub(super) fn bind_commands(&self, cx: Ui<'_, '_>, root: Element) -> Element {
         let ready = !self.control_dialog_open() && self.menu.is_none();
-        let tab = ready && !self.on_home();
+        let tab = ready && self.intro.is_none() && !self.on_home();
         let board = self.board();
         let root = root
             .on_command(
                 cx.command(Home, |app, _, _| app.show_home())
                     .label("Home")
-                    .enabled(tab),
+                    .enabled(ready && (self.intro.is_some() || !self.on_home())),
             )
             .on_command(
                 cx.command(Open, |app, _, cx| app.pick_file(cx))
@@ -207,7 +210,7 @@ impl Desk {
             .on_command(
                 cx.command(CloseTab, |app, _, _| app.close_tab())
                     .label("Close tab")
-                    .enabled(ready && self.can_close_tab()),
+                    .enabled(tab && self.can_close_tab()),
             )
             .on_command(
                 cx.command(Settings, |app, _, _| app.show_page(Page::Settings))
@@ -223,12 +226,9 @@ impl Desk {
                 .enabled(ready),
             )
             .on_command(
-                cx.command(Guide, |app, _, _| {
-                    app.show_home();
-                    app.prefs.guided = false;
-                })
-                .label("Get started")
-                .enabled(ready),
+                cx.command(Guide, |app, _, cx| app.open_welcome(cx))
+                    .label("Welcome to Verlet")
+                    .enabled(ready),
             )
             .on_command(
                 cx.command(Docs, |app, _, cx| {
@@ -287,10 +287,48 @@ mod tests {
     use rxui::{CommandStatus, TestUi, drawing::GraphicsContext};
     use std::{path::Path, sync::Arc};
 
-    fn dispatch<C: Command>(ui: &mut TestUi<Desk>) -> CommandStatus {
+    fn dispatch<C: Command, M: rxui::TextMeasure>(ui: &mut TestUi<Desk, M>) -> CommandStatus {
         ui.prepare().unwrap();
         let (runtime, view, _) = ui.parts();
         view.dispatch_command::<C>(runtime).unwrap()
+    }
+
+    #[test]
+    fn welcome_and_the_guide_limit_the_commands() {
+        let mut desk = crate::tests::demo_desk();
+        desk.prefs.guided = true;
+        let view = desk.selected_view_id().unwrap();
+        let mut ui = TestUi::with_measure([960, 660], desk, rxui::FixedMeasure).unwrap();
+        macro_rules! check {
+            ($status:ident: $($command:ident)*) => {
+                $(assert_eq!(
+                    dispatch::<$command, _>(&mut ui),
+                    CommandStatus::$status,
+                    stringify!($command)
+                );)*
+            };
+        }
+        check!(Handled: Guide);
+        // Welcome covers the tab, so nothing may act on it. Home stays in reach.
+        check!(Disabled: Save CloseTab Reset ShowBrowser ShowWatches);
+        assert!(ui.click("start-guide").unwrap());
+        check!(
+            Disabled: Home Open Connect Save CloseTab Settings Updates Guide Docs Reset ShowBrowser
+                ShowAnalysis ShowWatches ShowTuning ShowConsole ShowCan
+        );
+        let root = ui.entity().clone();
+        ui.runtime().update(|cx| {
+            root.update(cx, |d, _| {
+                let share = "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap();
+                let command = verlet_inspect::Command::Select {};
+                let refused = d.control(view, share, command).unwrap_err();
+                assert_eq!(refused.code, verlet_inspect::Code::Busy);
+                assert!(d.drop_target().is_none());
+            })
+        });
+        assert!(ui.click("end-guide").unwrap());
+        check!(Handled: Guide Home);
+        assert!(ui.read(|d| d.intro.is_none() && d.on_home() && d.tabs[0].connected));
     }
 
     #[test]
@@ -324,6 +362,7 @@ mod tests {
         ui.painter_mut().fonts_mut().load_system_fonts();
         ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
         frame(&mut ui, "home", size);
+        assert!(ui.click("open-welcome").unwrap());
         let root = ui.entity().clone();
         ui.runtime().update(|cx| {
             root.update(cx, |d, _| {
@@ -333,25 +372,27 @@ mod tests {
                     .record(&missing.path().join("chassis.verlet.toml"), Kind::Workspace);
             })
         });
-        assert!(ui.click("welcome-command").unwrap());
+        assert!(ui.click("intro-command").unwrap());
         finish(&mut ui);
         assert!(ui.element("desktop-tools").unwrap().is_some());
         assert!(ui.click("tools-back").unwrap());
         assert!(ui.click("cancel-workspace").unwrap());
-        assert_eq!(dispatch::<Save>(&mut ui), CommandStatus::Disabled);
-        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Disabled);
+        assert_eq!(dispatch::<Save, _>(&mut ui), CommandStatus::Disabled);
+        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Disabled);
+        crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
+        assert!(ui.read(|d| d.intro.is_none()));
         assert!(ui.click("recent-0").unwrap());
-        assert!(ui.read(|d| d.error.is_some() && !d.prefs.guided));
+        assert!(ui.read(|d| d.error.is_some()));
         assert!(ui.click("remove-recent-0").unwrap());
         assert!(ui.click("recent-0").unwrap());
         finish(&mut ui);
         assert!(ui.read(|d| !d.on_home() && d.prefs.guided && d.media.selected == Some(0)));
-        assert_eq!(dispatch::<Home>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<Home, _>(&mut ui), CommandStatus::Handled);
         assert!(ui.click("file-0").unwrap());
-        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Handled);
         assert!(ui.read(|d| d.on_home()));
-        assert_eq!(dispatch::<Guide>(&mut ui), CommandStatus::Handled);
-        assert!(ui.click("skip-guide").unwrap());
+        assert_eq!(dispatch::<Guide, _>(&mut ui), CommandStatus::Handled);
+        assert!(ui.click("intro-skip").unwrap());
         ui.runtime().update(|cx| {
             root.update(cx, |d, _| {
                 d.prefs.recent.clear();
@@ -414,14 +455,14 @@ mod tests {
         assert!(ui.element("dashboard").unwrap().is_none());
         assert!(ui.click("welcome-demo").unwrap());
         finish(&mut ui);
-        assert_eq!(dispatch::<ShowBrowser>(&mut ui), CommandStatus::Handled);
-        assert_eq!(dispatch::<Home>(&mut ui), CommandStatus::Handled);
-        assert_eq!(dispatch::<ShowBrowser>(&mut ui), CommandStatus::Disabled);
+        assert_eq!(dispatch::<ShowBrowser, _>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<Home, _>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<ShowBrowser, _>(&mut ui), CommandStatus::Disabled);
         assert!(ui.read(|d| d.tabs.len() == 1 && d.tabs[0].connected));
         assert!(ui.click("live-0").unwrap());
-        assert_eq!(dispatch::<Settings>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<Settings, _>(&mut ui), CommandStatus::Handled);
         assert!(ui.click("cancel-workspace").unwrap());
-        assert_eq!(dispatch::<CloseTab>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Handled);
         assert!(ui.read(|d| d.on_home()));
     }
 }

@@ -23,13 +23,14 @@ use crate::{
     measure::Focus,
     media::Playback,
     model::Workspace,
+    onboarding::{Control, Lesson},
     plot::{Plot, Series, Window, nearest, visible},
     reader::WINDOW_US,
 };
 pub(crate) use formula::Editor;
 use rxui::{
     AnchorHandle, Element, HoverEvent, Icon, IntoElement, KeyInput, KeyboardKey, PointerButton,
-    PointerInput, TextOverflow, WheelInput, column, icon, icon_button,
+    PointerInput, TextOverflow, WheelInput, column, icon, icon_button, row,
     taffy::prelude::JustifyContent,
 };
 use std::time::Instant;
@@ -242,16 +243,35 @@ impl<'a> Board<'a> {
             .padding_right(10.)
             .flex_shrink(0.)
             .child(
-                line()
-                    .gap(2.)
-                    .child(page("Charts", Page::Charts))
-                    .child(page("States", Page::States))
-                    .children(
-                        cfg!(feature = "experimental-model").then(|| page("Model", Page::Model)),
-                    ),
+                self.gate(
+                    Control::Other,
+                    line()
+                        .gap(2.)
+                        .child(page("Charts", Page::Charts))
+                        .child(page("States", Page::States))
+                        .children(
+                            cfg!(feature = "experimental-model")
+                                .then(|| page("Model", Page::Model)),
+                        ),
+                ),
             )
             .child(spacer())
             .child(toolbar)
+    }
+
+    /// The guided task of this workspace.
+    fn lesson(self) -> Option<&'a Lesson> {
+        match self {
+            Self::Live(w) => w.lesson.as_deref(),
+            Self::Replay(..) => None,
+        }
+    }
+
+    fn gate(self, control: Control, element: Element) -> Element {
+        match self {
+            Self::Live(w) => w.gate(control, element),
+            Self::Replay(..) => element,
+        }
     }
 
     fn charts(self) -> &'a Charts {
@@ -436,7 +456,9 @@ impl<'a> Board<'a> {
                 app.start_measure(None, None);
             }
         }));
-        let toolbar = toolbar
+        let tools = line()
+            .gap(3.)
+            .flex_shrink(0.)
             .child(if compact {
                 rxui::tooltip(cx, measure, "Measure")
             } else {
@@ -463,6 +485,7 @@ impl<'a> Board<'a> {
                         .add_button(cx, quiet("+ Chart").padding_x(5.).key("add-chart")),
                 ),
             );
+        let toolbar = toolbar.child(self.gate(Control::Other, tools));
         let scroll = cx
             .use_keyed_state("chart-stack", |_| rxui::ScrollHandle::new())
             .read(cx)
@@ -573,6 +596,10 @@ impl<'a> Board<'a> {
                 };
                 let mut piece = self.chart(cx, c, view, layout, &anchor);
                 piece.element = book.trace_drag.chart(cx, c.id, piece.element);
+                if let Some(lesson) = self.lesson() {
+                    let chart = lesson.anchors.chart.clone();
+                    piece.element = piece.element.anchor_handle(chart);
+                }
                 pieces.push(piece);
             }
         }
@@ -846,6 +873,8 @@ impl<'a> Board<'a> {
             }
             legend = legend.child(entry);
         }
+        // Names and values stay readable in the guide, but have no menus.
+        let legend = legend.inert(self.lesson().is_some());
         let mut plot = Plot::new(
             series,
             window,
@@ -853,7 +882,14 @@ impl<'a> Board<'a> {
             cx.theme().color(C::Warning),
             cursor,
         );
-        plot.guides = self.guides(c, view, &plot, cx);
+        plot.guides = match self.lesson() {
+            Some(lesson) => c
+                .traces
+                .iter()
+                .position(|t| t.signal == SignalId::Raw(lesson.speed))
+                .and_then(|speed| lesson.guides(speed)),
+            None => self.guides(c, view, &plot, cx),
+        };
         if let Some(guides) = &mut plot.guides {
             for (index, _) in &mut guides.points {
                 *index += references;
@@ -867,7 +903,8 @@ impl<'a> Board<'a> {
                 .font_size(17.)
                 .max_width(148.)
                 .text_overflow(TextOverflow::Ellipsis),
-        );
+        )
+        .inert(self.lesson().is_some());
         let mut notes = vec![];
         let mut offsets = Vec::new();
         for (side, axis) in [(Side::Left, left_axis), (Side::Right, right_axis)] {
@@ -901,28 +938,31 @@ impl<'a> Board<'a> {
                         cx.listener(move |app, _, _| app.edit_chart(Edit::Maximize(id))),
                     ));
         }
-        actions = actions
-            .child(
-                self.trigger(
-                    cx,
-                    anchor,
-                    Menu::Add(Some(id)),
-                    quiet("+ Trace")
-                        .accessibility_label(format!("Add trace to {chart_name}"))
-                        .padding_x(4.)
-                        .key(format!("add-trace-{}", id.0)),
-                ),
-            )
-            .child(
-                self.trigger(
-                    cx,
-                    anchor,
-                    Menu::Chart(id),
-                    icon_button(Icon::ELLIPSIS)
-                        .key(format!("menu-{}", id.0))
-                        .accessibility_label(format!("Chart actions for {chart_name}")),
-                ),
-            );
+        let mut add = self.trigger(
+            cx,
+            anchor,
+            Menu::Add(Some(id)),
+            quiet("+ Trace")
+                .accessibility_label(format!("Add trace to {chart_name}"))
+                .padding_x(4.)
+                .key(format!("add-trace-{}", id.0)),
+        );
+        if let Some(lesson) = self.lesson() {
+            // The picker can have the anchor of the button.
+            let button = row()
+                .child(add.focus_handle(lesson.add.clone()))
+                .anchor_handle(lesson.anchors.add.clone());
+            add = self.gate(Control::AddTrace, button);
+        }
+        let menu = self.trigger(
+            cx,
+            anchor,
+            Menu::Chart(id),
+            icon_button(Icon::ELLIPSIS)
+                .key(format!("menu-{}", id.0))
+                .accessibility_label(format!("Chart actions for {chart_name}")),
+        );
+        actions = actions.child(add).child(self.gate(Control::Other, menu));
         let header = header(name, notes, legend, actions);
         let describe = |graph: Element| {
             graph
@@ -930,17 +970,17 @@ impl<'a> Board<'a> {
                 .accessibility_role(rxui::SemanticRole::Image)
                 .accessibility_label(format!("{chart_name} over time"))
                 .accessibility_description(format!(
-                    "{}. {} ms, {clock} clock. Space toggles {}.",
+                    "{}. {} ms, {clock} clock.{}",
                     if visible_names.is_empty() {
                         "No visible traces".to_owned()
                     } else {
                         visible_names.join(", ")
                     },
                     window.span as f64 / 1000.,
-                    if matches!(self, Self::Live(_)) {
-                        "freeze"
-                    } else {
-                        "playback"
+                    match self {
+                        Self::Live(w) if w.lesson.is_some() => "",
+                        Self::Live(_) => " Space toggles freeze.",
+                        Self::Replay(..) => " Space toggles playback.",
                     },
                 ))
         };
@@ -963,7 +1003,10 @@ impl<'a> Board<'a> {
         let base = if axis { AXIS } else { 0. };
         let footer =
             verlet_ui::chart::footer(self.pins(c, view, cx), compact, hover.map(|x| window.at(x)));
-        let trials = self.trial_strip(c, cx);
+        let trials = match self.lesson() {
+            Some(_) => None,
+            None => self.trial_strip(c, cx),
+        };
         let below = if footer.is_some() { FOOTER + GAP } else { 0. }
             + if trials.is_some() {
                 reference::STRIP
@@ -999,6 +1042,9 @@ impl<'a> Board<'a> {
         hover: Option<f64>,
         primary: Option<(ChartId, SignalId)>,
     ) -> Element {
+        if self.lesson().is_some() {
+            return graph.focusable(false);
+        }
         let isolated = view.isolated;
         let end = view.end;
         let graph = graph

@@ -62,8 +62,8 @@ it added. The desktop app and workspace files stay in place.
 
 ## Check for updates
 
-The default **Notify** setting checks GitHub on launch after you skip
-the guide or open a tab, at most once a day. A new version appears beside
+The default **Notify** setting checks GitHub on launch after you finish or
+skip the guide or open a tab, at most once a day. A new version appears beside
 the Settings gear. Select the version, then **View release** in Settings to see what changed.
 **Off** stops automatic checks. Neither option downloads packages.
 

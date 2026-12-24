@@ -842,6 +842,12 @@ mod tests {
     fn viewer() -> Viewer {
         let mut viewer = Viewer::default();
         viewer.open(Rc::new(recording()));
+        // Cursor fractions refer to 100 ms of target time. The default zoom
+        // depends on how long the host took to write the MCAP.
+        let Content::Replay(replay) = &mut viewer.content else {
+            panic!("expected a replay");
+        };
+        replay.span = 100_000;
         viewer
     }
 

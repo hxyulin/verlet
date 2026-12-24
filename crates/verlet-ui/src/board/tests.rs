@@ -4,11 +4,12 @@ use crate::tracks::tests::recording;
 const SPEED: SignalId = SignalId::Raw(0);
 const FLAG: SignalId = SignalId::Raw(1);
 
-/// `test.speed` in rad/s and the unitless `test.flag`, 70 ms long, with the
-/// playhead at the end.
+/// Show the 70 ms of target samples in a fixed window. The playhead uses
+/// recorder time, which can be longer than the simulated target timeline.
 fn board() -> Board {
-    let board = Board::open(Rc::new(recording()));
-    board.seek(70_000);
+    let mut board = Board::open(Rc::new(recording()));
+    board.seek(board.tracks.recording.duration_us());
+    board.span = 100_000;
     board
 }
 
@@ -53,7 +54,9 @@ impl rxui::View for Stage {
 
 #[test]
 fn a_recording_opens_with_one_chart_per_unit() {
-    let board = board();
+    let tracks = Rc::new(recording());
+    let duration = tracks.recording.duration_us();
+    let board = Board::open(tracks);
     assert_eq!(
         ids(&board),
         [
@@ -63,8 +66,7 @@ fn a_recording_opens_with_one_chart_per_unit() {
     );
     assert!(board.visible(0) && board.visible(1));
     assert!(!board.can_undo());
-    // The whole 70 ms recording fits the shortest window.
-    assert_eq!(board.span(), 100_000);
+    assert_eq!(board.span(), duration.clamp(100_000, 5_000_000));
 }
 
 #[test]

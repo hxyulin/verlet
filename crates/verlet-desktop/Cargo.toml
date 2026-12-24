@@ -59,7 +59,7 @@ verlet-firmware = { workspace = true, features = ["can"] }
 verlet-daemon = {workspace=true,features=["mock"]}
 tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
-pollster = "0.4"
+pollster = "1.0"
 
 [target.'cfg(unix)'.dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }

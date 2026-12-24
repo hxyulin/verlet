@@ -23,7 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-pollster = "0.4"
+pollster = "1.0"
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 

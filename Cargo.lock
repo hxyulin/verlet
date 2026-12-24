@@ -3409,9 +3409,9 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.40.0"
+version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
 dependencies = [
  "flate2",
  "memchr",
@@ -5387,7 +5387,7 @@ dependencies = [
  "cpp_demangle",
  "defmt-decoder",
  "gimli 0.34.1",
- "object 0.40.0",
+ "object 0.41.1",
  "probe-rs",
  "probe-rs-target",
  "rustc-demangle",
@@ -5486,7 +5486,7 @@ dependencies = [
 name = "verlet-firmware"
 version = "0.1.0-alpha.2"
 dependencies = [
- "object 0.40.0",
+ "object 0.41.1",
  "serde_json",
  "verlet-core",
  "verlet-firmware-macros",

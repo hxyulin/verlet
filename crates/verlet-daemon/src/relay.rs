@@ -74,6 +74,15 @@ impl Requests {
     pub async fn send(&mut self, request: &pb::Request) -> io::Result<()> {
         frame::write(&mut self.writer, request, MAX_REQUEST).await
     }
+
+    /// As [`Self::hello`] or [`Self::send`], for a message that a client
+    /// encoded. Fields that this build does not know reach the daemon.
+    ///
+    /// # Errors
+    /// Returns `InvalidData` above [`MAX_REQUEST`] and any stream failure.
+    pub async fn send_encoded(&mut self, message: &[u8]) -> io::Result<()> {
+        frame::write_bytes(&mut self.writer, message, MAX_REQUEST).await
+    }
 }
 
 impl Messages {

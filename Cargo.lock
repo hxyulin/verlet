@@ -5426,6 +5426,7 @@ dependencies = [
  "tokio-tungstenite",
  "verlet-can",
  "verlet-chip",
+ "verlet-client",
  "verlet-core",
  "verlet-daemon",
  "verlet-embassy",

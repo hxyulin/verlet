@@ -42,13 +42,15 @@ from other tools. A replay can be interactive without editing the MCAP.
    changes, dialogs, source navigation and process lifetime.
    The page fetches a recording through its resource URI. Pass batched live
    data as [ArrayBuffers](https://code.visualstudio.com/api/references/vscode-api#Webview).
-3. **Native Rust process.** Run a matching Verlet build on the machine with
-   the probe. A proposed stdio entry point uses the existing Rust client
-   and [session protocol](daemon.md#as-built). It owns session handles, write
-   permits, ELF indexes and job state. It opens or joins one daemon session.
-   Keep acquisition and file writes out of the render loop. Do not expose a
-   shell or a raw daemon connection to the webview. The existing
-   [browser gateway](serve.md#browser-gateway) stays read-only.
+3. **Native helper.** [`verlet host --stdio`](daemon.md#editor-helper) runs on
+   the machine with the probe and joins every view of a window to the daemon.
+   The session client, handles and write permits live in the view's WASM. The
+   helper keeps the attachments and their tokens, so a session outlives its
+   view. It passes session messages on without filtering them, so a view can do
+   what the daemon allows a local client. Start it only in a trusted workspace,
+   and load no remote content in the webview. The [browser
+   gateway](serve.md#browser-gateway) stays read-only. The extension does not
+   start the helper yet.
 
 Use a version handshake. Bind each request to the open view and session
 generation. Send bounded batches with acknowledgments and report missed

@@ -9,6 +9,7 @@ mod capture;
 mod console;
 mod desktop;
 mod hardware;
+mod host;
 mod inspect;
 mod mcp;
 #[cfg(any(feature = "mock", test))]
@@ -22,6 +23,7 @@ mod serve_assets;
 mod service;
 mod symbols;
 mod terminal;
+mod window;
 
 use std::{
     ffi::OsStr,
@@ -221,6 +223,13 @@ enum Command {
         #[cfg(any(feature = "mock", test))]
         #[arg(long)]
         fake_probes: bool,
+    },
+    /// Connect the views of an editor extension to the shared service
+    #[command(hide = true)]
+    Host {
+        /// Exchange frames on stdin and stdout until stdin closes
+        #[arg(long, required = true)]
+        stdio: bool,
     },
     /// Check the current value and replace a declared parameter
     Write {
@@ -626,9 +635,12 @@ pub fn run_cli() -> ExitCode {
         return finish(result, structured, &mut io::stderr().lock());
     }
 
-    // The MCP transport owns stdout on its own worker. The service prints
+    // The MCP transport and the editor helper own stdout on their own workers. The service prints
     // nothing itself, and a lock held here would block any worker that does.
-    let result = if matches!(cli.command, Command::Mcp { .. } | Command::Daemon { .. }) {
+    let result = if matches!(
+        cli.command,
+        Command::Mcp { .. } | Command::Daemon { .. } | Command::Host { .. }
+    ) {
         dispatch(&cli, &mut io::stdout())
     } else {
         dispatch(&cli, &mut io::stdout().lock())
@@ -841,6 +853,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
     let uses_service = matches!(
         cli.command,
         Command::Daemon { .. }
+            | Command::Host { .. }
             | Command::Can(_)
             | Command::Trace(_)
             | Command::Record(capture::Record {
@@ -897,6 +910,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         } => service::daemon(*idle_ms, *fake_probes),
         #[cfg(not(any(feature = "mock", test)))]
         Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
+        Command::Host { .. } => host::run().map_err(CliError::Io),
         Command::Capabilities {
             session: Some(id), ..
         }
@@ -1198,6 +1212,7 @@ fn run_live(
         | Command::Can(_)
         | Command::Trace(_)
         | Command::Serve(_)
+        | Command::Host { .. }
         | Command::Daemon { .. } => {
             return Err(CliError::Arguments("command uses the shared service"));
         }

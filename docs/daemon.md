@@ -202,6 +202,35 @@ For SWD sessions, `Session::probe_diagnostics` returns the owning daemon’s
 uses an open handle and observes all active sources on that session. It
 creates no watches and does not change any reader’s cursor.
 
+### Editor helper
+
+`verlet host --stdio` connects the views of an editor extension to the
+daemon. One process serves a window. It starts a daemon if none runs and
+exits when its stdin closes.
+
+Each frame on stdin and stdout is a little-endian `u32` length, a `u32` view
+number, one byte for the kind and the payload. The length counts everything
+after itself.
+
+| Kind | Name | Payload |
+| --- | --- | --- |
+| 0 | Open | Empty. Starts a view. Do not reuse its number. |
+| 1 | Message | One session message without its own length prefix, `Hello` and `Welcome` included. |
+| 2 | Acknowledge | How many messages the view has processed, as a `u64`. |
+| 3 | Close | Empty from the extension. From the helper, a JSON object with `code` and `message`. |
+
+- Each view has its own daemon connection. The helper sends a view at most 32
+  messages or 4 MiB past its last count. A view that stops reading gets gaps
+  and delays no other view.
+- The helper attaches, detaches and lists sessions on a connection of its own.
+  A session therefore outlives the view that attached it. It ends with the
+  helper unless it was attached with `keep`.
+- The helper keeps the tokens of the private sessions it attached. Every view of
+  the window can list and open them. Other processes cannot.
+- A view cannot flash or reset a board yet. The daemon accepts these only from
+  the connection that attached the session.
+- A frame that breaks this format ends the helper with an error on stderr.
+
 ## Writes, parameters and the journal
 
 All clients share the same core reservation per capability. A competing

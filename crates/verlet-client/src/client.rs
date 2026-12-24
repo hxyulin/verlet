@@ -453,6 +453,25 @@ impl Client {
         self.inner.shared.close();
     }
 
+    /// Whether the connection is still open.
+    pub fn is_connected(&self) -> bool {
+        self.inner
+            .shared
+            .pending
+            .lock()
+            .expect("poisoned")
+            .is_some()
+    }
+
+    /// Send a request that another client encoded, for a relay. It must open
+    /// no handle, watch or other resource, because nothing here releases it.
+    ///
+    /// # Errors
+    /// Reports the service's refusal or a closed connection.
+    pub async fn forward(&self, request: request::Body) -> Result<reply::Body, Error> {
+        self.inner.call_async(request).await
+    }
+
     /// Identity of the daemon start this connection reached.
     pub fn instance(&self) -> Uuid {
         self.inner.instance

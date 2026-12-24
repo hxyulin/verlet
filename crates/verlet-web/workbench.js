@@ -3,6 +3,13 @@
 import init, { workbench } from "./verlet_web.js";
 
 const SETTINGS = "/.verlet/";
+// Files of this site, by their address beside the page.
+const SITE = "/site/";
+
+async function download(path) {
+  const answer = await fetch(new URL(path.slice(SITE.length), document.baseURI));
+  return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null;
+}
 
 function choose(accept) {
   return new Promise(resolve => {
@@ -29,6 +36,7 @@ const host = {
   },
 
   async read(path) {
+    if (path.startsWith(SITE)) return download(path);
     if (!path.startsWith(SETTINGS)) return null;
     const text = localStorage.getItem(path);
     return text === null ? null : new TextEncoder().encode(text);
@@ -62,9 +70,9 @@ try {
   });
   const open = new URLSearchParams(location.search).get("file");
   if (open) {
-    const answer = await fetch(new URL(open, location.href));
-    if (!answer.ok) throw Error(`Cannot load ${open}: ${answer.status}`);
-    await bench.open(`/${open}`, new Uint8Array(await answer.arrayBuffer()));
+    const data = await download(SITE + open);
+    if (!data) throw Error(`This site has no ${open}.`);
+    await bench.open(SITE + open, data);
   }
   document.documentElement.dataset.ready = "true";
 } catch (error) {

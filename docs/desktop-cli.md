@@ -41,9 +41,17 @@ When the desktop finds a command beside it, it shows the path and a test
 command to run from that directory. It leaves that file alone. Linux packages
 and source builds without a nearby command offer **Open downloads**.
 
-Verlet checks its destination and the commands visible on the app's PATH.
-If it finds a different installation, such as one managed by Cargo, it
-displays the path and leaves that command alone. A terminal can have a
+If a command already occupies Verlet's install location, choose **Replace
+command…**. Review the location and backup path, then choose **Replace
+command**. Cancel leaves both paths alone. Verlet keeps the old command
+beside the new one as `verlet.previous` or `verlet.exe.previous`, adding
+a number if needed. On macOS, replacing a link saves the link and leaves
+its target alone. To undo the change, remove the managed command and
+rename the backup to the original name.
+
+If another command elsewhere on PATH takes precedence, Verlet shows its
+location. Manage that copy with its original installer, such as Cargo,
+or change PATH before trying again. A terminal can have a
 different PATH. Use `command -v verlet` or PowerShell's `Get-Command verlet`
 to check which copy it runs.
 

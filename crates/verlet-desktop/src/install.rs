@@ -1,5 +1,6 @@
 //! A user-scoped CLI install. The receipt identifies our file, never a path to write to.
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{self, Write},
@@ -46,6 +47,7 @@ pub enum Scan {
 pub struct Plan {
     layout: Layout,
     receipt: Option<Receipt>,
+    replacement: Option<Box<Replacement>>,
     pub present: bool,
     pub on_path: bool,
 }
@@ -53,7 +55,58 @@ pub struct Plan {
 #[derive(Clone, Copy)]
 pub enum Action {
     Install { add_path: bool },
+    Replace { add_path: bool },
     Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Replacement {
+    original: Original,
+    backup: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Original {
+    File(String),
+    #[cfg(unix)]
+    Link(PathBuf),
+}
+
+fn digest(mut reader: impl io::Read) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    io::copy(&mut reader, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+impl Replacement {
+    fn inspect(dest: &Path) -> io::Result<Option<Self>> {
+        let kind = dest.symlink_metadata()?.file_type();
+        let original = match kind {
+            k if k.is_file() => Original::File(digest(fs::File::open(dest)?)?),
+            #[cfg(unix)]
+            k if k.is_symlink() => Original::Link(fs::read_link(dest)?),
+            _ => return Ok(None),
+        };
+        let mut backup = dest.with_added_extension("previous");
+        let mut n = 1;
+        while optional(backup.symlink_metadata())?.is_some() {
+            backup = dest.with_added_extension(format!("previous.{n}"));
+            n += 1;
+        }
+        Ok(Some(Self { original, backup }))
+    }
+
+    // Both operations fail if someone claimed the backup name since review.
+    // Keep relative links beside the original so their target stays the same.
+    #[cfg(any(unix, test, verlet_bundled_cli))]
+    fn preserve(&self, dest: &Path) -> io::Result<()> {
+        match &self.original {
+            Original::File(_) => fs::hard_link(dest, &self.backup),
+            #[cfg(unix)]
+            Original::Link(target) => std::os::unix::fs::symlink(target, &self.backup),
+        }
+        .map_err(|e| io::Error::other(format!("Could not back up {}. {e}", dest.display())))
+    }
 }
 
 fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -104,17 +157,25 @@ impl Layout {
             .transpose()
             .map_err(io::Error::other)?;
         let present = optional(dest.symlink_metadata())?.is_some();
-        if receipt.as_ref().is_some_and(|r| r.destination != *dest)
-            || (present
-                && !receipt
-                    .as_ref()
-                    .is_some_and(|r| platform::matches(dest, &r.identity)))
-        {
+        if receipt.as_ref().is_some_and(|r| r.destination != *dest) {
             return Ok(Scan::Conflict(dest.clone()));
         }
+        let replacement = if present
+            && !receipt
+                .as_ref()
+                .is_some_and(|r| platform::matches(dest, &r.identity))
+        {
+            let Some(replacement) = Replacement::inspect(dest)? else {
+                return Ok(Scan::Conflict(dest.clone()));
+            };
+            Some(Box::new(replacement))
+        } else {
+            None
+        };
         Ok(Scan::Ready(Plan {
             layout: self.clone(),
             receipt,
+            replacement,
             present,
             on_path,
         }))
@@ -146,19 +207,50 @@ impl Plan {
     }
     pub fn current(&self) -> bool {
         self.present
+            && self.replacement.is_none()
             && self
                 .receipt
                 .as_ref()
                 .is_some_and(|r| r.identity == self.layout.source)
     }
     pub fn managed(&self) -> bool {
-        self.receipt.is_some()
+        self.receipt.is_some() && self.replacement.is_none()
+    }
+    pub fn backup(&self) -> Option<&Path> {
+        self.replacement.as_ref().map(|r| r.backup.as_path())
     }
     pub fn added_path(&self) -> bool {
         self.receipt.as_ref().is_some_and(|r| r.added_path)
     }
 
+    // Called after staging the new command, just before the atomic rename.
+    #[cfg(any(unix, test, verlet_bundled_cli))]
+    fn prepare_overwrite(&self) -> io::Result<()> {
+        let dest = self.destination();
+        if let Some(replacement) = &self.replacement {
+            if Replacement::inspect(dest)?.as_ref() != Some(replacement) {
+                return Err(io::Error::other(
+                    "The command or backup changed. Check again.",
+                ));
+            }
+            replacement.preserve(dest)
+        } else if self
+            .receipt
+            .as_ref()
+            .is_some_and(|r| platform::matches(dest, &r.identity))
+        {
+            Ok(())
+        } else {
+            Err(io::Error::other("The installed command changed."))
+        }
+    }
+
     pub fn apply(&self, action: Action) -> io::Result<Scan> {
+        if matches!(action, Action::Replace { .. }) != self.replacement.is_some() {
+            return Err(io::Error::other(
+                "Review the existing command before replacing it.",
+            ));
+        }
         let layout = &self.layout;
         let dest = self.destination();
         let data = directory(&layout.receipt);
@@ -175,7 +267,7 @@ impl Plan {
             ));
         }
         match action {
-            Action::Install { add_path } => {
+            Action::Install { add_path } | Action::Replace { add_path } => {
                 let mut receipt = Receipt {
                     destination: dest.to_owned(),
                     identity: layout.source.clone(),
@@ -371,8 +463,73 @@ mod tests {
         assert_eq!(fs::read_link(dest).unwrap(), file);
         fs::remove_file(dest).unwrap();
         fs::write(dest, "user").unwrap();
-        assert_eq!(plan.layout.inspect().unwrap(), Scan::Conflict(dest.into()));
+        let Scan::Ready(replacement) = plan.layout.inspect().unwrap() else {
+            panic!()
+        };
+        assert!(!replacement.current() && !replacement.managed());
+        assert!(replacement.apply(install).is_err());
+        assert!(replacement.apply(Action::Remove).is_err());
         assert!(managed.apply(Action::Remove).is_err());
         assert_eq!(fs::read(dest).unwrap(), b"user");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_requires_review_and_preserves_previous_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let plan = test_plan(temp.path());
+        let dest = plan.destination();
+        fs::create_dir_all(directory(dest)).unwrap();
+        fs::write(dest, "old").unwrap();
+        let inspect = || {
+            let Scan::Ready(review) = plan.layout.inspect().unwrap() else {
+                panic!()
+            };
+            review
+        };
+        let replace = Action::Replace { add_path: false };
+        let first = inspect();
+        assert!(first.apply(Action::Install { add_path: false }).is_err());
+        assert!(first.apply(Action::Remove).is_err());
+        fs::write(dest, "new").unwrap();
+        assert!(first.apply(replace).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"new");
+        let second = inspect();
+        fs::write(second.backup().unwrap(), "keep").unwrap();
+        assert!(second.apply(replace).is_err());
+        let final_review = inspect();
+        let Scan::Ready(installed) = final_review.apply(replace).unwrap() else {
+            panic!()
+        };
+        assert!(installed.current());
+        assert_eq!(fs::read_link(dest).unwrap(), plan.helper());
+        assert!(installed.apply(replace).is_err());
+        installed.apply(Action::Remove).unwrap();
+        assert_eq!(fs::read(second.backup().unwrap()).unwrap(), b"keep");
+        assert_eq!(fs::read(final_review.backup().unwrap()).unwrap(), b"new");
+        fs::create_dir(dest).unwrap();
+        assert_eq!(plan.layout.inspect().unwrap(), Scan::Conflict(dest.into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserves_relative_links_without_writing_through_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let plan = test_plan(temp.path());
+        let dest = plan.destination();
+        fs::create_dir_all(directory(dest)).unwrap();
+        let other = directory(dest).join("other");
+        fs::write(&other, "other CLI").unwrap();
+        std::os::unix::fs::symlink("other", dest).unwrap();
+        let Scan::Ready(review) = plan.layout.inspect().unwrap() else {
+            panic!()
+        };
+        review.apply(Action::Replace { add_path: false }).unwrap();
+        assert_eq!(fs::read_link(dest).unwrap(), plan.helper());
+        assert_eq!(
+            fs::read_link(review.backup().unwrap()).unwrap(),
+            Path::new("other")
+        );
+        assert_eq!(fs::read(other).unwrap(), b"other CLI");
     }
 }

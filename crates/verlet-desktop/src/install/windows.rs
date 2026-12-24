@@ -1,5 +1,4 @@
 use super::*;
-use sha2::{Digest, Sha256};
 use windows_registry::{CURRENT_USER, Type};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -21,12 +20,6 @@ pub(super) fn scan() -> io::Result<Scan> {
         source: hash.to_owned(),
     }
     .inspect()
-}
-
-fn digest(mut reader: impl io::Read) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut reader, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub(super) fn matches(path: &Path, expected: &Identity) -> bool {
@@ -58,9 +51,7 @@ fn install_from(plan: &Plan, mut bytes: impl io::Read) -> io::Result<()> {
         return Err(io::Error::other("Bundled CLI checksum mismatch."));
     }
     if plan.present {
-        if !matches(dest, &plan.receipt.as_ref().unwrap().identity) {
-            return Err(io::Error::other("The installed command changed."));
-        }
+        plan.prepare_overwrite()?;
         temp.persist(dest).map_err(|e| {
             io::Error::other(format!("Cannot replace the CLI. Close it and retry. {e}"))
         })?;
@@ -160,4 +151,14 @@ fn failed_replacement_preserves_installed_command() {
     drop(open);
     install_from(&plan, &b"new"[..]).unwrap();
     assert_eq!(fs::read(dest).unwrap(), b"new");
+    fs::remove_file(&layout.receipt).unwrap();
+    fs::write(dest, "unmanaged").unwrap();
+    let Scan::Ready(replace) = layout.scan([], false).unwrap() else {
+        panic!()
+    };
+    assert!(install_from(&replace, &b"corrupt"[..]).is_err());
+    assert!(!replace.backup().unwrap().exists());
+    install_from(&replace, &b"new"[..]).unwrap();
+    assert_eq!(fs::read(dest).unwrap(), b"new");
+    assert_eq!(fs::read(replace.backup().unwrap()).unwrap(), b"unmanaged");
 }

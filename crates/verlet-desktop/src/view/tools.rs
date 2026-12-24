@@ -11,7 +11,7 @@ pub(crate) struct Tools {
     page: Option<Page>,
     task: Option<Task>,
     pub(super) message: Option<String>,
-    remove: bool,
+    confirm: Option<Action>,
     add_path: bool,
 }
 
@@ -49,10 +49,9 @@ pub(super) fn command_button(cx: Ui<'_, '_>) -> Element {
 
 impl Tools {
     fn back(&mut self) {
-        if !self.remove {
+        if self.confirm.take().is_none() {
             *self = Self::default();
         }
-        self.remove = false;
     }
 
     pub(super) fn check(&mut self, cx: &mut Context<'_, Desk>) {
@@ -75,12 +74,17 @@ impl Tools {
     }
 
     fn load_cli(&mut self, cx: &mut Context<'_, Desk>, change: Option<(Plan, Action)>) {
-        self.remove = false;
+        self.confirm = None;
         self.message = None;
         let (label, success) = match &change {
             None => ("Looking for the command…", None),
-            Some((_, Action::Remove)) => ("Removing command…", Some("Command removed.")),
-            Some(_) => ("Installing command…", Some("Command installed.")),
+            Some((_, Action::Remove)) => ("Removing command…", Some("Command removed.".into())),
+            Some((plan, Action::Replace { .. })) => (
+                "Replacing command…",
+                plan.backup()
+                    .map(|path| format!("Previous command saved at {}", path.display())),
+            ),
+            Some(_) => ("Installing command…", Some("Command installed.".into())),
         };
         self.page = Some(Page::Working(label));
         self.task = Some(cx.spawn_blocking(
@@ -95,7 +99,7 @@ impl Tools {
                     .map_err(|e| e.to_string())
                     .and_then(|s| s.map_err(|e| e.to_string()));
                 if scan.is_ok() {
-                    tools.message = success.map(String::from);
+                    tools.message = success;
                 }
                 tools.add_path = true;
                 tools.page = Some(Page::Command(scan));
@@ -109,14 +113,19 @@ impl Tools {
             Page::Updates(_) => "Updates",
             Page::Checking => "Checking GitHub releases…",
             Page::Working(label) => label,
-            Page::Command(_) if self.remove => "Remove command?",
+            Page::Command(_) if matches!(self.confirm, Some(Action::Remove)) => "Remove command?",
+            Page::Command(_) if self.confirm.is_some() => "Replace existing command?",
             Page::Command(_) => "Command line",
         };
         let busy = matches!(page, Page::Working(_));
         let mut body = column().fill_width().padding(14.).gap(12.).child(
             dialog_header().child(heading(title)).child(spacer()).child(
                 crate::view::flush_end(
-                    quiet(if self.remove { "Cancel" } else { "Back" }),
+                    quiet(if self.confirm.is_some() {
+                        "Cancel"
+                    } else {
+                        "Back"
+                    }),
                     crate::view::QUIET_INSET,
                 )
                 .key("tools-back")
@@ -221,11 +230,13 @@ impl Tools {
                 return body
                     .child(heading("Another command already exists"))
                     .child(copy_row(cx, path.display().to_string(), "Copy path"))
-                    .child(small("Verlet will leave this command untouched."));
+                    .child(small("Move this item or change your PATH, then try again."));
             }
             Scan::Ready(plan) => plan,
         };
-        let label = if plan.current() {
+        let label = if plan.backup().is_some() {
+            "Existing command"
+        } else if plan.current() {
             "Installed"
         } else if !plan.present {
             "Not installed"
@@ -247,11 +258,8 @@ impl Tools {
                         C::TextMuted
                     })),
             )
-            .child(path_row(
-                if cfg!(windows) { "Executable" } else { "Link" },
-                plan.destination(),
-            ));
-        if self.remove {
+            .child(path_row("Location", plan.destination()));
+        if matches!(self.confirm, Some(Action::Remove)) {
             if plan.added_path() {
                 body = body.child(small(
                     "Verlet will also remove its unchanged entry from your user PATH.",
@@ -274,7 +282,7 @@ impl Tools {
             .key("cli-remove")
             .color(C::Danger)
             .on_click(cx.listener(|app, _, _| {
-                app.dashboard.tools.remove = true;
+                app.dashboard.tools.confirm = Some(Action::Remove);
                 app.dashboard.tools.message = None;
             }));
         if plan.current() {
@@ -316,6 +324,20 @@ impl Tools {
                     ),
                 );
         }
+        if let (Some(backup), Some(action @ Action::Replace { .. })) = (plan.backup(), self.confirm)
+        {
+            return body
+                .child(path_row("Backup", backup))
+                .child(small(
+                    "Verlet will save the existing command here and install the bundled CLI.",
+                ))
+                .child(line().child(spacer()).child(apply_button(
+                    cx,
+                    plan,
+                    action,
+                    "Replace command",
+                )));
+        }
         #[cfg(windows)]
         if !plan.on_path {
             body = body.child(
@@ -333,9 +355,24 @@ impl Tools {
                 "Replacing Verlet.app at the same location also updates the command.",
             ));
         }
-        let action = Action::Install {
-            add_path: cfg!(windows) && self.add_path && !plan.on_path,
-        };
+        let add_path = cfg!(windows) && self.add_path && !plan.on_path;
+        if plan.backup().is_some() {
+            return body
+                .child(small(
+                    "This command is not managed by Verlet. You can keep it or replace it.",
+                ))
+                .child(
+                    line().child(spacer()).child(
+                        button("Replace command…")
+                            .key("cli-replace")
+                            .on_click(cx.listener(move |app, _, _| {
+                                app.dashboard.tools.confirm = Some(Action::Replace { add_path });
+                                app.dashboard.tools.message = None;
+                            })),
+                    ),
+                );
+        }
+        let action = Action::Install { add_path };
         let label = if !plan.present {
             "Install command"
         } else if cfg!(windows) {
@@ -367,11 +404,13 @@ fn apply_button(cx: Ui<'_, '_>, plan: &Plan, action: Action, label: &str) -> Ele
     let plan = plan.clone();
     button(label.to_owned())
         .key("cli-confirm")
-        .variant(if matches!(action, Action::Remove) {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Primary
-        })
+        .variant(
+            if matches!(action, Action::Remove | Action::Replace { .. }) {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Primary
+            },
+        )
         .on_click(cx.listener(move |app, _, cx| {
             app.dashboard
                 .tools
@@ -479,6 +518,25 @@ fn native_command_line_dialog() {
     assert!(ui.click("cli-confirm").unwrap());
     finish(&mut ui);
     assert!(!dest.is_symlink());
+    std::fs::write(&dest, "old CLI").unwrap();
+    let replacement = install::test_plan(temp.path());
+    let backup = replacement.backup().unwrap().to_owned();
+    ui.runtime().update(|cx| {
+        root.update(cx, |app, _| {
+            app.dashboard.tools.page = Some(Page::Command(Ok(Scan::Ready(replacement))));
+        })
+    });
+    assert!(ui.element("cli-confirm").unwrap().is_none());
+    assert!(ui.element("cli-remove").unwrap().is_none());
+    assert!(ui.click("cli-replace").unwrap());
+    assert!(ui.click("tools-back").unwrap());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old CLI");
+    assert!(!backup.exists());
+    assert!(ui.click("cli-replace").unwrap());
+    assert!(ui.click("cli-confirm").unwrap());
+    finish(&mut ui);
+    assert!(dest.is_symlink());
+    assert_eq!(std::fs::read(backup).unwrap(), b"old CLI");
     assert!(ui.click("tools-back").unwrap());
     assert!(ui.read(|d| d.inspection.is_none()));
     ui.runtime().update(|cx| {

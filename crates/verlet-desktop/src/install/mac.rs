@@ -44,6 +44,7 @@ pub(super) fn install(plan: &Plan) -> io::Result<()> {
     let temp = tempfile::tempdir_in(directory(dest))?;
     let link = temp.path().join("verlet");
     symlink(plan.helper(), &link)?;
+    plan.prepare_overwrite()?;
     fs::rename(link, dest)
 }
 

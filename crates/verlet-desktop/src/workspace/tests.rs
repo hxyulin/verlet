@@ -357,11 +357,11 @@ fn native_controls_for_workspaces() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    assert!(ui.click("workspace").unwrap());
+    crate::tests::open_more(&mut ui, "workspace");
     assert!(ui.element("save-workspace").unwrap().is_some());
     assert!(ui.element("share-desktop").unwrap().is_none());
     assert!(ui.click("cancel-workspace").unwrap());
-    assert!(ui.click("share").unwrap());
+    crate::tests::open_more(&mut ui, "share");
     ui.prepare().unwrap();
     let published = rxui::AccessKitTree::new()
         .update(ui.ui(), "Verlet", 1.)
@@ -410,7 +410,7 @@ fn native_controls_for_workspaces() {
     assert!(ui.click("share-desktop").unwrap());
     assert!(ui.read(|d| d.inspection.is_none()));
     assert!(ui.click("cancel-workspace").unwrap());
-    assert!(ui.click("settings").unwrap());
+    crate::tests::open_more(&mut ui, "settings");
     assert_eq!(
         ui.semantics("appearance-System").unwrap().unwrap().checked,
         Some(rxui::Checked::True)
@@ -434,7 +434,7 @@ fn native_controls_for_workspaces() {
     ui.render().unwrap();
     assert!(ui.click("apply-workspace").unwrap());
     assert_eq!(ui.read(|d| d.tabs.len()), 2);
-    assert!(ui.click("workspace").unwrap());
+    crate::tests::open_more(&mut ui, "workspace");
     assert!(ui.click("default-view").unwrap());
     assert!(ui.click("save-workspace").unwrap());
     finish(&mut ui);

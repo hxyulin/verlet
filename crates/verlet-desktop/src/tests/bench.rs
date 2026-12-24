@@ -487,6 +487,7 @@ fn native_dialogs_share_the_edges_of_their_columns() {
         ("settings", "settings"),
         ("share", "share"),
     ] {
+        click(&mut ui, "more-menu");
         click(&mut ui, open);
         frame(&mut ui, name, NARROW);
         if open == "workspace" {
@@ -554,10 +555,10 @@ fn native_drag_signals_and_traces_between_plots() {
         .unwrap();
         ui.render().unwrap();
         let hint = ui
-            .semantics("trace-drop-preview")
+            .element("trace-drop-preview")
             .unwrap()
             .unwrap_or_else(|| panic!("no preview for {key:?}"))
-            .label
+            .text
             .unwrap()
             .to_owned();
         if cancel {
@@ -599,6 +600,55 @@ fn native_drag_signals_and_traces_between_plots() {
 }
 
 #[test]
+fn a_browser_row_keeps_selection_and_keyboard_focus_around_a_drag() {
+    use rxui::{KeyboardKey, PointerEvent};
+    let mut desk = demo_desk();
+    let w = &mut desk.active().work;
+    let speed = crate::browse::key(&w.nodes[w.rows[0].node].at);
+    w.freeze();
+    let mut ui = TestUi::with_measure([1180, 780], desk, rxui::FixedMeasure).unwrap();
+    ui.settle().unwrap();
+    let active = |ui: &mut TestUi<Desk, rxui::FixedMeasure>| {
+        ui.settle().unwrap();
+        ui.read(|d| d.tabs[0].browse.state.active().cloned())
+    };
+    let b = ui.element(speed.clone()).unwrap().unwrap();
+    let b = b.visible_bounds().unwrap();
+    let row = [b.x + 72., b.y + b.height / 2.];
+    for drag in [false, true] {
+        // Start from the search field, which a press on a row must leave.
+        let b = ui.element("search").unwrap().unwrap().bounds;
+        let search = [b.x + b.width / 2., b.y + b.height / 2.];
+        ui.pointer(PointerEvent::Pressed(search)).unwrap();
+        ui.pointer(PointerEvent::Released(search)).unwrap();
+        assert_eq!(ui.focused_key().unwrap(), Some(&"search".into()));
+        ui.pointer(PointerEvent::Pressed(row)).unwrap();
+        if drag {
+            ui.pointer(PointerEvent::Moved([row[0] + 9., row[1]]))
+                .unwrap();
+            assert!(ui.element("drag-cursor").unwrap().is_some());
+        }
+        ui.pointer(PointerEvent::Released(row)).unwrap();
+        assert_eq!(active(&mut ui), Some(speed.clone()));
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+        for (key, moved) in [
+            (KeyboardKey::ArrowDown, true),
+            (KeyboardKey::ArrowUp, false),
+        ] {
+            ui.key(rxui::KeyEvent {
+                key,
+                physical_key: Default::default(),
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            })
+            .unwrap();
+            assert_eq!(active(&mut ui) != Some(speed.clone()), moved);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_drag_browser_fields_to_empty_watches_and_charts() {
     use rxui::PointerEvent;
@@ -632,10 +682,10 @@ fn native_drag_browser_fields_to_empty_watches_and_charts() {
             ui.pointer(PointerEvent::Moved(p)).unwrap();
             ui.render().unwrap();
             let preview = ui
-                .semantics("trace-drop-preview")
+                .element("trace-drop-preview")
                 .unwrap()
                 .unwrap_or_else(|| panic!("no preview over {to}"));
-            assert_eq!(preview.label, Some(hint));
+            assert_eq!(preview.text, Some(hint));
         }
         if hint != "Already watching" {
             frame(ui, to, [1180, 780]);
@@ -930,7 +980,7 @@ fn native_many_tabs_leave_the_rest_of_the_bar_in_the_window() {
             // Room for the state and the start of the name.
             assert!(b[2] - b[0] >= 70., "{i}: {b:?}");
         }
-        for key in ["close", "open-menu", "workspace", "share", "settings"] {
+        for key in ["close", "open-menu", "more-menu"] {
             let b = shown(&mut ui, key);
             assert!(b[2] <= NARROW[0] as f32, "{key}: {b:?}");
         }
@@ -1036,7 +1086,7 @@ fn native_oversized_dock_scrolls_to_the_last_panel() {
     update(&mut ui, |d| {
         d.change_panels(|dock| {
             dock.set_console(true, false);
-            for panel in [Panel::Console, Panel::Watches, Panel::Tuning] {
+            for panel in [Panel::Tuning, Panel::Watches, Panel::Console] {
                 let key = rxui::Key::from(panel.title());
                 let tree = dock.displayed().into_owned();
                 dock.apply(&DockEvent::Drop {
@@ -1052,16 +1102,21 @@ fn native_oversized_dock_scrolls_to_the_last_panel() {
         })
     });
     ui.render().unwrap();
-    let scroll = ui.element("dock-viewport").unwrap().unwrap().scroll_range;
-    assert!(scroll[0] >= 120., "{scroll:?}");
+    // Tuning is the last column. Its right side starts past the window.
+    let pane = ui.element("tuning").unwrap().unwrap();
+    let (before, clip) = (pane.bounds, pane.clip_bounds);
+    assert!(before.x + before.width > clip.x + clip.width + 100.);
     ui.wheel([480., 95.], [2000., 0.]).unwrap();
     ui.render().unwrap();
-    let dock = ui.element("workspace-dock").unwrap().unwrap().bounds;
-    assert!(dock.x < 0. && dock.x + dock.width <= 961., "{dock:?}");
+    let after = shown(&mut ui, "tuning");
+    assert!(before.x - after[0] > 100., "{after:?}");
+    // The panel accepts clicks at its new position.
+    shown(&mut ui, "tune-0");
+    click(&mut ui, "tune-0");
+    shown(&mut ui, "param-card");
     ui.resize([1440, 900]);
     ui.render().unwrap();
-    assert_eq!(
-        ui.element("dock-viewport").unwrap().unwrap().scroll_range[0],
-        0.
-    );
+    // Both ends now fit without scrolling.
+    shown(&mut ui, "search");
+    shown(&mut ui, "tuning");
 }

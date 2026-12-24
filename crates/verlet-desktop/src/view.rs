@@ -33,7 +33,7 @@ use crate::{
     Desk, Tab,
     actions::{Actions, Entry, Tone},
     charts::{Edit, SignalId},
-    docking::{self, DIVIDER, PANE, Panel, Panels},
+    docking::{DIVIDER, PANE, Panel, Panels},
     model::{Index, Row},
     onboarding::Control,
     plot::Color,
@@ -93,12 +93,12 @@ const QUIET_INSET: f32 = 13.;
 /// Starts the caption of a quiet button on the edge of its column. Only the
 /// hover shape reaches past it.
 fn flush_start(button: Element, inset: f32) -> Element {
-    button.layout(|s| s.margin.left = rxui::taffy::prelude::length(-inset))
+    button.margin_left(-inset)
 }
 
 /// Ends the caption of a quiet button on the edge of its column.
 fn flush_end(button: Element, inset: f32) -> Element {
-    button.layout(|s| s.margin.right = rxui::taffy::prelude::length(-inset))
+    button.margin_right(-inset)
 }
 
 fn dialog_header() -> Element {
@@ -173,7 +173,7 @@ fn caption(name: Element) -> Element {
     line()
         .fill_width()
         .gap(6.)
-        .layout(|style| style.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
+        .wrap()
         .child(name.flex_shrink(1.).min_width(0.))
 }
 
@@ -527,13 +527,14 @@ impl Desk {
 
 fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> Element {
     let tree = panels.displayed();
-    // RXUI enforces the minimum at each split, but clips the entire dock
-    // if a saved layout needs more space than this window provides.
-    let [width, height] = docking::minimum(tree.root());
+    let scroll = cx.use_state(|_| rxui::ScrollHandle::new()).read(cx).clone();
+    if let Some(state) = scroll.state(cx) {
+        panels.fit_viewport(state.viewport[0]);
+    }
     // The headers have the height of the chart strip, which shares one of them.
     let base = cx.theme();
     let headers = base.clone().metrics(|m| m.button_padding_y = 5.4);
-    let dock = dock(&tree, |key| {
+    dock(&tree, |key| {
         let panel = Panel::from_key(key);
         // The resolver runs for every tab. Only build plots, trees and watch rows for visible panes.
         let content = if panels.visible(panel) {
@@ -553,6 +554,7 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
         dock_panel(panel.title(), content.theme(base.clone()))
     })
     .key("workspace-dock")
+    .scroll_handle(scroll)
     .content_policy(TabContentPolicy::MountSelected)
     .divider_size(DIVIDER)
     .min_pane_size(PANE[0], PANE[1])
@@ -561,9 +563,6 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
     }))
     .into_element()
     .theme(headers)
-    .min_width(width)
-    .min_height(height);
-    grow(column().fill_width().scroll().key("dock-viewport")).child(dock)
 }
 
 fn file_hint(text: &'static str) -> Element {
@@ -624,7 +623,7 @@ impl View for Desk {
         root = root.child(
             row()
                 .size(1., 1.)
-                .layout(|s| s.position = rxui::taffy::style::Position::Absolute)
+                .absolute()
                 .key("landing")
                 .focus_handle(self.landing.clone())
                 .focusable(true)
@@ -694,7 +693,7 @@ impl View for Desk {
         if let Some(active) = self.board() {
             let charts = active.charts();
             root = root
-                .children(charts.trace_drag.cursor(charts.list()))
+                .children(charts.trace_drag.cursor())
                 .children(charts.moving.and_then(|m| m.cursor(charts.list())));
         }
         if let Some(b) = self.bench() {
@@ -895,7 +894,7 @@ impl Tab {
             );
             let mut state = state_cell(r, self.connected).key(format!("state-{idx}"));
             if narrow.is_some() {
-                state = state.layout(|s| s.size.width = rxui::taffy::prelude::auto());
+                state = state.width_auto();
             }
             let state = rxui::tooltip(cx, state, r.failure.clone().unwrap_or_else(|| status(r)));
             let buttons = line()

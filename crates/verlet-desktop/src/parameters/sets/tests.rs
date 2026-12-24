@@ -677,6 +677,9 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     assert!(ui.read(|d| d.tabs[d.current].parameters.sets.details));
     click(&mut ui, "set-select-0");
     crate::tests::frame(&mut ui, "sets-review", [1180, 780]);
+    click(&mut ui, "set-row-0");
+    crate::tests::frame(&mut ui, "sets-review-details", [1180, 780]);
+    click(&mut ui, "set-row-0");
     assert_eq!(value(), tuned);
     assert!(journal.drain().is_empty());
     click(&mut ui, "set-apply");
@@ -836,4 +839,144 @@ fn stale_or_revoked_remote_reviews_never_dispatch() {
         );
         assert!(b.writes.lock().unwrap().is_empty());
     }
+}
+
+/// A review of three changed parameters in the file order z, a and m.
+fn reviewing(b: &Bench) -> rxui::TestUi<Desk, rxui::FixedMeasure> {
+    showing(b.selected())
+}
+
+fn showing(review: Review) -> rxui::TestUi<Desk, rxui::FixedMeasure> {
+    let mut desk = crate::tests::demo_desk();
+    let sets = desk.sets_mut(false);
+    sets.show = true;
+    sets.review = Some(review);
+    desk.change_panels(|dock| dock.show(crate::docking::Panel::Tuning));
+    let mut ui = rxui::TestUi::with_measure([1180, 780], desk, rxui::FixedMeasure).unwrap();
+    ui.settle().unwrap();
+    ui
+}
+
+fn nodes(
+    ui: &mut rxui::TestUi<Desk, rxui::FixedMeasure>,
+    role: rxui::SemanticRole,
+) -> Vec<(String, rxui::Bounds)> {
+    ui.settle().unwrap();
+    ui.ui()
+        .semantics()
+        .filter(|n| n.role == role)
+        .map(|n| {
+            let text = n.label.or(n.value).unwrap_or_default();
+            (text.to_owned(), n.bounds)
+        })
+        .collect()
+}
+
+#[test]
+fn review_rows_keep_their_order_selection_and_details_behind_a_filter() {
+    use rxui::SemanticRole;
+    let b = Bench::new(Fault::None);
+    let mut ui = reviewing(&b);
+    let heads = nodes(&mut ui, SemanticRole::ColumnHeader);
+    let titles: Vec<_> = heads.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Select",
+            "Parameter",
+            "Active",
+            "New",
+            "Unit",
+            "Limits",
+            "Status"
+        ]
+    );
+    let cells = nodes(&mut ui, SemanticRole::TableCell);
+    let news: Vec<_> = cells.chunks(7).map(|r| r[3].0.as_str()).collect();
+    assert_eq!(news, ["11", "22", "33"]);
+    for row in cells.chunks(7) {
+        for (cell, head) in row.iter().zip(&heads) {
+            let (cell, head) = (cell.1, head.1);
+            let middle = |b: rxui::Bounds| b.x + b.width / 2.;
+            assert!((middle(cell) - middle(head)).abs() < 0.1);
+        }
+    }
+
+    assert!(ui.click("set-select-1").unwrap());
+    assert!(ui.click("set-row-2").unwrap());
+    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 4 * 7);
+    let filter = |ui: &mut rxui::TestUi<Desk, _>, text: &str| {
+        let root = ui.entity().clone();
+        let text = text.to_owned();
+        ui.runtime()
+            .update(|cx| root.update(cx, |d, _| d.sets_mut(false).search = text));
+    };
+    let row = ui.element("set-row-2").unwrap().unwrap().id;
+    filter(&mut ui, "m");
+    // Its details stay open, and the row is still the same element.
+    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 2 * 7);
+    assert_eq!(ui.element("set-row-2").unwrap().unwrap().id, row);
+    assert!(ui.click("set-select-2").unwrap());
+    filter(&mut ui, "");
+    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 4 * 7);
+    ui.read(|d| {
+        let sets = &d.tabs[d.current].parameters.sets;
+        assert_eq!(sets.expanded.as_deref(), Some("m"));
+        let review = sets.review.as_ref().unwrap();
+        assert_eq!(review.selected, BTreeSet::from(["z".into()]));
+    });
+    assert!(b.writes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn review_columns_keep_the_width_that_the_user_sets() {
+    use rxui::{KeyboardKey, SemanticRole};
+    let b = Bench::new(Fault::None);
+    let mut ui = reviewing(&b);
+    let before = nodes(&mut ui, SemanticRole::ColumnHeader);
+    assert!(ui.click("status").unwrap());
+    ui.key(rxui::KeyEvent {
+        modifiers: rxui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        key: KeyboardKey::ArrowRight,
+        physical_key: Default::default(),
+        pressed: true,
+        repeat: false,
+    })
+    .unwrap();
+    let after = nodes(&mut ui, SemanticRole::ColumnHeader);
+    assert_eq!(after[6].1.width, before[6].1.width + 8.);
+    // The parameter column gives way, so the table still fits its dialog.
+    assert_eq!(after[1].1.width, before[1].1.width - 8.);
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, _| d.sets_mut(false).leave_review()));
+    ui.settle().unwrap();
+    ui.read(|d| assert_eq!(d.tabs[d.current].parameters.sets.widths.len(), 1));
+}
+
+#[test]
+fn tab_reaches_review_rows_that_start_out_of_view() {
+    let b = Bench::new(Fault::None);
+    let mut review = b.selected();
+    let last = review.desired.parameters[2].clone();
+    for n in 3..40 {
+        let mut entry = last.clone();
+        entry.id = format!("extra-{n}");
+        review.desired.parameters.push(entry);
+    }
+    let mut ui = showing(review);
+    assert!(ui.element("set-row-0").unwrap().is_some());
+    assert!(ui.element("set-row-39").unwrap().is_none());
+    let mut reached = 0;
+    for _ in 0..80 {
+        ui.parts().1.focus_next(false);
+        ui.settle().unwrap();
+        if ui.focused_key().unwrap() == Some(&format!("set-row-{reached}").into()) {
+            reached += 1;
+        }
+    }
+    assert_eq!(reached, 40);
 }

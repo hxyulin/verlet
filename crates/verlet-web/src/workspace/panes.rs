@@ -2,10 +2,12 @@
 //! table of plotted signals.
 use super::{Panel, Session, Ui, Workspace};
 use rxui::{
-    ButtonVariant, Element, FontWeight, Icon, IntoElement, Key, ScrollHandle, SelectionMode,
-    TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C, TreeData, TreeNode, TreeProposal,
-    TreeState, button, column, icon, label, text_input, virtual_tree,
+    AppContext, ButtonVariant, Element, Entity, FocusHandle, FontWeight, Icon, IntoElement, Key,
+    PointerButton, PointerInput, ScrollHandle, ScrollPlacement, SelectionMode, TextAlign,
+    TextChangeEvent, TextOverflow, ThemeColor as C, TreeCommand, TreeData, TreeNode, TreeProposal,
+    TreeState, View, ViewContext, button, column, icon, label, text_input, virtual_tree,
 };
+use std::{cell::Cell, rc::Rc};
 use verlet_core::WatchEvent;
 use verlet_ui::{
     board::Board,
@@ -69,12 +71,59 @@ fn tree(tracks: &Tracks, query: &str) -> TreeState {
     state
 }
 
+/// Scrolls the tree to a row once. The tree may not be mounted when a signal is
+/// inspected, and the inspector below takes some of its height, so the scroll
+/// waits until this empty element beside the tree has been laid out.
+struct Reveal {
+    row: usize,
+    scroll: ScrollHandle,
+    pane: ScrollHandle,
+    placement: Rc<Cell<Option<(ScrollPlacement, ScrollPlacement)>>>,
+    done: Rc<Cell<bool>>,
+}
+
+impl View for Reveal {
+    fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
+        if !self.done.get() {
+            // Reading the state evaluates this view again when the tree mounts.
+            let _ = self.scroll.state(cx);
+            self.placement.set(
+                self.scroll
+                    .placement(cx)
+                    .ok()
+                    .zip(self.pane.placement(cx).ok()),
+            );
+            // The page runs mount callbacks at the start of a frame.
+            cx.request_animation_frame();
+            let (row, placement, done) = (self.row, self.placement.clone(), self.done.clone());
+            cx.on_mount(move |cx| {
+                done.set(true);
+                if let Some((tree, pane)) = placement.take() {
+                    let _ = tree.reveal_row(cx, row, ROW);
+                    // Short panes scroll the whole Browser as well as the tree.
+                    if let (Ok(inner), Ok(outer)) = (tree.state(), pane.state())
+                        && outer.range[1] > 0.
+                    {
+                        let top = outer.offset[1] + inner.bounds.y - outer.bounds.y;
+                        let _ = pane.reveal_span(cx, top.max(0.), inner.viewport[1]);
+                    }
+                }
+            });
+        }
+        column()
+    }
+}
+
 /// The signal tree of one recording, its search and the inspected signal.
 pub(super) struct Browser {
     search: String,
     tree: TreeState,
     scroll: ScrollHandle,
+    pub(super) pane: ScrollHandle,
+    /// Holds the tree alone, so a request for focus reaches the tree.
+    focus: FocusHandle,
     selected: Option<usize>,
+    reveal: Option<Entity<Reveal>>,
 }
 
 impl Browser {
@@ -83,7 +132,10 @@ impl Browser {
             search: String::new(),
             tree: tree(tracks, ""),
             scroll: ScrollHandle::new(),
+            pane: ScrollHandle::new(),
+            focus: FocusHandle::new(),
             selected: None,
+            reveal: None,
         }
     }
 
@@ -99,6 +151,7 @@ impl Browser {
     pub(super) fn filter(&mut self, tracks: &Tracks, text: String) {
         self.tree = tree(tracks, &text);
         self.search = text;
+        self.reveal = None;
         self.select_key();
     }
 
@@ -113,15 +166,48 @@ impl Browser {
         }
     }
 
-    /// Inspect a signal that another pane names. A search that hides it
-    /// is cleared.
-    pub(super) fn reveal(&mut self, tracks: &Tracks, track: usize) {
+    /// Inspect a signal that another pane names and scroll to its row. A search
+    /// that hides it is cleared. Its stream expands, and the other branches
+    /// stay as they are.
+    pub(super) fn reveal(&mut self, tracks: &Tracks, track: usize, cx: &mut AppContext<'_>) {
         self.selected = Some(track);
-        if !self.tree.data().contains(&Key::from(track)) {
+        let own = stream_key(tracks.tracks[track].stream);
+        let expanded: Vec<_> = (0..tracks.recording.streams().len())
+            .map(stream_key)
+            .filter(|key| *key == own || !self.tree.data().contains(key) || self.tree.expanded(key))
+            .collect();
+        let key = Key::from(track);
+        if !self.tree.data().contains(&key) {
             self.tree = tree(tracks, "");
             self.search.clear();
         }
+        self.tree.set_expanded(expanded);
         self.select_key();
+        let row = (0..self.tree.rows().len()).find(|row| self.tree.node(*row).key == key);
+        self.reveal = row.map(|row| {
+            let scroll = self.scroll.clone();
+            cx.new(|_| Reveal {
+                row,
+                scroll,
+                pane: self.pane.clone(),
+                placement: Rc::default(),
+                done: Rc::default(),
+            })
+        });
+    }
+
+    fn press(&mut self, track: usize, e: &PointerInput, cx: &mut AppContext<'_>) {
+        let _ = self.focus.clone().focus(cx);
+        self.reveal = None;
+        self.selected = Some(track);
+        let command = TreeCommand::Select(track.into());
+        // Scrolling would move the row from under the pointer.
+        if let Some(proposal) = self
+            .tree
+            .propose(command, e.modifiers, 1, Default::default())
+        {
+            self.tree.apply(&proposal);
+        }
     }
 
     pub(super) fn view(&self, cx: Ui<'_, '_>, s: &Session, board: &Board) -> Element {
@@ -130,6 +216,7 @@ impl Browser {
         let change = cx.listener(|app: &mut Workspace, proposal: &TreeProposal, cx| {
             let Some(s) = app.session_mut() else { return };
             let browser = &mut s.browser;
+            browser.reveal = None;
             if proposal
                 .accept(&mut browser.tree, &browser.scroll, ROW, cx)
                 .unwrap_or(false)
@@ -166,6 +253,18 @@ impl Browser {
                         .font_size(11.)
                         .color(C::TextMuted),
                 );
+            // The tree prevents the default of a press, which would also prevent
+            // the drag. A signal row selects itself in the same way instead.
+            let item = item.on_pointer_down(cx.listener(
+                move |app: &mut Workspace, e: &PointerInput, cx| {
+                    if e.button != Some(PointerButton::Primary) {
+                        return;
+                    }
+                    let Some(s) = app.session_mut() else { return };
+                    e.stop_propagation();
+                    s.browser.press(track, e, cx);
+                },
+            ));
             let source = board.source(track);
             verlet_ui::drag::draggable(
                 cx,
@@ -178,12 +277,15 @@ impl Browser {
         .fill_width()
         .fill_height()
         .accessibility_label("Recorded signals");
-        let mut area = grow(column().fill_width().padding_x(6.));
+        let mut area = grow(column().fill_width().padding_x(6.)).focus_handle(self.focus.clone());
         area = if self.tree.rows().is_empty() {
             area.child(small("No matching signals").key("no-signals").padding(10.))
         } else {
             area.child(tree)
         };
+        if let Some(reveal) = &self.reveal {
+            area = area.child(reveal.clone());
+        }
         panel()
             .background(C::Surface)
             .key("browser")
@@ -445,7 +547,11 @@ pub(super) fn watches(cx: Ui<'_, '_>, s: &Session, board: &Board) -> Element {
                     }))
                     .key(format!("inspect-{track}"))
                     .accessibility_label(format!("Inspect {}", t.name))
-                    .on_click(cx.listener(move |app: &mut Workspace, _, _| app.inspect(track))),
+                    .on_click(cx.listener(
+                        move |app: &mut Workspace, _, cx| {
+                            app.inspect(track, cx);
+                        },
+                    )),
                     &t.label,
                     verlet_ui::drag::Origin::Row,
                     {

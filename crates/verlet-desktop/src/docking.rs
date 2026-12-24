@@ -68,8 +68,9 @@ impl Mode {
 pub const PANE: [f32; 2] = [212., 125.];
 pub const DIVIDER: f32 = 5.;
 
-/// The space that a node needs to keep every pane at its minimum.
-pub fn minimum(node: &DockNode) -> [f32; 2] {
+/// The space that a node needs to keep every pane at its minimum. RXUI applies
+/// the same rule in the dock. [`Panels::width`] needs it before the layout.
+fn minimum(node: &DockNode) -> [f32; 2] {
     let DockNode::Split(split) = node else {
         return PANE;
     };
@@ -197,6 +198,8 @@ pub struct Panels {
     arranged: Option<DockTree>,
     /// The width of the window, which the view measures.
     window: Cell<f32>,
+    /// A classic scrollbar can take space without changing the window size.
+    viewport: Cell<f32>,
     /// Hidden panels keep their place in the tree.
     hidden: Vec<Panel>,
 }
@@ -214,6 +217,7 @@ impl Panels {
             defaults: Defaults::new(mode),
             arranged: None,
             window: Cell::new(WIDE),
+            viewport: Cell::new(WIDE),
             hidden: vec![],
         }
     }
@@ -221,6 +225,12 @@ impl Panels {
     /// Follows the window width until the user arranges the panels.
     pub fn fit(&self, width: f32) {
         self.window.set(width);
+        self.viewport.set(width);
+    }
+
+    /// Use the scrollport for tools, but keep the window breakpoint stable.
+    pub fn fit_viewport(&self, width: f32) {
+        self.viewport.set(width);
     }
 
     fn tree(&self) -> &DockTree {
@@ -247,7 +257,7 @@ impl Panels {
         let (console, can) = (self.has(Panel::Console), self.has(Panel::Can));
         let window = self.window.get();
         *self = fresh;
-        self.window.set(window);
+        self.fit(window);
         self.set_tuning(tuning);
         self.set_can(can, false);
         self.set_console(console, false);
@@ -372,7 +382,11 @@ impl Panels {
     pub fn width(&self, panel: Panel) -> Option<f32> {
         let tree = self.displayed();
         let root = tree.root();
-        width_in(root, &panel.key(), self.window.get().max(minimum(root)[0]))
+        width_in(
+            root,
+            &panel.key(),
+            self.viewport.get().max(minimum(root)[0]),
+        )
     }
 
     /// Whether a panel has a dock header to itself.
@@ -697,6 +711,16 @@ mod tests {
         restored.set_console(false, false);
         assert_eq!(restored.snapshot(), Panels::default().snapshot());
         assert!(live.snapshot().restore(Mode::Replay).is_none());
+    }
+
+    #[test]
+    fn a_scrollbar_reduces_the_tool_width_without_switching_layouts() {
+        let panels = Panels::default();
+        panels.fit(WIDE);
+        let width = panels.width(Panel::Analysis).unwrap();
+        panels.fit_viewport(WIDE - 14.);
+        assert!(panels.visible(Panel::Browser) && panels.visible(Panel::Tuning));
+        assert!(panels.width(Panel::Analysis).unwrap() < width);
     }
 
     #[test]

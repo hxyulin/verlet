@@ -6,29 +6,28 @@ use super::{
     rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, UNIT, shown_share},
 };
 use rxui::{
-    Axis, Cursor, Element, FocusEvent, HoverEvent, IntoElement, KeyInput, KeyboardKey, PaintStyle,
-    PointerButton, PointerCancelReason, PointerEvents, PointerInput, SemanticRole, ThemeColor as C,
-    ViewContext, column, row,
+    Axis, Cursor, DragEndEvent, DragEvent, DragLeaveEvent, DragStartEvent, Element, FocusEvent,
+    IntoElement, KeyInput, KeyboardKey, PaintStyle, PointerButton, PointerCancelReason,
+    PointerEvents, PointerInput, SemanticRole, ThemeColor as C, ViewContext, column, row,
 };
 
 /// Pixels that an arrow key moves a divider.
 const NUDGE: f32 = 16.;
-/// Pointer travel that turns a press on a title into a drag.
-const SLOP: f32 = 5.;
 
 /// A chart held by its title. Never part of layout or undo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moving {
     pub chart: ChartId,
-    position: [f32; 2],
     pub over: Option<(ChartId, Edge)>,
 }
+
+/// The payload of a title drag.
+struct Title(ChartId);
 
 impl Moving {
     pub fn cursor(&self, charts: &[Chart]) -> Option<Element> {
         let chart = charts.iter().find(|c| c.id == self.chart)?;
         Some(crate::drag::cursor(
-            self.position,
             crate::style::heading(chart.name()).text_overflow(rxui::TextOverflow::Ellipsis),
         ))
     }
@@ -287,35 +286,21 @@ pub fn title<V: Host>(cx: &ViewContext<'_, V>, id: ChartId, name: Element) -> El
                 return;
             }
             if e.click_count == 2 {
+                // The second press does not also hold the chart.
+                e.prevent_default();
                 host.arrange(Edit::Maximize(id));
-            } else {
-                e.capture_pointer();
             }
         }))
-        .on_pointer_move(cx.listener(move |host: &mut V, e: &PointerInput, _| {
-            if e.drag_delta().is_some_and(|[x, y]| x.hypot(y) >= SLOP)
-                && let Some(moving) = host.moving()
-            {
-                moving
-                    .get_or_insert(Moving {
-                        chart: id,
-                        position: e.position,
-                        over: None,
-                    })
-                    .position = e.position;
+        .on_drag_start(cx.listener(move |host: &mut V, e: &DragStartEvent, _| {
+            if let Some(moving) = host.moving() {
+                *moving = Some(Moving {
+                    chart: id,
+                    over: None,
+                });
+                e.start(Title(id));
             }
         }))
-        .on_pointer_up(cx.listener(|host: &mut V, _: &PointerInput, _| {
-            if let Some(Moving {
-                chart,
-                over: Some((target, edge)),
-                ..
-            }) = host.moving().and_then(Option::take)
-            {
-                host.arrange(Edit::Arrange(chart, target, edge));
-            }
-        }))
-        .on_pointer_cancel(cx.listener(|host: &mut V, _: &PointerInput, _| {
+        .on_drag_end(cx.listener(|host: &mut V, _: &DragEndEvent, _| {
             if let Some(moving) = host.moving() {
                 *moving = None;
             }
@@ -338,14 +323,22 @@ pub fn zones<V: Host, P>(
             .min_height(0.)
             .flex_basis(0.)
             .flex_grow(1.)
-            .on_hover(cx.listener(move |host: &mut V, e: &HoverEvent, _| {
-                if let Some(Some(m)) = host.moving() {
-                    if e.hovered {
+            .on_drag_over(cx.listener(move |host: &mut V, _: &DragEvent<Title>, cx| {
+                match host.moving() {
+                    Some(Some(m)) if m.over != Some((target, edge)) => {
                         m.over = Some((target, edge));
-                    } else if m.over == Some((target, edge)) {
-                        m.over = None;
                     }
+                    _ => cx.unchanged(),
                 }
+            }))
+            .on_drag_leave(cx.listener(move |host: &mut V, _: &DragLeaveEvent, cx| {
+                match host.moving() {
+                    Some(Some(m)) if m.over == Some((target, edge)) => m.over = None,
+                    _ => cx.unchanged(),
+                }
+            }))
+            .on_drop(cx.listener(move |host: &mut V, e: &DragEvent<Title>, _| {
+                host.arrange(Edit::Arrange(e.payload.0, target, edge));
             }))
     };
     let middle = column()

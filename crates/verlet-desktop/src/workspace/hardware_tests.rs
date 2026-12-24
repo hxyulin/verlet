@@ -549,7 +549,7 @@ fn native_controls_for_hardware_workspaces() {
     finish(&mut ui);
     assert!(ui.element("find-field").unwrap().is_some());
     assert!(ui.click("cancel-probe").unwrap());
-    assert!(ui.click("workspace").unwrap());
+    crate::tests::open_more(&mut ui, "workspace");
     assert!(ui.click("save-workspace").unwrap());
     finish(&mut ui);
     assert!(!ui.read(|d| d.bench().unwrap().dirty));

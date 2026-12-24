@@ -110,10 +110,7 @@ fn check(
 }
 
 fn section(title: &str) -> Element {
-    small(title)
-        .font_size(11.)
-        .padding_x(8.)
-        .layout(|s| s.padding.top = rxui::taffy::prelude::length(6.))
+    small(title).font_size(11.).padding_x(8.).padding_top(6.)
 }
 
 /// The state of the session in front. A live one needs no emphasis.
@@ -131,7 +128,8 @@ fn state_mark(title: &str, color: C) -> Element {
 /// Height of the bar.
 const BAR: f32 = 40.;
 /// From this width Workspace, Share and Settings have buttons of their own.
-const ROOMY: f32 = 900.;
+/// It has to exceed the least window width, which is 960.
+const ROOMY: f32 = 1024.;
 /// An error with less room than this gets a row of its own.
 const NOTICE: f32 = 320.;
 
@@ -452,7 +450,7 @@ impl Desk {
                 label("Verlet")
                     .font_weight(FontWeight::BOLD)
                     .font_size(15.)
-                    .layout(|s| s.margin.right = rxui::taffy::prelude::length(8.))
+                    .margin_right(8.)
                     .flex_shrink(0.),
             );
         } else if let Some(board) = self.board() {

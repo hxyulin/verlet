@@ -208,7 +208,7 @@ impl Tab {
                 .min_height(38.)
                 .gap(4.)
                 .padding_y(5.)
-                .layout(|s| s.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
+                .wrap()
                 .padding_left(TEXT)
                 .padding_right(8.)
                 .flex_shrink(0.)
@@ -239,7 +239,7 @@ impl Tab {
                     .child(
                         line()
                             .gap(4.)
-                            .layout(|s| s.margin.left = rxui::taffy::prelude::auto())
+                            .margin_left_auto()
                             .child(
                                 quiet("Discard all")
                                     .key("discard-drafts")
@@ -390,7 +390,7 @@ impl Tab {
             .accessibility_label(format!("Tuning {}", info.id))
             .focus_handle(self.parameters.focus.clone())
             .fill_width()
-            .layout(|s| s.max_size.height = rxui::taffy::prelude::percent(0.65))
+            .max_height_percent(0.65)
             .border_top(1.)
             .border_color(C::Border)
             .background(C::Raised)
@@ -468,7 +468,7 @@ impl Tab {
             card = card.child(
                 row()
                     .size(1., 1.)
-                    .layout(|style| style.position = rxui::taffy::style::Position::Absolute)
+                    .absolute()
                     .key(format!("param-draft-{index}"))
                     .focus_handle(self.parameters.draft_focus.clone())
                     .focusable(true)
@@ -518,15 +518,9 @@ impl Tab {
         card = card.child(
             line()
                 .fill_width()
-                .layout(|s| s.flex_wrap = rxui::taffy::style::FlexWrap::Wrap)
-                .child(
-                    self.result(r, editable)
-                        .layout(|s| s.size.width = rxui::taffy::prelude::auto())
-                        .flex_grow(1.),
-                )
-                .children(
-                    plot.map(|plot| plot.layout(|s| s.margin.left = rxui::taffy::prelude::auto())),
-                ),
+                .wrap()
+                .child(self.result(r, editable).width_auto().flex_grow(1.))
+                .children(plot.map(|plot| plot.margin_left_auto())),
         );
         let editor = editor.child(card);
         let mut actions = line()
@@ -534,7 +528,7 @@ impl Tab {
             .fill_width()
             .flex_shrink(0.)
             .padding_x(12.)
-            .layout(|s| s.padding.bottom = rxui::taffy::prelude::length(10.))
+            .padding_bottom(10.)
             .gap(4.)
             .child(rxui::tooltip(cx, refresh, "Read this parameter again"));
         if !editable {

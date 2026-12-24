@@ -5,7 +5,9 @@ use crate::{
     actions::{Actions, Control},
     console::{Format, Source},
 };
-use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input, virtual_list};
+use rxui::{
+    Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input, toolbar, virtual_list,
+};
 
 impl Tab {
     pub(super) fn console_view(&self, cx: Ui<'_, '_>, actions: &Actions) -> Element {
@@ -35,22 +37,24 @@ impl Tab {
                 Control::Stop => "Stops this reader. Other readers keep theirs.",
             },
         );
-        let mut controls = line()
+        // Start and the channel stay in view. A text input keeps its arrow keys,
+        // so it cannot sit inside the toolbar.
+        let mut lead = line()
             .gap(5.)
             .height(34.)
             .padding_x(8.)
             .fill_width()
-            .scroll_x()
             .border_bottom(1.)
             .border_color(C::Divider)
             .child(dot(if running { C::Success } else { C::TextMuted }))
-            .child(start);
+            .child(start.flex_shrink(0.));
         if let Source::Serial { baud } = console.source {
-            controls = controls.child(small(format!("{baud} baud")));
+            lead = lead.child(small(format!("{baud} baud")).flex_shrink(0.));
         } else {
-            controls = controls.child(small("Up")).child(
+            lead = lead.child(small("Up").flex_shrink(0.)).child(
                 text_input(console.channel.clone())
                     .width(42.)
+                    .flex_shrink(0.)
                     .key("rtt-channel")
                     .accessibility_label("RTT up channel")
                     .disabled(running)
@@ -62,6 +66,9 @@ impl Tab {
                     })),
             );
         }
+        let mut controls = toolbar()
+            .key("console-tools")
+            .accessibility_label("Console");
         for (format, label) in [
             (Format::Text, "Text"),
             (Format::Hex, "Hex"),
@@ -90,7 +97,7 @@ impl Tab {
         }
         controls = controls
             .child(spacer())
-            .child(small(format!("{} B", console.bytes)))
+            .child(small(format!("{} B", console.bytes)).flex_shrink(0.))
             .child(
                 toggle("Freeze", console.frozen)
                     .key("rtt-freeze")
@@ -106,7 +113,7 @@ impl Tab {
             .child(
                 quiet("Copy")
                     .key("rtt-copy")
-                    .accessibility_label("Copy visible console history in time order")
+                    .accessibility_description("Visible console history in time order")
                     .on_click(cx.listener(|app, _, cx| {
                         if let Some(c) = &mut app.active().console
                             && let Err(e) = cx.write_clipboard_text(c.copy_text())
@@ -124,7 +131,10 @@ impl Tab {
                         }
                     })),
             );
-        let mut panel = column().fill_width().fill_height().child(controls);
+        let mut panel = column()
+            .fill_width()
+            .fill_height()
+            .child(lead.child(controls.overflow_menu(cx)));
         if let Some(error) = &console.error {
             panel = panel.child(
                 small(error.clone())

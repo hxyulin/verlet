@@ -24,8 +24,10 @@ Choose **Start guide** on the welcome screen to
 You can also choose **Skip to Home** and follow the steps below.
 
 On the [desktop](desktop.md) Home screen, choose **Try demo** to open a
-mock session with live speed and current charts. Choose **+ Trace** on the speed chart and select current
-to overlay it on the right axis. **Freeze** holds the charts while **Latest**
+mock session with live speed and current charts. Drag **current** from
+**Watches** onto the speed chart. The preview shows the right axis. You
+can also choose **+ Trace** on the speed chart and select current.
+**Freeze** holds the charts while **Latest**
 keeps updating. Choose **Live** to follow incoming samples again.
 
 To [capture a crossing](charts.md#capture-on-a-trigger), click the speed

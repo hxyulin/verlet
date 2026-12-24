@@ -9,8 +9,7 @@ use crate::{
     view::dot,
 };
 use rxui::{
-    ButtonVariant, Element, IntoElement, TextChangeEvent, TextOverflow, column,
-    taffy::prelude::FlexWrap, text_input,
+    ButtonVariant, Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input,
 };
 
 impl Desk {
@@ -87,7 +86,7 @@ impl Board<'_> {
             .padding_x(12.)
             .gap(6.)
             .flex_shrink(0.)
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap);
+            .wrap();
         if let Some(draft) = &scope.draft {
             return Some(form(w, draft, strip, cx));
         }

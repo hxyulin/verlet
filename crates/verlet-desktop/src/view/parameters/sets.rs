@@ -1,8 +1,11 @@
 use super::*;
 use crate::parameters::sets::{
-    Compare, Decision, Document, Entry, FileAction, MAX_ROWS, Purpose, Report, Review, Sets,
+    Compare, Decision, Diff, Document, Entry, Field, FileAction, MAX_ROWS, Purpose, Report, Review,
+    Sets,
 };
+use rxui::{TableColumn, TableResizeEvent, table};
 use std::collections::BTreeMap;
+use verlet_ui::style::row_button;
 
 impl Desk {
     pub(in crate::view) fn offline_sets_dialog(&self, cx: Ui<'_, '_>) -> rxui::Overlay {
@@ -20,8 +23,7 @@ impl Desk {
 }
 
 impl Sets {
-    /// A review decides about writes, so it takes the whole window. Its rows
-    /// are wide enough to compare every value on one line.
+    /// Use the window for review so both values stay visible side by side.
     pub(in crate::view) fn review_dialog(&self, cx: Ui<'_, '_>, tab: &Tab) -> rxui::Overlay {
         let title = if self.review.is_some() {
             "Review changes"
@@ -38,7 +40,7 @@ impl Sets {
         )
         .key("sets-review")
         .accessibility_label(title)
-        .width(760.)
+        .width(880.)
         .on_dismiss(cx.listener(move |app, _, _| {
             if !busy {
                 app.sets_mut(false).leave_review();
@@ -56,7 +58,13 @@ impl Sets {
             _ => 0,
         };
         let details = if self.details { 90. } else { 0. };
-        (230. + details + 44. * rows as f32).clamp(300., 480.)
+        let fields = self
+            .review
+            .as_ref()
+            .zip(self.expanded.as_deref())
+            .and_then(|(review, id)| review.desired.find(id))
+            .map_or(0, |entry| entry.fields().len());
+        (230. + details + 44. * rows as f32 + LINE * fields as f32).clamp(300., 480.)
     }
 
     pub(in crate::view) fn pane(
@@ -363,113 +371,44 @@ impl Sets {
         if !wide {
             pane = pane.child(self.filter(cx, offline, focus));
         }
-        let mut list = grow(
-            column()
-                .fill_width()
-                .gap(if wide { 0. } else { 2. })
-                .scroll_y(),
-        );
         let filter = self.search.trim().to_lowercase();
-        let mut visible = false;
-        for (i, row) in rows.iter().enumerate() {
-            if (self.changed_only && row.unchanged()) || !row.id.to_lowercase().contains(&filter) {
-                continue;
-            }
-            visible = true;
-            let expanded = self.expanded.as_deref() == Some(row.id);
-            let id = row.id.to_owned();
-            let (status, tone) = match row.decision {
-                Decision::Uncompared => ("", C::TextMuted),
-                Decision::Unchanged => ("Unchanged", C::TextMuted),
-                Decision::Changed => ("Changed", C::Text),
-                Decision::Missing => ("Missing", C::Warning),
-                Decision::OnlyInComparison => ("Only in comparison", C::TextMuted),
-                Decision::Incompatible => ("Incompatible type or fields", C::Warning),
-                Decision::UnitChanged => ("Unit changed", C::Warning),
-                Decision::OutsideLimits => ("Outside live limits", C::Warning),
-                Decision::Unavailable(reason) => (reason, C::Warning),
-            };
-            let (status, tone) = if row.bounds_changed {
-                (format!("{status} · limits changed"), C::Warning)
+        let shown: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                !(self.changed_only && row.unchanged()) && row.id.to_lowercase().contains(&filter)
+            })
+            .collect();
+        let empty = shown.is_empty().then(|| {
+            small(if filter.is_empty() {
+                "No changes"
             } else {
-                (status.to_owned(), tone)
-            };
-            let mut head = line()
-                .fill_width()
-                .gap(if wide { 8. } else { 4. })
-                .height(if wide { 28. } else { 24. });
-            let selectable = |review: &&Review| row.decision == Decision::Changed && !review.legacy;
-            if wide && !self.review.as_ref().is_some_and(|r| selectable(&r)) {
-                head = head.child(row_space(20.));
-            }
-            if let Some(review) = self.review.as_ref().filter(selectable) {
-                let key = id.clone();
-                let selected = review.selected.contains(row.id);
-                head = head.child(
-                    toggle(if selected { "✓" } else { "" }, selected)
-                        .key(format!("set-select-{i}"))
-                        .size(20., 20.)
-                        .padding(0.)
-                        .flex_shrink(0.)
-                        .border(1., C::Border)
-                        .accessibility_label(format!("Select {id}"))
-                        .on_click(cx.listener(move |app, _, _| {
-                            if let Some(review) = &mut app.sets_mut(false).review
-                                && !review.selected.remove(&key)
-                            {
-                                review.selected.insert(key.clone());
-                            }
-                        })),
-                );
-            }
-            head = head.child(rxui::tooltip(
-                cx,
-                grow(style::name_button(row.id))
-                    .key(format!("set-row-{i}"))
-                    .color(C::Text)
-                    .accessibility_label(format!("{} {status}", row.id))
-                    .accessibility_expanded(expanded)
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |app, _, _| {
-                            app.sets_mut(offline).expanded = (!expanded).then(|| id.clone())
-                        }
-                    })),
-                if status.is_empty() {
-                    id.clone()
-                } else {
-                    format!("{id}\n{status}")
-                },
-            ));
-            if wide {
-                head = head.child(columns(cx, row.other, row.saved, &status, tone));
-            }
-            if self.review.as_ref().is_some_and(|r| r.legacy) && row.decision == Decision::Changed {
-                let key = id.clone();
-                head = head.child(
-                    quiet("Stage")
-                        .key(format!("set-stage-{i}"))
-                        .padding_x(4.)
-                        .flex_shrink(0.)
-                        .accessibility_label(format!("Stage {id} in editor"))
-                        .on_click(cx.listener(move |app, _, _| app.stage_set_entry(&key))),
-                );
-            }
-            list = list.child(head);
-            if wide {
-                if expanded {
-                    for (name, entry) in [(other, row.other), ("New", row.saved)] {
-                        list = list.children(entry.map(|e| values(name, e, true).padding(8.)));
-                    }
-                }
-                list = list.child(thin_rule());
-                continue;
-            }
+                "No matching parameters"
+            })
+        });
+        if let Some(review) = &self.review {
+            // The table is as tall as its rows. The actions stay at the bottom.
+            return pane.child(
+                grow(column().fill_width())
+                    .child(self.review_table(review, &shown, other, cx))
+                    .children(empty),
+            );
+        }
+        let mut list = grow(column().fill_width().gap(2.).scroll_y());
+        for (i, row) in shown {
+            let expanded = self.expanded.as_deref() == Some(row.id);
+            let (status, tone) = status(row);
             // The arrow already says Changed and a lone value says Unchanged.
             let plain = matches!(
                 row.decision,
                 Decision::Uncompared | Decision::Unchanged | Decision::Changed
             ) && !row.bounds_changed;
+            list = list.child(
+                line()
+                    .fill_width()
+                    .height(24.)
+                    .child(name(cx, i, row, &status, expanded, offline)),
+            );
             if !plain {
                 list = list.child(small(status).color(tone).padding_left(2.));
             }
@@ -493,21 +432,143 @@ impl Sets {
             }
             list = list.child(divider());
         }
-        if !visible {
-            list = list.child(small(if filter.is_empty() {
-                "No changes"
+        pane.child(list.children(empty))
+    }
+
+    /// One line per parameter. An expanded one lists its fields below it, in
+    /// the same columns.
+    fn review_table(
+        &self,
+        review: &Review,
+        shown: &[(usize, &Diff<'_>)],
+        other: &str,
+        cx: Ui<'_, '_>,
+    ) -> Element {
+        let mut lines = Vec::new();
+        for &(i, row) in shown {
+            lines.push(Line::Parameter(i, row));
+            if self.expanded.as_deref() == Some(row.id) {
+                lines.extend(
+                    paired(row.other, row.saved)
+                        .into_iter()
+                        .map(|[from, to]| Line::Field(from, to)),
+                );
+            }
+        }
+        // A row keeps its identity while filters and details move it.
+        let mut id = "";
+        let mut field = 0;
+        let keys: Vec<rxui::Key> = lines
+            .iter()
+            .map(|line| match line {
+                Line::Parameter(_, row) => {
+                    (id, field) = (row.id, 0);
+                    format!("set:{id}").into()
+                }
+                Line::Field(..) => {
+                    field += 1;
+                    format!("field-{field}:{id}").into()
+                }
+            })
+            .collect();
+        let width = |key: &'static str| {
+            let set = self.widths.get(&key.into()).copied();
+            set.unwrap_or(match key {
+                "unit" => UNIT,
+                "limits" => LIMITS,
+                "status" => STATUS,
+                _ => NUMBER,
+            })
+        };
+        let sized = |key, title| TableColumn::new(key, title).width(width(key)).resizable();
+        let mut columns = vec![
+            TableColumn::new("parameter", "Parameter")
+                .fill()
+                .min_width(PARAMETER),
+            sized("from", other).align(TextAlign::Right),
+            sized("to", "New").align(TextAlign::Right),
+            sized("unit", "Unit"),
+            sized("limits", "Limits"),
+            sized("status", "Status"),
+        ];
+        // A probe without a firmware catalog stages drafts and selects nothing.
+        let action = |title: &str| {
+            TableColumn::new("action", title)
+                .width(ACTION)
+                .align(TextAlign::Center)
+        };
+        if review.legacy {
+            columns.push(action("Stage"));
+        } else {
+            columns.insert(0, action("Select"));
+        }
+        let inset = 2. * cx.theme().sizes().row_padding_x;
+        let clipped = |key: &'static str, element: Element, text: &str| {
+            if text.chars().count() as f32 * 8. > width(key) - inset {
+                rxui::tooltip(
+                    cx,
+                    grow(element).key(key).text_overflow(TextOverflow::Ellipsis),
+                    text,
+                )
             } else {
-                "No matching parameters"
-            }));
-        }
-        if wide {
-            // The head and its rows form one table without a gap.
-            list = grow(column().fill_width())
-                .child(table_head(other))
-                .child(thin_rule())
-                .child(list);
-        }
-        pane.child(list)
+                element
+            }
+        };
+        table(cx)
+            .key("sets-review-table")
+            .accessibility_label("Parameter changes")
+            .row_height(LINE)
+            .columns(columns)
+            .rows(lines.len(), |at| {
+                let (i, row) = match lines[at] {
+                    Line::Parameter(i, row) => (i, row),
+                    Line::Field(from, to) => {
+                        let mut cells = field_cells(from, to);
+                        if !review.legacy {
+                            cells.insert(0, small(""));
+                        }
+                        return cells;
+                    }
+                };
+                let expanded = self.expanded.as_deref() == Some(row.id);
+                let (status, tone) = status(row);
+                let value = |key, entry: Option<&Entry>, tone: C| {
+                    let text = entry.map_or_else(|| "—".into(), |e| e.value().to_string());
+                    let cell = mono(text.clone()).color(tone).text_align(TextAlign::Right);
+                    clipped(key, cell, &text)
+                };
+                let field = row.saved.or(row.other).and_then(|e| match e.fields() {
+                    [only] => Some(only),
+                    _ => None,
+                });
+                let (unit, limits) = facts(field);
+                let mut cells = vec![
+                    name(cx, i, row, &status, expanded, false),
+                    value("from", row.other, C::TextMuted),
+                    value("to", row.saved, C::Text),
+                    clipped("unit", small(unit.clone()), &unit),
+                    clipped("limits", small(limits.clone()), &limits),
+                    clipped("status", small(status.clone()).color(tone), &status),
+                ];
+                let action = if row.decision == Decision::Changed {
+                    decide(cx, i, row.id, review)
+                } else {
+                    small("")
+                };
+                cells.insert(if review.legacy { cells.len() } else { 0 }, action);
+                cells
+            })
+            .row_keys(move |at| keys[at].clone())
+            .on_resize(cx.listener(|app, e: &TableResizeEvent, _| {
+                app.sets_mut(false).widths.insert(e.column.clone(), e.width);
+            }))
+            .into_element()
+            // Cells clip. A focus ring inside its control stays whole.
+            .theme(
+                cx.theme()
+                    .clone()
+                    .metrics(|m| m.focus_offset = -m.focus_width),
+            )
     }
 
     fn review_header(
@@ -919,82 +980,171 @@ impl Sets {
     }
 }
 
-/// Column widths of the review table.
-const NUMBER: f32 = 128.;
-const UNIT: f32 = 72.;
-const LIMITS: f32 = 104.;
+/// Height of a row of the review table.
+const LINE: f32 = 28.;
+/// First column widths of the review table, with the space around the cells.
+/// They leave the dialog's spare width to the parameter IDs.
+const PARAMETER: f32 = 120.;
+// Room for a pair of gains or a full-width u64 before truncation.
+const NUMBER: f32 = 164.;
+const UNIT: f32 = 84.;
+const LIMITS: f32 = 96.;
 const STATUS: f32 = 104.;
+const ACTION: f32 = 54.;
 
-fn row_space(width: f32) -> Element {
-    row().width(width).flex_shrink(0.)
+/// One row of the review table.
+enum Line<'a> {
+    Parameter(usize, &'a Diff<'a>),
+    /// A field of the expanded parameter: the compared one and the new one.
+    Field(Option<&'a Field>, Option<&'a Field>),
 }
 
-fn thin_rule() -> Element {
-    row()
-        .fill_width()
-        .height(1.)
-        .flex_shrink(0.)
-        .background(C::Divider)
+/// Fields that differ only in their value share a row. Any other difference
+/// gives each side its own row with its type, unit and limits.
+fn paired<'a>(from: Option<&'a Entry>, to: Option<&'a Entry>) -> Vec<[Option<&'a Field>; 2]> {
+    let mut rest: Vec<_> = to.map_or(&[][..], Entry::fields).iter().collect();
+    let mut rows = Vec::new();
+    for a in from.map_or(&[][..], Entry::fields) {
+        let same = rest.iter().position(|b| {
+            a.name == b.name && a.ty == b.ty && a.unit == b.unit && a.limits == b.limits
+        });
+        rows.push([Some(a), same.map(|at| rest.remove(at))]);
+    }
+    rows.extend(rest.into_iter().map(|b| [None, Some(b)]));
+    rows
 }
 
-fn table_head(other: &str) -> Element {
-    let cell = |text: &str, width: f32| small(text).font_size(11.).width(width).flex_shrink(0.);
-    line()
-        .fill_width()
-        .gap(8.)
-        .flex_shrink(0.)
-        .child(row_space(20.))
-        .child(grow(small("Parameter").font_size(11.).padding_left(3.)))
-        .child(cell(other, NUMBER).text_align(TextAlign::Right))
-        .child(cell("New", NUMBER).text_align(TextAlign::Right))
-        .child(cell("Unit", UNIT))
-        .child(cell("Limits", LIMITS))
-        .child(cell("Status", STATUS))
+/// Unit and limits as the table shows them.
+fn facts(field: Option<&Field>) -> (String, String) {
+    (
+        field.and_then(|f| f.unit.clone()).unwrap_or_default(),
+        field
+            .and_then(|f| f.limits.as_ref())
+            .map_or_else(String::new, limits),
+    )
 }
 
-/// The value columns of one review row.
-fn columns(
-    cx: Ui<'_, '_>,
-    from: Option<&Entry>,
-    to: Option<&Entry>,
-    status: &str,
-    tone: C,
-) -> Element {
-    let clipped = |element: Element, width: f32, text: String| {
-        let cell = element
-            .width(width)
-            .flex_shrink(0.)
-            .text_overflow(TextOverflow::Ellipsis);
-        if text.chars().count() as f32 * 8. > width {
-            rxui::tooltip(cx, cell, text)
-        } else {
-            cell
-        }
-    };
-    let value = |entry: Option<&Entry>, tone: C| {
-        let text = entry.map_or_else(|| "—".into(), |e| e.value().to_string());
-        clipped(
-            mono(text.clone()).color(tone).text_align(TextAlign::Right),
-            NUMBER,
-            text,
+/// The parameter, value, unit, limits and status cells of one field.
+fn field_cells(from: Option<&Field>, to: Option<&Field>) -> Vec<Element> {
+    let field = to.or(from);
+    // Selectable text wraps when it is short of room. Scroll it instead.
+    let whole = |text: String, align: TextAlign| {
+        grow(line()).scroll_x().child(
+            mono(text)
+                .selectable(true)
+                .text_align(align)
+                .flex_grow(1.)
+                .flex_shrink(0.),
         )
     };
-    let field = to.or(from).and_then(|e| match e.fields() {
-        [only] => Some(only),
-        _ => None,
+    let value = |field: Option<&Field>| {
+        whole(
+            field.map_or_else(|| "—".into(), |f| f.value.to_string()),
+            TextAlign::Right,
+        )
+    };
+    let title = field.map_or_else(String::new, |f| {
+        format!("{} · {}", f.name.as_deref().unwrap_or("Value"), f.ty)
     });
-    let unit = field.and_then(|f| f.unit.clone()).unwrap_or_default();
-    let limits = field
-        .and_then(|f| f.limits.as_ref())
-        .map_or_else(String::new, limits);
-    line()
-        .gap(8.)
+    let (unit, limits) = facts(field);
+    vec![
+        whole(title, TextAlign::Left).padding_left(12.),
+        value(from),
+        value(to),
+        whole(unit, TextAlign::Left),
+        whole(limits, TextAlign::Left),
+        small(""),
+    ]
+}
+
+fn status(row: &Diff<'_>) -> (String, C) {
+    let (status, tone) = match row.decision {
+        Decision::Uncompared => ("", C::TextMuted),
+        Decision::Unchanged => ("Unchanged", C::TextMuted),
+        Decision::Changed => ("Changed", C::Text),
+        Decision::Missing => ("Missing", C::Warning),
+        Decision::OnlyInComparison => ("Only in comparison", C::TextMuted),
+        Decision::Incompatible => ("Incompatible type or fields", C::Warning),
+        Decision::UnitChanged => ("Unit changed", C::Warning),
+        Decision::OutsideLimits => ("Outside live limits", C::Warning),
+        Decision::Unavailable(reason) => (reason, C::Warning),
+    };
+    if row.bounds_changed {
+        (format!("{status} · limits changed"), C::Warning)
+    } else {
+        (status.to_owned(), tone)
+    }
+}
+
+/// The parameter ID, which opens its details.
+fn name(
+    cx: Ui<'_, '_>,
+    i: usize,
+    row: &Diff<'_>,
+    status: &str,
+    expanded: bool,
+    offline: bool,
+) -> Element {
+    let id = row.id.to_owned();
+    let help = if status.is_empty() {
+        id.clone()
+    } else {
+        format!("{id}\n{status}")
+    };
+    let arrow = if expanded {
+        Icon::CHEVRON_DOWN
+    } else {
+        Icon::CHEVRON_RIGHT
+    };
+    let caption = line()
+        .fill_width()
+        .gap(4.)
+        .child(icon(arrow).size(12., 12.).color(C::TextMuted))
+        .child(grow(
+            small(id.clone())
+                .color(C::Text)
+                .text_overflow(TextOverflow::Ellipsis),
+        ));
+    rxui::tooltip(
+        cx,
+        grow(row_button(24., caption).padding_x(2.))
+            .key(format!("set-row-{i}"))
+            .accessibility_label(format!("{id} {status}"))
+            .accessibility_expanded(expanded)
+            .on_click(cx.listener(move |app, _, _| {
+                app.sets_mut(offline).expanded = (!expanded).then(|| id.clone())
+            })),
+        help,
+    )
+}
+
+/// Selects a changed parameter for the write, or stages it where Verlet
+/// cannot write sets.
+fn decide(cx: Ui<'_, '_>, i: usize, id: &str, review: &Review) -> Element {
+    let key = id.to_owned();
+    if review.legacy {
+        return quiet("Stage")
+            .key(format!("set-stage-{i}"))
+            .padding_x(4.)
+            .flex_shrink(0.)
+            .accessibility_label(format!("Stage {id} in editor"))
+            .on_click(cx.listener(move |app, _, _| app.stage_set_entry(&key)));
+    }
+    let selected = review.selected.contains(id);
+    toggle(if selected { "✓" } else { "" }, selected)
+        .key(format!("set-select-{i}"))
+        .size(20., 20.)
+        .padding(0.)
         .flex_shrink(0.)
-        .child(value(from, C::TextMuted))
-        .child(value(to, C::Text))
-        .child(clipped(small(unit.clone()), UNIT, unit))
-        .child(clipped(small(limits.clone()), LIMITS, limits))
-        .child(clipped(small(status).color(tone), STATUS, status.into()))
+        .border(1., C::Border)
+        .accessibility_label(format!("Select {id}"))
+        .on_click(cx.listener(move |app, _, _| {
+            if let Some(review) = &mut app.sets_mut(false).review
+                && !review.selected.remove(&key)
+            {
+                review.selected.insert(key.clone());
+            }
+        }))
 }
 
 fn limits(limits: &Limits) -> String {
@@ -1006,10 +1156,7 @@ fn limits(limits: &Limits) -> String {
 }
 
 fn wrap() -> Element {
-    line()
-        .fill_width()
-        .gap(3.)
-        .layout(|style| style.flex_wrap = rxui::taffy::prelude::FlexWrap::Wrap)
+    line().fill_width().gap(3.).wrap()
 }
 
 fn divider() -> Element {

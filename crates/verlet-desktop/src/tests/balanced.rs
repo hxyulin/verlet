@@ -113,8 +113,8 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
         assert_eq!([strip.y, strip.height], [strip_top(size), 36.], "{size:?}");
         assert!(bounds(&mut ui, "chart-stack").unwrap().y >= strip.y + 36.);
 
-        // Below 900 points one menu holds the entries that the bar drops.
-        let narrow = size[0] < 900;
+        // Below 1024 points one menu holds the entries that the bar drops.
+        let narrow = size[0] < 1024;
         assert_eq!(bounds(&mut ui, "more-menu").is_some(), narrow);
         let mut keys = vec![
             "toggle-browser",
@@ -159,7 +159,8 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
         ui.runtime()
             .update(|cx| root.update(cx, |d, _| d.error = Some("Cannot write the file".into())));
         frame(&mut ui, "balanced-error", size);
-        let row = size[0] < 1440;
+        // The compact bar has room for it at 960 points.
+        let row = size[0] < 960;
         assert_eq!(bounds(&mut ui, "session-row").is_some(), row, "{size:?}");
         assert_eq!(bounds(&mut ui, "session-bar").unwrap().height, 40.);
         assert_eq!(bounds(&mut ui, "error").unwrap().y >= 40., row);
@@ -168,6 +169,62 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
         click(&mut ui, "dismiss-error");
         assert_eq!(bounds(&mut ui, "chart-toolbar").unwrap().y, strip.y);
     }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_the_least_window_keeps_sharing_recording_and_errors_in_view() {
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let size = [960, 660];
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = wheels();
+    desk.inspect_wake = Some(Arc::new(|| {}));
+    let mut ui = sized(&graphics, desk, size);
+    let inside = |ui: &mut TestUi<Desk>, key: &'static str| {
+        let b = bounds(ui, key).unwrap_or_else(|| panic!("no {key}"));
+        assert!(
+            b.width > 0. && b.x >= 0. && b.x + b.width <= 960.,
+            "{key}: {b:?}"
+        );
+    };
+    assert!(bounds(&mut ui, "share").is_none());
+    inside(&mut ui, "record");
+    click(&mut ui, "more-menu");
+    click(&mut ui, "share");
+    click(&mut ui, "share-desktop");
+    click(&mut ui, "cancel-workspace");
+    assert!(ui.read(|d| d.inspection.is_some()));
+
+    let root = ui.entity().clone();
+    let path = dir.path().join("compact.mcap");
+    ui.runtime().update(|cx| {
+        root.update(cx, |d, _| {
+            d.media.job = Some(crate::media::Job::start(&d.tabs[0], path).unwrap());
+            d.error = Some("Cannot write the file".into());
+        })
+    });
+    frame(&mut ui, "balanced-compact", size);
+    for key in [
+        "share",
+        "stop-record",
+        "error",
+        "dismiss-error",
+        "more-menu",
+    ] {
+        inside(&mut ui, key);
+    }
+    // The bar shows Sharing, so the menu does not repeat it.
+    click(&mut ui, "more-menu");
+    assert!(bounds(&mut ui, "workspace").is_some());
+    // The button that holds the menu leaves a wider window, and the menu with it.
+    ui.resize([1440, 900]);
+    ui.render().unwrap();
+    ui.render().unwrap();
+    assert!(bounds(&mut ui, "more-menu").is_none());
+    assert!(ui.read(|d| d.menu.is_none()));
+    click(&mut ui, "stop-record");
+    ui.runtime()
+        .update(|cx| root.update(cx, |d, _| d.media.job.take().unwrap().join().unwrap()));
 }
 
 #[test]

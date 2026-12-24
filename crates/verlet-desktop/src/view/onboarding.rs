@@ -21,10 +21,7 @@ fn page(body: Element) -> Element {
         .fill_height()
         .scroll_y()
         .align_items(AlignItems::CENTER)
-        .child(body.width(WIDTH).flex_shrink(0.).margin_y(48.).layout(|s| {
-            s.margin.top = rxui::taffy::prelude::auto();
-            s.margin.bottom = rxui::taffy::prelude::auto();
-        }))
+        .child(body.width(WIDTH).flex_shrink(0.).margin_y_auto())
 }
 
 impl Desk {

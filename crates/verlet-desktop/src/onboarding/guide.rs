@@ -81,7 +81,7 @@ impl Seen {
             together,
             frozen: work.frozen,
             peak,
-            dragging: work.charts.trace_drag.cursor(charts).is_some(),
+            dragging: work.charts.trace_drag.active(),
             picking: work.charts.menu.is_some(),
         }
     }

@@ -326,6 +326,6 @@ impl Desk {
                             .child(grow(row().fill_width()).child(tab.plots(cx, &self.changes))),
                     ),
             )
-            .children(charts.trace_drag.cursor(charts.list()))
+            .children(charts.trace_drag.cursor())
     }
 }

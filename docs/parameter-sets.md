@@ -81,6 +81,9 @@ fields = [
 
 ## Review and apply
 
+Click a parameter name to compare its fields under **Active** and **New**.
+Drag a column divider in the header to make room for long values or limits.
+
 Every review starts with nothing selected. **Select compatible** adds
 matching rows visible under the current search and keeps your manual
 choices. If a search hides selected rows, clear the search to review them

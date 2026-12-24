@@ -166,6 +166,57 @@ fn native_controls_drag_a_title_beside_a_chart_and_back() {
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
+fn native_drag_scrolls_to_an_offscreen_chart_and_escape_cancels() {
+    let mut ui = window([960, 660]);
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |desk, _| {
+            let charts = &mut desk.active().work.charts;
+            for _ in 0..5 {
+                charts.edit(Edit::Duplicate(ChartId(2))).unwrap();
+            }
+        })
+    });
+    ui.settle().unwrap();
+    let (watch, last) = ui.read(|desk| {
+        let work = &desk.tabs[0].work;
+        (work.rows[0].node, work.charts.list().last().unwrap().id.0)
+    });
+    let from = at(bounds(&mut ui, &format!("inspect-{watch}")), 0.5, 0.5);
+    let stack = bounds(&mut ui, "chart-stack");
+    let bottom = stack.y + stack.height;
+    let chart = format!("chart-{last}");
+    assert!(bounds(&mut ui, &chart).y > bottom);
+    ui.pointer(PointerEvent::Pressed(from)).unwrap();
+    ui.pointer(PointerEvent::Moved([
+        stack.x + stack.width / 2.,
+        bottom - 4.,
+    ]))
+    .unwrap();
+    // Hold still. Only RXUI's frame clock advances the scroll.
+    for tick in 1..=120 {
+        ui.runtime().begin_frame(Duration::from_millis(tick * 16));
+        ui.prepare().unwrap();
+        let plot = bounds(&mut ui, &chart);
+        if plot.y + plot.height <= bottom {
+            break;
+        }
+    }
+    let to = at(bounds(&mut ui, &chart), 0.5, 0.5);
+    assert!(to[1] < bottom, "last plot at {to:?}, stack {stack:?}");
+    ui.pointer(PointerEvent::Moved(to)).unwrap();
+    key(&mut ui, KeyboardKey::Escape);
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    let trace = format!("trace-{last}-{watch}");
+    assert!(ui.element(trace.clone()).unwrap().is_none());
+    ui.pointer(PointerEvent::Pressed(from)).unwrap();
+    ui.pointer(PointerEvent::Moved(to)).unwrap();
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert!(ui.element(trace).unwrap().is_some());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_stack_a_pair_in_a_narrow_window_only() {
     let mut ui = window([1440, 900]);
     drop_title(&mut ui, 2, 1, 0.95, 0.5);

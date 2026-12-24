@@ -19,6 +19,8 @@ const WINDOW: usize = 1024;
 pub struct Options {
     pub filter: String,
     pub grouped: bool,
+    /// Column widths that the user changed.
+    pub widths: std::collections::HashMap<rxui::Key, f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -163,7 +165,11 @@ impl Inspector {
             self.selected = i;
             self.error = None;
             self.window = Window::default();
-            self.options = Options::default();
+            // Another source shows other IDs in the same columns.
+            self.options = Options {
+                widths: std::mem::take(&mut self.options.widths),
+                ..Options::default()
+            };
         }
     }
     pub(crate) fn start(

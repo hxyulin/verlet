@@ -418,3 +418,171 @@ fn native_controls_keep_every_chart_part_inside_its_chart() {
     let (b, clip) = (time.bounds, time.clip_bounds);
     assert!(b.x + b.width <= clip.x + clip.width, "{b:?} in {clip:?}");
 }
+
+type Headless = rxui::TestUi<Stage, rxui::FixedMeasure>;
+
+fn headless(size: [u32; 2], board: Board) -> Headless {
+    let stage = Stage {
+        board,
+        paused: 0,
+        toggled: 0,
+    };
+    let mut ui = Headless::with_measure(size, stage, rxui::FixedMeasure).unwrap();
+    ui.settle().unwrap();
+    ui
+}
+
+fn center(ui: &mut Headless, key: &'static str) -> [f32; 2] {
+    let b = ui.element(key).unwrap().expect(key);
+    let b = b.visible_bounds().expect(key);
+    [b.x + b.width * 0.5, b.y + b.height * 0.5]
+}
+
+fn hint(ui: &mut Headless) -> Option<String> {
+    let e = ui.element("trace-drop-preview").unwrap()?;
+    e.text.map(str::to_owned)
+}
+
+/// Press at `from` and hold over `to`.
+fn hold(ui: &mut Headless, from: [f32; 2], to: [f32; 2]) {
+    use rxui::PointerEvent::{Moved, Pressed};
+    ui.pointer(Pressed(from)).unwrap();
+    ui.pointer(Moved([from[0] + 8., from[1]])).unwrap();
+    ui.pointer(Moved(to)).unwrap();
+    ui.settle().unwrap();
+}
+
+fn key_event(key: rxui::KeyboardKey, pressed: bool) -> rxui::KeyEvent {
+    rxui::KeyEvent {
+        key,
+        physical_key: Default::default(),
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn a_held_trace_follows_the_modifiers_and_every_cancellation_drops_nothing() {
+    use rxui::{Cursor, KeyboardKey, PointerEvent};
+    let mut ui = headless([1100, 700], board());
+    let before = ui.read(|s| ids(&s.board));
+    let [from, to] = ["trace-2-1", "chart-1"].map(|key| center(&mut ui, key));
+    for escape in [true, false] {
+        hold(&mut ui, from, to);
+        assert_eq!(hint(&mut ui).unwrap(), "Move to right axis");
+        // The keys act without motion.
+        ui.key(key_event(KeyboardKey::Alt, true)).unwrap();
+        assert_eq!(hint(&mut ui).unwrap(), "Copy to right axis");
+        ui.key(key_event(KeyboardKey::Alt, false)).unwrap();
+        assert_eq!(hint(&mut ui).unwrap(), "Move to right axis");
+        assert_eq!(ui.ui().cursor(), Cursor::Grabbing);
+        // Outside the window the drag waits.
+        ui.pointer(PointerEvent::Left).unwrap();
+        assert!(hint(&mut ui).is_none());
+        ui.pointer(PointerEvent::Moved(to)).unwrap();
+        assert!(hint(&mut ui).is_some());
+        if escape {
+            ui.key(key_event(KeyboardKey::Escape, true)).unwrap();
+        } else {
+            ui.pointer(PointerEvent::Cancelled).unwrap();
+        }
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+        assert!(ui.read(|s| !s.board.trace_drag.active()));
+        ui.pointer(PointerEvent::Released(to)).unwrap();
+        assert_eq!(ui.read(|s| ids(&s.board)), before);
+    }
+    // The legend name still opens its menu on a press that hardly moves.
+    ui.pointer(PointerEvent::Pressed(from)).unwrap();
+    ui.pointer(PointerEvent::Moved([from[0] + 3., from[1]]))
+        .unwrap();
+    ui.pointer(PointerEvent::Released([from[0] + 3., from[1]]))
+        .unwrap();
+    assert!(ui.element("remove-trace").unwrap().is_some());
+}
+
+#[test]
+fn a_chart_refuses_a_trace_that_it_shows() {
+    use rxui::{Cursor, PointerEvent};
+    let mut board = board();
+    board
+        .edit(Edit::Copy(ChartId(2), FLAG, Some(ChartId(1))))
+        .unwrap();
+    let mut ui = headless([1100, 700], board);
+    let before = ui.read(|s| ids(&s.board));
+    let [from, to, own] = ["trace-2-1", "chart-1", "chart-2"].map(|key| center(&mut ui, key));
+    hold(&mut ui, from, to);
+    assert_eq!(hint(&mut ui).unwrap(), "Already here");
+    assert_eq!(ui.ui().cursor(), Cursor::NoDrop);
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert_eq!(ui.read(|s| ids(&s.board)), before);
+    // Its own chart is no destination, and no error either.
+    hold(&mut ui, from, own);
+    assert!(hint(&mut ui).is_none() && ui.element("drag-cursor").unwrap().is_some());
+    ui.pointer(PointerEvent::Released(own)).unwrap();
+    assert_eq!(ui.read(|s| ids(&s.board)), before);
+    assert!(ui.read(|s| s.board.error().is_none()));
+}
+
+#[test]
+fn a_held_title_shows_its_edge_and_escape_keeps_the_layout() {
+    use rxui::{KeyboardKey, PointerEvent};
+    let mut ui = headless([1100, 700], board());
+    let before = ui.read(|s| ids(&s.board));
+    let [from, to] = ["title-2", "chart-1"].map(|key| center(&mut ui, key));
+    hold(&mut ui, from, to);
+    assert!(ui.element("drag-cursor").unwrap().is_some());
+    assert!(ui.element("drop-preview").unwrap().is_some());
+    ui.key(key_event(KeyboardKey::Escape, true)).unwrap();
+    assert!(ui.element("drop-preview").unwrap().is_none());
+    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert_eq!(ui.read(|s| ids(&s.board)), before);
+    assert!(ui.read(|s| s.board.moving.is_none() && !s.board.can_undo()));
+    // The same gesture moves the chart above the first one.
+    let above = {
+        let b = ui.element("group-1").unwrap().unwrap().bounds;
+        [b.x + b.width * 0.5, b.y + b.height * 0.25]
+    };
+    hold(&mut ui, from, above);
+    ui.pointer(PointerEvent::Released(above)).unwrap();
+    assert_eq!(
+        ui.read(|s| ids(&s.board).iter().map(|c| c.0).collect::<Vec<_>>()),
+        [2, 1]
+    );
+}
+
+#[test]
+fn a_drag_held_near_the_edge_scrolls_the_charts() {
+    use rxui::PointerEvent;
+    let mut board = board();
+    for _ in 0..4 {
+        board.edit(Edit::Duplicate(ChartId(2))).unwrap();
+    }
+    for from in ["trace-1-0", "title-1"] {
+        let mut ui = headless([1100, 500], {
+            let mut fresh = Board::open(board.tracks.clone());
+            fresh.layout = board.layout.clone();
+            fresh
+        });
+        let start = center(&mut ui, from);
+        let edge = {
+            let b = ui.element("chart-stack").unwrap().unwrap();
+            assert!(b.scroll_range[1] > 100., "{:?}", b.scroll_range);
+            [b.bounds.x + 300., b.bounds.y + b.bounds.height - 3.]
+        };
+        hold(&mut ui, start, edge);
+        for ms in (0..1600).step_by(16) {
+            ui.runtime()
+                .begin_frame(std::time::Duration::from_millis(ms));
+            ui.settle().unwrap();
+        }
+        let stack = ui.element("chart-stack").unwrap().unwrap();
+        assert!(
+            stack.scroll_offset[1] > 100.,
+            "{from}: {:?}",
+            stack.scroll_offset
+        );
+        ui.pointer(PointerEvent::Cancelled).unwrap();
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+    }
+}

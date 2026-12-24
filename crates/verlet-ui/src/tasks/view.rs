@@ -613,10 +613,8 @@ impl Panel {
     }
 
     fn toolbar<V: 'static>(&self, host: &Host<'_, '_, V>) -> Element {
-        let measuring = self.measure.is_some();
         line()
             .fill_width()
-            .scroll_x()
             .flex_shrink(0.)
             .padding_x(12.)
             .padding_y(6.)
@@ -633,6 +631,15 @@ impl Panel {
                     .flex_shrink(0.)
                     .on_change(host.on(|p, e: &TextChangeEvent| p.set_filter(e.value.clone()))),
             )
+            .child(self.tools(host))
+    }
+
+    /// The filter stays outside, because a text input keeps its arrow keys.
+    fn tools<V: 'static>(&self, host: &Host<'_, '_, V>) -> Element {
+        let measuring = self.measure.is_some();
+        rxui::toolbar()
+            .key("task-tools")
+            .accessibility_label("Task timeline")
             .child(
                 toggle("By poll time", self.by_poll)
                     .key("task-sort")
@@ -666,6 +673,8 @@ impl Panel {
                     .flex_shrink(0.)
                     .on_click(host.on(|p, _| p.toggle_measure())),
             )
+            .overflow_menu(host.cx)
+            .gap(8.)
     }
 
     fn footer(&self, lanes: &Lanes, window: Window) -> Element {
@@ -1144,6 +1153,32 @@ mod tests {
     impl View for Host {
         fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
             self.0.view(&*cx, |host| Some(&mut host.0))
+        }
+    }
+
+    /// A narrow dock keeps the filter and moves the last tools into a menu.
+    #[test]
+    #[ignore = "requires a GPU adapter and system fonts"]
+    fn native_narrow_tools_collapse_into_a_menu() {
+        use rxui::{TestUi, drawing::GraphicsContext};
+        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+        let mut ui = TestUi::new(&graphics, [900, 420], Host(opened())).unwrap();
+        ui.painter_mut().fonts_mut().load_system_fonts();
+        for (width, narrow) in [(900, false), (360, true)] {
+            ui.resize([width, 420]);
+            ui.render().unwrap();
+            let filter = ui.element("task-filter").unwrap().unwrap().bounds;
+            assert!(filter.width >= 110., "{filter:?}");
+            let bar = ui.element("task-tools").unwrap().unwrap().bounds;
+            assert!(bar.x + bar.width <= width as f32, "{bar:?}");
+            let labels: Vec<_> = ui
+                .ui()
+                .semantics()
+                .filter_map(|n| n.label.map(String::from))
+                .collect();
+            let shown = |name: &str| labels.iter().any(|l| l == name);
+            assert_eq!(shown("More"), narrow, "{labels:?}");
+            assert_eq!(shown("Measure"), !narrow, "{labels:?}");
         }
     }
 

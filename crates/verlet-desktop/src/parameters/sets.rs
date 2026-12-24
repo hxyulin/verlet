@@ -26,6 +26,8 @@ pub struct Sets {
     pub expanded: Option<String>,
     /// Shows the probe and build behind a review.
     pub details: bool,
+    /// Review column widths that the user changed.
+    pub widths: HashMap<rxui::Key, f32>,
     pub baseline: Option<Document>,
     pub opened: Option<Document>,
     pub partial: Option<Observations>,

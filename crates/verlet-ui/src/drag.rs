@@ -1,20 +1,24 @@
 //! Drag a signal into a chart, or move a placement by its legend name.
-//! The receiving plot supplies the hit test. RXUI tracks hover through
-//! pointer capture, including scrolling, clipping and floating menus.
+//! RXUI carries the signal as a typed payload. It finds the target, scrolls near
+//! an edge and cancels. A target decides whether it takes the signal and says why.
 use crate::{
     Side,
     layout::{Chart, ChartId, Edit, Source},
     style::small,
 };
 use rxui::{
-    Element, HoverEvent, IntoElement, PointerButton, PointerEvents, PointerInput, ThemeColor as C,
-    ViewContext, row,
+    DragEndEvent, DragEvent, DragLeaveEvent, DragStartEvent, Element, IntoElement, Modifiers,
+    PointerEvents, ThemeColor as C, ViewContext, row,
 };
+use std::sync::{Arc, Weak};
 
 /// Transient state of one chart workspace. Never part of layout or undo.
 #[derive(Default)]
 pub struct TraceDrag {
-    gesture: Option<Gesture>,
+    /// RXUI owns the signal while the drag runs. A workspace that was left
+    /// during the drag therefore keeps nothing.
+    held: Weak<Signal>,
+    over: Option<Over>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,35 +36,39 @@ enum Target {
     Watches,
 }
 
-struct Gesture {
+#[derive(PartialEq)]
+struct Over {
+    target: Target,
+    /// What a drop does, or why the target refuses it.
+    hint: Result<String, String>,
+}
+
+struct Signal {
     name: String,
-    position: [f32; 2],
     source: Result<Source, String>,
     from: Origin,
-    over: Option<Target>,
-    moved: bool,
-    copy: bool,
+}
+
+/// The payload that RXUI gives to the targets.
+struct Dragged(Arc<Signal>);
+
+fn copies(modifiers: Modifiers) -> bool {
+    modifiers.alt || modifiers.control
 }
 
 /// The desktop may have to start a watch. Recorded signals are already available.
 pub trait Host: Sized + 'static {
     fn trace_drag(&mut self) -> Option<&mut TraceDrag>;
+    /// The charts of the same workspace.
+    fn trace_charts(&mut self) -> &[Chart];
     fn drop_trace(&mut self, edit: Edit);
     /// Only the live Browser offers this destination.
     fn drop_watch(&mut self, _index: usize) {}
 }
 
-impl Gesture {
-    fn update(&mut self, e: &PointerInput) {
-        if let Some([x, y]) = e.drag_delta() {
-            self.moved |= x.hypot(y) >= 5.;
-        }
-        self.position = e.position;
-        self.copy = e.modifiers.alt || e.modifiers.control;
-    }
-
-    fn finish(self, host: &mut impl Host) {
-        let (Some(target), Ok(source)) = (self.over, self.source) else {
+impl Signal {
+    fn place(&self, host: &mut impl Host, target: Target, copy: bool) {
+        let Ok(source) = self.source.clone() else {
             return;
         };
         let to = match target {
@@ -77,25 +85,24 @@ impl Gesture {
         };
         let edit = match self.from {
             Origin::Legend(id) if Some(id) == to => return,
-            Origin::Legend(id) if self.copy => Edit::Copy(id, source.id, to),
+            Origin::Legend(id) if copy => Edit::Copy(id, source.id, to),
             Origin::Legend(id) => Edit::Move(id, source.id, to),
             _ => Edit::Place(source, to),
         };
         host.drop_trace(edit);
     }
 
-    fn preview(&self, charts: &[Chart]) -> Result<String, String> {
+    fn hint(&self, target: Target, copy: bool, charts: &[Chart]) -> Result<String, String> {
         let source = self.source.as_ref().map_err(Clone::clone)?;
-        let id = match self.over {
-            None => return Ok(String::new()),
-            Some(Target::Watches) => {
+        let id = match target {
+            Target::Watches => {
                 return match self.from {
                     Origin::Browser { watched: false } => Ok("Add to Watches".into()),
                     _ => Err("Already watching".into()),
                 };
             }
-            Some(Target::New | Target::AddButton) => return Ok("New chart".into()),
-            Some(Target::Chart(id)) => id,
+            Target::New | Target::AddButton => return Ok("New chart".into()),
+            Target::Chart(id) => id,
         };
         if matches!(self.from, Origin::Legend(from) if from == id) {
             return Ok(String::new());
@@ -106,7 +113,7 @@ impl Gesture {
             Side::Right => "right",
         };
         let action = match self.from {
-            Origin::Legend(_) if self.copy => "Copy",
+            Origin::Legend(_) if copy => "Copy",
             Origin::Legend(_) => "Move",
             _ => "Add",
         };
@@ -137,7 +144,8 @@ pub fn legend<V: Host>(
     })
 }
 
-/// Resolve only metadata on press. A click still triggers the original control.
+/// Resolve only metadata when the drag starts. A press that stays in place still
+/// clicks. A listener that prevents the default of the press also prevents the drag.
 pub fn draggable<V: Host>(
     cx: &ViewContext<'_, V>,
     element: Element,
@@ -147,50 +155,40 @@ pub fn draggable<V: Host>(
 ) -> Element {
     let name = name.to_owned();
     element
-        .on_pointer_down(cx.listener(move |host, e: &PointerInput, _| {
-            if e.button != Some(PointerButton::Primary) {
-                return;
-            }
+        .on_drag_start(cx.listener(move |host, e: &DragStartEvent, _| {
             let source = source(host);
             if let Some(drag) = host.trace_drag() {
-                e.capture_pointer();
-                drag.gesture = Some(Gesture {
+                let signal = Arc::new(Signal {
                     name: name.clone(),
-                    position: e.position,
                     source,
                     from,
-                    over: None,
-                    moved: false,
-                    copy: false,
                 });
+                *drag = TraceDrag {
+                    held: Arc::downgrade(&signal),
+                    over: None,
+                };
+                e.start(Dragged(signal));
             }
         }))
-        .on_pointer_move(cx.listener(|host, e: &PointerInput, _| {
-            if let Some(g) = host.trace_drag().and_then(|d| d.gesture.as_mut()) {
-                g.update(e);
-            }
-        }))
-        .on_pointer_cancel(cx.listener(|host, _, _| {
+        .on_drag_end(cx.listener(|host, _: &DragEndEvent, _| {
             if let Some(drag) = host.trace_drag() {
-                drag.gesture = None;
-            }
-        }))
-        .on_pointer_up(cx.listener(|host, e: &PointerInput, _| {
-            if e.button != Some(PointerButton::Primary) {
-                return;
-            }
-            let Some(mut gesture) = host.trace_drag().and_then(|d| d.gesture.take()) else {
-                return;
-            };
-            gesture.update(e);
-            if gesture.moved {
-                e.prevent_default();
-                gesture.finish(host);
+                *drag = TraceDrag::default();
             }
         }))
 }
 
 impl TraceDrag {
+    pub fn active(&self) -> bool {
+        self.held.strong_count() > 0
+    }
+
+    /// The signal came from this workspace. Its ids mean nothing in another one.
+    fn holds(&self, signal: &Arc<Signal>) -> bool {
+        self.held
+            .upgrade()
+            .is_some_and(|held| Arc::ptr_eq(&held, signal))
+    }
+
     pub fn chart<V: Host>(&self, cx: &ViewContext<'_, V>, id: ChartId, body: Element) -> Element {
         self.target(cx, Target::Chart(id), body)
     }
@@ -208,23 +206,43 @@ impl TraceDrag {
     }
 
     fn target<V: Host>(&self, cx: &ViewContext<'_, V>, target: Target, body: Element) -> Element {
-        let body = body.on_hover(cx.listener(move |host, e: &HoverEvent, _| {
-            if let Some(g) = host.trace_drag().and_then(|d| d.gesture.as_mut()) {
-                if e.hovered {
-                    g.over = Some(target);
-                } else if g.over == Some(target) {
-                    g.over = None;
+        let body = body
+            .on_drag_over(cx.listener(move |host, e: &DragEvent<Dragged>, cx| {
+                let signal = &e.payload.0;
+                if !host.trace_drag().is_some_and(|d| d.holds(signal)) {
+                    e.reject();
+                    cx.unchanged();
+                    return;
                 }
-            }
-        }));
-        let Some(g) = self
-            .gesture
-            .as_ref()
-            .filter(|g| g.moved && g.over == Some(target))
+                let hint = signal.hint(target, copies(e.modifiers), host.trace_charts());
+                if hint.is_err() {
+                    e.reject();
+                }
+                let over = Some(Over { target, hint });
+                match host.trace_drag() {
+                    Some(drag) if drag.over != over => drag.over = over,
+                    _ => cx.unchanged(),
+                }
+            }))
+            .on_drag_leave(cx.listener(
+                move |host, _: &DragLeaveEvent, cx| match host.trace_drag() {
+                    Some(drag) if drag.over.as_ref().is_some_and(|o| o.target == target) => {
+                        drag.over = None;
+                    }
+                    _ => cx.unchanged(),
+                },
+            ))
+            .on_drop(cx.listener(move |host, e: &DragEvent<Dragged>, _| {
+                e.payload.0.place(host, target, copies(e.modifiers));
+            }));
+        let Some(signal) = self
+            .held
+            .upgrade()
+            .filter(|_| self.over.as_ref().is_some_and(|o| o.target == target))
         else {
             return body;
         };
-        if matches!((g.from,target), (Origin::Legend(id),Target::Chart(to)) if id == to) {
+        if matches!((signal.from, target), (Origin::Legend(id), Target::Chart(to)) if id == to) {
             return body;
         }
         if target == Target::AddButton {
@@ -240,37 +258,33 @@ impl TraceDrag {
         )
     }
 
-    pub fn cursor(&self, charts: &[Chart]) -> Option<Element> {
-        let g = self.gesture.as_ref().filter(|g| g.moved)?;
-        let (text, tone) = match g.preview(charts) {
-            Ok(text) => (text, C::TextMuted),
-            Err(reason) => (reason, C::Warning),
-        };
+    pub fn cursor(&self) -> Option<Element> {
+        let signal = self.held.upgrade()?;
+        let hint = self.over.as_ref().and_then(|over| match &over.hint {
+            Ok(text) if text.is_empty() => None,
+            Ok(text) => Some((text, C::TextMuted)),
+            Err(reason) => Some((reason, C::Warning)),
+        });
         let content = rxui::column()
             .gap(2.)
             .child(
-                rxui::label(g.name.clone())
+                rxui::label(signal.name.clone())
                     .font_size(13.)
                     .color(C::Text)
                     .text_overflow(rxui::TextOverflow::Ellipsis),
             )
-            .children((!text.is_empty()).then(|| {
-                small(text.clone())
-                    .key("trace-drop-preview")
-                    .accessibility_label(text)
-                    .color(tone)
-            }));
-        Some(cursor(g.position, content))
+            .children(
+                hint.map(|(text, tone)| small(text.clone()).key("trace-drop-preview").color(tone)),
+            );
+        Some(cursor(content))
     }
 }
 
-pub(crate) fn cursor([x, y]: [f32; 2], content: Element) -> Element {
-    rxui::popover([x + 12., y], content)
-        .autofocus(false)
-        .gap(16.)
+/// Follows the pointer without another evaluation of the view.
+pub(crate) fn cursor(content: Element) -> Element {
+    rxui::drag_preview(content)
         .padding(8.)
         .width(192.)
         .key("drag-cursor")
         .into_element()
-        .pointer_events(PointerEvents::None)
 }

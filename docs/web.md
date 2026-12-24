@@ -71,8 +71,10 @@ target and clock in the inspector, with its value at the playhead.
 **Measure** starts a measurement on it.
 
 The watch table includes each signal added to a chart, even when hidden.
-Click the swatch in a row to show or hide the trace. During a measurement the table reads at
-the active cursor and adds the change between A and B and the mean.
+Click a watch name to reveal the signal in **Browser**. Verlet opens its
+group and clears the search if it hides the signal. Click the swatch to
+show or hide the trace. During a measurement the table reads at the active
+cursor and adds the change between A and B and the mean.
 
 ## Compare signals
 

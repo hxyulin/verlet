@@ -12,8 +12,7 @@ use crate::{
 use rxui::{
     Element, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener, PointerButton, PointerInput,
     TextChangeEvent, TextOverflow, ThemeColor as C, View, ViewContext, WheelInput, column, row,
-    taffy::prelude::{FlexWrap, JustifyContent},
-    text_input,
+    taffy::prelude::JustifyContent, text_input,
 };
 use std::{cell::Cell, rc::Rc};
 use verlet_core::{ClockSource, Descriptor};
@@ -488,9 +487,7 @@ impl Viewer {
     fn signals<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, replay: &Replay) -> Element {
         let theme = cx.cx.theme();
         let tracks = &replay.tracks.tracks;
-        let mut list = line()
-            .gap(4.)
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap);
+        let mut list = line().gap(4.).wrap();
         if tracks.len() > PAGE_SIZE {
             list = list.child(
                 text_input(replay.filter.clone())

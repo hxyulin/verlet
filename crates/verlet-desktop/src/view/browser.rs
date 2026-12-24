@@ -494,10 +494,16 @@ impl Tab {
                     if e.button != Some(PointerButton::Primary) {
                         return;
                     }
-                    e.prevent_default();
+                    // Preventing the press would also prevent a signal drag.
+                    if branch {
+                        e.prevent_default();
+                    }
                     e.stop_propagation();
                     let tab = app.active();
-                    let _ = tab.tree_focus.clone().focus(cx);
+                    // The guide disables tree navigation. Keep its keyboard
+                    // alternative available even after a click or aborted drag.
+                    let focus = tab.work.lesson.as_ref().map_or(&tab.tree_focus, |l| &l.add);
+                    let _ = focus.focus(cx);
                     let open = tab.browse.state.expanded(&key);
                     tab.tree_command(TreeCommand::Select(key.clone()), e.modifiers, cx);
                     if branch {

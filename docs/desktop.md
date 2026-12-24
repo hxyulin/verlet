@@ -42,6 +42,7 @@ to clear this history and stop saving it.
 ## Settings and updates
 
 Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
+In a narrow session window, look under **⋯** in the session bar.
 The standalone macOS and Windows apps bundle the matching command.
 On macOS and Windows the native File, Edit, View and Help menus follow the active
 tab. Use ⌘, on macOS or Ctrl+, on Windows and Linux to open Settings.
@@ -307,6 +308,8 @@ only this reader. Closing the tab ends its capture.
 The inspector keeps the latest 1,024 events. Filter by hexadecimal ID or
 choose **By ID** for the latest frame per identifier. Standard and extended
 IDs stay separate. Hz uses the last two target timestamps for that ID.
+Drag a column divider to resize it. Scroll sideways to see columns that
+do not fit in the pane.
 Green marks bytes that changed since the previous frame. A gap or restart
 breaks both comparisons. A length of `8/12` means the observer saved eight
 of twelve bytes. `ESI?` means the driver did not report that bit.
@@ -323,6 +326,7 @@ rate (115200 by default) and choose **Connect**. For an existing
 [CLI capture](guide.md#read-a-raw-serial-console), use **Connect → Join session**.
 
 Open **Console** and choose **Text**, **Hex** or **defmt**, then **Start**.
+In a narrow Console pane, open **More** for controls that do not fit.
 For defmt, supply the matching ELF with **ELF…**. The port carries no
 firmware identity. The daemon receives bytes from connection time, even
 while the panel is stopped. Each **Start** replays the last 64 KiB and
@@ -346,7 +350,8 @@ owner can choose **Reconnect…** after stopping any recording. Reconnecting
 restarts the session for all its tabs. Watches resume with fresh history.
 Enable direct RAM edits again if needed. The console waits for **Start**.
 
-1. Select an up channel and **Text**, **Hex** or **defmt**. The desktop
+1. Select an up channel and **Text**, **Hex** or **defmt**. Open **More**
+   if the format buttons do not fit. The desktop
    selects defmt when it finds a format table. On a joined session, choose
    **defmt → ELF…** to supply the matching file locally.
 2. Choose **Start**. The probe owner advances the channel's read offset in
@@ -460,7 +465,7 @@ Run the model and reader tests with `cargo test -p verlet-desktop --features moc
 The rendering and interaction test requires a GPU adapter and system fonts.
 
 ```sh
-cargo test -p verlet-desktop --features mock native_controls -- --ignored
+cargo test -p verlet-desktop --features mock --locked -- --ignored native_ --test-threads=1
 ```
 
 ## Share a desktop snapshot
@@ -639,7 +644,9 @@ beside the Browser.
 Drag a **Browser**, **Tuning**, **Analysis**, **Watches** or **Console** tab by its title. Drop on the
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
-Press Escape during a drag to cancel. The session bar stays above the panels.
+If the layout is wider or taller than the window, scroll to reach the other
+panels. During a drag, hold the tab near an edge to scroll in that direction.
+Press Escape to cancel. The session bar stays above the panels.
 While Analysis has no other tab beside it, its pages and chart tools share the
 row of its title. Beside another tab or in a narrow pane they take the row below.
 Replay has Browser and Analysis, and Tuning when the file holds writes.
@@ -660,7 +667,10 @@ Drop it on a chart to add a trace, or on **+ Chart** or the empty chart
 area to start a chart. A label follows the pointer and shows the proposed
 axis or why the signal won't fit. A live drop reuses a running watch.
 You can also drag a watch name or a recorded field onto a chart.
-You can also use the arrow on **Plot** in the Browser, Tuning or Symbols
+To reach a chart offscreen, hold the signal near the edge of the chart
+area. Press Escape to cancel the drag.
+
+Use the arrow on **Plot** in the Browser, Tuning or Symbols
 to choose a chart or create one.
 
 Drag a legend name onto another plot to move that trace. Hold Alt
@@ -868,7 +878,7 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 
 | Area | Interaction |
 | --- | --- |
-| Session bar | See the live, frozen, lost or replay state, the target, transport, match state and warnings. Record, and open **Board** and **Panels**. Below 900 points the **⋯** menu holds **Workspace**, **Share** and **Settings**. Errors and facts that do not fit take a second row. |
+| Session bar | See session status, target, transport and warnings. Record or open **Board** and **Panels**. In narrow windows, **⋯** holds **Workspace**, **Share** and **Settings**. Active sharing stays visible. Errors and facts that do not fit take a second row. |
 | Browser | Filter and search the live tree. Read, watch or plot the selected row in its details, or open a parameter in Tuning. The filter menu switches to the symbols of the ELF. **Address** opens the manual memory form. |
 | Tuning | See the active value, draft, range, baseline and write result of one parameter. Write it, restore it or review several drafts. It stays open while you browse another signal. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |

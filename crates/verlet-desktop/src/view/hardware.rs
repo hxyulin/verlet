@@ -790,8 +790,7 @@ impl Setup {
         } else {
             "Connect probe"
         };
-        let mut header = dialog_header()
-            .child(heading(title).layout(|s| s.margin.right = rxui::taffy::prelude::length(6.)));
+        let mut header = dialog_header().child(heading(title).margin_right(6.));
         if choose_transport
             && self.tools.live.is_none()
             && !self.tools.simulated()

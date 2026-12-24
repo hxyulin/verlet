@@ -11,7 +11,7 @@ use crate::{
 use rxui::{
     ButtonVariant, ChoiceEvent, Element, HoverEvent, IntoElement, Key, Overlay, PointerEvents,
     PointerInput, TextAlign, TextChangeEvent, TextOverflow, button, choice, column, custom, modal,
-    row, select_keyed, taffy::prelude::FlexWrap, text_input, virtual_list,
+    row, select_keyed, text_input, virtual_list,
 };
 
 const SLOTS: [&str; 2] = ["Baseline", "Candidate"];
@@ -184,9 +184,7 @@ impl Experiment {
     fn mapping(&self, cx: Ui<'_, '_>) -> Element {
         let source = &self.files[self.viewing].source;
         let busy = self.busy();
-        let mut mapping = line()
-            .fill_width()
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap);
+        let mut mapping = line().fill_width().wrap();
         mapping = if self.files.len() > 1 {
             mapping.child(
                 select_keyed(cx, "experiment-recording")
@@ -272,9 +270,7 @@ impl Experiment {
 
     /// How a step is found. A marked trial needs no settings.
     fn settings(&self, cx: Ui<'_, '_>) -> Element {
-        let mut settings = line()
-            .fill_width()
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap);
+        let mut settings = line().fill_width().wrap();
         if !self.adjusting && self.problem.is_none() && self.applied.as_ref() == Some(&self.draft) {
             let summary = if self.draft.trial {
                 "Aligned by trial".to_owned()
@@ -319,9 +315,7 @@ impl Experiment {
                     .on_click(cx.listener(|app, _, _| app.experiment.adjusting = false)),
             );
         }
-        let mut fields = line()
-            .fill_width()
-            .layout(|style| style.flex_wrap = FlexWrap::Wrap);
+        let mut fields = line().fill_width().wrap();
         for (slope, name) in [(Slope::Rising, "Rising"), (Slope::Falling, "Falling")] {
             fields = fields.child(toggle(name, self.draft.slope == slope).key(name).on_click(
                 cx.listener(move |app, _, cx| {

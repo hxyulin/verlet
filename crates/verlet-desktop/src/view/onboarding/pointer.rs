@@ -8,7 +8,7 @@ use rxui::{
     UiError, View, ViewContext, custom,
     drawing::{LineDraw, PaintSession},
     icon, label, row,
-    taffy::prelude::{AlignItems, JustifyContent, length},
+    taffy::prelude::{AlignItems, JustifyContent},
 };
 use std::{cell::Cell, time::Duration};
 
@@ -194,10 +194,7 @@ impl Pointer {
 }
 
 fn place(element: Element, x: f32, y: f32) -> Element {
-    element.absolute().layout(|s| {
-        s.inset.left = length(x);
-        s.inset.top = length(y);
-    })
+    element.absolute().left(x).top(y)
 }
 
 fn around(element: Element, b: Bounds, out: f32) -> Element {

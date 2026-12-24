@@ -694,18 +694,10 @@ impl Desk {
 }
 
 fn window_options() -> WindowOptions {
-    use rxui::host::winit::window::{Icon, Window};
     let pixels: &[u8; 64 * 64 * 4] = include_bytes!("../icons/verlet.rgba");
-    let icon = Icon::from_rgba(pixels.to_vec(), 64, 64).expect("valid Verlet window icon");
-    let attrs = Window::default_attributes().with_window_icon(Some(icon));
-    // Match the desktop entry on Wayland and the WM_CLASS on X11.
-    #[cfg(target_os = "linux")]
-    let attrs = {
-        use rxui::host::winit::platform::wayland::WindowAttributesExtWayland;
-        attrs.with_name("verlet-desktop", "verlet-desktop")
-    };
+    let icon = rxui::Image::from_rgba8(64, 64, &pixels[..]).expect("valid Verlet window icon");
     WindowOptions::new()
-        .native_attributes(attrs)
+        .icon(icon)
         .title("Verlet")
         .size(1280., 820.)
         .min_size(960., 660.)
@@ -745,7 +737,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let runtime = Arc::new(Runtime::new());
     let prefs = preferences::Preferences::load();
-    let app = Application::new().themes(view::themes());
+    let app = Application::new()
+        // Match the desktop entry on Wayland and the WM_CLASS on X11.
+        .app_id("verlet-desktop")
+        .themes(view::themes());
     let app = match prefs.appearance.mode() {
         Some(mode) => app.theme_mode(mode),
         None => app.theme(rxui::Theme::high_contrast()),

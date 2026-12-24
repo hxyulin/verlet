@@ -253,7 +253,7 @@ fn the_browser_filters_its_tree_and_follows_the_inspected_signal() {
     assert_eq!(s.browser.rows(), 0);
     // A watch row names a signal that the search hides.
     view.change_panels(Panels::toggle_browser);
-    view.inspect(speed);
+    rxui::Runtime::new().update(|cx| view.inspect(speed, cx));
     let s = view.session().unwrap();
     assert_eq!(
         (s.browser.selected(), s.browser.rows()),
@@ -274,6 +274,277 @@ fn the_browser_filters_its_tree_and_follows_the_inspected_signal() {
         .unwrap();
     assert!(!board.visible(other));
     assert!(board.edit(Edit::Close(ChartId(99))).is_ok());
+}
+
+/// An uncompressed MCAP file with `streams` records of four fields each, more
+/// rows than the browser can show.
+fn many_streams(streams: u16) -> Vec<u8> {
+    use prost::Message;
+    use verlet_core::{Acquisition, ClockSource, Descriptor, Field, ScalarType, Source};
+    use verlet_wire::{Body, Frame, describe, pb::Declaration};
+    fn text(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+    }
+    fn record(out: &mut Vec<u8>, op: u8, body: &[u8]) {
+        out.push(op);
+        out.extend((body.len() as u64).to_le_bytes());
+        out.extend(body);
+    }
+    const MAGIC: &[u8] = b"\x89MCAP0\r\n";
+    let mut out = MAGIC.to_vec();
+    let mut header = Vec::new();
+    text(&mut header, b"verlet.v1");
+    text(&mut header, b"");
+    record(&mut out, 1, &header);
+    let mut schema = 1u16.to_le_bytes().to_vec();
+    text(&mut schema, b"verlet.v1.Frame");
+    text(&mut schema, b"protobuf");
+    text(&mut schema, verlet_wire::DESCRIPTOR);
+    record(&mut out, 3, &schema);
+    let fields = ["a", "b", "c", "d"]
+        .map(|name| Field::new(name, Descriptor::scalar(ScalarType::F32)))
+        .to_vec();
+    let output = Descriptor::record("Fields", fields);
+    for id in 0..streams {
+        let name = format!("part{id:02}");
+        let mut channel = id.to_le_bytes().to_vec();
+        channel.extend(1u16.to_le_bytes());
+        text(&mut channel, format!("/verlet/{name}").as_bytes());
+        text(&mut channel, b"protobuf");
+        text(&mut channel, b"");
+        record(&mut out, 4, &channel);
+        let start = Body::Start(Box::new(Declaration {
+            target: "bench".into(),
+            capability: name.clone(),
+            path: name,
+            binding: "poll".into(),
+            acquisition: Acquisition::Poll.to_string(),
+            clock: ClockSource::Host.to_string(),
+            rate_hz: 100,
+            output: Some(describe(&output)),
+            source: Source::Memory.to_string(),
+            ..Default::default()
+        }));
+        for body in [start, Body::Finish(Default::default())] {
+            let frame = Frame {
+                body: Some(body),
+                ..Default::default()
+            };
+            let mut message = id.to_le_bytes().to_vec();
+            // The sequence, the log time and the publish time are zero.
+            message.extend([0; 20]);
+            message.extend(frame.encode_to_vec());
+            record(&mut out, 5, &message);
+        }
+    }
+    record(&mut out, 15, &[0; 4]);
+    record(&mut out, 2, &[0; 20]);
+    out.extend(MAGIC);
+    out
+}
+
+type Mounted = rxui::TestUi<Workspace>;
+
+/// Draw frames as the page does, until no frame asks for another.
+fn frames(ui: &mut Mounted, clock: &mut std::time::Duration) {
+    for _ in 0..200 {
+        *clock += std::time::Duration::from_millis(16);
+        ui.runtime().begin_frame(*clock);
+        ui.runtime().flush().unwrap();
+        ui.prepare().unwrap();
+        let (runtime, tree, _) = ui.parts();
+        if !runtime.animation_frame_requested() && !tree.needs_prepare(runtime).unwrap() {
+            return;
+        }
+    }
+    panic!("the page never came to rest");
+}
+
+fn change(ui: &mut Mounted, f: impl FnOnce(&mut Workspace)) {
+    let entity = ui.entity().clone();
+    ui.runtime().update(|cx| entity.update(cx, |v, _| f(v)));
+}
+
+/// The recording above with `track` in the watch table, without a GPU.
+fn mounted(track: usize, clock: &mut std::time::Duration) -> Mounted {
+    let (mut view, _) = workspace();
+    view.resize([1280., 800.]);
+    view.open("parts.mcap".into(), &many_streams(16), 0)
+        .unwrap();
+    let board = view.session_mut().unwrap().board.as_mut().unwrap();
+    if !board.visible(track) {
+        board.toggle(track);
+    }
+    let mut ui = Mounted::with_fonts([1280, 800], view, &[crate::FONT]).unwrap();
+    frames(&mut ui, clock);
+    ui
+}
+
+/// The mounted tree row with `key`. The list moves the key of a row to the
+/// element around it.
+fn row(ui: &mut Mounted, key: impl Into<Key>) -> Option<rxui::ElementId> {
+    ui.prepare().unwrap();
+    let (key, ui) = (key.into(), ui.ui());
+    ui.elements()
+        .filter(|e| e.key == Some(&key))
+        .filter_map(|e| ui.semantic_node(e.id))
+        .flat_map(|slot| slot.children.to_vec())
+        .find(|id| {
+            ui.semantic_node(*id)
+                .is_some_and(|n| n.role == rxui::SemanticRole::TreeItem)
+        })
+}
+
+/// The whole row of `track` is in view, and it is the selected tree item.
+fn assert_revealed(ui: &mut Mounted, track: usize) {
+    let id = row(ui, track).unwrap_or_else(|| panic!("the row of track {track} is not mounted"));
+    let element = ui.ui().element(id).unwrap();
+    let (bounds, visible) = (element.bounds, element.visible_bounds());
+    let visible = visible.unwrap_or_else(|| panic!("the row at {bounds:?} is clipped away"));
+    assert!(
+        (visible.height - bounds.height).abs() < 0.01,
+        "{visible:?} of {bounds:?}"
+    );
+    let node = ui.ui().semantic_node(id).unwrap();
+    assert_eq!((node.selected, node.level), (Some(true), Some(2)));
+    assert_eq!(
+        ui.read(|v| v.session().unwrap().browser.selected()),
+        Some(track)
+    );
+}
+
+fn collapse(ui: &mut Mounted, stream: usize) {
+    let id = row(ui, format!("stream-{stream}")).unwrap();
+    let action = rxui::SemanticAction::Collapse(id);
+    assert!(ui.semantic_action(action).unwrap());
+}
+
+const LAST: usize = 63;
+
+#[test]
+fn inspecting_a_watch_scrolls_its_row_into_view() {
+    let clock = &mut Default::default();
+    let mut ui = mounted(LAST, clock);
+    // Its branch is expanded, below the rows on display.
+    assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 80);
+    assert!(row(&mut ui, LAST).is_none());
+    ui.click(format!("inspect-{LAST}")).unwrap();
+    frames(&mut ui, clock);
+    assert_revealed(&mut ui, LAST);
+    // The reveal happens once. The user can scroll away from the row.
+    let id = row(&mut ui, LAST).unwrap();
+    let b = ui.ui().element(id).unwrap().bounds;
+    ui.wheel([b.x + 5., b.y + 5.], [0., -5000.]).unwrap();
+    frames(&mut ui, clock);
+    assert!(row(&mut ui, "stream-0").is_some() && row(&mut ui, LAST).is_none());
+    ui.click(format!("inspect-{LAST}")).unwrap();
+    frames(&mut ui, clock);
+    assert_revealed(&mut ui, LAST);
+    // Hiding and showing the browser does not scroll again.
+    change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
+    frames(&mut ui, clock);
+    change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
+    frames(&mut ui, clock);
+    assert!(row(&mut ui, "stream-0").is_some());
+}
+
+#[test]
+fn inspecting_a_watch_reveals_the_tree_in_a_short_browser_pane() {
+    use rxui::{DockDropTarget, DockSide, SplitPosition};
+    let clock = &mut Default::default();
+    let mut ui = mounted(LAST, clock);
+    change(&mut ui, |v| {
+        v.change_panels(|panels| {
+            let tree = panels.displayed();
+            let panel = Panel::Browser.key();
+            panels.apply(&DockEvent::Drop {
+                source: tree.group_for(&panel).unwrap(),
+                panel,
+                target: DockDropTarget::Split {
+                    group: tree.group_for(&Panel::Analysis.key()).unwrap(),
+                    side: DockSide::Top,
+                    position: SplitPosition::Pixels(180.),
+                },
+            });
+        })
+    });
+    frames(&mut ui, clock);
+    let b = ui.element("search-file").unwrap().unwrap().bounds;
+    ui.wheel([b.x + 5., b.y + 5.], [0., 500.]).unwrap();
+    frames(&mut ui, clock);
+    assert!(
+        ui.element("search-file")
+            .unwrap()
+            .unwrap()
+            .visible_bounds()
+            .is_none()
+    );
+    ui.click(format!("inspect-{LAST}")).unwrap();
+    frames(&mut ui, clock);
+    assert_revealed(&mut ui, LAST);
+}
+
+#[test]
+fn inspecting_a_watch_expands_only_its_stream_with_the_browser_shown_or_hidden() {
+    // Track 5 is a field of stream 1.
+    for hidden in [false, true] {
+        let clock = &mut Default::default();
+        let mut ui = mounted(5, clock);
+        for stream in [0, 1, 2] {
+            collapse(&mut ui, stream);
+            frames(&mut ui, clock);
+        }
+        assert!(row(&mut ui, 5).is_none());
+        if hidden {
+            change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
+            frames(&mut ui, clock);
+            assert!(ui.element("browser").unwrap().is_none());
+        }
+        ui.click("inspect-5").unwrap();
+        frames(&mut ui, clock);
+        assert_revealed(&mut ui, 5);
+        for (stream, expanded) in [(0, false), (1, true), (2, false), (3, true)] {
+            let id = row(&mut ui, format!("stream-{stream}")).unwrap();
+            let node = ui.ui().semantic_node(id).unwrap();
+            assert_eq!(node.expanded, Some(expanded), "stream {stream}");
+        }
+        assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 72);
+    }
+}
+
+#[test]
+fn inspecting_a_watch_mounts_a_hidden_browser_at_a_row_that_the_search_hid() {
+    let clock = &mut Default::default();
+    let mut ui = mounted(LAST, clock);
+    let search = |ui: &mut Mounted, text: &str| {
+        change(ui, |v| {
+            let s = v.session_mut().unwrap();
+            s.browser.filter(&s.replay.tracks, text.into());
+        });
+    };
+    search(&mut ui, "part00");
+    frames(&mut ui, clock);
+    collapse(&mut ui, 0);
+    change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
+    frames(&mut ui, clock);
+    assert!(ui.element("browser").unwrap().is_none());
+    ui.click(format!("inspect-{LAST}")).unwrap();
+    frames(&mut ui, clock);
+    assert_revealed(&mut ui, LAST);
+    // The search is gone. The branch that was collapsed in it stays so.
+    assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 76);
+
+    // A search that matches the signal stays.
+    search(&mut ui, "part15");
+    frames(&mut ui, clock);
+    collapse(&mut ui, 15);
+    frames(&mut ui, clock);
+    assert!(row(&mut ui, LAST).is_none());
+    ui.click(format!("inspect-{LAST}")).unwrap();
+    frames(&mut ui, clock);
+    assert_revealed(&mut ui, LAST);
+    assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 5);
 }
 
 /// Write RGBA pixels as a PAM image, which needs no encoder.
@@ -780,4 +1051,60 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     ui.click("close").unwrap();
     ui.render().unwrap();
     assert!(has(&mut ui, "start") && !has(&mut ui, "workspace-dock"));
+}
+
+#[test]
+fn a_browser_row_selects_on_a_press_and_drags_into_a_chart() {
+    use rxui::{KeyEvent, PointerEvent};
+    let clock = &mut Default::default();
+    let mut ui = mounted(5, clock);
+    let selected = |ui: &mut Mounted| ui.read(|v| v.session().unwrap().browser.selected());
+    let arrow = |ui: &mut Mounted| {
+        ui.key(KeyEvent {
+            key: KeyboardKey::ArrowDown,
+            physical_key: Default::default(),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        })
+        .unwrap()
+    };
+    let at = |ui: &mut Mounted, key: &str| {
+        let e = ui.element(key.to_owned()).unwrap().expect("mounted");
+        let b = e.visible_bounds().expect("visible");
+        [b.x + b.width * 0.5, b.y + b.height * 0.5]
+    };
+    // A press selects and gives the keyboard to the tree, before and after a drag.
+    let press = at(&mut ui, "track-2");
+    ui.pointer(PointerEvent::Pressed(press)).unwrap();
+    ui.pointer(PointerEvent::Released(press)).unwrap();
+    frames(&mut ui, clock);
+    assert_eq!(selected(&mut ui), Some(2));
+    arrow(&mut ui);
+    frames(&mut ui, clock);
+    assert_eq!(selected(&mut ui), Some(3));
+
+    let chart = ui.read(|v| v.charts().unwrap().charts()[0].id.0);
+    let [from, to] = ["track-1".to_owned(), format!("chart-{chart}")].map(|k| at(&mut ui, &k));
+    let shows = |ui: &mut Mounted| ui.read(|v| v.charts().unwrap().charts()[0].traces.len());
+    let traces = shows(&mut ui);
+    assert!(!ui.read(|v| v.charts().unwrap().charts()[0].shows(SignalId::Raw(1))));
+    for cancel in [true, false] {
+        ui.pointer(PointerEvent::Pressed(from)).unwrap();
+        ui.pointer(PointerEvent::Moved([from[0] + 9., from[1]]))
+            .unwrap();
+        ui.pointer(PointerEvent::Moved(to)).unwrap();
+        assert!(ui.element("trace-drop-preview").unwrap().is_some());
+        if cancel {
+            ui.pointer(PointerEvent::Cancelled).unwrap();
+        }
+        ui.pointer(PointerEvent::Released(to)).unwrap();
+        frames(&mut ui, clock);
+        assert!(ui.element("drag-cursor").unwrap().is_none());
+        assert_eq!(shows(&mut ui), traces + usize::from(!cancel));
+    }
+    assert_eq!(selected(&mut ui), Some(1));
+    arrow(&mut ui);
+    frames(&mut ui, clock);
+    assert_eq!(selected(&mut ui), Some(2));
 }

@@ -483,7 +483,7 @@ fn native_command_line_dialog() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    assert!(ui.click("settings").unwrap());
+    crate::tests::open_more(&mut ui, "settings");
     assert!(ui.element("check-updates").unwrap().is_some());
     assert!(ui.click("command-line").unwrap());
     finish(&mut ui);

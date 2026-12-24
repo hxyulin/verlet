@@ -70,12 +70,13 @@ The [hooks](prek.toml) run `cargo fmt --all --check` and Clippy with all
 features and warnings denied. Use `cargo fmt --all` to apply formatting.
 Keep `Cargo.lock` in sync with intentional dependency changes.
 
-For desktop interactions, run the extra tests on a machine with a graphics
-adapter and system fonts. These tests render offscreen and are skipped by
-the regular suite.
+For UI changes, run the offscreen interaction tests on a machine with a
+graphics adapter and system fonts. The regular suite skips these tests.
+Use the `native_` filter to include docking, drag and drop, narrow layouts
+and the web viewer. Running one test at a time limits concurrent GPU use.
 
 ```sh
-cargo test -p verlet-desktop --features mock --locked native_controls -- --ignored
+cargo test --locked -p verlet-desktop -p verlet-ui -p verlet-web --features mock -- --ignored native_ --test-threads=1
 ```
 
 ## Submit a change

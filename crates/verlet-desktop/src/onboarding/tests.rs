@@ -269,6 +269,17 @@ fn a_drag_finishes_every_task_and_the_peak_is_measured() {
 }
 
 #[test]
+fn pressing_the_command_row_keeps_the_keyboard_path_to_add_trace() {
+    let mut ui = guided();
+    let command = place(&mut ui, COMMAND);
+    press(&mut ui, command);
+    assert_eq!(ui.focused_key().unwrap(), Some(&ADD.into()));
+    enter(&mut ui);
+    enter(&mut ui);
+    assert_eq!(traces(&mut ui), 2);
+}
+
+#[test]
 fn the_keyboard_alone_finishes_the_guide() {
     let mut desk = empty_desk();
     desk.greet();
@@ -321,11 +332,7 @@ fn the_demonstration_only_paints() {
                 tab.work.frozen,
                 tab.work.charts.menu.is_some(),
                 tab.work.charts.list()[0].traces.len(),
-                tab.work
-                    .charts
-                    .trace_drag
-                    .cursor(tab.work.charts.list())
-                    .is_some(),
+                tab.work.charts.trace_drag.active(),
             )
         });
         (focus, page, work)

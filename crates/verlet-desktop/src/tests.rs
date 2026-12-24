@@ -14,6 +14,65 @@ pub(crate) fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
     .unwrap();
 }
 
+/// Opens a page from the menu that holds it in a compact window.
+pub(crate) fn open_more(ui: &mut TestUi<Desk>, page: &'static str) {
+    assert!(ui.click("more-menu").unwrap());
+    assert!(ui.click(page).unwrap(), "{page}");
+}
+
+/// The control with this name inside the toolbar `key`.
+pub(crate) fn tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) -> Option<rxui::Bounds> {
+    ui.render().unwrap();
+    let bar = ui.element(key).unwrap()?.bounds;
+    let found = ui
+        .ui()
+        .semantics()
+        .filter(|n| n.role == rxui::SemanticRole::Button && n.label == Some(name))
+        .map(|n| n.id)
+        .collect::<Vec<_>>();
+    found
+        .into_iter()
+        .filter_map(|id| ui.ui().element(id).map(|e| e.bounds))
+        .find(|b| b.width > 0. && b.x >= bar.x && b.y >= bar.y && b.y < bar.y + bar.height)
+}
+
+/// Clicks a control in the toolbar `key`.
+pub(crate) fn press_tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) {
+    let b = tool(ui, key, name).unwrap_or_else(|| panic!("no {name}"));
+    press(ui, b);
+}
+
+fn press(ui: &mut TestUi<Desk>, b: rxui::Bounds) {
+    let at = [b.x + b.width / 2., b.y + b.height / 2.];
+    ui.pointer(rxui::PointerEvent::Moved(at)).unwrap();
+    ui.pointer(rxui::PointerEvent::Pressed(at)).unwrap();
+    ui.pointer(rxui::PointerEvent::Released(at)).unwrap();
+    ui.render().unwrap();
+}
+
+/// The name and check state of each item in the open menu.
+pub(crate) fn menu_items(ui: &mut TestUi<Desk>) -> Vec<(String, Option<rxui::Checked>)> {
+    use rxui::SemanticRole::{MenuItem, MenuItemCheckBox};
+    ui.render().unwrap();
+    let nodes = ui.ui().semantics();
+    nodes
+        .filter(|n| matches!(n.role, MenuItem | MenuItemCheckBox))
+        .map(|n| (n.label.unwrap_or_default().to_owned(), n.checked))
+        .collect()
+}
+
+pub(crate) fn press_item(ui: &mut TestUi<Desk>, name: &str) {
+    use rxui::SemanticRole::{MenuItem, MenuItemCheckBox};
+    let id = ui
+        .ui()
+        .semantics()
+        .find(|n| matches!(n.role, MenuItem | MenuItemCheckBox) && n.label == Some(name))
+        .unwrap_or_else(|| panic!("no {name}"))
+        .id;
+    let b = ui.ui().element(id).unwrap().bounds;
+    press(ui, b);
+}
+
 pub(crate) fn demo_desk() -> Desk {
     let runtime = Arc::new(Runtime::new());
     let session = open_demo(&runtime).unwrap();

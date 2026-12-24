@@ -69,10 +69,9 @@ impl Setup {
                 }))
         };
         pane = pane.child(
-            line()
-                .fill_width()
-                .gap(4.)
-                .scroll_x()
+            rxui::toolbar()
+                .key("symbol-actions")
+                .accessibility_label("Checked symbols")
                 .child(apply("Watch", "symbols-watch", Action::Watch))
                 .child(
                     line()
@@ -98,6 +97,7 @@ impl Setup {
                     cx,
                     quiet("Options…")
                         .key("review-symbols")
+                        .padding_x(6.)
                         .disabled(n == 0)
                         .on_click(cx.listener(|app, _, _| {
                             let tab = app.active();
@@ -113,7 +113,8 @@ impl Setup {
                             }
                         })),
                     "Edit names, units, rates and chart placement, or enable a RAM edit.",
-                )),
+                ))
+                .overflow_menu(cx),
         );
         panel().background(C::Surface).child(pane)
     }

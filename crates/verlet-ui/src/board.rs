@@ -84,6 +84,10 @@ impl<V: Host> crate::drag::Host for V {
         self.board().map(|b| &mut b.trace_drag)
     }
 
+    fn trace_charts(&mut self) -> &[Chart] {
+        self.board().map_or(&[], |b| &b.layout.charts)
+    }
+
     fn drop_trace(&mut self, edit: Edit) {
         if let Some(board) = self.board() {
             let _ = board.edit(edit);
@@ -521,7 +525,7 @@ impl Board {
         stack = stack.children(tiles::arrange(cx.cx, &rows, pieces, space));
         root = root
             .child(stack)
-            .children(self.trace_drag.cursor(&self.layout.charts))
+            .children(self.trace_drag.cursor())
             .children(self.moving.and_then(|m| m.cursor(&self.layout.charts)));
         if let Some(menu) = self.menu {
             root = root.child(self.popup(cx, anchor, menu));

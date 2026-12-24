@@ -51,6 +51,10 @@ impl verlet_ui::drag::Host for Desk {
         Some(&mut self.charts().trace_drag)
     }
 
+    fn trace_charts(&mut self) -> &[Chart] {
+        self.charts().list()
+    }
+
     fn drop_watch(&mut self, index: usize) {
         if self.media.selected.is_none() && self.active().connected {
             let options = self.active().schedule(index);
@@ -220,7 +224,7 @@ impl<'a> Board<'a> {
         );
         if merged {
             // Reaches up into the dock header, which has nothing right of the tab.
-            frame.layout(|s| s.margin.top = rxui::taffy::prelude::length(-STRIP))
+            frame.margin_top(-STRIP)
         } else {
             frame.fill_height()
         }

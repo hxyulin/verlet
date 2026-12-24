@@ -1679,7 +1679,7 @@ fn native_rtt_without_a_symbol_requires_explicit_advanced_options() {
     assert!(ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
     assert!(ui.element("rtt-advanced").unwrap().is_none());
     assert!(ui.click("cancel-rtt").unwrap());
-    assert!(ui.click("settings").unwrap());
+    crate::tests::open_more(&mut ui, "settings");
     assert!(ui.click("manual-rtt").unwrap());
     assert!(ui.click("cancel-workspace").unwrap());
     assert!(ui.click("reconnect-rtt").unwrap());
@@ -1756,6 +1756,86 @@ fn native_rtt_console() {
     assert!(ui.click("rtt-clear").unwrap());
     assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().copy_text().is_empty()));
     assert!(ui.click("rtt-start").unwrap());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_narrow_console_moves_secondary_actions_into_a_menu() {
+    use crate::tests::{key, menu_items, press_item, press_tool, tool};
+    use rxui::{Checked, KeyboardKey};
+    const BAR: &str = "console-tools";
+    let mut ui = crate::tests::picker::open(rtt_desk("rtt-narrow"), [1440, 900]);
+    // A wide dock shows every action and no menu.
+    for name in ["Text", "Hex", "defmt", "Freeze", "Copy", "Clear"] {
+        assert!(tool(&mut ui, BAR, name).is_some(), "{name}");
+    }
+    assert!(tool(&mut ui, BAR, "More").is_none());
+
+    let size = [560, 660];
+    ui.resize(size);
+    crate::tests::frame(&mut ui, "rtt-narrow", size);
+    let more = tool(&mut ui, BAR, "More").unwrap();
+    assert!(more.x + more.width <= 560., "{more:?}");
+    // Start and the channel never leave the bar.
+    for key in ["rtt-start", "rtt-channel"] {
+        let b = ui.element(key).unwrap().unwrap().bounds;
+        assert!(b.width > 0. && b.x + b.width <= more.x, "{key}: {b:?}");
+    }
+    for name in ["Freeze", "Copy", "Clear"] {
+        assert!(tool(&mut ui, BAR, name).is_none(), "{name}");
+    }
+    assert!(ui.click("rtt-start").unwrap());
+    let root = ui.entity().clone();
+    ui.runtime()
+        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
+    press_tool(&mut ui, BAR, "More");
+    let items = menu_items(&mut ui);
+    let last: Vec<_> = items[items.len() - 3..].to_vec();
+    assert_eq!(
+        last,
+        [
+            ("Freeze".into(), Some(Checked::False)),
+            ("Copy".into(), None),
+            ("Clear".into(), None)
+        ]
+    );
+    press_item(&mut ui, "Freeze");
+    assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().frozen));
+    press_tool(&mut ui, BAR, "More");
+    assert!(menu_items(&mut ui).contains(&("Freeze".into(), Some(Checked::True))));
+    key(&mut ui, KeyboardKey::Escape);
+    assert!(menu_items(&mut ui).is_empty());
+    press_tool(&mut ui, BAR, "More");
+    press_item(&mut ui, "Clear");
+    assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().copy_text().is_empty()));
+    assert!(ui.click("rtt-start").unwrap());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_symbol_actions_stay_inside_their_pane() {
+    use crate::tests::{menu_items, press_item, press_tool, tool};
+    const BAR: &str = "symbol-actions";
+    let mut desk = attached(currents(), Action::Plot(None), "symbol-actions");
+    desk.browse_symbols();
+    let setup = desk.active().symbols.as_mut().unwrap();
+    select(setup, "motors[0].flags");
+    let mut ui = crate::tests::picker::open(desk, [960, 660]);
+    for size in [[960, 660], [560, 660], [420, 660]] {
+        ui.resize(size);
+        crate::tests::frame(&mut ui, "symbol-actions", size);
+        let bar = ui.element(BAR).unwrap().unwrap().bounds;
+        let plot = ui.element("symbols-plot-to").unwrap().unwrap().bounds;
+        assert!(plot.x + plot.width <= bar.x + bar.width, "{size:?}");
+        if tool(&mut ui, BAR, "Options…").is_none() {
+            assert!(tool(&mut ui, BAR, "More").is_some(), "{size:?}");
+        }
+    }
+    assert!(tool(&mut ui, BAR, "Options…").is_none());
+    press_tool(&mut ui, BAR, "More");
+    assert!(menu_items(&mut ui).iter().any(|i| i.0 == "Options…"));
+    press_item(&mut ui, "Options…");
+    assert!(ui.read(|d| d.setup.is_some()));
 }
 
 #[test]

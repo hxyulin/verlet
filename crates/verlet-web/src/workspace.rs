@@ -13,7 +13,7 @@ use rxui::{
     ButtonVariant, ChoiceEvent, DockEvent, Element, EventPhase, FontWeight, Icon, IntoElement, Key,
     KeyInput, KeyboardKey, SliderEvent, TabContentPolicy, TextAlign, TextOverflow, ThemeColor as C,
     View, ViewContext, choice, column, dock, dock_panel, icon_button, label, segmented, slider,
-    taffy::prelude::{AlignItems, FlexWrap, JustifyContent},
+    taffy::prelude::{AlignItems, JustifyContent},
 };
 use std::rc::Rc;
 use verlet_ui::{
@@ -383,10 +383,10 @@ impl Workspace {
     }
 
     /// Show a recorded signal in the browser and its inspector.
-    fn inspect(&mut self, track: usize) {
+    fn inspect(&mut self, track: usize, cx: &mut rxui::AppContext<'_>) {
         if let Some(s) = self.session_mut() {
             s.panels.show(Panel::Browser);
-            s.browser.reveal(&s.replay.tracks, track);
+            s.browser.reveal(&s.replay.tracks, track, cx);
         }
     }
 }
@@ -546,7 +546,7 @@ impl Workspace {
                     line()
                         .gap(6.)
                         .justify_content(JustifyContent::CENTER)
-                        .layout(|style| style.flex_wrap = FlexWrap::Wrap)
+                        .wrap()
                         .child(small("Examples"))
                         .child(
                             example("example-signals", "PI gain step")
@@ -613,7 +613,8 @@ impl Workspace {
                         .child(content.min_height(least))
                 };
                 match (pane, &s.board) {
-                    (Panel::Browser, Some(board)) => scroll(s.browser.view(cx, s, board), 300.),
+                    (Panel::Browser, Some(board)) => scroll(s.browser.view(cx, s, board), 300.)
+                        .scroll_handle(s.browser.pane.clone()),
                     (Panel::Analysis, Some(board)) => scroll(board.view(cx), 236.),
                     (Panel::Watches, Some(board)) => panes::watches(cx, s, board),
                     (Panel::Tasks, _) => column()

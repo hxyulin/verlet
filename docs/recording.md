@@ -424,4 +424,28 @@ When an event would exceed a limit, the recorder finishes the playable
 prefix and reports `recording_limit`. Invalid declarations fail before
 file creation. An existing destination is never overwritten. A disk error
 or forced kill can leave an incomplete file. The reader rejects incomplete
-or corrupt files. Automatic recovery and disk-backed seeking remain future work.
+or corrupt files.
+
+## Recover an interrupted recording
+
+Stop the writer first. Open the incomplete file in the desktop and choose
+**Recover copy…**, or use a new file name in the terminal.
+
+```sh
+verlet recover run.mcap -o recovered.mcap
+verlet replay recovered.mcap --instant --count 5
+```
+
+For watch recordings the writer flushes the declarations, the first events
+and then new data about every two seconds. Recovery reads complete chunks
+and checks their checksums. It drops the unfinished tail and marks streams
+that lacked an end record with `recording_interrupted`. It checks the rebuilt
+file with the regular player before saving it. Neither original nor existing
+output files are replaced. With `--json`, `events` counts sample and gap
+events together. A recovered file can still have missing samples.
+
+This handles interrupted watch recordings, including their writes and
+diagnostics. It cannot repair a corrupt complete chunk, a recording with
+no complete events, a CAN-only file or a task trace. Checkpoints flush to
+the OS. Power loss can discard data that has not reached disk. The normal
+file limits still apply.

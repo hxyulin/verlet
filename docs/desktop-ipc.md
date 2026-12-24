@@ -49,6 +49,11 @@ verlet desktop snapshot <share-id>
 verlet desktop snapshot <share-id> --chart <chart-id> --json
 ```
 
+For a single overview, `verlet doctor --json` returns both `sessions` and
+`desktop.views`. Live desktop rows include `target` and `owner`. Only
+`joined_service` rows include a `session` ID. The other owners are
+`desktop` and `private_service`. Older desktops can omit these fields.
+
 Replace the placeholders with a share ID from the list and a numeric chart
 ID from the snapshot. The CLI rejects target and probe options for these
 commands. A closed desktop gives an empty list. Check `partial` before
@@ -296,6 +301,11 @@ verlet mcp --session "$session"
   }
 }
 ```
+
+To discover all user sessions instead, start `verlet mcp --sessions`.
+It adds `session_list` with no arguments. Pass an explicit `session` ID
+to each of the five tools below. Detached IDs stay invalid even when the
+same target reconnects. This mode exposes no desktop or write tools.
 
 With `--session` the adapter lists these five tools and no `desktop_*`
 tool. All five are read-only. They take no session argument, so an

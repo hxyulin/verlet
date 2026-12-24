@@ -1,0 +1,187 @@
+//! Salvage only complete, CRC-checked chunks. Normal playback remains strict.
+use crate::{
+    EVENT_SCHEMA, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, Recording, SCHEMA, capture,
+    wire::{Body, Finish, Frame},
+};
+use mcap::records::op;
+use prost::Message;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+// A writer can die while the last compressed chunk still has placeholder
+// lengths. Do not let the decoder emit even one message from that chunk.
+fn prefix(file: &mut File) -> Result<u64, Error> {
+    let size = file.metadata()?.len();
+    let mut end = mcap::MAGIC.len() as u64;
+    let mut last = None;
+    while size.saturating_sub(end) >= 9 {
+        file.seek(SeekFrom::Start(end))?;
+        let mut header = [0; 9];
+        file.read_exact(&mut header)?;
+        let len = u64::from_le_bytes(header[1..].try_into().unwrap());
+        if len > size - end - 9 || len == 0 {
+            break;
+        }
+        end += 9 + len;
+        match header[0] {
+            op::HEADER | op::MESSAGE_INDEX => {}
+            op::CHUNK => last = Some(end),
+            op::DATA_END => {
+                // If only the summary was truncated we can rebuild it too.
+                if size >= 8 {
+                    file.seek(SeekFrom::End(-8))?;
+                    let mut tail = [0; 8];
+                    file.read_exact(&mut tail)?;
+                    if tail == mcap::MAGIC {
+                        return Err(Error::Invalid("file already finalized, use replay"));
+                    }
+                }
+                break;
+            }
+            _ => return Err(Error::Invalid("expected a chunked Verlet watch recording")),
+        }
+    }
+    file.rewind()?;
+    last.ok_or(Error::Invalid("no complete checkpoint to recover"))
+}
+
+/// Quick check for a truncated file with at least one complete chunk.
+/// Only [recover] verifies the checksums, stream types and available events.
+pub fn has_checkpoint(source: impl AsRef<Path>) -> bool {
+    File::open(source).is_ok_and(|mut file| prefix(&mut file).is_ok())
+}
+
+/// Rebuild a truncated watch recording under a new name. Open streams get a
+/// `recording_interrupted` diagnostic. Returns the number of sample and gap events.
+///
+/// # Errors
+/// Fails on damaged complete chunks, unsupported recordings, an existing
+/// destination or a prefix that does not pass normal replay validation.
+pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Result<usize, Error> {
+    let mut input = File::open(source)?;
+    let length = prefix(&mut input)?;
+    let output = destination.as_ref();
+    let directory = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = tempfile::NamedTempFile::new_in(directory)?;
+    let mut writer = capture::writer(temp.reopen()?)?;
+    let opts = mcap::sans_io::LinearReaderOptions::default()
+        .with_record_length_limit(8 * 1024 * 1024)
+        .with_validate_chunk_crcs(true);
+    let mut source = BufReader::new(input.take(length));
+    let reader = mcap::io::MessageReader::new_with_options(&mut source, opts);
+    let mut open = BTreeSet::new();
+    let mut last = 0;
+    let mut bytes = 0;
+    for (index, item) in reader.enumerate() {
+        let msg = match item {
+            Err(mcap::McapError::UnexpectedEof) => break,
+            other => other?,
+        };
+        bytes += msg.data.len();
+        if msg.data.len() > MAX_FRAME || bytes > MAX_BYTES + MAX_FRAME || index >= MAX_EVENTS + 2048
+        {
+            return Err(Error::Invalid("capture exceeds recovery budget"));
+        }
+        match msg.channel.schema.as_ref().map(|s| s.name.as_str()) {
+            Some(SCHEMA) => {
+                let frame = Frame::decode(msg.data.as_ref())
+                    .map_err(|_| Error::Invalid("invalid Verlet frame"))?;
+                match frame.body {
+                    Some(Body::Start(_)) => {
+                        open.insert(msg.channel.id);
+                    }
+                    Some(Body::Finish(_)) => {
+                        open.remove(&msg.channel.id);
+                    }
+                    _ => {}
+                }
+            }
+            Some(EVENT_SCHEMA) => {}
+            _ => return Err(Error::Invalid("recovery supports watch recordings only")),
+        }
+        last = msg.log_time;
+        writer.write(&msg)?;
+    }
+    for id in open {
+        capture::write(&mut writer, id, last, &Frame {
+            body: Some(Body::Finish(Finish {
+                code: "recording_interrupted".into(),
+                message: "Recording interrupted. Data after the last complete checkpoint may be missing.".into(),
+            })),
+            ..Default::default()
+        })?;
+    }
+    writer.finish()?;
+    writer.into_inner().flush()?;
+    temp.as_file().sync_all()?;
+    let recording = Recording::open(temp.path())?;
+    let events = recording.seek(0).len();
+    if events == 0 && recording.changes().is_empty() && recording.diagnostics().is_empty() {
+        return Err(Error::Invalid("no events in complete checkpoints"));
+    }
+    temp.persist_noclobber(output).map_err(|e| e.error)?;
+    Ok(events)
+}
+
+#[test]
+fn recover_a_process_interruption_without_replacing_either_file() {
+    use crate::{Capture, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.mcap");
+    let interrupted = dir.path().join("interrupted.mcap");
+    let copy = dir.path().join("saved.mcap");
+    let mut target = verlet_core::demo::target().unwrap();
+    let capture = Capture::subscribe(
+        &target.open().unwrap(),
+        [Request {
+            id: "sim.speed".parse().unwrap(),
+            selection: vec![],
+            options: verlet_core::WatchOptions::new(100),
+            origin_json: None,
+        }],
+    )
+    .unwrap();
+    target.sample_due();
+    capture
+        .write_with_progress(&path, None, |stats| {
+            if stats.samples == 0 {
+                return false;
+            }
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(&[op::CHUNK, 99, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+            std::fs::write(&interrupted, bytes).unwrap();
+            true
+        })
+        .unwrap();
+    assert!(!has_checkpoint(&path));
+    assert!(has_checkpoint(&interrupted));
+    assert!(recover(&path, &copy).is_err());
+    let original = std::fs::read(&interrupted).unwrap();
+    assert!(Recording::open(&interrupted).is_err());
+    assert_eq!(recover(&interrupted, &copy).unwrap(), 1);
+    assert!(recover(&interrupted, &copy).is_err());
+    assert_eq!(original, std::fs::read(&interrupted).unwrap());
+    let playable = Recording::open(&copy).unwrap();
+    assert_eq!(
+        playable.streams()[0].failure.as_ref().unwrap().0,
+        "recording_interrupted"
+    );
+    assert_eq!(playable.seek(0).len(), 1);
+    let mut corrupt = original;
+    let mut pos = 8;
+    while corrupt[pos] != op::CHUNK {
+        pos += 9 + u64::from_le_bytes(corrupt[pos + 1..pos + 9].try_into().unwrap()) as usize;
+    }
+    corrupt[pos + 9 + 24] ^= 1; // uncompressed CRC
+    std::fs::write(&interrupted, corrupt).unwrap();
+    let invalid = dir.path().join("bad.mcap");
+    assert!(recover(&interrupted, &invalid).is_err());
+    assert!(!invalid.exists());
+}

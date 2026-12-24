@@ -49,8 +49,23 @@ impl Desk {
             .filter_map(move |(source, active)| {
                 let charts = active.charts();
                 let doc = &charts.document;
+                use verlet_inspect::Owner;
+                let (target, owner, session) = match active {
+                    Active::Live(w) => {
+                        let (owner, id) = match w.session.remote() {
+                            None => (Owner::Desktop, None),
+                            Some(remote) if remote.owner() => (Owner::PrivateService, None),
+                            Some(_) => (Owner::JoinedService, Some(w.id.to_string())),
+                        };
+                        (Some(w.session.target().id.to_string()), Some(owner), id)
+                    }
+                    Active::Replay(_) => (None, None, None),
+                };
                 Some(View {
                     share_id: self.inspection.as_ref()?.share_id(doc.view_id)?,
+                    target,
+                    owner,
+                    session,
                     workspace: doc.name().map(str::to_owned),
                     source,
                     page: match charts.page {
@@ -64,6 +79,9 @@ impl Desk {
             .chain(self.dashboard.benches.iter().filter_map(move |b| {
                 Some(View {
                     share_id: self.inspection.as_ref()?.share_id(b.view_id)?,
+                    target: None,
+                    owner: None,
+                    session: None,
                     workspace: Some(b.loaded.file.name.clone()),
                     source: Kind::Offline,
                     page: snapshot::Page::Offline,

@@ -9,6 +9,7 @@ changes that would make access easier to find and narrower to grant.
 
 | Connection | Reaches | Can change |
 | --- | --- | --- |
+| `verlet mcp --sessions` | All listed sessions, with an explicit ID per call | Read-only. Sampling can increase probe traffic. |
 | `verlet mcp --session <id>` | One session that you name | Nothing on the target. Samples add probe traffic. |
 | `verlet mcp` | Every tab of each desktop with sharing on | Charts, watches and live parameters |
 | A shell with `verlet` | Everything your account can | Parameters, recordings, sessions and the board |
@@ -23,7 +24,7 @@ permissions in your agent.
 1. Install the CLI with **Settings → Command line…** or use a
    [host ZIP](release.md#install-after-publication). Check that
    `verlet --version` prints 0.1.0-alpha.2 or later.
-2. Copy the [Verlet skill](../skills/verlet/SKILL.md) from a checkout to where
+2. Copy the [Verlet skill](../skills/verlet/SKILL.md) from the host ZIP or checkout to where
    your agent loads skills. It uses the portable `SKILL.md` format.
 
    ```sh
@@ -36,6 +37,26 @@ permissions in your agent.
    ```
 
 3. Connect one of the servers below, or let the agent use the CLI.
+
+### Find a running session
+
+Run `verlet doctor` to check the installed CLI, probe driver, embedded viewer,
+shared sessions and desktop tabs. It opens no device and starts no service.
+With `--json`, check `daemon_error`, `desktop_error` and `desktop.partial`
+before assuming the lists are complete. A joined tab carries its session ID.
+Private tabs show no usable ID, even with desktop sharing on.
+
+For a bench where devices change, configure one read-only server.
+
+```sh
+claude mcp add verlet-bench -- verlet mcp --sessions
+codex mcp add verlet-bench -- verlet mcp --sessions
+```
+
+Choose the command for your agent. Ask it to call `session_list`, check
+the target and pass the returned `session` to each read. After reattachment
+the old ID fails. The agent can call `session_list` again without restarting.
+Use the single-session option below to restrict the server to one ID.
 
 ### Read one session
 
@@ -83,13 +104,13 @@ For a probe on another machine, use `"args": ["--remote", "bench", "mcp", "--ses
 
 ## Try it without a board
 
-From a checkout, build the CLI with the mock and put it on your PATH.
+The host ZIP includes the demo. For a checkout, build the CLI first.
 
 ```sh
 cargo build --locked -p verlet-cli --features mock
 export PATH="$PWD/target/debug:$PATH"
 session=$(verlet --mock --target pi-demo attach)
-verlet sessions
+verlet doctor
 ```
 
 Ask the agent to find the PI demo session, sample motor speed at 100 Hz and
@@ -143,55 +164,8 @@ publish a private session.
 
 **Nothing in this section exists yet.** Names and labels are drafts.
 
-### What gets in the way
-
-1. **Finding the target takes two lists.** `verlet sessions` and
-   `verlet desktop list` do not refer to each other. A tab row has no target or
-   session, so an agent cannot tell that both show one board.
-2. **Empty replies do not explain themselves.** “Sharing is off”, “no desktop”
-   and “a private session has the probe” look alike.
-3. **Session MCP is tied to an ID.** The agent cannot find a session with it,
-   and every reset or flash means editing the configuration.
-4. **Sharing has one level.** To let an agent look at a chart, you also let
-   every local app apply parameters.
-5. **The Share dialog lacks client activity.** It explains the permissions
-   but does not show what a client just did.
-
-### Discovery
-
-**Name the owner in every tab row.** Add these fields to the desktop list and
-snapshot, with sharing still required to see them:
-
-```json
-{
-  "share_id": "<uuid>",
-  "target": "bench",
-  "owner": "joined_service",
-  "session": "<session-id>"
-}
-```
-
-`owner` is `desktop`, `private_service`, `joined_service` or `none`. Include
-`session` only for `joined_service`. Other clients cannot open a private
-session, so its ID would only mislead them.
-
-**Let one MCP server list sessions.** Add `verlet mcp --sessions`. It offers
-`session_list` and the five current read-only tools with a required `session`
-argument. The configuration then survives a new attachment. The agent must
-name the new ID in each call, so it never follows a replacement board
-silently. Keep `--session <id>` for access to exactly one session.
-
-**Return the next step.** Give each empty list a `hint` code with text:
-
-| Hint | Meaning |
-| --- | --- |
-| `no_shared_desktop` | No desktop is sharing. Ask the user to turn it on if one is open. |
-| `no_user_sessions` | No session is listed. A private owner may still hold a device. |
-| `session_ended` | This server's session is gone. List sessions or attach again. |
-
-Do not report hidden desktops or private sessions. A client learns that
-somebody owns a device only from `probe_busy`, as it does today. If the owner
-is a listed session, `probe_busy` should include its ID.
+The desktop still uses a single sharing switch. The proposed permissions
+below would let a user grant access to charts without also enabling writes.
 
 ### Desktop access
 
@@ -237,23 +211,8 @@ with this warning: other apps running as you can then read it, write declared
 parameters, control the board and detach it. **View** is the safer way to show a
 private tab to an agent.
 
-### Order of work
-
-| Step | Change | Done when |
-| --- | --- | --- |
-| 1 | `owner`, `target` and `session` in tab rows. Hints on empty lists. | An agent matches a joined tab to its CLI session without asking. |
-| 2 | `verlet mcp --sessions` | A server works after detach and reattach without a configuration change. Calls with the old ID fail. |
-| 3 | Access levels checked in the desktop | A View client gets `permission_denied` for each change through both MCP and the CLI. |
-| 4 | **Agent access** panel and copy actions | A new user connects an agent to the PI demo without opening the docs. |
-| 5 | Final state for prepared requests | Accepted and cancelled requests return different results. |
-
-Step 1 fixes the most confusing case and changes no permissions. Step 3 should
-ship before step 4, so the panel never offers a level that Verlet does not
-enforce.
-
 ### Open questions
 
 - Should **View** include `desktop_read_parameter`? It sends a read to the
   target. It must not return an `edit_id` at that level.
 - Should **Tune** expire after a period without use?
-- Should release ZIPs include the skill, so its version matches the CLI?

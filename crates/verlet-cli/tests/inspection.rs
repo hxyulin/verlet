@@ -239,6 +239,9 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
                         }
                         Query::List {} => Output::List(Listing {
                             views: vec![View {
+                                target: None,
+                                owner: None,
+                                session: None,
                                 share_id,
                                 workspace: Some("fixture".into()),
                                 source: Kind::Offline,

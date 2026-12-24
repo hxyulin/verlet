@@ -439,27 +439,136 @@ pub(super) fn diagnostics(
     Ok(())
 }
 
+fn rows(sessions: &[verlet_daemon::SessionSummary]) -> Vec<serde_json::Value> {
+    sessions
+        .iter()
+        .map(|s| {
+            json!({
+                "session": s.id.to_string(),
+                "target": s.target.id.as_str(),
+                "device": s.target.connection.device.to_string(),
+                "interface": s.target.connection.interface.to_string(),
+                "transport": s.target.connection.transport.to_string(),
+                "state": s.state.to_string(),
+                "access": s.access.to_string(),
+                "keep": s.keep,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn discovery() -> Result<serde_json::Value, CliError> {
+    let client = running()?;
+    let sessions = match &client {
+        Some(client) => client.sessions()?,
+        None => Vec::new(),
+    };
+    let mut report = json!({"daemon_running":client.is_some(),"sessions":rows(&sessions)});
+    if sessions.is_empty() {
+        report["hint"] = json!({"code":"no_user_sessions","message":"No shared sessions. Start one with verlet attach, or ask the desktop user to turn on Share."});
+    }
+    Ok(report)
+}
+
+/// Inspect the local installation without starting a daemon or claiming a probe.
+/// Keep the other source useful when one endpoint is broken.
+pub(super) fn doctor(json: bool, out: &mut impl Write) -> Result<(), CliError> {
+    let driver = verlet_core::probe::ProbeDriver::current();
+    let viewer = crate::serve_assets::Assets::load(None).is_ok();
+    let mut report =
+        discovery().unwrap_or_else(|e| json!({"sessions":[],"daemon_error":e.to_string()}));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let desktop = match runtime.block_on(verlet_inspect::Client.list()) {
+        Ok(list) => list,
+        Err(e) => {
+            report["desktop_error"] = json!(e.to_string());
+            verlet_inspect::Listing {
+                partial: true,
+                ..Default::default()
+            }
+        }
+    };
+    report["version"] = json!(env!("CARGO_PKG_VERSION"));
+    report["driver"] = driver_json(&driver);
+    report["embedded_viewer"] = json!(viewer);
+    report["demo"] = json!(cfg!(feature = "mock"));
+    report["desktop"] = json!(desktop);
+    if desktop.views.is_empty() && !desktop.partial {
+        report["desktop"]["hint"] = json!({"code":"no_shared_desktop","message":"No shared tabs. In Verlet, open a tab and turn on Share to allow local apps to inspect and control it."});
+    }
+    if json {
+        writeln!(out, "{report}")?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "Verlet {} · probe-rs {} ({}) · web viewer {}",
+        env!("CARGO_PKG_VERSION"),
+        driver.version,
+        if driver.patched { "patched" } else { "stock" },
+        if viewer {
+            "included"
+        } else {
+            "requires --assets"
+        }
+    )?;
+    for key in ["daemon_error", "desktop_error"] {
+        if let Some(e) = report[key].as_str() {
+            writeln!(out, "{key}  {e}")?;
+        }
+    }
+    if let Some(rows) = report["sessions"].as_array() {
+        writeln!(out, "{} shared sessions", rows.len())?;
+        for row in rows {
+            writeln!(
+                out,
+                "  {}  {}  {}  {}",
+                row["session"].as_str().unwrap(),
+                row["target"].as_str().unwrap(),
+                row["transport"].as_str().unwrap(),
+                row["state"].as_str().unwrap()
+            )?;
+        }
+        if !rows.is_empty() {
+            writeln!(out, "Use verlet mcp --sessions for read-only access.")?;
+        }
+    }
+    writeln!(out, "{} shared desktop tabs", desktop.views.len())?;
+    for view in &desktop.views {
+        writeln!(
+            out,
+            "  {}  {}  {}",
+            view.share_id,
+            view.target
+                .as_deref()
+                .or(view.workspace.as_deref())
+                .unwrap_or("Untitled"),
+            view.session.as_deref().unwrap_or("")
+        )?;
+    }
+    if desktop.partial {
+        writeln!(out, "Some desktop instances did not respond.")?;
+    }
+    if !desktop.views.is_empty() {
+        writeln!(out, "Use verlet mcp for desktop tools, including edits.")?;
+    }
+    for hint in [&report["hint"], &report["desktop"]["hint"]] {
+        if let Some(message) = hint["message"].as_str() {
+            writeln!(out, "{message}")?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn sessions(json: bool, out: &mut impl Write) -> Result<(), CliError> {
     let sessions = match running()? {
         Some(client) => client.sessions()?,
         None => Vec::new(),
     };
     if json {
-        let rows: Vec<_> = sessions
-            .iter()
-            .map(|s| {
-                json!({
-                    "session": s.id.to_string(),
-                    "target": s.target.id.as_str(),
-                    "device": s.target.connection.device.to_string(),
-                    "interface": s.target.connection.interface.to_string(),
-                    "transport": s.target.connection.transport.to_string(),
-                    "state": s.state.to_string(),
-                    "access": s.access.to_string(),
-                    "keep": s.keep,
-                })
-            })
-            .collect();
+        let rows = rows(&sessions);
         writeln!(out, "{}", json!(rows))?;
     } else {
         for s in &sessions {

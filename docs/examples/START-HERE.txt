@@ -1,0 +1,28 @@
+Verlet quick start
+
+Extract the entire ZIP. On Windows, open verlet-desktop.exe. On macOS or
+Linux, open a terminal in this folder and run ./verlet-desktop.
+
+Try a recording first
+
+1. Drag pi-gain-step.mcap onto the window. No board is needed.
+2. Press Play. Drag across the time bar to inspect a point in the recording.
+3. Return to Home. Choose Try demo to see live signals.
+4. Drag a signal from Browser onto a chart. Choose Record, save to a new
+   file, then choose Stop and Open replay.
+
+Connect your board
+
+Choose Connect and select your probe and chip. If you have the firmware
+file (.elf), open it to find signals by name. If another Verlet client
+already connected, join its session instead of opening the probe twice.
+
+For terminal commands, run ./verlet doctor (Windows: .\verlet.exe doctor).
+It checks this build and lists shared sessions and tabs without opening a
+device. The desktop runs the background service when needed.
+
+For a read-only agent, configure the command verlet with arguments
+mcp --sessions. The matching agent skill is in skills/verlet/SKILL.md.
+Desktop sharing also allows local apps to edit live parameters.
+
+Manual: https://hxyulin.github.io/verlet/docs/

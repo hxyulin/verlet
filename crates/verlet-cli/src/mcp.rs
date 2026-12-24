@@ -59,6 +59,10 @@ pub async fn run(session: Option<SessionId>) -> io::Result<()> {
     }
 }
 
+pub(super) async fn discover() -> io::Result<()> {
+    serve(session::Adapter::discover()).await
+}
+
 async fn serve(adapter: impl ServerHandler) -> io::Result<()> {
     let service = adapter
         .serve(rmcp::transport::stdio())

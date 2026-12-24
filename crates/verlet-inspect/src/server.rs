@@ -276,6 +276,9 @@ mod tests {
 
     fn view(share_id: ShareId) -> View {
         View {
+            target: None,
+            owner: None,
+            session: None,
             share_id,
             workspace: None,
             source: Kind::Live,

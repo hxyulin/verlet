@@ -28,6 +28,7 @@ use verlet_inspect::snapshot::{Firmware, FirmwareHealth};
 
 use crate::{CliError, output, service};
 
+const LIST: &str = "session_list";
 const HISTORY: &str = "session_history";
 const STATUS: &str = "session_status";
 const SIGNALS: &str = "session_list_signals";
@@ -548,18 +549,25 @@ impl Drop for StopOnDrop {
 }
 
 pub(super) struct Adapter {
-    shared: Arc<Shared>,
+    shared: Option<Arc<Shared>>,
     calls: Arc<Semaphore>,
 }
 
 impl Adapter {
+    pub(super) fn discover() -> Self {
+        Self {
+            shared: None,
+            calls: Arc::new(Semaphore::new(MAX_CALLS)),
+        }
+    }
+
     /// Serve one session. Nothing connects until the first call.
     pub(super) fn new(id: SessionId) -> Self {
         Self {
-            shared: Arc::new(Shared {
+            shared: Some(Arc::new(Shared {
                 id,
                 session: Mutex::new(None),
-            }),
+            })),
             calls: Arc::new(Semaphore::new(MAX_CALLS)),
         }
     }
@@ -607,7 +615,7 @@ impl ServerHandler for Adapter {
         let text = json!({"type":"string","minLength":1});
         let path = json!({"type":"string","minLength":1,
             "description":"Field or array path, e.g. speed or motors[1].current"});
-        Ok(ListToolsResult::with_all_items(vec![
+        let mut tools = vec![
             tool(
                 STATUS,
                 "Report the session's target and its actions, such as RTT and task tracing, with their readiness. inspect_only marks an action that no tool here runs. Includes cached probe or serial link diagnostics when available. Sends nothing to the target.",
@@ -659,7 +667,23 @@ impl ServerHandler for Adapter {
                 &[],
                 true,
             ),
-        ]))
+        ];
+        if self.shared.is_none() {
+            for tool in &mut tools {
+                let schema = Arc::make_mut(&mut tool.input_schema);
+                schema.get_mut("properties").unwrap()["session"] = json!({
+                    "type":"string","minLength":1,"description":"Exact session ID from session_list"
+                });
+                schema
+                    .get_mut("required")
+                    .unwrap()
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("session"));
+            }
+            tools.insert(0, tool(LIST, "List shared sessions without opening hardware. Choose an explicit session ID for each read.", json!({}), &[], false));
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -675,7 +699,29 @@ impl ServerHandler for Adapter {
             );
             return Ok(CallToolResult::structured_error(refused.json()).into());
         }
-        let call = Call::parse(name, request.arguments.unwrap_or_default())?;
+        let mut args = request.arguments.unwrap_or_default();
+        let target = if name == LIST && self.shared.is_none() {
+            if !args.is_empty() {
+                return Err(invalid("session_list"));
+            }
+            None
+        } else {
+            let shared = match &self.shared {
+                Some(pinned) => pinned.clone(),
+                None => {
+                    let id = args
+                        .remove("session")
+                        .and_then(|v| v.as_str()?.parse().ok())
+                        .ok_or_else(|| invalid("session"))?;
+                    // A discovery server never keeps an old session alive between calls.
+                    Arc::new(Shared {
+                        id,
+                        session: Mutex::new(None),
+                    })
+                }
+            };
+            Some((shared, Call::parse(name, args)?))
+        };
         let cancelled = || ErrorData::internal_error("Request cancelled", None);
         let permit = tokio::select! {
             _ = context.ct.cancelled() => return Err(cancelled()),
@@ -685,11 +731,14 @@ impl ServerHandler for Adapter {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let _stop = StopOnDrop(Arc::clone(&stop));
-        let shared = Arc::clone(&self.shared);
         let task = tokio::task::spawn_blocking(move || {
             // Held until the daemon call returns, also after a cancellation.
             let _permit = permit;
-            shared.run(&call, &stop).and_then(bounded)
+            match target {
+                Some((shared, call)) => shared.run(&call, &stop),
+                None => service::discovery().map_err(Failure::from),
+            }
+            .and_then(bounded)
         });
         let result = tokio::select! {
             _ = context.ct.cancelled() => return Err(cancelled()),

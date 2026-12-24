@@ -16,17 +16,17 @@ device yourself only when nobody owns it and the user wants you to.
 These commands open no device and start no service.
 
 ```sh
-verlet --version
-verlet sessions --json
-verlet desktop list --json
+verlet doctor --json
 ```
 
-If you have Verlet MCP tools instead of a shell, call `session_status` or
-`desktop_list_views`. The tool names tell you which server is connected.
+Check `sessions`, `desktop.views` and `desktop.partial`. A connection error
+is different from a successful empty list. With MCP, call `session_list` if
+available, then supply an explicit `session` on each read. A pinned server
+starts with `session_status`. For desktop tools, use `desktop_list_views`.
 
 | You find | Use |
 | --- | --- |
-| `session_*` tools | That one session. Read-only. |
+| `session_*` tools | Read-only access to the pinned session or the explicitly chosen session. |
 | `desktop_*` tools, or rows in `views` | Shared desktop tabs. These tools can change views and parameters. |
 | One matching row in `sessions` | The CLI with `--session <id>` |
 | Several plausible rows | Ask which board or tab the user means |
@@ -35,8 +35,8 @@ If you have Verlet MCP tools instead of a shell, call `session_status` or
 **An empty list does not mean the device is free.** Both lists are also empty
 when a desktop holds the probe with sharing off, or in a private service
 session. `desktop list` with `"partial": true` means an instance did not
-answer. A desktop tab row does not name its daemon session, so never assume
-that a tab and a session are the same board.
+answer. Match a joined tab by its `session` field. Never infer a match from
+a target name. Private owners have no public session ID.
 
 For an open desktop that is not listed, ask the user to turn on
 **Share → Share all tabs with local apps**. Say what that grants: every app
@@ -178,7 +178,7 @@ It cannot show earlier ones.
 
 | ID | From | Stops working when |
 | --- | --- | --- |
-| Session ID | `attach`, `sessions` | Detach, device loss, reset or flash, service restart |
+| Session ID | `attach`, `doctor`, `session_list` | Detach, device loss, reset or flash, service restart |
 | `share_id` | `desktop list`, `desktop_list_views` | The tab closes or sharing turns off |
 | `capture_id` | Snapshot of one chart | 30 seconds, or sooner under load |
 | `edit_id` | Parameter read | Two minutes if unused, or sharing turns off |
@@ -187,9 +187,8 @@ It cannot show earlier ones.
 
 Never reuse an ID from an earlier conversation or swap one kind for another.
 On `unknown_session` or `share_unavailable`, go back to section 1. Do not
-attach a replacement by yourself: the board or firmware may have changed. A
-session MCP server keeps its original ID, so the user must restart it with the
-new one.
+attach a replacement by yourself: the board or firmware may have changed. Use `session_list` to rediscover sessions. Only a server pinned with
+`--session` needs a configuration change.
 
 ## 6. Finish
 

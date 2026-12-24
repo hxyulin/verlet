@@ -245,6 +245,11 @@ impl Capture {
             channel: None,
         };
         let now = || start.saturating_add(clock.elapsed().as_nanos() as u64);
+        // Flush declarations before reporting that capture has started. A complete
+        // chunk is the unit that can be recovered after a process interruption.
+        writer.flush()?;
+        let mut checkpoint = None::<Instant>;
+        let mut remaining = budget.events;
         let mut failure = None;
         // One event per watch per turn avoids starving quieter sources. The core
         // reports any overrun while compression or disk writes stall this reader.
@@ -289,6 +294,13 @@ impl Capture {
             if failure.is_some() {
                 break;
             }
+            if remaining != budget.events
+                && checkpoint.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            {
+                writer.flush()?;
+                checkpoint = Some(Instant::now());
+                remaining = budget.events;
+            }
             if idle {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -320,7 +332,9 @@ impl Capture {
             )?;
         }
         writer.finish()?;
-        writer.into_inner().flush()?;
+        let mut file = writer.into_inner();
+        file.flush()?;
+        file.get_ref().sync_data()?;
         if let Some((_, err)) = failure {
             return Err(err);
         }
@@ -332,17 +346,21 @@ impl Capture {
 /// in Unix nanoseconds. An existing file is never replaced.
 pub(crate) fn create(path: &Path) -> Result<(mcap::Writer<BufWriter<File>>, u64), Error> {
     let file = File::create_new(path)?;
-    let writer = mcap::WriteOptions::new()
-        .profile("verlet.v1")
-        .compression(Some(mcap::Compression::Zstd))
-        .compression_threads(0)
-        .chunk_size(Some(512 * 1024))
-        .create(BufWriter::new(file))?;
+    let writer = writer(file)?;
     let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Invalid("host clock before epoch"))?
         .as_nanos() as u64;
     Ok((writer, start))
+}
+
+pub(crate) fn writer(file: File) -> Result<mcap::Writer<BufWriter<File>>, Error> {
+    Ok(mcap::WriteOptions::new()
+        .profile("verlet.v1")
+        .compression(Some(mcap::Compression::Zstd))
+        .compression_threads(0)
+        .chunk_size(Some(512 * 1024))
+        .create(BufWriter::new(file))?)
 }
 
 pub(crate) fn write(

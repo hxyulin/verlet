@@ -29,6 +29,17 @@ live demo automatically. In a newer build, choose **Try demo** on Home.
 the [in-app CLI installer](desktop-cli.md) are coming in the next alpha.
 On macOS, the next alpha will also include a DMG with an Applications shortcut.
 
+## Try the next alpha build
+
+The development ZIP includes **START-HERE.txt**. Drag **pi-gain-step.mcap**
+onto the desktop window to try replay before connecting a board. Choose
+**Try demo** on Home to explore live charts. The [agent skill](agent-onboarding.md)
+is in the ZIP alongside the programs.
+
+Run `verlet doctor` to check which CLI you started, whether it includes
+the browser viewer and which sessions and tabs are shared. The first
+published alpha predates this command.
+
 ## Test the CLI without a board
 
 Open a terminal in the extracted folder. On macOS and Linux run

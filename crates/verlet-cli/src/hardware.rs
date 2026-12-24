@@ -683,6 +683,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::AddSignals { .. }
         | Command::Desktop(_)
         | Command::Mcp { .. }
+        | Command::Recover { .. }
         | Command::Replay(_)
         | Command::Rtt(_)
         | Command::Can(_)
@@ -699,6 +700,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Diagnostics { .. }
+        | Command::Doctor { .. }
         | Command::Sessions { .. }
         | Command::Daemon { .. } => {
             unreachable!("handled before layout validation")

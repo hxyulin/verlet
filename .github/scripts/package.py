@@ -17,6 +17,28 @@ def output(*args):
     return subprocess.check_output(args, text=True, timeout=30).strip()
 
 
+def check_offline(cli, version):
+    env = dict(os.environ, VERLET_DAEMON_ENDPOINT=f"package-{uuid.uuid4().hex}")
+
+    def run(*args):
+        return subprocess.check_output(
+            [cli, *args], cwd=cli.parent, env=env, text=True, timeout=30,
+        )
+
+    report = json.loads(run("doctor", "--json"))
+    if (report["version"] != version or report["daemon_running"]
+            or not report["demo"] or not report["embedded_viewer"]):
+        raise ValueError("The extracted CLI failed the offline installation check")
+    for name in ("START-HERE.txt", "skills/verlet/SKILL.md"):
+        if not (cli.parent / name).read_text(encoding="utf-8").strip():
+            raise ValueError(f"Missing {name} in the archive")
+    run("--mock", "record", "sim.speed", "--count", "4", "--rate", "100", "-o", "test.mcap")
+    for name in ("test.mcap", "pi-gain-step.mcap"):
+        rows = run("replay", name, "--instant", "--count", "4", "--jsonl")
+        if not any(json.loads(row)["kind"] == "sample" for row in rows.splitlines()):
+            raise ValueError(f"Missing replay sample from {name}")
+
+
 def check_viewer(cli):
     # The extracted CLI must serve its own bundle without a checkout or a board.
     env = dict(os.environ, VERLET_DAEMON_ENDPOINT=f"package-{uuid.uuid4().hex}")
@@ -86,7 +108,9 @@ def main():
                 raise ValueError(f"Check binstall metadata in {manifest}")
             binaries[package] = entry
             bundle.write(Path("target/release", entry), entry)
-        for name in ("LICENSE-APACHE", "LICENSE-MIT", "docs/examples/tracking.verlet.toml"):
+        bundle.write("skills/verlet/SKILL.md")
+        for name in ("LICENSE-APACHE", "LICENSE-MIT", "docs/examples/tracking.verlet.toml",
+                     "docs/examples/pi-gain-step.mcap", "docs/examples/START-HERE.txt"):
             bundle.write(name, Path(name).name)
 
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(archive) as bundle:
@@ -103,6 +127,7 @@ def main():
                         "motor.state", "--select", "speed", "--count", "1", "--jsonl")
         if not any(json.loads(row)["kind"] == "sample" for row in result.splitlines()):
             raise ValueError("Missing demo sample")
+        check_offline(Path(tmp, binaries["verlet-cli"]), version)
         check_viewer(Path(tmp, binaries["verlet-cli"]))
     print(f"Verified {archive}")
 

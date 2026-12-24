@@ -1134,8 +1134,12 @@ struct Mcp {
 
 impl Mcp {
     fn start(service: &Service, session: &str) -> Self {
+        Self::start_with(service, &["mcp", "--session", session])
+    }
+
+    fn start_with(service: &Service, args: &[&str]) -> Self {
         let mut child = service
-            .command(&["mcp", "--session", session])
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -2037,4 +2041,45 @@ fn two_cli_readers_share_one_rtt_cursor_with_a_ram_watch() {
     service.success(&["detach", id]);
     stop.request();
     runner.join().unwrap().unwrap();
+}
+
+#[test]
+fn discovery_requires_an_explicit_session_and_survives_reattach() {
+    let service = Service::started(&[]);
+    let mut mcp = Mcp::start_with(&service, &["mcp", "--sessions"]);
+    let empty = mcp.ok("session_list", json!({}));
+    assert_eq!(empty["hint"]["code"], "no_user_sessions");
+    let id = service.attach_mock();
+    let report: Value = serde_json::from_str(&service.success(&["doctor", "--json"])).unwrap();
+    assert_eq!(report["sessions"][0]["session"], id);
+    assert_eq!(
+        report["sessions"],
+        mcp.ok("session_list", json!({}))["sessions"]
+    );
+    let tools = mcp.request("tools/list", json!({}));
+    for tool in tools["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let required = tool["inputSchema"]["required"].as_array().unwrap();
+        assert_eq!(
+            required.contains(&json!("session")),
+            tool["name"] != "session_list"
+        );
+    }
+    let missing = mcp.request(
+        "tools/call",
+        json!({"name":"session_status","arguments":{}}),
+    );
+    assert_eq!(missing["error"]["code"], -32602);
+    assert_eq!(
+        mcp.ok("session_status", json!({"session":id}))["session"],
+        id
+    );
+    service.success(&["detach", &id]);
+    let next = service.attach_mock();
+    assert_ne!(id, next);
+    assert!(mcp.call("session_status", json!({"session":id})).1);
+    assert_eq!(
+        mcp.ok("session_status", json!({"session":next}))["session"],
+        next
+    );
 }

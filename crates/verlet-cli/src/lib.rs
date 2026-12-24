@@ -93,11 +93,19 @@ enum Command {
     /// Inspect and control tabs on a shared desktop
     #[command(subcommand)]
     Desktop(desktop::Action),
-    /// Serve desktop tools, or one shared session's read-only tools, over MCP stdio
+    /// Check this installation and find sessions and shared desktop tabs without touching hardware
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve desktop tools or read-only session tools over MCP stdio
     Mcp {
         /// Serve this session of the shared service instead of the desktop tools
         #[arg(long, value_name = "ID")]
         session: Option<SessionId>,
+        /// Discover shared sessions and require an explicit ID on each read
+        #[arg(long, conflicts_with = "session")]
+        sessions: bool,
     },
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {
@@ -285,6 +293,14 @@ enum Command {
     Trace(capture::Trace),
     /// List, inspect or stop MCAP writers on a shared session
     Recordings(capture::Recordings),
+    /// Save the complete checkpoints of an interrupted watch recording to a new file
+    Recover {
+        file: std::path::PathBuf,
+        #[arg(short, long)]
+        output: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Replay a Verlet MCAP file offline
     Replay(capture::Replay),
     /// Serve a read-only live view of one session to browsers on this machine
@@ -698,7 +714,7 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     }
     if let Command::Desktop(_) | Command::Mcp { .. } = &cli.command {
         let session = match cli.command {
-            Command::Mcp { session } => session,
+            Command::Mcp { session, .. } => session,
             _ => None,
         };
         #[cfg(any(feature = "mock", test))]
@@ -721,11 +737,40 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             .build()?;
         return match &cli.command {
             Command::Desktop(action) => runtime.block_on(action.run(out)),
+            Command::Mcp { sessions: true, .. } => {
+                runtime.block_on(mcp::discover()).map_err(CliError::Io)
+            }
             _ => runtime.block_on(mcp::run(session)).map_err(CliError::Io),
         };
     }
     if let Some(result) = service_command(cli, out) {
         return result;
+    }
+    if let Command::Recover { file, output, json } = &cli.command {
+        #[cfg(any(feature = "mock", test))]
+        if cli.mocked() {
+            return Err(CliError::Arguments("recovery cannot open a mock target"));
+        }
+        if !cli.hardware.is_empty() || cli.target.is_some() {
+            return Err(CliError::Arguments(
+                "recovery accepts no target or probe options",
+            ));
+        }
+        let events = verlet_recording::recover(file, output)?;
+        if *json {
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({"file":output,"events":events,"partial":true})
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Recovered {events} watch events to {}. The last samples may be missing.",
+                output.display()
+            )?;
+        }
+        return Ok(());
     }
     if let Command::Replay(args) = &cli.command {
         #[cfg(any(feature = "mock", test))]
@@ -808,6 +853,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
                 session: Some(_),
                 ..
             }
+            | Command::Doctor { .. }
             | Command::Sessions { .. }
             | Command::Detach { .. }
             | Command::Read {
@@ -878,6 +924,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
             jsonl,
         } => operations::journal(*session, *count, *jsonl, out),
         Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
+        Command::Doctor { json } => service::doctor(*json, out),
         Command::Sessions { json } => service::sessions(*json, out),
         Command::Detach { session, json } => service::detach(*session, *json, out),
         Command::Serve(args) => args.run(None, out),
@@ -1115,7 +1162,11 @@ fn run_live(
     };
     match &cli.command {
         Command::Record(args) => args.run(&open()?, origins, out)?,
-        Command::Build(_) | Command::Desktop(_) | Command::Mcp { .. } | Command::Replay(_) => {
+        Command::Build(_)
+        | Command::Desktop(_)
+        | Command::Mcp { .. }
+        | Command::Recover { .. }
+        | Command::Replay(_) => {
             return Err(CliError::Arguments("command does not use a session"));
         }
         Command::Write { .. }
@@ -1132,6 +1183,7 @@ fn run_live(
         | Command::Console(_)
         | Command::AddSignals { .. }
         | Command::Detach { .. }
+        | Command::Doctor { .. }
         | Command::Sessions { .. }
         | Command::Diagnostics { .. }
         | Command::Invoke { .. }

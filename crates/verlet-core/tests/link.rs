@@ -1008,12 +1008,33 @@ fn a_runtime_worker_serves_the_link_for_every_client_and_closes_it() {
     let mut second = other.watch(&id("loop.ticks"), 100).unwrap();
     let wait = Duration::from_secs(10);
     for watch in [&mut first, &mut second] {
-        for _ in 0..5 {
-            let Receive::Event(WatchEvent::Sample(sample)) = watch.recv_timeout(wait).unwrap()
-            else {
-                panic!("expected a sample")
+        // The simulated cable advances without sleeping. A descheduled reader
+        // may lose a whole buffer, but the worker must account for each slot.
+        let deadline = std::time::Instant::now() + wait;
+        let mut samples = 0;
+        let mut next = None;
+        while samples < 5 {
+            let left = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .unwrap();
+            let (sequence, count) = match watch.recv_timeout(left).unwrap() {
+                Receive::Event(WatchEvent::Sample(sample)) => {
+                    assert_eq!(sample.value, Value::U32((sample.time_us / 1_000) as u32));
+                    samples += 1;
+                    (sample.sequence, 1)
+                }
+                Receive::Event(WatchEvent::Gap {
+                    reason: verlet_core::GapReason::BufferOverrun,
+                    sequence,
+                    count,
+                    ..
+                }) if count > 0 => (sequence, count),
+                other => panic!("expected a sample or reader overrun, got {other:?}"),
             };
-            assert_eq!(sample.value, Value::U32((sample.time_us / 1_000) as u32));
+            if let Some(expected) = next {
+                assert_eq!(sequence, expected);
+            }
+            next = Some(sequence + count);
         }
     }
     // A read takes its turn between two service calls of the worker.

@@ -422,8 +422,8 @@ Today's trigger freezes a tab, so arming and reading it from the CLI or
 MCP are view commands. Add them to `verlet.inspect.v1` behind the sharing
 switch, next to `freeze` and `cursors`. They need no daemon.
 
-A later daemon job can keep a pre-trigger ring per watch, run the
-detector and write the window to MCAP with no desktop open. The
+The [triggered recording proposal](triggered-capture.md) uses one bounded
+queue per job to save the window to MCAP with no desktop open. The
 [detector](../crates/verlet-desktop/src/trigger.rs) holds no clock, buffer
 or view state, so it can move to a shared crate. It uses the desktop's
 history types today and needs that dependency removed first.

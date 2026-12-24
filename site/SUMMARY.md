@@ -30,6 +30,7 @@
 - [Derived signals](derived-signals.md)
 - [Multi-input formulas](multi-input-formulas.md)
 - [Recordings](recording.md)
+- [Triggered recording design](triggered-capture.md)
 - [State history](states.md)
 - [Task timelines](task-timeline.md)
 - [Model preview](model.md)
@@ -56,6 +57,7 @@
 # Reference
 
 - [Architecture](architecture.md)
+- [VS Code design](vscode.md)
 - [Capabilities](capabilities.md)
 - [Types](types.md)
 - [Sessions](sessions.md)
@@ -67,5 +69,6 @@
 - [Firmware metadata](firmware.md)
 - [SWD performance](swd-performance.md)
 - [Bench tests](bench.md)
+- [Endurance check](endurance.md)
 - [Startup and settings](desktop-startup.md)
 - [Releases](release.md)

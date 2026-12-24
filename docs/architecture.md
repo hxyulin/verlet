@@ -196,8 +196,9 @@ Then decode a framed serial stream and replay it without any hardware connected.
   [live viewer](serve.md) connects to a CLI gateway on the probe host over
   localhost. Direct [WebUSB] and Web Serial access can
   follow for boards with a compatible firmware interface.
-- **VS Code** uses the Verlet client API. Defer debugger integration until we can coordinate
-  probe ownership with the active debug adapter.
+- **VS Code** can host the RXUI canvas in an editor and use a native Verlet
+  process for session access. See the [extension design](vscode.md) for
+  desktop parity, remote workspaces and probe ownership.
 - **Network** uses DNS-SD over mDNS for local discovery and a separate authenticated connection.
 
 [WebUSB]: https://developer.mozilla.org/en-US/docs/Web/API/USB

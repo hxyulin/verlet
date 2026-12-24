@@ -19,6 +19,11 @@ pub async fn workbench(canvas: String, host: Host) -> Result<Workbench, String> 
 
 #[wasm_bindgen]
 impl Workbench {
+    /// Watch the session of the gateway that `host.connect` reaches.
+    pub async fn watch(&self) -> Result<(), String> {
+        self.0.watch().await
+    }
+
     /// Open a recording, a workspace or a firmware image.
     pub async fn open(&self, path: String, bytes: Vec<u8>) -> Result<(), String> {
         self.0.open(path, bytes).await

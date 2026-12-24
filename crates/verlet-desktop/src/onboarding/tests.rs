@@ -69,13 +69,16 @@ fn on_desk<M: rxui::TextMeasure, R>(
 
 /// Does what the wake handler does, until the guide is ready.
 fn wait<M: rxui::TextMeasure>(ui: &mut Window<M>, ready: impl Fn(&Guide) -> bool) {
-    let start = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         on_desk(ui, |d, cx| d.refresh_guide(cx));
         if ui.read(|d| guide(d).is_some_and(&ready)) {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(8), "guide timeout");
+        if Instant::now() >= deadline {
+            let state = ui.read(|d| guide(d).map(|g| (g.task, g.heard.0, g.stalled())));
+            panic!("guide timeout (task, samples, stalled): {state:?}");
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -610,6 +613,24 @@ fn closing_a_reopened_welcome_returns_to_the_same_control() {
     key_to(&mut ui, KeyboardKey::Escape);
     assert!(ui.read(|d| d.intro.is_none() && !d.on_home()));
     assert_eq!(ui.focused_key().unwrap().cloned(), focused);
+}
+
+#[test]
+fn trial_timeout_counts_simulated_samples_but_silence_uses_wall_time() {
+    let mut ui = guided();
+    on_desk(&mut ui, |desk, _| {
+        let Page::Guide(guide) = &mut desk.intro.as_mut().unwrap().page else {
+            panic!("guide should be open");
+        };
+        guide.task = Task::Wait;
+        let six_seconds = 6 * u64::from(crate::model::DEMO_RATE_HZ);
+        guide.heard = (six_seconds - 1, Instant::now());
+        assert!(!guide.stalled());
+        guide.heard.0 += 1;
+        assert!(guide.stalled());
+        guide.heard = (1, Instant::now() - Duration::from_secs(7));
+        assert!(guide.stalled());
+    });
 }
 
 #[test]

@@ -183,6 +183,27 @@ fn a_pinned_trial_outlives_its_history_and_skips_mixed_gains() {
     assert_eq!(times(&found.overlay[0])[0], 6_000_000);
 }
 
+// Use the speed watch to bound the number of simulated trials. The host
+// deadline also catches a worker that has stopped producing samples.
+fn wait_for_trial(desk: &mut Desk, ready: impl Fn(&crate::Workspace) -> bool) {
+    let initial = desk.active().work.rows[0].live.total;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        desk.refresh();
+        let work = &desk.active().work;
+        if ready(work) {
+            return;
+        }
+        let speed = &work.rows[0];
+        let samples = speed.live.total - initial;
+        assert!(
+            samples < 6 * u64::from(speed.options.rate_hz) && Instant::now() < deadline,
+            "trial timeout after {samples} samples"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn the_tune_tab_pins_from_its_watch_rows() {
     let runtime = std::sync::Arc::new(Runtime::new());
@@ -197,20 +218,9 @@ fn the_tune_tab_pins_from_its_watch_rows() {
     assert_eq!(plotted, 2);
     assert!(!Compare::pin(work));
 
-    // The mock runs on the wall clock. Trial 1 ends three seconds in.
-    let start = Instant::now();
-    loop {
-        desk.refresh();
-        let work = &desk.active().work;
-        if work.compare.found(work).unwrap().latest.is_some() {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "no complete trial"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_trial(&mut desk, |work| {
+        work.compare.found(work).unwrap().latest.is_some()
+    });
     let work = &mut desk.active().work;
     assert!(Compare::pin(work));
     let pinned = work.compare.pinned().unwrap().clone();
@@ -234,7 +244,7 @@ fn the_tune_tab_pins_from_its_watch_rows() {
     let mut draft = crate::scope::Draft::new(speed);
     draft.fields = ["9", "0.5", "2000", "50"].map(String::from);
     desk.tabs[0].work.arm(draft, &desk.pump).unwrap();
-    crate::tests::until(&mut desk, |w| w.trigger.shown);
+    wait_for_trial(&mut desk, |w| w.trigger.shown);
     let work = &mut desk.tabs[0].work;
     let (_, capture) = work.trigger.capture.as_ref().unwrap();
     assert_eq!(capture.traces.len(), 6);

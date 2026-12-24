@@ -25,7 +25,7 @@ pub(crate) struct Guide {
     pub desk: Entity<Desk>,
     pub pointer: Entity<Pointer>,
     pub task: Task,
-    pub began: Instant,
+    samples_at_entry: u64,
     pub peak: Option<Peak>,
     /// The text of the task.
     pub text: FocusHandle,
@@ -159,7 +159,7 @@ impl Guide {
             pointer: cx.new(|_| Pointer::new(anchors.clone())),
             desk,
             task: Task::Compare,
-            began: Instant::now(),
+            samples_at_entry: 0,
             peak: None,
             text: FocusHandle::new(),
             busy: false,
@@ -178,7 +178,10 @@ impl Guide {
     pub fn stalled(&self) -> bool {
         !self.running
             || self.heard.1.elapsed() > PATIENCE
-            || self.task == Task::Wait && self.began.elapsed() > PATIENCE
+            // The mock advances one deadline at a time. A busy host can take
+            // longer than six wall seconds to produce six seconds of data.
+            || self.task == Task::Wait && self.heard.0.saturating_sub(self.samples_at_entry)
+                >= PATIENCE.as_secs() * u64::from(crate::model::DEMO_RATE_HZ)
             || self.task == Task::Read && self.peak.is_none()
     }
 
@@ -192,10 +195,10 @@ impl Guide {
 
     fn enter(&mut self, task: Task, peak: Option<Peak>, cx: &mut Context<'_, Desk>) {
         self.task = task;
-        self.began = Instant::now();
+        self.samples_at_entry = self.heard.0;
         self.peak = peak;
         self.misses = 0;
-        let began = self.began;
+        let began = Instant::now();
         self.desk.update(cx, |desk, _| {
             if let Some(lesson) = &mut desk.active().work.lesson {
                 (lesson.task, lesson.began, lesson.peak) = (task, began, peak);

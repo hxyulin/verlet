@@ -531,9 +531,16 @@ impl Desk {
     /// The end of the bar: the running capture, or the button for one.
     fn capture(&self, cx: Ui<'_, '_>) -> Option<(Element, f32)> {
         if let Some(job) = &self.media.job {
-            let missing = job.missing.load(std::sync::atomic::Ordering::Relaxed);
+            let missing = job
+                .progress
+                .missing
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let samples = job
+                .progress
+                .samples
+                .load(std::sync::atomic::Ordering::Relaxed);
             let detail = format!(
-                "Recording {} watches to {}. Changes to Watches only affect the next recording. {missing} missed.",
+                "Recording {} watches to {}. {samples} samples, {missing} missed. Changes to Watches only affect the next recording.",
                 job.streams,
                 job.path.display()
             );

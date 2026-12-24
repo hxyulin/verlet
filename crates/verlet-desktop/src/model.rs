@@ -19,6 +19,7 @@ use verlet_desktop::derived::{Domain, End};
 pub use verlet_ui::Snapshot;
 
 pub const MAX_ROWS: usize = 32;
+pub const DEMO_RATE_HZ: u32 = 100;
 
 /// A slot in a tab's signal table. Charts, formulas and recordings hold it
 /// as `SignalId::Raw`. Search, expansion and a new catalog never renumber it.
@@ -317,7 +318,7 @@ impl Workspace {
                 .ok_or("Demo field unavailable")?;
             workspace.watch(
                 index,
-                WatchOptions::new(100).binding(
+                WatchOptions::new(DEMO_RATE_HZ).binding(
                     "telemetry"
                         .parse()
                         .map_err(|e: verlet_core::Error| e.to_string())?,

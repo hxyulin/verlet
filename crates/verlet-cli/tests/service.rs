@@ -308,6 +308,20 @@ fn lines(text: &str) -> Vec<Value> {
         .collect()
 }
 
+// --count includes missed deadlines on a busy host. Require a real sample
+// and reject every gap other than a late poll.
+fn poll_samples(records: &[Value], count: usize) -> Vec<&Value> {
+    let samples: Vec<_> = records.iter().filter(|r| r["kind"] == "sample").collect();
+    let mut gaps = 0;
+    for gap in records.iter().filter(|r| r["kind"] == "gap") {
+        assert_eq!(gap["code"], "late_poll", "{gap}");
+        gaps += 1;
+    }
+    assert_eq!(samples.len() + gaps, count, "{records:?}");
+    assert!(!samples.is_empty(), "{records:?}");
+    samples
+}
+
 fn in_process(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_verlet"))
         .arg("--mock")
@@ -683,17 +697,7 @@ fn an_swd_attach_is_shared_like_the_mock() {
         "--session",
         &id,
     ]));
-    // A host poll can miss its deadline on a busy runner. --count includes
-    // those gap records. Other gaps still indicate a failure in this test.
-    let events: Vec<_> = records
-        .iter()
-        .filter(|r| r["kind"] == "sample" || r["kind"] == "gap")
-        .collect();
-    assert_eq!(events.len(), 3, "{records:?}");
-    assert!(events.iter().any(|r| r["kind"] == "sample"), "{events:?}");
-    for gap in events.iter().filter(|r| r["kind"] == "gap") {
-        assert_eq!(gap["code"], "late_poll", "{gap}");
-    }
+    poll_samples(&records, 3);
     // A layout entry without a rate limit is readable but not watchable.
     service.success(&["read", "drive.flags", "--session", &id, "--json"]);
     service.error(
@@ -2034,10 +2038,12 @@ fn two_cli_readers_share_one_rtt_cursor_with_a_ram_watch() {
         "--rate",
         "10",
         "--count",
-        "1",
+        "3",
         "--jsonl",
     ]);
-    assert_eq!(lines(&watch).last().unwrap()["value"], 4, "{watch}");
+    for sample in poll_samples(&lines(&watch), 3) {
+        assert_eq!(sample["value"], 4, "{watch}");
+    }
     service.success(&["detach", id]);
     stop.request();
     runner.join().unwrap().unwrap();

@@ -676,16 +676,10 @@ mod tests {
     }
 
     fn widen_browser(panels: &mut Panels) {
-        let split = panels.displayed().root().id();
-        panels.apply(&DockEvent::Resize {
-            split,
-            event: rxui::ResizeEvent {
-                position: SplitPosition::Pixels(320.),
-                first_size: 320.,
-                available: 1200.,
-                phase: rxui::ResizePhase::End,
-            },
-        });
+        let mut tree = panels.tree().clone();
+        let split = tree.root().id();
+        assert!(tree.resize(split, SplitPosition::Pixels(320.)).unwrap());
+        panels.arranged = Some(tree);
     }
 
     #[test]

@@ -711,12 +711,7 @@ fn capture_survives_removing_all_display_readers() {
     let mut desk = demo_desk();
     let mut job = media::Job::start(desk.active(), path.clone()).unwrap();
     desk.active().work.rows.clear();
-    let start = Instant::now();
-    while !path.exists() {
-        assert!(start.elapsed() < Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(80));
+    job.wait_for_samples(4);
     job.stop();
     let stats = job.join().unwrap();
     assert!(stats.samples >= 4);

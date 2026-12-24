@@ -412,7 +412,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("desktop.mcap");
     let mut job = Job::start(&desk.tabs[0], path.clone()).unwrap();
-    std::thread::sleep(Duration::from_millis(550));
+    job.wait_for_samples(20);
     job.stop();
     let stats = job.join().unwrap();
     assert!(stats.samples >= 20);

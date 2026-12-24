@@ -31,11 +31,17 @@ pub struct Job {
     pub path: PathBuf,
     pub started: Arc<std::sync::OnceLock<Instant>>,
     pub streams: usize,
-    pub missing: Arc<AtomicU64>,
+    pub progress: Arc<Progress>,
     /// The tab that started the capture.
     token: Arc<()>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<Result<Stats, Failure>>>,
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub samples: AtomicU64,
+    pub missing: AtomicU64,
 }
 
 /// Why a capture ended without a complete file.
@@ -112,12 +118,13 @@ impl Job {
         let flag = stop.clone();
         let streams = requests.len();
         let started = Arc::new(std::sync::OnceLock::new());
-        let missing = Arc::new(AtomicU64::new(0));
+        let counts = Arc::new(Progress::default());
         let ready = started.clone();
-        let losses = missing.clone();
+        let written = counts.clone();
         let progress = move |stats: Stats| {
             ready.get_or_init(Instant::now);
-            losses.store(stats.missing, Ordering::Relaxed);
+            written.samples.store(stats.samples, Ordering::Relaxed);
+            written.missing.store(stats.missing, Ordering::Relaxed);
             flag.load(Ordering::Acquire)
         };
         let handle = thread::Builder::new()
@@ -163,12 +170,28 @@ impl Job {
             path,
             streams,
             started,
-            missing,
+            progress: counts,
             token: tab.work.charts.document.token.clone(),
             stop,
             handle: Some(handle),
         })
     }
+    #[cfg(test)]
+    pub fn wait_for_samples(&self, target: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let samples = self.progress.samples.load(Ordering::Relaxed);
+            if samples >= target {
+                return;
+            }
+            assert!(
+                !self.finished() && Instant::now() < deadline,
+                "recorder wrote {samples} of {target} samples"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
     }

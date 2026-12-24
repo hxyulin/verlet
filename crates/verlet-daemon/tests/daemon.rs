@@ -383,11 +383,17 @@ fn a_reader_that_stops_taking_events_cannot_delay_a_reply() {
     let mut idle = opened
         .watch_with(&id("ticks"), &[], WatchOptions::new(1000))
         .unwrap();
-    // More events than the watch holds, with nobody taking them.
-    let start = Instant::now();
-    while calls.load(Ordering::Relaxed) < 1500 {
-        assert!(start.elapsed() < 4 * WAIT, "the mock stopped sampling");
-        thread::sleep(Duration::from_millis(20));
+    // Fill past the watch limit without draining it. Windows can take a full
+    // timer tick per mock sample, so check progress in batches.
+    for target in (100..=1500).step_by(100) {
+        let deadline = Instant::now() + WAIT;
+        while calls.load(Ordering::Relaxed) < target {
+            assert!(
+                Instant::now() < deadline,
+                "mock stalled before sample {target}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
     assert_eq!(client.sessions().unwrap().len(), 1);
     assert_eq!(

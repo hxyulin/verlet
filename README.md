@@ -10,7 +10,7 @@
 [![Platforms](https://img.shields.io/badge/Linux%20%7C%20macOS%20%7C%20Windows-555555?style=flat-square)](docs/install.md)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue?style=flat-square)](#license)
 
-[Try the browser demo](https://hxyulin.github.io/verlet/app/#example) · [Watch the trailer](https://hxyulin.github.io/verlet/#tour) · [Install](#install) · [User guide](https://hxyulin.github.io/verlet/docs/)
+[Try the browser demo](https://hxyulin.github.io/verlet/app/#example) · [Watch the trailer](https://hxyulin.github.io/verlet/#tour) · [Install](#install) · [Documentation](https://hxyulin.github.io/verlet/docs/)
 
 </div>
 
@@ -23,40 +23,39 @@
 
 ## Install
 
-The [current alpha](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha) includes
-the desktop app, CLI and a simulated motor. Download the ZIP for your computer
-and extract it. You can try the demo without a board or a Rust toolchain.
+[Choose a download](https://hxyulin.github.io/verlet/docs/install.html) for your computer.
+The **0.1.0-alpha.2** desktop packages include the motor demo and need no Rust toolchain.
 
-| Computer | Download | Launch from the extracted folder |
+| Computer | Package | Launch |
 | --- | --- | --- |
-| macOS | [Apple silicon](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-aarch64-apple-darwin.zip) · [Intel](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-apple-darwin.zip) | Run `./verlet-desktop` in Terminal |
-| Windows | [x64](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-pc-windows-msvc.zip) | Open `verlet-desktop.exe` |
-| Linux | [x64](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-unknown-linux-gnu.zip) | Run `./verlet-desktop` |
+| [macOS](docs/install.md#macos) | DMG for Apple silicon or Intel | Drag **Verlet.app** to Applications and open it there. |
+| [Windows x64](docs/install.md#windows) | Portable EXE | Save the file and double-click it. |
+| [Linux x86-64](docs/install.md#linux) | AppImage or [Debian package](docs/install.md#debian-and-ubuntu) | Make the AppImage executable or install the package. |
 
-See the [installation guide](docs/install.md) for checksums, unsigned app warnings
-and CLI-only installs. To try the version pictured above, [run the desktop app from source](docs/guide.md#plot-the-demo-on-desktop).
+While alpha.2 is in preparation, use the [original alpha ZIPs](docs/install.md#original-alpha-zips)
+or [run the development build](docs/guide.md#plot-the-demo-on-desktop).
 
 ## Quick start
 
-The published alpha opens the live motor demo automatically.
-
-1. Hover over the speed plot to read a sample. **Freeze** holds the plot while the **Latest** column keeps updating.
-2. Shift-drag across the plot to measure an interval. Choose **Live** to follow the motor again.
-3. Choose **Record**, save to a new file and select **Stop** after a few seconds. Use **Open MCAP** to replay the run.
+1. Choose **Start guide** to plot the simulated motor’s speed and compare it with the target.
+2. From **Home**, choose **Try demo**. Drag a signal onto a chart and Shift-drag to measure an interval.
+3. Choose **Record**, save a new file and select **Stop** after a few seconds. Choose **Open replay** to review it.
 
 ### Watch from a terminal
 
-Run this in the extracted folder to print five motor speed readings in radians per second.
+On macOS and Windows, open **Settings → Command line…** and choose **Install command**.
+On Linux, use the [host ZIP](docs/install.md#install-the-cli).
+Open a new terminal and print five speed readings in radians per second.
 
 ```sh
-./verlet --mock watch motor.state --select speed --count 5
+verlet --mock watch motor.state --select speed --count 5
 ```
 
-In PowerShell, use `.\verlet.exe` in place of `./verlet`. Add `--jsonl` for one JSON record per line.
+Add `--jsonl` for one JSON record per line.
 
 ### Connect a board
 
-Plug in your debug probe, choose **Connect** and select the probe and chip.
+Plug in your debug probe, choose **+ → Connect a board…** and select the probe and chip.
 Open the ELF you flashed, find a variable and choose **Plot**.
 Use the [board guide](docs/desktop.md#connect-a-board) for setup and
 [attachment options](docs/probe-rs.md) before switching to Debug mode, which can halt the processor.

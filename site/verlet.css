@@ -1,22 +1,176 @@
-/* Keep the manual legible beside the compact application. */
+/* Match the desktop and homepage. Other mdBook themes keep their palettes. */
 :root {
-    --content-max-width: 880px;
+    --sidebar-target-width: 256px;
+    --content-max-width: 840px;
+    --menu-bar-height: 56px;
     --mono-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    --rule: color-mix(in srgb, var(--fg) 14%, var(--bg));
+    --subtle: color-mix(in srgb, var(--fg) 73%, var(--bg));
+    --tint: color-mix(in srgb, var(--links) 10%, transparent);
+}
+html.light {
+    --bg: #fff;
+    --fg: #202326;
+    --links: #007454;
+    --sidebar-bg: #f8f9f9;
+    --inline-code-color: #343840;
+    --icons: #52565b;
 }
 html.coal {
     --bg: #101011;
-    --fg: #dddde0;
-    --sidebar-bg: #161617;
-    --sidebar-active: #7fe8c2;
+    --fg: #ededef;
+    --sidebar-bg: #151516;
     --links: #7fe8c2;
-    --table-header-bg: #242427;
-    --table-alternate-bg: #18181a;
-    --table-border-color: #353538;
+    --inline-code-color: #e2d5ff;
+    --icons: #c9cace;
+}
+html:is(.light, .coal) {
+    --sidebar-active: var(--links);
+    --sidebar-fg: var(--subtle);
+    --table-header-bg: color-mix(in srgb, var(--fg) 6%, var(--bg));
+    --table-alternate-bg: var(--sidebar-bg);
+    --table-border-color: var(--rule);
+    --icons-hover: var(--links);
 }
 body { font-family: system-ui, sans-serif; }
-.content h1, .content h2, .content h3 { font-weight: 610; letter-spacing: -.025em; }
-.content h2 { margin-top: 1.8em; }
-.content table { margin-inline: 0; }
-.content td, .content th { padding: .55em .8em; text-align: left; }
+:focus-visible { outline: 2px solid var(--links); outline-offset: 2px; }
+#mdbook-menu-bar {
+    border-color: var(--rule);
+    align-items: center;
+    flex-wrap: nowrap;
+}
+.menu-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-left: 10px;
+    font-weight: 650;
+    letter-spacing: -.03em;
+    font-size: 19px;
+}
+.menu-title a:any-link { color: var(--fg); text-decoration: none; }
+.menu-title a:first-child {
+    background: url("assets/verlet.svg") left center / 26px no-repeat;
+    padding-left: 34px;
+}
+.menu-title a + a:any-link { color: var(--subtle); font-weight: 450; font-size: 15px; }
+.menu-title a + a::before { content: "/"; margin-right: 10px; color: var(--icons); }
+.menu-title a:any-link:hover { color: var(--links); }
+.menu-bar select {
+    width: 126px;
+    color: var(--fg);
+    background: var(--sidebar-bg);
+    border: 1px solid var(--rule);
+    font: 500 13px system-ui, sans-serif;
+    padding: 6px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+.sidebar .sidebar-scrollbox { padding: 18px 14px; border-right: 1px solid var(--rule); }
+.sidebar .chapter li.chapter-item { margin: 1px 0; }
+.chapter li.part-title {
+    padding: 0 10px;
+    margin: 24px 0 6px;
+    color: var(--fg);
+    font-weight: 650;
+    font-size: 13px;
+    letter-spacing: -.01em;
+}
+.chapter li a {
+    flex: 1;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 14px;
+    line-height: 1.35;
+}
+.chapter li a:hover, .chapter li a.active { background: var(--tint); }
+.chapter li a.active { font-weight: 600; }
+.chapter .on-this-page { border-color: var(--rule); border-width: 1px; padding-left: 3px; }
+.chapter .on-this-page li.header-item { margin: 0; }
+.chapter .on-this-page a { font-size: 13px; padding-block: 5px; }
+.content main { padding: clamp(16px, 3.4vw, 54px) 0 30px; }
+.content h1, .content h2, .content h3 { font-weight: 640; letter-spacing: -.025em; }
+.content h1 { font-size: clamp(3rem, 3.3vw, 4rem); letter-spacing: -.032em; margin: 0 0 .5em; }
+.content h2 { margin-top: 1.85em; padding-top: 1em; border-top: 1px solid var(--rule); }
+.content h3 { margin-top: 1.65em; }
+.content :is(p, li) { line-height: 1.65; }
 .content :is(td, p, li) { overflow-wrap: anywhere; }
+.content h1 + p { color: var(--subtle); font-size: 1.8rem; }
+.content a { text-underline-offset: .2em; }
+.content table { margin-inline: 0; font-size: 1.45rem; }
+.content td, .content th { padding: .65em .85em; text-align: left; line-height: 1.5; }
 .content pre { overflow-wrap: normal; }
+.content pre > code { padding: 1em; border: 1px solid var(--rule); border-radius: 9px; line-height: 1.6; }
+.content :not(pre) > code { background: var(--table-header-bg); border-radius: 4px; padding: .08em .3em; }
+
+/* The overview also reads as ordinary Markdown on GitHub. */
+main:has(> #verlet-docs) {
+    background: url("assets/response.svg") right 48px / 36% auto no-repeat;
+}
+#verlet-docs { font-size: clamp(4rem, 5vw, 6rem); letter-spacing: -.042em; margin-bottom: .22em; }
+#verlet-docs + p { max-width: 59%; margin: 0; }
+#verlet-docs + p + p, #download-the-desktop-app + p { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+#verlet-docs + p + p a, #download-the-desktop-app + p a {
+    display: inline-block;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 9px 16px;
+    color: var(--fg);
+    font-size: 15px;
+    font-weight: 570;
+    text-decoration: none;
+}
+#verlet-docs + p + p a:first-child, #download-the-desktop-app + p > a:first-child {
+    color: var(--bg);
+    background: var(--links);
+}
+#verlet-docs + p + p a:hover, #download-the-desktop-app + p a:hover {
+    box-shadow: 0 0 0 4px var(--tint);
+}
+#start-with-a-task { border: 0; padding-top: 0; }
+#start-with-a-task + ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 238px), 1fr));
+    padding: 0;
+    list-style: none;
+    gap: 12px;
+}
+#start-with-a-task + ul li {
+    position: relative;
+    padding: 19px;
+    border-radius: 11px;
+    border: 1px solid var(--rule);
+    color: var(--subtle);
+    font-size: 1.45rem;
+    line-height: 1.55;
+}
+#start-with-a-task + ul a {
+    display: block;
+    color: var(--fg);
+    font-weight: 610;
+    letter-spacing: -.02em;
+    font-size: 1.65rem;
+    margin-bottom: 7px;
+    text-decoration: none;
+}
+#start-with-a-task + ul a::after { content: "↗"; float: right; color: var(--links); }
+#start-with-a-task + ul a::before { content: ""; position: absolute; inset: 0; }
+#start-with-a-task + ul li:is(:hover, :focus-within) { border-color: var(--links); background: var(--tint); }
+main:has(> #install-verlet) table { width: 100%; }
+@container install (max-width: 580px) {
+    .table-wrapper table, .table-wrapper tbody, .table-wrapper tr, .table-wrapper td { display: block; }
+    .table-wrapper thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+    .table-wrapper td { border: 0; padding: .3em .55em; }
+    .table-wrapper tr { border-block-start: 1px solid var(--rule); padding-block: .4em; }
+}
+main:has(> #install-verlet) { container: install / inline-size; }
+@media (max-width: 960px) {
+    main:has(> #verlet-docs) { background-image: none; }
+    #verlet-docs + p { max-width: none; }
+}
+@media (max-width: 750px) {
+    .menu-title { padding-left: 0; }
+    .menu-title a + a { display: none; }
+    .menu-bar .right-buttons { margin-inline: 4px; }
+    .menu-bar:has(select) .menu-title a:first-child { font-size: 0; }
+}

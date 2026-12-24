@@ -323,6 +323,8 @@ from that directory to open the demo.
 
 After the GitHub release and crates.io uploads are live, update the download
 links in [Install Verlet](install.md) and the [README](../README.md).
+Link each desktop package from the release assets, remove the preview notice
+and keep the host ZIPs under CLI setup. Check both paths on the published site.
 Install one copy of the CLI. Both `verlet` and `verlet-cli` install `verlet`.
 Use the explicit prerelease version with either installer.
 

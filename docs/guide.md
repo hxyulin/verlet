@@ -1,6 +1,6 @@
 # Verlet guide
 
-Start with [installation](install.md) for the published alpha or [replay an example](https://hxyulin.github.io/verlet/app/#example) in your browser.
+[Install Verlet](install.md) or [replay an example](https://hxyulin.github.io/verlet/app/#example) in your browser.
 This guide follows the development build. Run Cargo commands from the repository root. Rustup selects the pinned toolchain.
 
 - [Plot the demo](#plot-the-demo-on-desktop) or [record and replay](#record-and-replay)
@@ -203,7 +203,7 @@ See [ELF and DWARF discovery](elf.md) for the Rust API and limits.
 
 ## Flash and inspect a board
 
-Build from this checkout. The published alpha predates these commands.
+These commands require alpha.2 or a build from this checkout.
 You can review a flash plan without a probe or an attached board.
 
 ```sh

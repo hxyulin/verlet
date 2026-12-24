@@ -12,6 +12,7 @@ preferred-dark-theme = "coal"
 no-section-label = true
 git-repository-url = "https://github.com/hxyulin/verlet"
 additional-css = ["verlet.css"]
+additional-js = ["verlet.js"]
 
 [output.html.print]
 enable = false

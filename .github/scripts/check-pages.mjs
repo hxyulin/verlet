@@ -17,6 +17,8 @@ for (const [, source] of home.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
 }
 assert.match(home, /href="\.\/app\/"/);
 assert.match(home, /href="\.\/app\/#example"/);
+assert.match(home, /href="\.\/docs\/">Docs</);
+assert.match(home, /href="\.\/docs\/install\.html">Download Verlet</);
 const player = home.match(/<video\b[^>]+>/)?.[0] ?? "";
 assert.match(player, /\bpreload="none"/);
 assert.doesNotMatch(player, /\bautoplay\b/i);
@@ -38,6 +40,13 @@ const pages = ["index.html", "app/index.html"];
 if (!viewerOnly) {
   const docs = readdirSync(resolve(root, "docs"));
   assert.ok(docs.some(file => file.startsWith("searchindex-")), "Missing docs search index");
+  const overview = read("docs/index.html").toString();
+  assert.match(overview, /href="install\.html">Install Verlet</);
+  assert.match(overview, /href="desktop\.html#find-a-live-signal"/);
+  const install = read("docs/install.html").toString();
+  for (const format of [".dmg", ".app.zip", ".AppImage", ".deb", ".exe"]) {
+    assert.ok(install.includes(format), `Missing desktop package instructions for ${format}`);
+  }
   pages.push(...docs.filter(file => file.endsWith(".html") && file !== "404.html")
     .map(file => "docs/" + file));
 }

@@ -1,6 +1,6 @@
 # Desktop application
 
-For the first alpha, see [Install Verlet](install.md). This page covers the development build.
+[Install the desktop app](install.md) for macOS, Windows or Linux. This guide covers alpha.2.
 
 On first launch, choose **Start guide** to [compare a simulated motor's speed with its target](desktop-startup.md#guided-motor-demo)
 or **Skip to Home** to explore on your own. Later launches resume your last

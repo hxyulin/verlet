@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy("docs/assets/verlet.svg", book / "theme/favicon.svg")
     shutil.copy("site/book.toml", book)
     shutil.copy("site/verlet.css", book)
+    shutil.copy("site/verlet.js", book)
     shutil.copy("site/SUMMARY.md", src)
     for folder in ["assets", "examples"]:
         shutil.copytree(Path("docs") / folder, src / folder)

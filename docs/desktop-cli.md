@@ -1,7 +1,6 @@
 # Command line and updates
 
-For the first alpha, follow [the ZIP instructions](install.md). In the
-development build, choose **Command line…** on first launch or open
+In the [alpha.2 desktop app](install.md), choose **Command line…** on first launch or open
 **Settings → Command line…** later. Check the destination and choose
 **Install command** to confirm. The
 standalone macOS and Windows apps include the matching CLI and its web
@@ -36,7 +35,7 @@ recordings and close the processes using the CLI before retrying.
 
 ## Other installations and removal
 
-The [host ZIP](install.md) contains the CLI alongside the desktop executable.
+The [host ZIP](install.md#install-the-cli) contains the CLI alongside the desktop executable.
 When the desktop finds a command beside it, it shows the path and a test
 command to run from that directory. It leaves that file alone. Linux packages
 and source builds without a nearby command offer **Open downloads**.

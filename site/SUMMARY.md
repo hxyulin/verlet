@@ -1,8 +1,10 @@
 # Summary
 
-[Install Verlet](install.md)
+[Overview](overview.md)
 
 # Get started
+
+- [Install Verlet](install.md)
 
 - [Walkthroughs](guide.md)
 - [Desktop](desktop.md)

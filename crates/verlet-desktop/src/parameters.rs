@@ -8,7 +8,6 @@ pub use editor::{Panel, Row};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
 };
 use verlet_core::{
     Availability, Binding, CapabilityId, Descriptor, Limits, Operation, Role, Signature, Type,
@@ -20,6 +19,7 @@ use verlet_inspect::{
     ParameterReply, ParameterResult, ParameterValue, ShareId,
     snapshot::{Scalar, ViewId},
 };
+use web_time::{Duration, Instant};
 
 fn invalid(message: &str) -> Error {
     Error::new(Code::InvalidRequest, message)

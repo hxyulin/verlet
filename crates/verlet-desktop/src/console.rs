@@ -6,8 +6,8 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
+use web_time::{Duration, Instant};
 
 use crate::{Desk, Session, actions::Control, hardware::Image};
 use verlet_core::console::{Table, Text};

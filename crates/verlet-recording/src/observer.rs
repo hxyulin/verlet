@@ -5,12 +5,13 @@ use crate::{
     capture::{create, write},
 };
 use prost::Message;
-use std::{fs::File, io::BufWriter, path::Path, time::Instant};
+use std::{fs::File, io::BufWriter, path::Path};
 use verlet_core::can::{Batch, MAX_BATCH_EVENTS, Observer, Observers};
 use verlet_wire::{
     can,
     pb::{Finish, ObserverDeclaration, ObserverRecord, observer_record::Body},
 };
+use web_time::Instant;
 
 const TOPIC: &str = "/verlet/observer/can";
 const SCHEMA: &str = "verlet.v1.ObserverRecord";

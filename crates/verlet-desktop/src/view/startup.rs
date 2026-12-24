@@ -267,7 +267,7 @@ impl Desk {
                 match &self.download {
                     Download::Running { progress, .. } => {
                         cx.request_wakeup_at(
-                            cx.frame_time() + std::time::Duration::from_millis(100),
+                            cx.frame_time() + web_time::Duration::from_millis(100),
                         );
                         let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
                         row = row

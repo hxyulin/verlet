@@ -457,10 +457,8 @@ pub(super) fn open_release(cx: Ui<'_, '_>, label: &str, url: String) -> Element 
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_command_line_dialog() {
     use rxui::{TestUi, drawing::GraphicsContext};
-    use std::{
-        sync::Arc,
-        time::{Duration, Instant},
-    };
+    use std::sync::Arc;
+    use web_time::{Duration, Instant};
 
     let temp = tempfile::tempdir().unwrap();
     let plan = install::test_plan(temp.path());

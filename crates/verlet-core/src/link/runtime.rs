@@ -1,7 +1,7 @@
 //! A link on a worker thread of the [`Runtime`], shared by its clients.
 
 use std::thread;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use verlet_firmware::runtime::wire::{self, status};
 

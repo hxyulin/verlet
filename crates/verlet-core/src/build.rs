@@ -16,8 +16,8 @@ use std::{
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
 };
+use web_time::Duration;
 
 fn command(dir: &Path, program: &str) -> Command {
     // cargo run injects the host toolchain and an absolute path to its own Cargo.
@@ -479,7 +479,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let cancel = AtomicBool::new(false);
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         thread::scope(|s| {
             s.spawn(|| {
                 thread::sleep(Duration::from_millis(100));

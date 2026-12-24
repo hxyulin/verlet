@@ -8,11 +8,9 @@ use crate::{
     workspace::Active,
 };
 use crate::{derived::Alignment, snapshot as api};
-use std::{
-    collections::HashMap,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashMap;
 use verlet_core::{ScalarType, Type};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 struct CapturedWindow {
     data: crate::history::History,

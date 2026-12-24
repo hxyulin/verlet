@@ -48,6 +48,8 @@ serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
 uuid = { version = "1", features = ["v4"] }
+# The std clock on native targets. std panics on wasm32-unknown-unknown.
+web-time = "1"
 
 # Keep both revisions identical. Cargo ignores [patch] in downstream dependencies.
 probe-rs = { version = "=0.32.0", git = "https://github.com/hxyulin/probe-rs", rev = "7f433c5e7b06a7d3718a56bb7fc690bafc5405d3", default-features = false }

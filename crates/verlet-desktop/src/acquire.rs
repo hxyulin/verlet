@@ -889,11 +889,11 @@ mod tests {
     #[test]
     fn the_pump_hands_over_the_last_events_of_a_failed_stream() {
         use crate::reader::Pump;
-        use std::time::{Duration, Instant};
         use verlet_core::{
             Capability, Descriptor, MockHandlers, MockTarget, Operation, ScalarType, Signature,
             SourceError,
         };
+        use web_time::{Duration, Instant};
         let mut board = MockTarget::new("test".parse().unwrap());
         let id: verlet_core::CapabilityId = "signal".parse().unwrap();
         board

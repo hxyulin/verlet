@@ -5,12 +5,7 @@ use crate::{
     wire::Finish,
 };
 use prost::Message;
-use std::{
-    collections::HashMap,
-    num::NonZeroU64,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, num::NonZeroU64, path::Path};
 use verlet_can::{
     Body, BusErrorKind, BusEvent, BusInfo, CanId, Clock, ControllerState, Decoder, Description,
     ErrorLevel, Frame, FrameKind, FrameReceive, Frames, IdMask, MAX_DESCRIPTIONS, Mode, Stage,
@@ -19,6 +14,7 @@ use verlet_wire::pb::{
     CanBatch, CanDeclaration, CanDescription, CanDropped, CanEvent, CanEvents, CanFrame, CanIdMask,
     CanState, can_batch, can_event,
 };
+use web_time::{Duration, Instant};
 
 const SCHEMA: &str = "verlet.v1.CanBatch";
 const TOPIC: &str = "/verlet/can/";

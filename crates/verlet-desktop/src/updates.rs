@@ -5,11 +5,11 @@ use download::Progress;
 pub use download::{Package, Source};
 use semver::Version;
 use serde::Deserialize;
-use std::time::Duration;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
 };
+use web_time::Duration;
 
 #[derive(Default)]
 pub enum Download {

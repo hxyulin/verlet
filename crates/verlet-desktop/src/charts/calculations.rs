@@ -342,8 +342,8 @@ mod tests {
         charts::{ChartId, Definition, Edit, Input, Inputs, Side, Source},
         measure::{Metric, Stats},
     };
-    use std::time::{Duration, Instant};
     use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
+    use web_time::{Duration, Instant};
 
     use crate::derived::Run;
 

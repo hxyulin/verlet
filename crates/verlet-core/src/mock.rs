@@ -880,8 +880,8 @@ mod tests {
         use std::{
             sync::{Weak, mpsc},
             thread,
-            time::Duration,
         };
+        use web_time::Duration;
 
         let (tx, rx) = mpsc::channel();
         let worker = thread::spawn(move || {

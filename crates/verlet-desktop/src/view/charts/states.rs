@@ -15,10 +15,11 @@ use rxui::{
     TextAlign, TextOverflow, column, custom, icon_button, row, taffy::prelude::JustifyContent,
     virtual_list,
 };
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 use verlet_core::{ClockSource, Descriptor};
 use verlet_ui::history::Scalar;
 use verlet_ui::style::row_button;
+use web_time::Instant;
 
 const ROW: f32 = 24.;
 

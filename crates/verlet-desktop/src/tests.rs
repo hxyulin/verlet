@@ -1,7 +1,7 @@
 use super::*;
 use rxui::{TestUi, drawing::GraphicsContext};
-use std::time::{Duration, Instant};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
+use web_time::{Duration, Instant};
 
 pub(crate) fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
     ui.key(rxui::KeyEvent {

@@ -291,7 +291,7 @@ impl Desk {
                     remote.disconnect()?;
                 } else if let SessionId::Local(id) = old
                     && !runtime
-                        .detach_and_wait(id, std::time::Duration::from_secs(5))
+                        .detach_and_wait(id, web_time::Duration::from_secs(5))
                         .map_err(|e| e.to_string())?
                 {
                     return Err("Timed out waiting for the probe to close.".into());

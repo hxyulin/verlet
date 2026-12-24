@@ -1,6 +1,6 @@
 //! Stop a core, copy its state and let it run again.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use probe_rs_target::CoreType;
 

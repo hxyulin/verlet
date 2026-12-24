@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
-use std::time::Duration;
+use web_time::Duration;
 
 use verlet_firmware::runtime::frame::{self, Decoder, MAX_FRAME};
 use verlet_firmware::runtime::wire::{self, Reader, flags, ops, status};

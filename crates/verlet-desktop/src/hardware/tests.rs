@@ -6,8 +6,8 @@ use crate::{
     reader::Pump,
     tests::until,
 };
-use std::time::Duration;
 use verlet_core::{Value, WatchEvent, tree::ActionKey};
+use web_time::Duration;
 
 fn setup() -> Setup {
     let mut s = Setup {
@@ -812,7 +812,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         Some(ActionData::Value("motors".into()))
     ));
     assert!(access_action(&mut ui, "Fields", Action::Click, None));
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while ui.runtime().pending_tasks() > 0 {
         ui.runtime().poll_tasks();
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -1325,7 +1325,7 @@ fn rtt_attach(req: Request) -> Desk {
 }
 
 fn wait_console(desk: &mut Desk, done: impl Fn(&crate::console::Console) -> bool) {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     loop {
         desk.sync_console();
         let c = desk.active().console.as_ref().unwrap();
@@ -1623,7 +1623,7 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
         // Another client reads channel 1. The health monitor brings the news.
         let other = cli.open(attached.id).unwrap();
         assert_eq!(other.read_rtt(1, 0).unwrap().bytes, b"ok\n");
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let access = loop {
             let actions = desk.active().work.session.actions();
             let access = actions.rtt().unwrap().clone();
@@ -2052,7 +2052,7 @@ fn can_desk() -> Desk {
 }
 
 fn sync_can(desk: &mut Desk, running: bool) {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     loop {
         let can = &mut desk.active().can;
         can.sync(true);

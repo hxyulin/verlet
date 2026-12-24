@@ -1,7 +1,7 @@
 //! Passive diagnostics. Reading these counters never opens a memory port.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use super::{AttachMode, ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats, SwdSpeed};
 use crate::{CapabilityId, Session};

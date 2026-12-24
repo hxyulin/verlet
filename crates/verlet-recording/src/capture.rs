@@ -8,12 +8,12 @@ use std::{
     io::{BufWriter, Write},
     num::NonZeroU64,
     path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use verlet_core::diagnostic::{DIAGNOSTIC_CAPACITY, DiagnosticJournal};
 use verlet_core::{
     CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions, WriteJournal,
 };
+use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One subscription to acquire independently of any plots.
 #[derive(Clone, Debug)]

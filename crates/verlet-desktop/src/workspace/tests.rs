@@ -333,7 +333,7 @@ fn atomic_save_preserves_extensions_comments_and_external_changes() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_workspaces() {
     use rxui::{TestUi, drawing::GraphicsContext};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.verlet.toml");
     fs::write(&path, EXAMPLE).unwrap();
@@ -913,7 +913,7 @@ fn version_three_round_trips_hidden_inputs_and_inherited_matches_on_replay() {
     assert!(p.charts.document.missing.is_empty());
     let chart = &p.charts.list()[0];
     assert_eq!(chart.traces[0].pins.len(), 2);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while p.charts.prepare(|i| p.calculation(i, p.end)) {
         assert!(start.elapsed().as_secs() < 3);
         std::thread::yield_now();

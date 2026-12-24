@@ -8,10 +8,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
 };
 use verlet_core::can::{Batch, Event, Observer, Stats};
 use verlet_recording::{ObserverLog, ObserverWriter};
+use web_time::{Duration, Instant};
 
 const WINDOW: usize = 1024;
 

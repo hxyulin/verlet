@@ -15,9 +15,9 @@ use rxui::{
     WheelInput, choice, column, combobox_keyed, custom, icon_button, label, rgb8, row, segmented,
     text_input, tooltip,
 };
-use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor};
 use verlet_ui::style::row_button;
+use web_time::Instant;
 
 struct Pose {
     clock: Option<ClockSource>,

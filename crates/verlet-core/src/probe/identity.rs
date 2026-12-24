@@ -3,8 +3,8 @@ use super::{
     Error, FirmwareIdentity, FirmwareStatus, Health, Identity, Memory, Ram, Session, SourceError,
 };
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 use verlet_firmware::swd::wire;
+use web_time::{Duration, Instant};
 
 const PERIOD: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_millis(100);

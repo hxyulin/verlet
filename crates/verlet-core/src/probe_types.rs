@@ -4,13 +4,18 @@
 //! client of a session service names them. [`crate::probe`] exports them.
 
 use std::num::NonZeroU32;
-use std::time::Instant;
+use web_time::Instant;
 
 pub use crate::Identity;
 use crate::{Capability, CapabilityId, Error, MemoryRead, MemoryType, Unit};
 
 pub mod board;
 pub mod inspection;
+
+pub use crate::ConsoleChunk as RttChunk;
+
+/// Maximum number of distinct declarations retained until disconnect.
+pub const MAX_PROBE_SIGNALS: usize = 4096;
 
 /// A probe interface found during enumeration. This identifies no particular board.
 ///

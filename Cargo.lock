@@ -5465,6 +5465,7 @@ dependencies = [
  "verlet-can",
  "verlet-firmware",
  "verlet-trace",
+ "web-time",
 ]
 
 [[package]]
@@ -5517,6 +5518,7 @@ dependencies = [
  "verlet-inspect",
  "verlet-recording",
  "verlet-ui",
+ "web-time",
  "windows-registry",
  "windows-sys 0.61.2",
  "winresource",
@@ -5594,6 +5596,7 @@ dependencies = [
  "verlet-core",
  "verlet-trace",
  "verlet-wire",
+ "web-time",
 ]
 
 [[package]]

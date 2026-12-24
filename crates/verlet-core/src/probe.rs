@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use probe_rs::config::Registry;
 use probe_rs::probe::{DebugProbeError, DebugProbeSelector, Probe, WireProtocol, list::Lister};
@@ -41,7 +41,6 @@ mod rtt;
 pub(crate) use link::Link;
 use ram::Ram;
 pub(crate) use ram::{Batch, Block, MAX_SCATTER_WORDS};
-pub use rtt::RttChunk;
 pub(crate) use rtt::RttStreams;
 
 /// Word access through one open memory interface.
@@ -239,9 +238,6 @@ impl SwdSpeed {
         set(400).map_err(failed)
     }
 }
-
-/// Maximum number of distinct declarations retained until disconnect.
-pub const MAX_PROBE_SIGNALS: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeCatalog {

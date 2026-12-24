@@ -5,10 +5,8 @@ use crate::{
     model::{Index, Workspace},
 };
 use rxui::{AnchorHandle, AppContext, Context, Element, FocusHandle};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
+use web_time::{Duration, Instant};
 
 #[cfg(any(feature = "mock", test))]
 mod guide;

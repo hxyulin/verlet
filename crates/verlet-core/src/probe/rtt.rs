@@ -14,7 +14,7 @@ const TURN: usize = crate::RTT_MAX_DRAIN_BYTES;
 #[cfg(test)]
 const HISTORY: usize = crate::RTT_HISTORY_BYTES;
 
-pub use crate::ConsoleChunk as RttChunk;
+use super::RttChunk;
 
 impl ProbeMemory {
     /// Permit console reads to advance up-channel read offsets at this

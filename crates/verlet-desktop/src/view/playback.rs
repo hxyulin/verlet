@@ -14,8 +14,8 @@ use rxui::{
     ButtonVariant, ChoiceEvent, Element, Icon, IntoElement, Key, SliderEvent, TextChangeEvent,
     TextOverflow, choice, column, icon_button, label, segmented, slider, text_input,
 };
-use std::time::Instant;
 use verlet_ui::style::{compact_button, count, row_button};
+use web_time::Instant;
 
 fn seconds(us: u64) -> String {
     format!("{}.{:03}", us / 1_000_000, (us / 1000) % 1000)

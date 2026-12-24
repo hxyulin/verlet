@@ -6,15 +6,13 @@ use crate::{
     charts::{ChartId, Definition, Edit, Inputs, Page, Plan, Sampling, SignalId, Source},
     workspace::Active,
 };
-use std::{
-    collections::{BTreeMap, HashMap},
-    time::Instant,
-};
+use std::collections::{BTreeMap, HashMap};
 use verlet_core::{WatchOptions, tree::NodeRef};
 use verlet_inspect::{
     Applied, ChartEdit, Code, Command, Destination, Error, ShareId, Signal, Signals, Step,
     snapshot::{Time, ViewId},
 };
+use web_time::Instant;
 
 fn invalid(message: impl AsRef<str>) -> Error {
     Error::new(Code::InvalidRequest, message.as_ref())

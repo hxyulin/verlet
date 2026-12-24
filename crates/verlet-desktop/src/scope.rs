@@ -272,8 +272,8 @@ mod tests {
         acquire::{Anchor, Tail},
         tests::{demo_desk, until},
     };
-    use std::time::{Duration, Instant};
     use verlet_core::{ClockSource, Sample, Value, WatchEvent, WatchOptions};
+    use web_time::{Duration, Instant};
 
     const TARGET: ClockSource = ClockSource::Target;
 

@@ -6,12 +6,13 @@ use crate::{
     wire::Finish,
 };
 use prost::Message;
-use std::{fs::File, io::BufWriter, path::Path, time::Instant};
+use std::{fs::File, io::BufWriter, path::Path};
 use verlet_trace::{Event, Kind, TaskInfo, timeline::Reducer, timeline::Timeline};
 use verlet_wire::pb::{
     TraceBatch, TraceDeclaration, TraceEvent, TraceKind, TraceRecords, TraceTask as TaskRecord,
     trace_batch, trace_record,
 };
+use web_time::Instant;
 
 const SCHEMA: &str = "verlet.v1.TraceBatch";
 const TOPIC: &str = "/verlet/trace";

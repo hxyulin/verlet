@@ -4,7 +4,7 @@
 //! close, and on many chips it would release a halted core on close.
 
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use probe_rs::CoreType;
 use probe_rs::architecture::arm::{

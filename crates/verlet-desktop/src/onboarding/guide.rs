@@ -10,11 +10,9 @@ use crate::{
     view::Pointer,
 };
 use rxui::{Context, Entity, FocusHandle, Subscription};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 use verlet_core::Runtime;
+use web_time::{Duration, Instant};
 
 /// A run takes 1.5 s, and the first whole one ends within 3 s.
 const PATIENCE: Duration = Duration::from_secs(6);

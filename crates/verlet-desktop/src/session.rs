@@ -6,13 +6,13 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 use verlet_core::{
     self as core, Binding, Capability, CapabilityId, Selector, Value, WatchOptions,
     probe::{FirmwareIdentity, FirmwareStatus, Health, ProbeDiagnostics},
 };
 use verlet_daemon::{self as service, CheckedWrite, Error};
+use web_time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionId {

@@ -33,7 +33,6 @@ use rxui::{
     PointerInput, TextOverflow, WheelInput, column, icon, icon_button, row,
     taffy::prelude::JustifyContent,
 };
-use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor};
 pub(super) use verlet_ui::chart::span_label;
 use verlet_ui::{
@@ -44,6 +43,7 @@ use verlet_ui::{
     layout::view::{self as rows, Piece},
     plot::held,
 };
+use web_time::Instant;
 
 impl verlet_ui::drag::Host for Desk {
     fn trace_drag(&mut self) -> Option<&mut verlet_ui::drag::TraceDrag> {

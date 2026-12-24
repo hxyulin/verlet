@@ -327,7 +327,7 @@ fn native_browser_requests_only_what_a_control_asks_for() {
             .unwrap();
         for ms in [5, 30, 750] {
             ui.runtime()
-                .begin_frame(std::time::Duration::from_millis(ms));
+                .begin_frame(web_time::Duration::from_millis(ms));
             ui.render().unwrap();
         }
         assert_eq!(ui.element("tooltip").unwrap().is_some(), show, "{key}");

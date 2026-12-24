@@ -191,7 +191,7 @@ impl Desk {
 
     pub(crate) fn schedule_layout_save(&mut self, cx: &mut Context<'_, Self>) {
         self.layout_timer = Some(cx.spawn(
-            rxui::sleep(std::time::Duration::from_secs(10)),
+            rxui::sleep(web_time::Duration::from_secs(10)),
             |app, _, cx| {
                 app.remember_layout();
                 app.schedule_layout_save(cx);

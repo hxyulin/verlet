@@ -125,7 +125,7 @@ impl Desk {
 
     pub(super) fn guide_page(&self, cx: Ui<'_, '_>, guide: &Guide) -> Element {
         // Samples normally wake the desk. If they stop, this notices.
-        cx.request_wakeup_at(cx.frame_time() + std::time::Duration::from_secs(1));
+        cx.request_wakeup_at(cx.frame_time() + web_time::Duration::from_secs(1));
         let stalled = guide.stalled();
         let (title, hint) = words(guide);
         let step = match guide.task {

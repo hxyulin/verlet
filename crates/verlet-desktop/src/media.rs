@@ -16,7 +16,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
 };
 use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_recording::{Capture, Recording, Request, Stats};
@@ -26,6 +25,7 @@ use verlet_ui::{
     Snapshot,
     tracks::{Tracks, project},
 };
+use web_time::{Duration, Instant};
 
 pub struct Job {
     pub session: SessionId,
@@ -386,8 +386,8 @@ impl Desk {
 
     pub fn suggest_recording(&mut self, folder: Option<&Path>) -> String {
         let target = self.active().work.session.target().id.to_string();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         self.media.suggest(&target, now, |name| {

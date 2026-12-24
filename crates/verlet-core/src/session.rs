@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use web_time::Duration;
 
 #[cfg(test)]
 mod checked_tests;

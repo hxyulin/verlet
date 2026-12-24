@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Desk, history::History, plot::Window};
-use std::time::{Duration, Instant};
 use verlet_core::{MockTarget, Runtime, Selector, Session, Watch, demo::tuning_target};
+use web_time::{Duration, Instant};
 
 /// The six evidence fields at 100 Hz on the mock's manual clock.
 struct Rig {

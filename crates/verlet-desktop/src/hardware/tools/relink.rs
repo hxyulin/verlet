@@ -4,11 +4,9 @@
 use super::Desk;
 use super::reconnect::{Fresh, Reconnect};
 use crate::{SessionId, Tab};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
 use verlet_core::probe::{AttachMode, FirmwareStatus, Health};
+use web_time::{Duration, Instant};
 
 const DELAYS: [Duration; 5] = [
     Duration::from_secs(1),

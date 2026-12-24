@@ -11,10 +11,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, Thread},
-    time::{Duration, Instant},
 };
 use verlet_recording::TraceRecord;
 use verlet_ui::tasks::{Lanes, Live, Panel};
+use web_time::{Duration, Instant};
 
 /// Most records kept for the live timeline.
 pub const LIMIT: usize = 200_000;

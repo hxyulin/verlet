@@ -9,9 +9,9 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
 };
 use verlet_core::{Error, Receive, WatchEvent, probe::Health};
+use web_time::{Duration, Instant};
 
 pub use crate::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 

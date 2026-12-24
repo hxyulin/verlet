@@ -2,8 +2,8 @@
 //! A transport failure never causes a second submission.
 use super::{BootCheck, Identity, Memory, Ram};
 use crate::{CallError, CapabilityId, Error, Operation, Session, SourceError, Value};
-use std::time::{Duration, Instant};
 use verlet_firmware::swd::wire::*;
+use web_time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Port {

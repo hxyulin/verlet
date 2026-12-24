@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::diagnostic::Diagnostics;
 use crate::journal::Journal;
@@ -413,7 +413,7 @@ impl Shared {
     pub(crate) fn probe_sources(&self) -> Option<Vec<crate::probe::SampleStats>> {
         let mut state = self.lock();
         state.live.as_ref()?;
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         Some(
             state
                 .subscriptions

@@ -9,7 +9,7 @@ use std::sync::{
     mpsc,
 };
 use std::thread;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 fn id() -> CapabilityId {
     "motor.state".parse().unwrap()

@@ -5,7 +5,7 @@ use std::fs::{File, TryLockError};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use probe_rs::architecture::arm::{
     ArmDebugInterface, ArmError, FullyQualifiedApAddress, dp::DpAddress,

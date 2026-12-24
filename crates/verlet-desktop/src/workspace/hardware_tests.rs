@@ -8,14 +8,12 @@ use crate::{
     reader::Pump,
     tests::until,
 };
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+use std::fs;
 use verlet_core::{
     Runtime,
     probe::{AttachMode, SwdSpeed},
 };
+use web_time::{Duration, Instant};
 
 const EXAMPLE: &str = include_str!("../../../../docs/examples/gimbal.verlet.toml");
 const ELF: &[u8] = include_bytes!("../../../verlet-core/tests/fixtures/elf/app.elf");

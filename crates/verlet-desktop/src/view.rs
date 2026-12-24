@@ -247,7 +247,7 @@ fn state_cell(r: &Row, connected: bool) -> Element {
 
 fn probe_diagnostics(cx: Ui<'_, '_>, stats: verlet_core::probe::ProbeDiagnostics) -> Element {
     use verlet_core::probe::SwdSpeed;
-    cx.request_wakeup_at(cx.frame_time() + std::time::Duration::from_secs(1));
+    cx.request_wakeup_at(cx.frame_time() + web_time::Duration::from_secs(1));
     let request = match stats.requested {
         SwdSpeed::Auto => "auto".to_string(),
         SwdSpeed::Khz(n) => format!("{n} kHz"),

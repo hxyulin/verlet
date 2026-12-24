@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 #[cfg(any(test, feature = "probe-rs", feature = "link"))]
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::mock::{MockDriver, MockSnapshot};
 use crate::owner::Producer;

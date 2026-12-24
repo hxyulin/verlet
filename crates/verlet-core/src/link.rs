@@ -23,9 +23,15 @@
 //! [`Runtime::attach_link`]: crate::Runtime::attach_link
 
 mod client;
+mod port;
 mod runtime;
 #[cfg(feature = "serial")]
 pub mod serial;
+/// What a client checks before it asks a service to open a port.
+#[cfg(not(feature = "serial"))]
+pub mod serial {
+    pub use super::port::*;
+}
 mod session;
 
 pub use client::{

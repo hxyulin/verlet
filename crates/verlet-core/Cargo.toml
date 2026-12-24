@@ -29,6 +29,7 @@ probe-rs-batch = ["probe-rs"]
 command-group = { version = "5", optional = true }
 
 [dependencies]
+web-time.workspace = true
 defmt-decoder = { version = "1.2", optional = true }
 verlet-can = { workspace = true, optional = true }
 verlet-firmware = { workspace = true, optional = true }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use super::{AcquisitionPass, disconnected};
 use super::{Active, Claim, Live, SessionOwner, SessionState, Shared, SubscriptionId};

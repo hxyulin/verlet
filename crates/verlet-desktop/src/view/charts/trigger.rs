@@ -261,10 +261,8 @@ mod tests {
         tests::{demo_desk, until},
     };
     use rxui::{TestUi, TextInputEvent::Insert, drawing::GraphicsContext};
-    use std::{
-        sync::Arc,
-        time::{Duration, Instant},
-    };
+    use std::sync::Arc;
+    use web_time::{Duration, Instant};
 
     fn refresh(ui: &mut TestUi<Desk>) {
         let root = ui.entity().clone();

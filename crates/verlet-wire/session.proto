@@ -104,7 +104,19 @@ message Attach {
     Serial serial_console = 7;
     // Distinct target so older daemons cannot attach another mock instead.
     MockProfile mock_profile = 8;
+    // Distinct target so older daemons cannot attach read-only signals instead.
+    RamEdit ram_edit = 9;
   }
+}
+
+// Every signal is a parameter that a client writes straight to RAM. The
+// firmware does not check these writes. Only a private attachment can have
+// them, and no later request adds one.
+message RamEdit {
+  // Declares plain or identified signals. Each is one scalar at a fixed address.
+  Swd swd = 1;
+  // An RTT control block, as in RttProbe.
+  optional uint64 rtt = 2;
 }
 
 // A serial port of the daemon host with a firmware runtime behind it. The

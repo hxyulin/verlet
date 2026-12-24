@@ -1,7 +1,9 @@
 //! Conversions that need the probe driver or an open session. The others are
 //! in [`verlet_client::convert`].
 
-use verlet_core::probe::{AttachMode, ProbeLayout, ProbeMemory, ProbeSelector, SwdSpeed};
+use verlet_core::probe::{
+    AttachMode, ProbeEntry, ProbeLayout, ProbeMemory, ProbeSelector, SwdSpeed,
+};
 
 pub use verlet_client::convert::*;
 
@@ -15,8 +17,9 @@ pub struct Probe {
     pub mode: AttachMode,
 }
 
-/// Rebuild the layout from declarations. This opens no device.
-pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
+/// Rebuild the layout from declarations. This opens no device. `edit` makes
+/// every signal a parameter that clients write straight to RAM.
+pub fn probe(swd: pb::Swd, rtt: Option<u64>, edit: bool) -> Result<Probe, Error> {
     let can = parse_can(swd.can.unwrap_or_default())?;
     let mut memory = ProbeMemory::new(&swd.chip)?;
     if let Some(address) = rtt {
@@ -30,7 +33,12 @@ pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
         && can.is_empty()
         && swd.identified.as_ref().is_none_or(|v| v.signals.is_empty());
     memory = memory.with_can(can);
-    let layout = if idle {
+    let layout = if edit {
+        if !swd.sdk.is_empty() {
+            return Err(Error::invalid("cannot combine SDK and RAM edits"));
+        }
+        memory.layout_entries(target, entries(swd.signals, swd.identified, true)?)?
+    } else if idle {
         let identity = swd
             .identified
             .map(|v| parse_identity(v.identity.ok_or_else(Error::malformed)?))
@@ -39,7 +47,7 @@ pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
             .idle_layout(target, identity)?
             .with_stm32(parse_stm32(swd.stm32))
     } else if swd.sdk.is_empty() && manual {
-        memory.layout_entries(target, entries(swd.signals, swd.identified)?)?
+        memory.layout_entries(target, entries(swd.signals, swd.identified, false)?)?
     } else {
         if manual {
             return Err(Error::invalid("cannot combine SDK and manual declarations"));
@@ -65,8 +73,8 @@ pub fn probe(swd: pb::Swd, rtt: Option<u64>) -> Result<Probe, Error> {
 pub fn entries(
     plain: Vec<pb::MemorySignal>,
     verified: Option<pb::IdentifiedSignals>,
-) -> Result<Vec<verlet_core::probe::ProbeEntry>, Error> {
-    use verlet_core::probe::ProbeEntry;
+    edit: bool,
+) -> Result<Vec<ProbeEntry>, Error> {
     let (reads, identity) = match verified {
         Some(v) if plain.is_empty() => (
             v.signals,
@@ -77,7 +85,14 @@ pub fn entries(
     };
     Ok(parse_signals(reads)?
         .into_iter()
-        .map(|signal| ProbeEntry::from(signal).with_identity(identity))
+        .map(|signal| {
+            let entry = if edit {
+                signal.into_debug_parameter()
+            } else {
+                ProbeEntry::from(signal)
+            };
+            entry.with_identity(identity)
+        })
         .collect())
 }
 

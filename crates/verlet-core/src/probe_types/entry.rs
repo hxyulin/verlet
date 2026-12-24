@@ -140,6 +140,20 @@ impl ProbeEntry {
     /// Recover a plain RAM declaration for a service connection. SDK routes
     /// and debugger writes must never be silently converted to memory reads.
     pub fn memory_signal(&self) -> Option<(MemorySignal, Option<Identity>)> {
+        self.declared_as(ProbeEntry::from)
+    }
+
+    /// Recover the declaration of a direct RAM edit, made with
+    /// [`MemorySignal::into_debug_parameter`].
+    pub fn ram_edit(&self) -> Option<(MemorySignal, Option<Identity>)> {
+        self.declared_as(MemorySignal::into_debug_parameter)
+    }
+
+    /// The signal that `declare` turns into this very entry.
+    fn declared_as(
+        &self,
+        declare: fn(MemorySignal) -> Self,
+    ) -> Option<(MemorySignal, Option<Identity>)> {
         let signal = MemorySignal {
             id: self.capability.id.clone(),
             read: self.read.clone(),
@@ -151,7 +165,7 @@ impl ProbeEntry {
                 .clone(),
             max_rate_hz: self.max_rate_hz,
         };
-        (Self::from(signal.clone()).with_identity(self.identity) == *self)
+        (declare(signal.clone()).with_identity(self.identity) == *self)
             .then_some((signal, self.identity))
     }
 

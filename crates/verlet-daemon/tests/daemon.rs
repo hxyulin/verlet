@@ -18,8 +18,8 @@ use verlet_core::{
 };
 use verlet_daemon::pb;
 use verlet_daemon::{
-    Access, Attach, BUILD, Client, Endpoint, Limits, PROTOCOL, Server, SessionId, Stop, Swd, Token,
-    serve,
+    Access, Attach, BUILD, CheckedWrite, Client, Endpoint, Limits, PROTOCOL, Server, SessionId,
+    Stop, Swd, Token, serve,
 };
 
 #[path = "daemon/board.rs"]
@@ -1147,6 +1147,67 @@ fn probe_catalog_additions_are_atomic_and_keep_old_cursors() {
         watch.recv_timeout(WAIT).unwrap(),
         Receive::Event(_)
     ));
+}
+
+#[test]
+fn only_a_private_attachment_can_edit_declared_ram() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let gain = MemorySignal {
+        id: id("drive.gain"),
+        read: MemoryRead::at(0x2400_0000, MemoryType::F32),
+        unit: None,
+        max_rate_hz: Some(100),
+    };
+    let edit = |signals: Vec<MemorySignal>| {
+        let Attach::Swd(swd) = swd("1209:4853:daemon-edit", "STM32H723VG") else {
+            unreachable!()
+        };
+        Attach::RamEdit(Swd { signals, ..swd }, None)
+    };
+    for keep in [false, true] {
+        let shared = client.attach(edit(vec![gain.clone()]), Access::User, keep);
+        assert_eq!(code(shared), "invalid_request");
+    }
+    let mut flash = gain.clone();
+    flash.read = MemoryRead::at(0x0800_0000, MemoryType::F32);
+    let mut pointer = gain.clone();
+    pointer.read = pointer.read.dereference(0);
+    for bad in [vec![], vec![flash], vec![pointer]] {
+        assert!(client.attach(edit(bad), Access::Private, false).is_err());
+    }
+    assert!(client.sessions().unwrap().is_empty());
+
+    let attached = client
+        .attach(edit(vec![gain.clone()]), Access::Private, false)
+        .unwrap();
+    let session = client.open(attached.id).unwrap();
+    let before = session.read_parameter(&gain.id).unwrap();
+    assert_eq!(before.value(), &Value::F32(0.));
+    let written = session.write_parameter_if(&before, Value::F32(1.5), None);
+    let CheckedWrite::Applied { readback } = written.unwrap() else {
+        panic!("expected a write")
+    };
+    assert_eq!(readback.unwrap(), Value::F32(1.5));
+    let value = |s: &verlet_daemon::Session, id| s.read(id).unwrap().reading().value.clone();
+    assert_eq!(value(&session, &gain.id), Value::F32(1.5));
+
+    // A handle can add reads, never another edit.
+    let trusted = host.client();
+    let other = trusted.open_with(attached.id, attached.token).unwrap();
+    let extra = MemorySignal {
+        id: id("drive.limit"),
+        read: MemoryRead::at(0x2400_0008, MemoryType::F32),
+        ..gain
+    };
+    other
+        .add_probe_signals(std::slice::from_ref(&extra))
+        .unwrap();
+    let latest = trusted.open(attached.id).unwrap();
+    let write = latest.write_checked(&extra.id, &Value::F32(0.), Value::F32(2.));
+    assert_eq!(code(write), "unsupported_operation");
+    assert_eq!(value(&latest, &extra.id), Value::F32(0.));
 }
 
 #[test]

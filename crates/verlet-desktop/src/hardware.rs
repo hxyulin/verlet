@@ -383,8 +383,8 @@ impl Setup {
     }
 
     fn request(&self, mut action: Action) -> Result<Request, String> {
-        if self.service && matches!(action, Action::EditRam) {
-            return Err("Direct RAM editing requires a local connection".into());
+        if self.service && self.session.is_some() && matches!(action, Action::EditRam) {
+            return Err("A service session takes RAM edits only when it connects".into());
         }
         let rtt = self.console_address()?;
         let mut items = Vec::new();
@@ -586,15 +586,32 @@ impl Pending {
     }
 }
 
-fn memory<'a>(
-    entries: impl IntoIterator<Item = &'a ProbeEntry>,
-) -> Result<(Vec<MemorySignal>, Option<verlet_core::Identity>), String> {
+type Signals = (Vec<MemorySignal>, Option<verlet_core::Identity>);
+
+fn memory<'a>(entries: impl IntoIterator<Item = &'a ProbeEntry>) -> Result<Signals, String> {
+    one_build(entries.into_iter().map(|entry| {
+        entry
+            .memory_signal()
+            .ok_or("A service session takes RAM edits only when it connects")
+    }))
+}
+
+/// `None` unless every entry is a RAM edit.
+fn ram_edits(entries: &[&ProbeEntry]) -> Result<Option<Signals>, String> {
+    let edits: Option<Vec<_>> = entries.iter().map(|entry| entry.ram_edit()).collect();
+    match edits {
+        Some(edits) if !edits.is_empty() => one_build(edits.into_iter().map(Ok)).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn one_build(
+    entries: impl Iterator<Item = Result<(MemorySignal, Option<verlet_core::Identity>), &'static str>>,
+) -> Result<Signals, String> {
     let mut expected = None;
     let mut signals = Vec::new();
     for entry in entries {
-        let (signal, identity) = entry
-            .memory_signal()
-            .ok_or("Direct RAM editing requires a local connection")?;
+        let (signal, identity) = entry?;
         if let Some(id) = identity
             && expected.replace(id).is_some_and(|old| old != id)
         {
@@ -679,6 +696,7 @@ impl Board {
         sdk: bool,
     ) -> Result<Pending, String> {
         use verlet_client::{Access, Attach};
+        let entries: Vec<_> = entries.into_iter().collect();
         let target = if sdk {
             let signals = self
                 .image
@@ -693,6 +711,8 @@ impl Board {
                 ..self.swd(signals)?
             };
             Attach::Sdk(swd, self.stm32())
+        } else if let Some((signals, identity)) = ram_edits(&entries)? {
+            Attach::RamEdit(self.swd(signals)?, identity)
         } else {
             let (signals, mut identity) = memory(entries)?;
             if signals.is_empty() {

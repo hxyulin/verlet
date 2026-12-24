@@ -598,6 +598,7 @@ impl Client {
             _ => None,
         };
         let profile = matches!(target, Attach::MockProfile(_));
+        let edit = matches!(target, Attach::RamEdit(..));
         let target = match target {
             Attach::MockProfile(toml) => pb::attach::Target::MockProfile(pb::MockProfile { toml }),
             Attach::Tuning => pb::attach::Target::Mock(pb::Mock {
@@ -613,6 +614,17 @@ impl Client {
                 let mut wire = convert::swd(&s, vec![], vec![]);
                 wire.identified = Some(convert::identified(&s.signals, id));
                 pb::attach::Target::Swd(wire)
+            }
+            Attach::RamEdit(s, id) => {
+                let mut wire = convert::swd(&s, vec![], vec![]);
+                match id {
+                    Some(id) => wire.identified = Some(convert::identified(&s.signals, id)),
+                    None => wire.signals = convert::signals(&s.signals),
+                }
+                pb::attach::Target::RamEdit(pb::RamEdit {
+                    swd: Some(wire),
+                    rtt,
+                })
             }
             Attach::Sdk(s, stm32) => {
                 let mut wire = convert::swd(&s, vec![], convert::sdk_signals(&s.signals));
@@ -635,7 +647,7 @@ impl Client {
                 }
             }
         };
-        let target = if let Some(address) = rtt {
+        let target = if let Some(address) = rtt.filter(|_| !edit) {
             let pb::attach::Target::Swd(swd) = target else {
                 return Err(Error::invalid("RTT requires an SWD probe"));
             };
@@ -652,6 +664,12 @@ impl Client {
             target: Some(target),
         };
         let reply = match self.inner.call(request::Body::Attach(attach)) {
+            Err(e) if edit && e.code() == "invalid_request" && e.message() == "missing target" => {
+                return Err(Error::new(
+                    "unsupported_target",
+                    "the running daemon lacks RAM edits. Stop it and retry",
+                ));
+            }
             Err(e)
                 if rtt.is_some()
                     && e.code() == "invalid_request"

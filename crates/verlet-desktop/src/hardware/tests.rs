@@ -1220,6 +1220,31 @@ fn sdk_watches_keep_storage_and_paths_through_workspace_and_recording() {
 }
 
 #[test]
+fn a_service_probe_edits_the_ram_it_connected_for() {
+    crate::tests::service::with_service(|_, desktop| {
+        let mut s = Setup {
+            chip: "STM32H723VG".into(),
+            address: "0x24000000".into(),
+            name: "bench.gain".into(),
+            service: true,
+            ..Setup::default()
+        };
+        s.refresh(vec!["1234:5678:service-ram".parse().unwrap()]);
+        let req = s.request(Action::EditRam).unwrap();
+        let pending = req
+            .board
+            .attach_with(desktop, &req.signals(), false)
+            .unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, req).unwrap();
+        let info = &desk.active().parameters.rows[0].spec.info;
+        assert_eq!(info.write_binding.as_deref(), Some("debug-ram"));
+        assert!(info.read_only.is_none());
+    });
+}
+
+#[test]
 fn private_service_probe_adds_reads_and_detaches_on_last_close() {
     crate::tests::service::with_service(|cli, desktop| {
         let mut s = setup();

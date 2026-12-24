@@ -400,10 +400,17 @@ impl Shared {
                 "unsupported_target",
                 "this daemon was built without mock targets",
             )),
-            pb::attach::Target::Swd(swd) => self.probe(swd, None),
+            pb::attach::Target::Swd(swd) => self.probe(swd, None, false),
             pb::attach::Target::Rtt(rtt) => self.probe(
                 rtt.swd.ok_or_else(|| Error::invalid("missing RTT probe"))?,
                 Some(rtt.address),
+                false,
+            ),
+            pb::attach::Target::RamEdit(ram) => self.probe(
+                ram.swd
+                    .ok_or_else(|| Error::invalid("missing probe of a RAM edit"))?,
+                ram.rtt,
+                true,
             ),
             pb::attach::Target::SerialConsole(serial) => {
                 let target = convert::serial(&serial)?;
@@ -437,8 +444,13 @@ impl Shared {
         }
     }
 
-    fn probe(&self, swd: pb::Swd, rtt: Option<u64>) -> Result<verlet_core::SessionId, Error> {
-        let p = convert::probe(swd, rtt)?;
+    fn probe(
+        &self,
+        swd: pb::Swd,
+        rtt: Option<u64>,
+        edit: bool,
+    ) -> Result<verlet_core::SessionId, Error> {
+        let p = convert::probe(swd, rtt, edit)?;
         #[cfg(feature = "mock")]
         if let Some(words) = self.fake_probes.lock().expect("fake probe image").clone() {
             return Ok(self.runtime.attach_mock_probe(
@@ -866,7 +878,7 @@ impl Conn {
                 let id = session
                     .id()
                     .ok_or_else(|| Error::invalid("expected a managed session"))?;
-                let entries = convert::entries(a.signals, a.identified)?;
+                let entries = convert::entries(a.signals, a.identified, false)?;
                 self.shared.runtime.add_probe_entries(id, entries)?;
                 Ok(reply::Body::Done(pb::Done {}))
             }),
@@ -1053,6 +1065,10 @@ impl Conn {
         let target = attach
             .target
             .ok_or_else(|| Error::invalid("missing target"))?;
+        // A user session would hand these writes to every process of the user.
+        if access != Access::Private && matches!(target, pb::attach::Target::RamEdit(_)) {
+            return Err(Error::invalid("RAM edits require private access"));
+        }
         {
             let mut state = self.shared.lock();
             if state.stopped {

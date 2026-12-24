@@ -75,9 +75,11 @@ access level on each attachment.
   [desktop IPC](desktop-ipc.md#share-the-desktop).
 - Publishing a desktop session with `user` access is a new, separate and
   explicit action. It is not part of the first slices.
-- Clients still cannot write raw memory. A daemon client that attaches a
-  probe can declare memory reads, as the CLI can today. Writes go only
+- A client that attaches a probe declares its memory reads. Writes go only
   through a declared write handler.
+- A `RamEdit` attachment declares scalars that its clients write straight to
+  RAM. It must be private. No request adds such a write to an open session. An
+  older daemon refuses this target.
 
 On Unix, both ends reuse the inspection checks for directory ownership,
 mode 0700 and peer UID. Windows uses the inspection pipe's logon SID

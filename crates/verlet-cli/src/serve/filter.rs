@@ -83,6 +83,8 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
         None
         | Some(
             B::Sessions(_)
+            | B::ListProbes(_)
+            | B::ListSerialPorts(_)
             | B::Attach(_)
             | B::Detach(_)
             | B::LinkedRecording(_)
@@ -270,6 +272,8 @@ mod tests {
         };
         for body in [
             B::Sessions(pb::Sessions {}),
+            B::ListProbes(pb::ListProbes {}),
+            B::ListSerialPorts(pb::ListSerialPorts {}),
             B::Attach(pb::Attach::default()),
             B::Detach(pb::Detach {
                 session: Some(pinned()),

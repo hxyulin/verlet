@@ -11,6 +11,8 @@ use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use verlet_client::{MAX_HANDLES, MAX_RESOURCES, MAX_WATCHES};
+use verlet_core::link::serial;
+use verlet_core::probe::ProbeSelector;
 use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
@@ -34,6 +36,10 @@ const DRAIN_PAUSE: Duration = Duration::from_millis(4);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a detach waits for the worker to let go of its probe or port.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The one probe that a server with simulated probes lists.
+#[cfg(feature = "mock")]
+const FAKE_PROBE: &str = "0000:0000:simulated";
 
 /// Bounds of one daemon instance.
 #[derive(Debug, Clone)]
@@ -168,7 +174,8 @@ impl Server {
         self.shared.register(core, access, true, None, || true)
     }
 
-    /// Serve SWD attachments from probe-rs's simulated core. No USB is opened.
+    /// Serve SWD attachments from probe-rs's simulated core, and list one
+    /// simulated probe. No USB is opened.
     #[cfg(feature = "mock")]
     pub fn use_fake_probes(&self) {
         self.use_fake_probes_with_ram(Vec::new());
@@ -414,6 +421,23 @@ impl Shared {
         }
     }
 
+    fn probes(&self) -> pb::ProbeList {
+        #[cfg(feature = "mock")]
+        if self.fake_probes.lock().expect("fake probe image").is_some() {
+            return pb::ProbeList {
+                probes: vec![pb::Probe {
+                    selector: FAKE_PROBE.into(),
+                }],
+            };
+        }
+        let probes = ProbeSelector::list().into_iter().map(|p| pb::Probe {
+            selector: p.to_string(),
+        });
+        pb::ProbeList {
+            probes: probes.collect(),
+        }
+    }
+
     fn probe(&self, swd: pb::Swd, rtt: Option<u64>) -> Result<verlet_core::SessionId, Error> {
         let p = convert::probe(swd, rtt)?;
         #[cfg(feature = "mock")]
@@ -429,6 +453,20 @@ impl Shared {
             .runtime
             .attach_probe(p.layout, p.selector, p.speed, p.mode)?)
     }
+}
+
+fn serial_ports() -> Result<pb::SerialPortList, Error> {
+    let ports = serial::list().map_err(|e| Error::new(e.code(), e.to_string()))?;
+    Ok(pb::SerialPortList {
+        ports: ports
+            .into_iter()
+            .map(|p| pb::SerialPort {
+                path: p.path,
+                product: p.product,
+                serial_number: p.serial_number,
+            })
+            .collect(),
+    })
 }
 
 fn unknown(id: SessionId) -> Error {
@@ -744,6 +782,8 @@ impl Conn {
                 return;
             }
             B::Sessions(_) => self.sessions().map(reply::Body::Sessions),
+            B::ListProbes(_) => Ok(reply::Body::Probes(self.shared.probes())),
+            B::ListSerialPorts(_) => serial_ports().map(reply::Body::SerialPorts),
             B::Attach(a) => self.attach(a).map(reply::Body::Attached),
             B::Detach(d) => self.detach(d).map(|()| reply::Body::Done(pb::Done {})),
             B::Open(o) => self.open(o).map(reply::Body::Opened),

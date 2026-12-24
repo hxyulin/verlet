@@ -615,6 +615,26 @@ fn swd(probe: &str, chip: &str) -> Attach {
 }
 
 #[test]
+fn a_client_lists_devices_and_attaches_a_listed_probe() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let probes = client.probes().unwrap();
+    assert_eq!(probes.len(), 1);
+    let target = swd(&probes[0].to_string(), "STM32H723VG");
+    let attached = client.attach(target, Access::User, false).unwrap();
+    // A probe in use stays listed, and listing leaves its session alone.
+    assert_eq!(host.client().probes().unwrap(), probes);
+    assert!(client.open(attached.id).is_ok());
+
+    // This asks the operating system and opens no port.
+    assert_eq!(
+        client.serial_ports().unwrap(),
+        verlet_core::link::serial::list().unwrap()
+    );
+}
+
+#[test]
 fn an_swd_attachment_sends_declarations_and_shares_one_probe() {
     let host = Host::new(Limits::default());
     host.server.use_fake_probes();

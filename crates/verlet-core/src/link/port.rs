@@ -13,6 +13,17 @@ pub const MAX_BAUD: u32 = 12_000_000;
 /// Longest port name `open` accepts, in bytes.
 pub const MAX_PATH: usize = 1024;
 
+/// A serial port that the operating system lists. Another process may hold it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortInfo {
+    /// The name that opens the port, such as `/dev/ttyUSB0` or `COM3`.
+    pub path: String,
+    /// The product name of the USB device behind the port.
+    pub product: Option<String>,
+    /// The serial number of the USB device behind the port.
+    pub serial_number: Option<String>,
+}
+
 /// Why a serial port did not open. Nothing stays open after a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortError {

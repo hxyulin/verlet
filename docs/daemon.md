@@ -171,6 +171,13 @@ error that the daemon saw, because the core error type has no public
 constructor. Keep I/O behind one small byte-frame transport so a WebSocket
 can replace the socket.
 
+`Client::probes` and `Client::serial_ports` list what is connected to the
+daemon's host, for a client on another machine or without device access. A
+listed name is what an attachment takes. Listing opens no probe and no port, so
+a listed device can be in use. A serial port also carries the product name and
+serial number of its USB device. macOS ports appear once, as `/dev/cu.*`. The
+browser gateway rejects both requests.
+
 For serial runtime sessions, `Session::status()?.link` returns the device limits,
 reported identity and host and device counters. Reading the cached status
 sends no traffic to the board. See the [serial commands](guide.md#connect-over-serial).

@@ -7,7 +7,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use prost::Message as _;
 use tokio::sync::{mpsc, oneshot};
-use verlet_core::probe::MemorySignal;
+use verlet_core::link::serial::PortInfo;
+use verlet_core::probe::{MemorySignal, ProbeSelector};
 use verlet_core::{
     Acquisition, Binding, Capability, CapabilityId, ClockSource, Descriptor, GapReason, Operation,
     Reading, Receive, Selector, Source, Value, WatchEvent, WatchOptions,
@@ -472,6 +473,60 @@ impl Client {
                 })
             })
             .collect()
+    }
+
+    /// The debug probes connected to the service's host. Opens none of them, so
+    /// a listed probe can be in use.
+    ///
+    /// # Errors
+    /// Reports a closed connection. An older service answers `unsupported_request`.
+    pub fn probes(&self) -> Result<Vec<ProbeSelector>, Error> {
+        wait(self.probes_async())
+    }
+
+    /// As [`Self::probes`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn probes_async(&self) -> Result<Vec<ProbeSelector>, Error> {
+        let body = request::Body::ListProbes(pb::ListProbes {});
+        let reply::Body::Probes(list) = self.inner.call_async(body).await? else {
+            return Err(Error::malformed());
+        };
+        list.probes
+            .into_iter()
+            .map(|p| p.selector.parse().map_err(|_| Error::malformed()))
+            .collect()
+    }
+
+    /// The serial ports of the service's host. Opens none of them, so a listed
+    /// port can be in use.
+    ///
+    /// # Errors
+    /// Reports a closed connection or a failed query. An older service answers
+    /// `unsupported_request`.
+    pub fn serial_ports(&self) -> Result<Vec<PortInfo>, Error> {
+        wait(self.serial_ports_async())
+    }
+
+    /// As [`Self::serial_ports`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn serial_ports_async(&self) -> Result<Vec<PortInfo>, Error> {
+        let body = request::Body::ListSerialPorts(pb::ListSerialPorts {});
+        let reply::Body::SerialPorts(list) = self.inner.call_async(body).await? else {
+            return Err(Error::malformed());
+        };
+        Ok(list
+            .ports
+            .into_iter()
+            .map(|p| PortInfo {
+                path: p.path,
+                product: p.product,
+                serial_number: p.serial_number,
+            })
+            .collect())
     }
 
     /// Open a device and publish its session. This connection becomes the

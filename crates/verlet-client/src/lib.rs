@@ -5,7 +5,11 @@
 //! sends [`hello`], passes the answer to [`connect`] and then drives the
 //! [`Link`]. The crate builds for `wasm32-unknown-unknown`, opens no sockets and
 //! starts no threads.
+//!
+//! Each call has an `_async` form. The form without the suffix waits on the
+//! calling thread, so it is absent from wasm32 builds.
 
+#[cfg(not(target_family = "wasm"))]
 mod call;
 mod client;
 /// Conversions between core types and session messages, for both ends.
@@ -16,6 +20,8 @@ mod session;
 
 use std::{fmt, str::FromStr};
 
+#[cfg(not(target_family = "wasm"))]
+pub use call::wait;
 #[cfg(feature = "probe-rs")]
 pub use client::board::LiveBoard;
 pub use client::operations::{ParameterSnapshot, Trace, WriteJournal, WritePermit};

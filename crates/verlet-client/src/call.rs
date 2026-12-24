@@ -16,7 +16,7 @@ impl Wake for Unpark {
 
 /// Runs a call to its end on this thread. A browser has no thread to park, so
 /// code for wasm32 awaits the `_async` form.
-pub(crate) fn wait<T>(call: impl Future<Output = T>) -> T {
+pub fn wait<T>(call: impl Future<Output = T>) -> T {
     let mut call = pin!(call);
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut context = Context::from_waker(&waker);

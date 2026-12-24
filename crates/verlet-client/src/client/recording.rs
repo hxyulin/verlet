@@ -6,6 +6,8 @@ use verlet_wire as wire;
 
 use super::Session;
 use super::{pb, reply, request};
+#[cfg(not(target_family = "wasm"))]
+use crate::call::wait;
 use crate::{Error, RecordingJob, Uuid};
 
 impl Session {
@@ -16,7 +18,21 @@ impl Session {
     /// # Errors
     /// Returns session, stream validation, file creation or service errors.
     /// On connection loss, list the session's jobs before retrying.
+    #[cfg(not(target_family = "wasm"))]
     pub fn start_recording(
+        &self,
+        file: impl AsRef<Path>,
+        requests: impl IntoIterator<Item = Request>,
+        count: Option<NonZeroU64>,
+    ) -> Result<RecordingJob, Error> {
+        wait(self.start_recording_async(file, requests, count))
+    }
+
+    /// As [`Self::start_recording`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn start_recording_async(
         &self,
         file: impl AsRef<Path>,
         requests: impl IntoIterator<Item = Request>,
@@ -28,13 +44,27 @@ impl Session {
             count,
             request::Body::StartRecording,
         )
+        .await
     }
 
     /// Start a capture that also stops if this connection disappears.
     ///
     /// # Errors
     /// Reports the same failures as [Self::start_recording].
+    #[cfg(not(target_family = "wasm"))]
     pub fn record_connected(
+        &self,
+        file: impl AsRef<Path>,
+        requests: impl IntoIterator<Item = Request>,
+    ) -> Result<RecordingJob, Error> {
+        wait(self.record_connected_async(file, requests))
+    }
+
+    /// As [`Self::record_connected`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn record_connected_async(
         &self,
         file: impl AsRef<Path>,
         requests: impl IntoIterator<Item = Request>,
@@ -45,16 +75,19 @@ impl Session {
             None,
             request::Body::LinkedRecording,
         )
+        .await
     }
 
-    fn record(
+    async fn record(
         &self,
         file: &Path,
         requests: impl IntoIterator<Item = Request>,
         count: Option<NonZeroU64>,
         wrap: fn(pb::StartRecording) -> request::Body,
     ) -> Result<RecordingJob, Error> {
-        let file = std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
+        // A browser has no working directory. Its paths name the service's host.
+        #[cfg(not(target_family = "wasm"))]
+        let file = &std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
         let file = file
             .to_str()
             .ok_or_else(|| Error::invalid("recording path must be UTF-8"))?;
@@ -75,23 +108,41 @@ impl Session {
             streams,
             count: count.map(NonZeroU64::get),
         };
-        self.recording_request(wrap(start))
+        self.recording_request(wrap(start)).await
     }
 
     /// List this session's writers and retained results in start order.
     ///
     /// # Errors
     /// Returns a session or service error.
+    #[cfg(not(target_family = "wasm"))]
     pub fn recordings(&self) -> Result<Vec<RecordingJob>, Error> {
-        self.get_recordings(None)
+        wait(self.recordings_async())
+    }
+
+    /// As [`Self::recordings`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn recordings_async(&self) -> Result<Vec<RecordingJob>, Error> {
+        self.get_recordings(None).await
     }
 
     /// Query one active or recently completed recording.
     ///
     /// # Errors
     /// Returns `unknown_recording` for absent job IDs, or a service error.
+    #[cfg(not(target_family = "wasm"))]
     pub fn recording(&self, id: Uuid) -> Result<RecordingJob, Error> {
-        let mut jobs = self.get_recordings(Some(id))?;
+        wait(self.recording_async(id))
+    }
+
+    /// As [`Self::recording`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn recording_async(&self, id: Uuid) -> Result<RecordingJob, Error> {
+        let mut jobs = self.get_recordings(Some(id)).await?;
         match jobs.pop() {
             Some(job) if jobs.is_empty() && job.id == id => Ok(job),
             _ => Err(Error::malformed()),
@@ -104,27 +155,41 @@ impl Session {
     /// # Errors
     /// Returns `unknown_recording` for absent job IDs, or a service error.
     /// Check the returned job's state for a writer failure.
+    #[cfg(not(target_family = "wasm"))]
     pub fn stop_recording(&self, id: Uuid) -> Result<RecordingJob, Error> {
+        wait(self.stop_recording_async(id))
+    }
+
+    /// As [`Self::stop_recording`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn stop_recording_async(&self, id: Uuid) -> Result<RecordingJob, Error> {
         let stop = pb::StopRecording {
             handle: self.handle,
             job: id.to_string(),
         };
         self.recording_request(request::Body::StopRecording(stop))
+            .await
     }
 
-    fn recording_request(&self, request: request::Body) -> Result<RecordingJob, Error> {
-        let reply::Body::Recording(job) = self.inner.call(request)? else {
+    async fn recording_request(&self, request: request::Body) -> Result<RecordingJob, Error> {
+        let reply::Body::Recording(job) = self.inner.call_async(request).await? else {
             return Err(Error::uncertain());
         };
         job.try_into().map_err(|_| Error::uncertain())
     }
 
-    fn get_recordings(&self, id: Option<Uuid>) -> Result<Vec<RecordingJob>, Error> {
+    async fn get_recordings(&self, id: Option<Uuid>) -> Result<Vec<RecordingJob>, Error> {
         let get = pb::GetRecordings {
             handle: self.handle,
             job: id.map(|id| id.to_string()),
         };
-        let reply::Body::Recordings(list) = self.inner.call(request::Body::Recordings(get))? else {
+        let reply::Body::Recordings(list) = self
+            .inner
+            .call_async(request::Body::Recordings(get))
+            .await?
+        else {
             return Err(Error::malformed());
         };
         list.jobs.into_iter().map(RecordingJob::try_from).collect()

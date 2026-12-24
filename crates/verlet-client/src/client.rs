@@ -20,6 +20,7 @@ use verlet_wire::session::{
 };
 use web_time::{Duration, Instant};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::call::wait;
 use crate::{
     Access, Attach, Attached, Error, SessionId, SessionStatus, SessionSummary, Token, Uuid, convert,
@@ -174,6 +175,7 @@ impl Inner {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn call(&self, body: request::Body) -> Result<reply::Body, Error> {
         Ok(wait(self.send(body, false))?.body)
     }
@@ -486,9 +488,20 @@ impl Client {
     ///
     /// # Errors
     /// Reports a closed connection.
+    #[cfg(not(target_family = "wasm"))]
     pub fn sessions(&self) -> Result<Vec<SessionSummary>, Error> {
-        let reply::Body::Sessions(list) =
-            self.inner.call(request::Body::Sessions(pb::Sessions {}))?
+        wait(self.sessions_async())
+    }
+
+    /// As [`Self::sessions`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn sessions_async(&self) -> Result<Vec<SessionSummary>, Error> {
+        let reply::Body::Sessions(list) = self
+            .inner
+            .call_async(request::Body::Sessions(pb::Sessions {}))
+            .await?
         else {
             return Err(Error::malformed());
         };
@@ -511,6 +524,7 @@ impl Client {
     ///
     /// # Errors
     /// Reports a closed connection. An older service answers `unsupported_request`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn probes(&self) -> Result<Vec<ProbeSelector>, Error> {
         wait(self.probes_async())
     }
@@ -536,6 +550,7 @@ impl Client {
     /// # Errors
     /// Reports a closed connection or a failed query. An older service answers
     /// `unsupported_request`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn serial_ports(&self) -> Result<Vec<PortInfo>, Error> {
         wait(self.serial_ports_async())
     }
@@ -566,8 +581,22 @@ impl Client {
     /// # Errors
     /// Reports invalid declarations, a busy probe and device failures with
     /// the codes of the in-process runtime. `keep` requires user access.
+    #[cfg(not(target_family = "wasm"))]
     pub fn attach(&self, target: Attach, access: Access, keep: bool) -> Result<Attached, Error> {
-        self.attach_inner(target, access, keep, None)
+        wait(self.attach_async(target, access, keep))
+    }
+
+    /// As [`Self::attach`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn attach_async(
+        &self,
+        target: Attach,
+        access: Access,
+        keep: bool,
+    ) -> Result<Attached, Error> {
+        self.attach_inner(target, access, keep, None).await
     }
 
     /// Attach an SWD target with an RTT console. Reading it may advance
@@ -575,6 +604,7 @@ impl Client {
     ///
     /// # Errors
     /// Rejects non-probe targets, invalid addresses and failed attachments.
+    #[cfg(not(target_family = "wasm"))]
     pub fn attach_rtt(
         &self,
         target: Attach,
@@ -582,10 +612,24 @@ impl Client {
         keep: bool,
         address: u64,
     ) -> Result<Attached, Error> {
-        self.attach_inner(target, access, keep, Some(address))
+        wait(self.attach_rtt_async(target, access, keep, address))
     }
 
-    fn attach_inner(
+    /// As [`Self::attach_rtt`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn attach_rtt_async(
+        &self,
+        target: Attach,
+        access: Access,
+        keep: bool,
+        address: u64,
+    ) -> Result<Attached, Error> {
+        self.attach_inner(target, access, keep, Some(address)).await
+    }
+
+    async fn attach_inner(
         &self,
         target: Attach,
         access: Access,
@@ -663,7 +707,7 @@ impl Client {
             keep,
             target: Some(target),
         };
-        let reply = match self.inner.call(request::Body::Attach(attach)) {
+        let reply = match self.inner.call_async(request::Body::Attach(attach)).await {
             Err(e) if edit && e.code() == "invalid_request" && e.message() == "missing target" => {
                 return Err(Error::new(
                     "unsupported_target",
@@ -711,7 +755,7 @@ impl Client {
             && (attached.target.connection.device != verlet_core::Device::Serial
                 || attached.target.connection.interface != interface)
         {
-            let _ = self.detach(attached.id);
+            let _ = self.detach_async(attached.id).await;
             return Err(self.no_serial());
         }
         Ok(attached)
@@ -735,12 +779,21 @@ impl Client {
     /// Returns `unknown_session`, `permission_denied` or `busy` during a board
     /// change. A recording error or `session_closing` means the session ended,
     /// but a file failed to finish or the worker still holds the device.
+    #[cfg(not(target_family = "wasm"))]
     pub fn detach(&self, id: SessionId) -> Result<(), Error> {
+        wait(self.detach_async(id))
+    }
+
+    /// As [`Self::detach`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn detach_async(&self, id: SessionId) -> Result<(), Error> {
         let detach = pb::Detach {
             session: Some(convert::session_ref(id)),
             token: Vec::new(),
         };
-        match self.inner.call(request::Body::Detach(detach))? {
+        match self.inner.call_async(request::Body::Detach(detach)).await? {
             reply::Body::Done(_) => Ok(()),
             _ => Err(Error::malformed()),
         }
@@ -750,6 +803,7 @@ impl Client {
     ///
     /// # Errors
     /// Returns `unknown_session` for a private, retired or foreign ID.
+    #[cfg(not(target_family = "wasm"))]
     pub fn open(&self, id: SessionId) -> Result<Session, Error> {
         wait(self.open_async(id, None))
     }
@@ -787,6 +841,7 @@ impl Client {
     ///
     /// # Errors
     /// Returns `unknown_session` if the token does not match.
+    #[cfg(not(target_family = "wasm"))]
     pub fn open_with(&self, id: SessionId, token: Token) -> Result<Session, Error> {
         wait(self.open_async(id, Some(token)))
     }
@@ -980,11 +1035,23 @@ impl Session {
     ///
     /// # Errors
     /// Reports a closed session or transport failure.
+    #[cfg(not(target_family = "wasm"))]
     pub fn capability_map(
         &self,
     ) -> Result<verlet_core::SessionMap<'_, impl Iterator<Item = (&Capability, &[Binding])>>, Error>
     {
-        let actions = self.actions(&self.status()?);
+        wait(self.capability_map_async())
+    }
+
+    /// As [`Self::capability_map`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn capability_map_async(
+        &self,
+    ) -> Result<verlet_core::SessionMap<'_, impl Iterator<Item = (&Capability, &[Binding])>>, Error>
+    {
+        let actions = self.actions(&self.status_async().await?);
         Ok(verlet_core::SessionMap {
             target: &self.target,
             capabilities: self.discovery(),
@@ -997,15 +1064,37 @@ impl Session {
     ///
     /// # Errors
     /// Rejects non-probe sessions, conflicting IDs and invalid memory layouts.
+    #[cfg(not(target_family = "wasm"))]
     pub fn add_probe_signals(&self, signals: &[MemorySignal]) -> Result<(), Error> {
-        self.add_memory(signals, None)
+        wait(self.add_probe_signals_async(signals))
+    }
+
+    /// As [`Self::add_probe_signals`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn add_probe_signals_async(&self, signals: &[MemorySignal]) -> Result<(), Error> {
+        self.add_memory_async(signals, None).await
     }
 
     /// Add read-only signals, requiring the specified firmware if present.
     ///
     /// # Errors
     /// Rejects a mismatched identity or invalid memory layout.
+    #[cfg(not(target_family = "wasm"))]
     pub fn add_memory(
+        &self,
+        signals: &[MemorySignal],
+        identity: Option<verlet_core::Identity>,
+    ) -> Result<(), Error> {
+        wait(self.add_memory_async(signals, identity))
+    }
+
+    /// As [`Self::add_memory`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn add_memory_async(
         &self,
         signals: &[MemorySignal],
         identity: Option<verlet_core::Identity>,
@@ -1019,7 +1108,11 @@ impl Session {
             },
             identified: identity.map(|id| convert::identified(signals, id)),
         };
-        let reply::Body::Done(_) = self.inner.call(request::Body::AddProbeSignals(req))? else {
+        let reply::Body::Done(_) = self
+            .inner
+            .call_async(request::Body::AddProbeSignals(req))
+            .await?
+        else {
             return Err(Error::malformed());
         };
         Ok(())
@@ -1030,7 +1123,20 @@ impl Session {
     ///
     /// # Errors
     /// Requires an RTT-enabled SWD session, a valid channel and a live device.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_rtt(
+        &self,
+        channel: u32,
+        cursor: u64,
+    ) -> Result<verlet_core::probe::RttChunk, Error> {
+        wait(self.read_rtt_async(channel, cursor))
+    }
+
+    /// As [`Self::read_rtt`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_rtt_async(
         &self,
         channel: u32,
         cursor: u64,
@@ -1040,7 +1146,8 @@ impl Session {
             channel,
             cursor,
         };
-        let reply::Body::Rtt(chunk) = self.inner.call(request::Body::ReadRtt(req))? else {
+        let reply::Body::Rtt(chunk) = self.inner.call_async(request::Body::ReadRtt(req)).await?
+        else {
             return Err(Error::malformed());
         };
         Self::console_chunk(chunk, cursor, verlet_core::RTT_MAX_DRAIN_BYTES)
@@ -1050,12 +1157,25 @@ impl Session {
     ///
     /// # Errors
     /// Reports an incorrect session type, future cursor or closed connection.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_serial(&self, cursor: u64) -> Result<verlet_core::ConsoleChunk, Error> {
+        wait(self.read_serial_async(cursor))
+    }
+
+    /// As [`Self::read_serial`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_serial_async(&self, cursor: u64) -> Result<verlet_core::ConsoleChunk, Error> {
         let req = pb::ReadSerial {
             handle: self.handle,
             cursor,
         };
-        let reply::Body::Serial(chunk) = self.inner.call(request::Body::ReadSerial(req))? else {
+        let reply::Body::Serial(chunk) = self
+            .inner
+            .call_async(request::Body::ReadSerial(req))
+            .await?
+        else {
             return Err(Error::malformed());
         };
         Self::console_chunk(chunk, cursor, verlet_core::SERIAL_CHUNK_BYTES)
@@ -1084,13 +1204,28 @@ impl Session {
     /// # Errors
     /// Requires an observer from [`can`](Self::can). Reports firmware that
     /// has not initialized it and transfer failures.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_can_stats(&self, id: &CapabilityId) -> Result<verlet_core::can::Stats, Error> {
+        wait(self.read_can_stats_async(id))
+    }
+
+    /// As [`Self::read_can_stats`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_can_stats_async(
+        &self,
+        id: &CapabilityId,
+    ) -> Result<verlet_core::can::Stats, Error> {
         self.can_observer(id)?;
         let req = pb::ReadCanStats {
             handle: self.handle,
             observer: id.to_string(),
         };
-        let reply::Body::CanStats(stats) = self.inner.call(request::Body::ReadCanStats(req))?
+        let reply::Body::CanStats(stats) = self
+            .inner
+            .call_async(request::Body::ReadCanStats(req))
+            .await?
         else {
             return Err(Error::malformed());
         };
@@ -1106,7 +1241,21 @@ impl Session {
     /// Requires an observer from [`can`](Self::can), a limit from 1 to 256
     /// and a cursor from this attachment. The cursor stays valid after a
     /// failed read.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_can(
+        &self,
+        id: &CapabilityId,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<verlet_core::can::Batch, Error> {
+        wait(self.read_can_async(id, cursor, limit))
+    }
+
+    /// As [`Self::read_can`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_can_async(
         &self,
         id: &CapabilityId,
         cursor: Option<u64>,
@@ -1120,7 +1269,8 @@ impl Session {
             // The daemon refuses anything above the limit alike.
             limit: limit.try_into().unwrap_or(u32::MAX),
         };
-        let reply::Body::Can(batch) = self.inner.call(request::Body::ReadCan(req))? else {
+        let reply::Body::Can(batch) = self.inner.call_async(request::Body::ReadCan(req)).await?
+        else {
             return Err(Error::malformed());
         };
         convert::parse_can_batch(batch, observer, cursor, limit)
@@ -1136,6 +1286,7 @@ impl Session {
     ///
     /// # Errors
     /// Reports a closed session or transport failure.
+    #[cfg(not(target_family = "wasm"))]
     pub fn status(&self) -> Result<SessionStatus, Error> {
         wait(self.status_async())
     }
@@ -1158,12 +1309,25 @@ impl Session {
     ///
     /// # Errors
     /// Returns an error for non-SWD sessions or a failed service request.
+    #[cfg(not(target_family = "wasm"))]
     pub fn probe_diagnostics(&self) -> Result<verlet_core::probe::ProbeDiagnostics, Error> {
+        wait(self.probe_diagnostics_async())
+    }
+
+    /// As [`Self::probe_diagnostics`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn probe_diagnostics_async(
+        &self,
+    ) -> Result<verlet_core::probe::ProbeDiagnostics, Error> {
         let request = pb::GetDiagnostics {
             handle: self.handle,
         };
-        let reply::Body::Diagnostics(stats) =
-            self.inner.call(request::Body::Diagnostics(request))?
+        let reply::Body::Diagnostics(stats) = self
+            .inner
+            .call_async(request::Body::Diagnostics(request))
+            .await?
         else {
             return Err(Error::malformed());
         };
@@ -1174,15 +1338,37 @@ impl Session {
     ///
     /// # Errors
     /// Reports the lookup, binding and source failures of a core read.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read(&self, id: &CapabilityId) -> Result<Observation, Error> {
-        self.read_selected(id, &[])
+        wait(self.read_async(id))
+    }
+
+    /// As [`Self::read`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_async(&self, id: &CapabilityId) -> Result<Observation, Error> {
+        self.read_selected_async(id, &[]).await
     }
 
     /// Read one field or element of an observation.
     ///
     /// # Errors
     /// As [`Self::read`], and `invalid_selection` or `element_absent`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_selected(
+        &self,
+        id: &CapabilityId,
+        selection: &[Selector],
+    ) -> Result<Observation, Error> {
+        wait(self.read_selected_async(id, selection))
+    }
+
+    /// As [`Self::read_selected`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_selected_async(
         &self,
         id: &CapabilityId,
         selection: &[Selector],
@@ -1192,7 +1378,7 @@ impl Session {
             capability: id.to_string(),
             selection: wire::select(selection),
         };
-        let mut readings = self.readings(request::Body::Read(read))?;
+        let mut readings = self.readings(request::Body::Read(read)).await?;
         match (readings.pop(), readings.is_empty()) {
             (Some(reading), true) => Ok(reading),
             _ => Err(Error::malformed()),
@@ -1204,20 +1390,29 @@ impl Session {
     ///
     /// # Errors
     /// An error discards the whole group.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_many(&self, ids: &[CapabilityId]) -> Result<Vec<Observation>, Error> {
+        wait(self.read_many_async(ids))
+    }
+
+    /// As [`Self::read_many`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn read_many_async(&self, ids: &[CapabilityId]) -> Result<Vec<Observation>, Error> {
         let read = pb::ReadMany {
             handle: self.handle,
             capabilities: ids.iter().map(ToString::to_string).collect(),
         };
-        let readings = self.readings(request::Body::ReadMany(read))?;
+        let readings = self.readings(request::Body::ReadMany(read)).await?;
         if readings.len() != ids.len() {
             return Err(Error::malformed());
         }
         Ok(readings)
     }
 
-    fn readings(&self, body: request::Body) -> Result<Vec<Observation>, Error> {
-        let reply::Body::Readings(readings) = self.inner.call(body)? else {
+    async fn readings(&self, body: request::Body) -> Result<Vec<Observation>, Error> {
+        let reply::Body::Readings(readings) = self.inner.call_async(body).await? else {
             return Err(Error::malformed());
         };
         readings
@@ -1247,6 +1442,7 @@ impl Session {
     ///
     /// # Errors
     /// Reports the route, rate, clock and selection failures of a core watch.
+    #[cfg(not(target_family = "wasm"))]
     pub fn watch_with(
         &self,
         id: &CapabilityId,

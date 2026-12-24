@@ -297,11 +297,15 @@ async fn carry(answer: oneshot::Sender<Result<Option<Client>, String>>) {
     port.close();
 }
 
-/// Read a file through the page, so that [`disk`] has it.
+/// Read a file through the page, so that [`disk`] has it as it is now. A
+/// website cannot look again at a file that it was given, and keeps it.
 pub(crate) async fn load(path: &Path) -> bool {
     let Ok(host) = host() else { return false };
     let read = settle(host.read(&path.to_string_lossy())).await;
     let Some(bytes) = read.ok().and_then(|v| v.dyn_into::<Uint8Array>().ok()) else {
+        if host.editor() {
+            disk::remove(path);
+        }
         return false;
     };
     disk::insert(path.to_owned(), bytes.to_vec());

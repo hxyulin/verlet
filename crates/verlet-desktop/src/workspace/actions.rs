@@ -167,8 +167,17 @@ impl Desk {
         tab.probe = probe;
         let token = tab.token.clone();
         self.show_bench(tab);
-        self.opening = Some(cx.spawn_blocking(
-            move || bench::Bench::open(loaded),
+        self.opening = Some(crate::job::request(
+            cx,
+            async move {
+                // An ELF may have no extension that names it, and a build may
+                // have replaced it since the page read the document.
+                #[cfg(target_family = "wasm")]
+                for path in loaded.image_paths() {
+                    shell::fetch(path).await;
+                }
+                bench::Bench::open(loaded)
+            },
             move |app, result, _| {
                 app.opening = None;
                 let Some(tab) = app

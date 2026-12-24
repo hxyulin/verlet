@@ -83,6 +83,11 @@ mod page {
         files().insert(path, bytes.into());
     }
 
+    /// Forget a file that the page no longer has.
+    pub fn remove(path: &Path) {
+        files().remove(path);
+    }
+
     fn get(path: &Path) -> Result<Arc<[u8]>> {
         let path = canonicalize(path)?;
         let found = files().get(&path).cloned();

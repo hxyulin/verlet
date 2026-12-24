@@ -109,6 +109,22 @@ impl Hardware {
 }
 
 impl Loaded {
+    /// Where the images should be, whether or not the page has read them.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn image_paths(&self) -> Vec<std::path::PathBuf> {
+        let Some(hw) = &self.file.sources[0].hardware else {
+            return vec![];
+        };
+        let folder = self.path.parent().unwrap_or(Path::new("/"));
+        hw.images
+            .values()
+            .filter_map(|hint| {
+                let named = hint.path.as_deref().map(|p| folder.join(p));
+                hint.local.clone().or(named)
+            })
+            .collect()
+    }
+
     pub(super) fn hardware_for(&self, path: &Path) -> Option<Hardware> {
         let mut hw = self.file.sources[0].hardware.clone()?;
         for hint in hw.images.values_mut() {

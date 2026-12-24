@@ -1097,17 +1097,12 @@ impl Desk {
             .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
         setup.error = None;
         let source = path.clone();
-        #[cfg(target_family = "wasm")]
-        let on_disk = shell::builds();
         setup.busy = Some(job::request(
             cx,
             async move {
                 // Another build may have replaced the file that the page read.
-                // A website cannot look again and keeps the file it was given.
                 #[cfg(target_family = "wasm")]
-                if !shell::fetch(path.clone()).await && on_disk {
-                    return Err(format!("Cannot read {}", path.display()));
-                }
+                shell::fetch(path.clone()).await;
                 Image::indexed(path)
             },
             move |app, result, _| {

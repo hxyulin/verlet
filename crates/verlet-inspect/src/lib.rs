@@ -1,14 +1,21 @@
 //! Local inspection, analysis and control of a shared desktop.
+//!
+//! The types build for `wasm32-unknown-unknown`. The `ipc` feature adds the
+//! local endpoint with its `Client` and `Server`.
+#[cfg(feature = "ipc")]
 mod client;
 mod history;
-#[cfg(unix)]
+#[cfg(all(feature = "ipc", unix))]
 #[path = "unix.rs"]
 mod local;
-#[cfg(windows)]
+#[cfg(all(feature = "ipc", windows))]
 #[path = "windows.rs"]
 mod local;
 mod operations;
 mod parameters;
+#[cfg(feature = "ipc")]
+mod protocol;
+#[cfg(feature = "ipc")]
 mod server;
 pub mod sets;
 pub mod snapshot;
@@ -16,14 +23,17 @@ pub mod snapshot;
 /// Fixed-name local endpoints for other Verlet services. They live beside the
 /// desktop sockets and use the same per-user checks. Desktop discovery lists
 /// only UUID names, so it never sees one.
+#[cfg(feature = "ipc")]
 pub mod endpoint {
     pub use crate::local::{Endpoint, connect_endpoint as connect};
 }
 
+#[cfg(feature = "ipc")]
 pub use client::Client;
+#[cfg(feature = "ipc")]
+pub use history::HistoryStore;
 pub use history::{
-    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, Interval,
-    MAX_LIMIT,
+    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, Interval, MAX_LIMIT,
 };
 pub use operations::{
     AnalysisQuery, Applied, ChartEdit, Command, Destination, Frequency, Peak, Proposal, Report,
@@ -33,11 +43,17 @@ pub use parameters::{
     Attempt, Change, EditId, Outcome, Parameter, ParameterAction, ParameterField, ParameterReply,
     ParameterResult, ParameterValue,
 };
+#[cfg(feature = "ipc")]
 pub use server::{Request, Server};
 
+#[cfg(feature = "ipc")]
+use protocol::{
+    MAX_REPLY, MAX_REQUEST, Message, Reply, TIMEOUT, VERSION, internal, invalid, read_line,
+    timeout, version,
+};
+
 use serde::{Deserialize, Serialize};
-use std::{fmt, io, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use std::fmt;
 
 // defmt-decoder enables serde_json/arbitrary_precision for the whole build.
 // Serde buffers numbers inside tagged and untagged enums as private maps.
@@ -47,11 +63,6 @@ fn json_number<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>
 ) -> Result<T, D::Error> {
     serde_json::from_value(serde_json::Value::deserialize(input)?).map_err(serde::de::Error::custom)
 }
-
-const TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_REQUEST: usize = 16 * 1024;
-const MAX_REPLY: usize = 1024 * 1024;
-const VERSION: &str = "verlet.inspect.v1";
 
 /// A tab's address for one desktop sharing interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -165,23 +176,6 @@ pub enum Query {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Message {
-    protocol: String,
-    #[serde(flatten)]
-    query: Query,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Reply {
-    protocol: String,
-    ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Output>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Error>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
@@ -263,39 +257,10 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-fn invalid() -> Error {
-    Error::new(Code::InvalidRequest, "Invalid inspection message")
-}
+#[cfg(feature = "ipc")]
 fn unavailable() -> Error {
     Error::new(
         Code::ShareUnavailable,
         "Share unavailable. List shared tabs again.",
     )
-}
-fn timeout() -> Error {
-    Error::new(Code::Timeout, "Desktop inspection timed out")
-}
-fn version() -> Error {
-    Error::new(Code::UnsupportedVersion, "Expected verlet.inspect.v1")
-}
-fn internal(error: io::Error) -> Error {
-    Error::new(
-        Code::Internal,
-        &format!("Cannot access local inspection endpoint: {error}"),
-    )
-}
-
-async fn read_line(stream: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec<u8>, Error> {
-    let mut bytes = Vec::new();
-    BufReader::new(stream.take(max as u64 + 1))
-        .read_until(b'\n', &mut bytes)
-        .await
-        .map_err(internal)?;
-    if bytes.len() > max {
-        return Err(Error::new(Code::TooLarge, "Inspection message too large"));
-    }
-    if bytes.last() != Some(&b'\n') {
-        return Err(invalid());
-    }
-    Ok(bytes)
 }

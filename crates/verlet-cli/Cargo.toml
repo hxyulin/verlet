@@ -29,7 +29,7 @@ httparse = "1"
 prost.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio.workspace = true
-verlet-inspect = { workspace = true, features = ["clap"] }
+verlet-inspect = { workspace = true, features = ["clap", "ipc"] }
 verlet-chip.workspace = true
 verlet-can.workspace = true
 verlet-recording.workspace = true

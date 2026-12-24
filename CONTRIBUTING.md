@@ -36,7 +36,7 @@ stage any fixes that a hook makes.
 | [verlet-embassy](crates/verlet-embassy) | Async USART adapter and opt-in executor profiling |
 | [verlet-embassy-macros](crates/verlet-embassy-macros) | Optional task labels and timing hints for Embassy |
 | [verlet-trace](crates/verlet-trace) | Execution events shared by firmware and host timeline analysis |
-| [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots, queries and local IPC |
+| [verlet-inspect](crates/verlet-inspect) | Shared desktop snapshots and queries, also for WebAssembly, and local IPC behind the `ipc` feature |
 | [verlet-wire](crates/verlet-wire) | The recording and session Protobuf schemas with their conversions, also for WebAssembly |
 | [verlet-can](crates/verlet-can) | Virtual CAN bus, passive frame capture and TOML signal descriptions |
 | [verlet-chip](crates/verlet-chip) | Offline peripheral lookup and the generator for chip descriptions |

@@ -8,20 +8,28 @@ repository.workspace = true
 publish.workspace = true
 description = "Local inspection, analysis and control of a shared Verlet desktop"
 
+[features]
+# The local endpoint, its client and its server. Not for wasm32.
+ipc = ["dep:rustix", "dep:tokio", "dep:windows-sys"]
+
 [dependencies]
 clap = { workspace = true, optional = true }
 verlet-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["serde"] }
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 toml = "1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory"], optional = true }
+
+# Browsers supply the random source for v4 IDs.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
 
 [lints]
 workspace = true

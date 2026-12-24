@@ -111,6 +111,11 @@ impl Remote {
         self.link.role == Role::Owner
     }
 
+    /// The gateway refuses board tools to a viewer.
+    pub fn viewer(&self) -> bool {
+        self.link.role == Role::Viewer
+    }
+
     /// Whether the session can go on without this view. An editor keeps what
     /// its views attached until its window closes.
     pub fn outlives(&self) -> bool {

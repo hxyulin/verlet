@@ -16,7 +16,7 @@ pub(super) struct Resource {
 }
 
 impl Resource {
-    #[cfg(feature = "probe-rs")]
+    #[cfg(feature = "board")]
     pub(super) fn id(&self) -> u64 {
         self.id
     }
@@ -32,15 +32,7 @@ impl Resource {
 }
 
 impl Inner {
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn acquire(
-        self: &Arc<Self>,
-        body: request::Body,
-    ) -> Result<(Resource, Option<pb::Parameter>), Error> {
-        wait(self.acquire_async(body))
-    }
-
-    async fn acquire_async(
+    pub(super) async fn acquire_async(
         self: &Arc<Self>,
         body: request::Body,
     ) -> Result<(Resource, Option<pb::Parameter>), Error> {

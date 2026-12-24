@@ -28,7 +28,6 @@ native = [
     "dep:shlex",
     "dep:ureq",
     "dep:verlet-daemon",
-    "verlet-client/probe-rs",
     "verlet-core/firmware-build",
     "verlet-core/probe-rs-batch",
     "verlet-core/serial",
@@ -39,7 +38,7 @@ mock = ["verlet-core/mock", "verlet-daemon?/mock"]
 
 [dependencies]
 verlet-chip.workspace = true
-verlet-client.workspace = true
+verlet-client = { workspace = true, features = ["board"] }
 verlet-daemon = { workspace = true, optional = true }
 verlet-inspect.workspace = true
 verlet-recording.workspace = true

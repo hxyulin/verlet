@@ -1,12 +1,9 @@
 //! A shortcut remembers the scope of a previous flash, never permission to
 //! execute in the background. Only the explicit Flash & run button uses it.
-#[cfg(feature = "native")]
 use super::plan::Firmware;
 use super::{Desk, Session, Tool};
 use serde::{Deserialize, Serialize};
-use verlet_core::probe::board::BootImpact;
-#[cfg(feature = "native")]
-use verlet_core::probe::board::FlashPlan;
+use verlet_core::probe::board::{BootImpact, FlashPlan};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Destination {
@@ -51,7 +48,6 @@ impl FlashReview {
         }
     }
 
-    #[cfg(feature = "native")]
     pub(super) fn new(
         plan: &FlashPlan,
         image: &Firmware,
@@ -75,7 +71,6 @@ impl FlashReview {
     }
 }
 
-#[cfg(feature = "native")]
 impl FlashShortcut {
     pub(super) fn new(destination: Destination, plan: &FlashPlan) -> Option<Self> {
         if plan.vector_warning().is_some() {

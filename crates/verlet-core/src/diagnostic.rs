@@ -489,6 +489,16 @@ pub enum ImageMatch {
     Unchecked,
 }
 
+impl ImageMatch {
+    /// This many sampled bytes, all equal.
+    pub fn compared(bytes: usize) -> Self {
+        match bytes {
+            0 => Self::Unchecked,
+            bytes => Self::Sampled(bytes),
+        }
+    }
+}
+
 /// A backtrace within recording bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {

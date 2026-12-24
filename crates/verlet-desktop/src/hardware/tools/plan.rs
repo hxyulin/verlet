@@ -1,11 +1,14 @@
-//! What a review runs. This needs the probe driver, which reads the chip's
-//! memory map, plans the flash image and opens a free probe.
+//! What a review runs. A native build can also open a free probe. A hosted one
+//! has the service's sessions only.
 use super::*;
 use crate::hardware::parse_address;
-use verlet_core::probe::board::{Action, Board, Endpoint, FLASH_IMPACT, FlashPhase};
+#[cfg(feature = "native")]
+use verlet_core::probe::board::Endpoint;
+use verlet_core::probe::board::{Action, FLASH_IMPACT, FlashPhase, FlashProgress};
 
 mod inspect;
 mod link;
+use super::inspect::{core_report, fault_report};
 use inspect::{fault_plan, inspection_plan, memory_plan, register_plan};
 use link::{Link, Target};
 
@@ -17,7 +20,7 @@ pub(super) struct Request {
 
 pub(super) enum Firmware {
     File(Arc<Image>),
-    #[cfg(any(feature = "mock", test))]
+    #[cfg(all(feature = "native", any(feature = "mock", test)))]
     Example,
 }
 
@@ -25,7 +28,7 @@ impl Firmware {
     pub(super) fn label(&self) -> String {
         match self {
             Self::File(image) => image.label(),
-            #[cfg(any(feature = "mock", test))]
+            #[cfg(all(feature = "native", any(feature = "mock", test)))]
             Self::Example => "unwind.elf · bundled example".into(),
         }
     }
@@ -33,7 +36,7 @@ impl Firmware {
     fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
             Self::File(image) => image.reviewed_bytes(),
-            #[cfg(any(feature = "mock", test))]
+            #[cfg(all(feature = "native", any(feature = "mock", test)))]
             Self::Example => Ok(MockBoard::ELF.to_vec()),
         }
     }
@@ -53,22 +56,27 @@ impl Setup {
         if let Some(session) = &self.tools.live {
             return Ok(Target::Live(session.clone()));
         }
-        #[cfg(any(feature = "mock", test))]
+        #[cfg(all(feature = "native", any(feature = "mock", test)))]
         if let Some(mock) = &self.tools.mock {
             return Ok(Target::Free(Endpoint::Mock(mock.clone())));
         }
-        let probe = self
-            .selected
-            .and_then(|i| self.probes.get(i))
-            .ok_or("Select a probe")?;
-        Ok(Target::Free(Endpoint::Swd(probe.clone(), self.speed)))
+        #[cfg(feature = "native")]
+        {
+            let probe = self
+                .selected
+                .and_then(|i| self.probes.get(i))
+                .ok_or("Select a probe")?;
+            Ok(Target::Free(Endpoint::Swd(probe.clone(), self.speed)))
+        }
+        #[cfg(not(feature = "native"))]
+        Err("Open Board tools from a live tab".into())
     }
 
     fn board_image(&self) -> Result<Firmware, String> {
         if let Some(image) = &self.image {
             return Ok(Firmware::File(image.clone()));
         }
-        #[cfg(any(feature = "mock", test))]
+        #[cfg(all(feature = "native", any(feature = "mock", test)))]
         if self.tools.simulated() {
             return Ok(Firmware::Example);
         }
@@ -140,7 +148,10 @@ impl Setup {
 impl Image {
     // The path can point to a new build by the time the user requests a review.
     pub(super) fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
-        let bytes = verlet_core::elf::read_image(&self.path).map_err(|e| e.to_string())?;
+        let bytes = crate::disk::open(&self.path)
+            .map_err(verlet_core::elf::Error::Io)
+            .and_then(verlet_core::elf::read_image_from)
+            .map_err(|e| e.to_string())?;
         if verlet_core::elf::image_digest(&bytes) != self.index.artifact().fingerprint() {
             return Err("The ELF changed. Choose Reload ELF to review the new build.".into());
         }
@@ -149,22 +160,24 @@ impl Image {
 }
 
 impl Request {
-    pub(super) fn prepare(self, destination: Option<flash::Destination>) -> Result<Plan, String> {
+    pub(super) async fn prepare(
+        self,
+        destination: Option<flash::Destination>,
+    ) -> Result<Plan, String> {
         let Self {
             endpoint,
             chip,
             operation,
         } = self;
-        let (endpoint, mut summary) = endpoint.prepare(&chip)?;
+        let (endpoint, mut summary) = endpoint.prepare(&chip).await?;
         let reconnect = match operation {
             Operation::Firmware { verify: false, .. } => endpoint.physical_session(),
-            Operation::Control(action) => endpoint.ends_session(action)?,
+            Operation::Control(action) => endpoint.ends_session(action).await?,
             _ => false,
         };
         if reconnect {
             summary.push_str("\nEnds this session for all clients. Previous write access expires.");
         }
-        let board = Board::new(&chip).map_err(|e| e.to_string())?;
         match operation {
             Operation::Control(action) => {
                 let effect = action.impact();
@@ -172,15 +185,14 @@ impl Request {
                     flash: None,
                     summary,
                     effect: effect.into(),
-                    execute: Box::new(move |_, ended| {
-                        let state = endpoint.control(&board, action, ended)?;
-                        Ok(core_state(state))
+                    execute: Box::new(move |_| {
+                        Box::pin(async move { endpoint.control(action, core_state).await })
                     }),
                 })
             }
             Operation::Firmware { image, verify } => {
                 let bytes = image.reviewed_bytes()?;
-                let plan = board.plan(&bytes).map_err(|e| e.to_string())?;
+                let plan = endpoint.plan(&bytes).await?;
                 write!(
                     summary,
                     "\n{}\n{} image bytes",
@@ -203,8 +215,8 @@ impl Request {
                         flash: None,
                         summary,
                         effect: "Compare flash with the selected ELF.".into(),
-                        execute: Box::new(move |_, _| {
-                            let count = endpoint.verify(&board, &plan)?;
+                        execute: execute(move |_| async move {
+                            let count = endpoint.verify(&plan).await?;
                             Ok(format!("Verified {count} bytes"))
                         }),
                     });
@@ -221,44 +233,58 @@ impl Request {
                     .unwrap();
                 }
                 let effect = format!("{}\n{FLASH_IMPACT}", plan.warnings().join("\n"));
-                let target = match &endpoint {
-                    Link::Free(e) => e.probe().map_or_else(
-                        || format!("{chip} · Simulated"),
-                        |(p, _)| format!("{chip} · {p}"),
-                    ),
-                    _ => format!("{chip} · Live session"),
-                };
+                let target = endpoint.destination(&chip);
                 let mut flash = FlashReview::new(&plan, &image, target, reconnect);
                 flash.shortcut = destination.and_then(|d| FlashShortcut::new(d, &plan));
                 Ok(Plan {
                     flash: Some(Box::new(flash)),
                     summary,
                     effect,
-                    execute: Box::new(move |update, ended| {
-                        let state = endpoint.flash(&board, &plan, ended, &mut |p| {
-                            let label = match p.phase {
-                                FlashPhase::Erase => "Erasing",
-                                FlashPhase::Program => "Programming",
-                                FlashPhase::Verify => "Verifying",
+                    execute: Box::new(move |mut update| {
+                        Box::pin(async move {
+                            let progress = move |p: FlashProgress| {
+                                let label = match p.phase {
+                                    FlashPhase::Erase => "Erasing",
+                                    FlashPhase::Program => "Programming",
+                                    FlashPhase::Verify => "Verifying",
+                                };
+                                update(format!("{label}   {} / {} B", p.done, p.total));
                             };
-                            update(format!("{label}   {} / {} B", p.done, p.total));
-                        })?;
-                        Ok(format!(
-                            "Flashed and verified {} bytes\n{}",
-                            plan.image_bytes(),
-                            core_state(state)
-                        ))
+                            let done = |state| {
+                                format!(
+                                    "Flashed and verified {} bytes\n{}",
+                                    plan.image_bytes(),
+                                    core_state(state)
+                                )
+                            };
+                            endpoint.flash(&plan, progress, done).await
+                        })
                     }),
                 })
             }
-            Operation::Register(path) => register_plan(chip, endpoint, summary, path),
-            Operation::Faults => Ok(fault_plan(chip, endpoint, summary)),
+            Operation::Register(path) => register_plan(&chip, endpoint, summary, path),
+            Operation::Faults => Ok(fault_plan(endpoint, summary)),
             Operation::Memory { address, length } => {
-                Ok(memory_plan(chip, endpoint, summary, address, length))
+                Ok(memory_plan(endpoint, summary, address, length))
             }
-            Operation::Inspect(image) => inspection_plan(chip, endpoint, summary, image),
+            Operation::Inspect(image) => inspection_plan(endpoint, summary, image),
         }
     }
+}
+
+/// An operation that leaves the session open.
+fn execute<F: Future<Output = Result<String, String>> + Send + 'static>(
+    run: impl FnOnce(Update) -> F + Send + 'static,
+) -> Execute {
+    Box::new(move |update| {
+        let result = run(update);
+        Box::pin(async move {
+            Outcome {
+                result: result.await,
+                ended: false,
+            }
+        })
+    })
 }
 
 fn core_state(state: verlet_core::probe::board::CoreState) -> String {

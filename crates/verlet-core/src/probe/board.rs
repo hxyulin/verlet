@@ -85,7 +85,6 @@ impl Endpoint {
 }
 
 pub use crate::probe_types::board::*;
-pub use plan::FlashPlan;
 
 /// Keep the causes. The outer probe-rs messages rarely name the fault.
 pub(super) fn chain(error: &dyn std::error::Error) -> String {

@@ -1091,8 +1091,9 @@ impl Desk {
                 .child(tool("board-reset", Tool::Reset))
                 .child(tool("board-reset-halt", Tool::ResetHalt))
                 .child(tool("board-flash", Tool::Flash))
-                .child(menu_separator())
-                .child(item(
+                .child(menu_separator());
+            if cfg!(feature = "native") {
+                list = list.child(item(
                     cx,
                     "board-build",
                     "Build firmware…",
@@ -1102,6 +1103,7 @@ impl Desk {
                         app.open_build();
                     },
                 ));
+            }
         }
         if tab.work.board.is_some() {
             list = list.child(item(

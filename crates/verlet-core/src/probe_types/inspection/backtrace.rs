@@ -5,14 +5,15 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gimli::{CfaRule, RegisterRule, RunTimeEndian, UnwindSection};
 use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind};
 
-use super::super::Memory;
-use super::{CoreSnapshot, Error, Regions, copy};
-use crate::diagnostic::{Backtrace, End, Exception, Frame, Function, ImageMatch, MAX_FRAMES, Via};
+use super::CoreSnapshot;
+#[cfg(feature = "probe-rs")]
+use crate::diagnostic::ImageMatch;
+use crate::diagnostic::{Backtrace, End, Exception, Frame, Function, MAX_FRAMES, Via};
 use crate::elf;
 
 const SAMPLES: u64 = 16;
@@ -35,8 +36,9 @@ pub struct DebugImage {
     entry: u64,
     /// Sorted by address, one per address.
     symbols: Vec<(Range<u64>, String)>,
-    pub(super) frames: gimli::DebugFrame<Reader>,
-    lines: addr2line::Context<Reader>,
+    pub(crate) frames: gimli::DebugFrame<Reader>,
+    /// Parses units on first use, which is not thread safe by itself.
+    lines: Mutex<addr2line::Context<Reader>>,
 }
 
 impl std::fmt::Debug for DebugImage {
@@ -140,7 +142,7 @@ impl DebugImage {
             entry: file.entry() & !1,
             symbols,
             frames,
-            lines,
+            lines: Mutex::new(lines),
         })
     }
 
@@ -159,7 +161,8 @@ impl DebugImage {
 
     fn functions(&self, address: u32) -> Vec<Function> {
         let mut functions = Vec::new();
-        if let Ok(mut frames) = self.lines.find_frames(address.into()).skip_all_loads() {
+        let lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(mut frames) = lines.find_frames(address.into()).skip_all_loads() {
             while let Ok(Some(frame)) = frames.next() {
                 let name = frame
                     .function
@@ -195,70 +198,58 @@ impl DebugImage {
         Some(addr2line::demangle_auto(name.as_str().into(), None).into_owned())
     }
 
-    /// Compare evenly spaced samples of read-only flash contents.
-    pub(super) fn check(
-        &self,
-        memory: &mut dyn Memory,
-        regions: &Regions,
-    ) -> Result<ImageMatch, Error> {
-        self.compare(regions, |address, length| {
-            Ok(copy(memory, address, length)?)
-        })
-    }
-
-    /// Compare evenly spaced samples of the code with flash that `read`
-    /// copies, for a caller whose target is behind another process.
-    ///
-    /// # Errors
-    /// Returns `artifact_mismatch` if any sampled byte differs, an unknown chip
-    /// and any failure of `read`.
-    pub fn check_with<E: From<crate::Error>>(
-        &self,
-        chip: &str,
-        read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
-    ) -> Result<ImageMatch, E> {
-        self.compare(&Regions::new(&super::ProbeMemory::new(chip)?.chip), read)
-    }
-
-    pub(super) fn compare<E: From<crate::Error>>(
-        &self,
-        regions: &Regions,
-        mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
-    ) -> Result<ImageMatch, E> {
-        let mut compared = 0;
+    /// Evenly spaced samples of the code inside these flash regions, as
+    /// address and expected bytes.
+    pub fn samples(&self, flash: &[Range<u64>]) -> Vec<(u64, &[u8])> {
+        let mut samples = Vec::new();
         for Code { start, bytes } in &self.code {
-            if bytes.is_empty() || Regions::end(&regions.flash, *start, bytes.len()).is_none() {
+            let within = |r: &Range<u64>| {
+                r.contains(start) && start.checked_add(bytes.len() as u64) <= Some(r.end)
+            };
+            if bytes.is_empty() || !flash.iter().any(within) {
                 continue;
             }
             // Small segments fit in the sample budget. Reading the whole
             // segment once avoids overlapping transfers and double counting.
             if bytes.len() <= SAMPLE_BYTES * SAMPLES as usize {
-                if read(*start, bytes.len())? != *bytes {
-                    return Err(crate::Error::ArtifactMismatch.into());
-                }
-                compared += bytes.len();
+                samples.push((*start, &bytes[..]));
                 continue;
             }
             let last = (bytes.len() - SAMPLE_BYTES) as u64;
             for i in 0..SAMPLES {
                 let offset = last * i / (SAMPLES - 1);
                 let at = offset as usize;
-                if read(start + offset, SAMPLE_BYTES)? != bytes[at..at + SAMPLE_BYTES] {
-                    return Err(crate::Error::ArtifactMismatch.into());
-                }
-                compared += SAMPLE_BYTES;
+                samples.push((start + offset, &bytes[at..at + SAMPLE_BYTES]));
             }
         }
-        Ok(match compared {
-            0 => ImageMatch::Unchecked,
-            n => ImageMatch::Sampled(n),
-        })
+        samples
+    }
+
+    /// Compare [`Self::samples`] with flash that `read` copies.
+    ///
+    /// # Errors
+    /// Returns `artifact_mismatch` if any sampled byte differs, and any failure
+    /// of `read`.
+    #[cfg(feature = "probe-rs")]
+    pub(crate) fn check_with<E: From<crate::Error>>(
+        &self,
+        flash: &[Range<u64>],
+        mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>,
+    ) -> Result<ImageMatch, E> {
+        let mut compared = 0;
+        for (address, expected) in self.samples(flash) {
+            if read(address, expected.len())? != expected {
+                return Err(crate::Error::ArtifactMismatch.into());
+            }
+            compared += expected.len();
+        }
+        Ok(ImageMatch::compared(compared))
     }
 
     /// Walk from the stopped instruction to the start of the stack.
     ///
     /// This runs on the host, so the core can already be running again. The
-    /// image must match the target. See [`super::Inspector::check_image`].
+    /// image must match the target. Compare [`Self::samples`] first.
     pub fn backtrace(&self, snapshot: &CoreSnapshot) -> Backtrace {
         let registers = &snapshot.registers;
         let mut context = Context {

@@ -1,7 +1,9 @@
 //! Board tools through a daemon, on simulated boards only.
 use super::*;
 use verlet_core::diagnostic::{Diagnostic, DiagnosticKind, ImageMatch, Stop};
-use verlet_core::probe::board::{Action, AfterFlash, Board, Confirmed, FlashPlan, MockBoard};
+use verlet_core::probe::board::{
+    Action, AfterFlash, Board, Confirmed, FlashPhase, FlashPlan, MockBoard,
+};
 use verlet_core::probe::inspection::{DebugImage, Halt, RegisterWidth};
 use verlet_daemon::RecordingState;
 use verlet_recording::{DiagnosticRecord, Recording};
@@ -79,7 +81,7 @@ fn a_client_inspects_a_shared_board_while_others_watch_and_record() {
     for action in [Action::Reset, Action::ResetAndHalt] {
         assert_eq!(code(board.control(action, yes())), "recording_active");
     }
-    let flash = board.flash(&plan(), AfterFlash::Run, yes(), &mut |_| {});
+    let flash = board.flash(&plan(), AfterFlash::Run, yes(), |_| {});
     assert_eq!(code(flash), "recording_active");
     assert!(!board.control(Action::Run, yes()).unwrap().core.halted);
     let done = session.stop_recording(job.id).unwrap();
@@ -105,15 +107,27 @@ fn a_simulated_board_flashes_in_place_and_keeps_its_session() {
         let id = client.attach(target, Access::Private, false).unwrap().id;
         let board = client.open(id).unwrap().board().unwrap().unwrap();
         assert!(board.simulated());
+        // The daemon plans as the driver would in this process.
+        assert_eq!(board.plan(MockBoard::ELF).unwrap(), plan());
+        assert_eq!(code(board.plan(b"not an ELF")), "invalid_image");
         let mut data = plan().data().to_vec();
         let byte = data[0].1.last_mut().unwrap();
         *byte = !*byte;
         let other = Board::new(MockBoard::CHIP).unwrap();
         let other = other.plan_segments(data).unwrap();
         assert_eq!(code(board.verify(&other)), "verify_mismatch");
+        let mut phases = Vec::new();
         let change = board
-            .flash(&other, AfterFlash::Halt, yes(), &mut |_| {})
+            .flash(&other, AfterFlash::Halt, yes(), |p| {
+                assert!(p.done <= p.total);
+                phases.push(p.phase);
+            })
             .unwrap();
+        phases.dedup();
+        assert_eq!(
+            phases,
+            [FlashPhase::Erase, FlashPhase::Program, FlashPhase::Verify]
+        );
         assert!(change.core.halted && !change.session_ended);
         assert_eq!(board.verify(&other).unwrap(), other.image_bytes());
         let image = DebugImage::from_bytes(MockBoard::ELF).unwrap();
@@ -142,7 +156,7 @@ fn only_a_client_that_can_detach_a_session_can_change_its_board() {
     for action in [Action::Reset, Action::ResetAndHalt, Action::Run] {
         assert_eq!(code(guest.control(action, yes())), "permission_denied");
     }
-    let flash = guest.flash(&plan(), AfterFlash::Run, yes(), &mut |_| {});
+    let flash = guest.flash(&plan(), AfterFlash::Run, yes(), |_| {});
     assert_eq!(code(flash), "permission_denied");
     let board = owner.open(id).unwrap().board().unwrap().unwrap();
     board.control(Action::Reset, yes()).unwrap();
@@ -153,7 +167,7 @@ fn only_a_client_that_can_detach_a_session_can_change_its_board() {
     let board = session.board().unwrap().unwrap();
     board.control(Action::Reset, yes()).unwrap();
     board
-        .flash(&plan(), AfterFlash::Run, yes(), &mut |_| {})
+        .flash(&plan(), AfterFlash::Run, yes(), |_| {})
         .unwrap();
     assert_eq!(
         code(guest.control(Action::Reset, yes())),

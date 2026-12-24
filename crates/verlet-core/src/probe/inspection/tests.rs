@@ -531,6 +531,10 @@ mod trace {
         assert_eq!(end(DIVIDE, u32::MAX, sp), (1, Via::Current, End::Outermost));
     }
 
+    fn check(image: &DebugImage, port: &mut Port<'_>) -> Result<ImageMatch, Error> {
+        layout().check_image(image, |address, length| Ok(copy(port, address, length)?))
+    }
+
     #[test]
     fn another_build_is_rejected_by_its_flash_contents() {
         let mut core = FakeCore::new();
@@ -541,14 +545,13 @@ mod trace {
         for (address, word) in (base..).step_by(4).zip(words).take(40) {
             core.words.insert(address, u32::from_le_bytes(*word));
         }
-        let ImageMatch::Sampled(compared) = image.check(&mut Port(&mut core), &regions()).unwrap()
-        else {
+        let ImageMatch::Sampled(compared) = check(&image, &mut Port(&mut core)).unwrap() else {
             panic!("the fixture has code in flash")
         };
         assert_eq!(compared, 0x9e);
         *core.words.get_mut(&0x0800_0040).unwrap() ^= 1;
         assert_eq!(
-            image.check(&mut Port(&mut core), &regions()),
+            check(&image, &mut Port(&mut core)),
             Err(crate::Error::ArtifactMismatch.into())
         );
         assert_eq!(core.writes, []);

@@ -5,7 +5,11 @@
 use super::operations::Resource;
 use super::{Conn, Error, pb, reply};
 use crate::convert::{ACTIONS, IMAGE_PART, action_name};
-use verlet_core::probe::board::{Action, AfterFlash, Board, Confirmed, FLASH_IMPACT, Sector};
+use tokio::sync::mpsc;
+use verlet_core::probe::board::{
+    Action, AfterFlash, Board, BoardError, BootImpact, Confirmed, FLASH_IMPACT, FlashPlan,
+    FlashProgress, Sector,
+};
 use verlet_core::probe::inspection::{Halt, RegisterWidth};
 use verlet_core::probe::live::{BoardChange, LiveBoard};
 use verlet_core::{SessionId, SourceError};
@@ -49,6 +53,14 @@ fn confirm(confirmed: bool, impact: &str) -> Result<Confirmed, Error> {
     Ok(Confirmed::by_user())
 }
 
+fn plan(
+    session: &verlet_core::Session,
+    parts: Vec<(u64, Vec<u8>)>,
+) -> Result<FlashPlan, BoardError> {
+    let chip = session.chip().expect("a board session names its chip");
+    Board::new(chip)?.plan_segments(parts)
+}
+
 impl Conn {
     fn board(&self, handle: u64) -> Result<(verlet_core::Session, LiveBoard), Error> {
         let session = self.session(handle)?;
@@ -66,6 +78,15 @@ impl Conn {
                 chip: session.chip().map(str::to_owned),
                 simulated: b.simulated(),
                 ended: b.ended(),
+                flash: b
+                    .flash_regions()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| pb::FlashSector {
+                        address: r.start,
+                        size: r.end - r.start,
+                    })
+                    .collect(),
                 ending_actions: ACTIONS
                     .into_iter()
                     .filter(|&action| b.ends_session(action))
@@ -226,7 +247,39 @@ impl Conn {
         Ok(reply::Body::Resource(pb::Resource { id }))
     }
 
-    pub(super) fn flash_board(&self, r: &pb::FlashBoard) -> Result<reply::Body, Error> {
+    pub(super) fn plan_image(&self, r: &pb::PlanImage) -> Result<reply::Body, Error> {
+        let (session, _) = self.board(r.handle)?;
+        let parts = match self.lock().resources.get(&r.image) {
+            Some(Resource::Image(parts)) => parts.clone(),
+            _ => return Err(Error::invalid("unknown flash image")),
+        };
+        let plan = plan(&session, parts)?;
+        Ok(reply::Body::FlashPlan(pb::FlashPlan {
+            chip: plan.chip().into(),
+            erase: plan
+                .sectors()
+                .iter()
+                .map(|s| pb::FlashSector {
+                    address: s.address,
+                    size: s.size,
+                })
+                .collect(),
+            boot: match plan.boot() {
+                BootImpact::Replaced { address } => Some(pb::flash_plan::Boot::Replaced(address)),
+                BootImpact::Kept { address } => Some(pb::flash_plan::Boot::Kept(address)),
+                BootImpact::Unknown => None,
+            },
+            vector_warning: plan.vector_warning().map(str::to_owned),
+            warnings: plan.warnings().to_vec(),
+        }))
+    }
+
+    pub(super) fn flash_board(
+        &self,
+        id: u64,
+        r: &pb::FlashBoard,
+        out: &mpsc::Sender<pb::Message>,
+    ) -> Result<reply::Body, Error> {
         let (session, board) = self.board(r.handle)?;
         let confirmed = confirm(r.confirmed, FLASH_IMPACT)?;
         let image = {
@@ -239,8 +292,7 @@ impl Conn {
         let Some(Resource::Image(parts)) = image else {
             unreachable!("checked under the same lock")
         };
-        let chip = session.chip().expect("a board session names its chip");
-        let plan = Board::new(chip)?.plan_segments(parts)?;
+        let plan = plan(&session, parts)?;
         // The user accepted these sectors. Another build may plan differently.
         let reviewed = |(planned, seen): (&Sector, &pb::FlashSector)| {
             planned.address == seen.address && planned.size == seen.size
@@ -260,6 +312,26 @@ impl Conn {
         };
         let core = session.id().expect("managed session");
         let _changing = self.change(core, &board, true)?;
-        Ok(change(board.flash(&plan, after, confirmed, &mut |_| {})?))
+        let mut sent = None;
+        let mut progress = |p: FlashProgress| {
+            // One message for each percent, and none that would wait.
+            let step = (p.phase, p.done * 100 / p.total.max(1));
+            if r.progress && sent.replace(step) != Some(step) {
+                let _ = out.try_send(pb::Message {
+                    body: Some(pb::message::Body::Progress(pb::FlashProgress {
+                        id,
+                        phase: p.phase.to_string(),
+                        done: p.done,
+                        total: p.total,
+                    })),
+                });
+            }
+        };
+        Ok(change(board.flash(
+            &plan,
+            after,
+            confirmed,
+            &mut progress,
+        )?))
     }
 }

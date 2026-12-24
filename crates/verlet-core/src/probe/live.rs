@@ -10,12 +10,12 @@
 //! is free, so the caller can attach again at once. A simulated board does the
 //! same work in place and keeps its session.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use super::board::{
-    Action, AfterFlash, Board, BoardError, Confirmed, CoreState, FlashPlan, FlashProgress,
-};
+pub use super::board::BoardChange;
+use super::board::{Action, AfterFlash, Board, BoardError, Confirmed, FlashPlan, FlashProgress};
 use super::inspection::{self, CoreSnapshot, Halt, Layout, MAX_MEMORY_BYTES, RegisterWidth};
 #[cfg(feature = "elf")]
 use super::inspection::{DebugImage, ImageMatch};
@@ -84,15 +84,6 @@ impl MockSession {
         });
         built.as_ref().map_err(Clone::clone)
     }
-}
-
-/// The result of an operation that changes execution or flash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BoardChange {
-    pub core: CoreState,
-    /// The session has closed and its probe is free. Attach again and discover
-    /// the catalog afresh.
-    pub session_ended: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -337,17 +328,8 @@ impl LiveBoard {
     /// Returns `artifact_mismatch` if any sampled byte differs.
     #[cfg(feature = "elf")]
     pub fn check_image(&self, image: &DebugImage) -> Result<ImageMatch, inspection::Error> {
-        let layout = match &self.route {
-            Route::Probe(board) => &board.layout,
-            #[cfg(feature = "mock")]
-            Route::Mock(board) => {
-                &board
-                    .simulation()
-                    .map_err(|e| Error::Source(SourceError::Failed(e.to_string())))?
-                    .layout
-            }
-        };
-        layout.check_image(image, |address, length| self.read_memory(address, length))
+        self.layout()?
+            .check_image(image, |address, length| self.read_memory(address, length))
     }
 
     /// Capture without publishing yet, so that a caller elsewhere can unwind
@@ -384,12 +366,46 @@ impl LiveBoard {
     /// transfers.
     pub fn verify(&self, plan: &FlashPlan) -> Result<u64, BoardError> {
         self.board()?.check(plan)?;
-        plan.verify_with(|address, length| {
-            self.read_memory(address, length).map_err(|e| match e {
-                inspection::Error::Target(error) => closed(error),
-                other => BoardError::Access(other.to_string()),
-            })
+        for (address, expected) in plan.pieces() {
+            let found = self
+                .read_memory(address, expected.len())
+                .map_err(|e| match e {
+                    inspection::Error::Target(error) => closed(error),
+                    other => BoardError::Access(other.to_string()),
+                })?;
+            FlashPlan::compare(address, expected, &found)?;
+        }
+        Ok(plan.image_bytes())
+    }
+
+    /// The chip's readable flash, for a client that samples it from another
+    /// process.
+    ///
+    /// # Errors
+    /// Reports a chip definition that the simulation cannot load.
+    pub fn flash_regions(&self) -> Result<&[Range<u64>], Error> {
+        Ok(self.layout()?.flash())
+    }
+
+    fn layout(&self) -> Result<&Layout, Error> {
+        Ok(match &self.route {
+            Route::Probe(board) => &board.layout,
+            #[cfg(feature = "mock")]
+            Route::Mock(board) => {
+                &board
+                    .simulation()
+                    .map_err(|e| Error::Source(SourceError::Failed(e.to_string())))?
+                    .layout
+            }
         })
+    }
+
+    /// As [`Board::plan`] for this session's chip. Nothing reaches the target.
+    ///
+    /// # Errors
+    /// As [`Board::plan`], and [`BoardError::Closed`].
+    pub fn plan(&self, elf: &[u8]) -> Result<FlashPlan, BoardError> {
+        self.board()?.plan(elf)
     }
 
     fn board(&self) -> Result<Board, BoardError> {

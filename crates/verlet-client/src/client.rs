@@ -26,7 +26,7 @@ use crate::{
     Access, Attach, Attached, Error, SessionId, SessionStatus, SessionSummary, Token, Uuid, convert,
 };
 
-#[cfg(feature = "probe-rs")]
+#[cfg(feature = "board")]
 pub(crate) mod board;
 pub(crate) mod operations;
 mod recording;
@@ -59,6 +59,8 @@ struct Waiter {
     answer: oneshot::Sender<Answer>,
     /// Room in the queue and an ID for the request that releases the result.
     release: Option<(mpsc::OwnedPermit<pb::Request>, u64)>,
+    /// Closes with the reply.
+    progress: Option<mpsc::Sender<pb::FlashProgress>>,
     /// The service works on the request until it replies, also after the
     /// caller has gone.
     _slot: OwnedSemaphorePermit,
@@ -144,6 +146,13 @@ impl Shared {
                     route.queue.end(end.error.map(Error::from));
                 }
             }
+            Some(pb::message::Body::Progress(p)) => {
+                let pending = self.pending.lock().expect("poisoned");
+                let waiter = pending.as_ref().and_then(|pending| pending.get(&p.id));
+                if let Some(progress) = waiter.and_then(|w| w.progress.as_ref()) {
+                    let _ = progress.try_send(p);
+                }
+            }
             None => {}
         }
     }
@@ -175,18 +184,13 @@ impl Inner {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn call(&self, body: request::Body) -> Result<reply::Body, Error> {
-        Ok(wait(self.send(body, false))?.body)
-    }
-
     async fn call_async(&self, body: request::Body) -> Result<reply::Body, Error> {
-        Ok(self.send(body, false).await?.body)
+        Ok(self.send(body, false, None).await?.body)
     }
 
     /// Ask for something that the service holds until the guard drops.
     async fn hold(&self, body: request::Body) -> Result<(reply::Body, Release), Error> {
-        let answer = self.send(body, true).await?;
+        let answer = self.send(body, true, None).await?;
         let release = answer.release.ok_or_else(Error::malformed)?;
         Ok((answer.body, release))
     }
@@ -195,7 +199,12 @@ impl Inner {
     /// Calls take their turn in the order of their first poll. Dropping the
     /// future before its turn sends nothing. Dropping it later does not recall
     /// the request, so the outcome of a mutation stays unknown.
-    async fn send(&self, body: request::Body, holds: bool) -> Result<Answer, Error> {
+    async fn send(
+        &self,
+        body: request::Body,
+        holds: bool,
+        progress: Option<mpsc::Sender<pb::FlashProgress>>,
+    ) -> Result<Answer, Error> {
         let mutating = matches!(
             body,
             request::Body::Invoke(_)
@@ -223,6 +232,7 @@ impl Inner {
         let waiter = Waiter {
             answer,
             release: release.map(|permit| (permit, self.next.fetch_add(1, Ordering::Relaxed))),
+            progress,
             _slot: slot,
         };
         self.shared
@@ -300,6 +310,9 @@ impl Release {
         let body = match reply {
             reply::Body::Opened(o) => request::Body::Close(pb::Close { handle: o.handle }),
             reply::Body::Resource(r) => request::Body::Release(pb::Resource { id: r.id }),
+            reply::Body::CoreCapture(pb::CoreCapture {
+                resource: Some(id), ..
+            }) => request::Body::Release(pb::Resource { id: *id }),
             reply::Body::Parameter(p) => request::Body::Release(pb::Resource { id: p.snapshot }),
             reply::Body::Watching(w) => {
                 route = Some((Arc::clone(shared), w.watch));
@@ -1785,6 +1798,7 @@ mod tests {
         let waiter = Waiter {
             answer,
             release: None,
+            progress: None,
             _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         };
         let shared = Arc::new(Shared {
@@ -1965,7 +1979,8 @@ mod tests {
             build: String::new(),
         };
         std::thread::scope(|scope| {
-            let call = scope.spawn(|| inner.call(request::Body::Replace(pb::Replace::default())));
+            let call = scope
+                .spawn(|| wait(inner.call_async(request::Body::Replace(pb::Replace::default()))));
             assert!(matches!(
                 rx.blocking_recv().unwrap().body,
                 Some(request::Body::Replace(_))
@@ -1975,8 +1990,7 @@ mod tests {
             assert!(rx.try_recv().is_err());
         });
         assert_eq!(
-            inner
-                .call(request::Body::Write(pb::Call::default()))
+            wait(inner.call_async(request::Body::Write(pb::Call::default())))
                 .unwrap_err()
                 .code(),
             "disconnected"
@@ -2003,8 +2017,7 @@ mod tests {
         );
         inner.out.try_send(pb::Request::default()).unwrap();
         assert_eq!(
-            inner
-                .call(request::Body::Sessions(pb::Sessions {}))
+            wait(inner.call_async(request::Body::Sessions(pb::Sessions {})))
                 .unwrap_err()
                 .code(),
             "busy"

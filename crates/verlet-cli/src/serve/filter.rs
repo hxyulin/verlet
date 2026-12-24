@@ -114,7 +114,8 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::FinishCapture(_)
             | B::ControlBoard(_)
             | B::StageImage(_)
-            | B::FlashBoard(_),
+            | B::FlashBoard(_)
+            | B::PlanImage(_),
         ) => return deny(id, "a browser can only read the served session"),
     };
     Verdict::Forward(pb::Request {
@@ -311,6 +312,7 @@ mod tests {
             B::ControlBoard(pb::ControlBoard::default()),
             B::StageImage(pb::StageImage::default()),
             B::FlashBoard(pb::FlashBoard::default()),
+            B::PlanImage(pb::PlanImage::default()),
         ] {
             denied(Some(body));
         }

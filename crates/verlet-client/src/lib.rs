@@ -22,7 +22,7 @@ use std::{fmt, str::FromStr};
 
 #[cfg(not(target_family = "wasm"))]
 pub use call::wait;
-#[cfg(feature = "probe-rs")]
+#[cfg(feature = "board")]
 pub use client::board::LiveBoard;
 pub use client::operations::{ParameterSnapshot, Trace, WriteJournal, WritePermit};
 pub use client::{

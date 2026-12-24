@@ -1,5 +1,8 @@
 //! Results and choices of board operations, without the driver that runs them.
 
+pub(crate) mod plan;
+
+pub use plan::FlashPlan;
 use std::fmt;
 #[cfg(feature = "probe-rs")]
 use std::ops::Range;
@@ -75,6 +78,15 @@ pub struct CoreState {
     pub halted: bool,
     /// Program counter of a halted core.
     pub pc: Option<u32>,
+}
+
+/// The result of an operation that changes execution or flash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardChange {
+    pub core: CoreState,
+    /// The session has closed and its probe is free. Attach again and discover
+    /// the catalog afresh.
+    pub session_ended: bool,
 }
 
 /// A step that touches flash.

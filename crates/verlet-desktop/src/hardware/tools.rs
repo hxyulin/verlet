@@ -4,6 +4,7 @@ use super::{ConnectionPage, Image, Setup};
 use crate::shell::CloseResponse;
 use crate::{Desk, Session};
 use rxui::Context;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 #[cfg(all(feature = "native", any(feature = "mock", test)))]
 use verlet_core::probe::board::MockBoard;
@@ -11,10 +12,6 @@ mod flash;
 pub use flash::{FlashReview, FlashShortcut};
 mod inspect;
 mod live;
-#[cfg(feature = "native")]
-mod plan;
-#[cfg(not(feature = "native"))]
-#[path = "../portable/plan.rs"]
 mod plan;
 mod reconnect;
 mod relink;
@@ -118,7 +115,15 @@ impl Tools {
     }
 }
 
-type Execute = Box<dyn FnOnce(&mut dyn FnMut(String), &mut bool) -> Result<String, String> + Send>;
+type Update = Box<dyn FnMut(String) + Send>;
+
+struct Outcome {
+    result: Result<String, String>,
+    /// The change closed the session and freed its probe.
+    ended: bool,
+}
+
+type Execute = Box<dyn FnOnce(Update) -> Pin<Box<dyn Future<Output = Outcome> + Send>> + Send>;
 
 pub struct Plan {
     pub flash: Option<Box<FlashReview>>,
@@ -225,8 +230,9 @@ impl Desk {
             }
         };
         s.error = None;
-        s.busy = Some(cx.spawn_blocking(
-            move || request.prepare(destination),
+        s.busy = Some(crate::job::request(
+            cx,
+            request.prepare(destination),
             move |app, result, cx| {
                 let same_target = app.offers_flash_shortcut();
                 let Some(s) = &mut app.setup else { return };
@@ -287,14 +293,13 @@ impl Desk {
         s.busy = Some(crate::job::request(
             cx,
             async move {
-                let mut ended = false;
-                let mut update = |line| {
+                let update = move |line| {
                     *progress.lock().unwrap() = line;
                     if let Some(wake) = &wake {
                         wake();
                     }
                 };
-                let result = (plan.execute)(&mut update, &mut ended);
+                let Outcome { result, ended } = (plan.execute)(Box::new(update.clone())).await;
                 let fresh = match reconnect.filter(|_| ended && result.is_ok()) {
                     Some(reconnect) => {
                         update("Reconnecting…".into());

@@ -1,11 +1,16 @@
 //! Results and choices of core inspection, without the driver that runs it.
 
+#[cfg(feature = "elf")]
+mod backtrace;
+
 use crate::SourceError;
 pub use crate::diagnostic::{
     Backtrace, CoreRegisters, End, Exception, FaultCause, FaultReport, Frame, Function, ImageMatch,
     MAX_FRAMES, RawRegister, Stop, Via,
 };
 use crate::diagnostic::{CoreReport, Trace};
+#[cfg(feature = "elf")]
+pub use backtrace::DebugImage;
 
 /// Longest range that one `Inspector::read_memory` accepts.
 pub const MAX_MEMORY_BYTES: usize = 64 * 1024;
@@ -177,7 +182,7 @@ impl CoreSnapshot {
     }
 
     /// An aligned stack word, if the capture covered it.
-    #[cfg(all(feature = "elf", feature = "probe-rs"))]
+    #[cfg(feature = "elf")]
     pub(crate) fn word(&self, address: u32) -> Option<u32> {
         self.stacks.iter().find_map(|window| {
             let at = address.checked_sub(window.address)? as usize;

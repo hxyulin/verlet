@@ -2,22 +2,19 @@
 use super::*;
 
 impl Session {
-    #[cfg(feature = "native")]
     pub(crate) fn supports_board_tools(&self) -> bool {
         match self {
+            #[cfg(feature = "native")]
             Self::Local(s) => s.board().is_some(),
+            #[cfg(not(feature = "native"))]
+            Self::Local(_) => false,
+            Self::Service(remote) if remote.viewer() => false,
             Self::Service(_) => match self.target().connection.device {
                 verlet_core::Device::Probe => self.chip().is_some(),
                 verlet_core::Device::Mock => self.chip() == Some("STM32H723VG"),
                 _ => false,
             },
         }
-    }
-
-    /// Board plans still need the probe driver.
-    #[cfg(not(feature = "native"))]
-    pub(crate) fn supports_board_tools(&self) -> bool {
-        false
     }
 }
 

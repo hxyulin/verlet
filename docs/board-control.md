@@ -105,7 +105,6 @@ verlet board flash --session "$session" --elf next.elf --yes
 
 The session fixes the chip, the probe and its speed, so `--session` takes only
 `--elf` beside it. The daemon keeps the probe for the whole operation.
-A flash through a session reports only its result, without a progress line.
 
 A new boot invalidates what a session knows about its firmware. On a physical
 board these operations therefore close the session for every client:
@@ -162,7 +161,8 @@ after the user accepts `FlashPlan::warnings`, `FLASH_IMPACT` or
 `control` and `flash`, and the reads of [debug inspection](debug-inspection.md).
 Ask `ends_session` before a reset or run. A `BoardChange` says whether the
 session has ended. `verlet_daemon::Session::board` gives the same methods for a
-shared session.
+shared session. Its `plan` asks the daemon to plan an ELF, for a client without
+the probe driver.
 
 ## Hardware testing backlog
 

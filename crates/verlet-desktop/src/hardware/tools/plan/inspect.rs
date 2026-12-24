@@ -1,12 +1,10 @@
 //! Prepare one inspection for a free probe or a live session.
-use super::{Firmware, Link, Plan, link::dispatch};
-use crate::hardware::tools::inspect::*;
+use super::{Firmware, Link, Plan, execute};
+use crate::hardware::tools::inspect::hex_dump;
 use std::fmt::Write;
-use verlet_core::diagnostic::Trace;
-use verlet_core::probe::inspection::{self, DebugImage, Halt};
+use verlet_core::probe::inspection::{self, DebugImage};
 
 pub(super) fn memory_plan(
-    chip: String,
     endpoint: Link,
     mut summary: String,
     address: u64,
@@ -23,21 +21,15 @@ pub(super) fn memory_plan(
         summary,
         effect: "Read RAM or flash without stopping the core. Bytes can change during the read."
             .into(),
-        execute: Box::new(move |_, _| {
-            let bytes = match &endpoint {
-                Link::Free(e) => e
-                    .inspect(&chip)
-                    .and_then(|mut i| i.read_memory(address, length))
-                    .map_err(|e| e.to_string())?,
-                _ => dispatch!(&endpoint, b => b.read_memory(address, length))?,
-            };
+        execute: execute(move |_| async move {
+            let bytes = endpoint.read_memory(address, length).await?;
             Ok(hex_dump(address, &bytes))
         }),
     }
 }
 
 pub(super) fn register_plan(
-    chip: String,
+    chip: &str,
     endpoint: Link,
     mut summary: String,
     path: String,
@@ -45,7 +37,7 @@ pub(super) fn register_plan(
     let (name, field) = path
         .split_once('.')
         .ok_or("Enter a register such as USART1.CR1")?;
-    let desc = verlet_chip::Description::builtin(&chip).map_err(|e| e.to_string())?;
+    let desc = verlet_chip::Description::builtin(chip).map_err(|e| e.to_string())?;
     let peripheral = desc.peripheral(name).map_err(|e| e.to_string())?;
     let (register, address) = desc.locate(peripheral, field).map_err(|e| e.to_string())?;
     if register.access == verlet_chip::Access::Write {
@@ -65,14 +57,8 @@ pub(super) fn register_plan(
         flash: None,
         summary,
         effect: effect.into(),
-        execute: Box::new(move |_, _| {
-            let value = match &endpoint {
-                Link::Free(e) => e
-                    .inspect(&chip)
-                    .and_then(|mut i| i.read_register(address, width))
-                    .map_err(|e| e.to_string())?,
-                _ => dispatch!(&endpoint, b => b.read_register(address, width))?,
-            };
+        execute: execute(move |_| async move {
+            let value = endpoint.read_register(address, width).await?;
             let mut text = format!("{path}   {value:#010X}");
             match desc.decode(&peripheral, &register, value.into()) {
                 Ok(fields) => {
@@ -88,27 +74,17 @@ pub(super) fn register_plan(
     })
 }
 
-pub(super) fn fault_plan(chip: String, endpoint: Link, summary: String) -> Plan {
+pub(super) fn fault_plan(endpoint: Link, summary: String) -> Plan {
     Plan {
         flash: None,
         summary,
         effect: "Read fault status without stopping the core. Flags can describe earlier faults."
             .into(),
-        execute: Box::new(move |_, _| {
-            let Link::Free(endpoint) = &endpoint else {
-                return dispatch!(&endpoint, b => b.faults()).map(|d| diagnostic_report(&d));
-            };
-            let faults = endpoint
-                .inspect(&chip)
-                .and_then(|mut i| i.faults())
-                .map_err(|e| e.to_string())?;
-            Ok(fault_report(&faults))
-        }),
+        execute: execute(move |_| async move { endpoint.faults().await }),
     }
 }
 
 pub(super) fn inspection_plan(
-    chip: String,
     endpoint: Link,
     mut summary: String,
     image: Option<Firmware>,
@@ -135,30 +111,9 @@ pub(super) fn inspection_plan(
         flash: None,
         summary,
         effect: effect.into(),
-        execute: Box::new(move |update, _| {
-            let Link::Free(endpoint) = &endpoint else {
-                update("Capturing core state…".into());
-                let capture = match &debug {
-                    Some(elf) => dispatch!(&endpoint, b => b.backtrace(elf, Halt::Allow, stack)),
-                    None => dispatch!(&endpoint, b => b.capture(Halt::Allow, stack)),
-                }?;
-                return Ok(diagnostic_report(&capture));
-            };
-            let mut link = endpoint.inspect(&chip).map_err(|e| e.to_string())?;
-            let matched = debug
-                .as_ref()
-                .map(|elf| link.check_image(elf))
-                .transpose()
-                .map_err(|e| e.to_string())?;
+        execute: execute(move |mut update| async move {
             update("Capturing core state…".into());
-            let snapshot = link
-                .capture(Halt::Allow, stack)
-                .map_err(|e| e.to_string())?;
-            drop(link);
-            let trace = debug
-                .zip(matched)
-                .map(|(elf, checked)| Trace::new(checked, elf.backtrace(&snapshot)));
-            Ok(core_report(&snapshot.report(trace)))
+            endpoint.inspect(debug.as_ref(), stack).await
         }),
     })
 }

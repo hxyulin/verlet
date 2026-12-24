@@ -962,7 +962,8 @@ impl Conn {
             B::FinishCapture(r) => self.finish_capture(r),
             B::ControlBoard(r) => self.control_board(&r),
             B::StageImage(r) => self.stage_image(r),
-            B::FlashBoard(r) => self.flash_board(&r),
+            B::PlanImage(r) => self.plan_image(&r),
+            B::FlashBoard(r) => self.flash_board(id, &r, out),
             B::Release(resource) => {
                 let released = self.lock().resources.remove(&resource.id);
                 drop(released);

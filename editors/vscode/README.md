@@ -15,8 +15,8 @@ continue, also with a recording that still runs. The window's own sessions end
 with the window. Sessions that the CLI or the desktop shares go on.
 
 Boards need a [trusted workspace](https://code.visualstudio.com/docs/editor/workspace-trust)
-on disk. Flashing, board inspection and firmware builds need the Verlet
-desktop or CLI.
+on disk. **Board** reads memory, registers and faults, and flashes an ELF after
+you review it. Firmware builds need the Verlet desktop or CLI.
 
 ## Open files
 

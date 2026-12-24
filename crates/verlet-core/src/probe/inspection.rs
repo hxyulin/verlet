@@ -9,8 +9,6 @@
 //! and detach. Its status check clears DFSR, and its default detach clears
 //! `C_DEBUGEN`, which lets a stopped core run.
 
-#[cfg(feature = "elf")]
-mod backtrace;
 mod core;
 mod fault;
 #[cfg(test)]
@@ -28,8 +26,6 @@ use super::{
 };
 
 pub use crate::probe_types::inspection::*;
-#[cfg(feature = "elf")]
-pub use backtrace::DebugImage;
 
 /// Peripherals and the private peripheral bus. RAM and flash use
 /// [`Inspector::read_memory`].
@@ -121,6 +117,11 @@ impl Layout {
         }
     }
 
+    /// The chip's readable flash.
+    pub(super) fn flash(&self) -> &[Range<u64>] {
+        &self.regions.flash
+    }
+
     /// The checks of [`Inspector::read_memory`], before any transfer.
     pub(super) fn check_range(&self, address: u64, length: usize) -> Result<(), Error> {
         if !(1..=MAX_MEMORY_BYTES).contains(&length) {
@@ -161,7 +162,7 @@ impl Layout {
         image: &DebugImage,
         read: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
     ) -> Result<ImageMatch, Error> {
-        image.compare(&self.regions, read)
+        image.check_with(self.flash(), read)
     }
 }
 
@@ -288,6 +289,9 @@ impl Inspector {
     /// Returns `artifact_mismatch` if any sampled byte differs.
     #[cfg(feature = "elf")]
     pub fn check_image(&mut self, image: &DebugImage) -> Result<ImageMatch, Error> {
-        image.check(&mut *self.link.open()?, &self.layout.regions)
+        let mut memory = self.link.open()?;
+        self.layout.check_image(image, |address, length| {
+            Ok(copy(&mut *memory, address, length)?)
+        })
     }
 }

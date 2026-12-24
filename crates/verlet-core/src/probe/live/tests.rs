@@ -1,3 +1,4 @@
+use super::super::board::CoreState;
 use web_time::Duration;
 
 use probe_rs::probe::fake_probe::FakeProbe;

@@ -15,6 +15,10 @@ fn setup(tool: Tool) -> Setup {
     s
 }
 
+fn prepare(setup: &Setup) -> Result<Plan, String> {
+    verlet_client::wait(setup.board_request().unwrap().prepare(None))
+}
+
 #[test]
 fn repeat_flash_is_scoped_to_the_probe_image_and_erase_plan() {
     let dir = tempfile::tempdir().unwrap();
@@ -106,7 +110,7 @@ fn cancelling_a_review_discards_the_operation() {
         flash: None,
         summary: String::new(),
         effect: String::new(),
-        execute: Box::new(|_, _| panic!("no user confirmation")),
+        execute: Box::new(|_| panic!("no user confirmation")),
     });
     assert!(s.board_request().is_err());
     s.tools.phase = Phase::Edit;
@@ -166,9 +170,14 @@ fn native_board_review_runs_only_the_confirmed_action() {
             assert!(plan.summary.contains("0x08000000") && plan.summary.contains("Erase   131072"));
             assert!(plan.effect.contains("bootloader"));
             // Never let a UI test touch USB, even on a bench with a probe.
-            plan.execute = Box::new(|progress, _| {
-                progress("Working".into());
-                Ok("Verified".into())
+            plan.execute = Box::new(|mut progress| {
+                Box::pin(async move {
+                    progress("Working".into());
+                    Outcome {
+                        result: Ok("Verified".into()),
+                        ended: false,
+                    }
+                })
             });
         })
     });
@@ -216,7 +225,7 @@ fn read_only_reviews_do_not_claim_they_will_halt() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../verlet-core/tests/fixtures/elf/app.elf");
         s.install(Arc::new(Image::indexed(path).unwrap()));
-        let plan = s.board_request().unwrap().prepare(None).unwrap();
+        let plan = prepare(&s).unwrap();
         assert_eq!(
             plan.effect.contains("Halts"),
             matches!(tool, Tool::Inspect | Tool::Backtrace)
@@ -228,7 +237,7 @@ fn read_only_reviews_do_not_claim_they_will_halt() {
 fn resolve_register_and_review_side_effects_before_opening_the_probe() {
     let mut s = setup(Tool::Register);
     s.tools.register = "USART1.CR1".into();
-    let plan = s.board_request().unwrap().prepare(None).unwrap();
+    let plan = prepare(&s).unwrap();
     assert!(plan.summary.contains("0x40011000"));
     assert!(plan.effect.contains("FIFO"));
     for name in [
@@ -238,7 +247,7 @@ fn resolve_register_and_review_side_effects_before_opening_the_probe() {
         "GPIOA.BSRR",
     ] {
         s.tools.register = name.into();
-        assert!(s.board_request().unwrap().prepare(None).is_err(), "{name}");
+        assert!(prepare(&s).is_err(), "{name}");
     }
 }
 
@@ -334,15 +343,7 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
     desk.open_session_board(None);
     let setup = desk.setup.as_mut().unwrap();
     assert!(setup.tools.simulated() && setup.probes.is_empty());
-    assert!(
-        setup
-            .board_request()
-            .unwrap()
-            .prepare(None)
-            .unwrap()
-            .summary
-            .contains("Simulated")
-    );
+    assert!(prepare(setup).unwrap().summary.contains("Simulated"));
     assert!(journal.poll().is_none());
 
     let folder = tempfile::tempdir().unwrap();
@@ -375,9 +376,9 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
         (Tool::Verify, "Verified"),
     ] {
         s.tools.tool = tool;
-        let plan = s.board_request().unwrap().prepare(None).unwrap();
-        let mut ended = false;
-        let text = (plan.execute)(&mut |_| {}, &mut ended).unwrap();
+        let plan = prepare(s).unwrap();
+        let Outcome { result, ended } = verlet_client::wait((plan.execute)(Box::new(|_| {})));
+        let text = result.unwrap();
         assert!(!ended && text.contains(expected), "{tool:?}: {text}");
         assert_eq!(
             journal.poll().is_some(),
@@ -629,4 +630,57 @@ vars.mode={default="bench"}
             assert!(s.image.as_ref().unwrap().path.ends_with("chassis.elf"));
         });
     }
+}
+
+#[test]
+fn a_service_session_runs_every_tool_through_the_daemon() {
+    use verlet_client::{Access, Attach, wait};
+    let profile = include_str!("../../../../../docs/examples/mock/h723.toml");
+    crate::tests::service::with_service(|other, owner| {
+        let target = Attach::MockProfile(profile.into());
+        let id = owner.attach(target, Access::User, false).unwrap().id;
+        let open = |client, owner| wait(crate::session::Remote::open(client, id, owner)).unwrap();
+        let mut s = Setup {
+            page: ConnectionPage::Tools,
+            chip: "STM32H723VG".into(),
+            ..Setup::default()
+        };
+        s.tools.address = "0x24000FC8".into();
+        s.tools.register = "USART1.CR1".into();
+        s.tools.live = Some(open(owner, true));
+        for (tool, expected) in [
+            (Tool::Backtrace, "divide"),
+            (Tool::Faults, "DIVBYZERO"),
+            (Tool::Memory, "24000FC8"),
+            (Tool::Register, "0x0000000D"),
+            (Tool::ResetHalt, "Halted"),
+            (Tool::Inspect, "Already halted"),
+            (Tool::Run, "Running"),
+            (Tool::Flash, "Flashed and verified"),
+            (Tool::Verify, "Verified"),
+        ] {
+            s.tools.tool = tool;
+            let plan = prepare(&s).unwrap();
+            assert_eq!(plan.flash.is_some(), tool == Tool::Flash);
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let seen = lines.clone();
+            let update = Box::new(move |line| seen.lock().unwrap().push(line));
+            let Outcome { result, ended } = wait((plan.execute)(update));
+            let text = result.unwrap();
+            assert!(!ended && text.contains(expected), "{tool:?}: {text}");
+            if tool == Tool::Flash {
+                let lines = lines.lock().unwrap();
+                for phase in ["Erasing", "Programming", "Verifying"] {
+                    assert!(lines.iter().any(|l| l.starts_with(phase)), "{lines:?}");
+                }
+            }
+        }
+        // Another client can review the change, but only the owner may make it.
+        let _owner = s.tools.live.replace(open(other, false));
+        s.tools.tool = Tool::Flash;
+        let plan = prepare(&s).unwrap();
+        let Outcome { result, ended } = wait((plan.execute)(Box::new(|_| {})));
+        let error = result.unwrap_err();
+        assert!(!ended && error.contains("token"), "{ended} {error}");
+    });
 }

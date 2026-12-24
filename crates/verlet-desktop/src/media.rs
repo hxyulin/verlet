@@ -8,16 +8,19 @@ use crate::{
     model::Row,
     plot::Window,
     reader::LIMIT,
+    session::Remote,
     states::Timeline,
 };
 use rxui::{Context, Task};
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+use verlet_client::{RecordingJob, RecordingState};
 use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_recording::{Capture, Recording, Request, Stats};
 use verlet_ui::tasks::{Lanes, Panel};
@@ -38,7 +41,8 @@ pub struct Job {
     pub path: PathBuf,
     pub started: Arc<std::sync::OnceLock<Instant>>,
     /// What the file holds. The recorder fixes this at the start.
-    captured: Vec<Captured>,
+    /// `None` for a recording that an earlier view started.
+    captured: Option<Vec<Captured>>,
     pub progress: Arc<Progress>,
     /// The tab that started the capture.
     token: Arc<()>,
@@ -140,6 +144,38 @@ impl From<verlet_recording::Error> for Failure {
     }
 }
 
+/// Wait for a recording of the service. `progress` returns whether to stop.
+async fn follow(
+    remote: &Remote,
+    mut job: RecordingJob,
+    mut progress: impl FnMut(Stats) -> bool,
+) -> Result<Stats, Failure> {
+    loop {
+        match job.state {
+            RecordingState::Complete => return Ok(job.stats),
+            RecordingState::Failed(e) => {
+                if e.code() == "recording_limit" {
+                    return Err(Failure::Partial(e.to_string()));
+                }
+                return Err(e.to_string().into());
+            }
+            RecordingState::Running => {}
+        }
+        job::sleep(Duration::from_millis(100)).await;
+        let result = if progress(job.stats) {
+            remote.handle.stop_recording_async(job.id).await
+        } else {
+            remote.handle.recording_async(job.id).await
+        };
+        match result {
+            Ok(status) => job = status,
+            // A full request queue leaves the writer running.
+            Err(e) if e.code() == "busy" => continue,
+            Err(e) => return Err(e.to_string().into()),
+        }
+    }
+}
+
 impl Job {
     pub fn start(tab: &Tab, path: PathBuf) -> Result<Self, String> {
         let firmware = tab.work.session.firmware_identity();
@@ -179,56 +215,53 @@ impl Job {
         }
         let session = tab.work.session.clone();
         let dest = path.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let started = Arc::new(std::sync::OnceLock::new());
-        let counts = Arc::new(Progress::default());
-        let ready = started.clone();
-        let written = counts.clone();
-        let progress = move |stats: Stats| {
-            ready.get_or_init(Instant::now);
-            written.samples.store(stats.samples, Ordering::Relaxed);
-            written.missing.store(stats.missing, Ordering::Relaxed);
-            flag.load(Ordering::Acquire)
-        };
-        let worker = Worker::start("verlet-capture", async move {
+        Self::run(tab, path, Some(captured), |progress| async move {
             match session {
                 Session::Local(session) => Capture::subscribe(&session, requests)
                     .and_then(|c| c.write_with_progress(dest, None, progress))
                     .map_err(Failure::from),
                 Session::Service(remote) => {
-                    let mut job = remote
-                        .handle
-                        .record_connected_async(dest, requests)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    loop {
-                        match job.state {
-                            verlet_client::RecordingState::Complete => return Ok(job.stats),
-                            verlet_client::RecordingState::Failed(e) => {
-                                if e.code() == "recording_limit" {
-                                    return Err(Failure::Partial(e.to_string()));
-                                }
-                                return Err(e.to_string().into());
-                            }
-                            verlet_client::RecordingState::Running => {}
-                        }
-                        job::sleep(Duration::from_millis(100)).await;
-                        let result = if progress(job.stats) {
-                            remote.handle.stop_recording_async(job.id).await
-                        } else {
-                            remote.handle.recording_async(job.id).await
-                        };
-                        match result {
-                            Ok(status) => job = status,
-                            // A full request queue leaves the writer running.
-                            Err(e) if e.code() == "busy" => continue,
-                            Err(e) => return Err(e.to_string().into()),
-                        }
-                    }
+                    let handle = &remote.handle;
+                    // In an editor the file goes on without its view.
+                    let job = if cfg!(target_family = "wasm") {
+                        handle.start_recording_async(dest, requests, None).await
+                    } else {
+                        handle.record_connected_async(dest, requests).await
+                    };
+                    follow(&remote, job.map_err(|e| e.to_string())?, progress).await
                 }
             }
-        })?;
+        })
+    }
+
+    /// Show a recording of the service that an earlier view started.
+    pub(crate) fn adopt(tab: &Tab, remote: Arc<Remote>, job: RecordingJob) -> Result<Self, String> {
+        let path = PathBuf::from(&job.file);
+        Self::run(tab, path, None, |progress| async move {
+            follow(&remote, job, progress).await
+        })
+    }
+
+    fn run<F>(
+        tab: &Tab,
+        path: PathBuf,
+        captured: Option<Vec<Captured>>,
+        write: impl FnOnce(Box<dyn FnMut(Stats) -> bool + Send>) -> F,
+    ) -> Result<Self, String>
+    where
+        F: Future<Output = Result<Stats, Failure>> + Send + 'static,
+    {
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(std::sync::OnceLock::new());
+        let counts = Arc::new(Progress::default());
+        let (flag, ready, written) = (stop.clone(), started.clone(), counts.clone());
+        let progress = Box::new(move |stats: Stats| {
+            ready.get_or_init(Instant::now);
+            written.samples.store(stats.samples, Ordering::Relaxed);
+            written.missing.store(stats.missing, Ordering::Relaxed);
+            flag.load(Ordering::Acquire)
+        });
+        let worker = Worker::start("verlet-capture", write(progress))?;
         Ok(Self {
             session: tab.work.id,
             path,
@@ -240,31 +273,37 @@ impl Job {
             worker: Some(worker),
         })
     }
+
+    /// Whether an earlier view started it. When and with what is unknown.
+    pub fn adopted(&self) -> bool {
+        self.captured.is_none()
+    }
+
     /// The recorded signals, in the order of the file.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.captured.iter().map(|c| c.path.as_str())
+        self.captured.iter().flatten().map(|c| c.path.as_str())
     }
 
     /// Whether the file holds this row at its present rate and source.
     pub fn holds(&self, work: &Workspace, row: &Row) -> bool {
-        self.session == work.id && self.captured.iter().any(|c| c.matches(work, row))
+        self.session == work.id && self.captured.iter().flatten().any(|c| c.matches(work, row))
     }
 
     pub fn changes(&self, work: &Workspace) -> Changes {
         let mut changes = Changes::default();
-        if self.session != work.id {
+        let Some(captured) = self.captured.as_ref().filter(|_| self.session == work.id) else {
             return changes;
-        }
+        };
         let running = || work.rows.iter().filter(|r| r.running());
         for row in running().filter(|r| !self.holds(work, r)) {
             let path = work.nodes[row.node].path.clone();
-            if self.captured.iter().any(|c| c.names(work, row)) {
+            if captured.iter().any(|c| c.names(work, row)) {
                 changes.changed.push(path);
             } else {
                 changes.missing.push(path);
             }
         }
-        for stream in &self.captured {
+        for stream in captured {
             if !running().any(|r| stream.names(work, r)) {
                 changes.extra.push(stream.path.clone());
             }
@@ -468,6 +507,39 @@ impl Desk {
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// Show the recording that still runs in the session of this tab.
+    pub(crate) fn follow_recording(&mut self, cx: &mut Context<'_, Self>) {
+        let work = &self.active().work;
+        let (Session::Service(remote), sid) = (work.session.clone(), work.id) else {
+            return;
+        };
+        let handle = remote.handle.clone();
+        job::request(
+            cx,
+            async move { handle.recordings_async().await },
+            move |app, result, cx| {
+                // An older service has no recordings to show.
+                let jobs = result.ok().and_then(Result::ok).unwrap_or_default();
+                let running = |j: &RecordingJob| j.state == RecordingState::Running;
+                let (None, Some(job), Some(tab)) = (
+                    &app.media.job,
+                    jobs.into_iter().find(running),
+                    app.tabs.iter().find(|t| t.work.id == sid && t.connected),
+                ) else {
+                    return;
+                };
+                match Job::adopt(tab, remote, job) {
+                    Ok(job) => {
+                        app.media.job = Some(job);
+                        app.monitor(cx);
+                    }
+                    Err(e) => app.error = Some(e),
+                }
+            },
+        )
+        .detach();
     }
 
     fn monitor(&mut self, cx: &mut Context<'_, Self>) {

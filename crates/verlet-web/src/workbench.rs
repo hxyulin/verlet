@@ -24,6 +24,17 @@ impl Workbench {
         self.0.watch().await
     }
 
+    /// Show what an earlier view of this editor window left running.
+    pub fn resume(&self) -> Result<(), String> {
+        self.0.resume()
+    }
+
+    /// Follow the colors of the editor around the page.
+    #[wasm_bindgen(js_name = setDark)]
+    pub fn set_dark(&self, dark: bool) -> Result<(), String> {
+        self.0.set_dark(dark)
+    }
+
     /// Open a recording, a workspace or a firmware image.
     pub async fn open(&self, path: String, bytes: Vec<u8>) -> Result<(), String> {
         self.0.open(path, bytes).await

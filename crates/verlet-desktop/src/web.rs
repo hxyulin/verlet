@@ -1,7 +1,10 @@
 //! The workbench on a canvas of a page.
 pub use crate::shell::Host;
 use crate::{Desk, Session, preferences::Preferences, reader::Pump, shell, view};
-use rxui::web::{WebApp, WebCanvas};
+use rxui::{
+    ThemeMode,
+    web::{WebApp, WebCanvas},
+};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use tokio::sync::Notify;
 use verlet_core::Runtime;
@@ -95,6 +98,33 @@ impl Workbench {
     pub async fn watch(&self) -> Result<(), String> {
         let session = Session::join_served().await?;
         self.update(|desk, _| desk.resume_viewer(session))?
+    }
+
+    /// Show the session and layout that an earlier view of this editor window
+    /// left, if the session still runs.
+    ///
+    /// # Errors
+    /// Reports a busy view.
+    pub fn resume(&self) -> Result<(), String> {
+        self.update(|desk, cx| desk.resume_last(cx))
+    }
+
+    /// Follow the colors of the editor. Light or Dark in Settings wins.
+    ///
+    /// # Errors
+    /// Reports a busy view.
+    pub fn set_dark(&self, dark: bool) -> Result<(), String> {
+        shell::set_system_theme(if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        });
+        self.update(|desk, cx| {
+            if let Some(mode) = desk.prefs.appearance.mode() {
+                // A page always has this service.
+                let _ = cx.set_theme_mode(mode);
+            }
+        })
     }
 
     /// Open a file as the Open command does, whatever its kind.

@@ -111,6 +111,12 @@ impl Remote {
         self.link.role == Role::Owner
     }
 
+    /// Whether the session can go on without this view. An editor keeps what
+    /// its views attached until its window closes.
+    pub fn outlives(&self) -> bool {
+        !self.owner() || cfg!(target_family = "wasm")
+    }
+
     pub(crate) fn status(&self) -> std::sync::MutexGuard<'_, service::SessionStatus> {
         self.link.status.lock().unwrap()
     }
@@ -241,13 +247,25 @@ impl Session {
         };
         let mut sessions = client.sessions_async().await.map_err(|e| e.to_string())?;
         sessions.retain(|s| {
-            s.state == core::SessionState::Running && s.access == service::Access::User
+            // An editor lists the private sessions of its own window, which
+            // outlive the view that attached them.
+            s.state == core::SessionState::Running
+                && (s.access == service::Access::User || cfg!(target_family = "wasm"))
         });
         Ok(sessions)
     }
     pub async fn join(id: service::SessionId) -> Result<Self, String> {
         let client = running().await?.ok_or(NOT_RUNNING)?;
         Remote::open(client, id, false).await
+    }
+    /// The session that an earlier window or view showed, if it still runs.
+    pub async fn resume(id: service::SessionId) -> Result<Option<Self>, String> {
+        let Some(found) = Self::list().await?.into_iter().find(|s| s.id == id) else {
+            return Ok(None);
+        };
+        let client = running().await?.ok_or(NOT_RUNNING)?;
+        let owner = found.access == service::Access::Private;
+        Remote::open(client, id, owner).await.map(Some)
     }
     /// The one session of a gateway that only lets this window read.
     #[cfg(target_family = "wasm")]

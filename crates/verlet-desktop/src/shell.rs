@@ -17,6 +17,10 @@ mod native {
     pub use rxui::{CloseResponse, DialogError, DialogTask, FileDialog, FileDropEvent};
     use std::path::PathBuf;
 
+    pub fn system_theme() -> rxui::ThemeMode {
+        rxui::ThemeMode::System
+    }
+
     pub fn pick_file<T: 'static>(
         cx: &mut Context<'_, T>,
         dialog: FileDialog,

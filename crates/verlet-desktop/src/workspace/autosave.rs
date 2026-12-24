@@ -40,7 +40,7 @@ impl Layout {
                 let id = w
                     .session
                     .remote()
-                    .filter(|r| !r.owner() && !w.session.closed())
+                    .filter(|r| r.outlives() && !w.session.closed())
                     .map(|_| w.id.to_string());
                 let base = w
                     .board
@@ -103,7 +103,7 @@ impl Layout {
         let w = Workspace::empty(session)?;
         let loaded = self.document()?;
         if self.session.as_deref() != Some(&w.id.to_string())
-            || w.session.remote().is_none_or(|r| r.owner())
+            || w.session.remote().is_none_or(|r| !r.outlives())
             || loaded.file.sources[0].target.as_deref() != Some(w.session.target().id.as_str())
         {
             return Err("The previous session ended. Choose a source for the saved layout.".into());
@@ -261,13 +261,8 @@ impl Desk {
         let layout = layout.clone();
         self.opening = Some(crate::job::request(
             cx,
-            async move {
-                if !Session::list().await?.iter().any(|s| s.id == id) {
-                    return Ok(None);
-                }
-                Session::join(id).await.map(Some)
-            },
-            move |desk, outcome, _| {
+            Session::resume(id),
+            move |desk, outcome, cx| {
                 desk.opening = None;
                 if !desk.on_home()
                     || !desk.prefs.remember
@@ -284,6 +279,7 @@ impl Desk {
                         desk.enter_tab();
                         desk.current = desk.tabs.len();
                         desk.tabs.push(tab);
+                        desk.follow_recording(cx);
                     }
                     Ok(None) => {}
                     Err(e) => desk.error = Some(format!("Could not resume the last session. {e}")),

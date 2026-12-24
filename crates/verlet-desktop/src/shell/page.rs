@@ -2,9 +2,9 @@
 //! files, on a website in the browser and in an editor through its extension.
 use crate::disk;
 use js_sys::{Array, Promise, Uint8Array};
-use rxui::{Context, Task};
+use rxui::{Context, Task, ThemeMode};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt,
     future::{Future, poll_fn},
     path::{Component, Path, PathBuf},
@@ -47,14 +47,15 @@ extern "C" {
     fn write(this: &Host, path: &str, bytes: Uint8Array) -> Result<Promise, JsValue>;
 
     /// Open a connection to the Verlet service, or to a gateway of one. The
-    /// page calls `receive` with each message and `closed` once, at the end.
+    /// page calls `receive` with each message and `closed` once, at the end, with
+    /// the reason if it knows one.
     /// Resolves to a [`Port`], or to null if the page reaches no service. The
     /// page calls neither function after [`Port::close`].
     #[wasm_bindgen(method, catch)]
     fn connect(
         this: &Host,
         receive: &Closure<dyn FnMut(Uint8Array)>,
-        closed: &Closure<dyn FnMut()>,
+        closed: &Closure<dyn FnMut(Option<String>)>,
     ) -> Result<Promise, JsValue>;
 
     /// Open a link outside the workbench.
@@ -74,6 +75,19 @@ extern "C" {
     fn path(this: &Picked) -> String;
     #[wasm_bindgen(method, getter)]
     fn bytes(this: &Picked) -> Uint8Array;
+}
+
+thread_local! {
+    static EDITOR_THEME: Cell<ThemeMode> = const { Cell::new(ThemeMode::System) };
+}
+
+/// The theme for users who choose the system's. An editor sets its own.
+pub fn system_theme() -> ThemeMode {
+    EDITOR_THEME.get()
+}
+
+pub(crate) fn set_system_theme(mode: ThemeMode) {
+    EDITOR_THEME.set(mode);
 }
 
 /// Related files that opening one document may read.
@@ -166,9 +180,11 @@ async fn carry(answer: oneshot::Sender<Result<Option<Client>, String>>) {
             }
         }
     });
+    let reason = Rc::new(RefCell::new(None));
     let closed = Closure::new({
-        let (line, ended) = (Rc::clone(&line), Rc::clone(&ended));
-        move || {
+        let (line, ended, reason) = (Rc::clone(&line), Rc::clone(&ended), Rc::clone(&reason));
+        move |why: Option<String>| {
+            *reason.borrow_mut() = why;
             *line.borrow_mut() = Line::Closed;
             ended.notify_one();
         }
@@ -190,11 +206,15 @@ async fn carry(answer: oneshot::Sender<Result<Option<Client>, String>>) {
     };
     let send = |bytes: &[u8]| port.send(Uint8Array::from(bytes)).is_ok();
     let hello = verlet_client::hello(concat!("verlet-web ", env!("CARGO_PKG_VERSION")));
+    let lost = |_| {
+        let reason = reason.borrow_mut().take();
+        reason.unwrap_or_else(|| "The connection closed".to_owned())
+    };
     let greeted = async {
         if !send(&hello) {
-            return Err("The connection closed".to_owned());
+            return Err(lost(()));
         }
-        let welcome = welcome.await.map_err(|_| "The connection closed")?;
+        let welcome = welcome.await.map_err(|_| lost(()))?;
         verlet_client::connect(&welcome).map_err(|e| e.to_string())
     };
     match greeted.await {
@@ -242,6 +262,15 @@ pub(crate) async fn load(path: &Path) -> bool {
     };
     disk::insert(path.to_owned(), bytes.to_vec());
     true
+}
+
+/// As [`load`], for a task that is `Send`.
+pub(crate) fn fetch(path: PathBuf) -> impl Future<Output = bool> + Send {
+    let (done, loaded) = oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = done.send(load(&path).await);
+    });
+    async { loaded.await.unwrap_or(false) }
 }
 
 /// Keep a file from the page, and the files that a document names beside it.

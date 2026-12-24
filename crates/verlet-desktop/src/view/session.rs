@@ -590,6 +590,8 @@ impl Desk {
             );
             let title = if job.stopping() {
                 "Saving…".into()
+            } else if job.adopted() {
+                "Stop recording".into()
             } else if let Some(start) = job.started.get() {
                 let seconds = start.elapsed().as_secs();
                 if missing > 0 {

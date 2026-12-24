@@ -375,3 +375,33 @@ fn a_viewer_watches_but_changes_nothing_and_continues_after_a_lost_link() {
         assert_eq!(page.tabs[0].work.charts.list().len(), 1);
     });
 }
+
+#[test]
+fn a_view_shows_the_recording_that_an_earlier_view_started() {
+    with_service(|cli, desktop| {
+        let (mut desk, peer) = joined(&cli, desktop);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.mcap");
+        let speed = verlet_recording::Request {
+            id: "motor.state".parse().unwrap(),
+            selection: vec![verlet_core::Selector::Field("speed".into())],
+            options: verlet_core::WatchOptions::new(50),
+            origin_json: None,
+        };
+        let running = peer.start_recording(&path, [speed], None).unwrap();
+        let remote = match desk.active().work.session.clone() {
+            crate::Session::Service(remote) => remote,
+            crate::Session::Local(_) => unreachable!(),
+        };
+        let mut job = Job::adopt(desk.active(), remote, running).unwrap();
+        assert!(job.adopted());
+        assert_eq!(
+            job.changes(&desk.active().work),
+            crate::media::Changes::default()
+        );
+        job.wait_for_samples(2);
+        job.stop();
+        assert!(job.join().unwrap().samples >= 2);
+        assert!(Playback::open(&path).is_ok());
+    });
+}

@@ -358,8 +358,9 @@ impl Setup {
             }
             body = body
                 .child(field("Attach", modes))
-                .child(field("Clock", self.speeds(cx).width(130.).into_element()))
-                .child(field(
+                .child(field("Clock", self.speeds(cx).width(130.).into_element()));
+            if cfg!(feature = "native") {
+                body = body.child(field(
                     "Session",
                     toggle("Use the Verlet service", self.service)
                         .border(1., C::InputBorder)
@@ -371,6 +372,7 @@ impl Setup {
                             setup.error = None;
                         })),
                 ));
+            }
         }
         let detected = self.rtt_symbol();
         if let Err(reason) = &detected

@@ -211,7 +211,8 @@ impl Default for Setup {
             port: String::new(),
             runtime_baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
             console_baud: verlet_core::link::serial::CONSOLE_BAUD.to_string(),
-            service: false,
+            // Without the probe driver only the service opens probes.
+            service: cfg!(not(feature = "native")),
             sessions: vec![],
             join: None,
             session: None,
@@ -860,6 +861,17 @@ async fn service_client() -> Result<verlet_client::Client, String> {
         .ok_or_else(|| "The Verlet service is not running".into())
 }
 
+#[cfg(not(feature = "native"))]
+async fn probes() -> Result<Vec<ProbeSelector>, String> {
+    let client = service_client().await?;
+    client.probes_async().await.map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "native")]
+async fn probes() -> Result<Vec<ProbeSelector>, String> {
+    Ok(ProbeSelector::list())
+}
+
 #[cfg(feature = "native")]
 async fn service_client() -> Result<verlet_client::Client, String> {
     verlet_daemon::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
@@ -961,12 +973,12 @@ impl Desk {
     pub fn scan_probes(&mut self, cx: &mut Context<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
-        setup.busy = Some(cx.spawn_blocking(ProbeSelector::list, |app, result, _| {
+        setup.busy = Some(job::request(cx, probes(), |app, result, _| {
             let Some(setup) = &mut app.setup else { return };
             setup.busy = None;
-            match result {
+            match result.map_err(|e| e.to_string()).and_then(|r| r) {
                 Ok(probes) => setup.refresh(probes),
-                Err(e) => setup.error = Some(e.to_string()),
+                Err(e) => setup.error = Some(e),
             }
         }));
     }

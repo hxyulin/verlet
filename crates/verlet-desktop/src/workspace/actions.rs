@@ -358,6 +358,24 @@ impl Desk {
     /// Launch arguments and the Open action have the same semantics.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.error = None;
+        // The page has not read a file that the service wrote.
+        #[cfg(target_family = "wasm")]
+        if self.opening.is_none() && !crate::disk::exists(&path) {
+            let failed = format!("Cannot read {}", path.display());
+            self.opening = Some(crate::job::request(
+                cx,
+                shell::fetch(path.clone()),
+                move |app, found, cx| {
+                    app.opening = None;
+                    if matches!(found, Ok(true)) {
+                        app.open_path(path, cx);
+                    } else {
+                        app.error = Some(failed);
+                    }
+                },
+            ));
+            return;
+        }
         match Format::of(&path) {
             Ok(Format::Firmware) => self.load_elf(path, cx),
             Ok(Format::Recording) => self.load_recording(path, cx),

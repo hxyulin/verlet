@@ -23,7 +23,7 @@ impl Appearance {
     pub fn mode(self) -> Option<rxui::ThemeMode> {
         use rxui::ThemeMode;
         Some(match self {
-            Self::System => ThemeMode::System,
+            Self::System => crate::shell::system_theme(),
             Self::Light => ThemeMode::Light,
             Self::Dark => ThemeMode::Dark,
             Self::Contrast => return None,

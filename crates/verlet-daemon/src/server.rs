@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Notify, Semaphore, mpsc};
-use verlet_client::{MAX_HANDLES, MAX_RESOURCES, MAX_WATCHES};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use verlet_client::{MAX_HANDLES, MAX_REQUESTS, MAX_RESOURCES, MAX_WATCHES};
 use verlet_core::link::serial;
 use verlet_core::probe::ProbeSelector;
 use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
@@ -23,8 +23,6 @@ use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, co
 mod board;
 mod operations;
 
-/// Requests one connection may have in progress. The next one fails with `busy`.
-const MAX_ACTIVE: usize = 8;
 /// Replies waiting for the socket. A client that stops reading stops being read.
 const CONTROL_QUEUE: usize = 64;
 /// Events of one watch in one message.
@@ -489,7 +487,7 @@ struct ConnState {
 // or normal end returns exactly one slot without locking the connection.
 struct ActiveWatch {
     watch: verlet_core::Watch,
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    _slot: OwnedSemaphorePermit,
 }
 
 struct Conn {
@@ -574,7 +572,7 @@ where
         return;
     }
 
-    let active = Arc::new(Semaphore::new(MAX_ACTIVE));
+    let active = Arc::new(Semaphore::new(MAX_REQUESTS));
     let reads = async {
         while let Ok(Some(request)) =
             frame::read::<pb::Request>(&mut reader, frame::MAX_REQUEST).await
@@ -596,13 +594,15 @@ where
                             | request::Body::Unwatch(_)
                             | request::Body::Release(_)
                     ) {
-                        run_request(id, control, move |out| conn.handle(id, body, out)).await;
+                        run_request(id, control, move |out| conn.handle(id, body, out, None)).await;
                         continue;
                     }
                     if let Ok(permit) = Arc::clone(&active).try_acquire_owned() {
                         tokio::spawn(async move {
-                            run_request(id, control, move |out| conn.handle(id, body, out)).await;
-                            drop(permit);
+                            run_request(id, control, move |out| {
+                                conn.handle(id, body, out, Some(permit));
+                            })
+                            .await;
                         });
                         continue;
                     }
@@ -750,8 +750,19 @@ impl Conn {
         }
     }
 
-    fn handle(&self, id: u64, body: request::Body, out: &mpsc::Sender<pb::Message>) {
+    /// Answers one request. `active` is its place among [`MAX_REQUESTS`]. A
+    /// client may send the next request as soon as it has the reply, so the
+    /// place is free by then. It stays taken while the reply queue is full, so
+    /// a client that stops reading cannot start more work.
+    fn handle(
+        &self,
+        id: u64,
+        body: request::Body,
+        out: &mpsc::Sender<pb::Message>,
+        active: Option<OwnedSemaphorePermit>,
+    ) {
         use request::Body as B;
+        let room = || tokio::runtime::Handle::current().block_on(out.reserve());
         let result = match body {
             B::Watch(w) => {
                 let started = self.watch(w);
@@ -768,10 +779,11 @@ impl Conn {
                 // Wait for queue capacity without the lock. Publish the reply
                 // and watch under one lock so neither Unwatch nor the drain
                 // thread can get ahead of registration.
-                let Ok(slot) = tokio::runtime::Handle::current().block_on(out.reserve()) else {
+                let Ok(slot) = room() else {
                     return;
                 };
                 let mut state = self.lock();
+                drop(active);
                 slot.send(reply(id, answer));
                 if !self.is_closed()
                     && let Some((number, watch)) = watch
@@ -948,7 +960,10 @@ impl Conn {
                 Ok(reply::Body::Done(pb::Done {}))
             }
         };
-        let _ = out.blocking_send(reply(id, result));
+        if let Ok(slot) = room() {
+            drop(active);
+            slot.send(reply(id, result));
+        }
     }
 
     fn record(&self, r: pb::StartRecording, owner: Option<u64>) -> Result<reply::Body, Error> {

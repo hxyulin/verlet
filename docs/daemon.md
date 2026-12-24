@@ -321,7 +321,7 @@ with `connect` and re-exports its types.
 | Limit | Value | When it is reached |
 | --- | --- | --- |
 | Connections | 64 | The daemon closes the new connection. |
-| Requests in flight per connection | 8 | The request fails with `busy`. |
+| Requests in flight per connection | 8 | The client holds further calls until a reply arrives. The daemon answers a ninth request with `busy`. |
 | Open sessions per connection | 64 | `open` fails with `busy`. |
 | Watches per connection | 64 | `watch` fails with `busy`. |
 | Stream messages queued per connection | 32 | The drain thread stops taking frames. The core cursor of that reader falls behind and reports a `buffer_overrun` gap. |

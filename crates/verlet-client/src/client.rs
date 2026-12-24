@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use prost::Message as _;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use verlet_core::link::serial::PortInfo;
 use verlet_core::probe::{MemorySignal, ProbeSelector};
 use verlet_core::{
@@ -30,6 +30,9 @@ pub(crate) mod board;
 pub(crate) mod operations;
 mod recording;
 
+/// Requests one connection may have in progress. The client holds further calls
+/// back until a reply arrives.
+pub const MAX_REQUESTS: usize = 8;
 /// Catalog snapshots one connection may hold.
 pub const MAX_HANDLES: usize = 64;
 /// Watches one connection may hold.
@@ -55,6 +58,9 @@ struct Waiter {
     answer: oneshot::Sender<Answer>,
     /// Room in the queue and an ID for the request that releases the result.
     release: Option<(mpsc::OwnedPermit<pb::Request>, u64)>,
+    /// The service works on the request until it replies, also after the
+    /// caller has gone.
+    _slot: OwnedSemaphorePermit,
 }
 
 struct Route {
@@ -153,6 +159,8 @@ impl Shared {
 struct Inner {
     out: mpsc::Sender<pb::Request>,
     shared: Arc<Shared>,
+    /// One permit for each request that the service accepts at once.
+    slots: Arc<Semaphore>,
     next: AtomicU64,
     instance: Uuid,
     build: String,
@@ -167,31 +175,25 @@ impl Inner {
     }
 
     fn call(&self, body: request::Body) -> Result<reply::Body, Error> {
-        Ok(wait(self.send(body, None))?.body)
+        Ok(wait(self.send(body, false))?.body)
     }
 
     async fn call_async(&self, body: request::Body) -> Result<reply::Body, Error> {
-        Ok(self.send(body, None).await?.body)
+        Ok(self.send(body, false).await?.body)
     }
 
     /// Ask for something that the service holds until the guard drops.
     async fn hold(&self, body: request::Body) -> Result<(reply::Body, Release), Error> {
-        // Claim capacity before asking the daemon for a resource. Drop cannot
-        // wait for capacity, even if the application drops a handle on Tokio.
-        let permit = self.reserve_release()?;
-        let answer = self.send(body, Some(permit)).await?;
+        let answer = self.send(body, true).await?;
         let release = answer.release.ok_or_else(Error::malformed)?;
         Ok((answer.body, release))
     }
 
-    /// Send one request on the first poll, and never again. Dropping the
-    /// future later does not recall the request, so the outcome of a mutation
-    /// stays unknown.
-    async fn send(
-        &self,
-        body: request::Body,
-        release: Option<mpsc::OwnedPermit<pb::Request>>,
-    ) -> Result<Answer, Error> {
+    /// Send one request once the service has room for it, and never again.
+    /// Calls take their turn in the order of their first poll. Dropping the
+    /// future before its turn sends nothing. Dropping it later does not recall
+    /// the request, so the outcome of a mutation stays unknown.
+    async fn send(&self, body: request::Body, holds: bool) -> Result<Answer, Error> {
         let mutating = matches!(
             body,
             request::Body::Invoke(_)
@@ -207,10 +209,19 @@ impl Inner {
         if request.encoded_len() > MAX_REQUEST {
             return Err(Error::invalid("request too large"));
         }
+        // Closing the connection frees every slot, so no call waits forever.
+        let slot = Arc::clone(&self.slots)
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::lost())?;
+        // Claim capacity before asking the daemon for a resource. Drop cannot
+        // wait for capacity, even if the application drops a handle on Tokio.
+        let release = holds.then(|| self.reserve_release()).transpose()?;
         let (answer, reply) = oneshot::channel();
         let waiter = Waiter {
             answer,
             release: release.map(|permit| (permit, self.next.fetch_add(1, Ordering::Relaxed))),
+            _slot: slot,
         };
         self.shared
             .pending
@@ -355,6 +366,7 @@ pub fn connect(welcome: &[u8]) -> Result<(Client, Link), Error> {
     let inner = Inner {
         out,
         shared,
+        slots: Arc::new(Semaphore::new(MAX_REQUESTS)),
         next: AtomicU64::new(1),
         instance,
         build: welcome.build,
@@ -1502,6 +1514,7 @@ mod tests {
         let waiter = Waiter {
             answer,
             release: None,
+            _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         };
         let shared = Arc::new(Shared {
             pending: Mutex::new(Some(HashMap::from([(41, waiter)]))),
@@ -1602,6 +1615,71 @@ mod tests {
     }
 
     #[test]
+    fn calls_past_the_limit_wait_and_an_abandoned_one_is_never_sent() {
+        use std::task::{Context, Poll, Waker};
+
+        let (client, link) = connect(&welcome(PROTOCOL)).unwrap();
+        let Link {
+            incoming,
+            outgoing: Outgoing(mut requests),
+        } = link;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut calls: VecDeque<_> = (0..MAX_REQUESTS as u64 + 3)
+            .map(|handle| {
+                let body = request::Body::Write(pb::Call {
+                    handle,
+                    ..Default::default()
+                });
+                let mut call = Box::pin(client.inner.call_async(body));
+                assert!(call.as_mut().poll(&mut cx).is_pending());
+                call
+            })
+            .collect();
+        let mut sent = || {
+            let request = requests.try_recv().ok()?;
+            let Some(request::Body::Write(call)) = request.body else {
+                panic!("expected a write")
+            };
+            Some((request.id, call.handle))
+        };
+        let first: Vec<_> = std::iter::from_fn(&mut sent).collect();
+        assert_eq!(first.len(), MAX_REQUESTS);
+
+        // One caller goes away while its request waits, one after it was sent.
+        drop(calls.remove(MAX_REQUESTS));
+        drop(calls.pop_front());
+        assert!(calls[MAX_REQUESTS - 1].as_mut().poll(&mut cx).is_pending());
+        assert_eq!(sent(), None, "the service still works on the first call");
+
+        // The reply to that first call makes room for one more.
+        let done = pb::Message {
+            body: Some(pb::message::Body::Reply(pb::Reply {
+                id: first[0].0,
+                body: Some(reply::Body::Done(pb::Done {})),
+            })),
+        };
+        incoming.receive(&done.encode_to_vec()).unwrap();
+        for call in &mut calls {
+            assert!(call.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(sent().unwrap().1, MAX_REQUESTS as u64 + 1);
+        assert_eq!(sent(), None);
+
+        // Only a write that was sent can have reached the target.
+        drop(incoming);
+        let codes: Vec<_> = calls
+            .iter_mut()
+            .map(|call| match call.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(error)) => error.code().to_owned(),
+                other => panic!("expected a failure, got {other:?}"),
+            })
+            .collect();
+        let (last, dispatched) = codes.split_last().unwrap();
+        assert!(dispatched.iter().all(|code| code == "outcome_unknown"));
+        assert_eq!(last, "disconnected");
+    }
+
+    #[test]
     fn losing_a_reply_after_dispatch_reports_unknown_and_never_retries() {
         let (out, mut rx) = mpsc::channel(2);
         let inner = Inner {
@@ -1610,6 +1688,7 @@ mod tests {
                 pending: Mutex::new(Some(HashMap::new())),
                 ..Default::default()
             }),
+            slots: Arc::new(Semaphore::new(MAX_REQUESTS)),
             next: AtomicU64::new(1),
             instance: Uuid::nil(),
             build: String::new(),
@@ -1642,6 +1721,7 @@ mod tests {
                 pending: Mutex::new(Some(HashMap::new())),
                 ..Default::default()
             }),
+            slots: Arc::new(Semaphore::new(MAX_REQUESTS)),
             next: AtomicU64::new(1),
             instance: Uuid::nil(),
             build: String::new(),

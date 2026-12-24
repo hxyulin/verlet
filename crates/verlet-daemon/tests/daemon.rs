@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
+use verlet_client::MAX_REQUESTS;
 use verlet_core::probe::{AttachMode, MemorySignal, SwdSpeed};
 use verlet_core::{
     CapabilityId, GapReason, MemoryRead, MemoryType, MockSignal, MockTarget, Receive, Unit, Value,
@@ -282,6 +283,59 @@ async fn ask(stream: &mut DuplexStream, id: u64, body: pb::request::Body) -> pb:
             return reply.body.unwrap();
         }
     }
+}
+
+#[test]
+fn a_reply_frees_its_request_slot_before_the_client_sees_it() {
+    let host = Host::new(Limits::default());
+    let mut stream = host.pipe(64 * 1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        greet(&mut stream, PROTOCOL).await;
+        let request = |id| pb::Request {
+            id,
+            body: Some(pb::request::Body::Sessions(pb::Sessions {})),
+        };
+        for id in 0..MAX_REQUESTS as u64 {
+            send(&mut stream, &request(id)).await;
+        }
+        // Every reply is followed at once by the request that takes its place.
+        for id in 0..5_000 {
+            let message: pb::Message = receive(&mut stream).await.unwrap();
+            let Some(pb::message::Body::Reply(reply)) = message.body else {
+                panic!("expected reply")
+            };
+            assert!(
+                matches!(reply.body, Some(pb::reply::Body::Sessions(_))),
+                "after {id} replies: {:?}",
+                reply.body
+            );
+            send(&mut stream, &request(MAX_REQUESTS as u64 + id)).await;
+        }
+    });
+}
+
+#[test]
+fn more_concurrent_calls_than_the_limit_wait_their_turn() {
+    let host = Host::new(Limits::default());
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&Arc::default()), Access::User)
+        .unwrap();
+    let client = host.client();
+    thread::scope(|scope| {
+        for _ in 0..4 * MAX_REQUESTS {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    let session = client.open(session).unwrap();
+                    session.read(&id("ticks")).unwrap();
+                }
+            });
+        }
+    });
 }
 
 #[test]

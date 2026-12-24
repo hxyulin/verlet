@@ -26,6 +26,7 @@ use verlet_core::{
 use verlet_daemon::{Session, SessionId};
 use verlet_inspect::snapshot::{Firmware, FirmwareHealth};
 
+use super::trace;
 use crate::{CliError, output, service};
 
 const LIST: &str = "session_list";
@@ -551,24 +552,21 @@ impl Drop for StopOnDrop {
 pub(super) struct Adapter {
     shared: Option<Arc<Shared>>,
     calls: Arc<Semaphore>,
+    trace: bool,
 }
 
 impl Adapter {
-    pub(super) fn discover() -> Self {
+    /// No session ID means discovery. Nothing connects until the first call.
+    pub(super) fn new(id: Option<SessionId>, trace: bool) -> Self {
         Self {
-            shared: None,
+            shared: id.map(|id| {
+                Arc::new(Shared {
+                    id,
+                    session: Mutex::new(None),
+                })
+            }),
             calls: Arc::new(Semaphore::new(MAX_CALLS)),
-        }
-    }
-
-    /// Serve one session. Nothing connects until the first call.
-    pub(super) fn new(id: SessionId) -> Self {
-        Self {
-            shared: Some(Arc::new(Shared {
-                id,
-                session: Mutex::new(None),
-            })),
-            calls: Arc::new(Semaphore::new(MAX_CALLS)),
+            trace,
         }
     }
 }
@@ -687,6 +685,21 @@ impl ServerHandler for Adapter {
     }
 
     async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let log = self.trace.then(|| trace::start(&request));
+        let result = self.invoke(request, context).await;
+        if let Some(log) = log {
+            trace::finish(log, &result);
+        }
+        result
+    }
+}
+
+impl Adapter {
+    async fn invoke(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,

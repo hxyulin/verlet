@@ -10,7 +10,7 @@ use verlet_core::{
     Value, WatchEvent,
 };
 
-use crate::CliError;
+use crate::{CliError, terminal::OUT};
 
 /// A watch in this process or in the daemon. Both print the same records.
 pub(crate) trait Stream {
@@ -327,7 +327,8 @@ pub(crate) fn write_capabilities(
     target: &TargetId,
     entries: &[Entry<'_>],
 ) -> io::Result<()> {
-    writeln!(out, "{target}")?;
+    let title = OUT.title;
+    writeln!(out, "{title}{target}{title:#}")?;
     write_tree(out, entries)
 }
 
@@ -362,7 +363,8 @@ fn write_children(out: &mut impl Write, group: PathGroup<'_>, prefix: &str) -> i
             } else {
                 write!(out, "{prefix}{indent}{:width$}", "")?;
             }
-            write!(out, "  {}", capability.id)?;
+            let accent = OUT.accent;
+            write!(out, "  {accent}{}{accent:#}", capability.id)?;
             if let [Signature::Invoke { input, output }] = capability.operations.as_slice() {
                 write!(out, " · {} → {}", input.ty, output.ty)?;
             } else {
@@ -399,7 +401,8 @@ fn write_children(out: &mut impl Write, group: PathGroup<'_>, prefix: &str) -> i
                     write!(out, " · {} via {}", binding.operation, binding.id)?;
                 }
                 if binding.status != Availability::Available {
-                    write!(out, " ({})", binding.status)?;
+                    let warning = OUT.warning;
+                    write!(out, " {warning}({}){warning:#}", binding.status)?;
                     if let Some(reason) = binding.status.reason() {
                         write!(out, " {reason}")?;
                     }
@@ -467,7 +470,12 @@ fn selected_label(cap: &Capability, path: &[Selector]) -> String {
     if path.is_empty() {
         return cap.id.to_string();
     }
-    format!("{} --select {}", cap.id, path_text(path))
+    let separator = if matches!(path[0], Selector::Index(_)) {
+        ""
+    } else {
+        "."
+    };
+    format!("{}{separator}{}", cap.id, path_text(path))
 }
 
 /// Selectors as `--select` parses them.
@@ -520,14 +528,55 @@ fn show_value(value: &Value, d: &Descriptor) -> String {
     d.display_value(value)
 }
 
+// Rust's shortest round-tripping float representation keeps the decimal
+// point on whole floats. Never route integer values through a float.
+fn cell(value: &Value, d: &Descriptor) -> String {
+    if let Value::F32(number) = value {
+        return match &d.unit {
+            Some(unit) => format!("{number:?} {unit}"),
+            None => format!("{number:?}"),
+        };
+    }
+    show_value(value, d)
+}
+
 pub(crate) fn write_reading(out: &mut impl Write, reading: &Reading<'_>) -> io::Result<()> {
-    writeln!(
-        out,
-        "{}  {}  ({})",
-        selected_label(reading.capability, &reading.selection),
-        show_value(&reading.value, reading.descriptor),
-        reading.descriptor.ty
-    )
+    let (title, accent, muted) = (OUT.title, OUT.accent, OUT.muted);
+    let name = selected_label(reading.capability, &reading.selection);
+    let d = reading.descriptor;
+    if let (Type::Record { fields, .. }, Value::Record(record)) = (&d.ty, &reading.value) {
+        writeln!(out, "{title}{name}{title:#}  {muted}{}{muted:#}", d.ty)?;
+        let width = fields
+            .iter()
+            .map(|f| f.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        let values: Vec<_> = fields
+            .iter()
+            .map(|field| cell(&record[&field.name], &field.value))
+            .collect();
+        let size = values
+            .iter()
+            .map(|value| value.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(24);
+        for (field, value) in fields.iter().zip(values) {
+            writeln!(
+                out,
+                "  {:width$}  {accent}{value:>size$}{accent:#}  {muted}{}{muted:#}",
+                field.name, field.value.ty
+            )?;
+        }
+        Ok(())
+    } else {
+        writeln!(
+            out,
+            "{title}{name}{title:#}  {accent}{}{accent:#}  {muted}{}{muted:#}",
+            cell(&reading.value, d),
+            d.ty
+        )
+    }
 }
 
 /// The schema, stream and clock records that precede the samples.
@@ -577,17 +626,53 @@ pub(crate) fn replay_header(index: usize, s: &verlet_recording::Stream) -> [Json
     ]
 }
 
-pub(crate) fn write_watch_header(out: &mut impl Write, watch: &impl Stream) -> io::Result<()> {
-    writeln!(
-        out,
-        "{} · {} · {} Hz · {} via {} · {} clock",
-        selected_label(watch.capability(), watch.selection()),
-        describe(watch.descriptor()),
-        watch.rate_hz(),
-        watch.acquisition(),
-        watch.binding().id,
-        watch.clock_source()
-    )
+/// The printed table only needs headings for small, flat records. A large
+/// or nested record keeps its field names beside each value.
+pub(crate) struct WatchTable {
+    widths: Vec<usize>,
+}
+
+impl WatchTable {
+    pub(crate) fn start(out: &mut impl Write, watch: &impl Stream) -> io::Result<Self> {
+        let (title, muted) = (OUT.title, OUT.muted);
+        let name = selected_label(watch.capability(), watch.selection());
+        let d = watch.descriptor();
+        writeln!(
+            out,
+            "{title}{name}{title:#}  {muted}{}   {} Hz   {} · {} · {} clock{muted:#}\n",
+            describe(d),
+            watch.rate_hz(),
+            watch.binding().id,
+            watch.acquisition(),
+            watch.clock_source()
+        )?;
+        let fields = match &d.ty {
+            Type::Record { fields, .. }
+                if fields.len() <= 4
+                    && fields.iter().all(|f| matches!(f.value.ty, Type::Scalar(_))) =>
+            {
+                fields.as_slice()
+            }
+            _ => &[],
+        };
+        write!(out, "{muted}{:>13}", "Time")?;
+        let mut widths = Vec::with_capacity(fields.len());
+        for field in fields {
+            let width = field.name.chars().count().max(14);
+            write!(out, "  {:>width$}", field.name)?;
+            widths.push(width);
+        }
+        if fields.is_empty() {
+            let label = if matches!(d.ty, Type::Scalar(_)) {
+                name.rsplit('.').next().unwrap_or("Value")
+            } else {
+                "Value"
+            };
+            write!(out, "  {label:>14}")?;
+        }
+        writeln!(out, "{muted:#}")?;
+        Ok(Self { widths })
+    }
 }
 
 pub(crate) fn write_trace_record(
@@ -701,26 +786,50 @@ pub(crate) fn interrupted_json(sequence: u64, code: &str, reason: &str) -> Json 
     })
 }
 
+fn seconds(us: u64) -> String {
+    let whole = us / 1_000_000;
+    let fraction = us % 1_000_000;
+    if fraction.is_multiple_of(1_000) {
+        format!("{whole}.{:03} s", fraction / 1_000)
+    } else {
+        format!("{whole}.{fraction:06} s")
+    }
+}
+
 pub(crate) fn write_event(
     out: &mut impl Write,
     event: &WatchEvent,
     descriptor: &Descriptor,
+    table: Option<&WatchTable>,
 ) -> io::Result<()> {
+    let (muted, accent, warning) = (OUT.muted, OUT.accent, OUT.warning);
     match event {
         WatchEvent::Sample(sample) => {
-            writeln!(
-                out,
-                "{} us  {}",
-                sample.time_us,
-                show_value(&sample.value, descriptor)
-            )
+            write!(out, "{muted}{:>13}{muted:#}", seconds(sample.time_us))?;
+            if let (Some(table), Value::Record(record), Type::Record { fields, .. }) =
+                (table, &sample.value, &descriptor.ty)
+                && !table.widths.is_empty()
+            {
+                for (width, field) in table.widths.iter().zip(fields) {
+                    let value = cell(&record[&field.name], &field.value);
+                    write!(out, "  {accent}{value:>width$}{accent:#}")?;
+                }
+                writeln!(out)
+            } else {
+                let value = cell(&sample.value, descriptor);
+                writeln!(out, "  {accent}{value:>14}{accent:#}")
+            }
         }
         WatchEvent::Gap {
             time_us,
             count,
             reason,
             ..
-        } => writeln!(out, "{time_us} us  gap ({count} missing)  {reason}"),
+        } => writeln!(
+            out,
+            "{muted}{:>13}{muted:#}  {warning}gap · {count} missing{warning:#}  {reason}",
+            seconds(*time_us)
+        ),
     }
 }
 
@@ -847,6 +956,13 @@ pub(crate) fn value_json(value: &Value) -> Json {
 mod tests {
     use super::*;
     use verlet_core::{GapReason, MockSignal, MockTarget, Operation, Role, Sample, Unit};
+
+    #[test]
+    fn elapsed_time_keeps_every_microsecond() {
+        assert_eq!(seconds(100_000), "0.100 s");
+        assert_eq!(seconds(1_000_001), "1.000001 s");
+        assert_eq!(seconds(u64::MAX), "18446744073709.551615 s");
+    }
 
     #[test]
     fn capability_metadata_is_rendered_without_sampling() {
@@ -1071,7 +1187,7 @@ bench
                 value: Value::I8(tag),
             });
             let mut out = Vec::new();
-            write_event(&mut out, &event, &d).unwrap();
+            write_event(&mut out, &event, &d, None).unwrap();
             assert!(String::from_utf8(out).unwrap().contains(label));
             let row = event_json(&event);
             assert_eq!(row["value"], tag);

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -569,10 +569,18 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
     for modern in [true, false] {
         let mut child = Command::new(BIN)
             .arg("mcp")
+            .args(modern.then_some("--trace"))
+            .stderr(Stdio::piped())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let transcript = thread::spawn(move || {
+            let mut text = String::new();
+            stderr.read_to_string(&mut text).unwrap();
+            text
+        });
         let mut input = child.stdin.take().unwrap();
         let reader = BufReader::new(child.stdout.take().unwrap());
         let (lines, replies) = mpsc::channel();
@@ -736,6 +744,16 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
         assert_eq!(missing["structuredContent"]["code"], "share_unavailable");
         drop(input);
         assert!(child.wait().unwrap().success());
+        let trace = transcript.join().unwrap();
+        if modern {
+            assert!(trace.contains("→ desktop_apply_parameter"));
+            assert!(trace.contains("    kp  \"1.8\""));
+            assert!(trace.contains("← error"));
+            assert!(!trace.contains(&share_id.to_string()));
+            assert!(!trace.contains('\x1b'));
+        } else {
+            assert!(trace.is_empty(), "{trace}");
+        }
     }
     tx.send(false).unwrap();
     worker.join().unwrap();

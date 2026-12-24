@@ -36,6 +36,7 @@ verlet-recording.workspace = true
 verlet-daemon.workspace = true
 ctrlc.workspace = true
 clap.workspace = true
+anstyle-query = "1.1"
 serde_json.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "firmware-build", "serial", "console"] }
 

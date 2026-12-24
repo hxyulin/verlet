@@ -506,6 +506,11 @@ cargo run --features mock -- --mock watch motor.state --select current --binding
 cargo run --features mock -- --mock read sim.speed
 ```
 
+In a terminal, `watch` shows time in seconds and gives each field of a small
+record its own column. Use `NO_COLOR=1` to turn off highlighting. Redirected
+output is plain text. For scripts use `read --json` or `watch --jsonl` to keep
+the typed schema and timestamps in microseconds.
+
 To mock your own signals without Rust, write a [mock profile](mock-profiles.md).
 
 The `targets` command lists available targets. Other commands open a fresh session

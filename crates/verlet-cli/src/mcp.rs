@@ -13,6 +13,7 @@ use verlet_daemon::SessionId;
 use verlet_inspect::{Client, Error, Output, Query};
 
 mod session;
+mod trace;
 
 const ANALYZE: &str = "desktop_analyze";
 const SIGNALS: &str = "desktop_list_signals";
@@ -28,7 +29,9 @@ const SET_RESTORE: &str = "desktop_restore_parameter_set";
 const SET_APPLY: &str = "desktop_apply_parameter_set";
 const SET_STATUS: &str = "desktop_parameter_set_status";
 const SET_CANCEL: &str = "desktop_cancel_parameter_set";
-struct Adapter;
+struct Adapter {
+    trace: bool,
+}
 
 fn set_schema() -> Value {
     let text = json!({"type":"string","minLength":1});
@@ -51,16 +54,12 @@ fn set_schema() -> Value {
     },"required":["version","name","parameters"],"additionalProperties":false})
 }
 
-/// Serve the desktop tools, or the tools of one daemon session.
-pub async fn run(session: Option<SessionId>) -> io::Result<()> {
-    match session {
-        Some(id) => serve(session::Adapter::new(id)).await,
-        None => serve(Adapter).await,
+pub(super) async fn run(session: Option<SessionId>, discover: bool, trace: bool) -> io::Result<()> {
+    if discover || session.is_some() {
+        serve(session::Adapter::new(session, trace)).await
+    } else {
+        serve(Adapter { trace }).await
     }
-}
-
-pub(super) async fn discover() -> io::Result<()> {
-    serve(session::Adapter::discover()).await
 }
 
 async fn serve(adapter: impl ServerHandler) -> io::Result<()> {
@@ -365,6 +364,21 @@ impl ServerHandler for Adapter {
     }
 
     async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let log = self.trace.then(|| trace::start(&request));
+        let result = self.invoke(request, context).await;
+        if let Some(log) = log {
+            trace::finish(log, &result);
+        }
+        result
+    }
+}
+
+impl Adapter {
+    async fn invoke(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,

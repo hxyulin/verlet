@@ -21,6 +21,7 @@ mod serve;
 mod serve_assets;
 mod service;
 mod symbols;
+mod terminal;
 
 use std::{
     ffi::OsStr,
@@ -106,6 +107,9 @@ enum Command {
         /// Discover shared sessions and require an explicit ID on each read
         #[arg(long, conflicts_with = "session")]
         sessions: bool,
+        /// Show tool calls and selected values on stderr. Keep stdout for MCP.
+        #[arg(long)]
+        trace: bool,
     },
     /// Search or inspect static data in an ELF file without opening a probe
     Symbols {
@@ -737,10 +741,12 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             .build()?;
         return match &cli.command {
             Command::Desktop(action) => runtime.block_on(action.run(out)),
-            Command::Mcp { sessions: true, .. } => {
-                runtime.block_on(mcp::discover()).map_err(CliError::Io)
-            }
-            _ => runtime.block_on(mcp::run(session)).map_err(CliError::Io),
+            Command::Mcp {
+                sessions, trace, ..
+            } => runtime
+                .block_on(mcp::run(session, *sessions, *trace))
+                .map_err(CliError::Io),
+            _ => unreachable!(),
         };
     }
     if let Some(result) = service_command(cli, out) {
@@ -1033,7 +1039,7 @@ fn finish(result: Result<(), CliError>, structured: bool, stderr: &mut impl Writ
                 }
             } else {
                 // Nothing is left to report to if stderr is closed.
-                let _ = writeln!(stderr, "error: {error}");
+                let _ = terminal::failure(stderr, &error);
             }
             if matches!(error, CliError::Arguments(_)) {
                 ExitCode::from(2)
@@ -1303,7 +1309,7 @@ fn watch(
     jsonl: bool,
     origin: Option<&symbols::Origin>,
 ) -> Result<(), CliError> {
-    if jsonl {
+    let table = if jsonl {
         let mut header = output::stream_header(target_id, &watch);
         if let Some(origin) = origin {
             header[1]["origin"] = origin.json();
@@ -1311,12 +1317,13 @@ fn watch(
         for record in header {
             writeln!(out, "{record}")?;
         }
+        None
     } else {
         if let Some(origin) = origin {
             origin.write(out)?;
         }
-        output::write_watch_header(out, &watch)?;
-    }
+        Some(output::WatchTable::start(out, &watch)?)
+    };
     out.flush()?;
 
     let mut printed = 0;
@@ -1332,7 +1339,7 @@ fn watch(
         if jsonl {
             writeln!(out, "{}", output::event_json(&event))?;
         } else {
-            output::write_event(out, &event, watch.descriptor())?;
+            output::write_event(out, &event, watch.descriptor(), table.as_ref())?;
         }
         out.flush()?;
         printed += 1;

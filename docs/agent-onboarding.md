@@ -102,6 +102,12 @@ Keep only the entry you need. Apps started from the Dock or Start menu may
 have a different PATH, so give the absolute path from `command -v verlet`.
 For a probe on another machine, use `"args": ["--remote", "bench", "mcp", "--session", "<id>"]`.
 
+To see what the agent calls, add `--trace` to the MCP server arguments, for
+example `["mcp", "--trace"]`. The client receives JSON-RPC on stdout as usual.
+Check its server logs for the transcript on stderr. Each completed tool call
+shows selected arguments and a short result. These can include formulas,
+signal values and tuning changes. Leave tracing off when sharing logs.
+
 ## Try it without a board
 
 The host ZIP includes the demo. For a checkout, build the CLI first.

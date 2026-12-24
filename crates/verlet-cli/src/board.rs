@@ -148,7 +148,8 @@ pub(super) fn labelled(
             row["mock"] = true.into();
             writeln!(out, "{row}")?;
         } else {
-            writeln!(out, "{title}")?;
+            let muted = crate::terminal::OUT.muted;
+            writeln!(out, "{muted}{title}{muted:#}")?;
             out.write_all(&bytes)?;
         }
         out.flush()?;

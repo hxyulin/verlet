@@ -573,6 +573,7 @@ impl Replay {
                     out,
                     &e.observation,
                     &recording.streams()[e.stream].descriptor,
+                    None,
                 )?;
             }
             out.flush()?;

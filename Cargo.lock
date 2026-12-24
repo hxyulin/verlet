@@ -5400,6 +5400,7 @@ dependencies = [
 name = "verlet-cli"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "anstyle-query",
  "clap",
  "critical-section",
  "ctrlc",

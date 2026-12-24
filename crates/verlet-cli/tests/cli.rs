@@ -134,6 +134,28 @@ fn human_output_exposes_ids_and_units() {
 }
 
 #[test]
+fn a_human_watch_labels_each_field_and_preserves_its_unit() {
+    let watch = success(&["watch", "motor.state", "--count", "1"]);
+    assert!(!watch.contains('\x1b'));
+    let mut lines = watch.lines().filter(|line| !line.is_empty());
+    assert!(lines.next().unwrap().starts_with("motor.state  MotorState"));
+    let headings: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(headings, ["Time", "speed", "current", "temperature"]);
+    let sample = lines.next().unwrap();
+    for unit in [" s", "rad/s", " A", "°C"] {
+        assert!(sample.contains(unit), "{sample}");
+    }
+    let field = success(&["read", "motor.state", "--select", "speed"]);
+    assert!(field.starts_with("motor.state.speed  "), "{field}");
+    let missing = run(&["read", "motor.state.speed"]);
+    assert!(
+        String::from_utf8(missing.stderr)
+            .unwrap()
+            .contains("--select FIELD")
+    );
+}
+
+#[test]
 fn structured_failures_leave_stdout_empty() {
     let cases: &[(&[&str], &str)] = &[
         (

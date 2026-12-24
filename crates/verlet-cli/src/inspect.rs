@@ -12,7 +12,7 @@ use verlet_core::probe::board::Endpoint;
 use verlet_core::probe::inspection::{DEFAULT_STACK_BYTES, DebugImage, Error, Halt, RegisterWidth};
 use verlet_daemon::{LiveBoard, SessionId};
 
-use super::{Cli, CliError};
+use super::{Cli, CliError, terminal::OUT};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Args {
@@ -406,10 +406,22 @@ fn write_causes(out: &mut impl Write, report: &FaultReport) -> Result<(), CliErr
         writeln!(out, "No fault recorded")?;
     } else {
         // The bits outlive the handler that dealt with them.
-        writeln!(out, "Faults since reset or the last clear")?;
+        let title = OUT.title;
+        writeln!(
+            out,
+            "\n{title}Faults since reset or the last clear{title:#}"
+        )?;
     }
+    let warning = OUT.warning;
+    let width = report
+        .causes
+        .iter()
+        .map(|c| c.register.len() + c.bit.len() + 1)
+        .max()
+        .unwrap_or(0);
     for c in &report.causes {
-        writeln!(out, "  {}.{}  {}", c.register, c.bit, c.meaning)?;
+        let code = format!("{}.{}", c.register, c.bit);
+        writeln!(out, "  {warning}{code:width$}{warning:#}  {}", c.meaning)?;
     }
     for (kind, address) in [("MPU", report.memory_address), ("Bus", report.bus_address)] {
         if let Some(address) = address {
@@ -539,36 +551,64 @@ fn write_trace(out: &mut impl Write, core: &CoreReport, trace: &Trace) -> Result
     {
         write_causes(out, &core.faults)?;
     }
+    let (muted, accent, warning) = (OUT.muted, OUT.accent, OUT.warning);
+    let width = backtrace
+        .frames
+        .iter()
+        .flat_map(|frame| {
+            frame.functions.iter().rev().enumerate().map(|(depth, f)| {
+                f.name.chars().count() + if depth > 0 { " (inlined)".len() } else { 0 }
+            })
+        })
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    writeln!(out)?;
     for (i, frame) in backtrace.frames.iter().enumerate() {
         match frame.via {
-            Via::Exception(Some(e)) => writeln!(out, "  -- {e} interrupted --")?,
-            Via::Exception(None) => writeln!(out, "  -- exception interrupted --")?,
-            Via::Guess => writeln!(out, "  -- unproven, from LR only --")?,
+            Via::Exception(Some(e)) => {
+                writeln!(out, "  {warning}-- {e} interrupted --{warning:#}")?
+            }
+            Via::Exception(None) => {
+                writeln!(out, "  {warning}-- exception interrupted --{warning:#}")?
+            }
+            Via::Guess => writeln!(out, "  {warning}-- unproven, from LR only --{warning:#}")?,
             Via::Current | Via::Call => {}
         }
         if frame.functions.is_empty() {
-            writeln!(out, "{i:>3}  {}  no symbol", hex(frame.pc))?;
+            writeln!(out, "{muted}{i:>3}  {}  no symbol{muted:#}", hex(frame.pc))?;
         }
         let last = frame.functions.len().saturating_sub(1);
         for (depth, f) in frame.functions.iter().enumerate() {
-            write!(out, "{i:>3}  {}  {}", hex(frame.pc), f.name)?;
-            if depth != last {
-                write!(out, " (inlined)")?;
+            let style = if matches!(frame.via, Via::Exception(_)) {
+                accent
+            } else {
+                OUT.title
+            };
+            let suffix = if depth != last { " (inlined)" } else { "" };
+            write!(
+                out,
+                "{muted}{i:>3}  {}{muted:#}  {style}{}{suffix}{style:#}",
+                hex(frame.pc),
+                f.name
+            )?;
+            if let Some(file) = &f.file {
+                let pad = width.saturating_sub(f.name.chars().count() + suffix.len());
+                write!(out, "{:pad$}  {file}", "")?;
+                if let Some(line) = f.line {
+                    write!(out, ":{line}")?;
+                }
             }
-            match (&f.file, f.line) {
-                (Some(file), Some(line)) => writeln!(out, "  {file}:{line}")?,
-                (Some(file), None) => writeln!(out, "  {file}")?,
-                (None, _) => writeln!(out)?,
-            }
+            writeln!(out)?;
         }
     }
     if *clipped {
         writeln!(out, "Long names or inlined functions were cut")?;
     }
     if backtrace.end.is_complete() {
-        writeln!(out, "Complete, {}", backtrace.end)?;
+        writeln!(out, "\n{muted}Complete, {}{muted:#}", backtrace.end)?;
     } else {
-        writeln!(out, "Incomplete, {}", backtrace.end)?;
+        writeln!(out, "\n{warning}Incomplete{warning:#}, {}", backtrace.end)?;
     }
     Ok(())
 }
@@ -677,7 +717,7 @@ mod tests {
             "  Bus fault address 0x60000000",
             "  0  0x08000100  no symbol",
             "  1  0x08000200  divide (inlined)  control.rs:7",
-            "  1  0x08000200  control  control.rs:9",
+            "  1  0x08000200  control           control.rs:9",
             "unproven, from LR only",
             "Incomplete, the ELF has no .debug_frame entry for 0x08000200",
         ] {

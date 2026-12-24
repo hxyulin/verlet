@@ -1,5 +1,6 @@
 //! Typed calls over an open catalog. All mutations are sent at most once.
 use super::{Client, Error, Inner, Release, Session, pb, reply, request};
+use crate::call::wait;
 use crate::convert::signature;
 use crate::{CheckedWrite, JournalEntry};
 use std::sync::Arc;
@@ -34,16 +35,19 @@ impl Inner {
         self: &Arc<Self>,
         body: request::Body,
     ) -> Result<(Resource, Option<pb::Parameter>), Error> {
-        let permit = self.reserve_release()?;
-        let (id, parameter) = match self.call(body)? {
+        wait(self.acquire_async(body))
+    }
+
+    async fn acquire_async(
+        self: &Arc<Self>,
+        body: request::Body,
+    ) -> Result<(Resource, Option<pb::Parameter>), Error> {
+        let (reply, release) = self.hold(body).await?;
+        let (id, parameter) = match reply {
             reply::Body::Resource(r) => (r.id, None),
             reply::Body::Parameter(p) => (p.snapshot, Some(p)),
             _ => return Err(Error::malformed()),
         };
-        let release = Release::new(
-            permit,
-            self.request(request::Body::Release(pb::Resource { id })),
-        );
         Ok((
             Resource {
                 id,
@@ -82,9 +86,16 @@ impl Client {
     /// # Errors
     /// Returns a service error if the permit could not be reserved.
     pub fn write_permit(&self) -> Result<WritePermit, Error> {
-        Ok(WritePermit(
-            self.inner.acquire(request::Body::Permit(pb::Done {}))?.0,
-        ))
+        wait(self.write_permit_async())
+    }
+
+    /// As [`Self::write_permit`]. Dropping the future releases the permit.
+    ///
+    /// # Errors
+    /// As [`Self::write_permit`].
+    pub async fn write_permit_async(&self) -> Result<WritePermit, Error> {
+        let permit = request::Body::Permit(pb::Done {});
+        Ok(WritePermit(self.inner.acquire_async(permit).await?.0))
     }
 }
 
@@ -170,13 +181,25 @@ impl Session {
     /// # Errors
     /// Returns read errors or a resource limit error. Drop the snapshot to release it.
     pub fn read_parameter(&self, id: &CapabilityId) -> Result<ParameterSnapshot, Error> {
+        wait(self.read_parameter_async(id))
+    }
+
+    /// As [`Self::read_parameter`]. Dropping the future releases the baseline.
+    ///
+    /// # Errors
+    /// As [`Self::read_parameter`].
+    pub async fn read_parameter_async(
+        &self,
+        id: &CapabilityId,
+    ) -> Result<ParameterSnapshot, Error> {
         let output = self.output(id, Operation::Read)?;
         let (resource, p) = self
             .inner
-            .acquire(request::Body::Parameter(pb::ReadParameter {
+            .acquire_async(request::Body::Parameter(pb::ReadParameter {
                 handle: self.handle,
                 capability: id.to_string(),
-            }))?;
+            }))
+            .await?;
         let p = p.ok_or_else(Error::malformed)?;
         let value = wire::decode(p.value.ok_or_else(Error::malformed)?, output)?;
         let evidence = p
@@ -225,6 +248,21 @@ impl Session {
         value: Value,
         permit: Option<&WritePermit>,
     ) -> Result<CheckedWrite, Error> {
+        wait(self.write_checked_if_async(id, expected, value, permit))
+    }
+
+    /// As [`Self::write_checked_if`]. Dropping the future after its first poll
+    /// does not cancel the write. Revoke the permit for that.
+    ///
+    /// # Errors
+    /// As [`Self::write_checked_if`].
+    pub async fn write_checked_if_async(
+        &self,
+        id: &CapabilityId,
+        expected: &Value,
+        value: Value,
+        permit: Option<&WritePermit>,
+    ) -> Result<CheckedWrite, Error> {
         let output = self.output(id, Operation::Read)?;
         if !output.accepts(expected) {
             return Err(verlet_core::Error::TypeMismatch(id.clone()).into());
@@ -235,6 +273,7 @@ impl Session {
             value,
             permit,
         )
+        .await
     }
 
     /// Apply against a saved baseline, checking boot identity and revision when available.
@@ -242,6 +281,20 @@ impl Session {
     /// # Errors
     /// Returns an error for a foreign baseline, invalid permit or failed operation.
     pub fn write_parameter_if(
+        &self,
+        baseline: &ParameterSnapshot,
+        value: Value,
+        permit: Option<&WritePermit>,
+    ) -> Result<CheckedWrite, Error> {
+        wait(self.write_parameter_if_async(baseline, value, permit))
+    }
+
+    /// As [`Self::write_parameter_if`]. Dropping the future after its first
+    /// poll does not cancel the write. Revoke the permit for that.
+    ///
+    /// # Errors
+    /// As [`Self::write_parameter_if`].
+    pub async fn write_parameter_if_async(
         &self,
         baseline: &ParameterSnapshot,
         value: Value,
@@ -257,9 +310,10 @@ impl Session {
             value,
             permit,
         )
+        .await
     }
 
-    fn replace(
+    async fn replace(
         &self,
         id: &CapabilityId,
         baseline: pb::replace::Baseline,
@@ -274,7 +328,8 @@ impl Session {
             baseline: Some(baseline),
             permit: permit.map(|p| p.0.check(&self.inner)).transpose()?,
         };
-        let reply::Body::Checked(result) = self.inner.call(request::Body::Replace(request))? else {
+        let request = request::Body::Replace(request);
+        let reply::Body::Checked(result) = self.inner.call_async(request).await? else {
             return Err(Error::uncertain());
         };
         Ok(match result.outcome.ok_or_else(Error::uncertain)? {

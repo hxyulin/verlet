@@ -10,7 +10,7 @@ description = "Client of the Verlet session protocol, also for WebAssembly"
 
 [features]
 # Board tools, which plan flash images with the probe driver. Not for wasm32.
-probe-rs = ["verlet-core/probe-rs"]
+probe-rs = ["verlet-core/elf", "verlet-core/probe-rs"]
 
 [dependencies]
 verlet-core = { workspace = true, features = ["can", "link"] }

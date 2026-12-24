@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use prost::Message as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use verlet_core::probe::MemorySignal;
 use verlet_core::{
     Acquisition, Binding, Capability, CapabilityId, ClockSource, Descriptor, GapReason, Operation,
@@ -19,6 +19,7 @@ use verlet_wire::session::{
 };
 use web_time::{Duration, Instant};
 
+use crate::call::wait;
 use crate::{
     Access, Attach, Attached, Error, SessionId, SessionStatus, SessionSummary, Token, Uuid, convert,
 };
@@ -42,7 +43,18 @@ const REQUEST_QUEUE: usize = 64 + MAX_HANDLES + MAX_WATCHES + MAX_RESOURCES;
 /// slow reader never delays a reply or another watch.
 const WATCH_QUEUE: usize = 1024;
 
-type Waiter = std::sync::mpsc::SyncSender<reply::Body>;
+/// What a call receives. An abandoned call drops it unread, and the guard then
+/// gives back what the service had just opened.
+struct Answer {
+    body: reply::Body,
+    release: Option<Release>,
+}
+
+struct Waiter {
+    answer: oneshot::Sender<Answer>,
+    /// Room in the queue and an ID for the request that releases the result.
+    release: Option<(mpsc::OwnedPermit<pb::Request>, u64)>,
+}
 
 struct Route {
     descriptor: Descriptor,
@@ -59,7 +71,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn deliver(&self, message: pb::Message) {
+    fn deliver(self: &Arc<Self>, message: pb::Message) {
         match message.body {
             Some(pb::message::Body::Reply(reply)) => {
                 // An older client can decode a reply ID but miss a newer
@@ -88,7 +100,10 @@ impl Shared {
                     .as_mut()
                     .and_then(|pending| pending.remove(&reply.id));
                 if let Some(waiter) = waiter {
-                    let _ = waiter.try_send(body);
+                    let release = waiter
+                        .release
+                        .and_then(|(permit, id)| Release::of(self, permit, id, &body));
+                    let _ = waiter.answer.send(Answer { body, release });
                 }
             }
             Some(pb::message::Body::Events(events)) => {
@@ -151,6 +166,31 @@ impl Inner {
     }
 
     fn call(&self, body: request::Body) -> Result<reply::Body, Error> {
+        Ok(wait(self.send(body, None))?.body)
+    }
+
+    async fn call_async(&self, body: request::Body) -> Result<reply::Body, Error> {
+        Ok(self.send(body, None).await?.body)
+    }
+
+    /// Ask for something that the service holds until the guard drops.
+    async fn hold(&self, body: request::Body) -> Result<(reply::Body, Release), Error> {
+        // Claim capacity before asking the daemon for a resource. Drop cannot
+        // wait for capacity, even if the application drops a handle on Tokio.
+        let permit = self.reserve_release()?;
+        let answer = self.send(body, Some(permit)).await?;
+        let release = answer.release.ok_or_else(Error::malformed)?;
+        Ok((answer.body, release))
+    }
+
+    /// Send one request on the first poll, and never again. Dropping the
+    /// future later does not recall the request, so the outcome of a mutation
+    /// stays unknown.
+    async fn send(
+        &self,
+        body: request::Body,
+        release: Option<mpsc::OwnedPermit<pb::Request>>,
+    ) -> Result<Answer, Error> {
         let mutating = matches!(
             body,
             request::Body::Invoke(_)
@@ -166,7 +206,11 @@ impl Inner {
         if request.encoded_len() > MAX_REQUEST {
             return Err(Error::invalid("request too large"));
         }
-        let (waiter, reply) = std::sync::mpsc::sync_channel(1);
+        let (answer, reply) = oneshot::channel();
+        let waiter = Waiter {
+            answer,
+            release: release.map(|permit| (permit, self.next.fetch_add(1, Ordering::Relaxed))),
+        };
         self.shared
             .pending
             .lock()
@@ -184,23 +228,22 @@ impl Inner {
                 mpsc::error::TrySendError::Full(_) => busy(),
             });
         }
-        match reply.recv() {
-            Ok(reply::Body::Error(failure))
+        let answer = reply.await;
+        match answer.map(|a| (a.body, a.release)) {
+            Ok((reply::Body::Error(failure), _))
                 if mutating
                     && matches!(failure.code.as_str(), "internal_error" | "invalid_message") =>
             {
                 Err(Error::uncertain())
             }
-            Ok(reply::Body::Error(failure)) => Err(failure.into()),
+            Ok((reply::Body::Error(failure), _)) => Err(failure.into()),
             Err(_) if mutating => Err(Error::uncertain()),
-            Ok(body) => Ok(body),
+            Ok((body, release)) => Ok(Answer { body, release }),
             // The connection thread dropped the waiter when the stream closed.
             Err(_) => Err(Error::lost()),
         }
     }
 
-    // Claim capacity before asking the daemon for a resource. Drop cannot
-    // wait for capacity, even if the application drops a handle on Tokio.
     fn reserve_release(&self) -> Result<mpsc::OwnedPermit<pb::Request>, Error> {
         self.out
             .clone()
@@ -219,6 +262,8 @@ fn busy() -> Error {
 struct Release {
     permit: Option<mpsc::OwnedPermit<pb::Request>>,
     request: pb::Request,
+    /// The watch whose events this client stops routing.
+    route: Option<(Arc<Shared>, u64)>,
 }
 
 impl Release {
@@ -226,12 +271,44 @@ impl Release {
         Self {
             permit: Some(permit),
             request,
+            route: None,
         }
+    }
+
+    /// The request that undoes this reply, if it opened something.
+    fn of(
+        shared: &Arc<Shared>,
+        permit: mpsc::OwnedPermit<pb::Request>,
+        id: u64,
+        reply: &reply::Body,
+    ) -> Option<Self> {
+        let mut route = None;
+        let body = match reply {
+            reply::Body::Opened(o) => request::Body::Close(pb::Close { handle: o.handle }),
+            reply::Body::Resource(r) => request::Body::Release(pb::Resource { id: r.id }),
+            reply::Body::Parameter(p) => request::Body::Release(pb::Resource { id: p.snapshot }),
+            reply::Body::Watching(w) => {
+                route = Some((Arc::clone(shared), w.watch));
+                request::Body::Unwatch(pb::Unwatch { watch: w.watch })
+            }
+            _ => return None,
+        };
+        let request = pb::Request {
+            id,
+            body: Some(body),
+        };
+        let mut release = Self::new(permit, request);
+        release.route = route;
+        Some(release)
     }
 }
 
 impl Drop for Release {
     fn drop(&mut self) {
+        // Events already on the wire have no route and are discarded.
+        if let Some((shared, watch)) = &self.route {
+            shared.watches.lock().expect("poisoned").remove(watch);
+        }
         if let Some(permit) = self.permit.take() {
             permit.send(std::mem::take(&mut self.request));
         }
@@ -339,7 +416,8 @@ impl Outgoing {
 /// A connection to a daemon. Clones share it. The connection closes when the
 /// last clone, session and watch have dropped.
 ///
-/// Every call blocks the calling thread. Do not call from a Tokio worker.
+/// A call blocks the calling thread unless its name ends in `_async`. Do not
+/// block a Tokio worker.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -568,7 +646,17 @@ impl Client {
     /// # Errors
     /// Returns `unknown_session` for a private, retired or foreign ID.
     pub fn open(&self, id: SessionId) -> Result<Session, Error> {
-        self.open_inner(id, Vec::new())
+        wait(self.open_async(id, None))
+    }
+
+    /// As [`Self::open`], or as [`Self::open_with`] with a token. Dropping the
+    /// future closes the handle.
+    ///
+    /// # Errors
+    /// As the blocking calls.
+    pub async fn open_async(&self, id: SessionId, token: Option<Token>) -> Result<Session, Error> {
+        let token = token.map_or_else(Vec::new, |t| t.to_bytes().to_vec());
+        self.open_inner(id, token).await
     }
 
     /// Join a private session that another connection attached.
@@ -576,25 +664,19 @@ impl Client {
     /// # Errors
     /// Returns `unknown_session` if the token does not match.
     pub fn open_with(&self, id: SessionId, token: Token) -> Result<Session, Error> {
-        self.open_inner(id, token.to_bytes().to_vec())
+        wait(self.open_async(id, Some(token)))
     }
 
-    fn open_inner(&self, id: SessionId, token: Vec<u8>) -> Result<Session, Error> {
+    async fn open_inner(&self, id: SessionId, token: Vec<u8>) -> Result<Session, Error> {
         let open = pb::Open {
             session: Some(convert::session_ref(id)),
             token,
         };
-        let permit = self.inner.reserve_release()?;
-        let reply::Body::Opened(opened) = self.inner.call(request::Body::Open(open))? else {
+        // From here the handle closes on drop, including on a failed catalog.
+        let (reply, release) = self.inner.hold(request::Body::Open(open)).await?;
+        let reply::Body::Opened(opened) = reply else {
             return Err(Error::malformed());
         };
-        // From here the handle closes on drop, including on a failed catalog.
-        let release = Release::new(
-            permit,
-            self.inner.request(request::Body::Close(pb::Close {
-                handle: opened.handle,
-            })),
-        );
         let mut session = Session {
             _release: Arc::new(release),
             inner: Arc::clone(&self.inner),
@@ -613,8 +695,8 @@ impl Client {
                 offset: Some(offset),
                 include_can: offset == 0,
             };
-            let reply::Body::Catalog(page) = self.inner.call(request::Body::Catalog(request))?
-            else {
+            let request = request::Body::Catalog(request);
+            let reply::Body::Catalog(page) = self.inner.call_async(request).await? else {
                 return Err(Error::malformed());
             };
             let next = catalog_next(offset, &page)?;
@@ -1029,6 +1111,19 @@ impl Session {
         selection: &[Selector],
         options: WatchOptions,
     ) -> Result<Watch, Error> {
+        wait(self.watch_with_async(id, selection, options))
+    }
+
+    /// As [`Self::watch_with`]. Dropping the future ends the watch.
+    ///
+    /// # Errors
+    /// As [`Self::watch_with`].
+    pub async fn watch_with_async(
+        &self,
+        id: &CapabilityId,
+        selection: &[Selector],
+        options: WatchOptions,
+    ) -> Result<Watch, Error> {
         let watch = pb::Watch {
             handle: self.handle,
             capability: id.to_string(),
@@ -1037,29 +1132,15 @@ impl Session {
             binding: options.binding.map(|b| b.to_string()),
             clock: options.clock.map(|c| c.to_string()),
         };
-        let permit = self.inner.reserve_release()?;
-        let reply::Body::Watching(watching) = self.inner.call(request::Body::Watch(watch))? else {
+        let (reply, release) = self.inner.hold(request::Body::Watch(watch)).await?;
+        let reply::Body::Watching(watching) = reply else {
             return Err(Error::malformed());
         };
         let number = watching.watch;
-        let release = Release::new(
-            permit,
-            self.inner
-                .request(request::Body::Unwatch(pb::Unwatch { watch: number })),
-        );
-        let stop = || {
-            self.inner
-                .shared
-                .watches
-                .lock()
-                .expect("poisoned")
-                .remove(&number);
-            Error::malformed()
-        };
         let stream = watching
             .declaration
             .and_then(|d| wire::stream(d).ok())
-            .ok_or_else(stop)?;
+            .ok_or_else(Error::malformed)?;
         let located = locate(
             &self.entries,
             stream.id.as_str(),
@@ -1075,11 +1156,11 @@ impl Session {
             .get(&number)
             .map(|route| Arc::clone(&route.queue));
         let (Ok((entry, binding)), Some(queue)) = (located, queue) else {
-            return Err(stop());
+            return Err(Error::malformed());
         };
         Ok(Watch {
             _release: release,
-            inner: Arc::clone(&self.inner),
+            _inner: Arc::clone(&self.inner),
             number,
             entries: Arc::clone(&self.entries),
             entry,
@@ -1227,7 +1308,7 @@ impl Queue {
 /// One reader of a daemon subscription, with the cursor semantics of a core watch.
 pub struct Watch {
     _release: Release,
-    inner: Arc<Inner>,
+    _inner: Arc<Inner>,
     number: u64,
     entries: Arc<[Entry]>,
     entry: usize,
@@ -1309,18 +1390,6 @@ impl Watch {
     }
 }
 
-impl Drop for Watch {
-    fn drop(&mut self) {
-        // Events already on the wire have no route and are discarded.
-        self.inner
-            .shared
-            .watches
-            .lock()
-            .expect("poisoned")
-            .remove(&self.number);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,17 +1443,107 @@ mod tests {
 
     #[test]
     fn an_unrecognized_reply_completes_its_waiter() {
-        let (waiter, response) = std::sync::mpsc::sync_channel(1);
-        let shared = Shared {
+        let (answer, mut response) = oneshot::channel();
+        let waiter = Waiter {
+            answer,
+            release: None,
+        };
+        let shared = Arc::new(Shared {
             pending: Mutex::new(Some(HashMap::from([(41, waiter)]))),
             ..Default::default()
-        };
+        });
         shared.deliver(pb::Message {
             body: Some(pb::message::Body::Reply(pb::Reply { id: 41, body: None })),
         });
         assert!(
-            matches!(response.try_recv(), Ok(reply::Body::Error(e)) if e.code == Error::malformed().code())
+            matches!(response.try_recv().map(|a| a.body), Ok(reply::Body::Error(e)) if e.code == Error::malformed().code())
         );
+    }
+
+    #[test]
+    fn an_abandoned_call_returns_what_the_service_opened() {
+        use std::task::{Context, Waker};
+
+        let declaration = wire::pb::Declaration {
+            target: "t".into(),
+            capability: "x".into(),
+            path: "x".into(),
+            binding: "b".into(),
+            acquisition: Acquisition::Poll.to_string(),
+            clock: ClockSource::Host.to_string(),
+            source: Source::Memory.to_string(),
+            rate_hz: 10,
+            output: Some(wire::describe(&Descriptor::scalar(
+                verlet_core::ScalarType::U8,
+            ))),
+            ..Default::default()
+        };
+        assert!(wire::stream(declaration.clone()).is_ok());
+        let cases = [
+            (
+                reply::Body::Opened(pb::Opened {
+                    handle: 7,
+                    ..Default::default()
+                }),
+                request::Body::Close(pb::Close { handle: 7 }),
+            ),
+            (
+                reply::Body::Watching(pb::Watching {
+                    watch: 7,
+                    declaration: Some(declaration),
+                }),
+                request::Body::Unwatch(pb::Unwatch { watch: 7 }),
+            ),
+            (
+                reply::Body::Resource(pb::Resource { id: 7 }),
+                request::Body::Release(pb::Resource { id: 7 }),
+            ),
+            (
+                reply::Body::Parameter(pb::Parameter {
+                    snapshot: 7,
+                    ..Default::default()
+                }),
+                request::Body::Release(pb::Resource { id: 7 }),
+            ),
+        ];
+        for (reply, release) in cases {
+            // The caller goes away before the reply arrives, or before it
+            // looks at the reply.
+            for early in [true, false] {
+                let (client, link) = connect(&welcome(PROTOCOL)).unwrap();
+                let Link {
+                    incoming,
+                    outgoing: Outgoing(mut requests),
+                } = link;
+                let mut call = Box::pin(
+                    client
+                        .inner
+                        .hold(request::Body::Sessions(pb::Sessions::default())),
+                );
+                assert!(requests.try_recv().is_err(), "sent before the first poll");
+                assert!(
+                    call.as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+                let mut call = Some(call);
+                if early {
+                    call = None;
+                }
+                let id = requests.try_recv().unwrap().id;
+                let message = pb::Message {
+                    body: Some(pb::message::Body::Reply(pb::Reply {
+                        id,
+                        body: Some(reply.clone()),
+                    })),
+                };
+                incoming.receive(&message.encode_to_vec()).unwrap();
+                drop(call);
+                assert_eq!(requests.try_recv().unwrap().body, Some(release.clone()));
+                assert!(requests.try_recv().is_err());
+                assert!(client.inner.shared.watches.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[test]

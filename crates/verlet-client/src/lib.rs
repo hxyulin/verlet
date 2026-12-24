@@ -6,6 +6,7 @@
 //! [`Link`]. The crate builds for `wasm32-unknown-unknown`, opens no sockets and
 //! starts no threads.
 
+mod call;
 mod client;
 /// Conversions between core types and session messages, for both ends.
 pub mod convert;

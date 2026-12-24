@@ -127,6 +127,7 @@ Keep the next build on the 0.1.0 alpha line while checking these workflows.
   refuse a stale edit, stop recording and compare the replay. Check a
   disconnect during capture and confirm a failed file is reported.
 - Run the [one-hour desktop check](#one-hour-desktop-check) with the extracted ZIP.
+  Run the [daemon endurance check](endurance.md) separately and keep its JSON report.
 - Open a saved workspace and MCAP from alpha.2. Check docks, long signal
   names, keyboard tuning, charts and trial comparisons at 960 × 660.
 - Download and verify the alpha archives on each supported platform.

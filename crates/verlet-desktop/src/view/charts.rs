@@ -147,20 +147,26 @@ const AXIS: f32 = LINE + GAP;
 /// Padding around the chart stack.
 const PADDING: [f32; 2] = [12., 4.];
 
-/// The toolbar keeps its captions from this width of the pane. Below it, the
-/// clock and Measure show only their icons, so that Undo and + Chart stay in view.
-const CAPTIONS: f32 = if cfg!(feature = "experimental-model") {
-    650.
+/// Height of a dock header, and of the strip that shares it.
+pub(super) const STRIP: f32 = 36.;
+/// The Analysis tab in a dock header. It stays in view as the drag handle.
+const TAB: f32 = 82.;
+/// The page button that the experimental Model page adds.
+const MODEL: f32 = if cfg!(feature = "experimental-model") {
+    60.
 } else {
-    590.
+    0.
 };
-
-/// Measures the toolbar, which every page of the pane shares.
-pub(super) fn toolbar_scroll(cx: Ui<'_, '_>) -> rxui::ScrollHandle {
-    cx.use_keyed_state("chart-toolbar", |_| rxui::ScrollHandle::new())
-        .read(cx)
-        .clone()
-}
+/// From this width of the pane, the strip fits beside the Analysis tab. A
+/// narrower one takes a row of its own.
+const MERGED: f32 = 478. + MODEL;
+/// The toolbar keeps its captions from this width, beside the tab. Below it, the
+/// clock and Measure show only their icons, so that Undo and + Chart stay in view.
+const CAPTIONS: f32 = 570. + MODEL;
+/// Freeze keeps its caption down to this width, beside the tab.
+pub(super) const FREEZE: f32 = 440. + MODEL;
+/// What the charts need below the strip. A shorter pane scrolls them.
+const SHORT: f32 = 229.;
 
 /// Where a chart sits in the stack.
 struct Layout {
@@ -187,8 +193,40 @@ struct Viewport {
 }
 
 impl<'a> Board<'a> {
+    /// Whether the pages and tools share the row of the Analysis tab. Other
+    /// tabs in that row keep it to themselves.
+    fn merged(self) -> bool {
+        let dock = &self.charts().document.dock;
+        let panel = crate::docking::Panel::Analysis;
+        dock.alone(panel) && dock.width(panel).is_some_and(|w| w >= MERGED)
+    }
+
+    /// The width that the tools have, without the tab beside them.
+    pub(super) fn tools_width(self) -> f32 {
+        let dock = &self.charts().document.dock;
+        let width = dock.width(crate::docking::Panel::Analysis);
+        width.unwrap_or_default() - if self.merged() { TAB } else { 0. }
+    }
+
+    /// Every page below the same strip. The strip stays when a short pane scrolls.
+    fn framed(self, cx: Ui<'_, '_>, toolbar: Element, body: Element) -> Element {
+        let merged = self.merged();
+        let strip = self.pages(cx, toolbar, if merged { TAB } else { 12. });
+        let frame = column().fill_width().min_height(0.).child(strip).child(
+            grow(column().fill_width())
+                .scroll_y()
+                .child(body.min_height(SHORT)),
+        );
+        if merged {
+            // Reaches up into the dock header, which has nothing right of the tab.
+            frame.layout(|s| s.margin.top = rxui::taffy::prelude::length(-STRIP))
+        } else {
+            frame.fill_height()
+        }
+    }
+
     /// Shared top row. A page switch must not move between one and more charts.
-    fn pages(self, cx: Ui<'_, '_>, toolbar: Element) -> Element {
+    fn pages(self, cx: Ui<'_, '_>, toolbar: Element, start: f32) -> Element {
         let current = self.charts().page;
         let page = |name: &str, page: Page| {
             toggle(name, current == page)
@@ -197,11 +235,11 @@ impl<'a> Board<'a> {
         };
         line()
             .fill_width()
-            .height(38.)
+            .height(STRIP)
             .key("chart-toolbar")
-            .scroll_handle(toolbar_scroll(cx))
             .scroll_x()
-            .padding_x(12.)
+            .padding_left(start)
+            .padding_right(10.)
             .flex_shrink(0.)
             .child(
                 line()
@@ -378,9 +416,7 @@ impl<'a> Board<'a> {
         }
         let anchor = AnchorHandle::new();
         let measuring = book.selection.is_some();
-        let icons = toolbar_scroll(cx)
-            .state(cx)
-            .is_some_and(|s| s.viewport[0] < CAPTIONS);
+        let icons = self.tools_width() < CAPTIONS;
         let compact = icons && !measuring;
         let measure = if compact {
             icon_button(style::MEASURE.clone()).accessibility_label("Measure")
@@ -458,8 +494,8 @@ impl<'a> Board<'a> {
             {
                 let (title, hint, action) = if board.image.is_some() {
                     (
-                        "No SDK signals in this session",
-                        "Check a field in Symbols and choose Watch or Plot.",
+                        "No signals declared by the firmware",
+                        "Choose a variable in Symbols, then select Watch or Plot.",
                         "Browse symbols",
                     )
                 } else {
@@ -500,7 +536,7 @@ impl<'a> Board<'a> {
                 .child(toolbar),
             None => toolbar,
         };
-        let mut root = panel().child(self.pages(cx, toolbar));
+        let mut root = panel();
         let right = self.shown().any(|c| c.axis(Side::Right).is_some());
         let mut host = None;
         let mut target = None;
@@ -556,7 +592,7 @@ impl<'a> Board<'a> {
         if let Some(menu) = book.menu {
             root = root.child(self.popup(cx, anchor, menu));
         }
-        root
+        self.framed(cx, toolbar, root)
     }
 
     fn inspection(self, clock: ClockSource, view: Viewport) -> ChartCursor {

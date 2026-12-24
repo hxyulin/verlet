@@ -150,8 +150,8 @@ completions. Use the existing scheduler for polling and batched RAM reads.
 
 ## Symbol browser
 
-Open an ELF at startup or in **Connect**. On a live probe tab, **Symbols**
-switches the left pane from the session's capabilities to the ELF. **Raw address…**
+Open an ELF at startup or in **Connect**. On a live probe tab,
+**Symbols from ELF…** in the filter menu of the Browser switches the left pane from the session's capabilities to the ELF. **Raw address…**
 opens the manual reader. Browsing an ELF never reads device memory.
 Tabs sharing one probe keep their own ELF. Check the file name and the
 first eight digits of its SHA-256 above the search box. Hover for the path.

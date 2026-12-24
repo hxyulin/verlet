@@ -51,7 +51,7 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 flate2 = "1"
-windows-registry = "0.100"
+windows-registry = "0.101"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

@@ -113,15 +113,16 @@ impl<'a> Board<'a> {
                     .on_click(cx.listener(|app, _, _| app.bind_demo_arm())),
             );
         }
-        let mut root = panel().child(self.pages(cx, toolbar)).child(header);
+        let mut root = panel().child(header);
         if let Some(error) = &rig.error {
             root = root.child(small(error.clone()).padding_x(12.).color(C::Danger));
         }
-        root.child(
+        root = root.child(
             grow(row().fill_width())
                 .child(self.rig_canvas(cx, &pose))
                 .child(self.rig_joints(cx, &pose)),
-        )
+        );
+        self.framed(cx, toolbar, root)
     }
 
     fn rig_canvas(self, cx: Ui<'_, '_>, pose: &Pose) -> Element {
@@ -186,6 +187,9 @@ impl<'a> Board<'a> {
             .on_pointer_up(cx.listener(|app, _, _| app.charts().rig.drag = None))
             .on_pointer_cancel(cx.listener(|app, _, _| app.charts().rig.drag = None))
             .on_wheel(cx.listener(|app, e: &WheelInput, _| {
+                if e.delta[1] == 0. {
+                    return;
+                }
                 let rig = &mut app.charts().rig;
                 rig.camera = rig.camera.magnify((-f64::from(e.delta[1]) * 0.005).exp());
                 e.prevent_default();

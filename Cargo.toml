@@ -40,7 +40,7 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 prost = "0.14"
 prost-build = "0.14"
 protox = "0.9"
-rxui = "=0.2.0-alpha"
+rxui = { git = "https://github.com/hxyulin/rxui.git", rev = "6514bccb0fa177c7da417af55165754ee6e6fc98" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

@@ -29,7 +29,9 @@ use verlet_ui::{
 pub struct Job {
     pub session: SessionId,
     pub path: PathBuf,
-    pub start: Instant,
+    pub started: Arc<std::sync::OnceLock<Instant>>,
+    pub streams: usize,
+    pub missing: Arc<AtomicU64>,
     /// The tab that started the capture.
     token: Arc<()>,
     stop: Arc<AtomicBool>,
@@ -41,6 +43,7 @@ pub struct Job {
 pub enum Failure {
     /// Another writer created the file first. It is unchanged.
     Taken,
+    Partial(String),
     Other(String),
 }
 
@@ -48,7 +51,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Taken => TAKEN,
-            Self::Other(e) => e,
+            Self::Other(e) | Self::Partial(e) => e,
         })
     }
 }
@@ -64,6 +67,9 @@ impl From<verlet_recording::Error> for Failure {
         match e {
             verlet_recording::Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 Self::Taken
+            }
+            e @ (verlet_recording::Error::Limit | verlet_recording::Error::Live(_)) => {
+                Self::Partial(e.to_string())
             }
             e => Self::Other(e.to_string()),
         }
@@ -104,11 +110,21 @@ impl Job {
         let dest = path.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let streams = requests.len();
+        let started = Arc::new(std::sync::OnceLock::new());
+        let missing = Arc::new(AtomicU64::new(0));
+        let ready = started.clone();
+        let losses = missing.clone();
+        let progress = move |stats: Stats| {
+            ready.get_or_init(Instant::now);
+            losses.store(stats.missing, Ordering::Relaxed);
+            flag.load(Ordering::Acquire)
+        };
         let handle = thread::Builder::new()
             .name("verlet-capture".into())
             .spawn(move || match session {
                 Session::Local(session) => Capture::subscribe(&session, requests)
-                    .and_then(|c| c.write(dest, None, || flag.load(Ordering::Acquire)))
+                    .and_then(|c| c.write_with_progress(dest, None, progress))
                     .map_err(Failure::from),
                 Session::Service(remote) => {
                     let mut job = remote
@@ -119,12 +135,15 @@ impl Job {
                         match job.state {
                             verlet_daemon::RecordingState::Complete => return Ok(job.stats),
                             verlet_daemon::RecordingState::Failed(e) => {
+                                if e.code() == "recording_limit" {
+                                    return Err(Failure::Partial(e.to_string()));
+                                }
                                 return Err(e.to_string().into());
                             }
                             verlet_daemon::RecordingState::Running => {}
                         }
                         thread::sleep(Duration::from_millis(100));
-                        let result = if flag.load(Ordering::Acquire) {
+                        let result = if progress(job.stats) {
                             remote.handle.stop_recording(job.id)
                         } else {
                             remote.handle.recording(job.id)
@@ -142,7 +161,9 @@ impl Job {
         Ok(Self {
             session: tab.work.id,
             path,
-            start: Instant::now(),
+            streams,
+            started,
+            missing,
             token: tab.work.charts.document.token.clone(),
             stop,
             handle: Some(handle),
@@ -178,6 +199,8 @@ impl Drop for Job {
 #[derive(Default)]
 pub struct Media {
     pub job: Option<Job>,
+    pub quit_after_save: bool,
+    pub interrupted: Option<(String, PathBuf)>,
     pub monitor: Option<Task>,
     pub save_dialog: Option<rxui::DialogTask>,
     pub files: Vec<Playback>,
@@ -334,6 +357,7 @@ impl Desk {
             |app, _, cx| {
                 if app.media.job.as_ref().is_some_and(Job::finished) {
                     let mut job = app.media.job.take().expect("completed job");
+                    let quit = std::mem::take(&mut app.media.quit_after_save);
                     match job.join() {
                         Ok(s) => {
                             app.prefs
@@ -344,10 +368,31 @@ impl Desk {
                                 job.path.display(),
                                 s.samples,
                                 s.missing
-                            ))
+                            ));
+                            if quit && let Err(e) = cx.request_quit() {
+                                app.error =
+                                    Some(format!("Recording saved. Quit again to exit. {e}"));
+                            }
                         }
                         Err(Failure::Taken) => app.retry_recording(&job.token, &job.path, cx),
-                        Err(e) => app.error = Some(e.to_string()),
+                        Err(Failure::Partial(e)) if job.started.get().is_some() => {
+                            app.prefs
+                                .record(&job.path, crate::preferences::Kind::Recording);
+                            app.media.saved =
+                                Some(format!("Partial recording · {}", job.path.display()));
+                            app.media.recorded = Some(job.path.clone());
+                            app.error = Some(format!(
+                                "Recording stopped. {e}. Dismiss to open the saved portion."
+                            ));
+                        }
+                        Err(e) => {
+                            let path = job.path.display();
+                            app.error = Some(if job.started.get().is_some() {
+                                format!("Recording stopped. {e}. Check {path} before using it.")
+                            } else {
+                                format!("Could not start recording to {path}. {e}")
+                            });
+                        }
                     }
                     app.media.monitor = None;
                 } else if app.media.job.is_some() {
@@ -358,16 +403,31 @@ impl Desk {
     }
 
     pub fn load_recording(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.load_replay_layout(path, None, cx)
+    }
+
+    pub(crate) fn load_replay_layout(
+        &mut self,
+        path: PathBuf,
+        layout: Option<crate::workspace::Layout>,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.opening.is_some() {
             return;
         }
         self.error = None;
+        self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
-            move || Playback::open(&path),
-            |app, result, _| {
+            move || Playback::open(&path).map_err(|e| {
+                (e, verlet_recording::has_checkpoint(&path).then_some(path))
+            }),
+            move |app, result, _| {
                 app.opening = None;
-                match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(file) => {
+                match result.map_err(|e| (e.to_string(), None)).and_then(|r| r) {
+                    Ok(mut file) => {
+                        if let Some(layout) = layout && let Err(e) = layout.apply_replay(&mut file,app) {
+                            app.error = Some(format!("Opened the recording without its previous layout. {e}"));
+                        }
                         app.enter_tab();
                         app.prefs
                             .record(&file.path, crate::preferences::Kind::Recording);
@@ -376,10 +436,62 @@ impl Desk {
                         app.media.selected = Some(app.media.files.len());
                         app.media.files.push(file);
                     }
-                    Err(e) => app.error = Some(e),
+                    Err((_, Some(path))) => {
+                        let message = format!("{} was interrupted. Try saving the complete watch samples to a new file.", path.file_name().unwrap_or_default().to_string_lossy());
+                        app.media.interrupted = Some((message.clone(), path));
+                        app.error = Some(message);
+                    }
+                    Err((e, None)) => app.error = Some(e),
                 }
             },
         ));
+    }
+
+    pub fn recover_recording(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((_, source)) = self.media.interrupted.clone() else {
+            return;
+        };
+        let name = format!(
+            "{}-recovered.mcap",
+            source.file_stem().unwrap_or_default().to_string_lossy()
+        );
+        let dialog = FileDialog::new()
+            .title("Recover watch recording")
+            .filter("MCAP", ["mcap"])
+            .file_name(name);
+        match cx.save_file(dialog, move |app, result, cx| {
+            app.media.save_dialog = None;
+            let mut destination = match result {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(e) => {
+                    app.error = Some(e.to_string());
+                    return;
+                }
+            };
+            if destination.extension().is_none() {
+                destination.set_extension("mcap");
+            }
+            app.error = None;
+            app.media.interrupted = None;
+            app.opening = Some(cx.spawn_blocking(
+                move || {
+                    verlet_recording::recover(source, &destination)
+                        .map(|_| destination)
+                        .map_err(|e| e.to_string())
+                },
+                |desk, result, cx| {
+                    desk.opening = None;
+                    match result.map_err(|e| e.to_string()).and_then(|r| r) {
+                        Ok(path) => desk.load_recording(path, cx),
+                        Err(e) => desk.error = Some(format!("Could not recover a copy. {e}")),
+                    }
+                },
+            ));
+        }) {
+            Ok(t) => self.media.save_dialog = Some(t),
+            Err(e) => self.error = Some(e.to_string()),
+        }
     }
 
     pub fn playback(&mut self) -> &mut Playback {
@@ -470,8 +582,8 @@ fn decode(path: &Path) -> Result<(Recording, String), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut reader = Reader(file, Sha256::new());
     // A file can hold watch streams, a task trace or both.
-    let recording =
-        Recording::any_from_reader(BufReader::new(&mut reader)).map_err(|e| e.to_string())?;
+    let recording = Recording::any_from_reader(BufReader::new(&mut reader))
+        .map_err(|e| format!("Cannot play {}. {e}", path.display()))?;
     // The decoder may finish before the end of the MCAP summary.
     io::copy(&mut reader, &mut io::sink()).map_err(|e| e.to_string())?;
     Ok((recording, verlet_core::elf::hex(&reader.1.finalize())))

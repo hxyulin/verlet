@@ -36,15 +36,27 @@ impl Command for ShowConsole {}
 struct ShowCan;
 impl Command for ShowCan {}
 
+pub(crate) fn keymap() -> rxui::Keymap {
+    rxui::Keymap::new()
+        .bind::<Open>(open_shortcut())
+        .bind::<Save>(Shortcut::primary("s"))
+        .bind::<CloseTab>(Shortcut::primary("w"))
+        .bind::<Settings>(Shortcut::primary(","))
+}
+
+pub(super) fn open_shortcut() -> Shortcut {
+    Shortcut::primary("o")
+}
+
 #[cfg(any(target_os = "macos", windows))]
-pub(crate) fn native_menu() -> rxui::NativeMenuBar {
+pub(crate) fn native_menu() -> rxui::MenuBar {
     #[cfg(target_os = "macos")]
     use rxui::NativeMenuRole;
-    use rxui::{NativeMenu, NativeMenuBar, standard_commands::*};
-    let bar = NativeMenuBar::new();
+    use rxui::{Menu, MenuBar, standard_commands::*};
+    let bar = MenuBar::new();
     #[cfg(target_os = "macos")]
-    let bar = bar.menu(
-        NativeMenu::new("Verlet")
+    let bar = bar.application_menu(
+        Menu::new("Verlet")
             .role(NativeMenuRole::About)
             .command::<Updates>("Check for updates…")
             .separator()
@@ -58,14 +70,14 @@ pub(crate) fn native_menu() -> rxui::NativeMenuBar {
             .separator()
             .command::<Quit>("Quit Verlet"),
     );
-    let file = NativeMenu::new("File")
+    let file = Menu::new("File")
         .command::<Home>("Home")
         .command::<Open>("Open file…")
         .command::<Connect>("Connect…")
         .separator()
         .command::<Save>("Save workspace…")
         .command::<CloseTab>("Close tab");
-    let edit = NativeMenu::new("Edit")
+    let edit = Menu::new("Edit")
         .command::<Undo>("Undo")
         .command::<Redo>("Redo")
         .separator()
@@ -75,7 +87,7 @@ pub(crate) fn native_menu() -> rxui::NativeMenuBar {
         .command::<SelectAll>("Select all");
     #[cfg(windows)]
     let edit = edit.separator().command::<Settings>("Settings…");
-    let view = NativeMenu::new("View")
+    let view = Menu::new("View")
         .command::<ShowBrowser>("Browser")
         .command::<ShowAnalysis>("Analysis")
         .command::<ShowWatches>("Watches")
@@ -84,7 +96,7 @@ pub(crate) fn native_menu() -> rxui::NativeMenuBar {
         .command::<ShowCan>("CAN")
         .separator()
         .command::<Reset>("Reset panels");
-    let help = NativeMenu::new("Help")
+    let help = Menu::new("Help")
         .command::<Guide>("Get started")
         .command::<Docs>("Documentation");
     #[cfg(windows)]
@@ -94,6 +106,8 @@ pub(crate) fn native_menu() -> rxui::NativeMenuBar {
 
 impl Desk {
     pub(super) fn show_home(&mut self) {
+        self.remember_layout();
+        self.forget_resume();
         self.menu = None;
         self.home = true;
         self.error = None;
@@ -115,6 +129,8 @@ impl Desk {
         if !self.can_close_tab() {
             return;
         }
+        self.remember_layout();
+        self.forget_resume();
         if let Some(i) = self.dashboard.offline.take() {
             self.dashboard.benches.remove(i);
             self.dashboard.offline = self
@@ -156,7 +172,6 @@ impl Desk {
             .on_command(
                 cx.command(Open, |app, _, cx| app.pick_file(cx))
                     .label("Open file…")
-                    .shortcut(Shortcut::primary("o"))
                     .enabled(ready),
             )
             .on_command(
@@ -169,14 +184,17 @@ impl Desk {
             .on_command(
                 cx.command(Save, |app, _, cx| {
                     app.show_page(Page::Workspace);
-                    let path = app.bench().map(|b| b.loaded.path.clone()).or_else(|| {
-                        app.board()?
-                            .charts()
-                            .document
-                            .loaded
-                            .as_ref()
-                            .map(|l| l.path.clone())
-                    });
+                    let path = app
+                        .bench()
+                        .and_then(|b| b.loaded.destination())
+                        .or_else(|| {
+                            app.board()?
+                                .charts()
+                                .document
+                                .loaded
+                                .as_ref()
+                                .and_then(|l| l.destination())
+                        });
                     if let Some(path) = path {
                         app.save_dashboard(path, cx);
                     } else {
@@ -184,20 +202,17 @@ impl Desk {
                     }
                 })
                 .label("Save workspace…")
-                .enabled(tab)
-                .shortcut(Shortcut::primary("s")),
+                .enabled(tab),
             )
             .on_command(
                 cx.command(CloseTab, |app, _, _| app.close_tab())
                     .label("Close tab")
-                    .enabled(ready && self.can_close_tab())
-                    .shortcut(Shortcut::primary("w")),
+                    .enabled(ready && self.can_close_tab()),
             )
             .on_command(
                 cx.command(Settings, |app, _, _| app.show_page(Page::Settings))
                     .label("Settings…")
-                    .enabled(ready)
-                    .shortcut(Shortcut::primary(",")),
+                    .enabled(ready),
             )
             .on_command(
                 cx.command(Updates, |app, _, cx| {
@@ -299,6 +314,7 @@ mod tests {
 
         let size = [960, 660];
         let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+        ui.runtime().update(|cx| cx.set_keymap(keymap()));
         ui.runtime()
             .configure_tasks(
                 Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
@@ -351,7 +367,7 @@ mod tests {
             physical_key: Default::default(),
             pressed: true,
             repeat: false,
-            modifiers: Shortcut::primary(",").modifiers,
+            modifiers: Shortcut::primary(",").chords()[0].modifiers,
         })
         .unwrap();
         frame(&mut ui, "settings", size);

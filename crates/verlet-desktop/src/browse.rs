@@ -1,5 +1,7 @@
 //! Rows of the Browser, loaded from the capability index on demand.
 //!
+//! Every catalog path with values of its own is one heading, so a signal is
+//! never more than one level below the top. Records and arrays stay branches.
 //! Only open branches have rows. An array opens one page at a time, and a
 //! search reads the index, so neither depends on what the tree shows. Rows
 //! are keyed by reference. Signal slots stay in the workspace. The Peripherals
@@ -9,7 +11,7 @@ use crate::{
     model::Workspace,
     peripherals::{Found, Peripherals, Resource},
 };
-use rxui::{Key, SelectionMode, TreeData, TreeNode, TreeState};
+use rxui::{Key, SelectionMode, TreeData, TreeNode, TreeState, VirtualRows};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -24,6 +26,11 @@ use verlet_core::{
 /// Search results requested at a time.
 pub const HITS: usize = 200;
 pub const MORE: &str = "Show more";
+
+pub const ROW: f32 = 25.;
+pub const HEADING: f32 = 28.;
+/// Space above every heading after the first row.
+pub const GROUP_GAP: f32 = 6.;
 
 /// Which rows the Browser lists. A value can pass several filters and keeps
 /// its reference, watch and draft in each.
@@ -74,10 +81,10 @@ pub enum Item {
         at: NodeRef,
         /// The element field that made an array a search result.
         hint: Option<String>,
-        /// False for a row that only leads to search results.
-        found: bool,
         /// Characters at the start of the label that a sibling also has.
         shared: usize,
+        /// Set on a search result, which has no heading above it.
+        flat: Option<Flat>,
     },
     Resource {
         at: Resource,
@@ -91,6 +98,24 @@ pub enum Item {
     },
     /// Loads the next search results in the chip description.
     MoreResources,
+}
+
+/// How a search result names itself without the rows above it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flat {
+    /// The last component of the path.
+    pub name: String,
+    /// What to show beside the name, the longest text first. The last one is
+    /// the shortest that tells this result from every other signal.
+    pub context: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Heading {
+    /// Rows directly below it.
+    pub rows: usize,
+    /// Trailing path components that no other heading shares.
+    pub keep: usize,
 }
 
 /// Branches the user opened or closed against the default.
@@ -114,6 +139,9 @@ impl Folds {
 
 pub struct Browse {
     pub state: TreeState,
+    /// Height of every visible row.
+    pub rows: VirtualRows,
+    headings: HashMap<Key, Heading>,
     items: HashMap<Key, Item>,
     /// The branches whose rows the last build loaded.
     opened: HashSet<Key>,
@@ -200,7 +228,7 @@ fn starts_open(work: &Workspace, at: &NodeRef) -> bool {
     }
 }
 
-/// Rows listed at once below a group or record. A catalog rarely has more.
+/// Rows listed at once below a record. A schema rarely has more.
 const LEVEL: usize = 4096;
 
 /// The rows a parent lists before any request for more. Only an array
@@ -220,7 +248,68 @@ fn page_of(position: usize) -> Range<usize> {
 struct Listed {
     at: NodeRef,
     hint: Option<String>,
-    found: bool,
+    flat: Option<(String, Flat)>,
+}
+
+impl From<NodeRef> for Listed {
+    fn from(at: NodeRef) -> Self {
+        Self {
+            at,
+            hint: None,
+            flat: None,
+        }
+    }
+}
+
+/// Whether `at` is a top-level row. A group below a value stays inside it.
+fn is_heading(work: &Workspace, at: &NodeRef) -> bool {
+    let tree = work.tree_index();
+    matches!(at, NodeRef::Group(_) | NodeRef::SessionGroup)
+        && !std::iter::successors(tree.parent(at), |at| tree.parent(at))
+            .any(|at| matches!(at, NodeRef::Value { .. }))
+}
+
+/// Labels for search results. Each has the shortest path suffix that names one
+/// signal, or an ID where two values display the same path.
+fn flat_labels(work: &Workspace, hits: &[NodeRef]) -> Vec<(String, Flat)> {
+    let tree = work.tree_index();
+    let labels: Vec<_> = hits.iter().map(|at| work.label(at)).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for label in &labels {
+        *counts.entry(label).or_default() += 1;
+    }
+    hits.iter()
+        .zip(&labels)
+        .map(|(at, label)| {
+            let NodeRef::Value { capability, .. } = at else {
+                let context = tree.parent(at).and_then(|at| tree.path(&at));
+                let flat = Flat {
+                    name: label.clone(),
+                    context: context.into_iter().collect(),
+                };
+                return (label.clone(), flat);
+            };
+            let path = tree.path(at).unwrap_or_default();
+            let (above, name) = path.rsplit_once('.').unwrap_or(("", &path));
+            let id = format!(" · {capability}");
+            let twin = label.ends_with(&id);
+            let full = if counts[label.as_str()] > 1 && !twin {
+                format!("{label}{id}")
+            } else {
+                label.clone()
+            };
+            let mut context = if full.ends_with(&id) {
+                vec![capability.to_string()]
+            } else {
+                let short = label.rsplit_once('.').map_or("", |(above, _)| above);
+                vec![above.to_owned(), short.to_owned()]
+            };
+            context.retain(|text| !text.is_empty());
+            context.dedup();
+            let name = name.to_owned();
+            (full, Flat { name, context })
+        })
+        .collect()
 }
 
 /// For each label, the longest start in characters that another one has too.
@@ -245,6 +334,7 @@ struct Build<'a> {
     nodes: Vec<TreeNode>,
     items: HashMap<Key, Item>,
     opened: HashSet<Key>,
+    headings: HashMap<Key, Heading>,
 }
 
 impl Build<'_> {
@@ -253,7 +343,7 @@ impl Build<'_> {
         let tree = self.work.tree_index();
         let named: Vec<_> = rows
             .into_iter()
-            .filter_map(|row| Some((tree.node(&row.at)?, row.hint, row.found)))
+            .filter_map(|row| Some((tree.node(&row.at)?, row.hint, row.flat)))
             .collect();
         let mut counts: HashMap<&str, usize> = HashMap::new();
         for (node, ..) in &named {
@@ -261,7 +351,10 @@ impl Build<'_> {
         }
         let labels: Vec<_> = named
             .iter()
-            .map(|(node, ..)| {
+            .map(|(node, _, flat)| {
+                if let Some((label, _)) = flat {
+                    return label.clone();
+                }
                 let mut label = match &node.at {
                     NodeRef::Action(key) => title(*key).to_owned(),
                     _ => node.name.to_string(),
@@ -276,7 +369,7 @@ impl Build<'_> {
             .collect();
         let shared = shared_starts(&labels);
         let mut added = Vec::new();
-        for (((node, hint, found), label), shared) in named.iter().zip(labels).zip(shared) {
+        for (((node, hint, flat), label), shared) in named.iter().zip(labels).zip(shared) {
             let key = key(&node.at);
             let branch = self.work.branches(self.filter, node);
             self.nodes.push(TreeNode {
@@ -290,8 +383,8 @@ impl Build<'_> {
                 Item::Node {
                     at: node.at.clone(),
                     hint: hint.clone(),
-                    found: *found,
                     shared,
+                    flat: flat.as_ref().map(|(_, flat)| flat.clone()),
                 },
             );
             added.push((key, node.at.clone(), branch));
@@ -324,6 +417,8 @@ impl Browse {
                 TreeData::new(Vec::new()).expect("empty tree"),
                 SelectionMode::Single,
             ),
+            rows: VirtualRows::new(),
+            headings: HashMap::new(),
             items: HashMap::new(),
             opened: HashSet::new(),
             folds: Folds::default(),
@@ -341,6 +436,10 @@ impl Browse {
 
     pub fn item(&self, key: &Key) -> Option<&Item> {
         self.items.get(key)
+    }
+
+    pub fn heading(&self, key: &Key) -> Option<Heading> {
+        self.headings.get(key).copied()
     }
 
     /// The row the user selected, if it is a catalog row.
@@ -385,9 +484,7 @@ impl Browse {
         for i in 0..self.state.rows().len() {
             let node = self.state.node(i);
             match self.items.get(&node.key) {
-                Some(Item::Node {
-                    at, found: true, ..
-                }) => {
+                Some(Item::Node { at, .. }) => {
                     let at_node = At::Node(at.clone());
                     if !node.branch || work.signal_at(at).is_some() {
                         return Some(at_node);
@@ -432,7 +529,7 @@ impl Browse {
     fn lists(&self, at: &At) -> bool {
         matches!(
             self.items.get(&at.key()),
-            Some(Item::Node { found: true, .. } | Item::Resource { found: true, .. })
+            Some(Item::Node { .. } | Item::Resource { found: true, .. })
         )
     }
 
@@ -498,6 +595,10 @@ impl Browse {
                 }
                 let Some(parent) = parent else { break };
                 self.folds().set(key(&parent), true);
+                // The groups above a heading have rows of their own.
+                if is_heading(work, &parent) {
+                    break;
+                }
                 child = parent;
             }
             self.build(work);
@@ -557,7 +658,10 @@ impl Browse {
             self.chosen = None;
         }
         if self.row().is_none()
-            && let Some(at) = lineage.iter().find(|at| work.shows(self.filter, at))
+            && let Some(at) = lineage.iter().find(|at| {
+                work.shows(self.filter, at)
+                    && (!is_heading(work, at) || self.items.contains_key(&key(at)))
+            })
         {
             self.reveal(work, at);
         }
@@ -666,11 +770,12 @@ impl Browse {
             nodes: Vec::new(),
             items: HashMap::new(),
             opened: HashSet::new(),
+            headings: HashMap::new(),
         };
         if self.searching() {
             self.results(&mut build);
         } else {
-            self.level(&mut build, None);
+            self.catalog(&mut build, None);
         }
         if self.filter == Filter::All
             && let Some(peripherals) = &work.peripherals
@@ -700,22 +805,98 @@ impl Browse {
             nodes,
             items,
             opened,
+            mut headings,
             ..
         } = build;
+        let paths: Vec<_> = nodes
+            .iter()
+            .filter(|node| headings.contains_key(&node.key))
+            .map(|node| (node.key.clone(), node.label.clone()))
+            .collect();
+        let labels: Vec<_> = paths.iter().map(|(_, path)| path.as_str()).collect();
+        for ((key, _), label) in paths.iter().zip(verlet_core::short_labels(&labels)) {
+            headings.get_mut(key).expect("listed heading").keep = label.split('.').count();
+        }
+        self.headings = headings;
         self.items = items;
         self.state
             .set_data(TreeData::new(nodes).expect("parents precede unique rows"));
         self.state.set_expanded(opened.iter().cloned());
         self.opened = opened;
+        self.rows = (0..self.state.rows().len())
+            .map(|i| {
+                let key = &self.state.node(i).key;
+                let height = match (self.headings.contains_key(key), i) {
+                    (false, _) => ROW,
+                    (true, 0) => HEADING,
+                    (true, _) => HEADING + GROUP_GAP,
+                };
+                (key.clone(), height)
+            })
+            .collect();
     }
 
-    /// The rows below one parent, then below each open child. An array
-    /// lists the pages loaded so far. Groups and records list every row,
-    /// which the catalog bounds.
-    fn level(&self, build: &mut Build<'_>, parent: Option<(&Key, &NodeRef)>) {
+    /// The values at one catalog path below its heading, then the same for
+    /// every path below it. Values without a group come before any heading.
+    fn catalog(&self, build: &mut Build<'_>, parent: Option<&NodeRef>) {
+        let work = build.work;
+        let page = work.tree_index().children(parent, 0..usize::MAX);
+        let (groups, values): (Vec<_>, Vec<_>) = page
+            .items
+            .into_iter()
+            .filter(|at| work.shows(self.filter, at))
+            .partition(|at| matches!(at, NodeRef::Group(_) | NodeRef::SessionGroup));
+        if !values.is_empty() {
+            let heading = parent.map(|at| {
+                let key = key(at);
+                build.nodes.push(TreeNode {
+                    key: key.clone(),
+                    parent: None,
+                    label: work.tree_index().path(at).unwrap_or_default(),
+                    branch: true,
+                });
+                build.items.insert(
+                    key.clone(),
+                    Item::Node {
+                        at: at.clone(),
+                        hint: None,
+                        shared: 0,
+                        flat: None,
+                    },
+                );
+                let rows = values.len();
+                build
+                    .headings
+                    .insert(key.clone(), Heading { rows, keep: 1 });
+                key
+            });
+            if heading.as_ref().is_none_or(|key| self.open(key, true)) {
+                build.opened.extend(heading.clone());
+                let rows = values.into_iter().map(Listed::from).collect();
+                self.below(build, heading.as_ref(), rows);
+            }
+        }
+        for group in &groups {
+            self.catalog(build, Some(group));
+        }
+    }
+
+    /// Sibling rows, each with the level below it while it is open.
+    fn below(&self, build: &mut Build<'_>, parent: Option<&Key>, rows: Vec<Listed>) {
+        for (key, at, branch) in build.rows(parent, rows) {
+            if branch && self.open(&key, starts_open(build.work, &at)) {
+                build.opened.insert(key.clone());
+                self.level(build, (&key, &at));
+            }
+        }
+    }
+
+    /// The rows below one value, then below each open child. An array lists
+    /// the pages loaded so far. A record lists every field.
+    fn level(&self, build: &mut Build<'_>, parent: (&Key, &NodeRef)) {
         let work = build.work;
         let tree = work.tree_index();
-        let at = parent.map(|p| p.1);
+        let at = Some(parent.1);
         let first = [first_rows(work, at)];
         let ranges = self
             .shown
@@ -727,20 +908,11 @@ impl Browse {
                 .items
                 .into_iter()
                 .filter(|at| work.shows(self.filter, at))
-                .map(|at| Listed {
-                    at,
-                    hint: None,
-                    found: true,
-                })
+                .map(Listed::from)
                 .collect();
-            for (key, at, branch) in build.rows(parent.map(|p| p.0), rows) {
-                if branch && self.open(&key, starts_open(work, &at)) {
-                    build.opened.insert(key.clone());
-                    self.level(build, Some((&key, &at)));
-                }
-            }
+            self.below(build, Some(parent.0), rows);
             if page.more || i + 1 < ranges.len() {
-                build.more(parent, range.end);
+                build.more(Some(parent), range.end);
             }
         }
     }
@@ -777,6 +949,12 @@ impl Browse {
                     found: hit,
                 },
             );
+            if *at == Resource::Root {
+                let rows = peripherals.children(at).len();
+                build
+                    .headings
+                    .insert(key.clone(), Heading { rows, keep: 1 });
+            }
             if branch && self.open(&key, leads || peripherals.starts_open(at)) {
                 build.opened.insert(key.clone());
                 let children = peripherals.children(at);
@@ -787,7 +965,8 @@ impl Browse {
         }
     }
 
-    /// Search results below the rows that lead to them.
+    /// Search results without the groups above them. A record or an array
+    /// that matches is one result with everything it holds below it.
     fn results(&self, build: &mut Build<'_>) {
         let work = build.work;
         let tree = work.tree_index();
@@ -804,72 +983,30 @@ impl Browse {
                 .then_some(at)
             }));
         let mut hits = HashSet::new();
-        let mut below: HashMap<Option<NodeRef>, Vec<NodeRef>> = HashMap::new();
-        let mut seen = HashSet::new();
-        // Results arrive in tree order, so first sight orders the siblings.
-        for hit in page.items {
-            hits.insert(hit.clone());
-            let mut at = hit;
-            while seen.insert(at.clone()) {
-                let parent = tree.parent(&at);
-                below.entry(parent.clone()).or_default().push(at);
-                match parent {
-                    Some(parent) => at = parent,
-                    None => break,
-                }
-            }
-        }
-        self.found_below(build, &hits, &below, None);
-        if page.more {
-            build.more(None, self.hits);
-        }
-    }
-
-    fn found_below(
-        &self,
-        build: &mut Build<'_>,
-        hits: &HashSet<NodeRef>,
-        below: &HashMap<Option<NodeRef>, Vec<NodeRef>>,
-        parent: Option<(&Key, &NodeRef)>,
-    ) {
-        let Some(children) = below.get(&parent.map(|p| p.1.clone())) else {
-            return;
-        };
-        let tree = build.work.tree_index();
-        let rows = children
-            .iter()
-            .map(|at| {
-                let found = hits.contains(at);
-                let hint = if found
-                    && build
-                        .work
-                        .descriptor(at)
-                        .is_some_and(|d| matches!(d.ty, Type::Array { .. }))
-                {
-                    tree.search_hint(at, &self.query)
-                } else {
-                    None
-                };
+        page.items.retain(|at| hits.insert(at.clone()));
+        page.items.retain(|at| {
+            !std::iter::successors(tree.parent(at), |at| tree.parent(at))
+                .any(|above| hits.contains(&above))
+        });
+        let flat = flat_labels(work, &page.items);
+        let rows = page
+            .items
+            .into_iter()
+            .zip(flat)
+            .map(|(at, flat)| {
+                let array = work
+                    .descriptor(&at)
+                    .is_some_and(|d| matches!(d.ty, Type::Array { .. }));
                 Listed {
-                    at: at.clone(),
-                    hint,
-                    found,
+                    hint: array.then(|| tree.search_hint(&at, &self.query)).flatten(),
+                    flat: Some(flat),
+                    at,
                 }
             })
             .collect();
-        for (key, at, branch) in build.rows(parent.map(|p| p.0), rows) {
-            // A result lists everything below it. A row that only leads to
-            // results lists those.
-            let hit = hits.contains(&at);
-            if !branch || !self.open(&key, !hit || starts_open(build.work, &at)) {
-                continue;
-            }
-            build.opened.insert(key.clone());
-            if hit {
-                self.level(build, Some((&key, &at)));
-            } else {
-                self.found_below(build, hits, below, Some((&key, &at)));
-            }
+        self.below(build, None, rows);
+        if page.more {
+            build.more(None, self.hits);
         }
     }
 }

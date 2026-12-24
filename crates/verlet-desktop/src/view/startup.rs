@@ -62,11 +62,11 @@ impl Desk {
                 line()
                     .fill_width()
                     .child(grow(small(error).color(C::Danger).selectable(true)))
-                    .child(
+                    .child(self.recovery_button(cx, error).unwrap_or_else(|| {
                         quiet("Locate…")
                             .disabled(busy)
-                            .on_click(cx.listener(|app, _, cx| app.pick_file(cx))),
-                    )
+                            .on_click(cx.listener(|app, _, cx| app.pick_file(cx)))
+                    }))
                     .child(dismiss_error(cx)),
             );
         }
@@ -90,11 +90,11 @@ impl Desk {
                 )
                 .child(tip(
                     "Open a file",
-                    "Review an MCAP recording, experiment or saved workspace.",
+                    "Replay a recording or open a saved workspace.",
                 ))
                 .child(tip(
                     "Connect",
-                    "Join a session or select a probe. Add an ELF to browse signals.",
+                    "Join a running board or select a probe and your firmware file.",
                 ));
             #[cfg(any(feature = "mock", test))]
             let guide = guide.child(tip(
@@ -120,6 +120,29 @@ impl Desk {
                 ),
             );
         }
+        if let Some(layout) = self.prefs.layouts.iter().find(|l| l.path.is_none()) {
+            body = body.child(
+                line()
+                    .fill_width()
+                    .child(
+                        quiet(format!("Open last layout · {}", layout.title))
+                            .key("resume-layout")
+                            .disabled(busy)
+                            .on_click(cx.listener(|app, _, cx| app.open_last_layout(cx))),
+                    )
+                    .child(spacer())
+                    .child(
+                        icon_button(Icon::X)
+                            .size(24., 24.)
+                            .key("forget-layout")
+                            .accessibility_label("Forget last layout")
+                            .on_click(cx.listener(|app, _, _| {
+                                app.prefs.layouts.retain(|l| l.path.is_some());
+                                app.prefs.save();
+                            })),
+                    ),
+            );
+        }
         if !self.prefs.recent.is_empty() {
             let mut recent = column().fill_width().gap(3.).child(section("Recent"));
             for (i, entry) in self.prefs.recent.iter().enumerate() {
@@ -137,6 +160,7 @@ impl Desk {
                     Kind::Workspace => ("Workspace", Icon::FOLDER),
                     Kind::Experiment => ("Experiment", Icon::FILE_TEXT),
                 };
+                let file_kind = entry.kind;
                 let open = button(
                     line()
                         .fill_width()
@@ -161,7 +185,9 @@ impl Desk {
                 .key(format!("recent-{i}"))
                 .accessibility_label(format!("Open {kind} {}", path.display()))
                 .disabled(busy)
-                .on_click(cx.listener(move |app, _, cx| app.open_path(path.clone(), cx)));
+                .on_click(
+                    cx.listener(move |app, _, cx| app.open_recent(path.clone(), file_kind, cx)),
+                );
                 let path = entry.path.clone();
                 recent = recent.child(
                     line().fill_width().child(grow(open)).child(
@@ -250,13 +276,14 @@ impl Desk {
             .child(appearance)
             .child(setting("Language").child(small("English")))
             .child(
-                setting("Remember recent files")
+                setting("Remember files and layouts")
                     .child(
                         quiet("Clear list")
                             .key("clear-recent")
-                            .disabled(p.recent.is_empty())
+                            .disabled(p.recent.is_empty() && p.layouts.is_empty())
                             .on_click(cx.listener(|app, _, _| {
                                 app.prefs.recent.clear();
+                                app.prefs.layouts.clear();
                                 app.prefs.save();
                             })),
                     )
@@ -265,7 +292,7 @@ impl Desk {
                             .width(54.)
                             .border(1., C::InputBorder)
                             .key("remember-files")
-                            .accessibility_label("Remember recent files")
+                            .accessibility_label("Remember files and layouts")
                             .on_click(
                                 cx.listener(|app, _, _| {
                                     app.prefs.set_remember(!app.prefs.remember)
@@ -288,7 +315,9 @@ impl Desk {
                 let mut row = setting(&format!("Verlet {version} is available"));
                 match &self.download {
                     Download::Running { progress, .. } => {
-                        cx.request_animation_frame();
+                        cx.request_wakeup_at(
+                            cx.frame_time() + std::time::Duration::from_millis(100),
+                        );
                         let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
                         row = row
                             .child(small(format!("{:.1} MiB", bytes as f64 / 1048576.)))

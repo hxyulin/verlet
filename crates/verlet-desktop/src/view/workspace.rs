@@ -152,15 +152,24 @@ impl Desk {
             return content.child(small("Connect a board or open a file first."));
         }
         if let Some(b) = self.bench() {
-            let path = b.loaded.path.clone();
+            let path = b.loaded.destination();
             content =
                 content
-                    .child(small(path.display().to_string()).text_overflow(TextOverflow::Ellipsis))
+                    .child(
+                        small(
+                            path.as_ref()
+                                .map_or_else(|| "Untitled".to_owned(), |p| p.display().to_string()),
+                        )
+                        .text_overflow(TextOverflow::Ellipsis),
+                    )
                     .child(
                         line()
-                            .child(button("Save").key("save-workspace").on_click(
-                                cx.listener(move |app, _, cx| app.save_dashboard(path.clone(), cx)),
-                            ))
+                            .child(button("Save").key("save-workspace").on_click(cx.listener(
+                                move |app, _, cx| match &path {
+                                    Some(path) => app.save_dashboard(path.clone(), cx),
+                                    None => app.save_dashboard_as(cx),
+                                },
+                            )))
                             .child(
                                 quiet("Save as…")
                                     .key("save-as")
@@ -179,7 +188,7 @@ impl Desk {
         }
         if let Some(board) = self.board() {
             let doc = &board.charts().document;
-            let path = doc.loaded.as_ref().map(|l| l.path.clone());
+            let path = doc.loaded.as_ref().and_then(|l| l.destination());
             content = content.child(
                 small(
                     path.as_ref()

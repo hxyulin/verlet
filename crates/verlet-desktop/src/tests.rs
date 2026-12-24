@@ -677,6 +677,34 @@ fn playback_projects_record_fields_and_seeks_on_a_separate_clock() {
 }
 
 #[test]
+fn quitting_finalizes_a_recording_before_releasing_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.mcap");
+    let mut desk = demo_desk();
+    desk.media.job = Some(media::Job::start(desk.active(), path.clone()).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while desk.media.job.as_ref().unwrap().started.get().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        desk.prepare_close(),
+        rxui::CloseResponse::KeepOpen
+    ));
+    let mut job = desk.media.job.take().unwrap();
+    assert!(job.stopping() && desk.media.quit_after_save);
+    let stats = job.join().unwrap();
+    assert_eq!(
+        verlet_recording::Recording::open(path)
+            .unwrap()
+            .streams()
+            .len(),
+        stats.streams
+    );
+    assert!(matches!(desk.prepare_close(), rxui::CloseResponse::Close));
+}
+
+#[test]
 fn capture_survives_removing_all_display_readers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.mcap");
@@ -1225,10 +1253,12 @@ fn native_controls_for_formula_edits() {
 }
 
 mod aligned;
+mod balanced;
 mod bench;
 pub(crate) mod browse;
 mod browser;
 mod mock_profile;
+mod performance;
 mod peripherals;
 pub(crate) mod picker;
 mod readable;

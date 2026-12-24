@@ -324,18 +324,20 @@ impl<'a> Board<'a> {
         } else {
             toolbar
         };
-        let root = panel().child(self.pages(cx, toolbar));
+        let root = panel();
         if let Self::Live(w) = self
             && states.adding
         {
-            return root.child(Self::state_picker(w, cx));
+            return self.framed(cx, toolbar, root.child(Self::state_picker(w, cx)));
         }
         let Some(&first) = signals.first() else {
             let mut empty = grow(column().fill_width().gap(8.).padding_x(12.))
                 .justify_content(JustifyContent::CENTER)
                 .align_items(rxui::taffy::prelude::AlignItems::CENTER);
             match self {
-                Self::Live(w) => return root.child(Self::state_picker(w, cx)),
+                Self::Live(w) => {
+                    return self.framed(cx, toolbar, root.child(Self::state_picker(w, cx)));
+                }
                 Self::Replay(p, _) if !p.search.is_empty() => {
                     empty = empty.child(heading("No states match the search")).child(
                         quiet("Clear search")
@@ -348,7 +350,7 @@ impl<'a> Board<'a> {
                         .child(small("Watch a boolean or a unitless integer before starting a new recording."));
                 }
             }
-            return root.child(empty);
+            return self.framed(cx, toolbar, root.child(empty));
         };
         let focus = states
             .focus
@@ -405,8 +407,10 @@ impl<'a> Board<'a> {
                 signals.len()
             )));
         }
-        root.child(rows)
-            .child(self.state_detail(cx, focus, changes))
+        let root = root
+            .child(rows)
+            .child(self.state_detail(cx, focus, changes));
+        self.framed(cx, toolbar, root)
     }
 
     fn state_at(self, raw: usize, timeline: &Timeline, us: u64) -> Option<Reading> {

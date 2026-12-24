@@ -10,7 +10,8 @@ What is moving? What are the units? Am I looking at live or recorded time?
 ## First plot
 
 Start with the signal browser, a chart stack and a collapsible watch table.
-The shared toolbar shows the source, time span, **Live** or **Freeze**,
+The shared toolbar sits in the header of the Analysis panel. It shows the
+page, the source, time span, **Live** or **Freeze**,
 **Measure** and **+ Chart**. A replay tab keeps its transport and timeline.
 Each chart keeps its title, legend, **+ Trace** and menu on one line.
 Show values while the pointer is over the plot. Keep gaps and failures

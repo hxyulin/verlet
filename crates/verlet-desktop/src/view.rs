@@ -17,6 +17,7 @@ mod parameters;
 mod picker;
 pub(crate) use picker::Picker;
 mod commands;
+pub(crate) use commands::keymap;
 mod playback;
 mod session;
 mod startup;
@@ -29,7 +30,7 @@ use crate::{
     Desk, Tab,
     actions::{Actions, Entry, Tone},
     charts::{Edit, SignalId},
-    docking::{Panel, Panels},
+    docking::{self, DIVIDER, PANE, Panel, Panels},
     model::{Index, Row},
     plot::Color,
 };
@@ -44,6 +45,35 @@ use rxui::{
 pub(crate) use tools::Tools;
 use verlet_core::{Limits, WatchEvent};
 use verlet_ui::style::{grow, heading, line, mono, panel, quiet, small, spacer, toggle};
+
+// These popovers have keyed rows with extra content (axis, refusal or
+// shortcut). RXUI's MenuItem only takes a caption and standard marks.
+fn action_list() -> Element {
+    column()
+        .gap(1.)
+        .roving_focus(rxui::Axis::Vertical)
+        .accessibility_role(rxui::SemanticRole::Menu)
+}
+
+fn action_row(title: &str, detail: Option<Element>) -> Element {
+    button(
+        row()
+            .fill_width()
+            .gap(6.)
+            .align_items(AlignItems::CENTER)
+            .child(
+                label(title)
+                    .flex_grow(1.)
+                    .min_width(0.)
+                    .text_overflow(TextOverflow::Ellipsis),
+            )
+            .children(detail),
+    )
+    .list_row(false)
+    .fill_width()
+    .accessibility_label(title)
+    .accessibility_role(rxui::SemanticRole::MenuItem)
+}
 
 /// Characters that fit the Latest column of the Watches table.
 const LATEST: usize = 17;
@@ -73,6 +103,15 @@ fn dialog_header() -> Element {
         .height(36.)
         .border_bottom(1.)
         .border_color(C::Border)
+}
+
+/// A pane that scrolls as a whole when it is shorter than its content needs.
+fn short_pane(content: Element, height: f32) -> Element {
+    column()
+        .fill_width()
+        .fill_height()
+        .scroll_y()
+        .child(content.min_height(height))
 }
 
 /// Lets an identifier wrap after a separator. It has no other place to break.
@@ -448,8 +487,19 @@ impl WatchWarning {
 }
 
 impl Desk {
+    fn recovery_button(&self, cx: Ui<'_, '_>, error: &str) -> Option<Element> {
+        let (message, _) = self.media.interrupted.as_ref()?;
+        (message == error).then(|| {
+            quiet("Recover copy…")
+                .key("recover-copy")
+                .disabled(self.opening.is_some() || self.media.save_dialog.is_some())
+                .on_click(cx.listener(|app, _, cx| app.recover_recording(cx)))
+        })
+    }
+
     /// Drops the error in the session bar. A tab error hidden behind it shows next.
     pub(crate) fn dismiss_error(&mut self) {
+        self.media.interrupted = None;
         if self.error.take().is_none()
             && let Some(tab) = self.tabs.get_mut(self.current)
         {
@@ -472,52 +522,31 @@ impl Desk {
 }
 
 fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> Element {
-    const PANE: [f32; 2] = [212., 125.];
-    const DIVIDER: f32 = 5.;
+    let tree = panels.displayed();
     // RXUI enforces the minimum at each split, but clips the entire dock
     // if a saved layout needs more space than this window provides.
-    fn minimum(node: &rxui::DockNode) -> [f32; 2] {
-        let rxui::DockNode::Split(split) = node else {
-            return PANE;
-        };
-        let [a, b] = minimum(split.first());
-        let [c, d] = minimum(split.second());
-        match split.axis() {
-            rxui::Axis::Horizontal => [a + DIVIDER + c, b.max(d)],
-            rxui::Axis::Vertical => [a.max(c), b + DIVIDER + d],
-        }
-    }
-    let tree = panels.displayed();
-    let [width, height] = minimum(tree.root());
+    let [width, height] = docking::minimum(tree.root());
+    // The headers have the height of the chart strip, which shares one of them.
+    let base = cx.theme();
+    let headers = base.clone().metrics(|m| m.button_padding_y = 5.4);
     let dock = dock(&tree, |key| {
         let panel = Panel::from_key(key);
         // The resolver runs for every tab. Only build plots, trees and watch rows for visible panes.
         let content = if panels.visible(panel) {
             let content = build(panel);
-            // A short pane still needs room to reach the inspector or chart toolbar.
             match panel {
-                Panel::Browser => column()
-                    .fill_width()
-                    .fill_height()
-                    .scroll_y()
-                    .child(content.min_height(browser::HEIGHT)),
-                Panel::Analysis => column()
-                    .fill_width()
-                    .fill_height()
-                    .scroll_y()
-                    .child(content.min_height(265.)),
                 // Tuning sets its own minimum. A plain list needs none.
                 Panel::Tuning => column()
                     .fill_width()
                     .fill_height()
                     .scroll_y()
                     .child(content),
-                Panel::Watches | Panel::Console | Panel::Can => content,
+                _ => content,
             }
         } else {
             column()
         };
-        dock_panel(panel.title(), content)
+        dock_panel(panel.title(), content.theme(base.clone()))
     })
     .key("workspace-dock")
     .content_policy(TabContentPolicy::MountSelected)
@@ -527,18 +556,10 @@ fn docked(cx: Ui<'_, '_>, panels: &Panels, build: impl Fn(Panel) -> Element) -> 
         app.change_panels(|dock| dock.apply(event));
     }))
     .into_element()
+    .theme(headers)
     .min_width(width)
     .min_height(height);
     grow(column().fill_width().scroll().key("dock-viewport")).child(dock)
-}
-
-fn browser_button(cx: Ui<'_, '_>) -> Element {
-    icon_button(Icon::PANEL_LEFT)
-        .accessibility_label("Toggle browser")
-        .key("toggle-browser")
-        .on_click(cx.listener(|app, _, _| {
-            app.change_panels(Panels::toggle_browser);
-        }))
 }
 
 fn file_hint(text: &'static str) -> Element {
@@ -557,11 +578,11 @@ impl View for Desk {
     fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
         self.sync_parameter_access();
         // The dock picks its default by the width of the window.
-        if let (Some(board), Some(state)) = (self.board(), self.window.state(cx)) {
-            board.charts().document.dock.fit(state.viewport[0]);
+        if let Some(board) = self.board() {
+            board.charts().document.dock.fit(cx.window_size()[0]);
         }
         let anchors = session::Anchors::default();
-        let mut top = self.top_bar(cx, &anchors);
+        let (mut top, second) = self.chrome(cx, &anchors);
         if self.file_hover && self.drop_target() == Some(crate::files::Target::Replay) {
             top = top.child(file_hint("Drop an MCAP to open a recording"));
         }
@@ -579,9 +600,8 @@ impl View for Desk {
                         && !app.tabs.is_empty()
                     {
                         app.change_panels(|dock| dock.show(Panel::Browser));
-                        if app.search_focus.focus(cx).is_err() {
-                            app.finding = app.landing.clone().focus(cx).is_ok();
-                        }
+                        // RXUI resolves the handle after mounting the Browser.
+                        let _ = app.search_focus.focus(cx);
                     } else {
                         return;
                     }
@@ -590,16 +610,6 @@ impl View for Desk {
                 }
             }));
         root = self.bind_commands(cx, root);
-        root = root.child(
-            // Measures the window. RXUI gives a view no size of its own.
-            column()
-                .fill_width()
-                .height(1.)
-                .layout(|s| s.margin.bottom = rxui::taffy::prelude::length(-1.))
-                .scroll_y()
-                .scroll_handle(self.window.clone())
-                .key("window-width"),
-        );
         root = root.child(
             row()
                 .size(1., 1.)
@@ -658,34 +668,39 @@ impl View for Desk {
         }
         if let Some(i) = self.media.selected {
             let file = &self.media.files[i];
-            return root
-                .child(top)
-                .child(self.replay_bar(cx, file, &anchors))
-                .child(grow(file.view(
-                    cx,
-                    &self.changes,
-                    &self.replay_can,
-                    &self.replay_captures,
-                )));
+            return root.child(top).children(second).child(grow(file.view(
+                cx,
+                &self.changes,
+                &self.replay_can,
+                &self.replay_captures,
+            )));
         }
         if let Some(tab) = self.tabs.get(self.current) {
             // Cached owner facts. Building them asks neither the target nor the daemon.
             let actions = &tab.work.session.actions();
             let dock = docked(cx, &tab.work.charts.document.dock, |panel| match panel {
                 Panel::Browser => {
-                    if let Some(s) = &tab.symbols
+                    let pane = if let Some(s) = &tab.symbols
                         && tab.show_symbols
                         && tab.connected
                     {
-                        s.symbol_panel(
+                        let list = s.symbol_panel(
                             cx,
                             tab,
-                            tab.browser_header(cx, true),
+                            tab.symbols_header(cx),
                             self.search_focus.clone(),
-                        )
+                        );
+                        short_pane(list, browser::HEIGHT)
                     } else {
-                        tab.browser(cx, self.search_focus.clone(), actions)
-                    }
+                        let list = tab.browser(
+                            cx,
+                            self.search_focus.clone(),
+                            actions,
+                            (self.menu == Some(Menu::Filter), &anchors.filter),
+                        );
+                        short_pane(list, tab.browser_height(cx))
+                    };
+                    pane.scroll_handle(tab.pane.clone())
                 }
                 Panel::Analysis => tab.plots(cx, &self.changes),
                 Panel::Watches => tab
@@ -705,10 +720,7 @@ impl View for Desk {
                     .child(trace.view(cx, tab.trace_control(actions))),
                 None => body.child(dock),
             };
-            root = root
-                .child(top)
-                .child(self.session_bar(cx, tab, actions, &anchors))
-                .child(body);
+            root = root.child(top).children(second).child(body);
             if tab.connected
                 && tab.show_diagnostics
                 && actions.has(Entry::Probe)
@@ -959,11 +971,7 @@ impl Tab {
                 crate::view::charts::span_label(work.span),
             ));
         }
-        // The experimental Model tab takes one caption's worth of space.
-        let compact = cfg!(feature = "experimental-model")
-            && charts::toolbar_scroll(cx)
-                .state(cx)
-                .is_some_and(|s| s.viewport[0] < 560.);
+        let compact = charts::Board::Live(work).tools_width() < charts::FREEZE;
         let action = if work.frozen { "Live" } else { "Freeze" };
         let glyph = if work.frozen { Icon::PLAY } else { Icon::PAUSE };
         let freeze = if compact {
@@ -985,7 +993,7 @@ impl Tab {
         let toolbar = line()
             .gap(3.)
             .flex_shrink(0.)
-            .child(range.width(96.).selected(work.span).on_change(cx.listener(
+            .child(range.width(76.).selected(work.span).on_change(cx.listener(
                 |app, e: &ChoiceEvent, _| {
                     if let Key::Integer(span) = e.key {
                         let w = &mut app.active().work;

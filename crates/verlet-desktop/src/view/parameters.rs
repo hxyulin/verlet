@@ -400,7 +400,10 @@ impl Tab {
                     // Leaves the draft as it is.
                     // A narrow window hides the tree behind this panel.
                     let tab = app.active();
-                    let _ = (tab.tree_focus.clone().focus(cx))
+                    let _ = tab
+                        .tree_focus
+                        .placement(cx)
+                        .and_then(|tree| tree.focus(cx))
                         .or_else(|_| tab.parameters.filter_focus.clone().focus(cx));
                     e.prevent_default();
                     e.stop_propagation();

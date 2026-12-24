@@ -1,5 +1,7 @@
 //! Portable dashboard data and the tab-local mapping to runtime catalogs.
 mod actions;
+mod autosave;
+pub(crate) use autosave::Layout;
 pub mod bench;
 pub use format::Step;
 mod binding;

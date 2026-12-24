@@ -464,7 +464,7 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
 
     // Leaving by Escape and clearing the search keeps the draft.
     press(&mut ui, KeyboardKey::Escape);
-    assert!(!focused_in(&mut ui, "param-card"));
+    assert!(focused_in(&mut ui, "tuning-search"));
     // Find brings the Browser back in front of Tuning.
     find(&mut ui);
     ui.render().unwrap();

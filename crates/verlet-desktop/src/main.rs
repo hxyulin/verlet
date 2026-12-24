@@ -145,6 +145,12 @@ struct Tab {
     can: can::Inspector,
     tree_focus: FocusHandle,
     details_focus: FocusHandle,
+    /// The user's choice to see every control in the details, or fewer.
+    details_open: Option<bool>,
+    /// Measures the Browser.
+    pane: ScrollHandle,
+    /// The Browser row under the pointer.
+    hovered: Option<rxui::Key>,
     /// Where the unsearched list of each filter was scrolled, with the row
     /// chosen then.
     places: HashMap<Filter, ([f32; 2], Option<At>)>,
@@ -175,9 +181,14 @@ impl Tab {
             .document
             .dock
             .set_can(!can.sources.is_empty(), !work.has_signals());
+        let parameters = parameters::Panel::new(&work.session);
+        work.charts
+            .document
+            .dock
+            .set_tuning(!parameters.rows.is_empty());
         let mut tab = Self {
             can,
-            parameters: parameters::Panel::new(&work.session),
+            parameters,
             symbols: None,
             show_symbols: false,
             routes_for: None,
@@ -200,6 +211,9 @@ impl Tab {
             console,
             tree_focus: FocusHandle::new(),
             details_focus: FocusHandle::new(),
+            details_open: None,
+            pane: ScrollHandle::new(),
+            hovered: None,
             places: HashMap::new(),
         };
         if let Some(row) = tab.work.rows.first() {
@@ -335,13 +349,9 @@ impl Tab {
 }
 
 struct Desk {
-    /// The width of the window, from an element that spans it.
-    window: ScrollHandle,
     file_hover: bool,
     /// Holds focus until the panel that takes it is on screen.
     landing: FocusHandle,
-    /// Focus goes from the landing to the Browser's search, not to a draft.
-    finding: bool,
     menu: Option<view::Menu>,
     offline_sets: parameters::sets::Sets,
     experiment: experiment::Experiment,
@@ -350,6 +360,7 @@ struct Desk {
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     home: bool,
     prefs: preferences::Preferences,
+    layout_timer: Option<Task>,
     update_check: Option<Task>,
     download: updates::Download,
     watch_warning: Option<view::WatchWarning>,
@@ -384,16 +395,15 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
-            window: ScrollHandle::new(),
             file_hover: false,
             landing: FocusHandle::new(),
-            finding: false,
             menu: None,
             offline_sets: Default::default(),
             experiment: Default::default(),
             tuning: Default::default(),
             home: false,
             prefs: Default::default(),
+            layout_timer: None,
             update_check: None,
             download: Default::default(),
             inspection: None,
@@ -650,6 +660,14 @@ impl Desk {
         }
     }
 
+    fn prepare_close(&mut self) -> rxui::CloseResponse {
+        self.remember_layout();
+        if self.media.job.is_some() {
+            self.media.quit_after_save = true;
+        }
+        self.board_close_response()
+    }
+
     fn close(&mut self) {
         let sid = self.active().work.id;
         if self.tabs.iter().filter(|t| t.work.id == sid).count() == 1 {
@@ -737,7 +755,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .borrow()
                 .as_ref()
                 .map_or(rxui::CloseResponse::Close, |root| {
-                    root.read(cx).board_close_response()
+                    root.update(cx, |desk, _| desk.prepare_close())
                 })
         })
         .quit_requested(move |cx| {
@@ -745,7 +763,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .borrow()
                 .as_ref()
                 .map_or(rxui::CloseResponse::Close, |root| {
-                    root.read(cx).board_close_response()
+                    root.update(cx, |desk, _| desk.prepare_close())
                 })
         })
         .woken(move |cx| {
@@ -765,6 +783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .run(|cx| {
+            cx.set_keymap(view::keymap());
             let wake = cx.wake_handle()?;
             let pump = Pump::new(move || wake.wake().is_ok())
                 .map_err(|e| ApplicationError::Native(Box::new(e)))?;
@@ -772,6 +791,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|e| ApplicationError::Native(e.into()))?;
             desk.prefs = prefs;
             let check = desk.prefs.guided;
+            let resume = file.is_none() && joined.is_none();
             if let Some(joined) = joined {
                 desk.accept_service(joined)
                     .map_err(|e| ApplicationError::Native(e.into()))?;
@@ -781,6 +801,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = inspect_wake.wake();
             }));
             let root = cx.new(|_| desk);
+            root.update(cx, |desk, cx| {
+                desk.schedule_layout_save(cx);
+                if resume {
+                    desk.resume_last(cx);
+                }
+            });
             if check {
                 root.update(cx, |app, cx| app.startup_check(cx));
             }

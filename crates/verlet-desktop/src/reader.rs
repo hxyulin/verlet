@@ -25,6 +25,31 @@ pub struct History {
 }
 
 impl History {
+    /// Reuse the full, unshared display window as it slides. Frozen views and
+    /// calculations keep their immutable snapshot until they release it.
+    pub fn publish(&self, display: &mut verlet_ui::Snapshot) {
+        let added = self.total.saturating_sub(display.total);
+        if added == 0 {
+            return;
+        }
+        let len = self.events.len();
+        if added < len as u64
+            && display.events.len() == len
+            && let Some(slice) = Arc::get_mut(&mut display.events)
+        {
+            let count = added as usize;
+            slice.rotate_left(count);
+            let tail = len - count;
+            for (slot, event) in slice[tail..].iter_mut().zip(self.events.range(tail..)) {
+                slot.clone_from(event);
+            }
+        } else {
+            display.events = self.events.iter().cloned().collect();
+        }
+        display.before_us = self.before_us;
+        display.total = self.total;
+    }
+
     pub fn push(&mut self, event: WatchEvent) {
         let earliest = event.time_us().saturating_sub(WINDOW_US);
         while self.events.len() >= LIMIT
@@ -255,6 +280,43 @@ mod tests {
         assert_eq!(history.events.len(), 2);
         assert_eq!(history.events[0], event(LIMIT as u64));
         assert_eq!(history.before_us, Some(LIMIT as u64 - 1));
+    }
+
+    #[test]
+    fn long_running_plot_reuses_its_window_without_mutating_frozen_samples() {
+        let mut history = History::default();
+        let mut display = verlet_ui::Snapshot::new(Arc::new([]));
+        let event = |us| {
+            WatchEvent::Sample(Sample {
+                sequence: us,
+                time_us: us,
+                value: Value::U64(us),
+            })
+        };
+        for us in 0..LIMIT as u64 {
+            history.push(event(us));
+        }
+        history.publish(&mut display);
+        let frozen = display.clone();
+        history.push(event(LIMIT as u64));
+        history.publish(&mut display);
+        assert_eq!(frozen.events[0], event(0));
+        let ptr = display.events.as_ptr();
+        let capacity = history.events.capacity();
+        for us in (LIMIT + 1)..(200 * LIMIT) {
+            history.push(event(us as u64));
+            if us % 256 == 0 {
+                history.publish(&mut display);
+                assert_eq!(display.events.as_ptr(), ptr);
+                assert_eq!(display.events.len(), LIMIT);
+                assert_eq!(display.events[0], event((us + 1 - LIMIT) as u64));
+                assert_eq!(display.latest(), Some(us as u64));
+            }
+        }
+        assert_eq!(history.events.capacity(), capacity);
+        assert_eq!(frozen.events[0], event(0));
+        history.publish(&mut display);
+        assert!(display.events.iter().eq(history.events.iter()));
     }
 
     #[test]

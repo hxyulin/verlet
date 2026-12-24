@@ -313,6 +313,11 @@ impl Desk {
     }
 
     pub fn board_close_response(&self) -> CloseResponse {
+        if let Some(job) = &self.media.job {
+            // Let the monitor report the footer result, including any disk error.
+            job.stop();
+            return CloseResponse::KeepOpen;
+        }
         if let Some(build) = self.setup.as_ref().and_then(|s| s.build.as_ref())
             && build.cancel()
         {

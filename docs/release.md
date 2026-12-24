@@ -6,6 +6,11 @@ Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
 
+The desktop, web viewer and shared UI use a Git revision of RXUI for the
+new menu and keyboard APIs. Build these packages from the workspace.
+Before publishing them to crates.io, switch to a registry version of RXUI
+that includes those APIs. The firmware SDK has no RXUI dependency.
+
 ## Desktop downloads
 
 The next release adds standalone downloads alongside the existing host ZIPs.
@@ -45,6 +50,7 @@ Keep the next build on the 0.1.0 alpha line while checking these workflows.
 - Record while a desktop, CLI and MCP share a session. Apply a parameter,
   refuse a stale edit, stop recording and compare the replay. Check a
   disconnect during capture and confirm a failed file is reported.
+- Run the [one-hour desktop check](#one-hour-desktop-check) with the extracted ZIP.
 - Open a saved workspace and MCAP from alpha.2. Check docks, long signal
   names, keyboard tuning, charts and trial comparisons at 960 × 660.
 - Download and verify the alpha archives on each supported platform.
@@ -80,13 +86,49 @@ and stay outside the crate archive.
 
 The packaging script writes the native ZIP to `target/dist`. It checks the
 binstall URL and paths, extracts the ZIP, verifies all three versions and
-reads a mock signal. It starts the extracted CLI on an isolated endpoint and
-checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes the tracking demo and both licenses.
+reads a mock signal. It runs `doctor`, records a short stream and replays
+both that stream and the bundled example. It starts the extracted CLI on an isolated endpoint and
+checks its embedded live page, replay page, JavaScript and Wasm. The bundle includes a quick start, the tracking workspace, a PI gain
+recording, the matching agent skill and both licenses.
 The desktop script checks the version inside each download. It also validates
 the Linux launcher, verifies both macOS signatures and watches a demo signal
 through a temporary link to the bundled helper. It verifies the DMG, mounts
 it read-only and checks the Applications shortcut and both executables. On Windows it compares the
 SHA-256 digest of the decompressed CLI with the release executable.
+
+## One-hour desktop check
+
+Use a new folder for the extracted host ZIP. Open a terminal there.
+These commands start a mock on a separate daemon endpoint.
+
+```sh
+export VERLET_DAEMON_ENDPOINT="soak-$$"
+session=$(./verlet --mock attach)
+./verlet record sim.speed --session "$session" --rate 100 -o hour.mcap --json
+./verlet-desktop --session "$session"
+```
+
+Keep the job ID from the record command. Plot `sim.speed` at 100 Hz. Leave
+the window visible at a fixed size. Track resident memory and CPU time for
+the desktop and daemon at 5, 15, 30 and 60 minutes. Compare CPU seconds per
+minute across intervals. A steady rise in that rate or in resident memory
+after warm-up needs investigation. The desktop keeps at most ten seconds
+and 10,000 events per raw history. At 100 Hz the recording should stay
+below the [recording limits](recording.md#limits-and-failure-handling).
+
+Move a panel, then quit the desktop with the live tab selected. Run
+`./verlet-desktop` without arguments in the same terminal. Check that the
+same session, plot and layout return. Quit again. Use the job ID below.
+
+```sh
+./verlet recordings --session "$session" --stop JOB_ID --json
+./verlet detach "$session"
+./verlet replay hour.mcap --instant --count 4
+./verlet-desktop
+```
+
+Check the final sample and missing counts. With the session gone, the
+desktop should open Home and offer the last layout without reconnecting.
 
 ## Run the workflow
 

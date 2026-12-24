@@ -64,6 +64,46 @@ impl Mode {
     }
 }
 
+/// The smallest pane.
+pub const PANE: [f32; 2] = [212., 125.];
+pub const DIVIDER: f32 = 5.;
+
+/// The space that a node needs to keep every pane at its minimum.
+pub fn minimum(node: &DockNode) -> [f32; 2] {
+    let DockNode::Split(split) = node else {
+        return PANE;
+    };
+    let [a, b] = minimum(split.first());
+    let [c, d] = minimum(split.second());
+    match split.axis() {
+        rxui::Axis::Horizontal => [a + DIVIDER + c, b.max(d)],
+        rxui::Axis::Vertical => [a.max(c), b + DIVIDER + d],
+    }
+}
+
+/// The width of the group that holds `key`, in a node of this width.
+fn width_in(node: &DockNode, key: &Key, width: f32) -> Option<f32> {
+    let split = match node {
+        DockNode::Tabs(tabs) => return tabs.panels().contains(key).then_some(width),
+        DockNode::Split(split) => split,
+    };
+    let (first, second) = match split.axis() {
+        rxui::Axis::Vertical => (width, width),
+        rxui::Axis::Horizontal => {
+            let space = width - DIVIDER;
+            let [least, _] = minimum(split.first());
+            let most = space - minimum(split.second())[0];
+            let first = match split.position() {
+                SplitPosition::Fraction(share) => space * share,
+                SplitPosition::Pixels(first) => first,
+            };
+            let first = first.min(most).max(least);
+            (first, space - first)
+        }
+    };
+    width_in(split.first(), key, first).or_else(|| width_in(split.second(), key, second))
+}
+
 /// Three columns need this much window width.
 const WIDE: f32 = 1200.;
 
@@ -155,8 +195,8 @@ pub struct Panels {
     /// The layout once the user has moved or resized a panel. It never
     /// follows the window.
     arranged: Option<DockTree>,
-    /// The window is too narrow for the wide default. The view measures it.
-    compact: Cell<bool>,
+    /// The width of the window, which the view measures.
+    window: Cell<f32>,
     /// Hidden panels keep their place in the tree.
     hidden: Vec<Panel>,
 }
@@ -173,20 +213,20 @@ impl Panels {
             mode,
             defaults: Defaults::new(mode),
             arranged: None,
-            compact: Cell::new(false),
+            window: Cell::new(WIDE),
             hidden: vec![],
         }
     }
 
     /// Follows the window width until the user arranges the panels.
     pub fn fit(&self, width: f32) {
-        self.compact.set(width < WIDE);
+        self.window.set(width);
     }
 
     fn tree(&self) -> &DockTree {
         match &self.arranged {
             Some(tree) => tree,
-            None if self.compact.get() => &self.defaults.compact,
+            None if self.window.get() < WIDE => &self.defaults.compact,
             None => &self.defaults.wide,
         }
     }
@@ -205,9 +245,9 @@ impl Panels {
         let fresh = Self::new(self.mode);
         let tuning = self.has(Panel::Tuning);
         let (console, can) = (self.has(Panel::Console), self.has(Panel::Can));
-        let compact = self.compact.get();
+        let window = self.window.get();
         *self = fresh;
-        self.compact.set(compact);
+        self.window.set(window);
         self.set_tuning(tuning);
         self.set_can(can, false);
         self.set_console(console, false);
@@ -222,7 +262,7 @@ impl Panels {
         self.optional(Panel::Can, enabled, only);
     }
 
-    /// Replay has a Tuning panel only when the file holds parameter writes.
+    /// Show Tuning for live parameters or recorded writes.
     pub fn set_tuning(&mut self, enabled: bool) {
         if !enabled {
             self.remove(Panel::Tuning);
@@ -325,6 +365,19 @@ impl Panels {
             .map(|tabs| tabs.panels().iter().map(Panel::from_key).collect())
             .unwrap_or_default();
         panels.into_iter().filter(move |p| *p != panel)
+    }
+
+    /// The width of the group that shows a panel. A measured width would reach
+    /// the view one layout too late.
+    pub fn width(&self, panel: Panel) -> Option<f32> {
+        let tree = self.displayed();
+        let root = tree.root();
+        width_in(root, &panel.key(), self.window.get().max(minimum(root)[0]))
+    }
+
+    /// Whether a panel has a dock header to itself.
+    pub fn alone(&self, panel: Panel) -> bool {
+        self.siblings(panel).next().is_none()
     }
 
     /// A grouped Browser yields its space to a sibling. A pane of its own

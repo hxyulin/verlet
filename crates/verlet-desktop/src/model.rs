@@ -226,12 +226,8 @@ impl Row {
     pub fn refresh(&mut self) {
         let Some(buffer) = &self.buffer else { return };
         let history = buffer.lock().expect("desktop history poisoned");
-        if history.total != self.live.total {
-            self.live.events = history.events.iter().cloned().collect();
-            self.live.before_us = history.before_us;
-            self.live.total = history.total;
-            self.missing = history.missing;
-        }
+        history.publish(&mut self.live);
+        self.missing = history.missing;
         if let Some(end) = &history.end {
             self.failure = end.as_ref().err().map(ToString::to_string);
             self.live.end = match &self.failure {
@@ -373,6 +369,19 @@ impl Workspace {
             return None;
         };
         primary(capability)?.select(select).ok()
+    }
+
+    /// The name of a row that shows no parents: the title of an action, the
+    /// shortest label of a signal, or else the whole path.
+    pub fn label(&self, at: &NodeRef) -> String {
+        if let NodeRef::Action(key) = at {
+            return crate::actions::title(*key).to_owned();
+        }
+        let path = self.index.path(at).unwrap_or_default();
+        match self.index.node(at).map(|n| n.content) {
+            Some(Content::Value { capability, .. }) => self.summary.label(&path, capability),
+            _ => path,
+        }
     }
 
     /// What a slot for `at` would hold, without allocating one.

@@ -41,7 +41,7 @@ impl Playback {
         let mut content = panel();
         if signals {
             let dock = super::docked(cx, &self.charts.document.dock, |panel| match panel {
-                Panel::Browser => self.browser(cx),
+                Panel::Browser => super::short_pane(self.browser(cx), super::browser::HEIGHT),
                 Panel::Analysis => Board::Replay(self, pos).view(cx, line(), changes),
                 Panel::Tuning => self.writes(cx, pos),
                 Panel::Watches | Panel::Console | Panel::Can => {

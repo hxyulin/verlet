@@ -2,7 +2,7 @@
 
 For the first alpha, see [Install Verlet](install.md). This page covers the development build.
 
-Launch Verlet without arguments to open **Home**. Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
+Launch Verlet without arguments to resume your last shared session or open **Home**. Choose **Open file…** (⌘O on macOS, Ctrl+O on Windows and Linux) for a recording,
 [workspace](workspaces.md), [experiment](tuning-experiments.md),
 [parameter set](parameter-sets.md) or firmware ELF. The desktop accepts
 the same files as launch arguments. Opening a file never connects to a
@@ -17,7 +17,19 @@ The standalone macOS and Windows apps bundle the matching command.
 Use **+ → Home** to return without closing tabs or stopping a recording.
 Choose a tab to resume it. **Recent** remembers the last ten workspaces,
 experiments and recordings. Removing an entry leaves the file alone.
-Turn off **Remember recent files** in Settings to clear the list and stop saving paths.
+Verlet saves the active layout every ten seconds and when leaving the tab
+for Home or quitting. **Recent** restores charts, watch selections, formulas,
+time span and panel positions for an unchanged workspace or recording.
+Open the original through **Open file…** to start from the file itself.
+**Open last layout** keeps one untitled live layout for use with another source.
+The app never overwrites a workspace while saving a layout.
+
+On startup Verlet rejoins only the exact shared session you were viewing.
+Closing a tab or returning to Home cancels that automatic rejoin. If the
+session ended, pick a source again. A private board connection always
+requires Connect. No draft gains, sharing permissions, recordings or
+board commands restart. Turn off **Remember files and layouts** in Settings
+to clear this history and stop saving it.
 
 On macOS and Windows the native File, Edit, View and Help menus follow the active
 tab. Use ⌘, on macOS or Ctrl+, on Windows and Linux to open Settings.
@@ -119,7 +131,7 @@ For a new SWD connection, follow these steps.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
    and the last heartbeat check. Use **Sets** in Tuning to
    [save, compare and restore tuning values](parameter-sets.md).
-5. For other fields, choose **Symbols** in the Browser. Expand a root or
+5. For other fields, choose **Symbols from ELF…** in the filter menu of the Browser. Expand a root or
    press Enter in the search box to [find fields](hardware-workspaces.md#symbol-browser).
    Check the physical member, type and address. Selecting a union arm chooses
    an interpretation of its bytes. **Watch** adds all checked fields,
@@ -165,34 +177,43 @@ the clock again to collapse it. Watches and recording continue throughout.
 ## Find a live signal
 
 The **Browser** lists signals, parameters, procedures and session actions
-in one tree. The menu above the search field narrows it to **Signals**,
-**Parameters** or **Session**. A value can appear under several filters.
+in one tree. The filter button beside the search field narrows it to
+**Signals**, **Parameters** or **Session**. A value can appear under several
+filters. For a probe session, **Symbols from ELF…** in the same menu lists the
+symbols of the ELF.
 
-Use Cmd/Ctrl+F and search by capability ID or display path. Search finds
-record fields inside collapsed branches. Down selects the first match.
+Signals with the same path share one heading, such as `drive.rr`. Click the
+heading to fold its rows. A folded heading shows how many rows it hides.
+
+Use Cmd/Ctrl+F and search by capability ID or display path. Matches appear in
+one list without headings, including record fields inside collapsed branches.
+Matches with the same name show their path. Down selects the first match.
 Choose **Show more** after 200 matches to load the next results. For an array, expand a page
 of 64 elements or enter an index directly, such as
 `motors[83].speed`. With a variable-length array the declared bound tells
 you which indices are possible. A particular sample can be shorter.
 
 Click a branch anywhere on its row to expand or collapse it. Select a row
-to see its controls below the tree. Browsing never reads the
-target. **Read once**, **Edit in Tuning**, **Watch** and **Plot** each start the work
+to see its value and **Plot** below the tree. The arrow beside the name shows
+the other controls. They start hidden when the panel is short. Click the chart
+icon at the start of the selected row to plot it. Click the trace color there
+to hide the trace. Browsing never reads the target. **Read once**, **Edit in Tuning**, **Watch** and **Plot** each start the work
 they name. The info button beside the name opens **Signal details** with
 the available operations, sample rates and memory address when known.
 
 Two signals can share the same display path. Their rows then show the
-capability ID. The copy button at the bottom of the details gives the exact
+capability ID. The copy button beside the name gives the exact
 reference that the CLI takes, such as `motor.state --select speed`. The
 [capability tree](capability-tree.md) keeps each field attached to its declaration. Hiding a branch or changing
 the search or filter leaves its watches, chart history and drafts in place.
-Clearing the search restores the open branches, the scroll position and
+Clearing the search restores the open branches and headings, the scroll position and
 the selected row, unless you chose another row.
 
 | Key | Effect |
 | --- | --- |
 | Up, Down, Home, End, letters | Move through the rows |
 | Right, Left | Open or close a branch |
+| Space | Plot the selected signal, or hide its trace |
 | Enter | Move from a row to its details |
 | Escape | Leave the details, or clear the search. Drafts stay. |
 
@@ -459,6 +480,12 @@ and switch tabs during capture. Choose **Stop** in the session bar to finish
 the file. The square button on a row stops only its display reader. One capture
 can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
+**Starting…** means the writer is opening the file. **Gaps** means some
+samples were missed. Hover over Stop to see how many. On quit, Verlet waits
+for the recorder to finish and stays open if saving fails. If you open an
+interrupted watch recording, choose **Recover copy…** to [save the complete
+checkpoints](recording.md#recover-an-interrupted-recording) in another file.
+
 Drop one MCAP on the main window with dialogs closed, choose **+ → Open
 file…** or launch directly into a read-only file tab. On native Wayland,
 use **Open file…** and **Open ELF…** because file drops are unavailable.
@@ -577,9 +604,11 @@ Drag a **Browser**, **Tuning**, **Analysis**, **Watches** or **Console** tab by 
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
 Press Escape during a drag to cancel. The session bar stays above the panels.
+While Analysis has no other tab beside it, its pages and chart tools share the
+row of its title. Beside another tab or in a narrow pane they take the row below.
 Replay has Browser and Analysis, and Tuning when the file holds writes.
 
-The browser button hides a standalone Browser or selects its neighbor in a
+The browser button at the start of the session bar hides a standalone Browser or selects its neighbor in a
 tab group. **Panels** in the session bar shows and hides every panel.
 Switching panels keeps watches, recordings and parameter drafts intact.
 **Panels → Reset panels** restores the default arrangement in this tab.
@@ -803,8 +832,8 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 
 | Area | Interaction |
 | --- | --- |
-| Session bar | See the live, frozen, lost or replay state, the target, transport, match state and warnings. Record, and open **Board** and **Panels**. |
-| Browser | Filter and search the live tree. Read, watch or plot the selected row in its details, or open a parameter in Tuning. **Symbols** switches to the ELF and back. **Address** opens the manual memory form. |
+| Session bar | See the live, frozen, lost or replay state, the target, transport, match state and warnings. Record, and open **Board** and **Panels**. Below 900 points the **⋯** menu holds **Workspace**, **Share** and **Settings**. Errors and facts that do not fit take a second row. |
+| Browser | Filter and search the live tree. Read, watch or plot the selected row in its details, or open a parameter in Tuning. The filter menu switches to the symbols of the ELF. **Address** opens the manual memory form. |
 | Tuning | See the active value, draft, range, baseline and write result of one parameter. Write it, restore it or review several drafts. It stays open while you browse another signal. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
 | Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open its details in the Browser. |
@@ -814,7 +843,7 @@ name and unit. Show focus, gaps and connection state without relying on color.
 
 **Keyboard.** Cmd/Ctrl+O opens a file. Cmd/Ctrl+F focuses the Browser
 search. [Find a live signal](#find-a-live-signal) lists the tree keys.
-Space freezes or resumes a focused plot. Text fields keep the native
+Space freezes or resumes a focused plot and plots the selected Browser row. Text fields keep the native
 editing shortcuts.
 
 ## Discovery and inspection
@@ -831,7 +860,7 @@ connecting hardware. The plot stays visible throughout.
 1. Select `motor.state.speed`. The details show its type, unit and controls.
    The demo already plots it, so the rate comes from the running watch.
    **Update watch** appears once you change it.
-2. Search for `kp`. Both matches appear under their parents. The trial
+2. Search for `kp`. Both matches appear with their paths. The trial
    observation `state.trial_kp` can be watched. The setting `config.kp`
    offers **Edit in Tuning** for the whole `motor.config` record.
 3. Choose **Edit in Tuning**. This reads the current gains. Change `kp` and

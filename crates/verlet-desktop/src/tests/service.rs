@@ -301,3 +301,26 @@ fn native_service_parameter_editor_checks_the_value_seen_by_another_connection()
         assert!(cli.open(peer.id()).is_ok());
     });
 }
+
+#[test]
+fn autosave_restores_watches_only_on_the_exact_joined_session() {
+    with_service(|cli, desktop| {
+        let (mut desk, original) = joined(&cli, desktop);
+        desk.remember_layout();
+        let layout = desk.prefs.layouts.first().unwrap().clone();
+        let tab = layout
+            .rejoin(desk.tabs[0].work.session.clone(), &desk)
+            .unwrap();
+        assert_eq!(tab.work.rows.len(), 1);
+        assert_eq!(tab.work.charts.list().len(), 1);
+        assert_eq!(
+            tab.work.session.remote().unwrap().handle.id(),
+            original.id()
+        );
+        // A new owner can advertise the very same target and catalog.
+        cli.detach(original.id()).unwrap();
+        let other_id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;
+        let other = Remote::open(cli, other_id, false).unwrap();
+        assert!(layout.rejoin(other, &desk).is_err());
+    });
+}

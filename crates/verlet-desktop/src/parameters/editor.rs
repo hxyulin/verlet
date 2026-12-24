@@ -385,10 +385,6 @@ impl Desk {
 
     /// The panel is on screen now. Moves focus from the landing to its field.
     pub fn land(&mut self, cx: &mut Context<'_, Self>) {
-        if std::mem::take(&mut self.finding) {
-            let _ = self.search_focus.focus(cx);
-            return;
-        }
         let parameters = &mut self.active().parameters;
         let Ok(place) = parameters.draft_focus.placement(cx) else {
             return;

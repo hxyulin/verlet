@@ -7,7 +7,7 @@ For a live signal, use [`verlet serve`](serve.md) on the machine with the
 probe. This guide covers offline replay.
 
 The viewer fills the window and draws on one WebGPU canvas. One
-[RXUI](https://crates.io/crates/rxui) view holds the start screen, the
+[RXUI](https://github.com/hxyulin/rxui) view holds the start screen, the
 header, the docked panes, the transport and the status line. The HTML around
 the canvas supplies the file chooser and loads the WebAssembly module.
 

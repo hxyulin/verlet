@@ -140,8 +140,6 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
     for size in [WIDE, NARROW] {
         ui.resize(size);
         ui.render().unwrap();
-        // The width reaches the dock one frame later.
-        ui.render().unwrap();
         assert_eq!(label(&mut ui, "session-state"), "Live");
         assert!(visible(&mut ui, Panel::Analysis));
         assert_eq!(visible(&mut ui, Panel::Browser), size == WIDE);
@@ -1008,16 +1006,22 @@ fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
         212.,
     );
     let toggle = shown(&mut ui, "toggle-browser");
-    shown(&mut ui, "browser-filter");
-    shown(&mut ui, "show-symbols");
+    let filter = shown(&mut ui, "browser-filter");
     let search = shown(&mut ui, "search");
-    assert_eq!(shown(&mut ui, "copy-reference")[2], search[2]);
+    assert_eq!(shown(&mut ui, "details-toggle")[2], filter[2]);
+    // Watches takes the lower half here, so the details start closed.
+    assert!(ui.element("copy-reference").unwrap().is_none());
+    click(&mut ui, "details-toggle");
+    shown(&mut ui, "copy-reference");
+    click(&mut ui, "browser-filter");
+    shown(&mut ui, "show-symbols");
+    click(&mut ui, "browser-filter");
     update(&mut ui, Desk::browse_symbols);
     finish(&mut ui);
     ui.render().unwrap();
     assert_eq!(shown(&mut ui, "toggle-browser"), toggle);
     let find = shown(&mut ui, "find-field");
-    assert_eq!([find[0], find[2]], [search[0], search[2]]);
+    assert_eq!([find[0], find[2]], [search[0], filter[2]]);
     // The panel clips. A focus ring is drawn outside the field.
     let clip = ui.element("find-field").unwrap().unwrap().clip_bounds;
     assert!(clip.x <= find[0] - 4. && clip.x + clip.width >= find[2] + 4.);

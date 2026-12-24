@@ -745,7 +745,18 @@ fn native_symbol_sidebar_and_bulk_review() {
     assert_eq!(chart.role, SemanticRole::Image);
     assert!(chart.description.unwrap().contains("right.current"));
     use rxui::accesskit::{Action, ActionData};
-    assert!(access_action(&mut ui, "Symbols", Action::Click, None));
+    assert!(access_action(
+        &mut ui,
+        "Browser filter: All",
+        Action::Click,
+        None
+    ));
+    assert!(access_action(
+        &mut ui,
+        "Symbols from ELF…",
+        Action::Click,
+        None
+    ));
     ui.prepare().unwrap();
     let gimbal = ui
         .ui()
@@ -1755,7 +1766,7 @@ fn native_session_map() {
     crate::tests::frame(&mut ui, "session-map", size);
     let row = ui.element(console.clone()).unwrap().unwrap().bounds;
     let detail = ui.element("details").unwrap().unwrap().bounds;
-    assert!(row.height <= 24. && row.y + row.height <= detail.y);
+    assert!(row.height <= 25. && row.y + row.height <= detail.y);
     assert!(ui.element("session-map-reason").unwrap().is_none());
     // The console already has the pane. The row offers it once it is hidden.
     assert!(ui.element("session-map-open").unwrap().is_none());

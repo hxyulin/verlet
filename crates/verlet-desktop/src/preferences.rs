@@ -76,6 +76,7 @@ pub struct Preferences {
     pub guided: bool,
     pub remember: bool,
     pub recent: Vec<Recent>,
+    pub layouts: Vec<crate::workspace::Layout>,
     #[serde(alias = "notify", deserialize_with = "read_policy")]
     updates: Policy,
     checked: Option<u64>,
@@ -95,6 +96,7 @@ impl Default for Preferences {
             guided: false,
             remember: true,
             recent: Vec::new(),
+            layouts: Vec::new(),
             updates: Policy::Notify,
             checked: None,
             available: None,
@@ -147,6 +149,7 @@ impl Preferences {
                 return Err(io::Error::other("unsupported settings version"));
             }
             prefs.recent.truncate(if prefs.remember { 10 } else { 0 });
+            prefs.prune_layouts();
             prefs.path = Some(path.clone());
             Ok(prefs)
         };
@@ -159,7 +162,18 @@ impl Preferences {
         })
     }
 
+    fn prune_layouts(&mut self) {
+        self.layouts.retain(|l| {
+            self.remember
+                && l.path
+                    .as_ref()
+                    .is_none_or(|path| self.recent.iter().any(|r| r.path == *path))
+        });
+        self.layouts.truncate(11);
+    }
+
     pub fn save(&mut self) {
+        self.prune_layouts();
         let Some(path) = &self.path else { return };
         let write = || -> io::Result<()> {
             let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -294,6 +308,20 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_the_last_layout_from_disk_and_erase_it_on_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.json");
+        let mut desk = crate::tests::demo_desk();
+        desk.prefs = Preferences::read(path.clone());
+        desk.remember_layout();
+        let mut saved = Preferences::read(path.clone());
+        assert_eq!(saved.layouts.len(), 1);
+        assert_eq!(saved.layouts, desk.prefs.layouts);
+        saved.set_remember(false);
+        assert!(Preferences::read(path).layouts.is_empty());
+    }
 
     #[test]
     fn remember_only_ten_unique_files_and_forget_on_opt_out() {

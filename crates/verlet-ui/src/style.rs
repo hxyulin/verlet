@@ -154,7 +154,7 @@ pub fn rule() -> Element {
     row().width(1.).height(16.).background(C::Divider)
 }
 
-/// A dialog over a dimmed window. RXUI blends its fixed scrim in linear light,
+/// A dialog over a dimmed window. RXUI blends its scrim in linear light,
 /// which leaves dark content almost as bright as before.
 pub fn dialog(overlay: Overlay, theme: &Theme) -> Element {
     let dark = theme.color(C::Background)[1] < 0.3;
@@ -173,7 +173,7 @@ pub fn themes() -> ThemeSet {
     }
 }
 
-/// Raised surfaces take their border from Divider, which also draws plot grids.
+/// Match raised borders to plot grids in both themes.
 /// A hard ring gives popups and dialogs a stronger edge without a brighter grid.
 /// A drop shadow does not show on black.
 fn outline(s: &mut ThemeShadows) {
@@ -205,6 +205,7 @@ fn graphite() -> Theme {
             c.input = gray(5);
             c.input_border = gray(100);
             c.divider = gray(40);
+            c.raised_border = c.divider;
             c.accent = gray(235);
             c.accent_hover = gray(255);
             c.accent_pressed = gray(209);
@@ -244,6 +245,7 @@ fn paper() -> Theme {
             c.input = gray(255);
             c.input_border = gray(140);
             c.divider = gray(212);
+            c.raised_border = c.divider;
             c.accent = gray(32);
             c.accent_hover = gray(50);
             c.accent_pressed = gray(5);

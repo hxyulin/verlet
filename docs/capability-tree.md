@@ -241,9 +241,8 @@ The following example shows a probe session with two different values
 named `speed`. Only the duplicate names need a qualifier.
 
 ```text
-All ▾   Symbols
-[ Search                     ]   Sets
-▾ motor
+[ Search                   ]  filter
+▾ motor ─────────────────────────────
   ▾ state                  MotorState
     ● speed · motor.state   12.4 rad/s
       speed · raw.speed           u16
@@ -252,15 +251,13 @@ All ▾   Symbols
       kp                        0.80
       ki                        0.10
     home                    Procedure
-▾ Session
+▾ Session ───────────────────────────
     RTT console             unchecked
     Probe           MEM-AP · 4000 kHz
 ─────────────────────────────────────
-motor.config.kp                   f32
-0 to 100
-Read once   Edit record
-motor.config --select kp         copy
-▸ Routes
+motor.config.kp           copy   hide
+0.80                  Edit in Tuning
+Read once   f32                  info
 ```
 
 **Peripherals.** A probe session whose chip has a description, or whose image
@@ -270,8 +267,13 @@ capabilities. A metric row refers to a signal by exact capability ID and
 shows that signal's details. The [resource index](../crates/verlet-desktop/src/peripherals.rs)
 is separate from the capability tree and performs no I/O.
 
-**Rows.** Each row is 24 px high. A chevron marks a branch and an icon
-an active watch. The right side shows a cached value or the type. A parameter
+**Headings.** The Browser shows catalog paths as one level of headings, such
+as `drive.rr` and `drive.rl`. A heading is 28 px high with 6 px above it. It
+lists only the values declared at its own path.
+
+**Rows.** Each row is 25 px high. A chevron marks a branch, an icon an active
+watch and a short line the color of a trace. Live values align at the right,
+followed by a muted unit. The right side shows a cached value or the type. A parameter
 with a draft shows its number of edits. Binding, rate, bounds and operation
 names are in the details. The name keeps its width and the right side gives
 way first. A short status word replaces
@@ -280,8 +282,8 @@ names, state and disabled reasons to assistive technology. Retain visible
 keyboard focus and test contrast in both themes.
 
 **Search and filter.** Cmd/Ctrl+F focuses the search field. Down moves to
-the first match. Matches appear with their ancestors. One menu above the
-search field holds the filter.
+the first match. Matches appear in one flat list. A name that repeats is
+followed by its path. The button beside the search field holds the filter.
 
 - **All** includes procedures, read-only and unavailable entries.
 - **Signals** includes readable or subscribable values.
@@ -295,10 +297,11 @@ visible match. Restore the old selection on clear unless the user
 chose another row or used a control of the match.
 
 **Details.** Use the lower part of the Browser for one selected row.
-Its height is steady so that the selected row stays in view. Compatible
-controls come first, with the reason beside any that cannot run. The exact
-ID and selectors follow with a copy button. The info button beside the
-name opens **Signal details** with bindings, operations and full symbol names. The plot stays visible
+The name, latest value and **Plot** always show. The other controls expand
+below them and start closed when the panel is under 540 px high. Expanding
+them keeps the selected row in view. A control that cannot run shows its
+reason. The copy button gives the exact ID and selectors. The info button
+opens **Signal details** with bindings, operations and full symbol names. The plot stays visible
 while a gain is edited. See the [PI walkthrough](desktop.md#browser-walkthrough).
 
 **Keyboard.** RXUI uses printable characters for type-ahead. Reserve them
@@ -308,6 +311,7 @@ for navigation. Text inputs keep their native editing keys.
 | --- | --- |
 | Up, Down, Home, End | Move through visible rows |
 | Right, Left | Expand or enter, collapse or leave |
+| Space on a tree row | Plot the signal, or hide its trace |
 | Enter on a tree row | Move focus to details without running anything |
 | Tab, Shift+Tab | Move between controls |
 | Enter or Space on a focused button | Activate that button |

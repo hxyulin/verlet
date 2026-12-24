@@ -327,7 +327,9 @@ fn groups_and_records_list_every_row_at_once() {
     // Only an array pages. 150 groups with a signal each, then 100 fields.
     assert_eq!(rows.len(), 150 * 2 + 1 + 100);
     assert!(!rows.iter().any(|l| l == MORE));
-    assert_eq!(rows[298..302], ["zone149", "temp", "wide", "f0"]);
+    // A value outside any group comes before the first heading.
+    assert_eq!(rows[..2], ["wide", "f0"]);
+    assert_eq!(rows[101..104], ["zone0", "temp", "zone1"]);
 }
 
 #[test]
@@ -342,7 +344,7 @@ fn search_continues_after_two_hundred_matches_without_reading_the_device() {
     let mut tab = tab(&runtime, target(&reads, vec![("bank", "bank", bank)]));
     tab.narrow("counter".into(), Filter::All);
     let rows = labels(&tab);
-    assert_eq!(rows.len(), 1 + HITS + 1);
+    assert_eq!(rows.len(), HITS + 1);
     assert_eq!(rows.last().unwrap(), MORE);
     click(&mut tab, MORE);
     assert_eq!(selected_path(&tab), Some("bank.counter200"));
@@ -412,23 +414,23 @@ fn search_reaches_fields_that_no_branch_shows() {
 
     // A complete index names one element far outside the first page.
     tab.narrow("samples[70000]".into(), Filter::All);
-    assert_eq!(labels(&tab), ["wave", "samples", "[70000]"]);
+    assert_eq!(labels(&tab), ["samples[70000]"]);
     assert_eq!(selected_path(&tab), Some("wave.samples[70000]"));
     tab.narrow("MOTORS[150].pid.KP".into(), Filter::All);
     assert_eq!(selected_path(&tab), Some("bank.motors[150].pid.kp"));
-    assert_eq!(labels(&tab), ["bank", "motors", "[150]", "pid", "kp"]);
+    assert_eq!(labels(&tab), ["motors[150].pid.kp"]);
 
     // Without an index the array stands for the field, with a hint.
     tab.narrow("kp".into(), Filter::All);
-    assert_eq!(labels(&tab), ["bank", "motors"]);
+    assert_eq!(labels(&tab), ["bank.motors"]);
     assert_eq!(tab.selected, None);
-    let hit = row(&tab, "motors");
+    let hit = row(&tab, "bank.motors");
     assert!(matches!(
         tab.browse.item(&hit),
         Some(Item::Node { hint: Some(hint), .. }) if hint == "pid.kp"
     ));
     // The result opens like any array.
-    fold(&mut tab, "motors", true);
+    fold(&mut tab, "bank.motors", true);
     assert_eq!(elements(&tab), ARRAY_PAGE);
 
     // A result inside a closed branch still shows, and a record lists its fields.
@@ -436,8 +438,7 @@ fn search_reaches_fields_that_no_branch_shows() {
     assert_eq!(
         labels(&tab),
         [
-            "motor",
-            "state",
+            "motor.state",
             "speed · motor.state",
             "current",
             "speed · raw.speed"
@@ -451,13 +452,78 @@ fn search_reaches_fields_that_no_branch_shows() {
     assert_eq!(first.id.as_str(), "motor.state");
 
     tab.narrow("voltage est".into(), Filter::All);
-    assert_eq!(labels(&tab), ["bus", "voltage"]);
+    assert_eq!(labels(&tab), ["voltage · est.voltage"]);
     tab.narrow("samples[100000]".into(), Filter::All);
     assert!(labels(&tab).is_empty() && tab.selected.is_none());
 
     // Clearing the search restores the folds from before it.
     tab.narrow(String::new(), Filter::All);
     assert_eq!(labels(&tab), before);
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn paths_flatten_to_one_heading_each_and_repeated_results_name_their_parent() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let runtime = Runtime::new();
+    let order = [
+        "drive.rr.speed",
+        "drive.rr.current",
+        "drive.mode",
+        "drive.rl.speed",
+        "drive.rl.pid.kp",
+        "uptime",
+    ]
+    .map(|path| (path, path, real()));
+    let mut tab = tab(&runtime, target(&reads, order.to_vec()));
+    let all = [
+        "uptime",
+        "drive",
+        "mode",
+        "drive.rr",
+        "speed",
+        "current",
+        "drive.rl",
+        "speed",
+        "drive.rl.pid",
+        "kp",
+    ];
+    assert_eq!(labels(&tab), all);
+    let levels: Vec<_> = tab.browse.state.rows().iter().map(|r| r.level).collect();
+    assert_eq!(levels, [1, 1, 2, 1, 2, 2, 1, 2, 1, 2]);
+    // Headings after the first row have space above them.
+    let heights: Vec<_> = (0..4).map(|i| tab.browse.rows.height(i).unwrap()).collect();
+    assert_eq!(heights, [25., 34., 25., 34.]);
+
+    // A closed heading counts its rows and leaves the paths below it alone.
+    fold(&mut tab, "drive.rl", false);
+    let folded = labels(&tab);
+    assert_eq!(folded[6..], ["drive.rl", "drive.rl.pid", "kp"]);
+    let heading = tab.browse.heading(&row(&tab, "drive.rl")).unwrap();
+    assert_eq!((heading.rows, heading.keep), (1, 1));
+
+    tab.narrow("speed".into(), Filter::All);
+    assert_eq!(labels(&tab), ["rr.speed", "rl.speed"]);
+    let Some(Item::Node {
+        flat: Some(flat), ..
+    }) = tab.browse.item(&row(&tab, "rl.speed"))
+    else {
+        panic!("a flat result")
+    };
+    assert_eq!(flat.name, "speed");
+    assert_eq!(flat.context, ["drive.rl", "rl"]);
+    tab.narrow(String::new(), Filter::All);
+    assert_eq!(labels(&tab), folded);
+
+    // Revealing a signal opens its own heading only.
+    fold(&mut tab, "drive", false);
+    let slot = tab
+        .work
+        .ensure_signal(&value("drive.rl.speed", vec![]))
+        .unwrap();
+    tab.select(slot);
+    assert_eq!(selected_path(&tab), Some("drive.rl.speed"));
+    assert!(!labels(&tab).iter().any(|l| l == "mode"));
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }
 

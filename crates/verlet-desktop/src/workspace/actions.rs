@@ -117,8 +117,10 @@ impl Desk {
 
     pub fn show_bench(&mut self, bench: bench::Bench) {
         self.enter_tab();
-        self.prefs
-            .record(&bench.loaded.path, crate::preferences::Kind::Workspace);
+        if let Some(path) = bench.loaded.destination() {
+            self.prefs
+                .record(&path, crate::preferences::Kind::Workspace);
+        }
         self.close_dashboard();
         self.media.selected = None;
         self.dashboard.offline = Some(self.dashboard.benches.len());
@@ -150,7 +152,7 @@ impl Desk {
         self.index_bench(loaded, cx);
     }
 
-    fn index_bench(&mut self, loaded: Loaded, cx: &mut Context<'_, Self>) {
+    pub(super) fn index_bench(&mut self, loaded: Loaded, cx: &mut Context<'_, Self>) {
         let tab = bench::Bench::loading(loaded.clone());
         let token = tab.token.clone();
         self.show_bench(tab);
@@ -306,8 +308,10 @@ impl Desk {
             return;
         }
         self.enter_tab();
-        self.prefs
-            .record(&preview.loaded.path, crate::preferences::Kind::Workspace);
+        if let Some(path) = preview.loaded.destination() {
+            self.prefs
+                .record(&path, crate::preferences::Kind::Workspace);
+        }
         self.dashboard.offline = None;
         match preview.target {
             Destination::Live(w) => {
@@ -368,6 +372,16 @@ impl Desk {
     }
 
     pub fn load_dashboard(&mut self, path: PathBuf, recording: bool, cx: &mut Context<'_, Self>) {
+        self.load_saved_layout(path, None, recording, cx)
+    }
+
+    pub(super) fn load_saved_layout(
+        &mut self,
+        path: PathBuf,
+        layout: Option<Layout>,
+        recording: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.opening.is_some() {
             return;
         }
@@ -379,7 +393,14 @@ impl Desk {
                 if recording {
                     Playback::open(&path).map(Box::new).map(Input::Recording)
                 } else {
-                    Input::document(path)
+                    let mut input = Input::document(path)?;
+                    if let (Some(layout), Input::Workspace(loaded, suggested)) =
+                        (layout, &mut input)
+                    {
+                        layout.apply_file(loaded);
+                        *suggested = loaded.suggested_recording();
+                    }
+                    Ok(input)
                 }
             },
             move |app, outcome, cx| {

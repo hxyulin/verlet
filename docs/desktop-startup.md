@@ -13,6 +13,10 @@ on macOS and Windows. Linux keeps the in-app controls.
 
 ## Home
 
+On an ordinary launch, first try to [resume the last joined session](desktop.md).
+An explicit file or session takes priority. When that session has ended,
+offer the layout on Home without opening a new probe.
+
 Show Home in the empty window on launch and after the last tab closes.
 Keep the app bar and Settings gear. Hide the dock, session controls and
 empty plotting area until a tab opens. A file argument, file drop or
@@ -38,21 +42,49 @@ already represents a project. Reuse it without introducing a project format.
   through Connect. Never run builds, attach probes, restore sharing, flash
   firmware or apply gains on launch.
 
-## First use
+## First use proposal
 
-On the first visit to Home, use the space above Recent for **Get started**.
-Offer a language choice when translations exist, a short path for each main
-action and **Skip**. Keep all actions available immediately.
+The desktop currently explains the Home buttons under **Get started**.
+Replace those tips with **Welcome to Verlet** on the first empty launch.
+Use the existing window. Keep **Skip to Home** visible and let Escape do
+the same thing. A launch file, an explicit session or a resumed session
+takes priority. Keep any error and recovery controls visible if opening fails.
 
-- **Try demo** opens the existing motor demo. Suggest dragging a signal from
-  Browser to a chart, then changing a gain in the tuning demo.
-- **Open file…** accepts a saved workspace or MCAP recording for offline use.
-- **Connect…** opens connection setup. An ELF can supply SDK signals and
-  symbols. The user can connect without choosing a variable.
+Offer one hands-on example and two direct paths into the app.
 
-Dismiss the guide after Skip or the first successful action. Cancellation
-and failed opens keep it available. **Help → Get started** brings it back.
-Launching directly into a file or session never interrupts the user.
+- **Start guide** opens a simulated motor. Show a small speed response next
+  to the button. Omit this choice in builds without the mock feature.
+- **Connect a board** opens the existing Connect view. Let the user join a
+  session or select a probe without first choosing a variable.
+- **Open a file** opens the system picker. Support the same files and drops
+  as Home, including firmware, recordings and workspaces.
+
+Put the current update policy, **Command line…** and **Settings…** in the
+footer. Closing these tools or cancelling the picker returns to Welcome.
+Installing the CLI is optional. Keep appearance and update choices in Settings.
+
+### Guided motor demo
+
+Use a private simulation with one speed chart. Demonstrate each action with
+a virtual pointer, then let the user perform it. Keep **Show me** and
+**End guide** available. With reduced motion, show static markers instead.
+
+1. Drag `command` onto the speed chart or use **+ Trace** to add it.
+   Space on a new signal would create a separate chart.
+2. Choose **Freeze** when a complete run is available. Mark the measured
+   peak and compare it with the requested speed.
+3. Choose **Live** to resume. Offer **Explore the demo** to open a regular
+   simulation with all controls available.
+
+Keep the guide separate from real sessions, saved layouts and the resume
+choice. Real recordings continue in the background. Closing the guide
+returns to the previous workspace if it was opened from Help during a
+session. On first launch it goes to Home.
+
+Reuse the existing completion preference. Skip or a successful open marks
+Welcome as seen. Preserve that choice across upgrades. **Help → Welcome to
+Verlet** can reopen it without changing the preference or the update schedule.
+Keep an entry on Home for platforms without a native Help menu.
 
 ## Settings
 
@@ -65,7 +97,7 @@ device choices and chart layouts in the workspace.
 | --- | --- | --- |
 | General | Language | System, falling back to English. Offer only complete translations. Hide the picker while English is the only choice. |
 | General | Appearance | System. Keep Light, Dark and High contrast. Follow OS changes only in System mode. |
-| General | Remember recent files | On. Turning this off clears stored paths. Offer Clear recent files separately. |
+| General | Remember files and layouts | On. Turning this off clears stored paths and layout copies. Offer Clear recent files separately. |
 | Updates | Update checks | Notify. Off disables scheduled checks. Standalone builds offer Auto download. |
 | Tools | Command line | Reuse install, status and removal where the bundled CLI supports them. |
 | Advanced | Manual RTT addresses | Off. When enabled, show manual entry only in expanded options if the ELF has no RTT symbol. |
@@ -141,7 +173,7 @@ disposable builds and a separate test key before enabling each format.
 
 ## Native menus and dialogs
 
-Use RXUI's [native menu commands](https://github.com/hxyulin/rxui/blob/f078d07f5180e8e01db9a8498987eb8aa7035e7c/crates/rxui/src/native_menus.rs)
+Use RXUI's [native menu commands](https://github.com/hxyulin/rxui/blob/6514bccb0fa177c7da417af55165754ee6e6fc98/crates/rxui/src/menus.rs)
 on macOS and Windows. RXUI wraps [muda](https://docs.rs/muda/latest/muda/)
 and resolves each handler, enabled state and shortcut against the focused
 window. Its winit host cannot attach GTK menus on Linux. Keep the in-app
@@ -153,7 +185,7 @@ commands there and avoid initializing the native menu bar on that platform.
 | File | Home, Open file…, Connect…, Save workspace…, Close tab |
 | Edit | Undo, Redo, Cut, Copy, Paste, Select all, Settings… outside macOS |
 | View | Browser, Watches, Tuning, Console, Reset layout |
-| Help | Get started, Documentation, About and Check for updates… outside macOS |
+| Help | Welcome to Verlet, Documentation, About and Check for updates… outside macOS |
 
 Reuse typed commands across shortcuts, menus and existing buttons. Resolve
 Undo against the focused text editor before the chart history. Disable

@@ -8,8 +8,6 @@ pub(crate) fn open(desk: Desk, size: [u32; 2]) -> TestUi<Desk> {
     let mut ui = super::browser::window(desk);
     ui.resize(size);
     ui.render().unwrap();
-    // The width reaches the dock one frame later.
-    ui.render().unwrap();
     ui
 }
 

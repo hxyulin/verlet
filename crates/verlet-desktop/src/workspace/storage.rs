@@ -78,6 +78,9 @@ impl Snapshot {
         path: PathBuf,
         previous: Option<Loaded>,
     ) -> Result<(Self, Loaded), String> {
+        // A restored, untitled layout has a base path for resolving files.
+        // Even if Save As picks that exact path, we never opened it for writing.
+        let previous = previous.filter(|prior| !prior.text.is_empty());
         let mut text = String::new();
         if let Some(prior) = &previous {
             // Keep comments in source order when normalizing hand-written TOML.

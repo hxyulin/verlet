@@ -1208,6 +1208,11 @@ impl Desk {
             local.origins.clone_from(&board.origins);
             tab.refresh_catalog();
             tab.parameters.append(&session);
+            tab.work
+                .charts
+                .document
+                .dock
+                .set_tuning(!tab.parameters.rows.is_empty());
             if let Some(setup) = &mut tab.symbols {
                 setup.browser.refresh_existing(&tab.work);
             }

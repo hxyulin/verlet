@@ -7,9 +7,7 @@ use crate::{
     hardware::Action,
     model::Index,
 };
-use rxui::{
-    AnchorHandle, Command, PopoverPlacement, TextOverflow, column, menu, menu_item, popover,
-};
+use rxui::{AnchorHandle, PopoverPlacement, TextOverflow, column, popover};
 use verlet_core::{WatchOptions, tree::NodeRef};
 use verlet_ui::style::compact_button;
 
@@ -25,9 +23,6 @@ pub(crate) enum Picker {
     /// The checked fields in Symbols.
     Symbols,
 }
-
-struct Choose;
-impl Command for Choose {}
 
 /// The narrow half of a split button.
 pub(super) fn arrow() -> Element {
@@ -157,29 +152,27 @@ impl Tab {
             } else {
                 format!("{title}, {text}")
             };
-            menu_item(
-                &cx.command(Choose, move |app: &mut Desk, _, _| {
-                    app.choose_chart(which, to)
-                })
-                .label(caption)
-                .enabled(enabled),
+            super::action_row(
+                &caption,
+                Some(small(text).text_overflow(TextOverflow::Ellipsis)),
             )
-            .into_element()
             .key(key)
             .flex_shrink(0.)
+            .disabled(!enabled)
             .accessibility_label(spoken)
-            .child(small(text).text_overflow(TextOverflow::Ellipsis))
+            .on_click(cx.listener(move |app, _, _| app.choose_chart(which, to)))
         };
         let title = if sources.len() > 1 {
             "New charts"
         } else {
             "New chart"
         };
-        let mut list =
-            menu()
-                .max_height(268.)
-                .scroll_y()
-                .child(item("plot-new".into(), title, None, Ok("")));
+        let mut list = super::action_list().max_height(268.).scroll_y().child(item(
+            "plot-new".into(),
+            title,
+            None,
+            Ok(""),
+        ));
         for chart in charts.list() {
             list = list.child(item(
                 format!("plot-on-{}", chart.id.0),

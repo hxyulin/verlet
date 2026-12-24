@@ -2,10 +2,14 @@
 //! pages may include truncated frames, unknown ESI and independent reader loss.
 use crate::{
     DESCRIPTOR, Error, MAX_BYTES, MAX_EVENTS,
-    capture::{create, write},
+    capture::{unix_ns, write, writer_to},
 };
 use prost::Message;
-use std::{fs::File, io::BufWriter, path::Path};
+use std::{
+    fs::File,
+    io::{BufWriter, Seek, Write},
+    path::Path,
+};
 use verlet_core::can::{Batch, MAX_BATCH_EVENTS, Observer, Observers};
 use verlet_wire::{
     can,
@@ -70,8 +74,8 @@ fn checked(o: Observer) -> Result<Observer, Error> {
 }
 
 /// Append one observer's pages to a new MCAP, without storing its address.
-pub struct ObserverWriter {
-    writer: mcap::Writer<BufWriter<File>>,
+pub struct ObserverWriter<W: Write + Seek = BufWriter<File>> {
+    writer: mcap::Writer<W>,
     channel: u16,
     start: u64,
     clock: Instant,
@@ -86,6 +90,15 @@ impl ObserverWriter {
     /// # Errors
     /// Invalid declarations or output errors.
     pub fn create(path: impl AsRef<Path>, observer: &Observer) -> Result<Self, Error> {
+        Self::new(BufWriter::new(File::create_new(path)?), observer)
+    }
+}
+impl<W: Write + Seek> ObserverWriter<W> {
+    /// Start a file in an empty output.
+    ///
+    /// # Errors
+    /// Invalid declarations or output errors.
+    pub fn new(output: W, observer: &Observer) -> Result<Self, Error> {
         let observer = checked(observer.clone())?;
         let record = ObserverRecord {
             body: Some(Body::Start(ObserverDeclaration {
@@ -95,7 +108,7 @@ impl ObserverWriter {
                 payload: observer.payload,
             })),
         };
-        let (mut writer, start) = create(path.as_ref())?;
+        let (mut writer, start) = (writer_to(output)?, unix_ns()?);
         let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
         let channel = writer.add_channel(schema, TOPIC, "protobuf", &Default::default())?;
         write(&mut writer, channel, start, &record)?;
@@ -137,11 +150,11 @@ impl ObserverWriter {
         self.next = Some(page.next());
         Ok(())
     }
-    /// Seal the file, preserving the reason capture stopped.
+    /// Seal the file, preserving the reason capture stopped. Returns the output.
     ///
     /// # Errors
     /// Returns finalization or flush errors.
-    pub fn finish(mut self, failure: Option<&str>) -> Result<(), Error> {
+    pub fn finish(mut self, failure: Option<&str>) -> Result<W, Error> {
         self.append(&ObserverRecord {
             body: Some(Body::Finish(Finish {
                 code: if failure.is_some() {
@@ -153,8 +166,9 @@ impl ObserverWriter {
             })),
         })?;
         self.writer.finish()?;
-        std::io::Write::flush(&mut self.writer.into_inner())?;
-        Ok(())
+        let mut output = self.writer.into_inner();
+        output.flush()?;
+        Ok(output)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::derived::{Domain, End, Run};
+use crate::disk;
 use crate::job::{self, Worker};
 use crate::shell::{self, FileDialog};
 use crate::{
@@ -22,7 +23,7 @@ use std::{
 };
 use verlet_client::{RecordingJob, RecordingState};
 use verlet_core::{ClockSource, Selector, WatchOptions};
-use verlet_recording::{Capture, Recording, Request, Stats};
+use verlet_recording::{Capture, Recording, Request, Stats, has_checkpoint, salvage};
 use verlet_ui::tasks::{Lanes, Panel};
 pub use verlet_ui::tracks::Track;
 use verlet_ui::{
@@ -30,11 +31,6 @@ use verlet_ui::{
     tracks::{Tracks, project},
 };
 use web_time::{Duration, Instant};
-
-#[cfg(not(feature = "native"))]
-use crate::portable::{has_checkpoint, recover};
-#[cfg(feature = "native")]
-use verlet_recording::{has_checkpoint, recover};
 
 pub struct Job {
     pub session: SessionId,
@@ -610,7 +606,7 @@ impl Desk {
         self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
             move || Playback::open(&path).map_err(|e| {
-                (e, has_checkpoint(&path).then_some(path))
+                (e, disk::open(&path).is_ok_and(has_checkpoint).then_some(path))
             }),
             move |app, result, _| {
                 app.opening = None;
@@ -667,8 +663,8 @@ impl Desk {
             app.media.interrupted = None;
             app.opening = Some(cx.spawn_blocking(
                 move || {
-                    recover(source, &destination)
-                        .map(|_| destination)
+                    recover(&source, &destination)
+                        .map(|()| destination)
                         .map_err(|e| e.to_string())
                 },
                 |desk, result, cx| {
@@ -691,6 +687,15 @@ impl Desk {
             .selected
             .expect("replay controls belong to a file")]
     }
+}
+
+/// Save the complete part of an interrupted recording as a new file.
+fn recover(source: &Path, destination: &Path) -> Result<(), verlet_recording::Error> {
+    let (bytes, _) = salvage(disk::open(source)?)?;
+    let folder = destination.parent().unwrap_or(Path::new("."));
+    let staged = disk::stage(folder, &bytes)?;
+    staged.sync()?;
+    Ok(staged.create(destination)?)
 }
 
 /// Most observations read by one search for a state change.

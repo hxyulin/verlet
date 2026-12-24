@@ -1,11 +1,11 @@
 //! One independent reader per open inspector. Paints and filters never poll a session.
 #[cfg(not(feature = "native"))]
 use crate::portable::ProbeSession;
-use crate::shell;
 use crate::{
     Desk, Session,
     job::{self, Worker},
 };
+use crate::{disk, shell};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -80,10 +80,14 @@ impl Reader {
         path: Option<PathBuf>,
         wake: &(impl Fn() + Sync),
     ) -> Result<(), String> {
+        let create = |p: PathBuf| {
+            let writer = ObserverWriter::new(disk::create(&p)?, &source)?;
+            Ok((writer, p))
+        };
         let mut writer = path
-            .map(|p| ObserverWriter::create(p, &source))
+            .map(create)
             .transpose()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e: verlet_recording::Error| e.to_string())?;
         let mut cursor = None;
         let mut last = None::<Instant>;
         let result = async {
@@ -98,7 +102,7 @@ impl Reader {
                         .await
                         .map_err(|e| e.to_string())?,
                 };
-                if let Some(w) = &mut writer {
+                if let Some((w, _)) = &mut writer {
                     w.push(&page).map_err(|e| e.to_string())?;
                 }
                 cursor = Some(page.next());
@@ -115,9 +119,11 @@ impl Reader {
             Ok(())
         }
         .await;
-        if let Some(w) = writer {
-            w.finish(result.as_ref().err().map(String::as_str))
+        if let Some((w, path)) = writer {
+            let output = w
+                .finish(result.as_ref().err().map(String::as_str))
                 .map_err(|e| e.to_string())?;
+            disk::close(output, &path).map_err(|e| e.to_string())?;
         }
         result
     }

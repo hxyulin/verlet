@@ -7,16 +7,16 @@ use mcap::records::{MessageHeader, op};
 use prost::Message;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{BufReader, Read, Seek, SeekFrom, Write},
-    path::Path,
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
     sync::Arc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs::File, io::Write, path::Path};
 
 // A writer can die while the last compressed chunk still has placeholder
 // lengths. Do not let the decoder emit even one message from that chunk.
-fn prefix(file: &mut File) -> Result<u64, Error> {
-    let size = file.metadata()?.len();
+fn prefix(file: &mut (impl Read + Seek)) -> Result<u64, Error> {
+    let size = file.seek(SeekFrom::End(0))?;
     let mut end = mcap::MAGIC.len() as u64;
     let mut last = None;
     while size.saturating_sub(end) >= 9 {
@@ -51,27 +51,41 @@ fn prefix(file: &mut File) -> Result<u64, Error> {
 }
 
 /// Quick check for a truncated file with at least one complete chunk.
-/// Only [recover] verifies the checksums, stream types and available events.
-pub fn has_checkpoint(source: impl AsRef<Path>) -> bool {
-    File::open(source).is_ok_and(|mut file| prefix(&mut file).is_ok())
+/// Only [`salvage`] verifies the checksums, stream types and available events.
+pub fn has_checkpoint(mut source: impl Read + Seek) -> bool {
+    prefix(&mut source).is_ok()
 }
 
-/// Rebuild a truncated watch recording under a new name. Open streams get a
-/// `recording_interrupted` diagnostic. Returns the number of sample and gap events.
+/// Rebuild a truncated watch recording under a new name, as [`salvage`] does.
+/// Returns the number of sample and gap events.
 ///
 /// # Errors
-/// Fails on damaged complete chunks, unsupported recordings, an existing
-/// destination or a prefix that does not pass normal replay validation.
+/// Fails like [`salvage`], or on an existing destination.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Result<usize, Error> {
-    let mut input = File::open(source)?;
-    let length = prefix(&mut input)?;
+    let (bytes, events) = salvage(File::open(source)?)?;
     let output = destination.as_ref();
     let directory = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let temp = tempfile::NamedTempFile::new_in(directory)?;
-    let mut writer = capture::writer(temp.reopen()?)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(output).map_err(|e| e.error)?;
+    Ok(events)
+}
+
+/// The complete part of a truncated watch recording as a new file, and its
+/// number of sample and gap events. Open streams get a
+/// `recording_interrupted` diagnostic.
+///
+/// # Errors
+/// Fails on damaged complete chunks, unsupported recordings or a prefix that
+/// does not pass normal replay validation.
+pub fn salvage(mut input: impl Read + Seek) -> Result<(Vec<u8>, usize), Error> {
+    let length = prefix(&mut input)?;
+    let mut writer = capture::writer_to(Cursor::new(Vec::new()))?;
     let opts = mcap::sans_io::LinearReaderOptions::default()
         .with_record_length_limit(8 * 1024 * 1024)
         .with_validate_chunk_crcs(true);
@@ -141,15 +155,13 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
         })?;
     }
     writer.finish()?;
-    writer.into_inner().flush()?;
-    temp.as_file().sync_all()?;
-    let recording = Recording::open(temp.path())?;
+    let bytes = writer.into_inner().into_inner();
+    let recording = Recording::from_reader(bytes.as_slice())?;
     let events = recording.seek(0).len();
     if events == 0 && recording.changes().is_empty() && recording.diagnostics().is_empty() {
         return Err(Error::Invalid("no events in complete checkpoints"));
     }
-    temp.persist_noclobber(output).map_err(|e| e.error)?;
-    Ok(events)
+    Ok((bytes, events))
 }
 
 #[test]
@@ -192,8 +204,8 @@ fn recover_a_process_interruption_without_replacing_either_file() {
             true
         })
         .unwrap();
-    assert!(!has_checkpoint(&path));
-    assert!(has_checkpoint(&interrupted));
+    assert!(!has_checkpoint(File::open(&path).unwrap()));
+    assert!(has_checkpoint(File::open(&interrupted).unwrap()));
     assert!(recover(&path, &copy).is_err());
     let original = std::fs::read(&interrupted).unwrap();
     assert!(Recording::open(&interrupted).is_err());

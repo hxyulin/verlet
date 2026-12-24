@@ -4,7 +4,7 @@
 //! checks each layout against the chip's memory map before it opens a probe,
 //! so the types here accept everything. A [`Session`] in this process is a
 //! replay or a mock, which has no probe, serial port or CAN reader.
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use verlet_core::{
     CapabilityId, ConsoleChunk, Error, Identity, MemoryRead, ParameterSnapshot, Runtime, Selector,
     Session, SessionId, TargetId, WatchOptions,
@@ -156,12 +156,3 @@ pub trait ProbeSnapshot {
 }
 
 impl ProbeSnapshot for ParameterSnapshot {}
-
-/// Only a recorder that writes to a file leaves a checkpoint.
-pub fn has_checkpoint(_: impl AsRef<Path>) -> bool {
-    false
-}
-
-pub fn recover(_: impl AsRef<Path>, _: impl AsRef<Path>) -> Result<usize, &'static str> {
-    Err("Use the Verlet desktop to recover a recording")
-}

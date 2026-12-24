@@ -2,8 +2,8 @@
 //! system. A browser build keeps in memory what its page has read, and hands
 //! every saved file to the page.
 //!
-//! Firmware builds, the updater and the recorder are desktop only and use the
-//! file system directly.
+//! Firmware builds, the updater and the watch recorder of this process are
+//! desktop only and use the file system directly.
 
 #[cfg(not(target_family = "wasm"))]
 pub use native::*;
@@ -17,7 +17,22 @@ mod native {
         io::Result,
         path::absolute,
     };
-    use std::{io::Write as _, path::Path};
+    use std::{
+        io::{BufWriter, Write as _},
+        path::Path,
+    };
+
+    /// A new file that grows while a recorder runs.
+    pub type Output = BufWriter<File>;
+
+    /// Fails if the file exists.
+    pub fn create(path: &Path) -> Result<Output> {
+        File::create_new(path).map(BufWriter::new)
+    }
+
+    pub fn close(mut output: Output, _: &Path) -> Result<()> {
+        output.flush()
+    }
 
     pub fn open(path: impl AsRef<Path>) -> Result<File> {
         File::open(path)
@@ -72,6 +87,16 @@ mod page {
 
     type Files = HashMap<PathBuf, Arc<[u8]>>;
     pub type File = Cursor<Arc<[u8]>>;
+    /// A new file that stays in memory until it is complete.
+    pub type Output = Cursor<Vec<u8>>;
+
+    pub fn create(_: &Path) -> Result<Output> {
+        Ok(Output::default())
+    }
+
+    pub fn close(output: Output, path: &Path) -> Result<()> {
+        Staged(output.into_inner()).replace(path)
+    }
 
     fn files() -> MutexGuard<'static, Files> {
         static FILES: LazyLock<Mutex<Files>> = LazyLock::new(Mutex::default);

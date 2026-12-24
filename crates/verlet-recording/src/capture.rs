@@ -724,21 +724,16 @@ impl Reader {
 /// in Unix nanoseconds. An existing file is never replaced.
 pub(crate) fn create(path: &Path) -> Result<(mcap::Writer<BufWriter<File>>, u64), Error> {
     let file = File::create_new(path)?;
-    let writer = writer(file)?;
-    Ok((writer, unix_ns()?))
+    Ok((writer_to(BufWriter::new(file))?, unix_ns()?))
 }
 
-fn unix_ns() -> Result<u64, Error> {
+pub(crate) fn unix_ns() -> Result<u64, Error> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_err(|_| Error::Invalid("host clock before epoch"))?;
     Ok(now.as_nanos() as u64)
 }
 
-pub(crate) fn writer(file: File) -> Result<mcap::Writer<BufWriter<File>>, Error> {
-    writer_to(BufWriter::new(file))
-}
-
-fn writer_to<W: Write + Seek>(file: W) -> Result<mcap::Writer<W>, Error> {
+pub(crate) fn writer_to<W: Write + Seek>(file: W) -> Result<mcap::Writer<W>, Error> {
     Ok(mcap::WriteOptions::new()
         .profile("verlet.v1")
         .compression(Some(mcap::Compression::Zstd))

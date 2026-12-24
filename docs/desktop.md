@@ -63,7 +63,8 @@ still runs. It checks the following conditions.
   or a firmware restart never starts it.
 - The session confirmed the [build ID](firmware-identity.md) of its ELF.
 - The probe reports a serial number and used the default access mode.
-- This window opened the probe directly, without the service.
+- This window attached the board. A session of the service also needs the
+  service to be still running.
 - The saved workspace needs no address review. Automatic attempts use the
   ELF already open in memory, even if a new build has appeared on disk.
 - No chart is frozen, and the tab holds no trigger capture, pinned trial or

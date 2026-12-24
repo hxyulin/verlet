@@ -16,10 +16,10 @@ mod diagnostic;
 mod observer;
 pub use observer::{ObserverLog, ObserverWriter};
 mod playback;
-#[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 #[cfg(not(target_arch = "wasm32"))]
-pub use recovery::{has_checkpoint, recover};
+pub use recovery::recover;
+pub use recovery::{has_checkpoint, salvage};
 mod trace;
 /// The `verlet.v1` Protobuf forms of declarations, values and events, from
 /// [`verlet_wire`]. The session daemon sends the same messages that a

@@ -3,7 +3,7 @@
 //! firmware still runs. Every other loss waits for the Reconnect button.
 use super::Desk;
 use super::reconnect::{Fresh, Reconnect};
-use crate::{SessionId, Tab};
+use crate::{Session, SessionId, Tab};
 use std::collections::HashMap;
 use verlet_core::probe::{AttachMode, FirmwareStatus, Health};
 use web_time::{Duration, Instant};
@@ -89,6 +89,12 @@ fn same_build(status: &FirmwareStatus) -> bool {
         && !matches!(status.health, Health::Restarted | Health::WrongFirmware)
 }
 
+/// Another client reopens its own session. A service that stopped would have
+/// to start again, which waits for the user.
+fn ours(session: &Session) -> bool {
+    !session.closed() && session.remote().is_none_or(crate::session::Remote::owner)
+}
+
 /// Data that a new session would replace and that the user chose to keep.
 fn holds_data(tab: &Tab) -> bool {
     tab.work.frozen
@@ -104,15 +110,15 @@ impl Desk {
             return false;
         };
         // Without a serial number a similar probe could answer. Debug can halt
-        // the core. The service would have to start a process.
-        matches!(sid, SessionId::Local(_))
-            && board.mode == AttachMode::MemAp
+        // the core.
+        board.mode == AttachMode::MemAp
             && board.selector.serial_number().is_some()
             && tabs.all(|t| {
                 !t.connected
                     && !t.stopped
                     && t.reopens_directly()
                     && !holds_data(t)
+                    && ours(&t.work.session)
                     && t.work
                         .session
                         .firmware_status()
@@ -440,5 +446,20 @@ mod tests {
             let button = ui.semantics("reconnect").unwrap().unwrap();
             assert_eq!((button.label, button.disabled), (Some("Reconnect"), false));
         }
+    }
+
+    #[test]
+    fn a_session_of_the_service_reopens_only_for_the_window_that_attached_it() {
+        use verlet_client::{Access, Attach, wait};
+        crate::tests::service::with_service(|cli, desktop| {
+            let id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;
+            let joined = wait(crate::session::Remote::open(cli, id, false)).unwrap();
+            assert!(!ours(&joined));
+            let session = wait(crate::session::Remote::open(desktop, id, true)).unwrap();
+            assert!(ours(&session));
+            // Also what this window sees when the service stops.
+            drop(session.remote().unwrap().leave());
+            assert!(!ours(&session));
+        });
     }
 }

@@ -3,13 +3,14 @@ use crate::{
     EVENT_SCHEMA, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, Recording, SCHEMA, capture,
     wire::{Body, Finish, Frame},
 };
-use mcap::records::op;
+use mcap::records::{MessageHeader, op};
 use prost::Message;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::Arc,
 };
 
 // A writer can die while the last compressed chunk still has placeholder
@@ -77,6 +78,7 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
     let mut source = BufReader::new(input.take(length));
     let reader = mcap::io::MessageReader::new_with_options(&mut source, opts);
     let mut open = BTreeSet::new();
+    let mut channels = BTreeMap::new();
     let mut last = 0;
     let mut bytes = 0;
     for (index, item) in reader.enumerate() {
@@ -107,7 +109,27 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
             _ => return Err(Error::Invalid("recovery supports watch recordings only")),
         }
         last = msg.log_time;
-        writer.write(&msg)?;
+        // The reader shares an immutable channel between messages. Avoid
+        // hashing the full protobuf descriptor for every single sample.
+        // Pass any new declaration through the writer's conflict checks.
+        let id = msg.channel.id;
+        if channels
+            .get(&id)
+            .is_some_and(|known| Arc::ptr_eq(known, &msg.channel))
+        {
+            writer.write_to_known_channel(
+                &MessageHeader {
+                    channel_id: id,
+                    sequence: msg.sequence,
+                    log_time: msg.log_time,
+                    publish_time: msg.publish_time,
+                },
+                &msg.data,
+            )?;
+        } else {
+            writer.write(&msg)?;
+            channels.insert(id, msg.channel);
+        }
     }
     for id in open {
         capture::write(&mut writer, id, last, &Frame {

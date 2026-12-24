@@ -859,6 +859,10 @@ impl Shared {
         }
     }
 
+    pub fn published_end(&self, id: SubscriptionId) -> Option<u64> {
+        self.lock().subscriptions.get(&id)?.history.published_end()
+    }
+
     pub fn read_history(
         &self,
         id: SubscriptionId,

@@ -99,6 +99,65 @@ fn board(
 }
 
 #[test]
+fn failure_preserves_the_other_readers_buffered_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fault.mcap");
+    let mut target = board(Descriptor::scalar(ScalarType::U64), |_| {
+        Err(SourceError::Failed("fault".into()))
+    });
+    target
+        .add_capability(
+            Capability::new(
+                "ticks".parse().unwrap(),
+                vec![],
+                vec![Signature::Subscribe(Descriptor::scalar(ScalarType::U64))],
+            ),
+            &[Operation::Subscribe],
+            MockHandlers::default().sample(|us| Ok(Value::U64(us))),
+        )
+        .unwrap();
+    let session = target.open().unwrap();
+    let capture = Capture::subscribe(&session, [request("test"), request("ticks")]).unwrap();
+    for _ in 0..5 {
+        target.sample_due();
+        target.advance_us(10_000).unwrap();
+    }
+    let mut reported = None;
+    assert!(matches!(
+        capture.write_with_progress(&path, None, |stats| {
+            reported = Some(stats);
+            false
+        }),
+        Err(verlet_recording::Error::Live(_))
+    ));
+    assert_eq!(reported.unwrap().samples, 5);
+    let file = Recording::open(&path).unwrap();
+    assert_eq!(
+        file.streams()[0].failure.as_ref().unwrap().0,
+        "source_failed"
+    );
+    assert!(file.streams()[1].failure.is_none());
+    assert_eq!(file.seek(0).len(), 5);
+}
+
+#[test]
+fn stop_preserves_pending_samples_and_respects_each_stream_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stop.mcap");
+    let mut target = demo::target().unwrap();
+    let session = target.open().unwrap();
+    let capture =
+        Capture::subscribe(&session, [request("sim.speed"), request("sim.counter")]).unwrap();
+    for _ in 0..4 {
+        target.sample_due();
+        target.advance_us(10_000).unwrap();
+    }
+    let stats = capture.write(&path, NonZeroU64::new(3), || true).unwrap();
+    assert_eq!(stats.samples, 6);
+    assert_eq!(Recording::open(&path).unwrap().seek(0).len(), 6);
+}
+
+#[test]
 fn arrays_nonfinite_floats_and_terminal_failure_survive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("failure.mcap");

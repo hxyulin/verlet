@@ -167,8 +167,10 @@ impl Capture {
 
     /// Like [Self::write], with a progress and cancellation callback. The first
     /// call follows successful file creation and stream declarations. Return
-    /// true to stop and finalize the file. The callback runs on the writer
-    /// thread before each drain pass and should return promptly.
+    /// true to drain pending observations and finalize the file. The callback
+    /// runs on the writer thread and should return promptly. A file finalized
+    /// with a source or size error reports its final counts once more before
+    /// returning the error. That callback's return value is ignored.
     ///
     /// # Errors
     /// Returns the same errors as [Self::write].
@@ -251,9 +253,27 @@ impl Capture {
         let mut checkpoint = None::<Instant>;
         let mut remaining = budget.events;
         let mut failure = None;
+        let mut draining = false;
         // One event per watch per turn avoids starving quieter sources. The core
         // reports any overrun while compression or disk writes stall this reader.
-        'capture: while !stop(stats) && readers.iter().any(|(_, watch, _)| watch.is_some()) {
+        'capture: loop {
+            if !draining && (failure.is_some() || stop(stats)) {
+                // A hot stream must not prolong Stop, or lose its queued tail
+                // just because another stream reported an error first.
+                for (_, watch, _) in &mut readers {
+                    if let Some(watch) = watch {
+                        watch.stop_after_pending();
+                    }
+                }
+                draining = true;
+                if !changes.drain(&mut writer, &mut budget, now)? {
+                    failure.get_or_insert((readers[0].0, Error::Limit));
+                    break;
+                }
+            }
+            if readers.iter().all(|(_, watch, _)| watch.is_none()) {
+                break;
+            }
             let mut idle = true;
             for (id, slot, count) in &mut readers {
                 let Some(watch) = slot else { continue };
@@ -266,7 +286,7 @@ impl Capture {
                         idle = false;
                         let frame = wire::frame(&event, watch.descriptor());
                         if !budget.take(frame.encoded_len()) {
-                            failure = Some((*id, Error::Limit));
+                            failure.get_or_insert((*id, Error::Limit));
                             break 'capture;
                         }
                         match &event {
@@ -287,11 +307,9 @@ impl Capture {
                     }
                 }
             }
-            if !changes.drain(&mut writer, &mut budget, now)? {
+            if !draining && !changes.drain(&mut writer, &mut budget, now)? {
                 // The limit ends the whole capture. Report it on the first stream.
                 failure.get_or_insert((readers[0].0, Error::Limit));
-            }
-            if failure.is_some() {
                 break;
             }
             if remaining != budget.events
@@ -301,12 +319,12 @@ impl Capture {
                 checkpoint = Some(Instant::now());
                 remaining = budget.events;
             }
-            if idle {
+            if idle && !draining && failure.is_none() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        // Keep writes that completed since the last turn, or before a stop on the first.
-        if failure.is_none() && !changes.drain(&mut writer, &mut budget, now)? {
+        // Count-limited captures may have reached the end without an explicit stop.
+        if !draining && failure.is_none() && !changes.drain(&mut writer, &mut budget, now)? {
             failure = Some((readers[0].0, Error::Limit));
         }
         for (id, _, _) in readers {
@@ -336,6 +354,9 @@ impl Capture {
         file.flush()?;
         file.get_ref().sync_data()?;
         if let Some((_, err)) = failure {
+            // The caller cannot get the final totals from an Err. A daemon
+            // job otherwise only reports the counts before the last pass.
+            let _ = stop(stats);
             return Err(err);
         }
         Ok(stats)

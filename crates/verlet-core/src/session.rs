@@ -376,7 +376,7 @@ impl Session {
             first_slot,
             cursor: first_slot,
             last_observation_us: 0,
-            stopped: false,
+            state: WatchState::Open,
         })
     }
     /// Dispatches a complete replacement through an exposed write binding.
@@ -744,7 +744,14 @@ pub struct Watch {
     first_slot: u64,
     cursor: u64,
     last_observation_us: u64,
-    stopped: bool,
+    state: WatchState,
+}
+
+#[derive(Debug)]
+enum WatchState {
+    Open,
+    Draining(u64),
+    Closed,
 }
 
 impl Watch {
@@ -801,10 +808,29 @@ impl Watch {
     /// completed watches have no deadline. Use
     /// [`MockTarget::next_due_us`](crate::MockTarget::next_due_us) to schedule acquisition.
     pub fn next_due_us(&self) -> Option<u64> {
-        if self.stopped {
+        if self.finished() {
             return None;
         }
         self.timing.deadline(self.cursor)
+    }
+
+    /// End this reader after the observations already published. Other readers
+    /// continue sampling. A pending source failure still follows its history.
+    /// Calling this again cannot extend the cutoff.
+    pub fn stop_after_pending(&mut self) {
+        if matches!(self.state, WatchState::Open)
+            && let Some(end) = self.shared.published_end(self.subscription)
+        {
+            self.state = WatchState::Draining(end);
+        }
+    }
+
+    fn finished(&self) -> bool {
+        match self.state {
+            WatchState::Open => false,
+            WatchState::Draining(end) => self.cursor >= end,
+            WatchState::Closed => true,
+        }
     }
 
     /// Takes the next buffered event without sampling, sleeping or advancing time.
@@ -832,11 +858,13 @@ impl Watch {
     /// After earlier events drain, a terminal error is returned once.
     /// Subsequent calls return [`Receive::Closed`] without waiting.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Result<Receive, Error> {
-        if self.stopped {
+        if self.finished() {
             return Ok(Receive::Closed);
         }
         let result = self.next_event(timeout);
-        self.stopped = matches!(result, Err(_) | Ok(Receive::Closed));
+        if matches!(result, Err(_) | Ok(Receive::Closed)) {
+            self.state = WatchState::Closed;
+        }
         result
     }
 
@@ -846,7 +874,7 @@ impl Watch {
             return Ok(Receive::Closed);
         }
         let Some(HistoryEntry {
-            slots,
+            mut slots,
             record,
             timing,
         }) = self
@@ -855,6 +883,10 @@ impl Watch {
         else {
             return Ok(Receive::TimedOut);
         };
+        // An overrun while draining can span slots published after Stop.
+        if let WatchState::Draining(end) = self.state {
+            slots.end = slots.end.min(end);
+        }
         self.cursor = slots.end;
         let sequence = slots.start - self.first_slot;
         let reason = match record {

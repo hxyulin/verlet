@@ -86,6 +86,55 @@ fn resolution_respects_rate_clock_priority_and_explicit_binding() {
 }
 
 #[test]
+fn stopping_one_watch_freezes_its_tail_even_if_a_sibling_keeps_sampling() {
+    let target = board(routes()).unwrap();
+    let session = target.open().unwrap();
+    let watch = || {
+        session
+            .watch_with(
+                &id(),
+                &[],
+                WatchOptions::new(100).binding("telemetry".parse().unwrap()),
+            )
+            .unwrap()
+    };
+    let mut fast = watch();
+    let mut slow = watch();
+    let mut live = watch();
+    let stream = target.stream(&live).unwrap();
+    stream.push(0, state(0)).unwrap();
+    stream.gap(1, 3, "missing").unwrap();
+    fast.stop_after_pending();
+    slow.stop_after_pending();
+    stream.push(4, state(4)).unwrap();
+    fast.stop_after_pending();
+    assert_eq!(sample(&mut fast).sequence, 0);
+    assert!(matches!(
+        fast.poll().unwrap(),
+        Some(WatchEvent::Gap { count: 3, .. })
+    ));
+    assert_eq!(fast.poll(), Ok(None));
+    for n in 5..100 {
+        stream.push(n, state(n)).unwrap();
+    }
+    // The lost range extends beyond the cutoff. Do not count later losses.
+    assert!(matches!(
+        slow.poll().unwrap(),
+        Some(WatchEvent::Gap {
+            count: 4,
+            reason: GapReason::BufferOverrun,
+            ..
+        })
+    ));
+    assert_eq!(slow.poll(), Ok(None));
+    let mut last = None;
+    while let Some(event) = live.poll().unwrap() {
+        last = Some(event);
+    }
+    assert!(matches!(last, Some(WatchEvent::Sample(s)) if s.value == state(99)));
+}
+
+#[test]
 fn pushed_frames_and_polled_values_keep_separate_history_and_failures() {
     let mut target = board(routes()).unwrap();
     let session = target.open().unwrap();

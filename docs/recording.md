@@ -24,6 +24,10 @@ A recorder owns an independent watch for each request. The session shares
 compatible acquisitions with [other readers](subscriptions.md). Disk writes
 and compression run on the recording thread. A slow recorder may overrun its
 own cursor. The next event then records the missing count and reason.
+On Stop or a source failure, the writer drains observations already published
+to the remaining watches, up to their individual count limits. A busy source
+cannot extend the cutoff. Each reader can still report an overrun if new
+samples displace that history before it reaches disk.
 The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.
@@ -75,7 +79,8 @@ of a nonpersistent attachment disconnects.
 Stop a recording and check its status before disconnecting if you need the
 job result. After the session ends, status requests return `unknown_session`.
 Open the MCAP to check for a terminal error. A forced daemon exit can leave
-the file without a footer. Verlet cannot recover an unfinished MCAP.
+the file without a footer. Use [Recover copy](#recover-an-interrupted-recording)
+or `verlet recover` to save its complete checkpoints to a new file.
 
 On a service tab, desktop **Record** uses `Session::record_connected`.
 This writer also stops when its client connection closes, including on

@@ -140,6 +140,13 @@ impl Subscription {
         self.terminal.is_none()
     }
 
+    /// Only published slots count. The scheduler may still be acquiring next_slot - 1.
+    /// A failed subscription already has a finite tail followed by its error.
+    pub fn published_end(&self) -> Option<u64> {
+        self.is_open()
+            .then(|| self.history.back().map_or(0, |entry| entry.slots.end))
+    }
+
     /// Earliest unclaimed deadline. Closed and completed schedules have none.
     pub fn next_due_us(&self) -> Option<u64> {
         self.is_open()

@@ -740,7 +740,13 @@ impl Setup {
         .on_dismiss(cx.listener(|app, _, _| app.dismiss_picker()))
     }
 
-    pub(super) fn dialog(&self, cx: Ui<'_, '_>, dropping: bool, manual_rtt: bool) -> Overlay {
+    pub(super) fn dialog(
+        &self,
+        cx: Ui<'_, '_>,
+        dropping: bool,
+        manual_rtt: bool,
+        shortcut: bool,
+    ) -> Overlay {
         if self.rtt_reconnect.is_some() {
             return self.reconnect_dialog(cx, manual_rtt);
         }
@@ -824,7 +830,7 @@ impl Setup {
             if self.tools.live.is_none() && !self.tools.simulated() {
                 content = content.child(self.probe_fields(cx));
             }
-            content = content.child(self.tools_form(cx));
+            content = content.child(self.tools_form(cx, shortcut));
         } else if page == ConnectionPage::Join {
             content = content.child(self.session_form(cx));
         } else if page == ConnectionPage::Serial {

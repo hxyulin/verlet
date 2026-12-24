@@ -20,6 +20,7 @@ pub(super) fn memory_plan(
     )
     .unwrap();
     Plan {
+        flash: None,
         summary,
         effect: "Read RAM or flash without stopping the core. Bytes can change during the read."
             .into(),
@@ -76,6 +77,7 @@ pub(super) fn register_plan(
     .unwrap();
     let effect = "Reads once without halting. A read can clear a flag or consume FIFO data.";
     Ok(Plan {
+        flash: None,
         summary,
         effect: effect.into(),
         execute: Box::new(move |_, _| {
@@ -103,6 +105,7 @@ pub(super) fn register_plan(
 
 pub(super) fn fault_plan(chip: String, endpoint: Link, summary: String) -> Plan {
     Plan {
+        flash: None,
         summary,
         effect: "Read fault status without stopping the core. Flags can describe earlier faults."
             .into(),
@@ -183,6 +186,7 @@ pub(super) fn inspection_plan(
     let effect = "Halts a running core, copies registers and stack data, then resumes it. \
         A stopped core stays stopped. Peripherals and watchdogs can keep running.";
     Ok(Plan {
+        flash: None,
         summary,
         effect: effect.into(),
         execute: Box::new(move |update, _| {

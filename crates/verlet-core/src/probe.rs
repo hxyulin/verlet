@@ -425,6 +425,14 @@ impl Session {
 pub struct ProbeSelector(DebugProbeSelector);
 
 impl ProbeSelector {
+    /// The adapter serial number, when the probe reports one.
+    pub fn serial_number(&self) -> Option<&str> {
+        self.0
+            .serial_number
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    }
+
     /// Enumerate probes without attaching to a target.
     pub fn list() -> Vec<Self> {
         Lister::new()

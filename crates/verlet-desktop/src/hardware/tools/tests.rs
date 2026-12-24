@@ -17,6 +17,52 @@ fn setup(tool: Tool) -> Setup {
 }
 
 #[test]
+fn repeat_flash_is_scoped_to_the_probe_image_and_erase_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("desktop.json");
+    let mut desk = crate::tests::demo_desk();
+    desk.prefs = crate::preferences::Preferences::read(settings.clone());
+    let mut s = setup(Tool::Flash);
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-core/tests/fixtures/elf/app.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    desk.setup = Some(s);
+    let destination = desk.flash_destination().unwrap();
+    let board = Board::new("STM32H723VG").unwrap();
+    let image = |size| {
+        let mut data = vec![0; size];
+        data[..4].copy_from_slice(&0x20020000u32.to_le_bytes());
+        data[4..8].copy_from_slice(&0x08000011u32.to_le_bytes());
+        board.plan_segments(vec![(0x08000000, data)]).unwrap()
+    };
+    let shortcut = |plan| FlashShortcut::new(destination.clone(), &plan);
+    desk.prefs.flash_shortcut = Some(shortcut(image(64)).unwrap());
+    desk.prefs.save();
+    desk.prefs = crate::preferences::Preferences::read(settings);
+    assert!(desk.offers_flash_shortcut());
+    assert_eq!(desk.prefs.flash_shortcut, shortcut(image(512)));
+    assert_ne!(desk.prefs.flash_shortcut, shortcut(image(131073)));
+    let broken = board
+        .plan_segments(vec![(0x08000000, vec![0; 64])])
+        .unwrap();
+    assert!(shortcut(broken).is_none());
+    desk.setup
+        .as_mut()
+        .unwrap()
+        .refresh(vec!["1234:5678:other".parse().unwrap()]);
+    desk.setup.as_mut().unwrap().selected = Some(0);
+    assert!(!desk.offers_flash_shortcut());
+    desk.setup
+        .as_mut()
+        .unwrap()
+        .refresh(vec!["1234:5678".parse().unwrap()]);
+    desk.setup.as_mut().unwrap().selected = Some(0);
+    assert!(desk.flash_destination().is_none());
+    desk.setup.as_mut().unwrap().tools.mock = Some(MockBoard::new().unwrap());
+    assert!(!desk.offers_flash_shortcut());
+}
+
+#[test]
 fn reject_rebuilt_image_before_review() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("app.elf");
@@ -58,6 +104,7 @@ fn require_a_valid_request_and_check_the_whole_memory_range() {
 fn cancelling_a_review_discards_the_operation() {
     let mut s = setup(Tool::Reset);
     s.tools.phase = Phase::Review(Plan {
+        flash: None,
         summary: String::new(),
         effect: String::new(),
         execute: Box::new(|_, _| panic!("no user confirmation")),
@@ -170,7 +217,7 @@ fn read_only_reviews_do_not_claim_they_will_halt() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../verlet-core/tests/fixtures/elf/app.elf");
         s.install(Arc::new(Image::indexed(path).unwrap()));
-        let plan = s.board_request().unwrap().prepare().unwrap();
+        let plan = s.board_request().unwrap().prepare(None).unwrap();
         assert_eq!(
             plan.effect.contains("Halts"),
             matches!(tool, Tool::Inspect | Tool::Backtrace)
@@ -182,7 +229,7 @@ fn read_only_reviews_do_not_claim_they_will_halt() {
 fn resolve_register_and_review_side_effects_before_opening_the_probe() {
     let mut s = setup(Tool::Register);
     s.tools.register = "USART1.CR1".into();
-    let plan = s.board_request().unwrap().prepare().unwrap();
+    let plan = s.board_request().unwrap().prepare(None).unwrap();
     assert!(plan.summary.contains("0x40011000"));
     assert!(plan.effect.contains("FIFO"));
     for name in [
@@ -192,7 +239,7 @@ fn resolve_register_and_review_side_effects_before_opening_the_probe() {
         "GPIOA.BSRR",
     ] {
         s.tools.register = name.into();
-        assert!(s.board_request().unwrap().prepare().is_err(), "{name}");
+        assert!(s.board_request().unwrap().prepare(None).is_err(), "{name}");
     }
 }
 
@@ -292,7 +339,7 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
         setup
             .board_request()
             .unwrap()
-            .prepare()
+            .prepare(None)
             .unwrap()
             .summary
             .contains("Simulated")
@@ -329,7 +376,7 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
         (Tool::Verify, "Verified"),
     ] {
         s.tools.tool = tool;
-        let plan = s.board_request().unwrap().prepare().unwrap();
+        let plan = s.board_request().unwrap().prepare(None).unwrap();
         let mut ended = false;
         let text = (plan.execute)(&mut |_| {}, &mut ended).unwrap();
         assert!(!ended && text.contains(expected), "{tool:?}: {text}");
@@ -475,9 +522,23 @@ fn native_build_review_and_flash_on_the_mock_board() {
         s.image.as_ref().unwrap().index.artifact().fingerprint()
     });
     crate::tests::frame(&mut ui, "cargo-built", size);
+    assert!(ui.element("board-repeat").unwrap().is_none());
     assert!(ui.click("board-review").unwrap());
     settle(&mut ui);
+    assert!(ui.click("flash-remember").unwrap());
+    assert!(ui.click("board-back").unwrap());
+    ui.render().unwrap();
+    assert!(!ui.read(|desk| desk.offers_flash_shortcut()));
+    assert!(ui.click("board-review").unwrap());
+    settle(&mut ui);
+    assert!(ui.click("flash-details").unwrap());
+    assert!(ui.click("flash-remember").unwrap());
     assert!(ui.click("board-confirm").unwrap());
+    settle(&mut ui);
+    assert!(ui.read(|desk| desk.offers_flash_shortcut()));
+    assert!(ui.click("board-back").unwrap());
+    ui.render().unwrap();
+    assert!(ui.click("board-repeat").unwrap());
     settle(&mut ui);
     ui.read(|desk|{
         assert!(matches!(&desk.setup.as_ref().unwrap().tools.phase,Phase::Finished(Ok(s)) if s.contains("Flashed and verified")));

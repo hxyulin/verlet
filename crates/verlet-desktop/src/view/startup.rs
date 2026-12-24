@@ -320,6 +320,16 @@ impl Desk {
                 None
             })
             .child(section("Advanced"))
+            .children(p.flash_shortcut.as_ref().map(|_| {
+                setting("Saved flash review").child(
+                    quiet("Always review")
+                        .key("clear-flash-shortcut")
+                        .on_click(cx.listener(|app, _, _| {
+                            app.prefs.flash_shortcut = None;
+                            app.prefs.save();
+                        })),
+                )
+            }))
             .child(
                 setting("Manual RTT addresses").child(
                     toggle(if p.manual_rtt { "On" } else { "Off" }, p.manual_rtt)

@@ -16,7 +16,7 @@ const TOOLS: [Tool; 10] = [
 ];
 
 impl Setup {
-    pub(super) fn tools_form(&self, cx: Ui<'_, '_>) -> Element {
+    pub(super) fn tools_form(&self, cx: Ui<'_, '_>, shortcut: bool) -> Element {
         let mut form = column().fill_width().gap(10.).child(field(
             "Action",
             select_keyed(cx, "board-tool")
@@ -115,14 +115,19 @@ impl Setup {
                 .key("board-demo")
                 .on_click(cx.listener(|app, _, cx| app.open_mock_board(cx)))
         }));
-        form.child(
-            footer.child(
-                button("Review…")
-                    .key("board-review")
-                    .disabled(self.tools.live.is_none() && !mock && self.selected.is_none())
-                    .on_click(cx.listener(|app, _, cx| app.review_board(cx))),
-            ),
-        )
+        let review = if shortcut {
+            quiet("Review…")
+        } else {
+            button("Review…")
+        }
+        .key("board-review")
+        .disabled(self.tools.live.is_none() && !mock && self.selected.is_none())
+        .on_click(cx.listener(|app, _, cx| app.review_board(cx)));
+        form.child(footer.child(review).children(shortcut.then(|| {
+            button(Tool::Flash.label())
+                .key("board-repeat")
+                .on_click(cx.listener(|app, _, cx| app.repeat_flash(cx)))
+        })))
     }
 
     pub(super) fn board_dialog(&self, cx: Ui<'_, '_>) -> Overlay {
@@ -146,10 +151,14 @@ impl Setup {
             .child(dialog_header().child(heading(title.clone())));
         body = match &self.tools.phase {
             Phase::Edit => unreachable!(),
-            Phase::Review(plan) => body
-                .child(report(&plan.summary))
-                .child(small(plan.effect.clone()).fill_width().color(C::Warning))
-                .child(
+            Phase::Review(plan) => {
+                let body = if let Some(flash) = &plan.flash {
+                    body.child(flash_review(cx, flash, plan))
+                } else {
+                    body.child(report(&plan.summary))
+                        .child(small(plan.effect.clone()).fill_width().color(C::Warning))
+                };
+                body.child(
                     line()
                         .fill_width()
                         .child(
@@ -167,7 +176,8 @@ impl Setup {
                                 .key("board-confirm")
                                 .on_click(cx.listener(|app, _, cx| app.execute_board(cx))),
                         ),
-                ),
+                )
+            }
             Phase::Running(progress) => {
                 let text = progress.lock().unwrap().clone();
                 body.child(mono(if text.is_empty() {
@@ -234,4 +244,89 @@ fn report(text: &str) -> Element {
         .scroll_y()
         .scroll_x()
         .child(mono(text.to_owned()).selectable(true).flex_shrink(0.))
+}
+
+fn flash_review(
+    cx: Ui<'_, '_>,
+    flash: &crate::hardware::tools::FlashReview,
+    plan: &crate::hardware::tools::Plan,
+) -> Element {
+    use verlet_core::probe::board::BootImpact;
+    let detail = |name: &str, value: String| {
+        line()
+            .fill_width()
+            .child(small(name).width(72.))
+            .child(grow(mono(value)))
+    };
+    let warning = match flash.boot {
+        BootImpact::Replaced { .. } => "Flashing replaces the boot code, including any bootloader.",
+        BootImpact::Kept { .. } => "The bootloader must start the new firmware after reset.",
+        BootImpact::Unknown => {
+            "The chip definition has no boot address. Check where this image starts."
+        }
+    };
+    let sectors = if flash.sectors == 1 {
+        "sector"
+    } else {
+        "sectors"
+    };
+    let size = |n: u64| {
+        if n.is_multiple_of(1024) {
+            format!("{} KiB", n / 1024)
+        } else {
+            format!("{n} B")
+        }
+    };
+    let mut view = column().fill_width().gap(10.)
+        .child(column().fill_width().gap(6.)
+            .child(detail("Firmware", flash.image.clone()))
+            .child(detail("Target", flash.target.clone()))
+            .child(detail("Flash", format!("Write {}   ·   Erase {} {} ({})", size(flash.bytes), flash.sectors, sectors, size(flash.erased)))))
+        .child(column().fill_width().gap(4.)
+            .children(flash.changed.then(|| heading("The flash plan changed. Review it before continuing.")))
+            .child(small(warning).color(C::Warning))
+            .children((flash.bytes < flash.erased).then(|| small("The board will reset. Any settings in the erased sectors will be lost.").color(C::Text)))
+            .children(flash.problem.as_ref().map(|p| small(p.clone()).color(C::Danger)))
+            .children(flash.ends_session.then(|| small("This ends the session for all clients and revokes write access.").color(C::Warning))))
+        .child(line().fill_width().child(
+            flush_start(quiet("Memory map and reset effects"), QUIET_INSET)
+                .leading_icon(if flash.details { rxui::Icon::CHEVRON_DOWN } else { rxui::Icon::CHEVRON_RIGHT })
+                .key("flash-details")
+                .on_click(cx.listener(|app, _, _| {
+                    if let Some(flash) = flash_mut(app) { flash.details = !flash.details; }
+                }))));
+    if flash.details {
+        view = view.child(
+            column()
+                .fill_width()
+                .max_height(154.)
+                .scroll_y()
+                .gap(6.)
+                .child(mono(plan.summary.clone()).selectable(true).flex_shrink(0.))
+                .child(small(plan.effect.clone()).selectable(true).flex_shrink(0.)),
+        );
+    }
+    if flash.shortcut.is_some() {
+        view = view.child(
+            rxui::checkbox(
+                flash.remember,
+                "Skip review for this ELF path and the same flash sectors",
+            )
+            .key("flash-remember")
+            .on_change(cx.listener(|app, _, _| {
+                if let Some(flash) = flash_mut(app) {
+                    flash.remember = !flash.remember;
+                }
+            }))
+            .into_element(),
+        );
+    }
+    view
+}
+
+fn flash_mut(app: &mut Desk) -> Option<&mut crate::hardware::tools::FlashReview> {
+    let Phase::Review(plan) = &mut app.setup.as_mut()?.tools.phase else {
+        return None;
+    };
+    plan.flash.as_deref_mut()
 }

@@ -68,6 +68,19 @@ The build selects an ELF and leaves the running board alone.
    until the result appears. For a free probe, **Return to SWD** keeps the
    probe, chip, clock and ELF selected.
 
+For repeated builds, check **Skip review** before choosing **Flash & run**.
+After a successful flash, Verlet adds a **Flash & run** button beside
+**Review** for that ELF path, probe and chip. Each click checks the new
+image. Different erase sectors, a change to boot code coverage or a
+suspect reset vector bring the review back. Expand **Memory map and reset
+effects** to inspect individual addresses.
+
+Verlet remembers one shortcut. A probe serial identifies the adapter, so
+check which board is connected before flashing. A free probe and a live
+session use separate scopes. Shared hardware sessions and probes without
+a serial number always require review. Choose **Settings → Advanced →
+Saved flash review → Always review** to forget the shortcut.
+
 Stop recording before changing execution or flash. You can inspect during
 a recording. The file includes successful fault reads, core captures and
 backtraces. A halt can leave a gap in the signal data. During replay,

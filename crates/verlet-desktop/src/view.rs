@@ -646,7 +646,7 @@ impl View for Desk {
         if let Some(setup) = &self.setup {
             let elf = self.file_hover && self.drop_target() == Some(crate::files::Target::Firmware);
             root = root.child(style::dialog(
-                setup.dialog(cx, elf, self.prefs.manual_rtt),
+                setup.dialog(cx, elf, self.prefs.manual_rtt, self.offers_flash_shortcut()),
                 &cx.theme(),
             ));
         }

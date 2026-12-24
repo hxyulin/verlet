@@ -10,6 +10,8 @@ use verlet_core::probe::board::MockBoard;
 use verlet_core::probe::board::{
     Action, AfterFlash, Board, Confirmed, Endpoint, FLASH_IMPACT, FlashPhase,
 };
+mod flash;
+pub use flash::{FlashReview, FlashShortcut};
 mod inspect;
 mod live;
 mod reconnect;
@@ -117,6 +119,7 @@ impl Tools {
 type Execute = Box<dyn FnOnce(&mut dyn FnMut(String), &mut bool) -> Result<String, String> + Send>;
 
 pub struct Plan {
+    pub flash: Option<Box<FlashReview>>,
     pub summary: String,
     pub effect: String,
     execute: Execute,
@@ -331,12 +334,23 @@ impl Desk {
     }
 
     pub fn review_board(&mut self, cx: &mut Context<'_, Self>) {
+        self.prepare_board(false, cx);
+    }
+
+    pub fn repeat_flash(&mut self, cx: &mut Context<'_, Self>) {
+        if self.offers_flash_shortcut() {
+            self.prepare_board(true, cx);
+        }
+    }
+
+    fn prepare_board(&mut self, repeat: bool, cx: &mut Context<'_, Self>) {
         if let Err(e) = self.validate_live_action() {
             if let Some(s) = &mut self.setup {
                 s.error = Some(e);
             }
             return;
         }
+        let destination = self.flash_destination();
         let Some(s) = self.setup.as_mut() else { return };
         let request = match s.board_request() {
             Ok(request) => request,
@@ -347,8 +361,9 @@ impl Desk {
         };
         s.error = None;
         s.busy = Some(cx.spawn_blocking(
-            move || request.prepare(),
-            |app, result, _| {
+            move || request.prepare(destination),
+            move |app, result, cx| {
+                let same_target = app.offers_flash_shortcut();
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
@@ -360,9 +375,22 @@ impl Desk {
                                 .find(|t| t.work.id == id)
                                 .and_then(|t| t.work.board.as_ref())
                         {
+                            if let Some(flash) = &mut plan.flash {
+                                flash.target = format!("{} · {}", board.chip, board.selector);
+                            }
                             plan.summary = format!("Probe  {}\n{}", board.selector, plan.summary);
                         }
+                        let matched = plan.flash.as_mut().is_some_and(|flash| {
+                            flash.remember = same_target
+                                && flash.shortcut.is_some()
+                                && flash.shortcut == app.prefs.flash_shortcut;
+                            flash.changed = repeat && !flash.remember;
+                            flash.remember
+                        });
                         s.tools.phase = Phase::Review(plan);
+                        if repeat && matched {
+                            app.execute_board(cx);
+                        }
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -386,6 +414,7 @@ impl Desk {
         let Some(plan) = s.take_plan(progress.clone()) else {
             return;
         };
+        let flash = plan.flash;
         let sid = s.tools.live.as_ref().and_then(Session::id);
         let reset_halt = s.tools.tool == Tool::ResetHalt;
         let runtime = self.runtime.clone();
@@ -413,6 +442,11 @@ impl Desk {
             move |app, outcome, _| {
                 let (mut result, ended, fresh) =
                     outcome.unwrap_or_else(|e| (Err(e.to_string()), false, None));
+                if result.is_ok()
+                    && let Some(flash) = flash
+                {
+                    flash.save_choice(&mut app.prefs);
+                }
                 if let Some(id) = sid {
                     if ended {
                         app.retire_tabs(id, Ok(()));
@@ -439,7 +473,7 @@ impl Desk {
 }
 
 impl Request {
-    fn prepare(self) -> Result<Plan, String> {
+    fn prepare(self, destination: Option<flash::Destination>) -> Result<Plan, String> {
         let Self {
             endpoint,
             chip,
@@ -459,6 +493,7 @@ impl Request {
             Operation::Control(action) => {
                 let effect = action.impact();
                 Ok(Plan {
+                    flash: None,
                     summary,
                     effect: effect.into(),
                     execute: Box::new(move |_, ended| {
@@ -489,6 +524,7 @@ impl Request {
                 }
                 if verify {
                     return Ok(Plan {
+                        flash: None,
                         summary,
                         effect: "Compare flash with the selected ELF.".into(),
                         execute: Box::new(move |_, _| {
@@ -509,7 +545,17 @@ impl Request {
                     .unwrap();
                 }
                 let effect = format!("{}\n{FLASH_IMPACT}", plan.warnings().join("\n"));
+                let target = match &endpoint {
+                    Link::Free(e) => e.probe().map_or_else(
+                        || format!("{chip} · Simulated"),
+                        |(p, _)| format!("{chip} · {p}"),
+                    ),
+                    _ => format!("{chip} · Live session"),
+                };
+                let mut flash = FlashReview::new(&plan, &image, target, reconnect);
+                flash.shortcut = destination.and_then(|d| FlashShortcut::new(d, &plan));
                 Ok(Plan {
+                    flash: Some(Box::new(flash)),
                     summary,
                     effect,
                     execute: Box::new(move |update, ended| {

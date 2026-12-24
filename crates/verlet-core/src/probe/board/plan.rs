@@ -47,6 +47,7 @@ pub struct FlashPlan {
     data: Vec<(u64, Vec<u8>)>,
     sectors: Vec<Sector>,
     boot: BootImpact,
+    vector_warning: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -132,13 +133,17 @@ impl FlashPlan {
             data,
             sectors,
             boot,
+            vector_warning: None,
             warnings: Vec::new(),
         };
-        plan.warnings = plan.review(chip);
+        if let BootImpact::Replaced { address } = boot {
+            plan.vector_warning = plan.vector_problem(chip, address);
+        }
+        plan.warnings = plan.review();
         Ok(plan)
     }
 
-    fn review(&self, chip: &Target) -> Vec<String> {
+    fn review(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         match self.boot {
             BootImpact::Replaced { address } => {
@@ -146,8 +151,8 @@ impl FlashPlan {
                     "Replaces the code at the boot address {address:#010x}. \
                      Any bootloader there is lost."
                 ));
-                if let Some(problem) = self.vector_problem(chip, address) {
-                    warnings.push(problem);
+                if let Some(problem) = &self.vector_warning {
+                    warnings.push(problem.clone());
                 }
             }
             BootImpact::Kept { address } => warnings.push(format!(
@@ -225,6 +230,11 @@ impl FlashPlan {
 
     pub fn boot(&self) -> BootImpact {
         self.boot
+    }
+
+    /// A problem with the initial stack pointer or reset vector in a replacement image.
+    pub fn vector_warning(&self) -> Option<&str> {
+        self.vector_warning.as_deref()
     }
 
     /// Consequences that the user should read before confirming.

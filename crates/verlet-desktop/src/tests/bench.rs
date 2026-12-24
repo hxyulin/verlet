@@ -993,7 +993,8 @@ fn native_an_error_stays_readable_beside_every_session_fact() {
     use verlet_daemon::{Access, Attach};
     super::service::with_service(|cli, desktop| {
         let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
-        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let session =
+            verlet_client::wait(crate::session::Remote::open(desktop, attached.id, false)).unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();

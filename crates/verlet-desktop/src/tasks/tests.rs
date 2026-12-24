@@ -24,7 +24,9 @@ struct Script {
 }
 
 impl Source for Script {
-    fn read(&mut self) -> Result<Vec<TraceRecord>, String> {
+    async fn close(self) {}
+
+    async fn read(&mut self) -> Result<Vec<TraceRecord>, String> {
         *self.count.lock().unwrap() += 1;
         self.reads.pop_front().unwrap_or(Ok(vec![]))
     }
@@ -51,11 +53,7 @@ fn start(trace: &mut Trace, reads: Vec<Result<Vec<TraceRecord>, String>>, limit:
         count: probe.count.clone(),
         closed: probe.closed.clone(),
     };
-    trace.start(
-        move || Ok(Box::new(script) as Box<dyn Source>),
-        limit,
-        || {},
-    );
+    trace.start(async move { Ok(script) }, limit, || {});
     probe
 }
 
@@ -63,7 +61,7 @@ fn until(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(5), "worker timeout");
-        thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -87,7 +85,7 @@ fn a_capture_publishes_lanes_and_stops_on_request() {
 
     // An idle worker waits between reads.
     let before = *probe.count.lock().unwrap();
-    thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(100));
     assert!(*probe.count.lock().unwrap() - before <= 10);
 
     trace.stop();
@@ -146,7 +144,7 @@ fn a_failed_read_ends_the_capture_and_keeps_the_events() {
 fn a_source_that_cannot_open_reports_why() {
     let mut trace = Trace::default();
     trace.start(
-        || Err("another client reads the task trace".into()),
+        async { Err::<Script, _>("another client reads the task trace".into()) },
         LIMIT,
         || {},
     );

@@ -6,10 +6,14 @@ use rxui::{Context, Task};
 use std::{
     cell::RefCell,
     fmt,
+    future::{Future, poll_fn},
     path::{Component, Path, PathBuf},
+    pin::pin,
     rc::Rc,
+    task::Poll,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, oneshot};
+use verlet_client::{Client, Incoming, Link};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -42,9 +46,28 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn write(this: &Host, path: &str, bytes: Uint8Array) -> Result<Promise, JsValue>;
 
+    /// Open a connection to the Verlet service, or to a gateway of one. The
+    /// page calls `receive` with each message and `closed` once, at the end.
+    /// Resolves to a [`Port`], or to null if the page reaches no service. The
+    /// page calls neither function after [`Port::close`].
+    #[wasm_bindgen(method, catch)]
+    fn connect(
+        this: &Host,
+        receive: &Closure<dyn FnMut(Uint8Array)>,
+        closed: &Closure<dyn FnMut()>,
+    ) -> Result<Promise, JsValue>;
+
     /// Open a link outside the workbench.
     #[wasm_bindgen(method, catch, js_name = openUrl)]
     fn open_url(this: &Host, url: &str) -> Result<(), JsValue>;
+
+    /// One connection, `{ send(bytes), close() }`. Each call carries one whole
+    /// `verlet.session.v1` message.
+    type Port;
+    #[wasm_bindgen(method, catch)]
+    fn send(this: &Port, message: Uint8Array) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    fn close(this: &Port);
 
     type Picked;
     #[wasm_bindgen(method, getter)]
@@ -99,6 +122,115 @@ pub(crate) fn save(path: PathBuf, bytes: Vec<u8>) {
 
 async fn settle(promise: Result<Promise, JsValue>) -> Result<JsValue, DialogError> {
     Ok(JsFuture::from(promise?).await?)
+}
+
+/// How far a connection has come.
+enum Line {
+    /// The first message answers the handshake.
+    Greeting(oneshot::Sender<Vec<u8>>),
+    Open(Rc<Incoming>),
+    Closed,
+}
+
+/// A new connection to the service that the page reaches.
+pub(crate) async fn connect() -> Result<Option<Client>, String> {
+    // The page's objects stay on this task, so that callers can be `Send`.
+    let (answer, client) = oneshot::channel();
+    wasm_bindgen_futures::spawn_local(carry(answer));
+    client
+        .await
+        .map_err(|_| "The connection closed".to_owned())?
+}
+
+/// Carry messages between the page and one client until either closes.
+async fn carry(answer: oneshot::Sender<Result<Option<Client>, String>>) {
+    let (greeting, welcome) = oneshot::channel();
+    let line = Rc::new(RefCell::new(Line::Greeting(greeting)));
+    let ended = Rc::new(Notify::new());
+    let receive = Closure::new({
+        let (line, ended) = (Rc::clone(&line), Rc::clone(&ended));
+        move |message: Uint8Array| {
+            let mut line = line.borrow_mut();
+            let bytes = message.to_vec();
+            let failed = match &*line {
+                Line::Open(incoming) => incoming.receive(&bytes).is_err(),
+                Line::Closed => false,
+                Line::Greeting(_) => match std::mem::replace(&mut *line, Line::Closed) {
+                    Line::Greeting(greeting) => greeting.send(bytes).is_err(),
+                    _ => unreachable!("matched above"),
+                },
+            };
+            if failed {
+                *line = Line::Closed;
+                ended.notify_one();
+            }
+        }
+    });
+    let closed = Closure::new({
+        let (line, ended) = (Rc::clone(&line), Rc::clone(&ended));
+        move || {
+            *line.borrow_mut() = Line::Closed;
+            ended.notify_one();
+        }
+    });
+    let port = match host() {
+        Ok(host) => settle(host.connect(&receive, &closed)).await,
+        Err(error) => Err(error),
+    };
+    let port = match port {
+        Ok(port) if port.is_null() || port.is_undefined() => {
+            let _ = answer.send(Ok(None));
+            return;
+        }
+        Ok(port) => port.unchecked_into::<Port>(),
+        Err(error) => {
+            let _ = answer.send(Err(error.to_string()));
+            return;
+        }
+    };
+    let send = |bytes: &[u8]| port.send(Uint8Array::from(bytes)).is_ok();
+    let hello = verlet_client::hello(concat!("verlet-web ", env!("CARGO_PKG_VERSION")));
+    let greeted = async {
+        if !send(&hello) {
+            return Err("The connection closed".to_owned());
+        }
+        let welcome = welcome.await.map_err(|_| "The connection closed")?;
+        verlet_client::connect(&welcome).map_err(|e| e.to_string())
+    };
+    match greeted.await {
+        Err(error) => {
+            let _ = answer.send(Err(error));
+        }
+        Ok((
+            client,
+            Link {
+                incoming,
+                mut outgoing,
+            },
+        )) => {
+            let incoming = Rc::new(incoming);
+            *line.borrow_mut() = Line::Open(Rc::clone(&incoming));
+            let _ = answer.send(Ok(Some(client)));
+            let mut ended = pin!(ended.notified());
+            let mut left = pin!(incoming.disconnected());
+            loop {
+                let mut next = pin!(outgoing.next());
+                let message = poll_fn(|cx| {
+                    if ended.as_mut().poll(cx).is_ready() || left.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(None);
+                    }
+                    next.as_mut().poll(cx)
+                });
+                match message.await {
+                    Some(bytes) if send(&bytes) => {}
+                    _ => break,
+                }
+            }
+        }
+    }
+    // Calls that still wait fail here.
+    *line.borrow_mut() = Line::Closed;
+    port.close();
 }
 
 /// Read a file through the page, so that [`disk`] has it.

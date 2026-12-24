@@ -197,7 +197,8 @@ impl Preferences {
     }
 
     pub fn record(&mut self, path: &Path, kind: Kind) {
-        if !self.remember {
+        // A page cannot open a file again by its name.
+        if !self.remember || cfg!(target_family = "wasm") {
             return;
         }
         let Ok(path) = std::path::absolute(path) else {

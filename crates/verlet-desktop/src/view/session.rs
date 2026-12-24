@@ -629,7 +629,8 @@ impl Desk {
             ));
         }
         let tab = self.tabs.get(self.current)?;
-        (tab.connected && self.board_is_live()).then(|| {
+        let offered = tab.connected && self.board_is_live() && !tab.work.session.viewer();
+        offered.then(|| {
             let record = compact_button("Record")
                 .key("record")
                 .flex_shrink(0.)
@@ -854,6 +855,15 @@ impl Desk {
             return Some((stop, 60.));
         }
         let busy = self.opening.is_some();
+        #[cfg(target_family = "wasm")]
+        if session.viewer() {
+            let rejoin = compact_button(if busy { "Rejoining…" } else { "Rejoin" })
+                .key("rejoin")
+                .flex_shrink(0.)
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, cx| app.rejoin_served(cx)));
+            return Some((rejoin, 100.));
+        }
         if session.remote().is_some_and(|remote| !remote.owner()) {
             // Another client owns the probe. This desktop can only look for it.
             return Some((

@@ -159,7 +159,7 @@ impl Spec {
     }
 }
 
-fn observe(
+async fn observe(
     session: &Session,
     elf_sha256: Option<String>,
     name: String,
@@ -199,7 +199,7 @@ fn observe(
                 .insert(id.clone(), format!("Read only · {reason}"));
             continue;
         }
-        match session.read_parameter(&spec.id) {
+        match session.read_parameter(&spec.id).await {
             Err(e)
                 if matches!(
                     e.code(),

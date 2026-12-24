@@ -284,8 +284,9 @@ impl Desk {
         let reset_halt = s.tools.tool == Tool::ResetHalt;
         let runtime = self.runtime.clone();
         let wake = self.inspect_wake.clone();
-        s.busy = Some(cx.spawn_blocking(
-            move || {
+        s.busy = Some(crate::job::request(
+            cx,
+            async move {
                 let mut ended = false;
                 let mut update = |line| {
                     *progress.lock().unwrap() = line;
@@ -294,13 +295,12 @@ impl Desk {
                     }
                 };
                 let result = (plan.execute)(&mut update, &mut ended);
-                let fresh = if ended && result.is_ok() {
-                    reconnect.map(|r| {
+                let fresh = match reconnect.filter(|_| ended && result.is_ok()) {
+                    Some(reconnect) => {
                         update("Reconnecting…".into());
-                        r.connect(runtime)
-                    })
-                } else {
-                    None
+                        Some(reconnect.connect(runtime).await)
+                    }
+                    None => None,
                 };
                 (result, ended, fresh)
             },

@@ -9,6 +9,8 @@ use crate::{
 };
 use std::collections::HashSet;
 #[cfg(feature = "native")]
+use verlet_client::wait;
+#[cfg(feature = "native")]
 pub use verlet_inspect::Server;
 use verlet_inspect::{Capture, Code, Error, Kind, Listing, Output, Query, Scope, View};
 
@@ -128,7 +130,9 @@ impl Desk {
                     let job = self
                         .shared_id(share_id)
                         .and_then(|id| self.parameter_request(id, share_id, action));
-                    request.respond(move || job?().map(|reply| Output::Parameter(Box::new(reply))));
+                    request.respond(move || {
+                        wait(job?).map(|reply| Output::Parameter(Box::new(reply)))
+                    });
                 }
                 Query::Analyze(query) => {
                     request.respond(move || {
@@ -670,7 +674,7 @@ fields=[{ name="kp", type="f32", value="0.5" }, { name="ki", type="f32", value="
             .parameter_request(desk.selected_view_id().unwrap(), b, request)
             .unwrap();
         desk.toggle_sharing().unwrap();
-        assert_eq!(pending().unwrap_err().code, Code::EditExpired);
+        assert_eq!(wait(pending).unwrap_err().code, Code::EditExpired);
         desk.toggle_sharing().unwrap();
         desk.sync_shared_views();
     }

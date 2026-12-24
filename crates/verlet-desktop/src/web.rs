@@ -1,6 +1,6 @@
 //! The workbench on a canvas of a page.
 pub use crate::shell::Host;
-use crate::{Desk, preferences::Preferences, reader::Pump, shell, view};
+use crate::{Desk, Session, preferences::Preferences, reader::Pump, shell, view};
 use rxui::web::{WebApp, WebCanvas};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use tokio::sync::Notify;
@@ -36,6 +36,10 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
     })
     .map_err(|e| e.to_string())?;
     let mut desk = Desk::new(Arc::new(Runtime::new()), pump, None)?;
+    desk.inspect_wake = Some(Arc::new({
+        let wake = Arc::clone(&wake);
+        move || wake.notify_one()
+    }));
     desk.prefs = Preferences::load();
     let appearance = desk.prefs.appearance.mode();
     let mut page = WebCanvas::new(canvas);
@@ -81,6 +85,16 @@ impl Workbench {
         let app = &self.0;
         app.update(|cx| app.root().update(cx, change))
             .map_err(|e| e.to_string())
+    }
+
+    /// Watch the session of the gateway that the page connects to. The gateway
+    /// refuses changes, so their controls are off.
+    ///
+    /// # Errors
+    /// Reports a page without a gateway, a refused session and a busy view.
+    pub async fn watch(&self) -> Result<(), String> {
+        let session = Session::join_served().await?;
+        self.update(|desk, _| desk.resume_viewer(session))?
     }
 
     /// Open a file as the Open command does, whatever its kind.

@@ -2,7 +2,10 @@
 #[cfg(not(feature = "native"))]
 use crate::portable::ProbeSession;
 use crate::shell;
-use crate::{Desk, Session};
+use crate::{
+    Desk, Session,
+    job::{self, Worker},
+};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -10,7 +13,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
 };
 use verlet_core::can::{Batch, Event, Observer, Stats};
 use verlet_recording::{ObserverLog, ObserverWriter};
@@ -67,17 +69,16 @@ impl Window {
 
 #[derive(Default)]
 struct Reader {
-    done: AtomicBool,
     stop: AtomicBool,
     window: Mutex<Window>,
 }
 impl Reader {
-    fn run(
+    async fn run(
         &self,
         session: Session,
         source: Observer,
         path: Option<PathBuf>,
-        wake: &impl Fn(),
+        wake: &(impl Fn() + Sync),
     ) -> Result<(), String> {
         let mut writer = path
             .map(|p| ObserverWriter::create(p, &source))
@@ -85,7 +86,7 @@ impl Reader {
             .map_err(|e| e.to_string())?;
         let mut cursor = None;
         let mut last = None::<Instant>;
-        let result = (|| -> Result<(), String> {
+        let result = async {
             while !self.stop.load(Ordering::Acquire) {
                 let page = match &session {
                     Session::Local(s) => s
@@ -93,7 +94,8 @@ impl Reader {
                         .map_err(|e| e.to_string())?,
                     Session::Service(s) => s
                         .handle
-                        .read_can(&source.id, cursor, 256)
+                        .read_can_async(&source.id, cursor, 256)
+                        .await
                         .map_err(|e| e.to_string())?,
                 };
                 if let Some(w) = &mut writer {
@@ -106,15 +108,13 @@ impl Reader {
                     last = Some(Instant::now());
                 }
                 if !page.more {
-                    thread::sleep(Duration::from_millis(if source.stores_frames() {
-                        10
-                    } else {
-                        100
-                    }));
+                    let pause = if source.stores_frames() { 10 } else { 100 };
+                    job::sleep(Duration::from_millis(pause)).await;
                 }
             }
             Ok(())
-        })();
+        }
+        .await;
         if let Some(w) = writer {
             w.finish(result.as_ref().err().map(String::as_str))
                 .map_err(|e| e.to_string())?;
@@ -125,7 +125,7 @@ impl Reader {
 
 struct Job {
     reader: Arc<Reader>,
-    thread: thread::JoinHandle<Result<(), String>>,
+    worker: Worker<Result<(), String>>,
     recording: bool,
 }
 #[derive(Default)]
@@ -190,30 +190,27 @@ impl Inspector {
         let reader = Arc::new(Reader::default());
         let worker = reader.clone();
         let recording = path.is_some();
-        let thread = thread::Builder::new()
-            .name("verlet-can".into())
-            .spawn(move || {
-                let notify = || {
-                    if let Some(f) = &wake {
-                        f()
-                    }
-                };
-                let result = worker.run(session, o, path, &notify);
-                worker.done.store(true, Ordering::Release);
-                notify();
-                result
-            });
-        match thread {
-            Ok(thread) => {
+        let started = Worker::start("verlet-can", async move {
+            let notify = || {
+                if let Some(f) = &wake {
+                    f()
+                }
+            };
+            let result = worker.run(session, o, path, &notify).await;
+            notify();
+            result
+        });
+        match started {
+            Ok(worker) => {
                 self.error = None;
                 self.window = Window::default();
                 self.job = Some(Job {
                     reader,
-                    thread,
+                    worker,
                     recording,
                 });
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
     }
     pub fn sync(&mut self, connected: bool) {
@@ -222,12 +219,12 @@ impl Inspector {
         }
         if let Some(j) = &self.job {
             self.window = j.reader.window.lock().unwrap().clone();
-            if j.reader.done.load(Ordering::Acquire) || j.thread.is_finished() {
+            if j.worker.finished() {
                 let job = self.job.take().unwrap();
                 self.error = job
-                    .thread
+                    .worker
                     .join()
-                    .unwrap_or_else(|_| Err("CAN worker stopped".into()))
+                    .unwrap_or_else(|| Err("CAN worker stopped".into()))
                     .err();
             }
         }
@@ -240,7 +237,7 @@ impl Drop for Inspector {
             && job.recording
         {
             // Let the writer seal the file before the app exits.
-            let _ = job.thread.join();
+            let _ = job.worker.join();
         }
     }
 }

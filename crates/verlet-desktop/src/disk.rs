@@ -15,6 +15,7 @@ mod native {
     pub use std::{
         fs::{File, canonicalize, create_dir_all, read},
         io::Result,
+        path::absolute,
     };
     use std::{io::Write as _, path::Path};
 
@@ -115,6 +116,10 @@ mod page {
             }
         }
         Ok(real)
+    }
+
+    pub fn absolute(path: impl AsRef<Path>) -> Result<PathBuf> {
+        canonicalize(path)
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<File> {

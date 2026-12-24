@@ -54,7 +54,7 @@ fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
                 true,
             )
             .unwrap();
-        let session = Remote::open(desktop, attached.id, false).unwrap();
+        let session = verlet_client::wait(Remote::open(desktop, attached.id, false)).unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
@@ -160,7 +160,7 @@ fn joined_serial_tab_plots_samples_and_tasks_and_detects_a_pulled_cable() {
 
 fn joined(cli: &Client, desktop: Client) -> (Desk, verlet_daemon::Session) {
     let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
-    let session = Remote::open(desktop, attached.id, false).unwrap();
+    let session = verlet_client::wait(Remote::open(desktop, attached.id, false)).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     desk.accept_service(session).unwrap();
     let index = desk
@@ -205,7 +205,7 @@ fn joined_tab_records_competing_edits_and_leaves_the_owner_running() {
             )
         };
         let apply = |kp| {
-            let snapshot = s.read_parameter(&id).unwrap();
+            let snapshot = verlet_client::wait(s.read_parameter(&id)).unwrap();
             let base = parameters::Baseline {
                 value: snapshot.value().clone(),
                 checked: Some(snapshot),
@@ -213,7 +213,7 @@ fn joined_tab_records_competing_edits_and_leaves_the_owner_running() {
             if kp == 1.0 {
                 peer.write(&id, gains(0.75)).unwrap();
             }
-            s.replace(&id, &base, gains(kp), |_| true).unwrap()
+            verlet_client::wait(s.replace(&id, &base, gains(kp), |_| true)).unwrap()
         };
         assert_eq!(
             apply(1.),
@@ -320,7 +320,58 @@ fn autosave_restores_watches_only_on_the_exact_joined_session() {
         // A new owner can advertise the very same target and catalog.
         cli.detach(original.id()).unwrap();
         let other_id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;
-        let other = Remote::open(cli, other_id, false).unwrap();
+        let other = verlet_client::wait(Remote::open(cli, other_id, false)).unwrap();
         assert!(layout.rejoin(other, &desk).is_err());
+    });
+}
+
+#[test]
+fn a_viewer_watches_but_changes_nothing_and_continues_after_a_lost_link() {
+    use crate::session::Role;
+    with_service(|cli, desktop| {
+        let id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;
+        let view = |client: Client| {
+            let handle = client.open(id).unwrap();
+            verlet_client::wait(Remote::join(client, handle, Role::Viewer)).unwrap()
+        };
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_service(view(desktop)).unwrap();
+        let index = desk
+            .active()
+            .work
+            .slot_by_path("motor.state.speed")
+            .unwrap();
+        desk.active().select(index);
+        desk.watch(index, true);
+        until(&mut desk, |w| w.rows[0].live.total >= 3);
+
+        let session = desk.active().work.session.clone();
+        assert!(session.viewer());
+        let actions = session.actions();
+        assert!(!actions.has(crate::actions::Entry::Console));
+        let config = "motor.config".parse().unwrap();
+        let value = verlet_client::wait(session.read_parameter(&config)).unwrap();
+        assert!(matches!(
+            value,
+            crate::session::ParameterSnapshot::Seen(Value::Record(_))
+        ));
+
+        verlet_client::wait(session.remote().unwrap().leave()).unwrap();
+        until(&mut desk, |w| w.session.closed());
+        desk.refresh();
+        desk.resume_viewer(view(cli.clone())).unwrap();
+        assert_eq!(desk.tabs.len(), 1);
+        assert!(desk.tabs[0].connected);
+        assert_eq!(desk.tabs[0].work.charts.list().len(), 1);
+        until(&mut desk, |w| w.rows[0].live.total >= 3);
+
+        // A page that loads again starts from its saved layout.
+        desk.remember_layout();
+        let mut page =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        page.prefs.layouts = desk.prefs.layouts.clone();
+        page.resume_viewer(view(cli)).unwrap();
+        assert_eq!(page.tabs[0].work.charts.list().len(), 1);
     });
 }

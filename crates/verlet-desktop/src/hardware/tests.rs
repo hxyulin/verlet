@@ -1,4 +1,16 @@
 use super::*;
+use verlet_client::wait;
+
+impl Desk {
+    /// As `extend_probe`, for a desk without a window.
+    fn extend_now(&mut self, sid: SessionId, request: Request) -> Result<(), String> {
+        let index = self.current;
+        self.check_extension(index, sid, &request)?;
+        let session = self.tabs[index].work.session.clone();
+        let extend = extend_catalog(self.runtime.clone(), session, request.signals());
+        self.place_extension(index, sid, wait(extend)?, &request)
+    }
+}
 use crate::{
     actions::Entry,
     browse::Filter,
@@ -258,7 +270,10 @@ fn connect_first_then_watch_a_symbol_on_the_same_probe() {
     let picker = desk.active().symbols.as_mut().unwrap();
     assert!(picker.request(Action::Connect).is_err());
     select(picker, "motors[0].current");
-    desk.apply_symbols(Action::Watch);
+    let request = picker.request(Action::Watch).unwrap();
+    let view = desk.active().work.charts.document.view_id;
+    let result = desk.extend_now(sid, request);
+    desk.extended(view, result);
     assert!(desk.setup.is_none());
     assert!(
         desk.active()
@@ -281,10 +296,11 @@ fn private_service_connects_without_an_elf_then_adds_an_address() {
         s.service = true;
         let req = s.request(Action::Connect).unwrap();
         assert_eq!(req.layout().unwrap().discovery().count(), 0);
-        let pending = req
-            .board
-            .attach_with(desktop, &req.signals(), false)
-            .unwrap();
+        let pending = wait(
+            req.board
+                .attach_with(desktop, req.signals().iter().collect(), false),
+        )
+        .unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_probe(pending, req).unwrap();
@@ -294,7 +310,7 @@ fn private_service_connects_without_an_elf_then_adds_an_address() {
         let mut extra = desk.setup.take().unwrap();
         extra.name = "bench.current".into();
         extra.address = "0x24000100".into();
-        desk.extend_probe(sid, extra.request(Action::Plot(None)).unwrap())
+        desk.extend_now(sid, extra.request(Action::Plot(None)).unwrap())
             .unwrap();
         until(&mut desk, |w| w.rows[0].live.total > 0);
         assert_eq!(desk.active().work.id, sid);
@@ -370,7 +386,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
             .unwrap();
         (Pending::local(desk.runtime.clone(), id).unwrap(), req)
     } else {
-        req.connect(desk.runtime.clone()).unwrap()
+        wait(req.connect(desk.runtime.clone())).unwrap()
     };
     let session = pending.session();
     session.local().read(&req.items[0].id).unwrap();
@@ -385,7 +401,7 @@ fn exercise_session(mut s: Setup, first: &str, second: &str, simulated: bool) {
     let mut s = desk.setup.take().unwrap();
     select(&mut s, second);
     let physical = s.browser.picks[0].field.full.to_lowercase();
-    desk.extend_probe(sid, s.request(Action::Plot(None)).unwrap())
+    desk.extend_now(sid, s.request(Action::Plot(None)).unwrap())
         .unwrap();
     until(&mut desk, |w| {
         w.rows.len() == 2 && w.rows[1].live.total >= 10
@@ -639,14 +655,14 @@ fn bulk_plot_groups_units_and_reuses_rows_without_interrupting_recording() {
     assert_eq!(s.browser.picks[0].name, "right.current");
     s.browser.picks[0].unit = "V".into();
     let error = desk
-        .extend_probe(sid, s.request(Action::Watch).unwrap())
+        .extend_now(sid, s.request(Action::Watch).unwrap())
         .unwrap_err();
     assert!(error.contains("right.current already uses A"), "{error}");
     s.browser.picks[0].unit = "A".into();
     select(&mut s, "motors[0].flags");
     select(&mut s, "motors[1].flags");
     let req = s.request(Action::Plot(None)).unwrap();
-    desk.extend_probe(sid, req).unwrap();
+    desk.extend_now(sid, req).unwrap();
     until(&mut desk, |w| {
         w.rows.len() == 4 && w.rows[3].live.total >= 5
     });
@@ -672,7 +688,7 @@ fn proposed_ids_avoid_paths_owned_by_other_fields() {
     let pick = &setup.browser.picks[0];
     assert!(pick.field.display.starts_with("GIMBAL."));
     assert!(!paths_conflict("GIMBAL", &pick.name));
-    desk.extend_probe(desk.tabs[0].work.id, setup.request(Action::Watch).unwrap())
+    desk.extend_now(desk.tabs[0].work.id, setup.request(Action::Watch).unwrap())
         .unwrap();
     desk.runtime.shutdown().unwrap();
 }
@@ -686,19 +702,19 @@ fn watch_only_and_failed_placement_do_not_partially_edit_the_tab() {
     desk.add_signal();
     let mut s = desk.setup.take().unwrap();
     select(&mut s, "motors[0].current");
-    desk.extend_probe(sid, s.request(Action::Plot(None)).unwrap())
+    desk.extend_now(sid, s.request(Action::Plot(None)).unwrap())
         .unwrap();
     let chart = desk.tabs[0].work.charts.list()[0].id;
     s.browser.picks.clear();
     select(&mut s, "motors[0].flags");
     select(&mut s, "motors[1].flags");
     assert!(
-        desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
+        desk.extend_now(sid, s.request(Action::Plot(Some(chart))).unwrap())
             .is_err()
     );
     assert_eq!(desk.tabs[0].work.session.local().capabilities().count(), 2);
     s.browser.picks.pop();
-    desk.extend_probe(sid, s.request(Action::Plot(Some(chart))).unwrap())
+    desk.extend_now(sid, s.request(Action::Plot(Some(chart))).unwrap())
         .unwrap();
     assert_eq!(desk.tabs[0].work.charts.list()[0].traces.len(), 2);
     assert_eq!(desk.tabs[0].work.rows.len(), 3);
@@ -873,6 +889,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         Some(ActionData::Value("75".into()))
     ));
     assert!(access_action(&mut ui, "Watch 2", Action::Click, None));
+    crate::tests::finish(&mut ui);
     assert_eq!(ui.read(|d| d.tabs[0].work.rows[2].options.rate_hz), 75);
     assert!(ui.read(|d| {
         let s = d.tabs[0].symbols.as_ref().unwrap();
@@ -889,6 +906,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         && d.tabs[0].work.rows.len() == 3
         && d.tabs[0].work.charts.list().len() == 1));
     assert!(ui.click("symbols-plot").unwrap());
+    crate::tests::finish(&mut ui);
     assert!(ui.read(|d| d.setup.is_none()
         && d.tabs[0].symbols.as_ref().unwrap().browser.picks.is_empty()
         && d.tabs[0].work.rows.len() == 3
@@ -959,7 +977,7 @@ fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
     let mut extra = setup();
     extra.name = "bench.gain".into();
     extra.address = "0x24000000".into();
-    desk.extend_probe(sid, extra.request(Action::EditRam).unwrap())
+    desk.extend_now(sid, extra.request(Action::EditRam).unwrap())
         .unwrap();
     let tab = &desk.tabs[0];
     assert_eq!(tab.parameters.rows.len(), 2);
@@ -1231,10 +1249,11 @@ fn a_service_probe_edits_the_ram_it_connected_for() {
         };
         s.refresh(vec!["1234:5678:service-ram".parse().unwrap()]);
         let req = s.request(Action::EditRam).unwrap();
-        let pending = req
-            .board
-            .attach_with(desktop, &req.signals(), false)
-            .unwrap();
+        let pending = wait(
+            req.board
+                .attach_with(desktop, req.signals().iter().collect(), false),
+        )
+        .unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_probe(pending, req).unwrap();
@@ -1260,10 +1279,11 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         let req = s.request(Action::Connect).unwrap();
         req.layout().unwrap();
         let admin = desktop.clone();
-        let pending = req
-            .board
-            .attach_with(desktop, &req.signals(), true)
-            .unwrap();
+        let pending = wait(
+            req.board
+                .attach_with(desktop, req.signals().iter().collect(), true),
+        )
+        .unwrap();
         let SessionId::Service(id) = pending.session().id().unwrap() else {
             panic!()
         };
@@ -1286,7 +1306,7 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         extra.name = "bench.current".into();
         extra.address = "0x24000100".into();
         assert!(extra.request(Action::EditRam).is_err());
-        desk.extend_probe(
+        desk.extend_now(
             SessionId::Service(id),
             extra.request(Action::Plot(None)).unwrap(),
         )
@@ -1308,10 +1328,12 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         assert!(admin.open(id).is_err());
         // A different connection can now take the same physical probe.
         let request = s.request(Action::Connect).unwrap();
-        request
-            .board
-            .attach_with(cli, &request.signals(), true)
-            .unwrap();
+        wait(
+            request
+                .board
+                .attach_with(cli, request.signals().iter().collect(), true),
+        )
+        .unwrap();
     });
 }
 
@@ -1450,7 +1472,8 @@ fn with_serial_console(test: impl FnOnce(Desk, verlet_daemon::Session, &mut seri
                 true,
             )
             .unwrap();
-        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let session =
+            verlet_client::wait(crate::session::Remote::open(desktop, attached.id, false)).unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
@@ -1634,7 +1657,8 @@ fn rtt_joined_tab_learns_checked_channels_from_the_owner() {
         let attached = cli
             .attach_rtt(target, Access::User, true, req.board.rtt.unwrap())
             .unwrap();
-        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let session =
+            verlet_client::wait(crate::session::Remote::open(desktop, attached.id, false)).unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
@@ -1678,7 +1702,8 @@ fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
         let attached = cli
             .attach_rtt(target, Access::User, true, req.board.rtt.unwrap())
             .unwrap();
-        let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+        let session =
+            verlet_client::wait(crate::session::Remote::open(desktop, attached.id, false)).unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_service(session).unwrap();
@@ -1969,10 +1994,11 @@ fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
         s.ty = MemoryType::U32;
         s.name = "cursor".into();
         let req = s.request(Action::Plot(None)).unwrap();
-        let pending = req
-            .board
-            .attach_with(desktop, &req.signals(), false)
-            .unwrap();
+        let pending = wait(
+            req.board
+                .attach_with(desktop, req.signals().iter().collect(), false),
+        )
+        .unwrap();
         let mut desk =
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.accept_probe(pending, req).unwrap();
@@ -2187,6 +2213,7 @@ fn native_symbols_choose_one_chart_for_every_checked_field() {
     let scale = state(&mut ui, "plot-on-1");
     assert_eq!(scale, ("Chart 1, Right scale".into(), false));
     assert!(ui.click("plot-on-1").unwrap());
+    crate::tests::finish(&mut ui);
     ui.read(|d| {
         let w = &d.tabs[0].work;
         assert_eq!((w.rows.len(), w.charts.list().len()), (4, 1));

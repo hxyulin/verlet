@@ -1,5 +1,6 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::derived::{Domain, End, Run};
+use crate::job::{self, Worker};
 use crate::shell::{self, FileDialog};
 use crate::{
     Desk, Session, SessionId, Tab, Workspace,
@@ -16,7 +17,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread,
 };
 use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_recording::{Capture, Recording, Request, Stats};
@@ -43,7 +43,7 @@ pub struct Job {
     /// The tab that started the capture.
     token: Arc<()>,
     stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<Result<Stats, Failure>>>,
+    worker: Option<Worker<Result<Stats, Failure>>>,
 }
 
 /// One stream of a running capture.
@@ -191,16 +191,16 @@ impl Job {
             written.missing.store(stats.missing, Ordering::Relaxed);
             flag.load(Ordering::Acquire)
         };
-        let handle = thread::Builder::new()
-            .name("verlet-capture".into())
-            .spawn(move || match session {
+        let worker = Worker::start("verlet-capture", async move {
+            match session {
                 Session::Local(session) => Capture::subscribe(&session, requests)
                     .and_then(|c| c.write_with_progress(dest, None, progress))
                     .map_err(Failure::from),
                 Session::Service(remote) => {
                     let mut job = remote
                         .handle
-                        .record_connected(dest, requests)
+                        .record_connected_async(dest, requests)
+                        .await
                         .map_err(|e| e.to_string())?;
                     loop {
                         match job.state {
@@ -213,11 +213,11 @@ impl Job {
                             }
                             verlet_client::RecordingState::Running => {}
                         }
-                        thread::sleep(Duration::from_millis(100));
+                        job::sleep(Duration::from_millis(100)).await;
                         let result = if progress(job.stats) {
-                            remote.handle.stop_recording(job.id)
+                            remote.handle.stop_recording_async(job.id).await
                         } else {
-                            remote.handle.recording(job.id)
+                            remote.handle.recording_async(job.id).await
                         };
                         match result {
                             Ok(status) => job = status,
@@ -227,8 +227,8 @@ impl Job {
                         }
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            }
+        })?;
         Ok(Self {
             session: tab.work.id,
             path,
@@ -237,7 +237,7 @@ impl Job {
             progress: counts,
             token: tab.work.charts.document.token.clone(),
             stop,
-            handle: Some(handle),
+            worker: Some(worker),
         })
     }
     /// The recorded signals, in the order of the file.
@@ -284,7 +284,7 @@ impl Job {
                 !self.finished() && Instant::now() < deadline,
                 "recorder wrote {samples} of {target} samples"
             );
-            thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -295,21 +295,21 @@ impl Job {
         self.stop.load(Ordering::Acquire)
     }
     fn finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(|h| h.is_finished())
+        self.worker.as_ref().is_none_or(Worker::finished)
     }
     pub fn join(&mut self) -> Result<Stats, Failure> {
-        self.handle
+        self.worker
             .take()
             .expect("one join per capture")
             .join()
-            .map_err(|_| Failure::Other("Recorder panicked".into()))?
+            .ok_or_else(|| Failure::Other("Recorder panicked".into()))?
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
         self.stop();
         // Also finish the MCAP footer when the application exits.
-        if self.handle.is_some() {
+        if self.worker.is_some() {
             let _ = self.join();
         }
     }

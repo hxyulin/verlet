@@ -1,13 +1,17 @@
 //! The desktop owns view state. A service handle owns a catalog snapshot,
 //! while all tabs of the attachment share its connection and cached health.
+use crate::job::{self, Worker};
 #[cfg(not(feature = "native"))]
 use crate::portable::{ProbeSession, ProbeSnapshot};
 use std::{
     fmt,
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::{self, Poll, Waker},
 };
 use verlet_client::{self as service, CheckedWrite, Error};
 use verlet_core::{
@@ -49,26 +53,54 @@ pub struct Remote {
     pub handle: Arc<service::Session>,
     link: Arc<Link>,
 }
+/// What this window may do to a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// It attached the board and ends the session.
+    Owner,
+    Member,
+    /// The gateway refuses everything but reads and watches.
+    #[cfg_attr(not(any(test, target_family = "wasm")), allow(dead_code))]
+    Viewer,
+}
+
+/// Why a viewer's controls are off.
+pub const VIEWER: &str = "This link can only read";
+const NOT_RUNNING: &str = "The Verlet service is not running";
+
 struct Link {
     client: service::Client,
-    owner: bool,
+    role: Role,
     closed: AtomicBool,
     status: Mutex<service::SessionStatus>,
 }
 
 impl Remote {
-    pub fn open(
+    pub async fn open(
         client: service::Client,
         id: service::SessionId,
         owner: bool,
     ) -> Result<Session, String> {
-        let handle = Arc::new(client.open(id).map_err(|e| e.to_string())?);
-        let status = handle.status().map_err(|e| {
+        let role = if owner { Role::Owner } else { Role::Member };
+        let handle = client
+            .open_async(id, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        Self::join(client, handle, role).await
+    }
+
+    pub(crate) async fn join(
+        client: service::Client,
+        handle: service::Session,
+        role: Role,
+    ) -> Result<Session, String> {
+        let handle = Arc::new(handle);
+        let status = handle.status_async().await.map_err(|e| {
             format!("Cannot get service status. Check that the daemon is up to date. {e}")
         })?;
         let link = Arc::new(Link {
             client,
-            owner,
+            role,
             closed: AtomicBool::new(false),
             status: Mutex::new(status),
         });
@@ -76,25 +108,27 @@ impl Remote {
     }
 
     pub fn owner(&self) -> bool {
-        self.link.owner
+        self.link.role == Role::Owner
     }
 
     pub(crate) fn status(&self) -> std::sync::MutexGuard<'_, service::SessionStatus> {
         self.link.status.lock().unwrap()
     }
 
-    pub fn extend(
+    pub async fn extend(
         &self,
         signals: &[core::probe::MemorySignal],
         identity: Option<core::Identity>,
     ) -> Result<Session, String> {
         self.handle
-            .add_memory(signals, identity)
+            .add_memory_async(signals, identity)
+            .await
             .map_err(|e| e.to_string())?;
         let handle = Arc::new(
             self.link
                 .client
-                .open(self.handle.id())
+                .open_async(self.handle.id(), None)
+                .await
                 .map_err(|e| e.to_string())?,
         );
         Ok(Session::Service(Arc::new(Self {
@@ -107,75 +141,74 @@ impl Remote {
     pub fn monitor(&self, wake: impl Fn() -> bool + Send + 'static) -> Result<(), String> {
         let weak = Arc::downgrade(&self.link);
         let handle = self.handle.clone();
-        std::thread::Builder::new()
-            .name("verlet-health".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(Duration::from_millis(250));
-                    let Some(link) = weak.upgrade() else { break };
-                    if link.closed.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let updated = match handle.status() {
-                        Ok(s) => s,
-                        Err(e) if e.code() == "busy" => continue,
-                        Err(_) => {
-                            link.closed.store(true, Ordering::Release);
-                            if let Some(s) = &mut link.status.lock().unwrap().firmware {
-                                s.health = Health::Disconnected;
-                            }
-                            wake();
-                            break;
-                        }
-                    };
-                    let terminal = updated.firmware.is_some_and(|s| {
-                        !matches!(s.health, Health::Matched | Health::Unavailable)
-                    });
-                    let changed = {
-                        let mut status = link.status.lock().unwrap();
-                        // Readiness also changes when another client takes
-                        // or releases a reader.
-                        let target = handle.target();
-                        let changed = status.probe != updated.probe
-                            || status.firmware.map(|s| (s.health, s.observed))
-                                != updated.firmware.map(|s| (s.health, s.observed))
-                            || status.actions(target) != updated.actions(target);
-                        *status = updated;
-                        changed
-                    };
-                    if (changed && !wake()) || terminal {
-                        break;
-                    }
+        Worker::start("verlet-health", async move {
+            loop {
+                job::sleep(Duration::from_millis(250)).await;
+                let Some(link) = weak.upgrade() else { break };
+                if link.closed.load(Ordering::Acquire) {
+                    break;
                 }
-            })
-            .map(drop)
-            .map_err(|e| e.to_string())
+                let updated = match handle.status_async().await {
+                    Ok(s) => s,
+                    Err(e) if e.code() == "busy" => continue,
+                    Err(_) => {
+                        link.closed.store(true, Ordering::Release);
+                        if let Some(s) = &mut link.status.lock().unwrap().firmware {
+                            s.health = Health::Disconnected;
+                        }
+                        wake();
+                        break;
+                    }
+                };
+                let terminal = updated
+                    .firmware
+                    .is_some_and(|s| !matches!(s.health, Health::Matched | Health::Unavailable));
+                let changed = {
+                    let mut status = link.status.lock().unwrap();
+                    // Readiness also changes when another client takes
+                    // or releases a reader.
+                    let target = handle.target();
+                    let changed = status.probe != updated.probe
+                        || status.firmware.map(|s| (s.health, s.observed))
+                            != updated.firmware.map(|s| (s.health, s.observed))
+                        || status.actions(target) != updated.actions(target);
+                    *status = updated;
+                    changed
+                };
+                if (changed && !wake()) || terminal {
+                    break;
+                }
+            }
+        })
+        .map(drop)
     }
 
-    /// Fetches the owner's facts now, after this client changed them. This
-    /// asks the daemon, so call it from a worker thread.
-    pub fn refresh(&self) {
+    /// Fetches the owner's facts now, after this client changed them.
+    pub async fn refresh(&self) {
         if !self.link.closed.load(Ordering::Acquire)
-            && let Ok(status) = self.handle.status()
+            && let Ok(status) = self.handle.status_async().await
         {
             *self.link.status.lock().unwrap() = status;
         }
     }
 
-    pub fn disconnect(&self) -> Result<(), String> {
-        if self.link.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+    /// Closes this view of the session at once. The future ends a session that
+    /// this window owns.
+    pub fn leave(&self) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let left = self.link.closed.swap(true, Ordering::AcqRel);
+        let (link, id) = (self.link.clone(), self.handle.id());
+        async move {
+            if left {
+                return Ok(());
+            }
+            let result = if link.role == Role::Owner {
+                link.client.detach_async(id).await
+            } else {
+                Ok(())
+            };
+            link.client.disconnect();
+            result.map_err(|e| e.to_string())
         }
-        let result = if self.link.owner {
-            self.link
-                .client
-                .detach(self.handle.id())
-                .map_err(|e| e.to_string())
-        } else {
-            Ok(())
-        };
-        self.link.client.disconnect();
-        result
     }
 }
 
@@ -185,31 +218,44 @@ impl From<core::Session> for Session {
     }
 }
 
-/// The host of the workbench will supply this connection.
-#[cfg(not(feature = "native"))]
-pub fn running() -> Result<Option<service::Client>, String> {
+/// A new connection to the service, if there is one.
+#[cfg(target_family = "wasm")]
+pub async fn running() -> Result<Option<service::Client>, String> {
+    crate::shell::connect().await
+}
+
+#[cfg(not(any(feature = "native", target_family = "wasm")))]
+pub async fn running() -> Result<Option<service::Client>, String> {
     Ok(None)
 }
 
 #[cfg(feature = "native")]
-fn running() -> Result<Option<service::Client>, String> {
+async fn running() -> Result<Option<service::Client>, String> {
     verlet_daemon::connect(&verlet_daemon::Endpoint::from_env()).map_err(|e| e.to_string())
 }
 
 impl Session {
-    pub fn list() -> Result<Vec<service::SessionSummary>, String> {
-        let Some(client) = running()? else {
+    pub async fn list() -> Result<Vec<service::SessionSummary>, String> {
+        let Some(client) = running().await? else {
             return Ok(vec![]);
         };
-        let mut sessions = client.sessions().map_err(|e| e.to_string())?;
+        let mut sessions = client.sessions_async().await.map_err(|e| e.to_string())?;
         sessions.retain(|s| {
             s.state == core::SessionState::Running && s.access == service::Access::User
         });
         Ok(sessions)
     }
-    pub fn join(id: service::SessionId) -> Result<Self, String> {
-        let client = running()?.ok_or("The Verlet service is not running")?;
-        Remote::open(client, id, false)
+    pub async fn join(id: service::SessionId) -> Result<Self, String> {
+        let client = running().await?.ok_or(NOT_RUNNING)?;
+        Remote::open(client, id, false).await
+    }
+    /// The one session of a gateway that only lets this window read.
+    #[cfg(target_family = "wasm")]
+    pub async fn join_served() -> Result<Self, String> {
+        let client = running().await?.ok_or(NOT_RUNNING)?;
+        let handle = client.open_served_async().await;
+        let handle = handle.map_err(|e| e.to_string())?;
+        Remote::join(client, handle, Role::Viewer).await
     }
 
     pub fn id(&self) -> Option<SessionId> {
@@ -223,6 +269,10 @@ impl Session {
             Self::Local(_) => None,
             Self::Service(s) => Some(s),
         }
+    }
+    /// Whether this window can watch but never change the session.
+    pub fn viewer(&self) -> bool {
+        self.remote().is_some_and(|s| s.link.role == Role::Viewer)
     }
     pub fn closed(&self) -> bool {
         self.remote()
@@ -277,7 +327,7 @@ impl Session {
         }
     }
 
-    pub fn read_console(
+    pub async fn read_console(
         &self,
         channel: Option<u32>,
         cursor: u64,
@@ -285,14 +335,19 @@ impl Session {
         let Some(channel) = channel else {
             return match self {
                 Self::Local(s) => s.read_serial(cursor).map_err(|e| e.to_string()),
-                Self::Service(s) => s.handle.read_serial(cursor).map_err(|e| e.to_string()),
+                Self::Service(s) => s
+                    .handle
+                    .read_serial_async(cursor)
+                    .await
+                    .map_err(|e| e.to_string()),
             };
         };
         match self {
             Self::Local(s) => s.read_rtt(channel, cursor).map_err(|e| e.to_string()),
             Self::Service(s) => s
                 .handle
-                .read_rtt(channel, cursor)
+                .read_rtt_async(channel, cursor)
+                .await
                 .map_err(|e| e.to_string()),
         }
     }
@@ -312,12 +367,16 @@ impl Session {
             Self::Service(s) => s.status().probe.as_ref().map(|p| p.speed_khz),
         }
     }
-    pub fn read_selected(&self, id: &CapabilityId, path: &[Selector]) -> Result<Sample, Error> {
+    pub async fn read_selected(
+        &self,
+        id: &CapabilityId,
+        path: &[Selector],
+    ) -> Result<Sample, Error> {
         let remote;
         let reading = match self {
             Self::Local(s) => s.read_selected(id, path)?,
             Self::Service(s) => {
-                remote = s.handle.read_selected(id, path)?;
+                remote = s.handle.read_selected_async(id, path).await?;
                 remote.reading()
             }
         };
@@ -326,6 +385,8 @@ impl Session {
             time_us: reading.time_us,
         })
     }
+    /// Starts a watch without waiting. The session owner resolves the route
+    /// from the same catalog, so a refusal that this misses ends the stream.
     pub fn watch_with(
         &self,
         id: &CapabilityId,
@@ -334,23 +395,28 @@ impl Session {
     ) -> Result<Watch, Error> {
         Ok(match self {
             Self::Local(s) => s.watch_with(id, path, opts)?.into(),
-            Self::Service(s) => Watch::Service(Box::new(s.handle.watch_with(id, path, opts)?)),
+            Self::Service(s) => Watch::Service(Joined::start(s, id, path, opts)?),
         })
     }
-    pub fn read_parameter(&self, id: &CapabilityId) -> Result<ParameterSnapshot, Error> {
+    pub async fn read_parameter(&self, id: &CapabilityId) -> Result<ParameterSnapshot, Error> {
         Ok(match self {
             Self::Local(s) => ParameterSnapshot::Local(s.read_parameter(id)?),
-            Self::Service(s) => {
-                ParameterSnapshot::Service(s.handle.clone(), Arc::new(s.handle.read_parameter(id)?))
+            // The gateway keeps no baselines, which only a write needs.
+            Self::Service(_) if self.viewer() => {
+                ParameterSnapshot::Seen(self.read_selected(id, &[]).await?.value)
             }
+            Self::Service(s) => ParameterSnapshot::Service(
+                s.handle.clone(),
+                Arc::new(s.handle.read_parameter_async(id).await?),
+            ),
         })
     }
-    pub fn replace(
+    pub async fn replace(
         &self,
         id: &CapabilityId,
         base: &crate::parameters::Baseline,
         value: Value,
-        authorized: impl FnOnce(Option<&Arc<service::WritePermit>>) -> bool,
+        authorized: impl FnOnce(Option<&Arc<service::WritePermit>>) -> bool + Send,
     ) -> Result<CheckedWrite, Error> {
         let cancelled = || Error::from(core::Error::WriteCancelled(id.clone()));
         match self {
@@ -366,7 +432,7 @@ impl Session {
                 Ok(result.into())
             }
             Self::Service(s) => {
-                let permit = Arc::new(s.link.client.write_permit()?);
+                let permit = Arc::new(s.link.client.write_permit_async().await?);
                 if self.closed() || !authorized(Some(&permit)) {
                     return Err(cancelled());
                 }
@@ -374,11 +440,15 @@ impl Session {
                     Some(ParameterSnapshot::Service(handle, snapshot))
                         if handle.id() == s.handle.id() =>
                     {
-                        handle.write_parameter_if(snapshot, value, Some(&permit))
+                        handle
+                            .write_parameter_if_async(snapshot, value, Some(&permit))
+                            .await
                     }
-                    None => s
-                        .handle
-                        .write_checked_if(id, &base.value, value, Some(&permit)),
+                    None => {
+                        s.handle
+                            .write_checked_if_async(id, &base.value, value, Some(&permit))
+                            .await
+                    }
                     _ => Err(cancelled()),
                 }
             }
@@ -401,6 +471,8 @@ pub struct Sample {
 #[derive(Clone)]
 pub enum ParameterSnapshot {
     Local(core::ParameterSnapshot),
+    /// A value without the evidence that a write checks.
+    Seen(Value),
     // A baseline remains bound to the handle that issued it across catalog extensions.
     Service(Arc<service::Session>, Arc<service::ParameterSnapshot>),
 }
@@ -408,18 +480,21 @@ impl ParameterSnapshot {
     pub fn value(&self) -> &Value {
         match self {
             Self::Local(s) => s.value(),
+            Self::Seen(v) => v,
             Self::Service(_, s) => s.value(),
         }
     }
     pub fn revision(&self) -> Option<u32> {
         match self {
             Self::Local(s) => s.revision(),
+            Self::Seen(_) => None,
             Self::Service(_, s) => s.revision(),
         }
     }
     pub fn firmware_identity(&self) -> Option<FirmwareIdentity> {
         match self {
             Self::Local(s) => s.firmware_identity(),
+            Self::Seen(_) => None,
             Self::Service(_, s) => s.firmware_identity(),
         }
     }
@@ -427,7 +502,7 @@ impl ParameterSnapshot {
 
 pub enum Watch {
     Local(Box<core::Watch>),
-    Service(Box<service::Watch>),
+    Service(Joined),
 }
 impl From<core::Watch> for Watch {
     fn from(w: core::Watch) -> Self {
@@ -435,30 +510,99 @@ impl From<core::Watch> for Watch {
     }
 }
 impl Watch {
-    pub fn clock_source(&self) -> core::ClockSource {
-        match self {
-            Self::Local(w) => w.clock_source(),
-            Self::Service(w) => w.clock_source(),
-        }
-    }
+    /// The resolved route.
     pub fn binding(&self) -> &Binding {
         match self {
             Self::Local(w) => w.binding(),
-            Self::Service(w) => w.binding(),
+            Self::Service(w) => &w.binding,
+        }
+    }
+    pub fn clock_source(&self) -> core::ClockSource {
+        match self {
+            Self::Local(w) => w.clock_source(),
+            Self::Service(w) => w.route.clock,
         }
     }
     pub fn acquisition(&self) -> core::Acquisition {
         match self {
             Self::Local(w) => w.acquisition(),
-            Self::Service(w) => w.acquisition(),
+            Self::Service(w) => w.route.acquisition,
         }
     }
-    pub fn recv_timeout(&mut self, wait: Duration) -> Result<core::Receive, core::Error> {
+    /// Takes the next event, or [`core::Receive::TimedOut`] if there is none.
+    pub fn poll(&mut self) -> Result<core::Receive, core::Error> {
         match self {
-            Self::Local(w) => w.recv_timeout(wait),
+            Self::Local(w) => w.recv_timeout(Duration::ZERO),
             Self::Service(w) => w
-                .recv_timeout(wait)
+                .poll()
                 .map_err(|e| core::Error::Source(core::SourceError::Failed(e.to_string()))),
+        }
+    }
+}
+
+type Opening = Pin<Box<dyn Future<Output = Result<service::Watch, Error>> + Send>>;
+
+/// A watch of a service session, also before the service has answered.
+pub struct Joined {
+    binding: Binding,
+    route: core::SubscriptionSpec,
+    stream: Stream,
+}
+enum Stream {
+    Opening(Opening),
+    Open(Box<service::Watch>),
+}
+
+impl Joined {
+    fn start(
+        remote: &Remote,
+        id: &CapabilityId,
+        path: &[Selector],
+        options: WatchOptions,
+    ) -> Result<Self, Error> {
+        let unknown = || Error::from(core::Error::UnknownCapability(id.clone()));
+        let handle = Arc::clone(&remote.handle);
+        let (_, bindings) = handle
+            .discovery()
+            .find(|(c, _)| c.id == *id)
+            .ok_or_else(unknown)?;
+        let binding = options.resolve(id, bindings)?.clone();
+        let route = binding.subscription.ok_or_else(unknown)?;
+        let (id, path) = (id.clone(), path.to_vec());
+        let mut watch = Self {
+            binding,
+            route,
+            stream: Stream::Opening(Box::pin(async move {
+                handle.watch_with_async(&id, &path, options).await
+            })),
+        };
+        // The first poll sends the request.
+        watch.open()?;
+        Ok(watch)
+    }
+
+    fn open(&mut self) -> Result<Option<&mut service::Watch>, Error> {
+        if let Stream::Opening(opening) = &mut self.stream {
+            let mut context = task::Context::from_waker(Waker::noop());
+            let Poll::Ready(watch) = opening.as_mut().poll(&mut context) else {
+                return Ok(None);
+            };
+            let watch = watch?;
+            if watch.binding().id != self.binding.id || watch.clock_source() != self.route.clock {
+                return Err(Error::invalid("the service chose another route"));
+            }
+            self.stream = Stream::Open(Box::new(watch));
+        }
+        match &mut self.stream {
+            Stream::Open(watch) => Ok(Some(watch)),
+            Stream::Opening(_) => Ok(None),
+        }
+    }
+
+    fn poll(&mut self) -> Result<core::Receive, Error> {
+        match self.open()? {
+            Some(watch) => watch.recv_timeout(Duration::ZERO),
+            None => Ok(core::Receive::TimedOut),
         }
     }
 }

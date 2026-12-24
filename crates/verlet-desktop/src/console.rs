@@ -1,5 +1,6 @@
 //! One independent reader per open console. Only the probe owner touches RAM.
 //! Never poll USB, the daemon or an ELF from the UI thread.
+use crate::job::{self, Worker};
 use crate::shell;
 use std::{
     collections::VecDeque,
@@ -71,13 +72,13 @@ struct Reader {
 }
 
 impl Reader {
-    fn run(
+    async fn run(
         &self,
         session: Session,
         channel: Option<u32>,
         format: Format,
         table: Option<Arc<Table>>,
-        wake: &impl Fn(),
+        wake: &(impl Fn() + Sync),
     ) -> Result<(), String> {
         let mut decoder = table.as_ref().map(|t| t.decoder());
         let mut text = Text::default();
@@ -85,7 +86,7 @@ impl Reader {
         let mut dirty = false;
         let mut published = None::<Instant>;
         while !self.stop.load(Ordering::Acquire) {
-            let chunk = session.read_console(channel, cursor)?;
+            let chunk = session.read_console(channel, cursor).await?;
             if cursor != 0 && chunk.offset != cursor {
                 return Err(format!(
                     "Console history overrun. Lost {} bytes.",
@@ -139,7 +140,7 @@ impl Reader {
                 dirty = false;
             }
             if idle {
-                std::thread::sleep(Duration::from_millis(5));
+                job::sleep(Duration::from_millis(5)).await;
             }
         }
         self.batch.lock().unwrap().text(&text.finish(), None);
@@ -238,22 +239,19 @@ impl Console {
         };
         let reader = Arc::new(Reader::default());
         let worker = reader.clone();
-        std::thread::Builder::new()
-            .name("verlet-console".into())
-            .spawn(move || {
-                let update = || {
-                    if let Some(wake) = &wake {
-                        wake()
-                    }
-                };
-                let result = worker.run(session, channel, format, table, &update);
-                let mut batch = worker.batch.lock().unwrap();
-                batch.error = result.err();
-                batch.done = true;
-                drop(batch);
-                update();
-            })
-            .map_err(|e| e.to_string())?;
+        Worker::start("verlet-console", async move {
+            let update = || {
+                if let Some(wake) = &wake {
+                    wake()
+                }
+            };
+            let result = worker.run(session, channel, format, table, &update).await;
+            let mut batch = worker.batch.lock().unwrap();
+            batch.error = result.err();
+            batch.done = true;
+            drop(batch);
+            update();
+        })?;
         self.clear();
         self.error = None;
         self.frozen = false;

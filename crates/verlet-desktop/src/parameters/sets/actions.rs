@@ -223,8 +223,9 @@ impl Desk {
             sources.all(|sha| sha == first).then(|| first.clone())
         });
         sets.message = None;
-        sets.task = Some(cx.spawn_blocking(
-            move || observe(&session, elf, name, &ids, proposals.as_ref()),
+        sets.task = Some(job::request(
+            cx,
+            async move { observe(&session, elf, name, &ids, proposals.as_ref()).await },
             move |app, result, _| {
                 let Some(tab) = app
                     .tabs
@@ -299,8 +300,9 @@ impl Desk {
             wake,
             lifetime: lifetime.clone(),
         };
-        sets.task = Some(cx.spawn_blocking(
-            move || plan.run(&endpoint, &progress),
+        sets.task = Some(job::request(
+            cx,
+            async move { plan.run(&endpoint, &progress).await },
             move |app, result, _| {
                 app.sync_parameters();
                 if let Some(tab) = app

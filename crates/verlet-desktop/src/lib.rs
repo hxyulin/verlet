@@ -19,6 +19,7 @@ mod hardware;
 mod history;
 #[cfg(feature = "native")]
 mod install;
+mod job;
 mod measure;
 mod media;
 #[cfg(any(feature = "mock", test))]
@@ -62,7 +63,10 @@ use browse::{At, Filter};
 use model::{Index, MAX_ROWS, Workspace};
 use reader::Pump;
 use rxui::{Context, FocusHandle, ScrollHandle, Task};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use verlet_core::{
     BindingId, Runtime, WatchOptions,
     tree::{ActionKey, NodeRef},
@@ -405,6 +409,8 @@ struct Desk {
     runtime: Arc<Runtime>,
     pump: Pump,
     opening: Option<Task>,
+    /// Sessions that did not end cleanly after this window left them.
+    departures: Arc<Mutex<Vec<(SessionId, String)>>>,
     setup: Option<hardware::Setup>,
     last_build: Option<hardware::build::Recipe>,
     error: Option<String>,
@@ -453,6 +459,7 @@ impl Desk {
             dashboard: workspace::Manager::default(),
             current: 0,
             opening: None,
+            departures: Arc::default(),
             setup: None,
             last_build: None,
             error: None,
@@ -468,6 +475,7 @@ impl Desk {
         if self.pump.pending() {
             self.refresh();
         }
+        self.report_departures();
         self.follow_links(cx);
         #[cfg(feature = "native")]
         self.inspect_requests();
@@ -581,9 +589,10 @@ impl Desk {
         let token = tab.work.charts.document.token.clone();
         tab.reading = None;
         tab.error = None;
-        tab.read_task = Some(cx.spawn_blocking(
-            move || {
-                session.read_selected(&id, &path).map(|r| {
+        tab.read_task = Some(job::request(
+            cx,
+            async move {
+                session.read_selected(&id, &path).await.map(|r| {
                     format!(
                         "{}  ·  {} µs",
                         descriptor.display_value(&r.value),
@@ -677,7 +686,17 @@ impl Desk {
                 let Some(remote) = tab.work.session.remote() else {
                     return;
                 };
-                remote.disconnect()
+                let work = remote.leave();
+                let (failures, wake) = (self.departures.clone(), self.inspect_wake.clone());
+                job::Worker::start("verlet-detach", async move {
+                    if let Err(error) = work.await {
+                        failures.lock().unwrap().push((sid, error));
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    }
+                })
+                .map(drop)
             }
         };
         if result.is_ok() {
@@ -686,6 +705,17 @@ impl Desk {
             }
         }
         self.retire_tabs(sid, result);
+    }
+
+    fn report_departures(&mut self) {
+        for (sid, error) in std::mem::take(&mut *self.departures.lock().unwrap()) {
+            let mut tabs = self.tabs.iter_mut().filter(|t| t.work.id == sid).peekable();
+            if tabs.peek().is_none() {
+                self.error = Some(error);
+                continue;
+            }
+            tabs.for_each(|t| t.error = Some(error.clone()));
+        }
     }
 
     fn retire_tabs(&mut self, sid: SessionId, result: Result<(), String>) {

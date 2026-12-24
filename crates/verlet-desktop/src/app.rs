@@ -46,7 +46,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|s| s.into_string().ok())
             .ok_or("Expected --session SESSION")?
             .parse()?;
-        (None, Some(Session::join(id)?))
+        (None, Some(verlet_client::wait(Session::join(id))?))
     } else {
         (arg.map(std::path::PathBuf::from), None)
     };

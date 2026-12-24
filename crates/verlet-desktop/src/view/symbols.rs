@@ -62,11 +62,7 @@ impl Setup {
             button(format!("{label} {n}"))
                 .key(key)
                 .disabled(n == 0)
-                .on_click(cx.listener(move |app, _, _| {
-                    if app.apply_symbols(action) && matches!(action, Action::Plot(_)) {
-                        app.show_chart_page();
-                    }
-                }))
+                .on_click(cx.listener(move |app, _, cx| app.apply_symbols(action, cx)))
         };
         pane = pane.child(
             rxui::toolbar()

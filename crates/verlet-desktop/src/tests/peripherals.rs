@@ -59,7 +59,7 @@ fn session(service: Option<(&Client, Client)>, chip: &str, part: &str) -> crate:
         let attached = owner
             .attach(Attach::Sdk(swd, stm32), Access::User, true)
             .unwrap();
-        return Remote::open(desktop, attached.id, false).unwrap();
+        return verlet_client::wait(Remote::open(desktop, attached.id, false)).unwrap();
     }
     let layout = ProbeMemory::new(chip)
         .unwrap()
@@ -256,7 +256,7 @@ fn browsing_and_searching_resources_never_reads_the_target() {
     assert!(tab.selected.is_some() && tab.work.rows.is_empty());
     assert_eq!(calls.all(), [0; 3]);
     let speed = "motor.speed".parse().unwrap();
-    tab.work.session.read_selected(&speed, &[]).unwrap();
+    verlet_client::wait(tab.work.session.read_selected(&speed, &[])).unwrap();
     assert_eq!(calls.all(), [1, 0, 0]);
 }
 

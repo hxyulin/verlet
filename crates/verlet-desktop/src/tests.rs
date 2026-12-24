@@ -612,9 +612,7 @@ fn search_preserves_selectors_and_exact_counter_values() {
     assert!(gain.readable);
     assert_eq!(gain.routes, ["mock".parse::<BindingId>().unwrap()]);
     assert_eq!(
-        tab.work
-            .session
-            .read_selected(&gain.id, &gain.selection)
+        verlet_client::wait(tab.work.session.read_selected(&gain.id, &gain.selection))
             .unwrap()
             .value,
         Value::F32(2.)

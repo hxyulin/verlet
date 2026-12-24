@@ -82,7 +82,7 @@ impl Reader {
         };
         // Bound each turn, even if a producer keeps publishing during the drain.
         for _ in 0..64 {
-            let result = self.watch.recv_timeout(Duration::ZERO);
+            let result = self.watch.poll();
             if matches!(result, Ok(Receive::TimedOut)) {
                 break;
             }

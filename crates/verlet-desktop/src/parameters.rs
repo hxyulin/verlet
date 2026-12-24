@@ -3,10 +3,15 @@ mod editor;
 pub mod sets;
 #[cfg(test)]
 mod tests;
-use crate::{Desk, Session, SessionId, session::ParameterSnapshot};
+use crate::job::{self, Worker};
+use crate::{
+    Desk, Session, SessionId,
+    session::{ParameterSnapshot, VIEWER},
+};
 pub use editor::{Panel, Row};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     sync::{Arc, Mutex, Weak},
 };
 use verlet_client::CheckedWrite;
@@ -124,6 +129,9 @@ pub fn discover(session: &Session) -> Vec<Spec> {
             };
             if fields.is_empty() {
                 read_only = Some("Only scalars and flat records are supported".into());
+            }
+            if session.viewer() {
+                read_only = Some(VIEWER.into());
             }
             Some(Spec {
                 id: cap.id.clone(),
@@ -283,8 +291,8 @@ impl Endpoint {
         (self.session.id().unwrap(), spec.id.clone())
     }
 
-    fn read(&self, spec: &Spec) -> Result<ParameterResult, Error> {
-        let (snapshot, edit_id) = self.refresh(spec)?;
+    async fn read(&self, spec: &Spec) -> Result<ParameterResult, Error> {
+        let (snapshot, edit_id) = self.refresh(spec).await?;
         Ok(ParameterResult::Read {
             descriptor: spec.info.clone(),
             active: encode(snapshot.value()),
@@ -292,7 +300,7 @@ impl Endpoint {
         })
     }
 
-    fn refresh(&self, spec: &Spec) -> Result<(ParameterSnapshot, Option<EditId>), Error> {
+    async fn refresh(&self, spec: &Spec) -> Result<(ParameterSnapshot, Option<EditId>), Error> {
         if spec.info.fields.is_empty() {
             return Err(invalid("Unsupported parameter shape"));
         }
@@ -305,7 +313,7 @@ impl Endpoint {
             }
             state.busy = true;
         }
-        let result = self.session.read_parameter(&spec.id);
+        let result = self.session.read_parameter(&spec.id).await;
         let mut book = self.tuning.0.lock().unwrap();
         book.changed = true;
         let state = book.states.entry(key.clone()).or_default();
@@ -339,7 +347,7 @@ impl Endpoint {
         Ok((snapshot, edit_id))
     }
 
-    fn apply(
+    async fn apply(
         &self,
         spec: &Spec,
         edit_id: EditId,
@@ -352,16 +360,16 @@ impl Endpoint {
         } else {
             None
         };
-        self.apply_if(spec, edit_id, changes, local, || true)
+        self.apply_if(spec, edit_id, changes, local, || true).await
     }
 
-    fn apply_if(
+    async fn apply_if(
         &self,
         spec: &Spec,
         edit_id: EditId,
         changes: Vec<Change>,
         local: Option<(Baseline, Value)>,
-        proceed: impl FnOnce() -> bool,
+        proceed: impl FnOnce() -> bool + Send,
     ) -> Result<Attempt, Error> {
         let key = self.key(spec);
         let (base, next, mut attempt) = {
@@ -436,7 +444,8 @@ impl Endpoint {
                     book.permits.push(Arc::downgrade(p));
                 }
                 true
-            });
+            })
+            .await;
         let mut book = self.tuning.0.lock().unwrap();
         book.changed = true;
         let state = book.states.entry(key).or_default();
@@ -512,7 +521,7 @@ impl Endpoint {
         Ok(attempt)
     }
 
-    fn remote_request(
+    async fn remote_request(
         &self,
         share_id: ShareId,
         request: ParameterAction,
@@ -526,12 +535,15 @@ impl Endpoint {
                 .ok_or_else(|| invalid("Unknown parameter"))
         };
         let parameter = match request {
-            PreviewSet { set } => self.preview_set(share_id, *set, None, probe)?,
-            RestoreSet { attempt_id } => self.restore_set(
-                share_id,
-                attempt_id.ok_or_else(|| invalid("No captured baseline in this tab"))?,
-                probe,
-            )?,
+            PreviewSet { set } => self.preview_set(share_id, *set, None, probe).await?,
+            RestoreSet { attempt_id } => {
+                self.restore_set(
+                    share_id,
+                    attempt_id.ok_or_else(|| invalid("No captured baseline in this tab"))?,
+                    probe,
+                )
+                .await?
+            }
             ApplySet { plan_id, ids } => self.submit_set(share_id, plan_id, ids)?,
             SetStatus { attempt_id } => self.set_status(share_id, attempt_id, false)?,
             CancelSet { attempt_id } => self.set_status(share_id, attempt_id, true)?,
@@ -541,12 +553,12 @@ impl Endpoint {
                     .map(|s| s.info)
                     .collect(),
             },
-            Read { id } => self.read(&find(&id)?)?,
+            Read { id } => self.read(&find(&id)?).await?,
             Apply {
                 id,
                 edit_id,
                 changes,
-            } => ParameterResult::Status(self.apply(&find(&id)?, edit_id, changes, None)?),
+            } => ParameterResult::Status(self.apply(&find(&id)?, edit_id, changes, None).await?),
             Status { edit_id } => {
                 let mut book = self.tuning.0.lock().unwrap();
                 book.prune();
@@ -571,10 +583,18 @@ impl Endpoint {
     }
 }
 
+/// The book refuses new edits already. This also stops those that wait in the
+/// service, without holding up the window.
 fn revoke(permits: Vec<Weak<verlet_client::WritePermit>>) {
-    for permit in permits.into_iter().filter_map(|p| p.upgrade()) {
-        let _ = permit.revoke();
+    let permits: Vec<_> = permits.into_iter().filter_map(|p| p.upgrade()).collect();
+    if permits.is_empty() {
+        return;
     }
+    let _ = Worker::start("verlet-revoke", async move {
+        for permit in permits {
+            let _ = permit.revoke_async().await;
+        }
+    });
 }
 
 impl Desk {
@@ -620,7 +640,7 @@ impl Desk {
         view: ViewId,
         share: ShareId,
         request: ParameterAction,
-    ) -> Result<impl FnOnce() -> Result<ParameterReply, Error> + Send + 'static, Error> {
+    ) -> Result<impl Future<Output = Result<ParameterReply, Error>> + Send + use<>, Error> {
         self.sync_parameter_access();
         let tab = self
             .tabs
@@ -674,8 +694,8 @@ impl Desk {
             wake: self.inspect_wake.clone(),
         };
         let wake = self.inspect_wake.clone();
-        Ok(move || {
-            let result = endpoint.remote_request(share, request, probe);
+        Ok(async move {
+            let result = endpoint.remote_request(share, request, probe).await;
             if let Some(wake) = wake {
                 wake()
             }

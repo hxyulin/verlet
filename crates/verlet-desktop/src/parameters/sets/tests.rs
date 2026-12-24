@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use verlet_client::wait;
 use verlet_core::CallError;
 use verlet_core::{Capability, MockHandlers, MockTarget, ScalarType, SourceError};
 
@@ -163,7 +164,14 @@ fn capture_ignores_stored_limits_for_observations_but_checks_proposals_and_never
     let ids = ["tuning.drive.fl.sign".to_owned()];
     let proposals = Document::parse(&EXAMPLE.replace("value = \"-1\"", "value = \"-0\"")).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 0);
-    let snapshot = observe(&session, None, "Active".into(), &ids, Some(&proposals)).unwrap();
+    let snapshot = wait(observe(
+        &session,
+        None,
+        "Active".into(),
+        &ids,
+        Some(&proposals),
+    ))
+    .unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     assert_eq!(
         proposals.compare(Some(&snapshot))[2].decision,
@@ -172,13 +180,13 @@ fn capture_ignores_stored_limits_for_observations_but_checks_proposals_and_never
     assert!(snapshot.doc.source.as_ref().unwrap().build_id.is_none());
     let mut sets = Sets::default();
     sets.captured(snapshot);
-    let partial = observe(
+    let partial = wait(observe(
         &session,
         None,
         "New".into(),
         &["failed".into(), ids[0].clone()],
         None,
-    )
+    ))
     .unwrap();
     sets.captured(partial);
     assert_eq!(sets.current().unwrap().name, "Active");
@@ -285,13 +293,13 @@ fn a_disconnect_after_a_success_discards_the_whole_read() {
     }
     let session = Session::Local(target.open().unwrap());
     assert!(
-        observe(
+        wait(observe(
             &session,
             None,
             "capture".into(),
             &["a".into(), "b".into()],
             None
-        )
+        ))
         .is_err()
     );
 }
@@ -439,7 +447,14 @@ impl Bench {
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
         let session = &self.endpoint.session;
-        let active = observe(session, None, "current".into(), &ids, Some(&desired)).unwrap();
+        let active = wait(observe(
+            session,
+            None,
+            "current".into(),
+            &ids,
+            Some(&desired),
+        ))
+        .unwrap();
         Review::new(session, purpose, desired, active, report).unwrap()
     }
 
@@ -461,7 +476,7 @@ impl Bench {
     fn run(&self, review: Review) -> Report {
         let plan = review.plan(&self.endpoint.session).unwrap();
         let progress = plan.progress();
-        plan.run(&self.endpoint, &progress)
+        wait(plan.run(&self.endpoint, &progress))
     }
 }
 
@@ -583,7 +598,7 @@ fn cancel_before_dispatch_between_rows_or_on_tab_close() {
     let p = plan.progress();
     let stop = p.clone();
     b.endpoint.wake = Some(Arc::new(move || stop.cancel()));
-    assert_eq!(plan.run(&b.endpoint, &p).verified(), 0);
+    assert_eq!(wait(plan.run(&b.endpoint, &p)).verified(), 0);
     assert!(b.writes.lock().unwrap().is_empty());
 
     let plan = b.selected().plan(&b.endpoint.session).unwrap();
@@ -594,7 +609,7 @@ fn cancel_before_dispatch_between_rows_or_on_tab_close() {
             stop.cancel()
         }
     }));
-    let result = plan.run(&b.endpoint, &p);
+    let result = wait(plan.run(&b.endpoint, &p));
     assert_eq!(result.verified(), 1);
     assert_eq!(result.rows[1].outcome, Outcome::NotSent);
     let mut review = b.selected();
@@ -602,7 +617,7 @@ fn cancel_before_dispatch_between_rows_or_on_tab_close() {
     let plan = review.plan(&b.endpoint.session).unwrap();
     let p = plan.progress();
     drop(b.lifetime);
-    assert_eq!(plan.run(&b.endpoint, &p).verified(), 0);
+    assert_eq!(wait(plan.run(&b.endpoint, &p)).verified(), 0);
     assert_eq!(*b.writes.lock().unwrap(), [0]);
 }
 
@@ -701,7 +716,7 @@ fn shared(b: &mut Bench) -> (ShareId, EditId) {
     b.endpoint.tuning.0.lock().unwrap().allowed = Some(share);
     let desired = b.selected().desired;
     let ParameterResult::SetPreview(p) =
-        b.endpoint.preview_set(share, desired, None, None).unwrap()
+        wait(b.endpoint.preview_set(share, desired, None, None)).unwrap()
     else {
         panic!()
     };
@@ -756,7 +771,8 @@ fn remote_submission_is_exactly_once_and_restores_only_verified_rows() {
     );
     assert!(submit(&["m"]).is_err());
     assert_eq!(*b.writes.lock().unwrap(), [0, 1]);
-    let ParameterResult::SetPreview(p) = b.endpoint.restore_set(share, id, None).unwrap() else {
+    let ParameterResult::SetPreview(p) = wait(b.endpoint.restore_set(share, id, None)).unwrap()
+    else {
         panic!()
     };
     assert_eq!(p.rows.len(), 1);

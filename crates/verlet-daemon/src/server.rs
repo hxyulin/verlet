@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, Semaphore, mpsc};
+use verlet_client::{MAX_HANDLES, MAX_RESOURCES, MAX_WATCHES};
 use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
@@ -19,12 +20,7 @@ use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, co
 
 mod board;
 mod operations;
-pub(super) const MAX_RESOURCES: usize = 256;
 
-/// Catalog snapshots one connection may hold.
-pub(super) const MAX_HANDLES: usize = 64;
-/// Watches one connection may hold.
-pub(super) const MAX_WATCHES: usize = 64;
 /// Requests one connection may have in progress. The next one fails with `busy`.
 const MAX_ACTIVE: usize = 8;
 /// Replies waiting for the socket. A client that stops reading stops being read.
@@ -1153,7 +1149,7 @@ mod tests {
             state.sessions.get_mut(&id.number).unwrap().changing = held;
         };
         reserve(true);
-        let client = tokio::task::spawn_blocking(move || crate::Client::over(near).unwrap())
+        let client = tokio::task::spawn_blocking(move || crate::connect_over(near).unwrap())
             .await
             .unwrap();
         let detach = || {

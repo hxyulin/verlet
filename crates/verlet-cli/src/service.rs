@@ -93,13 +93,14 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
 }
 
 pub(super) fn connect_or_start() -> Result<Client, CliError> {
-    Ok(Client::connect_or_start(&Endpoint::from_env(), || {
-        verlet_daemon::launch_current("daemon")
-    })?)
+    Ok(verlet_daemon::connect_or_start(
+        &Endpoint::from_env(),
+        || verlet_daemon::launch_current("daemon"),
+    )?)
 }
 
 fn running() -> Result<Option<Client>, CliError> {
-    Ok(Client::connect(&Endpoint::from_env())?)
+    Ok(verlet_daemon::connect(&Endpoint::from_env())?)
 }
 
 pub(super) fn open(id: SessionId) -> Result<verlet_daemon::Session, CliError> {

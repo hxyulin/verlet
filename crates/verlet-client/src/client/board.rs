@@ -2,7 +2,7 @@
 //! [`verlet_core::probe::live::LiveBoard`].
 use super::operations::Resource;
 use super::{Error, Inner, Release, Session, pb, reply, request};
-use crate::operations::{IMAGE_PART, action_name};
+use crate::convert::{IMAGE_PART, action_name};
 use std::sync::Arc;
 use verlet_core::diagnostic::{Diagnostic, DiagnosticKind, ImageMatch, Trace};
 use verlet_core::probe::board::{

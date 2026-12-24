@@ -6,12 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Client types of the Verlet session protocol, also for WebAssembly"
+description = "Client of the Verlet session protocol, also for WebAssembly"
+
+[features]
+# Board tools, which plan flash images with the probe driver. Not for wasm32.
+probe-rs = ["verlet-core/probe-rs"]
 
 [dependencies]
 verlet-core = { workspace = true, features = ["can", "link"] }
 verlet-recording.workspace = true
-verlet-wire.workspace = true
+verlet-wire = { workspace = true, features = ["can"] }
+prost.workspace = true
+# Channels only. The crate needs no Tokio runtime.
+tokio = { version = "1", default-features = false, features = ["sync"] }
+web-time.workspace = true
 # Without v4, which needs a random source that wasm32-unknown-unknown lacks.
 uuid = "1"
 

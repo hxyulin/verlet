@@ -13,21 +13,19 @@ mod convert;
 mod frame;
 mod jobs;
 mod launch;
-mod operations;
 /// Raw protocol connections for a gateway.
 pub mod relay;
 mod server;
 
 pub use verlet_wire::session::{PROTOCOL, pb};
 
-pub use client::board::LiveBoard;
-pub use client::operations::{ParameterSnapshot, Trace, WriteJournal, WritePermit};
-pub use client::{Client, Observation, Session, Watch};
+pub use client::{connect, connect_or_start, connect_over};
 pub use launch::launch_current;
 pub use server::{Limits, Server, Stop, serve};
 pub use verlet_client::{
-    Access, Attach, Attached, CheckedWrite, Error, JournalEntry, Observations, RecordingJob,
-    RecordingState, SessionId, SessionStatus, SessionSummary, Swd, Token, Uuid,
+    Access, Attach, Attached, CheckedWrite, Client, Error, JournalEntry, LiveBoard, Observation,
+    Observations, ParameterSnapshot, RecordingJob, RecordingState, Session, SessionId,
+    SessionStatus, SessionSummary, Swd, Token, Trace, Uuid, Watch, WriteJournal, WritePermit,
 };
 
 /// Version of this build, reported in the handshake.

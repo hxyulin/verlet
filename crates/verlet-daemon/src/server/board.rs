@@ -4,7 +4,7 @@
 //! session can change the core or flash, and only with the user's consent.
 use super::operations::Resource;
 use super::{Conn, Error, pb, reply};
-use crate::operations::{ACTIONS, IMAGE_PART, action_name};
+use crate::convert::{ACTIONS, IMAGE_PART, action_name};
 use verlet_core::probe::board::{Action, AfterFlash, Board, Confirmed, FLASH_IMPACT, Sector};
 use verlet_core::probe::inspection::{Halt, RegisterWidth};
 use verlet_core::probe::live::{BoardChange, LiveBoard};

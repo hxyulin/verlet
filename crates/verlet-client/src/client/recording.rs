@@ -5,7 +5,7 @@ use verlet_recording::Request;
 use verlet_wire as wire;
 
 use super::Session;
-use crate::pb::{self, reply, request};
+use super::{pb, reply, request};
 use crate::{Error, RecordingJob, Uuid};
 
 impl Session {

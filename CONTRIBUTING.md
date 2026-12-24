@@ -41,8 +41,8 @@ stage any fixes that a hook makes.
 | [verlet-can](crates/verlet-can) | Virtual CAN bus, passive frame capture and TOML signal descriptions |
 | [verlet-chip](crates/verlet-chip) | Offline peripheral lookup and the generator for chip descriptions |
 | [verlet-recording](crates/verlet-recording) | MCAP capture and offline replay |
-| [verlet-client](crates/verlet-client) | Session types that need no transport: errors, IDs, attach requests, status and write outcomes, also for WebAssembly |
-| [verlet-daemon](crates/verlet-daemon) | The `verletd` service, its protocol and the client that shares a session between processes |
+| [verlet-client](crates/verlet-client) | The session client over any connection, with its message conversions, also for WebAssembly |
+| [verlet-daemon](crates/verlet-daemon) | The `verletd` service and the local socket of its client |
 | [verlet-ui](crates/verlet-ui) | Shared RXUI plots, chart layout and board, typed signal history, calculations, measurements and frequency analysis |
 | [verlet-desktop](crates/verlet-desktop) | Native window, live sessions, tuning and saved workspaces |
 | [verlet-web](crates/verlet-web) | Browser replay, WebGPU canvas and the live session client |

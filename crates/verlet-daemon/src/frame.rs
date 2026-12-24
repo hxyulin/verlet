@@ -12,6 +12,19 @@ pub async fn read<M: Message + Default>(
     stream: &mut (impl AsyncRead + Unpin),
     limit: usize,
 ) -> io::Result<Option<M>> {
+    let Some(bytes) = read_bytes(stream, limit).await? else {
+        return Ok(None);
+    };
+    M::decode(bytes.as_slice())
+        .map(Some)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+/// As [`read`], without decoding the message.
+pub async fn read_bytes(
+    stream: &mut (impl AsyncRead + Unpin),
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     let mut length = [0; 4];
     let n = stream.read(&mut length).await?;
     if n == 0 {
@@ -24,9 +37,7 @@ pub async fn read<M: Message + Default>(
     }
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes).await?;
-    M::decode(bytes.as_slice())
-        .map(Some)
-        .map_err(|_| io::ErrorKind::InvalidData.into())
+    Ok(Some(bytes))
 }
 
 pub async fn write(
@@ -43,6 +54,22 @@ pub async fn write(
     message
         .encode(&mut bytes)
         .expect("a vector grows to fit the message");
+    stream.write_all(&bytes).await?;
+    stream.flush().await
+}
+
+/// As [`write`], for an encoded message.
+pub async fn write_bytes(
+    stream: &mut (impl AsyncWrite + Unpin),
+    message: &[u8],
+    limit: usize,
+) -> io::Result<()> {
+    if message.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::with_capacity(message.len() + 4);
+    bytes.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(message);
     stream.write_all(&bytes).await?;
     stream.flush().await
 }

@@ -63,7 +63,7 @@ impl Host {
     }
 
     fn client(&self) -> Client {
-        Client::over(self.pipe()).unwrap()
+        verlet_daemon::connect_over(self.pipe()).unwrap()
     }
 }
 
@@ -758,7 +758,7 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
         assert!(attach.mock.is_none() && attach.swd.is_none() && attach.serial.is_none());
         missing.clone()
     });
-    let client = Client::over(stream).unwrap();
+    let client = verlet_daemon::connect_over(stream).unwrap();
     let raw = Attach::SerialConsole {
         target: "bench".parse().unwrap(),
         path: "/dev/ttyUSB0".into(),
@@ -777,7 +777,7 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
         assert!(attach.mock.is_none() && attach.swd.is_none() && attach.serial.is_none());
         missing.clone()
     });
-    let client = Client::over(stream).unwrap();
+    let client = verlet_daemon::connect_over(stream).unwrap();
     let profile = Attach::MockProfile("[target]\nid = \"a\"".into());
     let refused = client.attach(profile, Access::User, false).unwrap_err();
     assert_eq!(refused.code(), "unsupported_target");
@@ -790,7 +790,7 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
         assert_eq!((&attach.mock, &attach.swd), (&None, &None));
         no_target.clone()
     });
-    let client = Client::over(stream).unwrap();
+    let client = verlet_daemon::connect_over(stream).unwrap();
     let refused = client
         .attach(serial("/dev/ttyUSB0", BAUD), Access::User, false)
         .unwrap_err();
@@ -815,7 +815,7 @@ fn an_older_daemon_cannot_take_a_serial_attachment_for_another_transport() {
             }),
         })
     });
-    let client = Client::over(stream).unwrap();
+    let client = verlet_daemon::connect_over(stream).unwrap();
     let refused = client.attach(serial("/dev/ttyUSB0", BAUD), Access::User, false);
     assert_eq!(code(refused), "unsupported_target");
     drop(client);

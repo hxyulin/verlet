@@ -1,7 +1,7 @@
 //! Connection-scoped resources and operation dispatch. Never hold the connection
 //! mutex across target I/O, including the fresh read of a checked write.
 use super::{Conn, Error, MAX_RESOURCES, pb, reply};
-use crate::operations::signature;
+use crate::convert::signature;
 use std::sync::{Arc, Mutex};
 use verlet_core::{
     CapabilityId, CheckedWrite, Descriptor, Operation, ParameterSnapshot, Session, Value,

@@ -162,7 +162,7 @@ impl Jobs {
                 "recording requires an absolute path up to 4096 bytes",
             ));
         }
-        if !(1..=super::server::MAX_WATCHES).contains(&request.streams.len()) {
+        if !(1..=verlet_client::MAX_WATCHES).contains(&request.streams.len()) {
             return Err(Error::invalid("recording requires 1 to 64 streams"));
         }
         let count = request

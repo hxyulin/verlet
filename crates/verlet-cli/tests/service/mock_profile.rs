@@ -84,7 +84,7 @@ fn a_profile_serves_the_in_process_commands_without_a_service() {
     assert!(chip["instance"].get("metrics").is_none());
 
     let endpoint = verlet_daemon::Endpoint::named(&*service.endpoint);
-    assert!(verlet_daemon::Client::connect(&endpoint).unwrap().is_none());
+    assert!(verlet_daemon::connect(&endpoint).unwrap().is_none());
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn a_bad_profile_stops_before_the_service_starts() {
         "invalid_arguments",
     );
     let endpoint = verlet_daemon::Endpoint::named(&*service.endpoint);
-    assert!(verlet_daemon::Client::connect(&endpoint).unwrap().is_none());
+    assert!(verlet_daemon::connect(&endpoint).unwrap().is_none());
 }
 
 #[test]

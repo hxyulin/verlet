@@ -64,7 +64,7 @@ impl Host {
     }
 
     fn client(&self) -> Client {
-        Client::over(self.pipe(64 * 1024)).unwrap()
+        verlet_daemon::connect_over(self.pipe(64 * 1024)).unwrap()
     }
 }
 
@@ -581,7 +581,7 @@ fn both_sides_refuse_another_protocol_version_and_name_the_daemon() {
                 send(&mut far, &welcome).await;
             });
     });
-    let error = Client::over(near).unwrap_err();
+    let error = verlet_daemon::connect_over(near).unwrap_err();
     newer.join().unwrap();
     assert_eq!(error.code(), "version_mismatch");
     for part in ["9.9.9", "verlet.session.v9", PROTOCOL] {
@@ -803,7 +803,7 @@ fn daemon(endpoint: &Endpoint, idle: Duration, stop: &Stop) -> thread::JoinHandl
 fn connect(endpoint: &Endpoint) -> Client {
     let start = Instant::now();
     loop {
-        if let Some(client) = Client::connect(endpoint).unwrap() {
+        if let Some(client) = verlet_daemon::connect(endpoint).unwrap() {
             return client;
         }
         assert!(start.elapsed() < WAIT, "the daemon did not listen");
@@ -814,7 +814,7 @@ fn connect(endpoint: &Endpoint) -> Client {
 #[test]
 fn the_local_endpoint_admits_one_daemon_that_exits_when_idle() {
     let endpoint = endpoint();
-    assert!(Client::connect(&endpoint).unwrap().is_none());
+    assert!(verlet_daemon::connect(&endpoint).unwrap().is_none());
     let stop = Stop::default();
     let idle = Duration::from_millis(300);
     let first = daemon(&endpoint, idle, &stop);
@@ -824,7 +824,8 @@ fn the_local_endpoint_admits_one_daemon_that_exits_when_idle() {
     // A second starter loses and leaves the first one serving.
     let second = daemon(&endpoint, idle, &stop).join().unwrap();
     assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
-    let again = Client::connect_or_start(&endpoint, || panic!("a daemon is listening")).unwrap();
+    let again =
+        verlet_daemon::connect_or_start(&endpoint, || panic!("a daemon is listening")).unwrap();
     assert_eq!(again.instance(), client.instance());
 
     // A kept session holds the daemon open with no connection.
@@ -842,7 +843,7 @@ fn the_local_endpoint_admits_one_daemon_that_exits_when_idle() {
     drop((watch, session, client));
 
     first.join().unwrap().unwrap();
-    assert!(Client::connect(&endpoint).unwrap().is_none());
+    assert!(verlet_daemon::connect(&endpoint).unwrap().is_none());
 }
 
 #[test]
@@ -850,7 +851,7 @@ fn a_client_starts_the_daemon_on_demand_and_a_stop_request_ends_it() {
     let endpoint = endpoint();
     let stop = Stop::default();
     let mut started = None;
-    let client = Client::connect_or_start(&endpoint, || {
+    let client = verlet_daemon::connect_or_start(&endpoint, || {
         started = Some(daemon(&endpoint, Duration::from_secs(60), &stop));
         Ok(())
     })
@@ -873,9 +874,9 @@ fn a_client_starts_the_daemon_on_demand_and_a_stop_request_ends_it() {
     };
     assert_eq!(code(end), "disconnected");
     assert_eq!(code(client.sessions()), "disconnected");
-    assert!(Client::connect(&endpoint).unwrap().is_none());
+    assert!(verlet_daemon::connect(&endpoint).unwrap().is_none());
 
-    let failed = Client::connect_or_start(&endpoint, || Err(io::ErrorKind::NotFound.into()));
+    let failed = verlet_daemon::connect_or_start(&endpoint, || Err(io::ErrorKind::NotFound.into()));
     assert_eq!(code(failed), "daemon_unavailable");
 }
 

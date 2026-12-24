@@ -19,8 +19,8 @@ pub(crate) fn with_probe_ram(words: Vec<(u64, u32)>, test: impl FnOnce(Client, C
         let stop = stop.clone();
         std::thread::spawn(move || server.run(&endpoint, &stop).unwrap())
     };
-    let cli = Client::connect_or_start(&endpoint, || Ok(())).unwrap();
-    let desktop = Client::connect(&endpoint).unwrap().unwrap();
+    let cli = verlet_daemon::connect_or_start(&endpoint, || Ok(())).unwrap();
+    let desktop = verlet_daemon::connect(&endpoint).unwrap().unwrap();
     test(cli, desktop);
     stop.request();
     worker.join().unwrap();

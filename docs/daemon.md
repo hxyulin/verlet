@@ -302,12 +302,14 @@ message at most 4 MiB.
 generated types and the conversions for targets, catalogs, readings, watch
 events and journal entries. It depends on `verlet-core` and `prost` only
 and builds for `wasm32-unknown-unknown`. `verlet_daemon::pb` and
-`verlet_recording::wire` re-export it. The probe layout conversions stay in
-`verlet-daemon`.
+`verlet_recording::wire` re-export it. Conversions that need the probe
+driver stay in `verlet-daemon`.
 
-[`verlet-client`](../crates/verlet-client/src/lib.rs) holds the client types
-that need no transport, such as `Attach`, `SessionStatus` and `Error`. It also
-builds for `wasm32-unknown-unknown`, and `verlet-daemon` re-exports it.
+[`verlet-client`](../crates/verlet-client/src/lib.rs) holds the client: calls,
+watches, write permits and the message conversions. It opens no socket. The
+owner of the byte stream drives its `Link`, so it also builds for
+`wasm32-unknown-unknown`. `verlet-daemon` connects it to the local endpoint
+with `connect` and re-exports its types.
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |

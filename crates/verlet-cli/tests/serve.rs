@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
 use verlet_daemon::pb::{self, reply, request};
-use verlet_daemon::{Client, Endpoint, PROTOCOL};
+use verlet_daemon::{Endpoint, PROTOCOL};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 const WAIT: Duration = Duration::from_secs(10);
@@ -96,7 +96,7 @@ impl Service {
     /// Whether a service listens on this endpoint.
     fn running(&self) -> bool {
         matches!(
-            Client::connect(&Endpoint::named(&*self.endpoint)),
+            verlet_daemon::connect(&Endpoint::named(&*self.endpoint)),
             Ok(Some(_))
         )
     }

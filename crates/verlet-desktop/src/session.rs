@@ -184,7 +184,7 @@ impl From<core::Session> for Session {
 }
 
 fn running() -> Result<Option<service::Client>, String> {
-    service::Client::connect(&service::Endpoint::from_env()).map_err(|e| e.to_string())
+    service::connect(&service::Endpoint::from_env()).map_err(|e| e.to_string())
 }
 
 impl Session {

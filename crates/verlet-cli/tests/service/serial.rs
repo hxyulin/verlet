@@ -40,7 +40,7 @@ fn profiled_board() -> (board::Board, &'static Profiler<1, 4>) {
 
 #[test]
 fn session_map_tracks_another_clients_trace_without_consuming_events() {
-    use verlet_daemon::{Client, Endpoint};
+    use verlet_daemon::Endpoint;
 
     let (board, _) = profiled_board();
     let service = Service::started(&[]);
@@ -68,7 +68,7 @@ fn session_map_tracks_another_clients_trace_without_consuming_events() {
     assert_eq!(cli()["status"], "unknown");
     assert_eq!(agent()["status"], "unknown");
 
-    let client = Client::connect(&Endpoint::named(&service.endpoint))
+    let client = verlet_daemon::connect(&Endpoint::named(&service.endpoint))
         .unwrap()
         .unwrap();
     let session = client.open(id.parse().unwrap()).unwrap();

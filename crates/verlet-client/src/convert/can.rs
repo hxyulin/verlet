@@ -3,7 +3,8 @@
 use verlet_core::can::{Batch, Observer, Observers, Problem, ProblemKind, Stats};
 
 use super::{identity, parse_identity};
-use crate::{Error, pb};
+use crate::Error;
+use verlet_wire::session::pb;
 
 pub fn observers(can: &Observers) -> pb::CanObservers {
     pb::CanObservers {

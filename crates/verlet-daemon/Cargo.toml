@@ -22,7 +22,7 @@ mock = ["verlet-core/mock"]
 
 [dependencies]
 verlet-core = { workspace = true, features = ["probe-rs-batch", "elf", "serial"] }
-verlet-client.workspace = true
+verlet-client = { workspace = true, features = ["probe-rs"] }
 verlet-inspect = { workspace = true, features = ["ipc"] }
 verlet-recording.workspace = true
 verlet-wire = { workspace = true, features = ["can"] }

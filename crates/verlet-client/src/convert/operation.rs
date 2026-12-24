@@ -3,7 +3,7 @@ use crate::Error;
 use verlet_core::probe::board::Action;
 use verlet_core::{Capability, CapabilityId, Operation, Signature};
 
-pub(crate) fn signature<'a>(
+pub fn signature<'a>(
     mut catalog: impl Iterator<Item = &'a Capability>,
     id: &CapabilityId,
     operation: Operation,
@@ -16,9 +16,9 @@ pub(crate) fn signature<'a>(
 }
 
 /// Bytes of a flash image in one request.
-pub(crate) const IMAGE_PART: usize = 512 * 1024;
+pub const IMAGE_PART: usize = 512 * 1024;
 
-pub(crate) fn action_name(action: Action) -> &'static str {
+pub fn action_name(action: Action) -> &'static str {
     match action {
         Action::Reset => "reset",
         Action::ResetAndHalt => "reset_halt",
@@ -26,4 +26,4 @@ pub(crate) fn action_name(action: Action) -> &'static str {
     }
 }
 
-pub(crate) const ACTIONS: [Action; 3] = [Action::Reset, Action::ResetAndHalt, Action::Run];
+pub const ACTIONS: [Action; 3] = [Action::Reset, Action::ResetAndHalt, Action::Run];

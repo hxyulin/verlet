@@ -90,7 +90,7 @@ fn serial_options_are_checked_before_the_service_starts() {
         service.error(&[args, &["--jsonl"]].concat(), 2, "invalid_arguments");
     }
     assert!(
-        verlet_daemon::Client::connect(&verlet_daemon::Endpoint::named(&*service.endpoint))
+        verlet_daemon::connect(&verlet_daemon::Endpoint::named(&*service.endpoint))
             .unwrap()
             .is_none()
     );
@@ -215,7 +215,7 @@ impl Service {
     fn wait_for_start(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         let endpoint = verlet_daemon::Endpoint::named(&*self.endpoint);
-        while !matches!(verlet_daemon::Client::connect(&endpoint), Ok(Some(_))) {
+        while !matches!(verlet_daemon::connect(&endpoint), Ok(Some(_))) {
             assert!(Instant::now() < deadline, "the service did not start");
             sleep(Duration::from_millis(20));
         }
@@ -1654,10 +1654,7 @@ fn mcp_session_tools_report_a_session_the_service_does_not_hold() {
         mcp.fails(tool, arguments, "unknown_session");
     }
     let endpoint = verlet_daemon::Endpoint::named(&*idle.endpoint);
-    assert!(matches!(
-        verlet_daemon::Client::connect(&endpoint),
-        Ok(None)
-    ));
+    assert!(matches!(verlet_daemon::connect(&endpoint), Ok(None)));
     mcp.close();
 
     // A running service does not know an ID of another instance.

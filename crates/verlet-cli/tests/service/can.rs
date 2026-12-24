@@ -1,7 +1,7 @@
 //! Attaching an ELF makes its CAN observers readable through the service.
 
 use super::*;
-use verlet_daemon::{Client, Endpoint, Limits, Server, SessionId, Stop};
+use verlet_daemon::{Endpoint, Limits, Server, SessionId, Stop};
 
 const ELF: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -56,7 +56,7 @@ fn an_attached_image_brings_its_can_observers() {
     let path = dir.path().join("bare.elf");
     std::fs::write(&path, bare).unwrap();
 
-    let client = Client::connect(&endpoint).unwrap().unwrap();
+    let client = verlet_daemon::connect(&endpoint).unwrap().unwrap();
     for (elf, probe, signals) in [
         (ELF, "1209:4853:can-sdk", true),
         (path.to_str().unwrap(), "1209:4853:can-only", false),

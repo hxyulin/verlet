@@ -5438,10 +5438,13 @@ dependencies = [
 name = "verlet-client"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "prost",
+ "tokio",
  "uuid",
  "verlet-core",
  "verlet-recording",
  "verlet-wire",
+ "web-time",
 ]
 
 [[package]]

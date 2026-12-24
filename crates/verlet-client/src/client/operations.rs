@@ -1,11 +1,11 @@
 //! Typed calls over an open catalog. All mutations are sent at most once.
 use super::{Client, Error, Inner, Release, Session, pb, reply, request};
-use crate::operations::signature;
+use crate::convert::signature;
 use crate::{CheckedWrite, JournalEntry};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use verlet_core::{CapabilityId, Descriptor, Operation, Value, probe::FirmwareIdentity};
 use verlet_wire as wire;
+use web_time::{Duration, Instant};
 
 pub(super) struct Resource {
     id: u64,
@@ -14,6 +14,7 @@ pub(super) struct Resource {
 }
 
 impl Resource {
+    #[cfg(feature = "probe-rs")]
     pub(super) fn id(&self) -> u64 {
         self.id
     }

@@ -814,7 +814,7 @@ impl Request {
 }
 
 fn service_client() -> Result<verlet_daemon::Client, String> {
-    verlet_daemon::Client::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
+    verlet_daemon::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
         verlet_daemon::launch_current("--daemon")
     })
     .map_err(|e| e.to_string())

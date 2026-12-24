@@ -1,15 +1,27 @@
 //! The client side of `verlet.session.v1`, without a transport.
 //!
-//! These are the types that a workbench names whether it reaches a session
-//! through a socket, a webview message or a browser worker. The crate builds
-//! for `wasm32-unknown-unknown` and needs no sockets, threads or probe driver.
+//! A workbench uses the same [`Client`] whether it reaches a session through a
+//! socket, a webview message or a browser worker. The owner of the byte stream
+//! sends [`hello`], passes the answer to [`connect`] and then drives the
+//! [`Link`]. The crate builds for `wasm32-unknown-unknown`, opens no sockets and
+//! starts no threads.
 
+mod client;
+/// Conversions between core types and session messages, for both ends.
+pub mod convert;
 mod error;
 mod outcome;
 mod session;
 
 use std::{fmt, str::FromStr};
 
+#[cfg(feature = "probe-rs")]
+pub use client::board::LiveBoard;
+pub use client::operations::{ParameterSnapshot, Trace, WriteJournal, WritePermit};
+pub use client::{
+    Client, Incoming, Link, MAX_HANDLES, MAX_RESOURCES, MAX_WATCHES, Observation, Outgoing,
+    Session, Watch, connect, hello,
+};
 pub use error::Error;
 pub use outcome::{CheckedWrite, JournalEntry, RecordingJob, RecordingState};
 pub use session::{Attach, Attached, Observations, SessionStatus, SessionSummary, Swd};

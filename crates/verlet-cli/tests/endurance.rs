@@ -401,7 +401,7 @@ fn options(rate_hz: u32) -> WatchOptions {
 }
 
 fn connect(endpoint: &Endpoint) -> Outcome<Client> {
-    Ok(Client::connect(endpoint)?.ok_or("no daemon is listening")?)
+    Ok(verlet_daemon::connect(endpoint)?.ok_or("no daemon is listening")?)
 }
 
 fn verlet(endpoint: &str) -> Command {
@@ -423,7 +423,7 @@ fn launch(endpoint: &str) -> Outcome<Child> {
 fn wait_for_start(endpoint: &Endpoint) -> Outcome<Client> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(client) = Client::connect(endpoint)? {
+        if let Some(client) = verlet_daemon::connect(endpoint)? {
             return Ok(client);
         }
         if Instant::now() > deadline {

@@ -7,12 +7,51 @@ const CHIP: &str = "STM32H723VG";
 const RAM: u64 = 0x2400_0000;
 
 fn selector(serial: &str) -> ProbeSelector {
-    ProbeSelector(DebugProbeSelector {
+    ProbeSelector {
         vendor_id: 0,
         product_id: 0,
         serial_number: Some(serial.into()),
         interface: None,
-    })
+    }
+}
+
+// Older builds name the shared probe lock with the driver's spelling.
+#[test]
+fn a_selector_reads_and_prints_like_the_driver() {
+    for text in [
+        "1366:0101",
+        "1366:0101:",
+        "1366:0101:  ",
+        "1366:0101:000A",
+        "0d28:0204-3:ab:cd-ef",
+        "D28:204-",
+        "d28:204-:x",
+        "+1:2",
+        "1:2-+3",
+        "1:2-256",
+        "1:2--1",
+        "1:2-3-4",
+        "10000:1",
+        "1:10000",
+        "-1:2",
+        " 1:2",
+        "0x1:2",
+        "g:1",
+        "1:",
+        ":1",
+        "1",
+        "",
+    ] {
+        let ours = text.parse::<ProbeSelector>().ok();
+        let driver = text.parse::<DebugProbeSelector>().ok();
+        assert_eq!(
+            ours.as_ref().map(ToString::to_string),
+            driver.as_ref().map(ToString::to_string),
+            "{text:?}"
+        );
+        assert_eq!(ours.as_ref().map(ProbeSelector::driver), driver, "{text:?}");
+        assert_eq!(ours, driver.map(ProbeSelector::from), "{text:?}");
+    }
 }
 
 fn signal(address: u64) -> F32Signal {

@@ -391,17 +391,25 @@ impl Session {
     }
 }
 
-/// A probe interface found during enumeration. This identifies no particular board.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeSelector(DebugProbeSelector);
+impl From<DebugProbeSelector> for ProbeSelector {
+    fn from(selector: DebugProbeSelector) -> Self {
+        Self {
+            vendor_id: selector.vendor_id,
+            product_id: selector.product_id,
+            interface: selector.interface,
+            serial_number: selector.serial_number,
+        }
+    }
+}
 
 impl ProbeSelector {
-    /// The adapter serial number, when the probe reports one.
-    pub fn serial_number(&self) -> Option<&str> {
-        self.0
-            .serial_number
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
+    fn driver(&self) -> DebugProbeSelector {
+        DebugProbeSelector {
+            vendor_id: self.vendor_id,
+            product_id: self.product_id,
+            interface: self.interface,
+            serial_number: self.serial_number.clone(),
+        }
     }
 
     /// Enumerate probes without attaching to a target.
@@ -409,7 +417,7 @@ impl ProbeSelector {
         Lister::new()
             .list_all()
             .into_iter()
-            .map(|info| Self(info.into()))
+            .map(|info| Self::from(DebugProbeSelector::from(info)))
             .collect()
     }
 
@@ -417,33 +425,18 @@ impl ProbeSelector {
     fn open(&self) -> Result<Probe, Error> {
         link::exclude_processes(self)?;
         let probes = Lister::new().list_all();
-        let mut matches = probes.iter().filter(|info| self.0.matches_probe(info));
+        let selector = self.driver();
+        let mut matches = probes.iter().filter(|info| selector.matches_probe(info));
         let info = matches
             .next()
             .ok_or(Error::Source(SourceError::Disconnected))?;
         if matches.next().is_some() {
             return Err(failed("ambiguous probe selector"));
         }
-        if self.0 != DebugProbeSelector::from(info) {
+        if selector != DebugProbeSelector::from(info) {
             return Err(failed("probe identity changed since enumeration"));
         }
         info.open().map_err(failed)
-    }
-}
-
-impl std::str::FromStr for ProbeSelector {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self, Error> {
-        text.parse()
-            .map(Self)
-            .map_err(|_| Error::InvalidMetadata("probe selector"))
-    }
-}
-
-impl std::fmt::Display for ProbeSelector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
     }
 }
 

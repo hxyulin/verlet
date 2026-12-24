@@ -7,10 +7,69 @@ use std::num::NonZeroU32;
 use std::time::Instant;
 
 pub use crate::Identity;
-use crate::{Capability, CapabilityId, MemoryRead, MemoryType, Unit};
+use crate::{Capability, CapabilityId, Error, MemoryRead, MemoryType, Unit};
 
 pub mod board;
 pub mod inspection;
+
+/// A probe interface found during enumeration. This identifies no particular board.
+///
+/// The text form is `VID:PID[-INTERFACE][:SERIAL]`, as in probe-rs. It also
+/// names the lock that keeps two processes off one probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeSelector {
+    pub(crate) vendor_id: u16,
+    pub(crate) product_id: u16,
+    pub(crate) interface: Option<u8>,
+    pub(crate) serial_number: Option<String>,
+}
+
+impl ProbeSelector {
+    /// The adapter serial number, when the probe reports one.
+    pub fn serial_number(&self) -> Option<&str> {
+        self.serial_number
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+
+impl std::str::FromStr for ProbeSelector {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Error> {
+        let parse = || {
+            // A serial number can contain colons.
+            let mut parts = text.splitn(3, ':');
+            let vendor = parts.next()?;
+            let product = parts.next()?;
+            let (product, interface) = match product.split_once('-') {
+                Some((product, "")) => (product, None),
+                Some((product, interface)) => (product, Some(interface.parse().ok()?)),
+                None => (product, None),
+            };
+            Some(Self {
+                vendor_id: u16::from_str_radix(vendor, 16).ok()?,
+                product_id: u16::from_str_radix(product, 16).ok()?,
+                interface,
+                serial_number: parts.next().map(Into::into),
+            })
+        };
+        parse().ok_or(Error::InvalidMetadata("probe selector"))
+    }
+}
+
+impl std::fmt::Display for ProbeSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04x}:{:04x}", self.vendor_id, self.product_id)?;
+        if let Some(interface) = self.interface {
+            write!(f, "-{interface}")?;
+        }
+        if let Some(serial) = &self.serial_number {
+            write!(f, ":{serial}")?;
+        }
+        Ok(())
+    }
+}
 
 /// How to establish access to the same RAM. There is no fallback between modes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

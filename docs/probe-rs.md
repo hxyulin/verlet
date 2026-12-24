@@ -34,14 +34,14 @@ The driver depends on how you install the CLI, desktop or daemon.
 
 | Installation | probe-rs driver |
 | --- | --- |
-| GitHub release ZIP or `cargo binstall` using that ZIP | Patched 0.32.0 |
+| GitHub release download or `cargo binstall` using the host ZIP | Patched 0.32.0 |
 | Build from a Verlet Git checkout or the command below | Patched 0.32.0 |
 | `cargo install` from crates.io or a crates.io library dependency | Upstream 0.32.0, even with all features enabled |
 
 To compile the patched CLI yourself, use the package name from the release tag.
 
 ```sh
-cargo install --git https://github.com/hxyulin/verlet --tag v0.1.0-alpha --locked --features mock verlet-cli
+cargo install --git https://github.com/hxyulin/verlet --tag v0.1.0-alpha.2 --locked --features mock verlet-cli
 ```
 
 The [patch](https://github.com/hxyulin/probe-rs/compare/48f5e4d53c690a1d40c2454033c6f785b4f4f95c...7f433c5e7b06a7d3718a56bb7fc690bafc5405d3)

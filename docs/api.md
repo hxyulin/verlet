@@ -10,7 +10,7 @@ features for library use. The complete client API lives in `verlet::core`.
 
 ```toml
 [dependencies]
-verlet = { version = "=0.1.0-alpha", default-features = false, features = ["mock"] }
+verlet = { version = "=0.1.0-alpha.2", default-features = false, features = ["mock"] }
 ```
 
 ```rust
@@ -31,7 +31,7 @@ In a separate firmware project, use the SDK with its default features.
 
 ```toml
 [dependencies]
-verlet-firmware = "=0.1.0-alpha"
+verlet-firmware = "=0.1.0-alpha.2"
 ```
 
 For the difference between source and prebuilt transfers, see the
@@ -44,8 +44,8 @@ builds without the host dependencies. The repository pins a newer toolchain
 for development. Core always provides `MockTarget` for deterministic tests.
 The `mock` feature adds the demo fixtures and simulated probe attachment.
 
-The [serial runtime](guide.md#connect-over-serial) requires a checkout
-newer than `0.1.0-alpha` on both ends. Enable `serial` on `verlet` or
+The [serial runtime](guide.md#connect-over-serial) requires
+`0.1.0-alpha.2` or newer on both ends. Enable `serial` on `verlet` or
 `verlet-core` for `Runtime::attach_serial`. Use `link` alone for a custom
 byte pipe. The [Embassy adapter](../crates/verlet-embassy/README.md)
 runs on the board.

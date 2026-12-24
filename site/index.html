@@ -56,8 +56,8 @@
     .watch { display: inline-flex; align-items: center; gap: 9px; margin-top: 22px; font-size: 14px; }
     .watch::before, .play::before { content: ""; border: 6px solid transparent; border-left: 10px solid var(--trace); border-right: 0; }
     .watch span, .chapters span, .tour-link { color: var(--muted); font: 12px var(--mono); }
-    .tour { padding: clamp(32px, 5vw, 68px) 0; border-top: 1px solid var(--line); }
-    .tour h2 { font-size: clamp(28px, 3vw, 40px); font-weight: 580; letter-spacing: -.035em; margin: 0 0 24px; line-height: 1.15; }
+    section { padding: clamp(32px, 5vw, 68px) 0; border-top: 1px solid var(--line); }
+    h2 { font-size: clamp(28px, 3vw, 40px); font-weight: 580; letter-spacing: -.035em; margin: 0 0 24px; line-height: 1.15; }
     .tour-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(248px, 25%, 300px); gap: 3.5%; }
     .player { position: relative; background: #0b0b0c; border: 1px solid var(--line); border-radius: 10px; }
     video { display: block; width: 100%; aspect-ratio: 16/9; border-radius: inherit; }
@@ -77,6 +77,29 @@
     .chapters button:hover { background: #ffffff0a; color: var(--ink); }
     .chapters [aria-current] { background: #7fe8c210; color: var(--trace); }
     .chapters [aria-current] span { color: inherit; }
+    .install-title, .package, .command { display: flex; align-items: center; gap: 12px; }
+    .install-title { margin-bottom: 28px; flex-wrap: wrap; }
+    .install-title h2 { margin: 0; }
+    .install-title a { color: var(--trace); font: 13px var(--mono); }
+    .install-grid { display: grid; grid-template-columns: 1.12fr 1fr; gap: 6%; }
+    .install-grid > :first-child { container-type: inline-size; }
+    .package { flex-wrap: wrap; padding-block: 16px; gap: 8px 16px; }
+    .package:first-child { padding-top: 0; }
+    .package + .package { border-top: 1px solid var(--line); }
+    .package div { margin-right: auto; }
+    .install-grid h3 { font-size: 17px; font-weight: 560; margin: 0; letter-spacing: -.02em; }
+    .install-grid p { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+    .install-grid a { color: var(--trace); }
+    #install a:hover { text-decoration: underline; }
+    .package a { display: inline-flex; gap: 5px; align-items: center; min-height: 36px; font-size: 14px; white-space: nowrap; }
+    .package a::after { content: "↓" / ""; }
+    .command { background: #09090a; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px 8px 16px; margin: 18px 0; }
+    .command code { font: 13px/1.7 var(--mono); user-select: all; text-wrap: balance; }
+    .command code span { white-space: nowrap; }
+    .command button { margin-left: auto; min-width: 80px; background: #222326; color: var(--ink); border: 1px solid #404145;
+      font: 13px system-ui, sans-serif; border-radius: 5px; padding: 8px 12px; cursor: pointer; }
+    .command button:hover { border-color: var(--trace); }
+    .install-grid .setup { margin-top: 20px; }
     .resources { display: grid; grid-template-columns: repeat(3, 1fr); border-block: 1px solid var(--line); padding: 32px 0; }
     .resources a { flex-direction: column; align-items: start; padding: 0 clamp(18px, 3vw, 44px); }
     .resources a:first-child { padding-left: 0; }
@@ -86,6 +109,12 @@
     .resources strong::after { content: " →"; font-size: 14px; color: var(--muted); }
     .resources p { margin: 7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.65; }
     footer { padding: 26px 0; font-size: 12px; }
+    @container (max-width: 510px) {
+      .package div { width: 100%; }
+    }
+    @media (max-width: 1000px) {
+      .actions a { padding: 11px 13px; font-size: 14px; }
+    }
     @media (max-width: 890px) {
       body { max-width: 680px; }
       header { height: 72px; }
@@ -93,19 +122,26 @@
       h1 { font-size: clamp(44px, 9vw, 64px); }
       .intro p { max-width: 48ch; }
       .tour-grid { grid-template-columns: 1fr; gap: 18px; }
+      .install-grid { grid-template-columns: 1fr; gap: 36px; }
       .chapters { grid-template-columns: 1fr 1fr; }
       .chapters button { min-height: 44px; padding: 0 6px; gap: 9px; }
       .resources { grid-template-columns: 1fr; gap: 24px; }
       .resources a, .resources a + a { border: none; padding: 0; }
     }
     @media (max-width: 470px) {
+      nav { gap: 12px; font-size: 13px; }
+      .brand { gap: 6px; font-size: 20px; }
+      .brand img { width: 26px; height: 26px; }
+      .command { padding-left: 10px; gap: 8px; }
       .chapters { grid-template-columns: 1fr; }
       .chapters button { padding: 0 12px; gap: 16px; }
-      .actions a { padding: 11px 13px; font-size: 14px; }
       .key, figcaption { font-size: 11px; gap: 9px; }
       .key span::before { width: 12px; margin-right: 4px; }
       .plot { font-size: 16px; }
       footer { font-size: 11px; }
+    }
+    @media (max-width: 355px) {
+      .actions a { width: 100%; text-align: center; }
     }
   </style>
 </head>
@@ -113,6 +149,7 @@
   <header>
     <div class="brand"><img src="./verlet.svg" alt="">Verlet</div>
     <nav aria-label="Project">
+      <a href="#install">Install</a>
       <a href="./docs/">Docs</a>
       <a href="https://github.com/hxyulin/verlet">GitHub ↗</a>
     </nav>
@@ -124,7 +161,7 @@
         <p>Watch live signals over SWD and tune your firmware. Replay MCAP recordings locally in your browser.</p>
         <div class="actions">
           <a class="primary" href="./app/">Open web app <span aria-hidden="true">→</span></a>
-          <a href="./docs/install.html">Download Verlet</a>
+          <a id="download" href="#install">Download Verlet</a>
         </div>
         <a class="watch" href="#tour">Watch trailer <span>1:14</span></a>
       </div>
@@ -205,6 +242,50 @@
       </div>
       <noscript><a href="./trailer.mp4">Download the trailer</a></noscript>
     </section>
+    <section id="install" aria-labelledby="install-title">
+      <div class="install-title">
+        <h2 id="install-title">Install Verlet</h2>
+        <a href="https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha.2">v0.1.0-alpha.2 ↗</a>
+      </div>
+      <div class="install-grid">
+        <div>
+          <div class="package">
+            <div>
+              <h3>macOS</h3>
+              <p>Open the DMG and drag Verlet to Applications.</p>
+            </div>
+            <a href="https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-aarch64.dmg">Apple silicon</a>
+            <a href="https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-x86_64.dmg">Intel</a>
+          </div>
+          <div class="package">
+            <div>
+              <h3>Windows x64</h3>
+              <p>Save the EXE and double-click to run.</p>
+            </div>
+            <a id="windows" href="https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Windows-x86_64.exe">Portable EXE</a>
+          </div>
+          <div class="package">
+            <div>
+              <h3>Linux x86-64</h3>
+              <p>Make the AppImage executable or install the .deb.</p>
+            </div>
+            <a id="linux" href="https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Linux-x86_64.AppImage">AppImage</a>
+            <a href="https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-desktop_0.1.0-alpha.2_amd64.deb">Debian</a>
+          </div>
+          <p><a href="./docs/install.html">Installation guide</a> · <a href="./docs/release.html#verify-a-download">Verify a download</a></p>
+        </div>
+        <div>
+          <h3>Command line</h3>
+          <p>Install the prebuilt CLI with <a href="https://github.com/cargo-bins/cargo-binstall">cargo-binstall</a>.</p>
+          <div class="command">
+            <code>cargo binstall verlet <span>--version</span> <span>0.1.0-alpha.2</span></code>
+            <button type="button" hidden aria-live="polite">Copy</button>
+          </div>
+          <p>On macOS and Windows, you can also install the CLI from <strong>Settings → Command line…</strong> in the desktop app.</p>
+          <p class="setup"><a href="./docs/install.html#install-the-cli">Get the CLI, daemon and desktop in one ZIP →</a></p>
+        </div>
+      </div>
+    </section>
     <div class="resources">
       <a href="./docs/desktop.html">
         <strong>Desktop</strong><p>Plot multiple signals, measure intervals and compare tuning runs.</p>
@@ -218,6 +299,41 @@
     </div>
   </main>
   <footer><span>Windows · macOS · Linux</span><a href="https://github.com/hxyulin/verlet#license">MIT / Apache-2.0</a></footer>
+  <script>
+    {
+      const download = document.getElementById("download");
+      const ua = navigator.userAgent;
+      // Mac browsers can report Intel on Apple silicon. Let the visitor choose the chip.
+      if (!/Android|Mobile|CrOS|ARM|aarch64/i.test(ua)) {
+        if (/Windows NT.*(?:Win64|WOW64)/.test(ua)) {
+          download.href = document.getElementById("windows").href;
+          download.textContent = "Download for Windows";
+        } else if (/Linux x86_64/.test(ua)) {
+          download.href = document.getElementById("linux").href;
+          download.textContent = "Get Linux AppImage";
+        } else if (/Macintosh/.test(ua) && !navigator.maxTouchPoints) {
+          download.textContent = "Get for macOS";
+        }
+      }
+      const copy = document.querySelector(".command button");
+      if (navigator.clipboard?.writeText) {
+        copy.hidden = false;
+        const code = document.querySelector(".command code");
+        let reset;
+        copy.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(code.textContent);
+            copy.textContent = "Copied";
+          } catch {
+            window.getSelection().selectAllChildren(code);
+            copy.textContent = "Selected";
+          }
+          clearTimeout(reset);
+          reset = setTimeout(() => { copy.textContent = "Copy"; }, 2000);
+        });
+      }
+    }
+  </script>
   <script>
     {
       const video = document.querySelector("video");

@@ -10,9 +10,8 @@ For live data use the local link printed by the CLI.
 
 ## Quick start
 
-These commands need a build from this checkout. The published
-`0.1.0-alpha` binaries predate `serve`. For a source build, follow the
-[bundle instructions](#packaging) first.
+The [prebuilt CLI](install.md#install-the-cli) in `0.1.0-alpha.2` includes the viewer.
+For a source build, follow the [bundle instructions](#packaging) first.
 
 Start a temporary PI controller without a board in a build with the
 `mock` feature enabled.

@@ -4,19 +4,17 @@ Try the [browser demo](https://hxyulin.github.io/verlet/app/#example) without a 
 
 ## Download the desktop app
 
-[Open GitHub Releases](https://github.com/hxyulin/verlet/releases) [Original alpha ZIPs](#original-alpha-zips)
+[Release notes](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha.2) [Verify a download](release.md#verify-a-download)
 
-**Alpha.2 is in preparation.** The first alpha ships as ZIPs. The steps below
-cover the new desktop packages. Once alpha.2 is available, expand **Assets**,
-choose the file for your computer and [verify the download](release.md#verify-a-download).
+Choose your **0.1.0-alpha.2** download. The desktop app includes the simulated motor and needs no Rust toolchain.
 
-| Computer | Desktop package |
+| Computer | Download |
 | --- | --- |
-| [Mac with Apple silicon](#macos) | `Verlet-0.1.0-alpha.2-macOS-aarch64.dmg` |
-| [Mac with Intel](#macos) | `Verlet-0.1.0-alpha.2-macOS-x86_64.dmg` |
-| [Windows x64](#windows) | `Verlet-0.1.0-alpha.2-Windows-x86_64.exe` |
-| [Linux x86-64](#linux) | `Verlet-0.1.0-alpha.2-Linux-x86_64.AppImage` |
-| [Debian or Ubuntu amd64](#debian-and-ubuntu) | `verlet-desktop_0.1.0-alpha.2_amd64.deb` |
+| [Mac with Apple silicon](#macos) | [Apple silicon DMG](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-aarch64.dmg) |
+| [Mac with Intel](#macos) | [Intel DMG](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-x86_64.dmg) |
+| [Windows x64](#windows) | [Portable EXE](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Windows-x86_64.exe) |
+| [Linux x86-64](#linux) | [AppImage](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Linux-x86_64.AppImage) |
+| [Debian or Ubuntu amd64](#debian-and-ubuntu) | [Debian package](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-desktop_0.1.0-alpha.2_amd64.deb) |
 
 ### macOS
 
@@ -26,9 +24,8 @@ chip or Intel for an Intel processor.
 1. Open the DMG and drag **Verlet.app** onto **Applications**.
 2. Eject the disk image. Launch **Verlet** from Applications.
 
-Prefer a ZIP? Choose `Verlet-0.1.0-alpha.2-macOS-aarch64.app.zip` for Apple
-silicon or `Verlet-0.1.0-alpha.2-macOS-x86_64.app.zip` for Intel. Unzip it
-and move **Verlet.app** into Applications. Keep one copy so the CLI link
+Prefer a ZIP? Download the app for [Apple silicon](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-aarch64.app.zip) or [Intel](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-x86_64.app.zip).
+Unzip it and move **Verlet.app** into Applications. Keep one copy so the CLI link
 and updates follow the app you use.
 
 This build has an ad hoc signature and no Apple notarization. macOS may block it.
@@ -81,19 +78,39 @@ On **macOS and Windows**, the standalone app includes the matching CLI.
 Open **Settings → Command line…**, choose **Install command** and open a new
 terminal. See [CLI setup](desktop-cli.md) for PATH, replacement and removal.
 
-On **Linux**, or if you only need the CLI, choose a host ZIP from
-[Releases](https://github.com/hxyulin/verlet/releases). It contains `verlet`,
-`verletd` and `verlet-desktop` together. Extract the entire ZIP and add the
-folder to PATH. The macOS `.app.zip` contains the desktop bundle instead.
+### Prebuilt tools
+
+Download a host ZIP for the CLI, daemon and desktop together. Extract the
+entire ZIP and add its folder to PATH. The macOS `.app.zip` contains the
+desktop bundle instead.
 
 | Computer | Host ZIP |
 | --- | --- |
-| Apple silicon | `verlet-0.1.0-alpha.2-aarch64-apple-darwin.zip` |
-| Intel Mac | `verlet-0.1.0-alpha.2-x86_64-apple-darwin.zip` |
-| Windows x64 | `verlet-0.1.0-alpha.2-x86_64-pc-windows-msvc.zip` |
-| Linux x86-64 | `verlet-0.1.0-alpha.2-x86_64-unknown-linux-gnu.zip` |
+| Apple silicon | [Download ZIP](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-0.1.0-alpha.2-aarch64-apple-darwin.zip) |
+| Intel Mac | [Download ZIP](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-0.1.0-alpha.2-x86_64-apple-darwin.zip) |
+| Windows x64 | [Download ZIP](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-0.1.0-alpha.2-x86_64-pc-windows-msvc.zip) |
+| Linux x86-64 | [Download ZIP](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-0.1.0-alpha.2-x86_64-unknown-linux-gnu.zip) |
 
-Check the installation and print five simulated speed readings.
+### Install with Cargo
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), install the prebuilt CLI.
+It includes the demo, web viewer and [patched probe-rs driver](probe-rs.md#driver-source).
+
+```sh
+cargo binstall verlet --version 0.1.0-alpha.2
+```
+
+To compile the CLI from [crates.io](https://crates.io/crates/verlet/0.1.0-alpha.2)
+instead, use the command below. It enables the demo and uses upstream probe-rs.
+For `verlet serve`, choose a prebuilt binary or [bundle the viewer](serve.md#packaging).
+
+```sh
+cargo install verlet --version 0.1.0-alpha.2 --locked --features mock
+```
+
+### Check the installation
+
+Open a new terminal and print five simulated speed readings.
 
 ```sh
 verlet doctor
@@ -106,21 +123,6 @@ installation method you started with. To run the development version,
 
 ## Original alpha ZIPs
 
-The first release, [v0.1.0-alpha](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha),
-ships the desktop, CLI and daemon in one ZIP. It opens the demo automatically
-and predates the guide, CLI installer and `doctor`.
-
-[Apple silicon](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-aarch64-apple-darwin.zip) ·
-[Intel Mac](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-apple-darwin.zip) ·
-[Windows x64](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-pc-windows-msvc.zip) ·
-[Linux x64](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/verlet-0.1.0-alpha-x86_64-unknown-linux-gnu.zip)
-
-Check [SHA256SUMS](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha/SHA256SUMS)
-and extract the ZIP. Open `verlet-desktop.exe` on Windows or run
-`./verlet-desktop` from the extracted folder on macOS or Linux.
-For the CLI, use `.\verlet.exe` in PowerShell or `./verlet` on macOS and Linux.
-
-With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) installed,
-`cargo binstall verlet --version 0.1.0-alpha` installs the prebuilt CLI.
-To compile that version with [upstream probe-rs](probe-rs.md#driver-source),
-run `cargo install verlet --version 0.1.0-alpha --locked --features mock`.
+The [first alpha](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha)
+predates the guide, CLI installer and `doctor`. Use its original checksums
+only for those archives.

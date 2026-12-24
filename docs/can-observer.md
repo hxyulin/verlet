@@ -18,7 +18,7 @@ run on a board, and no receive timing has been measured.
 ## Declare an observer
 
 ```toml
-verlet-firmware = { version = "0.1.0-alpha", features = ["can"] }
+verlet-firmware = { version = "=0.1.0-alpha.2", features = ["can"] }
 ```
 
 ```rust

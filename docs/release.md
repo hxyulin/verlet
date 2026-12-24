@@ -1,7 +1,7 @@
 # Alpha releases
 
-The next local candidate is `0.1.0-alpha.2`. The published `0.1.0-alpha`
-remains available. The host tools ship together in one ZIP per platform.
+[Verlet v0.1.0-alpha.2](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha.2)
+ships the [host tools](install.md#install-the-cli) together in one ZIP per platform.
 Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
@@ -11,7 +11,7 @@ The firmware SDK and CLI have no RXUI dependency.
 
 ## Desktop downloads
 
-The next release adds standalone downloads alongside the existing host ZIPs.
+Choose a [standalone desktop download](install.md#download-the-desktop-app) for your platform.
 Each desktop build includes the demo and can start its own daemon.
 The macOS and Windows apps can [install the matching CLI](desktop-cli.md).
 [Verify the download](#verify-a-download) before opening it.

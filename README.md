@@ -23,17 +23,16 @@
 
 ## Install
 
-[Choose a download](https://hxyulin.github.io/verlet/docs/install.html) for your computer.
-The **0.1.0-alpha.2** desktop packages include the motor demo and need no Rust toolchain.
+[Verlet v0.1.0-alpha.2](https://github.com/hxyulin/verlet/releases/tag/v0.1.0-alpha.2) includes the motor demo.
+You can try it without a board or a Rust toolchain.
 
-| Computer | Package | Launch |
+| Computer | Download | Launch |
 | --- | --- | --- |
-| [macOS](docs/install.md#macos) | DMG for Apple silicon or Intel | Drag **Verlet.app** to Applications and open it there. |
-| [Windows x64](docs/install.md#windows) | Portable EXE | Save the file and double-click it. |
-| [Linux x86-64](docs/install.md#linux) | AppImage or [Debian package](docs/install.md#debian-and-ubuntu) | Make the AppImage executable or install the package. |
+| [macOS](docs/install.md#macos) | [Apple silicon DMG](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-aarch64.dmg) · [Intel DMG](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-macOS-x86_64.dmg) | Drag **Verlet.app** to Applications and open it there. |
+| [Windows x64](docs/install.md#windows) | [Portable EXE](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Windows-x86_64.exe) | Save the file and double-click it. |
+| [Linux x86-64](docs/install.md#linux) | [AppImage](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/Verlet-0.1.0-alpha.2-Linux-x86_64.AppImage) · [Debian package](https://github.com/hxyulin/verlet/releases/download/v0.1.0-alpha.2/verlet-desktop_0.1.0-alpha.2_amd64.deb) | Make the AppImage executable or install the package. |
 
-While alpha.2 is in preparation, use the [original alpha ZIPs](docs/install.md#original-alpha-zips)
-or [run the development build](docs/guide.md#plot-the-demo-on-desktop).
+[Installation guide](https://hxyulin.github.io/verlet/docs/install.html) · [Verify a download](docs/release.md#verify-a-download) · [CLI and daemon ZIPs](docs/install.md#install-the-cli)
 
 ## Quick start
 
@@ -44,7 +43,13 @@ or [run the development build](docs/guide.md#plot-the-demo-on-desktop).
 ### Watch from a terminal
 
 On macOS and Windows, open **Settings → Command line…** and choose **Install command**.
-On Linux, use the [host ZIP](docs/install.md#install-the-cli).
+For a terminal-only setup, extract the [host ZIP](docs/install.md#install-the-cli)
+or install the prebuilt CLI with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall).
+
+```sh
+cargo binstall verlet --version 0.1.0-alpha.2
+```
+
 Open a new terminal and print five speed readings in radians per second.
 
 ```sh

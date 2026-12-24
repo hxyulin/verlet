@@ -8,12 +8,12 @@ Watch embedded signals, record MCAP files, replay traces and inspect a running
 Choose the prebuilt binary for optimized CMSIS-DAP reads and the mock target.
 
 ```sh
-cargo binstall verlet --version 0.1.0-alpha
+cargo binstall verlet --version 0.1.0-alpha.2
 verlet --mock watch motor.state --select speed --count 5
 ```
 
 To build from crates.io sources with upstream probe-rs 0.32.0, run
-`cargo install verlet --version 0.1.0-alpha --locked --features mock`.
+`cargo install verlet --version 0.1.0-alpha.2 --locked --features mock`.
 The `verlet-cli` package installs the same executable. Install either one.
 
 The crates.io build omits the [probe-rs patch](https://github.com/hxyulin/verlet/blob/main/docs/probe-rs.md#driver-source)
@@ -25,10 +25,10 @@ independent requests in flight to reduce USB round trips.
 
 ```toml
 [dependencies]
-verlet = { version = "=0.1.0-alpha", default-features = false }
+verlet = { version = "=0.1.0-alpha.2", default-features = false }
 ```
 
-Use [verlet::core](https://docs.rs/verlet/0.1.0-alpha/verlet/core/) for the complete
+Use [verlet::core](https://docs.rs/verlet/0.1.0-alpha.2/verlet/core/) for the complete
 host API. Enable `elf` for discovery and `probe-rs` for live memory access.
 For embedded targets, use the [no_std firmware SDK](https://crates.io/crates/verlet-firmware)
 directly.

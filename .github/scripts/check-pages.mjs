@@ -18,7 +18,21 @@ for (const [, source] of home.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
 assert.match(home, /href="\.\/app\/"/);
 assert.match(home, /href="\.\/app\/#example"/);
 assert.match(home, /href="\.\/docs\/">Docs</);
-assert.match(home, /href="\.\/docs\/install\.html">Download Verlet</);
+assert.match(home, /id="download" href="#install"/);
+assert.match(home, /id="install"/);
+assert.match(home, /href="\.\/docs\/install\.html"/);
+// Keep the published version independent of the next development version.
+const version = home.match(/href="https:\/\/github\.com\/hxyulin\/verlet\/releases\/tag\/v([^"]+)"/)?.[1];
+assert.ok(version, "Missing release link");
+const downloads = text => new Set(Array.from(
+  text.matchAll(/https:\/\/github\.com\/hxyulin\/verlet\/releases\/download\/[^\s")]+/g), m => m[0]));
+const desktop = downloads(home);
+assert.equal(desktop.size, 5);
+const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+assert.deepEqual(downloads(readme), desktop);
+const command = "cargo binstall verlet --version " + version;
+assert.ok(home.replaceAll(/<\/?span>/g, "").includes(command));
+assert.ok(readme.includes(command));
 const player = home.match(/<video\b[^>]+>/)?.[0] ?? "";
 assert.match(player, /\bpreload="none"/);
 assert.doesNotMatch(player, /\bautoplay\b/i);
@@ -44,6 +58,11 @@ if (!viewerOnly) {
   assert.match(overview, /href="install\.html">Install Verlet</);
   assert.match(overview, /href="desktop\.html#find-a-live-signal"/);
   const install = read("docs/install.html").toString();
+  assert.ok(install.includes(command));
+  const assets = downloads(install);
+  assert.equal(assets.size, 11);
+  for (const url of desktop) assert.ok(assets.has(url), "Missing download " + url);
+  for (const url of assets) assert.ok(url.includes("/download/v" + version + "/"), url);
   for (const format of [".dmg", ".app.zip", ".AppImage", ".deb", ".exe"]) {
     assert.ok(install.includes(format), `Missing desktop package instructions for ${format}`);
   }

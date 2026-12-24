@@ -1,6 +1,6 @@
 #!/bin/sh
-# Open recordings in a separate VS Code with its own profile. Set CODE to the
-# command to use, and VERLET_TEST_WEBGPU=1 to require the WebGPU viewer.
+# Open the workbench and recordings in a separate VS Code with its own profile.
+# Needs WebGPU. Set CODE to the command to use.
 set -eu
 cd "$(dirname "$0")/.."
 # macOS limits the length of a socket path inside the profile.

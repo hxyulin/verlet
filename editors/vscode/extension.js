@@ -1,92 +1,325 @@
 // @ts-check
-// Opens MCAP files in the web viewer that `media` holds. The viewer decodes
-// and draws the file. This side only names it and lets the page read it.
-// It uses no Node API, so the same file also runs on vscode.dev.
+// Shows the Verlet workbench in editor tabs. The page draws and decodes. This
+// side opens the files it asks for, keeps its settings and carries its session
+// messages. It uses no Node API, so the same file also runs on vscode.dev.
+// There no helper can start, so files open and boards do not.
 const vscode = require("vscode");
 
-const VIEW = "verlet.replay";
+const REPLAY = "verlet.replay";
+const LIVE = "verlet.workbench";
+/** What the page may read at once. The reader has the same limit. */
+const LARGEST = 128 * 1024 * 1024;
+const SETTINGS = "/.verlet/";
 
-/** @typedef {{ uri: vscode.Uri, reason?: string, error?: string }} Opened */
+/** @typedef {import("./helper").Helper} Helper */
+/** @typedef {import("./helper").Port} Port */
+/** @typedef {{ uri?: vscode.Uri, error?: string }} Opened */
+
+/** @param {string} path */
+const folder = path => path.slice(0, path.lastIndexOf("/"));
 
 /**
- * The viewer page with the recording's address and a policy that lets it
- * load only the extension's assets and the recording's folder.
- * @param {string} page
+ * The page may load only the assets of the extension. All else it asks for.
  * @param {vscode.Webview} webview
- * @param {vscode.Uri} media
- * @param {vscode.Uri} file
+ * @param {vscode.Uri} root
  */
-function html(page, webview, media, file) {
-  const attribute = (/** @type {string} */ text) =>
-    text.replace(/[&"<>]/g, c => `&#${c.charCodeAt(0)};`);
+function html(webview, root) {
   const source = webview.cspSource;
-  const policy = [
-    "default-src 'none'",
-    `script-src ${source} 'wasm-unsafe-eval'`,
-    `style-src ${source} 'unsafe-inline'`,
-    `connect-src ${source}`,
-  ].join("; ");
-  const name = file.path.slice(file.path.lastIndexOf("/") + 1);
-  // A function replacement keeps `$` in a file name as it is.
-  const swap = (/** @type {string} */ from, /** @type {string} */ to) => {
-    if (!page.includes(from)) throw Error(`The viewer page has no ${from}`);
-    page = page.replace(from, () => to);
-  };
-  swap("./viewer.js", webview.asWebviewUri(vscode.Uri.joinPath(media, "viewer.js")).toString());
-  swap('<link rel="icon" type="image/svg+xml" href="./verlet.svg">', "");
-  // The page's own colors follow the system. An editor follows VS Code.
-  swap("</style>", `  body { --ground: var(--vscode-editor-background); --surface: var(--vscode-sideBar-background);
-    --text: var(--vscode-editor-foreground); --muted: var(--vscode-descriptionForeground);
-    --line: var(--vscode-panel-border); --trace: var(--vscode-charts-blue); padding: 0; color: var(--text); background: var(--ground); }
-</style>`);
-  swap('<meta charset="utf-8">', `<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${policy}">`);
-  swap("<html", `<html data-url="${attribute(webview.asWebviewUri(file).toString())}"`
-    + ` data-name="${attribute(name)}"`);
-  return page;
+  const script = webview.asWebviewUri(vscode.Uri.joinPath(root, "page", "webview.js"));
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source} 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src ${source}">
+<title>Verlet</title>
+<style>
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; }
+  #problem { padding: 24px; }
+</style>
+<body>
+<canvas id="workbench"></canvas>
+<p id="problem" role="alert" hidden></p>
+<script type="module" src="${script}"></script>
+</body>
+</html>`;
 }
 
-/** @param {vscode.ExtensionContext} context */
-exports.activate = context => {
+/** What one page may do. Paths are those of `base`, the same machine as the helper's. */
+class Host {
+  /**
+   * @param {vscode.Webview} webview
+   * @param {vscode.Uri} base Its scheme and authority serve every path.
+   * @param {vscode.Memento} settings
+   * @param {Helper | undefined} helper
+   */
+  constructor(webview, base, settings, helper) {
+    this.webview = webview;
+    this.base = base;
+    this.settings = settings;
+    this.helper = helper;
+    /** Folders of the opened documents. Their files name each other. */
+    this.folders = new Set();
+    /** Files that the user chose to save.
+     * @type {Set<string>} */
+    this.chosen = new Set();
+    /** What each file was when the page last read or wrote it.
+     * @type {Map<string, string>} */
+    this.known = new Map();
+    /** @type {Map<number, Port>} */
+    this.ports = new Map();
+  }
+
+  /** @param {string} path */
+  uri(path) {
+    return this.base.with({ path, query: "", fragment: "" });
+  }
+
+  /** @param {vscode.Uri} uri */
+  async stamp(uri) {
+    try {
+      const { mtime, size } = await vscode.workspace.fs.stat(uri);
+      return { size, text: `${mtime} ${size}` };
+    } catch {
+      return { size: 0, text: "none" };
+    }
+  }
+
+  /** @param {string} path */
+  async load(path) {
+    const uri = this.uri(path);
+    const stamp = await this.stamp(uri);
+    if (stamp.size > LARGEST) throw Error("Files over 128 MiB open only in the Verlet desktop.");
+    // A message carries only a plain array as bytes, and this can be a Buffer.
+    const bytes = new Uint8Array(await vscode.workspace.fs.readFile(uri));
+    this.known.set(path, stamp.text);
+    return bytes;
+  }
+
+  /**
+   * Open a document, whose folder the page may then read.
+   * @param {vscode.Uri} uri
+   */
+  async open(uri) {
+    this.folders.add(folder(uri.path));
+    return { path: uri.path, bytes: await this.load(uri.path) };
+  }
+
+  /**
+   * @param {string} title
+   * @param {string[]} extensions
+   */
+  async pick(title, extensions) {
+    const filters = extensions.length ? { Files: extensions } : undefined;
+    const [uri] = await vscode.window.showOpenDialog({ title, filters, defaultUri: this.start() }) ?? [];
+    return uri ? this.open(uri) : null;
+  }
+
+  /**
+   * @param {string} title
+   * @param {string} name
+   * @param {string[]} extensions
+   */
+  async pickSave(title, name, extensions) {
+    const filters = extensions.length ? { Files: extensions } : undefined;
+    const start = this.start();
+    const defaultUri = start && vscode.Uri.joinPath(start, name);
+    const uri = await vscode.window.showSaveDialog({ title, filters, defaultUri });
+    if (!uri) return null;
+    this.chosen.add(uri.path);
+    // The dialog asked before it replaces a file, so this one may go.
+    this.known.set(uri.path, (await this.stamp(uri)).text);
+    return uri.path;
+  }
+
+  start() {
+    const [last] = [...this.folders].slice(-1);
+    return last ? this.uri(last) : vscode.workspace.workspaceFolders?.[0]?.uri;
+  }
+
+  /** @param {string} path */
+  async read(path) {
+    if (path.startsWith(SETTINGS)) {
+      const text = this.settings.get(path);
+      return typeof text === "string" ? new TextEncoder().encode(text) : null;
+    }
+    const near = [...this.folders].some(f => path.startsWith(`${f}/`));
+    if (path.split("/").includes("..") || !(near || this.chosen.has(path))) return null;
+    return this.load(path).catch(() => null);
+  }
+
+  /**
+   * @param {string} path
+   * @param {Uint8Array} bytes
+   */
+  async write(path, bytes) {
+    if (path.startsWith(SETTINGS)) {
+      await this.settings.update(path, new TextDecoder().decode(bytes));
+      return;
+    }
+    const uri = this.uri(path);
+    if (!this.known.has(path)) throw Error("Choose where to save it first.");
+    if ((await this.stamp(uri)).text !== this.known.get(path)) {
+      throw Error("The file changed on disk. Open it again, or save under another name.");
+    }
+    await vscode.workspace.fs.writeFile(uri, bytes);
+    this.known.set(path, (await this.stamp(uri)).text);
+  }
+
+  /** @param {string} url */
+  async openUrl(url) {
+    const uri = vscode.Uri.parse(url, true);
+    if (uri.scheme === "https") await vscode.env.openExternal(uri);
+  }
+
+  /** @param {number} number */
+  async connect(number) {
+    if (!this.helper) return false;
+    // The service writes recordings to its own disk.
+    if (this.base.scheme !== "file") throw Error("Boards need a workspace on disk.");
+    if (!vscode.workspace.isTrusted) throw Error("Trust this workspace to use its boards.");
+    const port = await this.helper.open({
+      receive: bytes => void this.webview.postMessage({ type: "message", port: number, bytes }),
+      closed: reason => {
+        this.ports.delete(number);
+        void this.webview.postMessage({ type: "closed", port: number, reason });
+      },
+    });
+    this.ports.set(number, port);
+    return true;
+  }
+
+  /** @param {any} message */
+  async answer({ type, id, method, args, port, bytes, count }) {
+    switch (type) {
+      case "send":
+        return this.ports.get(port)?.send(bytes);
+      case "ack":
+        return this.ports.get(port)?.ack(count);
+      case "close":
+        this.ports.get(port)?.close();
+        return this.ports.delete(port);
+      case "call": {
+        const calls = {
+          pick: this.pick, pickSave: this.pickSave, read: this.read,
+          write: this.write, openUrl: this.openUrl, connect: this.connect,
+        };
+        try {
+          const call = /** @type {(...args: any[]) => Promise<any>} */ (calls[/** @type {keyof calls} */ (method)]);
+          const value = await call.apply(this, args);
+          return this.webview.postMessage({ type: "answer", id, value });
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e);
+          return this.webview.postMessage({ type: "answer", id, error });
+        }
+      }
+    }
+  }
+
+  /** The sessions of the page go on without it. */
+  dispose() {
+    for (const port of this.ports.values()) port.close();
+    this.ports.clear();
+  }
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @param {((log: vscode.LogOutputChannel) => Helper) | undefined} connect Makes
+ *   the way to boards, where there is one.
+ */
+function start(context, connect) {
   const log = vscode.window.createOutputChannel("Verlet", { log: true });
-  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  const root = context.extensionUri;
+  const helper = connect?.(log);
   /** @type {vscode.EventEmitter<Opened>} */
   const opened = new vscode.EventEmitter();
+  /** @type {{ panel: vscode.WebviewPanel, host: Host } | undefined} */
+  let live;
+
+  /**
+   * @param {vscode.WebviewPanel} panel
+   * @param {vscode.Memento} settings
+   * @param {vscode.Uri | undefined} uri
+   * @param {boolean} resume
+   */
+  function show(panel, settings, uri, resume) {
+    const { webview } = panel;
+    const base = uri ?? vscode.workspace.workspaceFolders?.[0]?.uri ?? root.with({ path: "/" });
+    const host = new Host(webview, base, settings, helper);
+    // Set the folders before the page. A later change reloads it.
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: ["page", "media"].map(name => vscode.Uri.joinPath(root, name)),
+    };
+    webview.onDidReceiveMessage(async message => {
+      if (message.type === "opened") {
+        if (message.error) log.error(message.error);
+        else log.info(`Opened ${uri?.toString(true) ?? "the workbench"}`);
+        opened.fire({ uri, error: message.error });
+      } else if (message.type === "ready") {
+        // A page that VS Code loads again starts over.
+        host.dispose();
+        try {
+          const file = uri && await host.open(uri);
+          await webview.postMessage({ type: "start", file, resume });
+        } catch (e) {
+          await webview.postMessage({ type: "failed", error: e instanceof Error ? e.message : String(e) });
+        }
+      } else {
+        await host.answer(message);
+      }
+    });
+    panel.onDidDispose(() => host.dispose());
+    webview.html = html(webview, root);
+    return host;
+  }
+
+  /** @param {vscode.Uri} [uri] */
+  async function workbench(uri) {
+    if (live) {
+      live.panel.reveal();
+      if (uri) await live.panel.webview.postMessage({ type: "open", file: await live.host.open(uri) });
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(LIVE, "Verlet", vscode.ViewColumn.Active, {
+      retainContextWhenHidden: true,
+    });
+    // Its layout belongs to the project in this window. A session can only be
+    // left from an earlier tab if the helper still runs.
+    live = { panel, host: show(panel, context.workspaceState, uri, helper?.running ?? false) };
+    panel.onDidDispose(() => live = undefined);
+  }
 
   /** @type {vscode.CustomReadonlyEditorProvider} */
   const provider = {
     openCustomDocument: uri => ({ uri, dispose() {} }),
-    async resolveCustomEditor({ uri }, panel) {
-      const { webview } = panel;
-      // Set the folders before the page. A later change reloads it.
-      webview.options = {
-        enableScripts: true,
-        localResourceRoots: [media, vscode.Uri.joinPath(uri, "..")],
-      };
-      webview.onDidReceiveMessage(message => {
-        if (message.reason) log.warn(`No WebGPU, so one signal replays: ${message.reason}`);
-        if (message.error) log.error(message.error);
-        else log.info(`Opened ${uri.toString(true)}`);
-        opened.fire({ uri, reason: message.reason, error: message.error });
-      });
-      const page = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(media, "index.html"));
-      webview.html = html(new TextDecoder().decode(page), webview, media, uri);
+    resolveCustomEditor({ uri }, panel) {
+      show(panel, context.globalState, uri, false);
     },
   };
 
   context.subscriptions.push(
     log,
     opened,
-    vscode.window.registerCustomEditorProvider(VIEW, provider, {
+    { dispose: () => helper?.dispose() },
+    vscode.window.registerCustomEditorProvider(REPLAY, provider, {
       // The page holds the playhead and layout. Keep it behind other tabs.
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: true,
     }),
-    vscode.commands.registerCommand("verlet.openReplay", async (/** @type {vscode.Uri | undefined} */ uri) => {
-      uri ??= (await vscode.window.showOpenDialog({ filters: { "MCAP recording": ["mcap"] } }))?.[0];
-      if (uri) await vscode.commands.executeCommand("vscode.openWith", uri, VIEW);
+    vscode.commands.registerCommand("verlet.open", () => workbench()),
+    vscode.commands.registerCommand("verlet.openFile", async (/** @type {vscode.Uri | undefined} */ uri) => {
+      const filters = { "Verlet files": ["mcap", "toml", "elf"] };
+      uri ??= (await vscode.window.showOpenDialog({ filters }))?.[0];
+      if (!uri) return;
+      if (uri.path.endsWith(".mcap")) await vscode.commands.executeCommand("vscode.openWith", uri, REPLAY);
+      else await workbench(uri);
     }),
   );
   // The test waits for this event.
   return { onDidOpen: opened.event };
-};
+}
+
+exports.start = start;
+/** @param {vscode.ExtensionContext} context */
+exports.activate = context => start(context, undefined);

@@ -1,28 +1,51 @@
-# VS Code extension design
+# VS Code extension
 
-The goal is to run the same debugging and tuning workflows inside desktop
-VS Code, with no separate Verlet window. The replay extension below exists.
-The rest of this page is a proposal.
+The [extension](../editors/vscode/extension.js) shows the desktop's workbench
+in an editor tab. Its [guide](../editors/vscode/README.md) describes the
+commands. It is not on the Marketplace yet.
 
-## Replay extension
-
-The [extension](../editors/vscode/extension.js) opens an MCAP file in an editor
-tab with the [browser viewer](web.md). Right-click the file and choose
-**Open in Verlet**. It is not on the Marketplace yet. Build the
-[web assets](web.md#build), then package and install it:
+Build the [web assets](web.md#build) with the `desk` feature of `verlet-web`.
+Then package and install the extension:
 
 ```sh
-sh .github/scripts/vscode.sh
-code --install-extension editors/vscode/verlet-0.1.0.vsix
+sh .github/scripts/vscode.sh target darwin-arm64 target/release/verlet
+code --install-extension editors/vscode/verlet-darwin-arm64-0.1.0.vsix
+```
+
+Name your own [platform](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+and program. Without both, the package holds no `verlet` program and uses the
+one on `PATH`. Test the helper connection and the editor with:
+
+```sh
+VERLET=target/debug/verlet node --test editors/vscode/test/helper.test.js
 sh editors/vscode/test/run.sh
 ```
 
-The last command opens recordings in a separate VS Code window and prints
-whether WebGPU started. Without WebGPU, the editor replays one signal and shows
-the reason. The test passed on Apple silicon with VS Code 1.151.1. Windows,
-Linux and Remote SSH are untested.
+The second command opens a separate VS Code window and needs WebGPU. Both
+passed on Apple silicon with VS Code 1.151.1. Windows, Linux, Remote SSH and
+vscode.dev are untested.
+
+## How it works
+
+| Part | Task |
+| --- | --- |
+| [`page/webview.js`](../editors/vscode/page/webview.js) | Mounts the WASM workbench and asks the extension for files and connections |
+| [`extension.js`](../editors/vscode/extension.js) | Opens and saves files, keeps the settings and passes session messages on. Uses no Node API. |
+| [`helper.js`](../editors/vscode/helper.js) | Runs [`verlet host --stdio`](daemon.md#editor-helper), one process for a window |
+
+The page may read files in the folder of an opened document and files that the
+user chose to save. It replaces a file only if nothing else changed it. The
+workbench tab keeps its layout with the workspace. Replay tabs share theirs.
+
+The extension connects only in a trusted workspace. The helper passes session
+messages on without filtering them, so a view can do what the daemon allows a
+local client. The daemon checks every write against the value that the view
+last read.
 
 ## One workbench, two hosts
+
+The rest of this page is the design behind the extension and what it still
+lacks.
 
 Open **Verlet** in an editor group beside source code. Keep the RXUI dock
 layout inside that editor. Register a [read-only custom editor](https://code.visualstudio.com/api/extension-guides/custom-editors)
@@ -32,16 +55,14 @@ from other tools. A replay can be interactive without editing the MCAP.
 1. **Rust UI.** Compile the desktop's whole `Desk` view to WASM and mount it in
    VS Code and on the website. Keep [verlet-ui](../crates/verlet-ui/src/lib.rs)
    for shared widgets. The desktop and WASM hosts supply file, session and window
-   operations. The replay extension uses the
-   [web viewer](../crates/verlet-web/src/app.rs) until then. Keep plot drawing,
+   operations. Keep plot drawing,
    cursor motion, formulas and measurements local to the view.
 2. **VS Code extension.** Package the JS, fonts and WASM with the extension.
    Load them with [webview resource URIs](https://code.visualstudio.com/api/extension-guides/webview)
    and restrict resource roots to those assets and the recording's folder. Set
    the roots before the HTML. The extension handles commands, file URIs, theme
    changes, dialogs, source navigation and process lifetime.
-   The page fetches a recording through its resource URI. Pass batched live
-   data as [ArrayBuffers](https://code.visualstudio.com/api/references/vscode-api#Webview).
+   The extension reads files for the page. Pass files and live data as [ArrayBuffers](https://code.visualstudio.com/api/references/vscode-api#Webview).
 3. **Native helper.** [`verlet host --stdio`](daemon.md#editor-helper) runs on
    the machine with the probe and joins every view of a window to the daemon.
    The session client, handles and write permits live in the view's WASM. The
@@ -49,8 +70,7 @@ from other tools. A replay can be interactive without editing the MCAP.
    view. It passes session messages on without filtering them, so a view can do
    what the daemon allows a local client. Start it only in a trusted workspace,
    and load no remote content in the webview. The [browser
-   gateway](serve.md#browser-gateway) stays read-only. The extension does not
-   start the helper yet.
+   gateway](serve.md#browser-gateway) stays read-only.
 
 Use a version handshake. Bind each request to the open view and session
 generation. Send bounded batches with acknowledgments and report missed

@@ -1,7 +1,7 @@
 {
   "name": "verlet",
   "displayName": "Verlet",
-  "description": "Replay Verlet recordings of embedded firmware: charts, cursors, spectra and task timelines.",
+  "description": "Watch, tune and record embedded firmware, and replay the recordings.",
   "version": "0.1.0",
   "publisher": "hxyulin",
   "license": "MIT OR Apache-2.0",
@@ -10,32 +10,80 @@
     "url": "https://github.com/hxyulin/verlet",
     "directory": "editors/vscode"
   },
-  "categories": ["Visualization", "Debuggers"],
-  "keywords": ["mcap", "embedded", "telemetry"],
-  "engines": { "vscode": "^1.94.0" },
-  "main": "./extension.js",
+  "categories": [
+    "Visualization",
+    "Debuggers"
+  ],
+  "keywords": [
+    "mcap",
+    "embedded",
+    "telemetry"
+  ],
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "main": "./main.js",
   "browser": "./extension.js",
-  "extensionKind": ["ui", "workspace"],
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
   "capabilities": {
-    "untrustedWorkspaces": { "supported": true },
-    "virtualWorkspaces": true
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Recordings open. Boards need a trusted workspace.",
+      "restrictedConfigurations": [
+        "verlet.cliPath"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Recordings open. Boards need a workspace on disk."
+    }
   },
   "contributes": {
     "customEditors": [
       {
         "viewType": "verlet.replay",
         "displayName": "Verlet Replay",
-        "selector": [{ "filenamePattern": "*.mcap" }],
+        "selector": [
+          {
+            "filenamePattern": "*.mcap"
+          }
+        ],
         "priority": "option"
       }
     ],
     "commands": [
-      { "command": "verlet.openReplay", "title": "Open in Verlet" }
+      {
+        "command": "verlet.open",
+        "title": "Open Workbench",
+        "category": "Verlet"
+      },
+      {
+        "command": "verlet.openFile",
+        "title": "Open in Verlet"
+      }
     ],
     "menus": {
       "explorer/context": [
-        { "command": "verlet.openReplay", "when": "resourceExtname == .mcap", "group": "navigation" }
+        {
+          "command": "verlet.openFile",
+          "when": "resourceExtname =~ /^\\.(mcap|elf)$/ || resourceFilename =~ /\\.verlet\\.toml$/",
+          "group": "navigation"
+        }
       ]
+    },
+    "configuration": {
+      "title": "Verlet",
+      "properties": {
+        "verlet.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The `verlet` program that reaches boards. Leave it empty to use the one in this extension, or the one on `PATH`."
+        }
+      }
     }
   }
 }

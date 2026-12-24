@@ -1,19 +1,32 @@
 # Verlet for VS Code
 
-Replay [Verlet](https://github.com/hxyulin/verlet) recordings beside your
-source code. The extension opens files and does not connect to a board.
+The [Verlet](https://github.com/hxyulin/verlet) workbench beside your source
+code: plot live signals, tune parameters, record, and replay the recordings.
 
-Right-click an `.mcap` file and choose **Open in Verlet**, or run that
-command from the Command Palette. **Reopen Editor With…** also lists
-**Verlet Replay**. Other extensions keep their claim on `.mcap` files. To
-always use Verlet, add this to your settings:
+## Work with a board
+
+Run **Verlet: Open Workbench** and choose **Connect a board…** or
+**Join a session…**. The extension starts `verlet host`, which reaches the
+probes and serial ports of the machine that holds the workspace. Set
+`verlet.cliPath` if `verlet` is not in the extension or on `PATH`.
+
+A session outlives its tab. Close the tab and open the workbench again to
+continue, also with a recording that still runs. The window's own sessions end
+with the window. Sessions that the CLI or the desktop shares go on.
+
+Boards need a [trusted workspace](https://code.visualstudio.com/docs/editor/workspace-trust)
+on disk. Flashing, board inspection and firmware builds need the Verlet
+desktop or CLI.
+
+## Open files
+
+Right-click an `.mcap`, `.elf` or `.verlet.toml` file and choose **Open in
+Verlet**. Other extensions keep their claim on `.mcap` files. To always use
+Verlet, add this to your settings:
 
 ```json
 "workbench.editorAssociations": { "*.mcap": "verlet.replay" }
 ```
 
-The viewer needs WebGPU. Without it, the editor replays one signal and says
-why. The **Verlet** output channel has the same message.
-
-A recording can be up to 128 MiB. The [viewer guide](https://hxyulin.github.io/verlet/docs/web.html)
-describes the charts, measurements and task timeline.
+A file can be up to 128 MiB. The workbench needs WebGPU. The **Verlet** output
+channel lists its errors.

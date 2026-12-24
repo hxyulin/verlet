@@ -140,6 +140,10 @@ impl Desk {
         let Some(mut loaded) = active.charts().document.loaded.clone() else {
             return;
         };
+        let probe = match active {
+            Active::Live(w) => w.board.as_ref().map(|b| b.selector.clone()),
+            Active::Replay(_) => None,
+        };
         let snapshot = active.snapshot(&loaded.path);
         self.dashboard.open = true;
         match snapshot {
@@ -149,11 +153,17 @@ impl Desk {
                 return;
             }
         }
-        self.index_bench(loaded, cx);
+        self.index_bench(loaded, probe, cx);
     }
 
-    pub(super) fn index_bench(&mut self, loaded: Loaded, cx: &mut Context<'_, Self>) {
-        let tab = bench::Bench::loading(loaded.clone());
+    pub(super) fn index_bench(
+        &mut self,
+        loaded: Loaded,
+        probe: Option<verlet_core::probe::ProbeSelector>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut tab = bench::Bench::loading(loaded.clone());
+        tab.probe = probe;
         let token = tab.token.clone();
         self.show_bench(tab);
         self.opening = Some(cx.spawn_blocking(
@@ -171,6 +181,7 @@ impl Desk {
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(mut b) => {
                         b.view_id = tab.view_id;
+                        b.probe = tab.probe.take();
                         *tab = b;
                     }
                     Err(e) => {
@@ -420,7 +431,8 @@ impl Desk {
                         app.open_experiment(path, cx);
                     }
                     Ok(Input::Workspace(l, _)) if l.file.sources[0].hardware.is_some() => {
-                        app.index_bench(*l, cx)
+                        let probe = app.remembered_probe(&l);
+                        app.index_bench(*l, probe, cx)
                     }
                     Ok(Input::Recording(p)) => app.preview_source(Ok(Destination::Replay(*p))),
                     Ok(Input::Workspace(loaded, suggested)) => {

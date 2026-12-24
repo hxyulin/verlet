@@ -171,6 +171,8 @@ impl Desk {
             }),
             chip: bench.hardware().chip.clone(),
             speed: bench.hardware().speed(),
+            // The scan selects exactly this probe or none.
+            missing_probe: bench.probe.clone(),
             ..Setup::default()
         });
         self.scan_probes(cx);

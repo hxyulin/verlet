@@ -204,7 +204,7 @@ impl<'a> Board<'a> {
                         if app.media.selected.is_some() {
                             app.playback().toggle(Instant::now());
                         } else {
-                            app.active().work.toggle_freeze();
+                            app.toggle_freeze();
                         }
                         e.prevent_default();
                         return;

@@ -373,6 +373,7 @@ struct Desk {
     below: onboarding::Below,
     prefs: preferences::Preferences,
     layout_timer: Option<Task>,
+    relink: hardware::tools::Relink,
     update_check: Option<Task>,
     download: updates::Download,
     watch_warning: Option<view::WatchWarning>,
@@ -418,6 +419,7 @@ impl Desk {
             below: Default::default(),
             prefs: Default::default(),
             layout_timer: None,
+            relink: Default::default(),
             update_check: None,
             download: Default::default(),
             inspection: None,
@@ -652,6 +654,7 @@ impl Desk {
 
     fn retire_tabs(&mut self, sid: SessionId, result: Result<(), String>) {
         self.forget_parameters(sid);
+        self.relink.end(sid);
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
             tab.read_task = None;
             tab.connected = false;
@@ -780,6 +783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if desk.pump.pending() {
                         desk.refresh();
                     }
+                    desk.follow_links(cx);
                     desk.inspect_requests();
                     desk.sync_parameters();
                     desk.sync_tasks();
@@ -789,8 +793,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     #[cfg(any(feature = "mock", test))]
                     desk.refresh_guide(cx);
-                    #[cfg(not(any(feature = "mock", test)))]
-                    let _ = cx;
                 });
             }
         })

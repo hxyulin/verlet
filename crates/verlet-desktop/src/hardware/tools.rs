@@ -15,10 +15,12 @@ pub use flash::{FlashReview, FlashShortcut};
 mod inspect;
 mod live;
 mod reconnect;
+mod relink;
 pub(crate) use inspect::diagnostic_report;
 use inspect::{fault_plan, inspection_plan, memory_plan, register_plan};
 use live::{Link, Target};
 use reconnect::Reconnect;
+pub(crate) use relink::Relink;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

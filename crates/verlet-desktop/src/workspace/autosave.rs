@@ -5,6 +5,7 @@ use crate::{Session, preferences::Kind};
 use rxui::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use verlet_core::probe::ProbeSelector;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Layout {
@@ -13,6 +14,9 @@ pub(crate) struct Layout {
     base: PathBuf,
     digest: Option<String>,
     session: Option<String>,
+    /// The probe that last served this layout. Only the picker uses it.
+    #[serde(default)]
+    probe: Option<String>,
     text: String,
 }
 
@@ -48,6 +52,10 @@ impl Layout {
             }
             Active::Replay(p) => (None, p.name.clone(), p.path.with_extension("verlet.toml")),
         };
+        let probe = match active {
+            Active::Live(w) => w.board.as_ref().map(|b| b.selector.to_string()),
+            Active::Replay(_) => None,
+        };
         let base = loaded.map_or(base, |l| l.path.clone());
         let mut file = active.snapshot(&base)?.file;
         file.time_groups[0].span_us = active.span().clamp(100_000, 10_000_000);
@@ -65,6 +73,7 @@ impl Layout {
             path: path.map(absolute).transpose()?,
             title,
             session,
+            probe,
             base: absolute(base)?,
             digest,
             text,
@@ -136,6 +145,15 @@ impl Layout {
 }
 
 impl Desk {
+    /// The probe that served this workspace last on this computer.
+    pub(super) fn remembered_probe(&self, loaded: &Loaded) -> Option<ProbeSelector> {
+        let path = loaded
+            .destination()
+            .and_then(|p| std::path::absolute(p).ok());
+        let layout = self.prefs.layouts.iter().find(|l| l.path == path)?;
+        layout.probe.as_ref()?.parse().ok()
+    }
+
     pub(crate) fn remember_layout(&mut self) {
         if !self.prefs.remember || self.on_home() || self.dashboard.saving.is_some() {
             return;
@@ -247,7 +265,10 @@ impl Desk {
             return;
         };
         match layout.document() {
-            Ok(doc) if doc.file.sources[0].hardware.is_some() => self.index_bench(doc, cx),
+            Ok(doc) if doc.file.sources[0].hardware.is_some() => {
+                let probe = self.remembered_probe(&doc);
+                self.index_bench(doc, probe, cx)
+            }
             Ok(doc) => {
                 self.show_page(Page::Workspace);
                 self.dashboard.loaded = Some(doc);

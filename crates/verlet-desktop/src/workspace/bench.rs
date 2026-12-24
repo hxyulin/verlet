@@ -11,7 +11,7 @@ use std::{
 };
 use verlet_core::{
     MemoryRead, MemoryType,
-    probe::{ProbeMemory, SwdSpeed},
+    probe::{ProbeMemory, ProbeSelector, SwdSpeed},
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,6 +128,8 @@ impl Loaded {
 pub struct Bench {
     pub view_id: verlet_desktop::snapshot::ViewId,
     pub loaded: Loaded,
+    /// The probe to look for first. Connecting still needs a click.
+    pub probe: Option<ProbeSelector>,
     pub images: IndexMap<String, Result<Arc<Image>, String>>,
     pub rows: Vec<Row>,
     pub dirty: bool,
@@ -238,6 +240,7 @@ impl Bench {
             .collect();
         Self {
             view_id: Default::default(),
+            probe: None,
             loaded,
             images: IndexMap::new(),
             rows,
@@ -290,6 +293,7 @@ impl Bench {
             .collect();
         Ok(Self {
             view_id: Default::default(),
+            probe: None,
             loaded,
             images,
             rows,

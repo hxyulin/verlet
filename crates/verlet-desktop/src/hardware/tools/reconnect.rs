@@ -19,6 +19,25 @@ pub(super) struct Fresh {
     board: Arc<Board>,
 }
 
+impl Fresh {
+    pub(super) const UNCONFIRMED: &str =
+        "Cannot confirm the running build. Check the board, then choose Reconnect.";
+
+    pub(super) fn id(&self) -> Option<SessionId> {
+        self.pending.session().id()
+    }
+
+    /// Nobody watches an automatic reconnect, so the build ID has to match.
+    pub(super) fn confirmed(self) -> Result<Self, String> {
+        let status = self.pending.session().firmware_status();
+        if status.is_some_and(|s| s.health == verlet_core::probe::Health::Matched) {
+            Ok(self)
+        } else {
+            Err(Self::UNCONFIRMED.into())
+        }
+    }
+}
+
 impl Reconnect {
     pub(super) fn for_action(app: &Desk) -> Option<Self> {
         let setup = app.setup.as_ref()?;
@@ -189,6 +208,22 @@ impl Reconnect {
     }
 }
 
+impl Tab {
+    /// Whether Reconnect can skip the workspace review. A saved address needs
+    /// a new confirmation, and so does a field of an ELF that is not open.
+    pub fn reopens_directly(&self) -> bool {
+        let Some(board) = &self.work.board else {
+            return false;
+        };
+        let open = board.image.as_ref().map(|i| &i.path);
+        self.work.charts.document.loaded.is_none()
+            || board.origins.values().all(|o| {
+                matches!(o.memory, Memory::Elf(_))
+                    && o.details.as_ref().is_some_and(|d| Some(&d.path) == open)
+            })
+    }
+}
+
 impl Desk {
     pub fn offer_rtt(&mut self) {
         let Some(tab) = self.tabs.get(self.current) else {
@@ -278,7 +313,8 @@ impl Desk {
     }
 
     /// Opens the same probe again for the current tab and every tab that
-    /// shared its session. A failure leaves them as they are.
+    /// shared its session. A failure leaves them as they are. A saved
+    /// workspace goes to its review when the ELF on disk is another build.
     pub fn reconnect(&mut self, cx: &mut rxui::Context<'_, Self>) {
         if self.opening.is_some() {
             return;
@@ -287,22 +323,54 @@ impl Desk {
             return;
         };
         let old = self.tabs[self.current].work.id;
+        let saved = self.tabs[self.current]
+            .work
+            .charts
+            .document
+            .loaded
+            .is_some();
+        self.relink.end(old);
         self.error = None;
         self.tabs[self.current].error = None;
         let runtime = self.runtime.clone();
         self.opening = Some(cx.spawn_blocking(
             move || {
-                reconnect.reread()?;
-                reconnect.connect(runtime)
+                let read = reconnect.reread();
+                if saved && (read.is_err() || reconnect.flashed.is_some()) {
+                    return Ok(None);
+                }
+                read?;
+                reconnect.connect(runtime).map(Some)
             },
-            move |app, result, _| {
+            move |app, result, cx| {
                 app.opening = None;
-                app.finish_reconnect(old, result.map_err(|e| e.to_string()).and_then(|r| r));
+                match result
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+                    .transpose()
+                {
+                    Some(result) => app.finish_reconnect(old, result),
+                    None => app.review_changed_image(old, cx),
+                }
             },
         ));
     }
 
-    fn finish_reconnect(&mut self, old: SessionId, fresh: Result<Fresh, String>) {
+    fn review_changed_image(&mut self, old: SessionId, cx: &mut rxui::Context<'_, Self>) {
+        let front = self.board_is_live()
+            && !self.on_home()
+            && self
+                .tabs
+                .get(self.current)
+                .is_some_and(|t| t.work.id == old);
+        if front {
+            self.review_workspace(cx);
+        } else if let Some(tab) = self.tabs.iter_mut().find(|t| t.work.id == old) {
+            tab.error = Some("The ELF changed. Choose Workspace → Rebind to review it.".into());
+        }
+    }
+
+    pub(super) fn finish_reconnect(&mut self, old: SessionId, fresh: Result<Fresh, String>) {
         match fresh.and_then(|fresh| self.restore_session(old, fresh)) {
             // One line per tab that could not follow.
             Ok(note) => self.error = note.split_once('\n').map(|(_, failed)| failed.to_owned()),
@@ -333,6 +401,19 @@ impl Desk {
             match self.resume_tab(&self.tabs[i].work, session.clone(), fresh.board.clone()) {
                 Ok(mut tab) => {
                     tab.parameters.keep_drafts(&self.tabs[i].parameters);
+                    let prev = &mut self.tabs[i];
+                    let same = prev
+                        .work
+                        .board
+                        .as_ref()
+                        .is_some_and(|b| b.same_console(&fresh.board));
+                    if same && tab.console.is_some() {
+                        // Keep the text and settings. Reading starts by hand.
+                        if let Some(mut console) = prev.console.take() {
+                            console.stop();
+                            tab.console = Some(console);
+                        }
+                    }
                     restored += tab.work.rows.len();
                     missing += tab.work.charts.document.missing.len();
                     self.tabs[i] = tab;
@@ -357,7 +438,7 @@ impl Desk {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::docking::Panel;
     use crate::hardware::Setup;
@@ -371,7 +452,7 @@ mod tests {
     }
 
     /// Opens the board again on the simulated probe, as `connect` does on USB.
-    fn open(desk: &Desk, reconnect: &Reconnect) -> Fresh {
+    pub(in super::super) fn open(desk: &Desk, reconnect: &Reconnect) -> Fresh {
         let mut request = reconnect.request().unwrap();
         let id = desk
             .runtime
@@ -391,7 +472,7 @@ mod tests {
         }
     }
 
-    fn lose(desk: &mut Desk) -> SessionId {
+    pub(in super::super) fn lose(desk: &mut Desk) -> SessionId {
         let id = desk.tabs[0].work.id;
         assert!(
             Reconnect::for_tab(&desk.tabs[0]).is_none(),
@@ -452,6 +533,47 @@ mod tests {
                 .visible(Panel::Watches)
         );
         crate::tests::until(&mut desk, |w| w.rows.iter().all(|r| r.live.total > 1));
+    }
+
+    #[test]
+    fn a_saved_tab_skips_the_review_only_for_fields_of_its_open_elf() {
+        let mut desk = attached(currents(), Action::Plot(None), "direct");
+        assert!(desk.tabs[0].reopens_directly());
+        let dir = tempfile::tempdir().unwrap();
+        desk.tabs[0].work.charts.document.loaded = Some(crate::workspace::saved(
+            &desk.tabs[0].work,
+            &dir.path().join("a.verlet.toml"),
+        ));
+        assert!(desk.tabs[0].reopens_directly());
+        let old = lose(&mut desk);
+        let fresh = open(&desk, &Reconnect::for_tab(&desk.tabs[0]).unwrap());
+        desk.finish_reconnect(old, Ok(fresh));
+        let tab = &mut desk.tabs[0];
+        assert!(tab.connected && tab.work.rows.len() == 2);
+        assert!(tab.work.charts.document.loaded.is_some());
+        let board = Arc::make_mut(tab.work.board.as_mut().unwrap());
+        let read = verlet_core::MemoryRead::at(0x2000_0000, verlet_core::MemoryType::F32);
+        board.origins.insert(
+            "manual.gain".parse().unwrap(),
+            crate::hardware::Declaration::manual(read),
+        );
+        assert!(!tab.reopens_directly());
+    }
+
+    #[test]
+    fn reconnecting_keeps_console_text_but_does_not_read_again() {
+        let mut desk = attached(currents(), Action::Plot(None), "console");
+        Arc::make_mut(desk.tabs[0].work.board.as_mut().unwrap()).rtt = Some(0x2000_0000);
+        let mut console = crate::console::Console::new(0x2000_0000, None, None);
+        console.partial = "last words".into();
+        console.channel = "1".into();
+        desk.tabs[0].console = Some(console);
+        let old = lose(&mut desk);
+        let fresh = open(&desk, &Reconnect::for_tab(&desk.tabs[0]).unwrap());
+        desk.finish_reconnect(old, Ok(fresh));
+        let console = desk.tabs[0].console.as_ref().unwrap();
+        assert!(!console.running());
+        assert_eq!((&*console.partial, &*console.channel), ("last words", "1"));
     }
 
     #[test]

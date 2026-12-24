@@ -434,6 +434,13 @@ fn stable_key<K: Copy + Eq + std::hash::Hash>(
     key
 }
 
+/// What Save as leaves in the tab.
+#[cfg(test)]
+pub(crate) fn saved(work: &Workspace, path: &Path) -> Loaded {
+    let snapshot = Active::Live(work).snapshot(path).unwrap();
+    snapshot.save(path.to_owned(), None).unwrap().1
+}
+
 struct Snapshot {
     file: File,
     names: HashMap<SignalId, String>,

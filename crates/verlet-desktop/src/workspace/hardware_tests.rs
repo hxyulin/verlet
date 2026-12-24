@@ -626,3 +626,49 @@ fn new_session_rebinds_a_live_workspace_without_reusing_history_or_view_ids() {
     assert_eq!(save_as.file.charts, unsaved.file.charts);
     assert_eq!(save_as.file.derived, unsaved.file.derived);
 }
+
+#[test]
+fn a_remembered_probe_is_offered_again_but_never_replaced_or_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let loaded = fixture(dir.path());
+    let path = loaded.path.clone();
+    let mut d = desk();
+    d.show_bench(Bench::open(loaded.clone()).unwrap());
+    attach(&mut d, "mine");
+    d.remember_layout();
+    let mine = d.remembered_probe(&loaded).unwrap();
+    assert_eq!(mine, board("mine").selector);
+    // The workspace file names no probe, and Debug is never remembered.
+    let saved = saved(&d.tabs[0].work, &dir.path().join("copy.verlet.toml"));
+    assert!(!fs::read_to_string(saved.path).unwrap().contains("mine"));
+    let stored = serde_json::to_string(&d.prefs).unwrap();
+    assert!(stored.contains("mine") && !stored.contains("Debug"));
+
+    let mut setup = crate::hardware::Setup {
+        missing_probe: Some(mine.clone()),
+        ..Default::default()
+    };
+    let other = board("other").selector;
+    setup.refresh(vec![other.clone()]);
+    assert_eq!(setup.selected, None);
+    setup.refresh(vec![other, mine]);
+    assert_eq!(setup.selected, Some(1));
+
+    let elsewhere = Loaded {
+        path: path.with_file_name("elsewhere.verlet.toml"),
+        ..loaded
+    };
+    assert!(d.remembered_probe(&elsewhere).is_none());
+}
+
+#[test]
+fn layouts_from_before_probes_were_remembered_still_load() {
+    let mut d = desk();
+    let dir = tempfile::tempdir().unwrap();
+    d.show_bench(Bench::open(fixture(dir.path())).unwrap());
+    attach(&mut d, "old");
+    d.remember_layout();
+    let mut json = serde_json::to_value(&d.prefs.layouts[0]).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("probe").is_some());
+    assert!(serde_json::from_value::<Layout>(json).is_ok());
+}

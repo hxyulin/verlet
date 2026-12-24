@@ -17,7 +17,8 @@
    their places. The session bar reports the actual SWD clock separately.
 5. **Workspace → Rebind** on a saved live tab opens a separate offline
    review. Existing readers keep running. **Reconnect** on a disconnected
-   saved tab uses the same flow. Closing one shared tab leaves the other
+   saved tab opens the probe directly while the ELF is unchanged. It uses
+   this review after a rebuild or for manual addresses. Closing one shared tab leaves the other
    readers running. See [session ownership](workspaces.md#binding-a-workspace).
 
 A matching local file verifies the host artifact. An ELF with an
@@ -98,6 +99,8 @@ previous_address = 0x2400000c
 - Omit `speed_khz` for Auto. Default to MEM-AP on every new connection.
   Debug requires a fresh choice and halt warning. Keep serial numbers,
   session IDs, reported speeds and attachment consent out of shared files.
+  The desktop keeps the last probe of a layout in its local settings. It
+  only preselects that exact probe and never connects by itself.
 - Replay binds to recorded streams and needs neither ELF nor USB. Preserve
   existing declarations when editing a layout on replay. Never infer a live
   declaration from capture metadata alone.

@@ -138,6 +138,21 @@ fn width_of(text: &str) -> f32 {
     text.chars().count() as f32 * 6.8
 }
 
+/// A short list for a tooltip.
+fn listed<'a>(title: &str, paths: impl Iterator<Item = &'a str>) -> String {
+    const SHOWN: usize = 8;
+    let paths: Vec<_> = paths.collect();
+    let mut text = format!("{title} {}", paths.len());
+    for path in paths.iter().take(SHOWN) {
+        text.push_str("\n· ");
+        text.push_str(path);
+    }
+    if paths.len() > SHOWN {
+        text.push_str(&format!("\n· {} more", paths.len() - SHOWN));
+    }
+    text
+}
+
 /// Something the bar says about the session.
 struct Fact {
     element: Element,
@@ -166,6 +181,37 @@ impl Strip {
             width: width + 16.,
             optional,
         });
+    }
+
+    /// Says when the watches no longer match the running capture.
+    fn changes(&mut self, cx: Ui<'_, '_>, job: &crate::media::Job, work: &crate::Workspace) {
+        let changes = job.changes(work);
+        let unsaved = changes.missing.len() + changes.changed.len();
+        let (text, color) = if unsaved > 0 {
+            (format!("{unsaved} not recorded"), C::Warning)
+        } else if !changes.extra.is_empty() {
+            let extra = changes.extra.len();
+            (format!("{extra} still recorded"), C::TextMuted)
+        } else {
+            return;
+        };
+        let detail = [
+            ("Not in this recording", &changes.missing),
+            ("Recorded at the earlier rate or source", &changes.changed),
+            ("Still recorded without a running watch", &changes.extra),
+        ]
+        .into_iter()
+        .filter(|(_, paths)| !paths.is_empty())
+        .map(|(title, paths)| listed(title, paths.iter().map(String::as_str)))
+        .chain(["Stop and record again to use the present watches.".into()])
+        .collect::<Vec<_>>()
+        .join("\n");
+        let width = width_of(&text);
+        let fact = small(text)
+            .key("recording-changes")
+            .color(color)
+            .accessibility_description(detail.clone());
+        self.fact(rxui::tooltip(cx, fact, detail), width, false);
     }
 
     /// The width of everything that has to stay in view.
@@ -538,9 +584,9 @@ impl Desk {
                 .samples
                 .load(std::sync::atomic::Ordering::Relaxed);
             let detail = format!(
-                "Recording {} watches to {}. {samples} samples, {missing} missed. Changes to Watches only affect the next recording.",
-                job.streams,
-                job.path.display()
+                "{samples} samples, {missing} missed\n{}\n{}",
+                job.path.display(),
+                listed("Records", job.paths())
             );
             let title = if job.stopping() {
                 "Saving…".into()
@@ -636,6 +682,9 @@ impl Desk {
             crate::workspace::Active::Replay(file) => self.replay_strip(cx, file, anchors),
         };
         if let Some(job) = &self.media.job {
+            if let Some(crate::workspace::Active::Live(work)) = self.board() {
+                strip.changes(cx, job, work);
+            }
             let name = job.path.file_name().unwrap_or_default().to_string_lossy();
             let text = format!("Recording {name}");
             let width = width_of(&text).min(200.);
@@ -757,7 +806,24 @@ impl Desk {
             State::LinkLost => "Charts and drafts stay here.",
             State::Live | State::Disconnected => "",
         };
-        if !idle.is_empty() {
+        if let Some((number, limit)) = self.relink.progress(work.id) {
+            let text = format!("Reconnecting {number} of {limit}");
+            let width = width_of(&text);
+            let fact = small(text)
+                .key("reconnect-progress")
+                .accessibility_role(rxui::SemanticRole::Status);
+            let detail = "Verlet opens the same probe again and checks the build ID. New histories replace the charts. Choose Freeze or Stop to keep them.";
+            strip.fact(rxui::tooltip(cx, fact, detail), width, false);
+        } else if tab.connected && self.relink.resumed(work.id) {
+            let probe = work
+                .board
+                .as_ref()
+                .map_or_else(String::new, |b| b.selector.to_string());
+            let detail = format!(
+                "The link broke and Verlet opened {probe} again. The build ID matches. Histories start at the reconnect. Recordings, consoles and RAM edits did not restart."
+            );
+            strip.fact(rxui::tooltip(cx, name("Reconnected"), detail), 76., true);
+        } else if !idle.is_empty() {
             strip.fact(name(idle), width_of(idle), true);
         }
         strip.notice = self.notice(cx, self.error.as_deref().or(tab.error.as_deref()));
@@ -769,47 +835,64 @@ impl Desk {
             strip.actions.push((button, width_of(title) + 38.));
         }
         if !tab.connected {
-            let recovery = self.recovery(cx, tab).map(|button| (button, 100.));
-            strip.actions.extend(recovery);
+            strip.actions.extend(self.recovery(cx, tab));
         }
         strip.actions.extend(self.capture(cx));
         strip
     }
 
     /// The way back from a lost session, which depends on who owns it.
-    fn recovery(&self, cx: Ui<'_, '_>, tab: &Tab) -> Option<Element> {
+    fn recovery(&self, cx: Ui<'_, '_>, tab: &Tab) -> Option<(Element, f32)> {
         let session = &tab.work.session;
+        let sid = tab.work.id;
+        if self.relink.progress(sid).is_some() {
+            let stop = compact_button("Stop")
+                .key("stop-reconnect")
+                .accessibility_label("Stop reconnecting")
+                .flex_shrink(0.)
+                .on_click(cx.listener(move |app, _, _| app.stop_link(sid)));
+            return Some((stop, 60.));
+        }
         let busy = self.opening.is_some();
         if session.remote().is_some_and(|remote| !remote.owner()) {
             // Another client owns the probe. This desktop can only look for it.
-            return Some(
+            return Some((
                 compact_button("Rejoin…")
                     .key("rejoin")
                     .flex_shrink(0.)
                     .disabled(busy)
                     .on_click(cx.listener(|app, _, cx| app.open_connect(ConnectionPage::Join, cx))),
-            );
+                100.,
+            ));
         }
-        tab.work.board.as_ref()?;
-        let saved = tab.work.charts.document.loaded.is_some();
-        Some(
-            compact_button(match (busy, saved) {
-                (true, _) => "Reconnecting…",
-                (false, true) => "Reconnect…",
-                (false, false) => "Reconnect",
-            })
+        let board = tab.work.board.as_ref()?;
+        let direct = tab.reopens_directly();
+        let debug = board.mode == verlet_core::probe::AttachMode::Debug;
+        // The review of a saved workspace asks for the access mode again.
+        let title = match (busy, direct, debug) {
+            (true, ..) => "Reconnecting…",
+            (_, false, _) => "Reconnect…",
+            (_, true, true) => "Reconnect in Debug",
+            (_, true, false) => "Reconnect",
+        };
+        let button = compact_button(title)
             .key("reconnect")
             .flex_shrink(0.)
             .variant(ButtonVariant::Primary)
             .disabled(busy)
             .on_click(cx.listener(move |app, _, cx| {
-                if saved {
-                    app.review_workspace(cx);
-                } else {
+                if direct {
                     app.reconnect(cx);
+                } else {
+                    app.review_workspace(cx);
                 }
-            })),
-        )
+            }));
+        let button = if direct && debug {
+            rxui::tooltip(cx, button, "Debug attachment. It can halt the core.")
+        } else {
+            button
+        };
+        Some((button, width_of(title).max(76.) + 24.))
     }
 
     fn replay_strip(&self, cx: Ui<'_, '_>, file: &Playback, anchors: &Anchors) -> Strip {

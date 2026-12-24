@@ -1,7 +1,8 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::{
-    Desk, Session, SessionId, Tab,
+    Desk, Session, SessionId, Tab, Workspace,
     charts::{Charts, SignalId, Source},
+    model::Row,
     plot::Window,
     reader::LIMIT,
     states::Timeline,
@@ -30,12 +31,63 @@ pub struct Job {
     pub session: SessionId,
     pub path: PathBuf,
     pub started: Arc<std::sync::OnceLock<Instant>>,
-    pub streams: usize,
+    /// What the file holds. The recorder fixes this at the start.
+    captured: Vec<Captured>,
     pub progress: Arc<Progress>,
     /// The tab that started the capture.
     token: Arc<()>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<Result<Stats, Failure>>>,
+}
+
+/// One stream of a running capture.
+struct Captured {
+    id: verlet_core::CapabilityId,
+    selection: Vec<Selector>,
+    rate_hz: u32,
+    binding: verlet_core::BindingId,
+    clock: ClockSource,
+    path: String,
+}
+
+impl Captured {
+    fn new(work: &Workspace, row: &Row) -> Self {
+        let node = &work.nodes[row.node];
+        let signal = node.signal.as_ref().expect("watch has a signal");
+        Self {
+            id: signal.id.clone(),
+            selection: signal.selection.clone(),
+            rate_hz: row.options.rate_hz,
+            binding: row.binding.clone(),
+            clock: row.clock,
+            path: node.path.clone(),
+        }
+    }
+
+    fn names(&self, work: &Workspace, row: &Row) -> bool {
+        work.nodes[row.node]
+            .signal
+            .as_ref()
+            .is_some_and(|s| s.id == self.id && s.selection == self.selection)
+    }
+
+    fn matches(&self, work: &Workspace, row: &Row) -> bool {
+        self.names(work, row)
+            && self.rate_hz == row.options.rate_hz
+            && self.binding == row.binding
+            && self.clock == row.clock
+    }
+}
+
+/// How the watches of a tab differ from the file that is being written.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Running watches that the file does not hold.
+    pub missing: Vec<String>,
+    /// Watches with another rate or source than the file records.
+    pub changed: Vec<String>,
+    /// Streams that the file still records without a running watch.
+    pub extra: Vec<String>,
 }
 
 #[derive(Default)]
@@ -85,6 +137,13 @@ impl From<verlet_recording::Error> for Failure {
 impl Job {
     pub fn start(tab: &Tab, path: PathBuf) -> Result<Self, String> {
         let firmware = tab.work.session.firmware_identity();
+        let captured = tab
+            .work
+            .rows
+            .iter()
+            .filter(|r| r.running())
+            .map(|r| Captured::new(&tab.work, r))
+            .collect();
         let requests: Vec<_> = tab
             .work
             .rows
@@ -116,7 +175,6 @@ impl Job {
         let dest = path.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let streams = requests.len();
         let started = Arc::new(std::sync::OnceLock::new());
         let counts = Arc::new(Progress::default());
         let ready = started.clone();
@@ -168,7 +226,7 @@ impl Job {
         Ok(Self {
             session: tab.work.id,
             path,
-            streams,
+            captured,
             started,
             progress: counts,
             token: tab.work.charts.document.token.clone(),
@@ -176,6 +234,38 @@ impl Job {
             handle: Some(handle),
         })
     }
+    /// The recorded signals, in the order of the file.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.captured.iter().map(|c| c.path.as_str())
+    }
+
+    /// Whether the file holds this row at its present rate and source.
+    pub fn holds(&self, work: &Workspace, row: &Row) -> bool {
+        self.session == work.id && self.captured.iter().any(|c| c.matches(work, row))
+    }
+
+    pub fn changes(&self, work: &Workspace) -> Changes {
+        let mut changes = Changes::default();
+        if self.session != work.id {
+            return changes;
+        }
+        let running = || work.rows.iter().filter(|r| r.running());
+        for row in running().filter(|r| !self.holds(work, r)) {
+            let path = work.nodes[row.node].path.clone();
+            if self.captured.iter().any(|c| c.names(work, row)) {
+                changes.changed.push(path);
+            } else {
+                changes.missing.push(path);
+            }
+        }
+        for stream in &self.captured {
+            if !running().any(|r| stream.names(work, r)) {
+                changes.extra.push(stream.path.clone());
+            }
+        }
+        changes
+    }
+
     #[cfg(test)]
     pub fn wait_for_samples(&self, target: u64) {
         let deadline = Instant::now() + Duration::from_secs(10);

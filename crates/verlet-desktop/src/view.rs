@@ -740,7 +740,7 @@ impl View for Desk {
                     .work
                     .charts
                     .trace_drag
-                    .watches(cx, tab.table(cx).key("watch-drop")),
+                    .watches(cx, tab.table(cx, self.media.job.as_ref()).key("watch-drop")),
                 Panel::Tuning => tab.tuning(cx),
                 Panel::Can => tab.can_view(cx, actions),
                 Panel::Console => tab.console_view(cx, actions),
@@ -772,7 +772,7 @@ impl View for Desk {
 }
 
 impl Tab {
-    fn table(&self, cx: Ui<'_, '_>) -> Element {
+    fn table(&self, cx: Ui<'_, '_>, job: Option<&crate::media::Job>) -> Element {
         let width = self.table.state(cx).map(|s| s.viewport[0]);
         let narrow = width.filter(|w| *w < WATCH_LINE);
         // A share of the row, the same for the heading and every trend.
@@ -855,42 +855,53 @@ impl Tab {
                     .accessibility_label(format!("Latest value for {}", node.path))
                     .text_align(TextAlign::Right)
             };
+            let mark = if job.is_some_and(|j| j.holds(&self.work, r)) {
+                rxui::tooltip(
+                    cx,
+                    line()
+                        .size(14., 14.)
+                        .flex_shrink(0.)
+                        .justify_content(JustifyContent::CENTER)
+                        .child(dot(C::Danger))
+                        .key(format!("recorded-{idx}"))
+                        .accessibility_role(rxui::SemanticRole::Image)
+                        .accessibility_label("In the recording"),
+                    "In the recording",
+                )
+            } else {
+                icon(style::SIGNAL.clone())
+                    .size(14., 14.)
+                    .color(C::TextMuted)
+            };
             let name = grow(
-                line()
-                    .gap(5.)
-                    .child(
-                        icon(style::SIGNAL.clone())
-                            .size(14., 14.)
-                            .color(C::TextMuted),
-                    )
-                    .child(rxui::tooltip(
+                line().gap(5.).child(mark).child(rxui::tooltip(
+                    cx,
+                    verlet_ui::drag::draggable(
                         cx,
-                        verlet_ui::drag::draggable(
-                            cx,
-                            grow(style::name_button(signal.label.clone()).color(C::Text))
-                                .key(format!("inspect-{idx}"))
-                                .accessibility_label(format!("Inspect {}", node.path))
-                                .accessibility_description(format!(
-                                    "{} · {} · {} Hz",
-                                    desc.ty, r.binding, r.options.rate_hz
-                                ))
-                                .on_click(cx.listener(move |app, _, cx| {
-                                    app.change_panels(|dock| dock.show(Panel::Browser));
-                                    let tab = app.active();
-                                    tab.show_symbols = false;
-                                    tab.select(idx);
-                                    tab.reveal_row(cx);
-                                })),
-                            &signal.label,
-                            verlet_ui::drag::Origin::Row,
-                            move |app| app.active().signal_source(idx).map(|(_, source)| source),
-                        ),
-                        // Type, binding and rate rarely change. The inspector edits them.
-                        format!(
-                            "{}\n{} · {} · {} Hz · {}",
-                            node.path, desc.ty, r.binding, r.options.rate_hz, r.acquisition
-                        ),
-                    )),
+                        grow(style::name_button(signal.label.clone()).color(C::Text))
+                            .key(format!("inspect-{idx}"))
+                            .accessibility_label(format!("Inspect {}", node.path))
+                            .accessibility_description(format!(
+                                "{} · {} · {} Hz",
+                                desc.ty, r.binding, r.options.rate_hz
+                            ))
+                            .on_click(cx.listener(move |app, _, cx| {
+                                app.change_panels(|dock| dock.show(Panel::Browser));
+                                let tab = app.active();
+                                tab.show_symbols = false;
+                                tab.select(idx);
+                                tab.reveal_row(cx);
+                            })),
+                        &signal.label,
+                        verlet_ui::drag::Origin::Row,
+                        move |app| app.active().signal_source(idx).map(|(_, source)| source),
+                    ),
+                    // Type, binding and rate rarely change. The inspector edits them.
+                    format!(
+                        "{}\n{} · {} · {} Hz · {}",
+                        node.path, desc.ty, r.binding, r.options.rate_hz, r.acquisition
+                    ),
+                )),
             );
             let mut state = state_cell(r, self.connected).key(format!("state-{idx}"));
             if narrow.is_some() {
@@ -1023,7 +1034,7 @@ impl Tab {
         } else {
             ButtonVariant::Quiet
         })
-        .on_click(cx.listener(|app, _, _| app.active().work.toggle_freeze()));
+        .on_click(cx.listener(|app, _, _| app.toggle_freeze()));
         let freeze = match &work.lesson {
             Some(lesson) => freeze.focus_handle(lesson.freeze.clone()),
             None => freeze,

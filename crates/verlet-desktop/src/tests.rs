@@ -764,6 +764,84 @@ fn quitting_finalizes_a_recording_before_releasing_the_session() {
 }
 
 #[test]
+fn a_running_capture_names_the_watches_that_it_misses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = demo_desk();
+    let mut job = media::Job::start(desk.active(), dir.path().join("set.mcap")).unwrap();
+    let paths: Vec<_> = job.paths().map(str::to_owned).collect();
+    assert_eq!(paths.len(), 2);
+    let work = &desk.tabs[0].work;
+    assert_eq!(job.changes(work), media::Changes::default());
+    assert!(work.rows.iter().all(|r| job.holds(work, r)));
+
+    // One watch leaves, one gets another rate and one is new.
+    let work = &mut desk.active().work;
+    work.rows.remove(0);
+    let changed = work.rows[0].node;
+    work.rows[0].options.rate_hz += 1;
+    let status = NodeRef::Value {
+        capability: "drive.status".parse().unwrap(),
+        select: vec![verlet_core::Selector::Field("mode".into())],
+    };
+    desk.active().show(&status);
+    let added = desk.active().selected.unwrap();
+    desk.watch(added, false);
+    let work = &desk.tabs[0].work;
+    assert_eq!(
+        job.changes(work),
+        media::Changes {
+            missing: vec![work.nodes[added].path.clone()],
+            changed: vec![work.nodes[changed].path.clone()],
+            extra: vec![paths[0].clone()],
+        }
+    );
+    assert!(work.rows.iter().all(|r| !job.holds(work, r)));
+    let other = demo_desk();
+    if other.tabs[0].work.id != work.id {
+        assert_eq!(job.changes(&other.tabs[0].work), media::Changes::default());
+    }
+    // The file keeps the list from the start.
+    job.wait_for_samples(4);
+    job.stop();
+    assert_eq!(job.join().unwrap().streams, 2);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_the_bar_and_the_rows_show_what_a_capture_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut desk = demo_desk();
+    let job = media::Job::start(desk.active(), dir.path().join("set.mcap")).unwrap();
+    desk.media.job = Some(job);
+    let kept = desk.tabs[0].work.rows[1].node;
+    let size = [960, 660];
+    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    ui.render().unwrap();
+    assert!(ui.element("recording-changes").unwrap().is_none());
+    let dot = format!("recorded-{kept}");
+    assert!(ui.element(dot.clone()).unwrap().is_some());
+    let root = ui.entity().clone();
+    ui.runtime().update(|cx| {
+        root.update(cx, |d, _| {
+            d.tabs[0].work.rows[1].options.rate_hz += 1;
+        })
+    });
+    ui.render().unwrap();
+    frame(&mut ui, "capture-changes", size);
+    assert!(ui.element(dot).unwrap().is_none());
+    let bounds = ui.element("recording-changes").unwrap().unwrap().bounds;
+    assert!(bounds.x + bounds.width <= 960.);
+    let mut job = ui
+        .runtime()
+        .update(|cx| root.update(cx, |d, _| d.media.job.take().unwrap()));
+    job.stop();
+    job.join().unwrap();
+}
+
+#[test]
 fn capture_survives_removing_all_display_readers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.mcap");

@@ -597,6 +597,15 @@ fn memory<'a>(
 }
 
 impl Board {
+    /// Whether both sessions read one control block of one build.
+    fn same_console(&self, other: &Self) -> bool {
+        let build = |b: &Self| {
+            let image = b.image.as_ref()?;
+            Some(image.index.artifact().fingerprint().to_string())
+        };
+        self.rtt == other.rtt && build(self) == build(other)
+    }
+
     pub fn memory(&self) -> Result<ProbeMemory, verlet_core::Error> {
         let memory = ProbeMemory::new(&self.chip)?;
         match self.rtt {

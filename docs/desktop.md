@@ -36,8 +36,48 @@ On startup Verlet rejoins only the exact shared session you were viewing.
 Closing a tab or returning to Home cancels that automatic rejoin. If the
 session ended, pick a source again. A private board connection always
 requires Connect. No draft gains, sharing permissions, recordings or
-board commands restart. Turn off **Remember files and layouts** in Settings
-to clear this history and stop saving it.
+board commands restart.
+
+When you reopen a layout, **Connect** searches for the probe that served it
+last and selects that exact probe. If it is missing, choose one yourself.
+The probe serial stays in your local settings and never enters a workspace
+file. The access mode returns to the default. Turn off **Remember files and
+layouts** in Settings to clear this history and stop saving it.
+
+### After a lost link
+
+**Reconnect** opens the same probe, chip and clock again. It restores the
+tab's watches, charts, formulas, panels, time span, parameter drafts and
+console text. Chart histories start over. RAM edits need to be enabled
+again, and you start the console and any recording yourself.
+
+A saved workspace reconnects directly while its ELF is unchanged. If the
+file changed or a watch uses a manual address, the
+[workspace review](hardware-workspaces.md#open-a-bench) opens first.
+**Reconnect in Debug** repeats a Debug attachment, which can halt the core.
+
+Verlet reconnects by itself only when it can check that the same firmware
+still runs. It checks the following conditions.
+
+- The link broke without a request from you. A reset, a flash, **Disconnect**
+  or a firmware restart never starts it.
+- The session confirmed the [build ID](firmware-identity.md) of its ELF.
+- The probe reports a serial number and used the default access mode.
+- This window opened the probe directly, without the service.
+- The saved workspace needs no address review. Automatic attempts use the
+  ELF already open in memory, even if a new build has appeared on disk.
+- No chart is frozen, and the tab holds no trigger capture, pinned trial or
+  task timeline.
+
+It tries five times, after 1, 2, 4, 8 and 15 seconds, and waits while a
+dialog is open or a recording is being saved. The session bar shows
+**Reconnecting 2 of 5**. Choose **Stop** or freeze the charts to keep the
+present data. A different build ends the tries at once. After the last try,
+the error stays and **Reconnect** starts a new attempt. A link that breaks
+again within 30 seconds continues the same count.
+
+The build ID identifies the firmware. It cannot tell apart two boards that
+run the same build. Choose **Stop** before you move the probe to another board.
 
 ## Settings and updates
 
@@ -518,8 +558,17 @@ holds the target and the UTC time. Verlet never replaces a file. If the name
 is taken, the dialog opens again with a free name. Verlet snapshots the
 active watch list, including hidden rows. You can change plots, edit watches
 and switch tabs during capture. Choose **Stop** in the session bar to finish
-the file. The square button on a row stops only its display reader. One capture
-can run at a time. Stop it before disconnecting or closing the last tab on its session.
+the file. The square button on a row stops only its display reader.
+
+A red dot marks each watch that the file holds. The list is fixed when the
+recording starts. If you add a watch or change its rate or source, the
+session bar shows **1 not recorded**. If you stop or remove a recorded
+watch, it shows **1 still recorded**. Hover over either one for the names, or
+over **Stop** for the recorded list. To record the present watches, stop and
+start a new file. A recording that ends with a lost link keeps its saved
+part and never resumes on its own.
+
+One capture can run at a time. Stop it before disconnecting or closing the last tab on its session.
 
 **Starting…** means the writer is opening the file. **Gaps** means some
 samples were missed. Hover over Stop to see how many. On quit, Verlet waits
@@ -969,7 +1018,7 @@ A failure leaves the old row running. Never silently retry another route.
   Removing the row also releases that history. Neither detaches the target.
 - **Failure.** Show missing count and reason for each gap. Drain retained
   events before displaying the terminal error. Keep failed rows visible.
-  A disconnect ends the session's readers. Reconnect explicitly with a new
+  A disconnect ends the session's readers. [Reconnect](#after-a-lost-link) with a new
   session ID, fresh validation and a visible break in history.
 
 ## Native implementation

@@ -233,3 +233,23 @@ that session. The bench would still own the probe.
 - The canvas exposes no accessibility tree. A screen reader announces one
   label for the whole viewer.
 - The viewer ignores the recorded write journal.
+
+## Changing values from a browser
+
+A web page can watch and record a board. It does not change values. For
+tuning, use the desktop, the [VS Code extension](vscode.md) or the CLI.
+This was decided on 25 December 2026 for two reasons.
+
+- **Serial.** The firmware runtime has no write request yet. Its
+  [checked writes](firmware-runtime.md#checked-writes-stage-2) are a design.
+- **SWD.** probe-rs has never read a chip from a browser in this project. The
+  [benchmarked probe](swd-performance.md) uses CMSIS-DAP v1 over HID, which
+  would need a new WebHID driver. No round trip was measured.
+
+Add checked writes to the firmware runtime first. The desktop and CLI gain
+from them too, and every browser with Web Serial can then use them. Consider
+browser SWD only after 1,000 timed `DAP_Info` round trips over WebHID show a
+useful rate.
+
+Whichever comes first must read a value back after each write and never
+repeat a write whose reply was lost.

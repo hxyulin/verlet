@@ -222,6 +222,7 @@ after itself.
 | 1 | Message | One session message without its own length prefix, `Hello` and `Welcome` included. |
 | 2 | Acknowledge | How many messages the view has processed, as a `u64`. |
 | 3 | Close | Empty from the extension. From the helper, a JSON object with `code` and `message`. |
+| 4 | Share | As Open, but this view answers `verlet desktop` and MCP requests, without counts. |
 
 - Each view has its own daemon connection. The helper sends a view at most 32
   messages or 4 MiB past its last count. A view that stops reading gets gaps
@@ -233,7 +234,13 @@ after itself.
   the window can list and open them. Other processes cannot.
 - The helper adds the token when a view opens a session of its window. The view
   can then flash and reset the board, after the user confirms.
+- A Message of a sharing view is a `u32` request number and one line of the
+  [desktop protocol](desktop-ipc.md). Close stops sharing.
 - A frame that breaks this format ends the helper with an error on stderr.
+
+`verlet host --build` runs one [firmware build](firmware-builds.md) or project
+discovery. It reads the job as a line of JSON from stdin and prints the result
+as a line of JSON. Closing stdin cancels it.
 
 ## Writes, parameters and the journal
 

@@ -16,7 +16,14 @@ with the window. Sessions that the CLI or the desktop shares go on.
 
 Boards need a [trusted workspace](https://code.visualstudio.com/docs/editor/workspace-trust)
 on disk. **Board** reads memory, registers and faults, and flashes an ELF after
-you review it. Firmware builds need the Verlet desktop or CLI.
+you review it. **Build firmware…** runs the build on the machine that holds the
+workspace. Click a line of a backtrace to open its source.
+
+Stop a CAN recording before you close its tab. The file is written when you
+stop.
+
+Turn on **Share** to let `verlet desktop` and AI agents inspect the charts and
+drafts of this view.
 
 ## Open files
 

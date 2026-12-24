@@ -31,7 +31,7 @@ vscode.dev are untested.
 | --- | --- |
 | [`page/webview.js`](../editors/vscode/page/webview.js) | Mounts the WASM workbench and asks the extension for files and connections |
 | [`extension.js`](../editors/vscode/extension.js) | Opens and saves files, keeps the settings and passes session messages on. Uses no Node API. |
-| [`helper.js`](../editors/vscode/helper.js) | Runs [`verlet host --stdio`](daemon.md#editor-helper), one process for a window |
+| [`helper.js`](../editors/vscode/helper.js) | Runs [`verlet host --stdio`](daemon.md#editor-helper), one process for a window, and one `verlet host --build` for each firmware build |
 
 The page may read files in the folder of an opened document and files that the
 user chose to save. It replaces a file only if nothing else changed it. The
@@ -41,6 +41,10 @@ The extension connects only in a trusted workspace. The helper passes session
 messages on without filtering them, so a view can do what the daemon allows a
 local client. The daemon checks every write against the value that the view
 last read.
+
+Firmware builds and **Share** also need a trusted workspace. The view writes
+a CAN recording when you stop it, so closing the tab before that loses the
+file. The daemon writes the other recordings.
 
 ## One workbench, two hosts
 
@@ -90,10 +94,10 @@ flash or reset after losing its reply.
 | Tuning, parameter sets and restore | Checked writes, baselines, readback and journal | Keep baseline handles in Rust. Invalidate them across session changes. Show conflicts without resending edits. |
 | Arbitrary RAM edits | The service's private `RamEdit` attachment | Ask the user before attaching with it. An open session never gains such a write. Never open a second probe owner. |
 | RTT, serial, CAN observers and task traces | Native console cursors, observer reads and trace reader | Broker a shared stream across split views. The task trace has one reader. Avoid draining RTT twice. |
-| Record, recover and compare | Daemon jobs and native MCAP reader | Keep large files native and send the visible range. The browser currently reads the entire file on the page thread. Native playback also has [decoded limits](recording.md#limits-and-failure-handling). |
-| Flash, verify, reset, halt, inspect and backtrace | [Board client](../crates/verlet-client/src/client/board.rs) and the desktop dialogs | Works on a simulated board. Not tried on a physical one. Map frames to source locations. |
-| Firmware builds | Native build providers | Run the build in the helper, only with [Workspace Trust](https://code.visualstudio.com/api/extension-guides/workspace-trust). |
-| Agent access | CLI and MCP session tools | Session access alone cannot see a cursor, draft or chart selection. Expose the existing desktop inspection contract from the new host with the same sharing switch. |
+| Record, recover and compare | Daemon jobs and native MCAP reader | Recovery and CAN capture work on simulated data. Keep large files native and send the visible range. The browser currently reads the entire file on the page thread. Native playback also has [decoded limits](recording.md#limits-and-failure-handling). |
+| Flash, verify, reset, halt, inspect and backtrace | [Board client](../crates/verlet-client/src/client/board.rs) and the desktop dialogs | Works on a simulated board. A backtrace line opens its source. Not tried on a physical board. |
+| Firmware builds | Native build providers | Works in a trusted workspace. Not tried over SSH. |
+| Agent access | CLI and MCP session tools | Works. The view answers the desktop inspection protocol through the helper after **Share** is on. |
 | Settings, menus and shortcuts | Shared preferences and actions | Use VS Code settings, keybindings and commands. VS Code owns window chrome and extension updates. Keep the native helper version compatible. |
 | Accessibility | Keyboard navigation in RXUI | The current canvas exposes one accessible label. Add a semantic DOM bridge or native VS Code controls for the accessible tree. GPU drawing alone cannot provide it. The RXUI 0.2.0 web host also lacks clipboard and IME input. |
 

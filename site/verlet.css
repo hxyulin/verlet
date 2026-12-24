@@ -1,17 +1,19 @@
-/* Match the desktop and homepage. Other mdBook themes keep their palettes. */
+/* The chapter list can be resized independently of the viewport. */
 :root {
-    --sidebar-target-width: 256px;
-    --content-max-width: 840px;
-    --menu-bar-height: 56px;
+    --sidebar-target-width: 248px;
+    --sidebar-width: clamp(180px, var(--sidebar-target-width), min(40vw, 480px));
+    --menu-bar-height: 60px;
+    --page-padding: clamp(18px, 4vw, 60px);
+    --content-max-width: 736px;
     --mono-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
-    --rule: color-mix(in srgb, var(--fg) 14%, var(--bg));
-    --subtle: color-mix(in srgb, var(--fg) 73%, var(--bg));
+    --rule: color-mix(in srgb, var(--fg) 13%, var(--bg));
+    --subtle: color-mix(in srgb, var(--fg) 72%, var(--bg));
     --tint: color-mix(in srgb, var(--links) 10%, transparent);
 }
 html.light {
     --bg: #fff;
-    --fg: #202326;
-    --links: #007454;
+    --fg: #1b1d20;
+    --links: #007354;
     --sidebar-bg: #f8f9f9;
     --inline-code-color: #343840;
     --icons: #52565b;
@@ -31,19 +33,44 @@ html:is(.light, .coal) {
     --table-alternate-bg: var(--sidebar-bg);
     --table-border-color: var(--rule);
     --icons-hover: var(--links);
+    --theme-popup-bg: var(--bg);
+    --theme-popup-border: var(--rule);
+    --theme-hover: var(--tint);
 }
 body { font-family: system-ui, sans-serif; }
 :focus-visible { outline: 2px solid var(--links); outline-offset: 2px; }
-#mdbook-menu-bar {
-    border-color: var(--rule);
+#mdbook-body-container > #mdbook-menu-bar {
+    position: sticky;
+    top: 0 !important; /* mdBook writes a scroll offset inline. */
     align-items: center;
     flex-wrap: nowrap;
+    margin: 0;
+    height: var(--menu-bar-height);
+    padding-inline: clamp(6px, 1.4vw, 24px);
+    border-color: var(--rule);
 }
+.js #mdbook-menu-bar-hover-placeholder { display: none; }
+.page { container: article / inline-size; }
+.js .page { margin: 0; }
+#mdbook-menu-bar .icon-button, .right-buttons a {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-width: 40px;
+    height: 40px;
+    box-sizing: border-box;
+    border-radius: 7px;
+}
+#mdbook-menu-bar .fa-svg { padding: 0; line-height: 1; }
+#mdbook-menu-bar .icon-button:hover, .right-buttons a:hover { background: var(--sidebar-bg); }
+.menu-bar :is(.left-buttons, .right-buttons) { margin: 0; align-items: center; }
+.menu-bar .theme-popup { left: auto; right: 48px; border-radius: 8px; padding: 4px; }
 .menu-title {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding-left: 10px;
+    padding-left: 8px;
+    line-height: 40px;
     font-weight: 650;
     letter-spacing: -.03em;
     font-size: 19px;
@@ -56,121 +83,260 @@ body { font-family: system-ui, sans-serif; }
 .menu-title a + a:any-link { color: var(--subtle); font-weight: 450; font-size: 15px; }
 .menu-title a + a::before { content: "/"; margin-right: 10px; color: var(--icons); }
 .menu-title a:any-link:hover { color: var(--links); }
-.menu-bar select {
-    width: 126px;
-    color: var(--fg);
-    background: var(--sidebar-bg);
-    border: 1px solid var(--rule);
-    font: 500 13px system-ui, sans-serif;
-    padding: 6px;
-    border-radius: 7px;
-    cursor: pointer;
+@media (min-width: 620px) {
+    #mdbook-menu-bar #mdbook-search-toggle {
+        background: var(--sidebar-bg);
+        border: 1px solid var(--rule);
+        height: 34px;
+        width: clamp(180px, 19vw, 260px);
+        padding-inline: 10px;
+        margin-right: 12px;
+        font: 13px system-ui, sans-serif;
+    }
+    #mdbook-search-toggle::before { content: "Search docs"; order: 1; margin: 0 auto 0 10px; }
+    #mdbook-search-toggle::after {
+        content: "/";
+        order: 2;
+        font: 12px/18px var(--mono-font);
+        width: 18px;
+        border: 1px solid var(--rule);
+        border-radius: 4px;
+    }
 }
-.sidebar .sidebar-scrollbox { padding: 18px 14px; border-right: 1px solid var(--rule); }
+#mdbook-search-wrapper { padding-top: 16px; }
+.js .sidebar { top: calc(var(--menu-bar-height) + 1px); }
+.sidebar .sidebar-scrollbox { padding: 16px 12px; border-right: 1px solid var(--rule); }
+.sidebar .chapter { margin: 0; }
 .sidebar .chapter li.chapter-item { margin: 1px 0; }
-.chapter li.part-title {
-    padding: 0 10px;
+.sidebar .chapter li.part-title {
+    padding: 0 12px;
     margin: 24px 0 6px;
     color: var(--fg);
-    font-weight: 650;
+    font-weight: 620;
     font-size: 13px;
-    letter-spacing: -.01em;
+    line-height: 1.6;
 }
 .chapter li a {
     flex: 1;
     border-radius: 6px;
-    padding: 6px 10px;
+    padding: 7px 12px;
     font-size: 14px;
     line-height: 1.35;
+    overflow-wrap: anywhere;
 }
 .chapter li a:hover, .chapter li a.active { background: var(--tint); }
 .chapter li a.active { font-weight: 600; }
-.chapter .on-this-page { border-color: var(--rule); border-width: 1px; padding-left: 3px; }
-.chapter .on-this-page li.header-item { margin: 0; }
-.chapter .on-this-page a { font-size: 13px; padding-block: 5px; }
-.content main { padding: clamp(16px, 3.4vw, 54px) 0 30px; }
-.content h1, .content h2, .content h3 { font-weight: 640; letter-spacing: -.025em; }
-.content h1 { font-size: clamp(3rem, 3.3vw, 4rem); letter-spacing: -.032em; margin: 0 0 .5em; }
-.content h2 { margin-top: 1.85em; padding-top: 1em; border-top: 1px solid var(--rule); }
-.content h3 { margin-top: 1.65em; }
-.content :is(p, li) { line-height: 1.65; }
-.content :is(td, p, li) { overflow-wrap: anywhere; }
-.content h1 + p { color: var(--subtle); font-size: 1.8rem; }
-.content a { text-underline-offset: .2em; }
-.content table { margin-inline: 0; font-size: 1.45rem; }
-.content td, .content th { padding: .65em .85em; text-align: left; line-height: 1.5; }
-.content pre { overflow-wrap: normal; }
-.content pre > code { padding: 1em; border: 1px solid var(--rule); border-radius: 9px; line-height: 1.6; }
-.content :not(pre) > code { background: var(--table-header-bg); border-radius: 4px; padding: .08em .3em; }
 
-/* The overview also reads as ordinary Markdown on GitHub. */
-main:has(> #verlet-docs) {
-    background: url("assets/response.svg") right 48px / 36% auto no-repeat;
-}
-#verlet-docs { font-size: clamp(4rem, 5vw, 6rem); letter-spacing: -.042em; margin-bottom: .22em; }
-#verlet-docs + p { max-width: 59%; margin: 0; }
-#verlet-docs + p + p, #download-the-desktop-app + p { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
-#verlet-docs + p + p a, #download-the-desktop-app + p a {
-    display: inline-block;
-    border: 1px solid var(--rule);
-    border-radius: 8px;
-    padding: 9px 16px;
-    color: var(--fg);
-    font-size: 15px;
-    font-weight: 570;
-    text-decoration: none;
-}
-#verlet-docs + p + p a:first-child, #download-the-desktop-app + p > a:first-child {
-    color: var(--bg);
-    background: var(--links);
-}
-#verlet-docs + p + p a:hover, #download-the-desktop-app + p a:hover {
-    box-shadow: 0 0 0 4px var(--tint);
-}
-#start-with-a-task { border: 0; padding-top: 0; }
-#start-with-a-task + ul {
+/* Article, section navigation and the chapter footer share a single grid. */
+.content {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 238px), 1fr));
-    padding: 0;
-    list-style: none;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: var(--content-max-width);
+    margin-inline: auto;
+    padding: 0 0 40px;
+    overflow: visible;
 }
-#start-with-a-task + ul li {
-    position: relative;
-    padding: 19px;
-    border-radius: 11px;
-    border: 1px solid var(--rule);
+.content main { width: 100%; max-width: none; min-width: 0; padding-block: clamp(24px, 4cqi, 52px); }
+.outline { border-bottom: 1px solid var(--rule); }
+.outline strong { display: none; }
+.outline button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    padding: 13px 0;
+    background: none;
+    border: none;
     color: var(--subtle);
-    font-size: 1.45rem;
-    line-height: 1.55;
+    font: 550 14px system-ui, sans-serif;
+    cursor: pointer;
 }
-#start-with-a-task + ul a {
-    display: block;
-    color: var(--fg);
-    font-weight: 610;
-    letter-spacing: -.02em;
-    font-size: 1.65rem;
-    margin-bottom: 7px;
-    text-decoration: none;
+.outline button::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    margin-right: 4px;
 }
-#start-with-a-task + ul a::after { content: "↗"; float: right; color: var(--links); }
-#start-with-a-task + ul a::before { content: ""; position: absolute; inset: 0; }
-#start-with-a-task + ul li:is(:hover, :focus-within) { border-color: var(--links); background: var(--tint); }
+.outline button[aria-expanded=true]::after { transform: rotate(225deg); }
+.on-this-page { margin: 0 0 12px; border: 0; padding: 0; }
+.on-this-page .section { line-height: 1.4; }
+.on-this-page .section .section { padding-left: 14px; }
+.on-this-page .header-in-summary:any-link {
+    flex: 1;
+    padding-block: 6px;
+    color: var(--subtle);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+.on-this-page .header-in-summary:is(.current-header, :hover) { color: var(--links); }
+@container article (width < 900px) {
+    .outline button[aria-expanded=false] ~ .on-this-page { display: none; }
+    .on-this-page { max-height: 55dvh; overflow-y: auto; }
+}
+@container article (min-width: 900px) {
+    .content:has(.outline) {
+        max-width: 1032px;
+        grid-template-columns: minmax(0, 736px) minmax(200px, 1fr);
+        column-gap: clamp(40px, 5cqi, 64px);
+    }
+    .outline {
+        grid-area: 1 / 2;
+        align-self: start;
+        position: sticky;
+        top: calc(var(--menu-bar-height) + 32px);
+        margin-top: clamp(24px, 4cqi, 52px);
+        border: none;
+    }
+    .outline button { display: none; }
+    .outline strong { display: block; font-size: 13px; margin: 5px 0 12px; }
+    .on-this-page {
+        border-left: 1px solid var(--rule);
+        max-height: calc(100dvh - var(--menu-bar-height) - 96px);
+        overflow-y: auto;
+        scrollbar-width: thin;
+    }
+    .on-this-page .header-in-summary:any-link { padding: 5px 12px; font-size: 13px; }
+    .on-this-page .current-header { box-shadow: inset 2px 0 var(--links); }
+}
+.nav-wide-wrapper, .nav-wrapper > div { display: none; }
+#mdbook-body-container #mdbook-content .nav-wrapper {
+    grid-column: 1;
+    display: flex;
+    gap: 20px;
+    margin: 0;
+    padding-top: 20px;
+    border-top: 1px solid var(--rule);
+}
+.nav-wrapper .mobile-nav-chapters {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    width: auto;
+    font-size: 14px;
+    font-weight: 550;
+    text-align: left;
+}
+.nav-wrapper .next { flex-direction: row-reverse; margin-left: auto; text-align: right; }
+.nav-wrapper .fa-svg { font-size: 12px; }
+
+/* Reading layout. Keep code and wide reference tables locally scrollable. */
+.content :is(h1, h2, h3) { font-weight: 630; letter-spacing: -.025em; line-height: 1.22; }
+.content h1 { font-size: clamp(3rem, 4.5cqi, 4rem); letter-spacing: -.035em; margin: 0 0 .45em; }
+.content h2 { font-size: 2.4rem; margin: 1.65em 0 .65em; }
+.content h3 { font-size: 1.95rem; margin: 1.55em 0 .65em; }
+.content :is(h1,h2,h3,h4,h5,h6):target::before { content: none; }
+.content :is(h1,h2,h3,h4,h5,h6):target .header { color: var(--links); }
+.content main :is(p, li) { line-height: 1.65; }
+.content :is(th, td, p, li) { overflow-wrap: anywhere; }
+.content h1 + p { color: var(--subtle); font-size: 1.75rem; margin-top: 0; }
+.content a { text-underline-offset: .2em; }
+.content table { margin: 0; font-size: 1.45rem; }
+.content td, .content th { padding: .65em .85em; text-align: left; line-height: 1.5; }
+.content th { font-weight: 600; }
+.content pre { overflow-wrap: normal; }
+.content pre > code { overflow-x: auto; padding: 1em; border: 1px solid var(--rule); border-radius: 8px; line-height: 1.6; }
+.content :not(pre) > code { background: var(--table-header-bg); border-radius: 4px; padding: .08em .3em; }
+main:has(> #install-verlet) { container: install / inline-size; }
 main:has(> #install-verlet) table { width: 100%; }
 @container install (max-width: 580px) {
     .table-wrapper table, .table-wrapper tbody, .table-wrapper tr, .table-wrapper td { display: block; }
     .table-wrapper thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
-    .table-wrapper td { border: 0; padding: .3em .55em; }
-    .table-wrapper tr { border-block-start: 1px solid var(--rule); padding-block: .4em; }
+    .table-wrapper td { border: 0; padding: .25em .45em; }
+    .table-wrapper tr { border-block-start: 1px solid var(--rule); padding-block: .45em; }
+    .table-wrapper :not(pre) > code { background: transparent; padding: 0; }
 }
-main:has(> #install-verlet) { container: install / inline-size; }
-@media (max-width: 960px) {
-    main:has(> #verlet-docs) { background-image: none; }
-    #verlet-docs + p { max-width: none; }
+
+/* The overview remains plain Markdown in the repository. */
+.content:has(#verlet-docs) { max-width: 944px; }
+#verlet-docs { font-size: clamp(3.8rem, 5.6cqi, 5.4rem); letter-spacing: -.045em; margin-bottom: .3em; }
+#verlet-docs + p { margin: 0; max-width: 48ch; }
+@container article (min-width: 720px) {
+    main:has(> #verlet-docs) {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        column-gap: 6%;
+    }
+    main:has(> #verlet-docs)::before {
+        content: "";
+        grid-area: 1 / 2 / 4;
+        background: url("assets/response.svg") center / contain no-repeat;
+    }
+    #start-with-a-task, #start-with-a-task ~ * { grid-column: 1 / -1; }
 }
-@media (max-width: 750px) {
-    .menu-title { padding-left: 0; }
+#verlet-docs + p + p, #download-the-desktop-app + p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 22px 0 0;
+}
+#verlet-docs + p + p a, #download-the-desktop-app + p a {
+    border: 1px solid var(--rule);
+    border-radius: 7px;
+    padding: 9px 16px;
+    color: var(--fg);
+    font-size: 14px;
+    font-weight: 570;
+    text-decoration: none;
+    text-align: center;
+}
+#verlet-docs + p + p a:first-child, #download-the-desktop-app + p a:first-child {
+    color: var(--bg);
+    background: var(--fg);
+}
+#verlet-docs + p + p a:hover, #download-the-desktop-app + p a:hover {
+    box-shadow: 0 0 0 3px var(--tint);
+    border-color: var(--links);
+}
+#start-with-a-task, #firmware-and-tools { font-size: 2.1rem; margin: 2em 0 .6em; }
+#start-with-a-task + ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    padding: 0;
+    margin: 0;
+    list-style: none;
+    column-gap: 5%;
+}
+#start-with-a-task + ul li {
+    position: relative;
+    border-top: 1px solid var(--rule);
+    padding: 16px 26px 16px 0;
+    color: var(--subtle);
+    font-size: 1.45rem;
+    line-height: 1.5;
+    text-wrap: pretty;
+}
+#start-with-a-task + ul a {
+    display: block;
+    color: var(--fg);
+    font-weight: 590;
+    letter-spacing: -.015em;
+    font-size: 1.65rem;
+    margin-bottom: 4px;
+    text-decoration: none;
+}
+#start-with-a-task + ul a::after { content: "→"; position: absolute; right: 4px; color: var(--links); }
+#start-with-a-task + ul a::before { content: ""; position: absolute; inset: 0; }
+#start-with-a-task + ul li:is(:hover, :focus-within) a { color: var(--links); }
+#firmware-and-tools { margin-top: 1.3em; }
+#firmware-and-tools + p { margin: 0; font-size: 15px; line-height: 2; }
+#firmware-and-tools + p a { white-space: nowrap; }
+@container article (width < 360px) {
+    #verlet-docs + p + p a, #download-the-desktop-app + p a { flex: 1 0 75%; }
+}
+@media (max-width: 619px) {
+    :root { --sidebar-width: min(286px, 82vw); --menu-bar-height: 52px; }
+    .js #mdbook-sidebar-toggle-anchor:checked ~ .page-wrapper { transform: none; }
+    .js .sidebar { z-index: 100; box-shadow: 8px 0 30px #0002; }
+    .sidebar .sidebar-resize-handle { display: none; }
+    .chapter li a { padding-block: 10px; }
+    .content h1 + p { font-size: 1.65rem; }
+    .content h2 { font-size: 2.15rem; }
+    main :is(ul, ol) { padding-inline-start: 1.4em; }
+}
+@media (max-width: 350px) {
     .menu-title a + a { display: none; }
-    .menu-bar .right-buttons { margin-inline: 4px; }
-    .menu-bar:has(select) .menu-title a:first-child { font-size: 0; }
 }

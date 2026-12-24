@@ -2,6 +2,8 @@
 
 [Install the desktop app](install.md) for macOS, Windows or Linux. This guide covers alpha.2.
 
+## Start a session
+
 On first launch, choose **Start guide** to [compare a simulated motor's speed with its target](desktop-startup.md#guided-motor-demo)
 or **Skip to Home** to explore on your own. Later launches resume your last
 shared session or open **Home**.
@@ -16,15 +18,17 @@ Verlet assumes you trust the hardware and firmware. The build ID check
 helps catch a different problem. If the ELF and running build differ,
 the same address can refer to a different variable or type.
 
-Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
-The standalone macOS and Windows apps bundle the matching command.
+## Resume your work
+
 Use **+ → Home** to return without closing tabs or stopping a recording.
 Choose a tab to resume it. **Recent** remembers the last ten workspaces,
 experiments and recordings. Removing an entry leaves the file alone.
+
 Verlet saves the active layout every ten seconds and when leaving the tab
 for Home or quitting. **Recent** restores charts, watch selections, formulas,
 time span and panel positions for an unchanged workspace or recording.
 Open the original through **Open file…** to start from the file itself.
+
 **Open last layout** keeps one untitled live layout for use with another source.
 The app never overwrites a workspace while saving a layout.
 
@@ -35,6 +39,10 @@ requires Connect. No draft gains, sharing permissions, recordings or
 board commands restart. Turn off **Remember files and layouts** in Settings
 to clear this history and stop saving it.
 
+## Settings and updates
+
+Open **Settings** to [install the CLI or check for updates](desktop-cli.md).
+The standalone macOS and Windows apps bundle the matching command.
 On macOS and Windows the native File, Edit, View and Help menus follow the active
 tab. Use ⌘, on macOS or Ctrl+, on Windows and Linux to open Settings.
 See [desktop startup](desktop-startup.md) for settings and planned updates.

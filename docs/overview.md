@@ -1,7 +1,7 @@
 # Verlet docs
 
-Watch a signal on a running board, tune a controller or replay a recording.
-You can start with a simulated motor and leave the board disconnected.
+Plot live signals, tune a controller or replay a recording.
+Start with the simulated motor if you don’t have a board.
 
 [Install Verlet](install.md) [Try the browser demo](https://hxyulin.github.io/verlet/app/#example)
 

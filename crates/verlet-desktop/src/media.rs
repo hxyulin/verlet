@@ -198,14 +198,14 @@ impl Job {
                         .map_err(|e| e.to_string())?;
                     loop {
                         match job.state {
-                            verlet_daemon::RecordingState::Complete => return Ok(job.stats),
-                            verlet_daemon::RecordingState::Failed(e) => {
+                            verlet_client::RecordingState::Complete => return Ok(job.stats),
+                            verlet_client::RecordingState::Failed(e) => {
                                 if e.code() == "recording_limit" {
                                     return Err(Failure::Partial(e.to_string()));
                                 }
                                 return Err(e.to_string().into());
                             }
-                            verlet_daemon::RecordingState::Running => {}
+                            verlet_client::RecordingState::Running => {}
                         }
                         thread::sleep(Duration::from_millis(100));
                         let result = if progress(job.stats) {

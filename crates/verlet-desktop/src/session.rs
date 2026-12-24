@@ -7,11 +7,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use verlet_client::{self as service, CheckedWrite, Error};
 use verlet_core::{
     self as core, Binding, Capability, CapabilityId, Selector, Value, WatchOptions,
     probe::{FirmwareIdentity, FirmwareStatus, Health, ProbeDiagnostics},
 };
-use verlet_daemon::{self as service, CheckedWrite, Error};
 use web_time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -184,7 +184,7 @@ impl From<core::Session> for Session {
 }
 
 fn running() -> Result<Option<service::Client>, String> {
-    service::connect(&service::Endpoint::from_env()).map_err(|e| e.to_string())
+    verlet_daemon::connect(&verlet_daemon::Endpoint::from_env()).map_err(|e| e.to_string())
 }
 
 impl Session {

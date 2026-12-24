@@ -685,7 +685,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_joined_session_belongs_to_its_owner() {
-        use verlet_daemon::{Access, Attach};
+        use verlet_client::{Access, Attach};
         crate::tests::service::with_service(|cli, desktop| {
             let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
             let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();

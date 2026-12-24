@@ -23,6 +23,7 @@ mock = ["verlet-core/mock", "verlet-daemon/mock"]
 
 [dependencies]
 verlet-chip.workspace = true
+verlet-client.workspace = true
 verlet-daemon.workspace = true
 verlet-inspect = { workspace = true, features = ["ipc"] }
 verlet-recording.workspace = true

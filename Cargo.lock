@@ -5514,6 +5514,7 @@ dependencies = [
  "toml_parser",
  "ureq",
  "verlet-chip",
+ "verlet-client",
  "verlet-core",
  "verlet-daemon",
  "verlet-embassy",

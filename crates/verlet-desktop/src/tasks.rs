@@ -33,7 +33,7 @@ pub trait Source: Send {
 /// changes. Taking or releasing the slot updates the cached status at once,
 /// so Start does not wait for the next health poll.
 struct Lease {
-    trace: Option<verlet_daemon::Trace>,
+    trace: Option<verlet_client::Trace>,
     session: Session,
 }
 
@@ -71,7 +71,7 @@ impl Drop for Lease {
 }
 
 /// What to tell the user about a daemon failure, with the next step.
-fn describe(error: &verlet_daemon::Error) -> String {
+fn describe(error: &verlet_client::Error) -> String {
     match error.code() {
         "busy" => format!("{error}. Stop the other task trace reader, then start again."),
         "disconnected" => format!("{error}. Reconnect the session, then start again."),

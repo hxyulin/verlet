@@ -151,7 +151,7 @@ pub struct Setup {
     pub runtime_baud: String,
     pub console_baud: String,
     pub service: bool,
-    pub sessions: Vec<verlet_daemon::SessionSummary>,
+    pub sessions: Vec<verlet_client::SessionSummary>,
     pub join: Option<usize>,
     pub restore: Option<Restore>,
     pub rebind: Option<usize>,
@@ -292,7 +292,7 @@ impl Setup {
         }
     }
 
-    fn serial_target(&self) -> Result<verlet_daemon::Attach, String> {
+    fn serial_target(&self) -> Result<verlet_client::Attach, String> {
         let port = self.port.trim();
         if port.is_empty() {
             return Err("Enter a serial port".into());
@@ -312,9 +312,9 @@ impl Setup {
             .map_err(|e: verlet_core::Error| e.to_string())?;
         let path = port.to_owned();
         Ok(if self.serial_console {
-            verlet_daemon::Attach::SerialConsole { target, path, baud }
+            verlet_client::Attach::SerialConsole { target, path, baud }
         } else {
-            verlet_daemon::Attach::Serial { target, path, baud }
+            verlet_client::Attach::Serial { target, path, baud }
         })
     }
 
@@ -614,8 +614,8 @@ impl Board {
         }
     }
 
-    fn swd<T>(&self, signals: Vec<T>) -> Result<verlet_daemon::Swd<T>, String> {
-        Ok(verlet_daemon::Swd {
+    fn swd<T>(&self, signals: Vec<T>) -> Result<verlet_client::Swd<T>, String> {
+        Ok(verlet_client::Swd {
             target: self
                 .chip
                 .parse()
@@ -665,11 +665,11 @@ impl Board {
 
     fn attach_with<'a>(
         &self,
-        client: verlet_daemon::Client,
+        client: verlet_client::Client,
         entries: impl IntoIterator<Item = &'a ProbeEntry>,
         sdk: bool,
     ) -> Result<Pending, String> {
-        use verlet_daemon::{Access, Attach};
+        use verlet_client::{Access, Attach};
         let target = if sdk {
             let signals = self
                 .image
@@ -679,7 +679,7 @@ impl Board {
                 .iter()
                 .filter_map(|c| c.sdk_signal())
                 .collect();
-            let swd = verlet_daemon::Swd {
+            let swd = verlet_client::Swd {
                 can: self.can(),
                 ..self.swd(signals)?
             };
@@ -813,7 +813,7 @@ impl Request {
     }
 }
 
-fn service_client() -> Result<verlet_daemon::Client, String> {
+fn service_client() -> Result<verlet_client::Client, String> {
     verlet_daemon::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
         verlet_daemon::launch_current("--daemon")
     })
@@ -836,7 +836,7 @@ impl Desk {
         }));
     }
 
-    pub fn join_service(&mut self, id: verlet_daemon::SessionId, cx: &mut Context<'_, Self>) {
+    pub fn join_service(&mut self, id: verlet_client::SessionId, cx: &mut Context<'_, Self>) {
         self.open_service(move || Session::join(id), cx);
     }
 
@@ -853,7 +853,7 @@ impl Desk {
             move || {
                 let client = service_client()?;
                 let attached = client
-                    .attach(target, verlet_daemon::Access::Private, false)
+                    .attach(target, verlet_client::Access::Private, false)
                     .map_err(|e| e.to_string())?;
                 crate::session::Remote::open(client, attached.id, true)
             },

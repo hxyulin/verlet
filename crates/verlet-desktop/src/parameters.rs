@@ -9,11 +9,11 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
 };
+use verlet_client::CheckedWrite;
 use verlet_core::{
     Availability, Binding, CapabilityId, Descriptor, Limits, Operation, Role, Signature, Type,
     Value,
 };
-use verlet_daemon::CheckedWrite;
 use verlet_inspect::{
     Attempt, Change, Code, EditId, Error, Outcome, Parameter, ParameterAction, ParameterField,
     ParameterReply, ParameterResult, ParameterValue, ShareId,
@@ -232,7 +232,7 @@ struct Book {
     states: HashMap<Key, State>,
     edits: HashMap<EditId, Edit>,
     allowed: Option<ShareId>,
-    permits: Vec<Weak<verlet_daemon::WritePermit>>,
+    permits: Vec<Weak<verlet_client::WritePermit>>,
     batches: sets::Batches,
 }
 
@@ -571,7 +571,7 @@ impl Endpoint {
     }
 }
 
-fn revoke(permits: Vec<Weak<verlet_daemon::WritePermit>>) {
+fn revoke(permits: Vec<Weak<verlet_client::WritePermit>>) {
     for permit in permits.into_iter().filter_map(|p| p.upgrade()) {
         let _ = permit.revoke();
     }

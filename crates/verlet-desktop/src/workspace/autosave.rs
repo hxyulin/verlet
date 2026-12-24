@@ -207,7 +207,7 @@ impl Desk {
         let Some(id) = layout
             .session
             .as_ref()
-            .and_then(|s| s.parse::<verlet_daemon::SessionId>().ok())
+            .and_then(|s| s.parse::<verlet_client::SessionId>().ok())
         else {
             return;
         };

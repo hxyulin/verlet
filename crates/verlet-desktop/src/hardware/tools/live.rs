@@ -14,7 +14,7 @@ pub(super) enum Target {
 pub(super) enum Link {
     Free(Endpoint),
     Local(LiveBoard),
-    Service(verlet_daemon::LiveBoard),
+    Service(verlet_client::LiveBoard),
 }
 
 // The driver and the daemon expose the same operations with different errors.

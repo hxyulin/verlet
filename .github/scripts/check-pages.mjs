@@ -17,6 +17,17 @@ for (const [, source] of home.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
 }
 assert.match(home, /href="\.\/app\/"/);
 assert.match(home, /href="\.\/app\/#example"/);
+const player = home.match(/<video\b[^>]+>/)?.[0] ?? "";
+assert.match(player, /\bpreload="none"/);
+assert.doesNotMatch(player, /\bautoplay\b/i);
+assert.match(player, /\bsrc="\.\/trailer\.mp4"/);
+const movie = read("trailer.mp4");
+assert.ok(movie.length < 16 * 1024 * 1024, "Keep the trailer under 16 MiB");
+assert.equal(movie.toString("ascii", 4, 8), "ftyp");
+assert.ok(movie.indexOf("moov") > 0 && movie.indexOf("moov") < movie.indexOf("mdat"));
+const chapters = [...home.matchAll(/data-start="([^"]+)"/g)].map(m => Number(m[1]));
+assert.equal(chapters[0], 0);
+assert.ok(chapters.length > 1 && chapters.slice(1).every((t, i) => t > chapters[i]));
 for (const file of ["live.html", "live.js"]) {
   assert.ok(!existsSync(resolve(root, "app", file)), `Live asset on the public site: ${file}`);
 }
@@ -33,7 +44,7 @@ if (!viewerOnly) {
 const ids = new Map();
 for (const path of pages) {
   const page = new URL(path, "https://example.org/verlet/");
-  for (const [, ref] of read(path).toString().matchAll(/\s(?:src|href)="([^"]+)"/g)) {
+  for (const [, ref] of read(path).toString().matchAll(/\s(?:src|href|poster|data-guide)="([^"]+)"/g)) {
     const url = new URL(ref, page);
     if (url.origin !== page.origin) continue;
     assert.ok(url.pathname.startsWith("/verlet/"), ref);

@@ -26,7 +26,7 @@
     header { height: 88px; border-bottom: 1px solid var(--line); }
     a { text-decoration: none; color: inherit; }
     a:hover { color: var(--trace); }
-    a:focus-visible, .plot:focus-visible { outline: 2px solid var(--trace); outline-offset: 5px; }
+    :focus-visible { outline: 2px solid var(--trace); outline-offset: 4px; }
     .brand { gap: 10px; font-size: 23px; font-weight: 670; letter-spacing: -.025em; }
     .brand img { width: 34px; height: 34px; }
     nav { gap: clamp(16px, 3vw, 38px); font-size: 14px; color: #c9cace; }
@@ -53,6 +53,30 @@
     .key b { display: inline-block; min-width: 5ch; text-align: right; font-weight: 500; color: var(--ink); }
     .key a { margin-left: auto; color: var(--trace); }
     .key a:hover { text-decoration: underline; }
+    .watch { display: inline-flex; align-items: center; gap: 9px; margin-top: 22px; font-size: 14px; }
+    .watch::before, .play::before { content: ""; border: 6px solid transparent; border-left: 10px solid var(--trace); border-right: 0; }
+    .watch span, .chapters span, .tour-link { color: var(--muted); font: 12px var(--mono); }
+    .tour { padding: clamp(32px, 5vw, 68px) 0; border-top: 1px solid var(--line); }
+    .tour h2 { font-size: clamp(28px, 3vw, 40px); font-weight: 580; letter-spacing: -.035em; margin: 0 0 24px; line-height: 1.15; }
+    .tour-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(248px, 25%, 300px); gap: 3.5%; }
+    .player { position: relative; background: #0b0b0c; border: 1px solid var(--line); border-radius: 10px; }
+    video { display: block; width: 100%; aspect-ratio: 16/9; border-radius: inherit; }
+    .play { position: absolute; inset: 0; border-radius: inherit; cursor: pointer; border: none;
+      background: #0002; display: grid; place-items: center; }
+    .play[hidden] { display: none; }
+    .play::before { position: absolute; z-index: 1; margin-left: 4px; border-width: 11px 0 11px 18px; border-left-color: #101011; }
+    .play::after { content: ""; width: 64px; height: 64px; border-radius: 50%; background: var(--ink); box-shadow: 0 2px 16px #0005; }
+    .play:hover::after { background: var(--trace); }
+    .tour-link { display: inline-block; margin-top: 15px; color: var(--trace); line-height: 1.5; }
+    .tour-link:hover { text-decoration: underline; }
+    .chapters { display: grid; align-self: start; gap: 2px; }
+    .chapters[hidden] { display: none; }
+    .chapters button { font: inherit; font-size: 14px; text-align: left; cursor: pointer; color: #c9cace;
+      border: 0; background: transparent; border-radius: 6px; padding: 0 12px;
+      min-height: clamp(36px, 3.45vw, 46px); display: flex; align-items: center; gap: 16px; }
+    .chapters button:hover { background: #ffffff0a; color: var(--ink); }
+    .chapters [aria-current] { background: #7fe8c210; color: var(--trace); }
+    .chapters [aria-current] span { color: inherit; }
     .resources { display: grid; grid-template-columns: repeat(3, 1fr); border-block: 1px solid var(--line); padding: 32px 0; }
     .resources a { flex-direction: column; align-items: start; padding: 0 clamp(18px, 3vw, 44px); }
     .resources a:first-child { padding-left: 0; }
@@ -68,10 +92,15 @@
       .hero { grid-template-columns: 1fr; gap: 60px; padding: 52px 0; }
       h1 { font-size: clamp(44px, 9vw, 64px); }
       .intro p { max-width: 48ch; }
+      .tour-grid { grid-template-columns: 1fr; gap: 18px; }
+      .chapters { grid-template-columns: 1fr 1fr; }
+      .chapters button { min-height: 44px; padding: 0 6px; gap: 9px; }
       .resources { grid-template-columns: 1fr; gap: 24px; }
       .resources a, .resources a + a { border: none; padding: 0; }
     }
     @media (max-width: 470px) {
+      .chapters { grid-template-columns: 1fr; }
+      .chapters button { padding: 0 12px; gap: 16px; }
       .actions a { padding: 11px 13px; font-size: 14px; }
       .key, figcaption { font-size: 11px; gap: 9px; }
       .key span::before { width: 12px; margin-right: 4px; }
@@ -97,6 +126,7 @@
           <a class="primary" href="./app/">Open web app <span aria-hidden="true">→</span></a>
           <a href="./docs/">Download Verlet</a>
         </div>
+        <a class="watch" href="#tour">Watch trailer <span>1:14</span></a>
       </div>
       <figure>
         <figcaption><strong>motor.state.speed</strong> PI demo · 100 Hz</figcaption>
@@ -146,6 +176,35 @@
         </div>
       </figure>
     </div>
+    <section class="tour" id="tour" aria-labelledby="tour-title">
+      <h2 id="tour-title">See Verlet in action</h2>
+      <div class="tour-grid">
+        <div>
+          <div class="player">
+            <video controls playsinline preload="none" poster="./trailer.jpg" src="./trailer.mp4"
+                   aria-label="Verlet feature tour with a simulated motor and example recordings">
+              <a href="./trailer.mp4">Download the trailer</a>
+            </video>
+            <button class="play" type="button" aria-label="Play the Verlet trailer" hidden></button>
+          </div>
+          <a class="tour-link" href="./app/#example">Open the example recording →</a>
+        </div>
+        <div class="chapters" role="group" aria-label="Play from a chapter" hidden>
+          <button data-start="0" data-guide="./app/#example" data-action="Open the example recording"><span>0:00</span>Motor overshoot</button>
+          <button data-start="6.7" data-guide="./docs/firmware-builds.html" data-action="Build your firmware"><span>0:07</span>Build and flash</button>
+          <button data-start="11.8" data-guide="./docs/desktop.html#find-a-live-signal" data-action="Find a live signal"><span>0:12</span>Live signals over SWD</button>
+          <button data-start="18.4" data-guide="./docs/desktop.html#write-and-edit-a-formula" data-action="Write a formula"><span>0:18</span>Plots and formulas</button>
+          <button data-start="26.8" data-guide="./docs/parameter-tuning.html#compare-with-a-pinned-trial" data-action="Tune a parameter"><span>0:27</span>Live tuning</button>
+          <button data-start="35.6" data-guide="./docs/desktop.html#compare-recorded-trials" data-action="Compare recorded trials"><span>0:36</span>Replay and compare</button>
+          <button data-start="42.8" data-guide="./docs/desktop.html#inspect-tasks" data-action="Inspect a task timeline"><span>0:43</span>States and task timing</button>
+          <button data-start="50.5" data-guide="./docs/desktop.html#inspect-can-traffic" data-action="Inspect CAN traffic"><span>0:51</span>RTT logs and CAN</button>
+          <button data-start="55.1" data-guide="./docs/debug-inspection.html" data-action="Trace a fault"><span>0:55</span>Faults and backtraces</button>
+          <button data-start="58.9" data-guide="./docs/agent-onboarding.html" data-action="Connect an agent"><span>0:59</span>Agents and MCP</button>
+          <button data-start="66.6" data-guide="./app/#example" data-action="Open the example recording"><span>1:07</span>Replay in the browser</button>
+        </div>
+      </div>
+      <noscript><a href="./trailer.mp4">Download the trailer</a></noscript>
+    </section>
     <div class="resources">
       <a href="./docs/desktop.html">
         <strong>Desktop</strong><p>Plot multiple signals, measure intervals and compare tuning runs.</p>
@@ -160,6 +219,46 @@
   </main>
   <footer><span>Windows · macOS · Linux</span><a href="https://github.com/hxyulin/verlet#license">MIT / Apache-2.0</a></footer>
   <script>
+    {
+      const video = document.querySelector("video");
+      const play = document.querySelector(".play");
+      const guide = document.querySelector(".tour-link");
+      const chapters = [...document.querySelectorAll(".chapters button")];
+      let current;
+      function highlight(seconds) {
+        const chapter = chapters.findLast(b => Number(b.dataset.start) <= seconds + 1 / 60);
+        if (!chapter || chapter === current) return;
+        current?.removeAttribute("aria-current");
+        current = chapter;
+        current.setAttribute("aria-current", "true");
+        guide.href = current.dataset.guide;
+        guide.textContent = current.dataset.action + " →";
+      }
+      function start(seconds) {
+        play.hidden = true;
+        video.controls = true;
+        highlight(seconds);
+        video.currentTime = seconds;
+        video.play().catch(() => {}); // Native controls remain available if playback was blocked.
+      }
+      document.querySelector(".chapters").hidden = false;
+      video.controls = false;
+      play.hidden = false;
+      play.onclick = () => { start(0); video.focus({ preventScroll: true }); };
+      for (const chapter of chapters) {
+        chapter.onclick = () => {
+          start(Number(chapter.dataset.start));
+          if (video.getBoundingClientRect().top < 0) video.scrollIntoView({ block: "nearest" });
+        };
+      }
+      video.ontimeupdate = video.onseeked = () => highlight(video.currentTime);
+      video.onerror = () => {
+        play.hidden = true;
+        guide.href = video.src;
+        guide.textContent = "Download the trailer (MP4) ↓";
+      };
+      highlight(0);
+    }
     // Scrub the plot. Each value is the recorded sample nearest the cursor.
     {
       const plot = document.querySelector(".plot"), $ = id => document.getElementById(id);

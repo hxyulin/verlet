@@ -20,6 +20,7 @@ id = "check-yaml"
 [[repos.hooks]]
 id = "check-added-large-files"
 args = ["--maxkb=1024", "--enforce-all"]
+exclude = '^site/trailer\.mp4$'
 
 # Match the full file as Unicode, excluding NULs from UTF-16 and UTF-32 text.
 [[repos.hooks]]

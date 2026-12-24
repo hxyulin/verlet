@@ -2,6 +2,8 @@
 *.elf binary
 *.mcap binary
 *.png binary
+*.mp4 binary
+*.jpg binary
 *.ico binary
 *.icns binary
 *.rgba binary

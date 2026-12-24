@@ -6,7 +6,7 @@ site="$target/pages"
 app="$site/app"
 
 mkdir -p "$app"
-cp site/index.html docs/assets/verlet.svg "$site/"
+cp site/index.html site/trailer.jpg site/trailer.mp4 docs/assets/verlet.svg "$site/"
 cp crates/verlet-web/index.html crates/verlet-web/viewer.js docs/assets/verlet.svg "$app/"
 cp docs/examples/pi-gain-step.mcap "$app/example.mcap"
 wasm-bindgen --target web --no-typescript --out-dir "$app" \

@@ -193,6 +193,44 @@ fn each_recording_opens_a_tab_with_the_panes_it_has_data_for() {
 }
 
 #[test]
+fn an_embedded_view_opens_its_recording_without_the_page_around_it() {
+    let (view, page) = workspace();
+    let mut view = view.embedded();
+    view.opening("pi-gain-step.mcap".into());
+    view.open("pi-gain-step.mcap".into(), PI, 0).unwrap();
+    let mut ui = Mounted::with_fonts([1280, 800], view, &[crate::FONT]).unwrap();
+    let mut clock = std::time::Duration::ZERO;
+    frames(&mut ui, &mut clock);
+    let has = |key: &'static str| ui.ui().elements().any(|e| e.key == Some(&key.into()));
+    for key in ["header", "home", "open", "session-tabs"] {
+        assert!(!has(key), "{key}");
+    }
+    // The transport carries the one header control that still applies.
+    for key in ["toggle-browser", "play", "workspace-dock"] {
+        assert!(has(key), "{key}");
+    }
+    assert!(page.asked.borrow().is_empty());
+    // The last control stays inside at widths around the fold.
+    for width in [500, 719, 786, 839, 840, 1000] {
+        let mut view = workspace().0.embedded();
+        view.resize([width as f32, 700.]);
+        view.open("pi-gain-step.mcap".into(), PI, 0).unwrap();
+        let mut ui = Mounted::with_fonts([width, 700], view, &[crate::FONT]).unwrap();
+        frames(&mut ui, &mut clock);
+        let ui = ui.ui();
+        let bar = ui.elements().find(|e| e.key == Some(&"transport".into()));
+        let bar = bar.unwrap().id;
+        for child in ui.elements().filter(|e| e.parent == Some(bar)) {
+            let bounds = child.bounds;
+            assert!(
+                bounds.x + bounds.width <= width as f32,
+                "{width}: {bounds:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_file_that_fails_to_open_keeps_the_recordings_on_display() {
     let (mut view, _) = workspace();
     view.opening("broken.mcap".into());

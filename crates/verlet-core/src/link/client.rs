@@ -276,6 +276,10 @@ impl Set {
 }
 
 /// A lease ID that no earlier host process is likely to have used.
+///
+/// Do not call this in a browser. On wasm32 the standard library seeds every
+/// instance alike, so two tabs would share a lease. Pass random bytes from
+/// the page to [`Client::attach`] instead.
 pub fn fresh_lease() -> u32 {
     loop {
         let seed = std::collections::hash_map::RandomState::new()

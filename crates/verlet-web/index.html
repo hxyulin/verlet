@@ -41,6 +41,8 @@
   #plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #cursor { position: absolute; inset-block: 0; width: 1px; background: var(--text); }
   #seek { accent-color: var(--text); }
+  /* An editor tab already names its file and opens the others. */
+  [data-url] #plain header { display: none; }
 </style>
 <canvas id="app" role="application" aria-label="Verlet replay viewer. Open a recording, choose signals, inspect tasks and play it back.">
   This viewer draws on a WebGPU canvas.
@@ -54,7 +56,7 @@
     <button id="open">Open MCAP</button>
     <button id="example">PI gain step</button>
   </header>
-  <p id="notice" role="alert">This browser has no WebGPU. One signal replays here. Comparison, measurement and the task timeline need WebGPU.</p>
+  <p id="notice" role="alert">WebGPU did not start. One signal replays here. Comparison, measurement and the task timeline need WebGPU. <span id="reason"></span></p>
   <div>
     <select id="signal" aria-label="Signal"></select>
     <span id="value" aria-label="Recorded value"></span>

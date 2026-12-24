@@ -39,9 +39,10 @@ pub fn example_bytes(name: &str) -> Option<Vec<u8>> {
     crate::workspace::bundled(name).map(|(_, _, bytes)| bytes.to_vec())
 }
 
-/// Mount the viewer on the canvas with the ID `app`. Fails without WebGPU.
+/// Mount the viewer on the canvas with the ID `app`. An `embedded` viewer
+/// shows the one recording of an editor tab. Fails without WebGPU.
 #[wasm_bindgen]
-pub async fn start(page: Page, dark: bool) -> Result<App, String> {
+pub async fn start(page: Page, dark: bool, embedded: bool) -> Result<App, String> {
     rxui::web::log_panics();
     let page = Rc::new(page);
     let app = WebCanvas::new("app")
@@ -49,11 +50,12 @@ pub async fn start(page: Page, dark: bool) -> Result<App, String> {
         .theme(theme(dark))
         .mount(move |cx| {
             cx.new(|_| {
-                Workspace::new(now, move |request| match request {
+                let view = Workspace::new(now, move |request| match request {
                     Request::Pick => page.pick(),
                     Request::Example => page.example(),
                     Request::Home => page.home(),
-                })
+                });
+                if embedded { view.embedded() } else { view }
             })
         })
         .await
@@ -84,9 +86,9 @@ impl App {
     }
 
     /// Open a file that the user chose in a new tab. The view reports a
-    /// file that does not decode.
-    pub fn open(&self, name: String, bytes: &[u8]) -> Result<(), String> {
-        self.update(|view| drop(view.open(name, bytes, 0)))
+    /// file that does not decode, and this returns its message.
+    pub fn open(&self, name: String, bytes: &[u8]) -> Result<Option<String>, String> {
+        self.update(|view| view.open(name, bytes, 0).err())
     }
 
     /// Show the fetched PI demo at the peak that the homepage marks.

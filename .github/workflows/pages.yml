@@ -26,6 +26,12 @@ jobs:
           python3 .github/scripts/docs.py
       - name: Build and check the site
         run: sh .github/scripts/build-web.sh
+      - name: Package the VS Code extension
+        run: sh .github/scripts/vscode.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vscode-extension
+          path: editors/vscode/*.vsix
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:

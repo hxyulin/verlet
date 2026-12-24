@@ -1,12 +1,40 @@
 // The page around the viewer's canvas: Wasm boot, the file chooser, dropped
 // files, the canvas size and the color scheme. The viewer draws everything
 // else. A browser without WebGPU gets a plain page that replays one signal.
+// The VS Code extension loads this page with one recording, in `data-url` and
+// `data-name` on the root element. The editor tab then opens and names files.
 const byId = id => document.getElementById(id);
 const file = byId("file");
 const LIMIT = 128 * 1024 * 1024;
+const recording = document.documentElement.dataset;
+const editor = recording.url && globalThis.acquireVsCodeApi?.();
 // The mounted viewer, or the plain page with the same methods.
 let view;
 let latest = 0;
+
+async function get(url, missing) {
+  const response = await fetch(url);
+  if (!response.ok) throw Error(missing);
+  if (Number(response.headers.get("content-length")) > LIMIT) throw tooLarge();
+  return response.blob();
+}
+
+const tooLarge = () => Error("The viewer opens recordings up to 128 MiB.");
+
+// Open the editor's file. Returns the reason if that fails.
+async function loadEditorFile() {
+  const { url, name } = recording;
+  try {
+    view.opening(name);
+    const blob = await get(url, "VS Code could not read the file.");
+    if (blob.size > LIMIT) throw tooLarge();
+    return view.open(name, new Uint8Array(await blob.arrayBuffer()));
+  } catch (e) {
+    const message = `Could not open ${name}. ${e.message ?? e}`;
+    view.fail(message);
+    return message;
+  }
+}
 
 // Read a chosen file, or the bundled PI demo, in this browser.
 async function load(source) {
@@ -14,11 +42,9 @@ async function load(source) {
   const name = source?.name ?? "pi-gain-step.mcap";
   try {
     view.opening(name);
-    const blob = source ?? await fetch("./example.mcap").then(response => {
-      if (!response.ok) throw Error("The server did not return the bundled example.");
-      return response.blob();
-    });
-    if (blob.size > LIMIT) throw Error("The viewer opens recordings up to 128 MiB.");
+    const blob = source
+      ?? await get("./example.mcap", "The server did not return the bundled example.");
+    if (blob.size > LIMIT) throw tooLarge();
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (request !== latest) return;
     if (source) view.open(name, bytes);
@@ -36,12 +62,12 @@ addEventListener("dragover", e => e.preventDefault());
 addEventListener("drop", e => {
   e.preventDefault();
   const dropped = e.dataTransfer?.files[0];
-  if (dropped && view) load(dropped);
+  if (dropped && view && !editor) load(dropped);
 });
 
 // One signal over the whole recording on a 2D canvas. A WebGPU canvas cannot
 // switch to a 2D context, so this page has its own.
-function plain({ Replay, example_bytes }) {
+function plain({ Replay, example_bytes }, reason) {
   const [signal, play, speed, seek] = ["signal", "play", "speed", "seek"].map(byId);
   const plot = byId("plot");
   const canvas = plot.querySelector("canvas");
@@ -138,6 +164,7 @@ function plain({ Replay, example_bytes }) {
   byId("open").onclick = () => file.click();
   byId("example").onclick = () => load();
   new ResizeObserver(draw).observe(plot);
+  byId("reason").textContent = reason;
   byId("app").hidden = true;
   byId("plain").hidden = false;
 
@@ -151,7 +178,9 @@ function plain({ Replay, example_bytes }) {
       try {
         show(name, bytes, 0);
       } catch (e) {
-        status(`Could not open ${name}. ${e}`);
+        const message = `Could not open ${name}. ${e}`;
+        status(message);
+        return message;
       }
     },
     // Start at the speed peak that the homepage marks.
@@ -167,7 +196,11 @@ try {
   const wasm = await import("./verlet_web.js");
   await wasm.default();
   const canvas = byId("app");
-  const dark = matchMedia("(prefers-color-scheme: dark)");
+  // VS Code marks the body with its theme. It can differ from the system's.
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const isDark = () => editor
+    ? !document.body.dataset.vscodeThemeKind?.endsWith("light")
+    : scheme.matches;
   const page = {
     pick: () => file.click(),
     // The viewer calls these while it handles a click. It takes the file
@@ -175,14 +208,20 @@ try {
     example: () => setTimeout(load),
     home: () => location.assign("../"),
   };
+  let reason;
   try {
-    view = await wasm.start(page, dark.matches);
+    view = await wasm.start(page, isDark(), !!editor);
     new ResizeObserver(() => view.resize(canvas.clientWidth, canvas.clientHeight)).observe(canvas);
-    dark.onchange = () => view.set_dark(dark.matches);
+    const recolor = () => view.set_dark(isDark());
+    if (editor) {
+      new MutationObserver(recolor)
+        .observe(document.body, { attributeFilter: ["data-vscode-theme-kind"] });
+    } else scheme.onchange = recolor;
     canvas.focus();
   } catch (e) {
     console.warn("WebGPU viewer unavailable", e);
-    view = plain(wasm);
+    reason = String(e.message ?? e);
+    view = plain(wasm, reason);
   }
   byId("boot").hidden = true;
   // #example fetches the PI demo. #tasks and #mixed ship inside the viewer.
@@ -194,8 +233,13 @@ try {
       view.example(hash);
     }
   };
-  addEventListener("hashchange", route);
-  route();
+  if (editor) {
+    editor.postMessage({ reason, error: await loadEditorFile() });
+  } else {
+    addEventListener("hashchange", route);
+    route();
+  }
 } catch (e) {
   byId("boot").textContent = "Could not load the replay viewer. " + e;
+  editor?.postMessage({ error: String(e) });
 }

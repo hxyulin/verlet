@@ -1,0 +1,41 @@
+{
+  "name": "verlet",
+  "displayName": "Verlet",
+  "description": "Replay Verlet recordings of embedded firmware: charts, cursors, spectra and task timelines.",
+  "version": "0.1.0",
+  "publisher": "hxyulin",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hxyulin/verlet",
+    "directory": "editors/vscode"
+  },
+  "categories": ["Visualization", "Debuggers"],
+  "keywords": ["mcap", "embedded", "telemetry"],
+  "engines": { "vscode": "^1.94.0" },
+  "main": "./extension.js",
+  "browser": "./extension.js",
+  "extensionKind": ["ui", "workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "verlet.replay",
+        "displayName": "Verlet Replay",
+        "selector": [{ "filenamePattern": "*.mcap" }],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      { "command": "verlet.openReplay", "title": "Open in Verlet" }
+    ],
+    "menus": {
+      "explorer/context": [
+        { "command": "verlet.openReplay", "when": "resourceExtname == .mcap", "group": "navigation" }
+      ]
+    }
+  }
+}

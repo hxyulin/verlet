@@ -119,11 +119,13 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: crates/verlet-embassy/examples/h723-usart
         run: cargo build --release --locked --features profile
-      - name: Check the portable protocol without host dependencies
+      # The Pages workflow builds the recording, UI and web crates.
+      - name: Check the portable crates without host dependencies
         if: runner.os == 'Linux'
         run: |
           rustup target add wasm32-unknown-unknown
           cargo check --locked --target wasm32-unknown-unknown -p verlet-wire
+          cargo check --locked --target wasm32-unknown-unknown -p verlet-core --features elf,link,can,mock,console
       - name: Build API documentation
         if: runner.os == 'Linux'
         run: cargo doc --workspace --all-features --no-deps --locked

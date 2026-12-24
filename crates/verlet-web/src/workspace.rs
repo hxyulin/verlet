@@ -44,6 +44,8 @@ const SPLIT: [f32; 2] = [720., 520.];
 const STATUS_HEIGHT: f32 = 380.;
 /// A window narrower than this drops the secondary header and status text.
 const WIDE: f32 = 720.;
+/// The transport of an embedded view also holds the browser button.
+const WIDE_EMBEDDED: f32 = 840.;
 const HEADER: f32 = 40.;
 const TRANSPORT: f32 = 41.;
 const STATUS: f32 = 24.;
@@ -139,6 +141,8 @@ pub struct Workspace {
     /// A monotonic clock in milliseconds.
     now: Rc<dyn Fn() -> f64>,
     ask: Rc<dyn Fn(Request)>,
+    /// An editor tab around the canvas names and opens the one recording.
+    embedded: bool,
 }
 
 fn seconds(us: u64) -> String {
@@ -155,7 +159,15 @@ impl Workspace {
             size: [1280., 800.],
             now: Rc::new(now),
             ask: Rc::new(ask),
+            embedded: false,
         }
+    }
+
+    /// Show one recording that the host opens and names. The view then has
+    /// no header, tabs, file chooser or examples.
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
     }
 
     fn compact(&self) -> bool {
@@ -420,6 +432,20 @@ impl Workspace {
         })
     }
 
+    /// The button for the signal browser, for a recording that has one.
+    fn browser_toggle(&self, cx: Ui<'_, '_>) -> Option<Element> {
+        self.session()?.panels.has(Panel::Browser).then(|| {
+            icon_button(Icon::PANEL_LEFT)
+                .key("toggle-browser")
+                .flex_shrink(0.)
+                .accessibility_label("Toggle browser")
+                .on_click(cx.listener(|app: &mut Self, _, _| {
+                    app.change_panels(Panels::toggle_browser);
+                }))
+                .into_element()
+        })
+    }
+
     fn header(&self, cx: Ui<'_, '_>) -> Element {
         let mut bar = line()
             .fill_width()
@@ -443,16 +469,8 @@ impl Workspace {
                     .on_click(self.ask(cx, Request::Home)),
             )
             .child(label("/").color(C::Border).font_size(17.).flex_shrink(0.));
-        if self.session().is_some_and(|s| s.panels.has(Panel::Browser)) {
-            bar = bar.child(
-                icon_button(Icon::PANEL_LEFT)
-                    .key("toggle-browser")
-                    .flex_shrink(0.)
-                    .accessibility_label("Toggle browser")
-                    .on_click(cx.listener(|app: &mut Self, _, _| {
-                        app.change_panels(Panels::toggle_browser);
-                    })),
-            );
+        if let Some(toggle) = self.browser_toggle(cx) {
+            bar = bar.child(toggle);
         }
         let mut tabs = grow(line().gap(2.).scroll_x()).key("session-tabs");
         for (i, s) in self.sessions.iter().enumerate() {
@@ -502,6 +520,27 @@ impl Workspace {
                 .disabled(self.opening.is_some())
                 .on_click(self.ask(cx, Request::Pick)),
         )
+    }
+
+    /// What an embedded view shows before its recording is open.
+    fn waiting(&self) -> Element {
+        let (text, color) = match (&self.error, &self.opening) {
+            (Some(error), _) => (error.clone(), C::Danger),
+            (None, Some(name)) => (format!("Opening {name}…"), C::TextMuted),
+            (None, None) => (String::new(), C::TextMuted),
+        };
+        grow(column().fill_width())
+            .align_items(AlignItems::CENTER)
+            .justify_content(JustifyContent::CENTER)
+            .padding(16.)
+            .key("waiting")
+            .child(
+                label(text)
+                    .font_size(13.)
+                    .color(color)
+                    .text_align(TextAlign::Center)
+                    .selectable(true),
+            )
     }
 
     fn start(&self, cx: Ui<'_, '_>) -> Element {
@@ -589,7 +628,7 @@ impl Workspace {
             board.seek(pos);
         }
         let tree = s.panels.displayed();
-        let chrome = HEADER
+        let chrome = if self.embedded { 0. } else { HEADER }
             + TRANSPORT
             + if self.size[1] >= STATUS_HEIGHT {
                 STATUS
@@ -646,7 +685,7 @@ impl Workspace {
 
     fn transport(&self, cx: Ui<'_, '_>, s: &Session, pos: u64, playing: bool) -> Element {
         let duration = s.transport.duration;
-        let wide = self.size[0] >= WIDE;
+        let wide = self.size[0] >= if self.embedded { WIDE_EMBEDDED } else { WIDE };
         let time = |text: String| mono(text).width(92.).flex_shrink(0.);
         let scrub = slider((pos as f64 / duration.max(1) as f64) as f32)
             .key("seek")
@@ -671,6 +710,11 @@ impl Workspace {
             .border_top(1.)
             .border_color(C::Divider)
             .key("transport");
+        if self.embedded
+            && let Some(toggle) = self.browser_toggle(cx)
+        {
+            bar = bar.child(toggle);
+        }
         if wide {
             bar = bar.child(step("previous", "Previous", false));
         }
@@ -793,7 +837,7 @@ impl View for Workspace {
         let cx = &*cx;
         // With nothing focused, keys reach the root. A focused control
         // keeps its own keys.
-        let root = panel()
+        let mut root = panel()
             .background(C::Background)
             .key("replay")
             .on_key_down(cx.listener(|app: &mut Self, e: &KeyInput, cx| {
@@ -809,10 +853,16 @@ impl View for Workspace {
                     _ => return cx.unchanged(),
                 }
                 e.prevent_default();
-            }))
-            .child(self.header(cx));
+            }));
+        if !self.embedded {
+            root = root.child(self.header(cx));
+        }
         let Some(s) = self.session() else {
-            return root.child(self.start(cx));
+            return root.child(if self.embedded {
+                self.waiting()
+            } else {
+                self.start(cx)
+            });
         };
         let now = (self.now)();
         let pos = s.transport.position(now);

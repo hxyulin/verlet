@@ -1,0 +1,19 @@
+[package]
+name = "verlet-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Client types of the Verlet session protocol, also for WebAssembly"
+
+[dependencies]
+verlet-core = { workspace = true, features = ["can", "link"] }
+verlet-recording.workspace = true
+verlet-wire.workspace = true
+# Without v4, which needs a random source that wasm32-unknown-unknown lacks.
+uuid = "1"
+
+[lints]
+workspace = true

@@ -489,7 +489,6 @@ pub struct SessionFacts {
 impl SessionFacts {
     /// Records a monitored identity. An unconfirmed one suspends target
     /// reads. A restart, a mismatch and a disconnect end the attachment.
-    #[cfg(feature = "probe-rs")]
     pub fn monitor(&mut self, health: crate::probe::Health) {
         use crate::probe::Health;
         self.firmware = Some(health == Health::Matched);
@@ -791,7 +790,6 @@ mod tests {
         assert_eq!(actions[1].effects(), [Effect::ConsumeTraceRecords]);
     }
 
-    #[cfg(feature = "probe-rs")]
     #[test]
     fn firmware_health_gates_reads_and_ends_the_attachment() {
         use crate::probe::Health;

@@ -10,55 +10,10 @@ use verlet_core::{Session, SessionId, WatchOptions};
 use verlet_recording::{Capture, Request, Stats};
 use verlet_wire as wire;
 
-use crate::{Error, Uuid, convert, pb};
+use crate::{Error, RecordingState, Uuid, convert, pb};
 
 const MAX_WRITERS: usize = 8;
 const MAX_JOBS: usize = 64;
-
-/// Counters and outcome of a recording on the daemon host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordingJob {
-    /// Stable across clients of the same attachment.
-    pub id: Uuid,
-    /// Absolute path on the daemon host.
-    pub file: String,
-    /// Live counters, or final counts once completed.
-    pub stats: Stats,
-    /// Files are ready for playback once the writer succeeds.
-    pub state: RecordingState,
-}
-
-/// The daemon publishes a job only after opening its file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecordingState {
-    /// Writing or flushing the MCAP file.
-    Running,
-    /// The file was finalized after a stop request or count limit.
-    Complete,
-    /// The writer stopped with a diagnostic. A playable prefix may exist.
-    Failed(Error),
-}
-
-impl TryFrom<pb::RecordingJob> for RecordingJob {
-    type Error = Error;
-    fn try_from(job: pb::RecordingJob) -> Result<Self, Error> {
-        use pb::recording_job::State;
-        Ok(Self {
-            id: job.job.parse().map_err(|_| Error::malformed())?,
-            file: job.file,
-            stats: Stats {
-                streams: job.streams as usize,
-                samples: job.samples,
-                missing: job.missing,
-            },
-            state: match job.state.ok_or_else(Error::malformed)? {
-                State::Running(_) => RecordingState::Running,
-                State::Complete(_) => RecordingState::Complete,
-                State::Failed(e) => RecordingState::Failed(e.into()),
-            },
-        })
-    }
-}
 
 fn failure(error: verlet_recording::Error) -> Error {
     use verlet_recording::Error as E;

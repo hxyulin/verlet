@@ -5435,6 +5435,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-client"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "uuid",
+ "verlet-core",
+ "verlet-recording",
+ "verlet-wire",
+]
+
+[[package]]
 name = "verlet-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -5468,6 +5478,7 @@ dependencies = [
  "serialport",
  "tokio",
  "uuid",
+ "verlet-client",
  "verlet-core",
  "verlet-firmware",
  "verlet-inspect",

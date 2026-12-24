@@ -366,7 +366,7 @@ impl Shared {
                 changing: false,
             },
         );
-        Ok((self.id(number), Token(token)))
+        Ok((self.id(number), Token::from_bytes(token)))
     }
 
     fn attach(&self, target: pb::attach::Target) -> Result<verlet_core::SessionId, Error> {
@@ -1024,7 +1024,7 @@ impl Conn {
             .map(|a| convert::target(&a.target));
         Ok(pb::Attached {
             session: Some(convert::session_ref(id)),
-            token: token.0.to_vec(),
+            token: token.to_bytes().to_vec(),
             target,
         })
     }

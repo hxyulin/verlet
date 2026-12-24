@@ -1,38 +1,11 @@
 //! Typed calls over an open catalog. All mutations are sent at most once.
 use super::{Client, Error, Inner, Release, Session, pb, reply, request};
 use crate::operations::signature;
+use crate::{CheckedWrite, JournalEntry};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use verlet_core::{CapabilityId, Descriptor, Operation, Value, probe::FirmwareIdentity};
-use verlet_recording::ChangeKind;
 use verlet_wire as wire;
-
-/// Outcome of a checked replacement. A readback failure follows a confirmed write.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CheckedWrite {
-    /// A fresh observation differed from the baseline. Nothing was sent.
-    Conflict(Value),
-    /// The requested value already matched. Nothing was sent.
-    Unchanged,
-    /// The target acknowledged the change.
-    Applied {
-        /// A separate verification read, including any failure.
-        readback: Result<Value, Error>,
-    },
-}
-
-impl From<verlet_core::CheckedWrite> for CheckedWrite {
-    fn from(outcome: verlet_core::CheckedWrite) -> Self {
-        use verlet_core::CheckedWrite as Local;
-        match outcome {
-            Local::Conflict(actual) => Self::Conflict(actual),
-            Local::Unchanged => Self::Unchanged,
-            Local::Applied { readback } => Self::Applied {
-                readback: readback.map_err(Into::into),
-            },
-        }
-    }
-}
 
 pub(super) struct Resource {
     id: u64,
@@ -388,15 +361,6 @@ impl Trace {
             .map(|record| record.try_into().map_err(|_| Error::malformed()))
             .collect()
     }
-}
-
-/// A per-reader observation or an explicit range of lost writes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct JournalEntry {
-    /// Sequence relative to reader creation.
-    pub sequence: u64,
-    /// Same write evidence and loss reports used by MCAP replay.
-    pub kind: ChangeKind,
 }
 
 /// Independent daemon-side cursor with a 256-write backlog.

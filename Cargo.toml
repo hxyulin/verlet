@@ -6,6 +6,7 @@ default-members = [
     "crates/verlet-can",
     "crates/verlet-chip",
     "crates/verlet-cli",
+    "crates/verlet-client",
     "crates/verlet-core",
     "crates/verlet-firmware",
     "crates/verlet-inspect",
@@ -25,6 +26,7 @@ publish = ["crates-io"]
 [workspace.dependencies]
 verlet-can = { path = "crates/verlet-can", version = "=0.1.0-alpha.2" }
 verlet-chip = { path = "crates/verlet-chip", version = "=0.1.0-alpha.2" }
+verlet-client = { path = "crates/verlet-client", version = "=0.1.0-alpha.2" }
 verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha.2" }
 verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha.2" }
 verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha.2" }

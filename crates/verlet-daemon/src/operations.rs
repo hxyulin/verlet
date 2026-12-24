@@ -1,7 +1,6 @@
 //! Both ends use the catalog on the open handle. The caller supplies no type tags.
 use crate::Error;
-use verlet_core::probe::board::{Action, BoardError};
-use verlet_core::probe::inspection;
+use verlet_core::probe::board::Action;
 use verlet_core::{Capability, CapabilityId, Operation, Signature};
 
 pub(crate) fn signature<'a>(
@@ -28,24 +27,3 @@ pub(crate) fn action_name(action: Action) -> &'static str {
 }
 
 pub(crate) const ACTIONS: [Action; 3] = [Action::Reset, Action::ResetAndHalt, Action::Run];
-
-impl From<BoardError> for Error {
-    fn from(e: BoardError) -> Self {
-        Self::new(e.code(), e.to_string())
-    }
-}
-
-impl From<inspection::Error> for Error {
-    fn from(e: inspection::Error) -> Self {
-        Self::new(e.code(), e.to_string())
-    }
-}
-
-impl Error {
-    pub(crate) fn uncertain() -> Self {
-        Self::new(
-            "outcome_unknown",
-            "no reliable reply after submitting the operation. Check the target before retrying",
-        )
-    }
-}

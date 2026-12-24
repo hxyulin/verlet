@@ -305,6 +305,10 @@ and builds for `wasm32-unknown-unknown`. `verlet_daemon::pb` and
 `verlet_recording::wire` re-export it. The probe layout conversions stay in
 `verlet-daemon`.
 
+[`verlet-client`](../crates/verlet-client/src/lib.rs) holds the client types
+that need no transport, such as `Attach`, `SessionStatus` and `Error`. It also
+builds for `wasm32-unknown-unknown`, and `verlet-daemon` re-exports it.
+
 | Limit | Value | When it is reached |
 | --- | --- | --- |
 | Connections | 64 | The daemon closes the new connection. |

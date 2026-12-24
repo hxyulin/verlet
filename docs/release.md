@@ -6,11 +6,8 @@ Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
 
-The desktop, web viewer and shared UI need RXUI 0.2.0. Until it lands on
-crates.io, the Git pin supports local builds and GitHub rehearsals. Before
-tagging alpha.2, replace the workspace pin with `rxui = "=0.2.0"`, update
-the lockfile and rerun the native and WebAssembly checks. The firmware SDK
-and CLI have no RXUI dependency.
+The desktop, web viewer and shared UI use RXUI 0.2.0 from crates.io.
+The firmware SDK and CLI have no RXUI dependency.
 
 ## Desktop downloads
 
@@ -146,10 +143,6 @@ and the separate UART bench check in the hardware backlog.
 
 From the repository root, use the pinned Rust toolchain and Python 3.11 or newer.
 [Build the web assets](web.md#build) before packaging the CLI.
-
-While the workspace pins RXUI to Git, rehearse the other 13 packages with
-`cargo publish --dry-run --locked --workspace --exclude verlet-desktop --exclude verlet-ui --exclude verlet-web`.
-After switching to crates.io, run the full rehearsal below.
 
 ```sh
 cargo publish --dry-run --locked --workspace
@@ -290,7 +283,7 @@ before it offers the file. Verify files downloaded in a browser yourself.
 
 ## Publish the complete crate set
 
-Publish the matching RXUI dependencies first. Review each version and dry run.
+Review each version and the results of the local rehearsal.
 The workspace requires exact prerelease versions. Keep the standalone
 `crates/verlet` manifest in sync. Cargo can publish the workspace in dependency
 order. If publishing individually, publish `verlet-firmware-macros` before

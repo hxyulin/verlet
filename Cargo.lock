@@ -3174,6 +3174,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
 ]
 
@@ -4325,8 +4326,9 @@ dependencies = [
 
 [[package]]
 name = "rxui"
-version = "0.2.0-alpha"
-source = "git+https://github.com/hxyulin/rxui.git?rev=6514bccb0fa177c7da417af55165754ee6e6fc98#6514bccb0fa177c7da417af55165754ee6e6fc98"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb3e6d8634edc61aaf6f3e84f384a4ed4611e7dcea7ba6f0fab40b48a6afb79e"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4357,8 +4359,9 @@ dependencies = [
 
 [[package]]
 name = "rxui-draw"
-version = "0.2.0-alpha"
-source = "git+https://github.com/hxyulin/rxui.git?rev=6514bccb0fa177c7da417af55165754ee6e6fc98#6514bccb0fa177c7da417af55165754ee6e6fc98"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67575d4d0eca064e96271b542155b3a8a39f0ed571ffa560dcbd2f08638984eb"
 dependencies = [
  "bymsdfgen-core",
  "bytemuck",
@@ -4366,6 +4369,7 @@ dependencies = [
  "log",
  "lyon_tessellation",
  "profiling",
+ "rustc-hash 2.1.5",
  "swash",
  "unicode-segmentation",
  "wgpu",
@@ -4373,10 +4377,15 @@ dependencies = [
 
 [[package]]
 name = "rxui-host"
-version = "0.2.0-alpha"
-source = "git+https://github.com/hxyulin/rxui.git?rev=6514bccb0fa177c7da417af55165754ee6e6fc98#6514bccb0fa177c7da417af55165754ee6e6fc98"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "113523074d1000452ea6150281d6a0333172378f40269c0a82c305fe1c07ca43"
 dependencies = [
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "pollster",
  "profiling",
  "rxui-draw",

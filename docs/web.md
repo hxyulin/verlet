@@ -141,7 +141,7 @@ and the task timeline need WebGPU.
 ## Build
 
 Run from the repository root. The desktop and browser crates share one
-[RXUI revision](../Cargo.toml). The WebAssembly build needs a Clang with
+[RXUI version](../Cargo.toml). The WebAssembly build needs a Clang with
 the wasm32 target and an archiver that understands WebAssembly objects.
 On macOS, set `AR_wasm32_unknown_unknown` to the path of `llvm-ar` before
 building. The system archiver can leave Zstandard symbols unresolved.

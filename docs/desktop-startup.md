@@ -172,7 +172,7 @@ disposable builds and a separate test key before enabling each format.
 
 ## Native menus and dialogs
 
-Use RXUI's [native menu commands](https://github.com/hxyulin/rxui/blob/6514bccb0fa177c7da417af55165754ee6e6fc98/crates/rxui/src/menus.rs)
+Use RXUI's [native menu commands](https://github.com/hxyulin/rxui/blob/v0.2.0/crates/rxui/src/menus.rs)
 on macOS and Windows. RXUI wraps [muda](https://docs.rs/muda/latest/muda/)
 and resolves each handler, enabled state and shortcut against the focused
 window. Its winit host cannot attach GTK menus on Linux. Keep the in-app

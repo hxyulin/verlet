@@ -5630,6 +5630,7 @@ dependencies = [
  "pollster",
  "prost",
  "rxui",
+ "verlet-client",
  "verlet-core",
  "verlet-recording",
  "verlet-ui",

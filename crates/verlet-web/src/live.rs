@@ -2,25 +2,32 @@
 //! `verlet serve`.
 //!
 //! The page owns the WebSocket. It passes each binary message to
-//! [`Live::receive`] and sends what [`Live::next_outgoing`] returns. This
-//! module holds the `verlet.session.v1` exchange and the display history, so
-//! it runs without a browser.
+//! [`Live::receive`] and sends what [`Live::next_outgoing`] returns.
+//! `verlet-client` holds the session exchange. This module holds the selection
+//! and the display history, so it runs without a browser.
+//!
+//! Only a received message or a call from the page can move a request forward.
+//! [`Live`] therefore polls its requests itself and needs no executor.
 
-use crate::{Limit, MAX_NODES, Signal, Trace, expand};
-use prost::Message as _;
-use std::{collections::VecDeque, rc::Rc};
-use verlet_core::{
-    Availability, ClockSource, Descriptor, MAX_RATE_HZ, Operation, Selector, Signature, Value,
+use crate::{MAX_NODES, Signal, Trace, expand};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    pin::{Pin, pin},
+    rc::Rc,
+    task::{Context, Poll, Waker},
+    time::Duration,
 };
+use verlet_client::{Client, Error, Link, Session, SessionStatus, Watch};
 #[cfg(any(target_arch = "wasm32", test))]
-use verlet_core::{GapReason, Sample, WatchEvent};
+use verlet_core::Sample;
+use verlet_core::{
+    Availability, CapabilityId, ClockSource, Descriptor, GapReason, MAX_RATE_HZ, Operation,
+    Receive, Selector, Signature, Value, WatchEvent, WatchOptions, probe::Health,
+};
 #[cfg(any(target_arch = "wasm32", test))]
 use verlet_ui::{Snapshot, plot::Window, viewer::Feed};
-use verlet_wire::{
-    Body,
-    pb::Failure,
-    session::{MAX_MESSAGE, PROTOCOL, parse_capability, pb},
-};
+use verlet_wire::session::MAX_MESSAGE;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -28,76 +35,103 @@ use wasm_bindgen::prelude::*;
 const HISTORY: usize = 65_536;
 const MAX_WINDOW_US: u64 = 60_000_000;
 
-enum Pending {
-    Open,
-    // The offset of the requested page.
-    Catalog(u32),
-    // The selection that asked for this watch.
-    Watch(u32),
-    Unwatch,
-    Status,
+type Request<T> = Pin<Box<dyn Future<Output = Result<T, Error>>>>;
+
+/// The result of a request once it has one. The request is then gone.
+fn finish<T>(request: &mut Option<Request<T>>) -> Option<Result<T, Error>> {
+    let mut cx = Context::from_waker(Waker::noop());
+    match request.as_mut()?.as_mut().poll(&mut cx) {
+        Poll::Ready(result) => {
+            *request = None;
+            Some(result)
+        }
+        Poll::Pending => None,
+    }
+}
+
+/// One socket after the daemon's `Welcome`. Dropping a request or a watch
+/// releases what the daemon holds for it.
+struct Connection {
+    link: Link,
+    opening: Option<Request<Session>>,
+    session: Option<Rc<Session>>,
+    starting: Option<Request<Watch>>,
+    watch: Option<Watch>,
+    asking: Option<Request<SessionStatus>>,
+    status: Option<Result<SessionStatus, Error>>,
+}
+
+impl Connection {
+    fn new(client: Client, link: Link) -> Self {
+        Self {
+            link,
+            opening: Some(Box::pin(async move { client.open_served_async().await })),
+            session: None,
+            starting: None,
+            watch: None,
+            asking: None,
+            status: None,
+        }
+    }
 }
 
 struct Row {
-    id: String,
+    id: CapabilityId,
     max_rate_hz: u32,
 }
 
+#[derive(Default)]
 struct Catalog {
     rows: Vec<Row>,
     signals: Vec<Signal>,
-    remaining: usize,
     truncated: bool,
     undecoded: usize,
 }
 
 impl Catalog {
-    fn new() -> Self {
-        Self {
-            rows: Vec::new(),
-            signals: Vec::new(),
-            remaining: MAX_NODES,
-            truncated: false,
-            undecoded: 0,
+    fn new(session: &Session) -> Self {
+        let mut catalog = Self {
+            undecoded: session.skipped(),
+            ..Self::default()
+        };
+        let mut remaining = MAX_NODES;
+        for (capability, bindings) in session.discovery() {
+            let Some(output) = capability.operations.iter().find_map(|s| match s {
+                Signature::Subscribe(output) => Some(output),
+                _ => None,
+            }) else {
+                continue;
+            };
+            // The daemon uses the first available binding that supports the rate.
+            let ceiling = |available: bool| {
+                bindings
+                    .iter()
+                    .filter(|b| b.operation == Operation::Subscribe)
+                    .filter(|b| !available || b.status == Availability::Available)
+                    .filter_map(|b| b.subscription)
+                    .map(|s| s.max_rate_hz)
+                    .max()
+            };
+            catalog.rows.push(Row {
+                id: capability.id.clone(),
+                max_rate_hz: ceiling(true)
+                    .or_else(|| ceiling(false))
+                    .unwrap_or(MAX_RATE_HZ),
+            });
+            let expanded = expand(
+                catalog.rows.len() - 1,
+                output,
+                capability.id.as_str(),
+                &mut Vec::new(),
+                &mut catalog.signals,
+                &mut remaining,
+            );
+            if expanded.is_err() {
+                catalog.truncated = true;
+                break;
+            }
         }
-    }
-
-    fn add(&mut self, row: pb::Capability) -> Result<(), Limit> {
-        let Ok((capability, bindings)) = parse_capability(row) else {
-            self.undecoded += 1;
-            return Ok(());
-        };
-        let Some(output) = capability.operations.iter().find_map(|s| match s {
-            Signature::Subscribe(output) => Some(output),
-            _ => None,
-        }) else {
-            return Ok(());
-        };
-        // The daemon uses the first available binding that supports the rate.
-        let ceiling = |available: bool| {
-            bindings
-                .iter()
-                .filter(|b| b.operation == Operation::Subscribe)
-                .filter(|b| !available || b.status == Availability::Available)
-                .filter_map(|b| b.subscription)
-                .map(|s| s.max_rate_hz)
-                .max()
-        };
-        let id = capability.id.to_string();
-        self.rows.push(Row {
-            id: id.clone(),
-            max_rate_hz: ceiling(true)
-                .or_else(|| ceiling(false))
-                .unwrap_or(MAX_RATE_HZ),
-        });
-        expand(
-            self.rows.len() - 1,
-            output,
-            &id,
-            &mut Vec::new(),
-            &mut self.signals,
-            &mut self.remaining,
-        )
+        catalog
     }
 
     fn find(&self, wanted: &Wanted) -> Option<usize> {
@@ -108,7 +142,7 @@ impl Catalog {
 }
 
 struct Wanted {
-    capability: String,
+    capability: CapabilityId,
     path: Vec<Selector>,
     rate_hz: u32,
     label: String,
@@ -116,7 +150,7 @@ struct Wanted {
 
 enum Mark {
     Sample(Value),
-    Missing { count: u64, reason: String },
+    Missing { count: u64, reason: GapReason },
     // A new watch continued this history. Nothing fills the hole before it.
     Resumed,
 }
@@ -163,11 +197,11 @@ impl History {
     }
 }
 
-fn failure(f: &Failure) -> String {
-    if f.message.is_empty() {
-        f.code.clone()
+fn failure(e: &Error) -> String {
+    if e.message().is_empty() {
+        e.code().into()
     } else {
-        format!("{} ({})", f.message, f.code)
+        format!("{} ({})", e.message(), e.code())
     }
 }
 
@@ -175,24 +209,14 @@ fn failure(f: &Failure) -> String {
 /// selection and the display history across connections.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Live {
-    // Reset for each connection.
-    outbox: VecDeque<Vec<u8>>,
-    welcomed: bool,
-    pending: Vec<(u64, Pending)>,
-    handle: Option<u64>,
-    loading: Option<Catalog>,
-    ready: bool,
-    active: Option<u64>,
-    sources: Vec<pb::SampleStats>,
-    health: Option<String>,
-    status_error: Option<String>,
+    // Reset for each socket.
+    hello: Option<Vec<u8>>,
+    connection: Option<Connection>,
 
-    next_id: u64,
     target: String,
     catalog: Catalog,
     revision: u32,
     wanted: Option<Wanted>,
-    selection: u32,
     watch_error: Option<String>,
     history: History,
     window_us: u64,
@@ -204,22 +228,12 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
-            outbox: VecDeque::new(),
-            welcomed: false,
-            pending: Vec::new(),
-            handle: None,
-            loading: None,
-            ready: false,
-            active: None,
-            sources: Vec::new(),
-            health: None,
-            status_error: None,
-            next_id: 1,
+            hello: None,
+            connection: None,
             target: String::new(),
-            catalog: Catalog::new(),
+            catalog: Catalog::default(),
             revision: 0,
             wanted: None,
-            selection: 0,
             watch_error: None,
             history: History::default(),
             window_us: 10_000_000,
@@ -252,7 +266,7 @@ impl Live {
                     sequence,
                     time_us: e.time_us,
                     count: *count,
-                    reason: GapReason::Source(reason.clone()),
+                    reason: reason.clone(),
                 },
                 Mark::Resumed => WatchEvent::Gap {
                     sequence,
@@ -277,66 +291,31 @@ impl Live {
         })
     }
 
-    fn reset(&mut self) {
-        self.outbox.clear();
-        self.welcomed = false;
-        self.pending.clear();
-        self.handle = None;
-        self.loading = None;
-        self.ready = false;
-        self.active = None;
-        self.sources.clear();
-        self.health = None;
-        self.status_error = None;
-        self.dirty = true;
-    }
-
-    fn request(&mut self, body: pb::request::Body, pending: Pending) {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.pending.push((id, pending));
-        let request = pb::Request {
-            id,
-            body: Some(body),
-        };
-        self.outbox.push_back(request.encode_to_vec());
-    }
-
-    fn unwatch(&mut self, watch: u64) {
-        self.request(
-            pb::request::Body::Unwatch(pb::Unwatch { watch }),
-            Pending::Unwatch,
-        );
-    }
-
-    // Replace the current watch with the wanted one.
+    /// Replace the current watch with the wanted one. [`Self::advance`] sends it.
     fn start(&mut self) {
-        let (Some(handle), true, Some(wanted)) = (self.handle, self.ready, &self.wanted) else {
+        let (Some(connection), Some(wanted)) = (&mut self.connection, &self.wanted) else {
             return;
         };
-        let watch = pb::Watch {
-            handle,
-            capability: wanted.capability.clone(),
-            selection: verlet_wire::select(&wanted.path),
-            rate_hz: wanted.rate_hz,
-            binding: None,
-            clock: None,
+        let Some(session) = connection.session.clone() else {
+            return;
         };
-        if let Some(active) = self.active.take() {
-            self.unwatch(active);
-        }
-        self.selection += 1;
+        connection.watch = None;
         self.watch_error = None;
-        self.request(
-            pb::request::Body::Watch(watch),
-            Pending::Watch(self.selection),
-        );
+        let (id, path) = (wanted.capability.clone(), wanted.path.clone());
+        let options = WatchOptions::new(wanted.rate_hz);
+        connection.starting = Some(Box::pin(async move {
+            session.watch_with_async(&id, &path, options).await
+        }));
     }
 
-    fn loaded(&mut self, catalog: Catalog) {
-        self.catalog = catalog;
+    fn opened(&mut self, session: &Session) {
+        let target = session.target().id.to_string();
+        if target != self.target {
+            self.history.clear();
+            self.target = target;
+        }
+        self.catalog = Catalog::new(session);
         self.revision += 1;
-        self.ready = true;
         if let Some(wanted) = &self.wanted {
             if self.catalog.find(wanted).is_some() {
                 self.start();
@@ -347,151 +326,62 @@ impl Live {
         }
     }
 
-    fn reply(&mut self, reply: pb::Reply) -> Result<(), String> {
-        use pb::{reply::Body as B, request::Body as R};
-        let at = self
-            .pending
-            .iter()
-            .position(|(id, _)| *id == reply.id)
-            .ok_or("The daemon answered a request this page did not send")?;
-        let (_, pending) = self.pending.swap_remove(at);
-        let body = match reply.body {
-            Some(B::Error(f)) => Err(f),
-            Some(body) => Ok(body),
-            None => return Err("The daemon sent an empty reply".into()),
+    /// Send new requests, and take what has arrived for an open session.
+    fn advance(&mut self) {
+        let Some(connection) = &mut self.connection else {
+            return;
         };
-        match (pending, body) {
-            (Pending::Open, Ok(B::Opened(opened))) => {
-                let target = opened.target.map(|t| t.id).unwrap_or_default();
-                if target != self.target {
-                    self.history.clear();
-                    self.target = target;
-                }
-                self.handle = Some(opened.handle);
-                self.loading = Some(Catalog::new());
-                let page = pb::GetCatalog {
-                    handle: opened.handle,
-                    offset: Some(0),
-                    include_can: false,
-                };
-                self.request(R::Catalog(page), Pending::Catalog(0));
-            }
-            (Pending::Open, Err(f)) => {
-                return Err(format!("Could not open the session: {}", failure(&f)));
-            }
-            (Pending::Catalog(offset), Ok(B::Catalog(page))) => {
-                let (Some(handle), Some(mut catalog)) = (self.handle, self.loading.take()) else {
-                    return Err("The daemon sent a catalog before the session opened".into());
-                };
-                catalog.truncated = page
-                    .capabilities
-                    .into_iter()
-                    .try_for_each(|row| catalog.add(row))
-                    .is_err();
-                match page.next {
-                    Some(next) if !catalog.truncated => {
-                        if next <= offset {
-                            return Err("The daemon repeated a catalog page".into());
-                        }
-                        self.loading = Some(catalog);
-                        let page = pb::GetCatalog {
-                            handle,
-                            offset: Some(next),
-                            include_can: false,
-                        };
-                        self.request(R::Catalog(page), Pending::Catalog(next));
-                    }
-                    _ => self.loaded(catalog),
-                }
-            }
-            (Pending::Catalog(_), Err(f)) => {
-                return Err(format!("Could not list signals: {}", failure(&f)));
-            }
-            (Pending::Watch(selection), Ok(B::Watching(watching))) => {
-                if selection != self.selection {
-                    // The selection changed before this watch started.
-                    self.unwatch(watching.watch);
-                    return Ok(());
-                }
-                let stream = watching
-                    .declaration
-                    .and_then(|d| verlet_wire::stream(d).ok())
-                    .ok_or("The daemon sent an invalid declaration")?;
-                let source = (stream.clock, stream.descriptor);
+        match finish(&mut connection.starting) {
+            Some(Ok(watch)) => {
+                let source = (watch.clock_source(), watch.descriptor().clone());
                 if self.history.source.as_ref() != Some(&source) {
                     // Earlier samples can have a different time base, type or unit.
                     self.history.clear();
                     self.history.source = Some(source);
                 }
                 self.history.resumed = true;
-                self.active = Some(watching.watch);
+                connection.watch = Some(watch);
             }
-            (Pending::Watch(selection), Err(f)) => {
-                if selection == self.selection {
-                    self.watch_error = Some(failure(&f));
+            Some(Err(error)) => self.watch_error = Some(failure(&error)),
+            None => {}
+        }
+        while let Some(watch) = &mut connection.watch {
+            let end = match watch.recv_timeout(Duration::ZERO) {
+                Ok(Receive::Event(WatchEvent::Sample(sample))) => {
+                    self.history
+                        .push(sample.time_us, Mark::Sample(sample.value));
+                    continue;
                 }
-            }
-            (Pending::Unwatch, _) => {}
-            (Pending::Status, Ok(B::Status(status))) => {
-                self.status_error = None;
-                self.health = status.firmware.map(|f| f.health);
-                self.sources = status.probe.map(|p| p.sources).unwrap_or_default();
-            }
-            (Pending::Status, Err(f)) => {
-                self.status_error = Some(format!("Session status: {}", failure(&f)));
-                self.health = None;
-                self.sources.clear();
-            }
-            _ => return Err("The daemon sent a reply of the wrong kind".into()),
-        }
-        Ok(())
-    }
-
-    fn events(&mut self, events: pb::Events) -> Result<(), String> {
-        if self.active != Some(events.watch) {
-            return Ok(());
-        }
-        for frame in events.frames {
-            let (_, descriptor) = self
-                .history
-                .source
-                .as_ref()
-                .ok_or("Missing watch declaration")?;
-            // Keep the reason of a gap code this build does not know.
-            let mark = match frame.body {
-                Some(Body::Sample(v)) => verlet_wire::decode(v, descriptor)
-                    .map(Mark::Sample)
-                    .map_err(|_| "The daemon sent a sample that does not match its declaration")?,
-                Some(Body::Gap(gap)) => Mark::Missing {
-                    count: gap.count,
-                    reason: if gap.reason.is_empty() {
-                        gap.code
-                    } else {
-                        gap.reason
-                    },
-                },
-                _ => return Err("The daemon sent a frame without a sample or gap".into()),
+                Ok(Receive::Event(WatchEvent::Gap {
+                    time_us,
+                    count,
+                    reason,
+                    ..
+                })) => {
+                    self.history.push(time_us, Mark::Missing { count, reason });
+                    continue;
+                }
+                Ok(Receive::TimedOut) => break,
+                Ok(Receive::Closed) => "The watch ended".into(),
+                Err(error) => format!("The watch ended: {}", failure(&error)),
             };
-            self.history.push(frame.source_time_us, mark);
+            connection.watch = None;
+            self.watch_error = Some(end);
         }
-        Ok(())
+        if let Some(status) = finish(&mut connection.asking) {
+            connection.status = Some(status);
+        }
     }
 
-    fn end(&mut self, end: pb::End) {
-        if self.active == Some(end.watch) {
-            self.active = None;
-            self.watch_error = Some(match end.error {
-                Some(f) => format!("The watch ended: {}", failure(&f)),
-                None => "The watch ended".into(),
-            });
-        }
+    fn status(&self) -> Option<&SessionStatus> {
+        self.connection.as_ref()?.status.as_ref()?.as_ref().ok()
     }
 
     fn effective_hz(&self) -> Option<u64> {
-        self.active.as_ref()?;
-        let wanted = self.wanted.as_ref()?;
+        let wanted = self.wanted.as_ref().filter(|_| self.watching())?;
+        let sources = &self.status()?.probe.as_ref()?.sources;
         let source = |exact: bool| {
-            self.sources.iter().find(|s| {
+            sources.iter().find(|s| {
                 s.capability == wanted.capability && (!exact || s.requested_hz == wanted.rate_hz)
             })
         };
@@ -545,22 +435,30 @@ impl Live {
     /// Start the exchange on a new socket. Send the pairing code before the
     /// queued `Hello`.
     pub fn connect(&mut self) {
-        self.reset();
-        let hello = pb::Hello {
-            protocol: PROTOCOL.into(),
-            build: concat!("verlet-web ", env!("CARGO_PKG_VERSION")).into(),
-        };
-        self.outbox.push_back(hello.encode_to_vec());
+        self.disconnect();
+        self.hello = Some(verlet_client::hello(concat!(
+            "verlet-web ",
+            env!("CARGO_PKG_VERSION")
+        )));
     }
 
     /// Forget the socket. The selection and history stay for the next one.
     pub fn disconnect(&mut self) {
-        self.reset();
+        self.hello = None;
+        self.connection = None;
+        self.dirty = true;
     }
 
     /// The next binary message to send, in order.
     pub fn next_outgoing(&mut self) -> Option<Vec<u8>> {
-        self.outbox.pop_front()
+        if let Some(hello) = self.hello.take() {
+            return Some(hello);
+        }
+        let next = pin!(self.connection.as_mut()?.link.outgoing.next());
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(message) => message,
+            Poll::Pending => None,
+        }
     }
 
     /// Process one binary message. The first is the daemon's `Welcome`.
@@ -573,58 +471,51 @@ impl Live {
             return Err("The daemon sent a message above 4 MiB".into());
         }
         self.dirty = true;
-        if !self.welcomed {
-            let welcome = pb::Welcome::decode(bytes)
-                .map_err(|_| "The gateway did not answer with a daemon welcome")?;
-            if welcome.protocol != PROTOCOL {
-                return Err(format!(
-                    "This page speaks {PROTOCOL}. Daemon {} speaks {}.",
-                    welcome.build, welcome.protocol
-                ));
+        let connection = match &mut self.connection {
+            Some(connection) => {
+                let received = connection.link.incoming.receive(bytes);
+                received.map_err(|e| failure(&e))?;
+                connection
             }
-            self.welcomed = true;
-            // The gateway fills in the session it serves.
-            self.request(pb::request::Body::Open(pb::Open::default()), Pending::Open);
-            return Ok(());
-        }
-        let message =
-            pb::Message::decode(bytes).map_err(|_| "The daemon sent an unreadable message")?;
-        match message.body {
-            Some(pb::message::Body::Reply(reply)) => self.reply(reply),
-            Some(pb::message::Body::Events(events)) => self.events(events),
-            Some(pb::message::Body::End(end)) => {
-                self.end(end);
-                Ok(())
+            None => {
+                let (client, link) = verlet_client::connect(bytes)
+                    .map_err(|e| format!("Could not connect: {}", failure(&e)))?;
+                self.connection.insert(Connection::new(client, link))
             }
-            None => Ok(()),
+        };
+        if let Some(session) = finish(&mut connection.opening) {
+            let session =
+                session.map_err(|e| format!("Could not open the session: {}", failure(&e)))?;
+            let session = Rc::new(session);
+            connection.session = Some(Rc::clone(&session));
+            self.opened(&session);
         }
+        self.advance();
+        Ok(())
     }
 
     /// Ask for the session status unless a request is already waiting.
     pub fn poll_status(&mut self) {
-        let waiting = self
-            .pending
-            .iter()
-            .any(|(_, p)| matches!(p, Pending::Status));
-        if let Some(handle) = self.handle
-            && self.ready
-            && !waiting
+        if let Some(connection) = &mut self.connection
+            && let Some(session) = &connection.session
+            && connection.asking.is_none()
         {
-            self.request(
-                pb::request::Body::Status(pb::GetDiagnostics { handle }),
-                Pending::Status,
-            );
+            let session = Rc::clone(session);
+            connection.asking = Some(Box::pin(async move { session.status_async().await }));
+            self.advance();
         }
     }
 
     /// True once this connection has opened the session and listed its signals.
     pub fn ready(&self) -> bool {
-        self.ready
+        self.connection
+            .as_ref()
+            .is_some_and(|c| c.session.is_some())
     }
 
     /// True while the daemon is sending the selected signal.
     pub fn watching(&self) -> bool {
-        self.active.is_some()
+        self.connection.as_ref().is_some_and(|c| c.watch.is_some())
     }
 
     pub fn target(&self) -> String {
@@ -685,15 +576,16 @@ impl Live {
         self.wanted = Some(wanted);
         self.dirty = true;
         self.start();
+        self.advance();
         Ok(())
     }
 
     /// Release this tab's watch, including one awaiting a reply.
     pub fn stop_watching(&mut self) {
-        if let Some(active) = self.active.take() {
-            self.unwatch(active);
+        if let Some(connection) = &mut self.connection {
+            connection.starting = None;
+            connection.watch = None;
         }
-        self.selection += 1;
         self.wanted = None;
         self.watch_error = None;
         self.history.clear();
@@ -752,8 +644,15 @@ impl Live {
         if self.missing > 0 {
             parts.push(format!("{} missing", self.missing));
         }
-        if let Some(health) = &self.health {
-            parts.push(format!("Firmware {}", health.replace('_', " ")));
+        if let Some(firmware) = self.status().and_then(|s| s.firmware.as_ref()) {
+            let health = match firmware.health {
+                Health::Matched => "matched",
+                Health::Unavailable => "unavailable",
+                Health::Restarted => "restarted",
+                Health::WrongFirmware => "wrong firmware",
+                Health::Disconnected => "disconnected",
+            };
+            parts.push(format!("Firmware {health}"));
         }
         parts.join("   ·   ")
     }
@@ -769,12 +668,12 @@ impl Live {
 
     /// The last failed watch or status request, empty when both work.
     pub fn error(&self) -> String {
-        [&self.watch_error, &self.status_error]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" · ")
+        let status = self.connection.as_ref().and_then(|c| c.status.as_ref());
+        let status = status
+            .and_then(|s| s.as_ref().err())
+            .map(|e| format!("Session status: {}", failure(e)));
+        let errors: Vec<_> = self.watch_error.iter().cloned().chain(status).collect();
+        errors.join(" · ")
     }
 
     pub fn notice(&self) -> String {
@@ -802,11 +701,17 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prost::Message as _;
+    use verlet_client::Uuid;
     use verlet_core::{
         Acquisition, Binding, Capability, ClockSource, Field, ScalarType, Source, SubscriptionSpec,
         Type, Unit,
     };
-    use verlet_wire::{describe, encode, session::capability};
+    use verlet_wire::{
+        Body, describe, encode,
+        pb::Failure,
+        session::{PROTOCOL, capability, pb},
+    };
 
     fn state() -> Descriptor {
         let mut speed = Descriptor::scalar(ScalarType::F32);
@@ -886,36 +791,44 @@ mod tests {
         })
     }
 
-    // Pair, open and list a catalog of two pages.
-    fn open(live: &mut Live) {
-        live.connect();
-        let hello = pb::Hello::decode(&live.next_outgoing().unwrap()[..]).unwrap();
-        assert_eq!(hello.protocol, "verlet.session.v1");
-        assert!(live.next_outgoing().is_none());
-        let welcome = pb::Welcome {
-            protocol: PROTOCOL.into(),
-            build: "verletd test".into(),
-            instance: "a".into(),
-        };
-        live.receive(&welcome.encode_to_vec()).unwrap();
-        let (id, body) = only(live);
-        // The gateway pins the session. The page names none and has no token.
-        assert_eq!(body, pb::request::Body::Open(pb::Open::default()));
-        let opened = pb::Opened {
-            handle: 7,
+    fn welcome(protocol: &str) -> Vec<u8> {
+        pb::Welcome {
+            protocol: protocol.into(),
+            build: "verletd 9".into(),
+            instance: Uuid::nil().to_string(),
+        }
+        .encode_to_vec()
+    }
+
+    fn opened(handle: u64) -> pb::reply::Body {
+        pb::reply::Body::Opened(pb::Opened {
+            handle,
             target: Some(pb::Target {
                 id: "bench".into(),
                 device: "probe".into(),
                 interface: "debug".into(),
                 transport: "swd".into(),
             }),
-        };
-        reply(live, id, pb::reply::Body::Opened(opened)).unwrap();
+        })
+    }
+
+    // Pair, open and list a catalog of two pages.
+    fn open(live: &mut Live) {
+        live.connect();
+        let hello = pb::Hello::decode(&live.next_outgoing().unwrap()[..]).unwrap();
+        assert_eq!(hello.protocol, "verlet.session.v1");
+        assert!(live.next_outgoing().is_none());
+        live.receive(&welcome(PROTOCOL)).unwrap();
+        let (id, body) = only(live);
+        // The gateway pins the session. The page names none and has no token.
+        assert_eq!(body, pb::request::Body::Open(pb::Open::default()));
+        reply(live, id, opened(7)).unwrap();
         let (id, body) = only(live);
         let first = pb::GetCatalog {
             handle: 7,
             offset: Some(0),
-            include_can: false,
+            // The gateway clears this.
+            include_can: true,
         };
         assert_eq!(body, pb::request::Body::Catalog(first));
         assert!(!live.ready());
@@ -1079,8 +992,12 @@ mod tests {
         assert!(matches!(&events[1], WatchEvent::Sample(s) if s.value == Value::U64(base + 2)));
         assert!(matches!(
             &events[2],
-            WatchEvent::Gap { count: 4, time_us: 3_000_000, reason: GapReason::Source(r), .. }
-                if r == "late_poll"
+            WatchEvent::Gap {
+                count: 4,
+                time_us: 3_000_000,
+                reason: GapReason::LatePoll,
+                ..
+            }
         ));
         assert_eq!(
             live.summary(),
@@ -1281,6 +1198,10 @@ mod tests {
         assert!(!live.watching());
         assert_eq!(live.error(), "The watch ended: probe lost (disconnected)");
         assert_eq!(live.readout(), "-3");
+        assert_eq!(
+            only(&mut live).1,
+            pb::request::Body::Unwatch(pb::Unwatch { watch: 1 })
+        );
 
         live.poll_status();
         live.poll_status();
@@ -1295,19 +1216,16 @@ mod tests {
                 .ends_with("Session status: session closed (disconnected)")
         );
 
-        // A reply to nothing, and a sample of the wrong type, stop the page.
-        assert!(reply(&mut live, 99, pb::reply::Body::Done(pb::Done {})).is_err());
+        // A sample of the wrong type ends the watch and keeps the connection.
         live.watch(2, 100).unwrap();
         watching(&mut live, 2, &level);
-        let wrong = pb::Events {
-            watch: 2,
-            frames: vec![sample(
-                20,
-                Value::F32(1.),
-                &Descriptor::scalar(ScalarType::F32),
-            )],
-        };
-        assert!(message(&mut live, pb::message::Body::Events(wrong)).is_err());
+        let wrong = sample(20, Value::F32(1.), &Descriptor::scalar(ScalarType::F32));
+        events(&mut live, 2, vec![wrong]);
+        assert!(live.ready() && !live.watching());
+        assert!(live.error().starts_with("The watch ended: "));
+        assert_eq!(live.readout(), "-3");
+        // Bytes that are no message stop the page.
+        assert!(live.receive(&[0xff]).is_err());
     }
 
     #[test]
@@ -1335,9 +1253,14 @@ mod tests {
                     stats("level", 500, Some(480)),
                     stats("level", 100, Some(97)),
                 ],
+                mode: "mem-ap".into(),
                 ..Default::default()
             }),
             firmware: Some(pb::FirmwareStatus {
+                expected: Some(pb::SdkIdentity {
+                    address: 0x0800_0400,
+                    build_id: vec![7; 20],
+                }),
                 health: "wrong_firmware".into(),
                 ..Default::default()
             }),
@@ -1354,25 +1277,16 @@ mod tests {
         let mut live = Live::new();
         live.connect();
         live.next_outgoing().unwrap();
-        let welcome = pb::Welcome {
-            protocol: "verlet.session.v2".into(),
-            build: "verletd 9".into(),
-            instance: "a".into(),
-        };
-        let error = live.receive(&welcome.encode_to_vec()).unwrap_err();
+        let error = live.receive(&welcome("verlet.session.v2")).unwrap_err();
         assert!(
-            error.contains("verletd 9 speaks verlet.session.v2"),
+            error.contains("build verletd 9 and speaks verlet.session.v2"),
             "{error}"
         );
         assert!(live.next_outgoing().is_none());
 
         live.connect();
         live.next_outgoing().unwrap();
-        let welcome = pb::Welcome {
-            protocol: PROTOCOL.into(),
-            ..Default::default()
-        };
-        live.receive(&welcome.encode_to_vec()).unwrap();
+        live.receive(&welcome(PROTOCOL)).unwrap();
         let (id, _) = only(&mut live);
         let error = reply(&mut live, id, fail("unknown_session", "no such session")).unwrap_err();
         assert_eq!(
@@ -1403,17 +1317,9 @@ mod tests {
         let mut live = Live::new();
         live.connect();
         live.next_outgoing().unwrap();
-        let welcome = pb::Welcome {
-            protocol: PROTOCOL.into(),
-            ..Default::default()
-        };
-        live.receive(&welcome.encode_to_vec()).unwrap();
+        live.receive(&welcome(PROTOCOL)).unwrap();
         let (id, _) = only(&mut live);
-        let opened = pb::Opened {
-            handle: 1,
-            target: None,
-        };
-        reply(&mut live, id, pb::reply::Body::Opened(opened)).unwrap();
+        reply(&mut live, id, opened(1)).unwrap();
         let (id, _) = only(&mut live);
         let wide = Descriptor {
             ty: Type::Array {
@@ -1428,11 +1334,9 @@ mod tests {
         unknown.bindings[0].status = "ready".into();
         let page = pb::Catalog {
             capabilities: vec![unknown, row("a", wide.clone(), 10), row("b", wide, 10)],
-            next: Some(3),
             ..Default::default()
         };
         reply(&mut live, id, pb::reply::Body::Catalog(page)).unwrap();
-        // The page stops asking once its list is full.
         assert!(live.next_outgoing().is_none());
         assert!(live.ready());
         assert_eq!(live.labels().len(), 4096);

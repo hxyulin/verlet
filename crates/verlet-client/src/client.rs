@@ -723,7 +723,26 @@ impl Client {
     /// As the blocking calls.
     pub async fn open_async(&self, id: SessionId, token: Option<Token>) -> Result<Session, Error> {
         let token = token.map_or_else(Vec::new, |t| t.to_bytes().to_vec());
-        self.open_inner(id, token).await
+        let open = pb::Open {
+            session: Some(convert::session_ref(id)),
+            token,
+        };
+        self.open_inner(id, open, false).await
+    }
+
+    /// Join the one session that a `verlet serve` gateway serves. The gateway
+    /// does not name it, so its ID has number 0, which no attachment has.
+    /// Catalog entries that this build cannot decode are left out and counted
+    /// by [`Session::skipped`].
+    ///
+    /// # Errors
+    /// Reports a refused or closed connection.
+    pub async fn open_served_async(&self) -> Result<Session, Error> {
+        let id = SessionId {
+            instance: self.instance(),
+            number: 0,
+        };
+        self.open_inner(id, pb::Open::default(), true).await
     }
 
     /// Join a private session that another connection attached.
@@ -734,11 +753,12 @@ impl Client {
         wait(self.open_async(id, Some(token)))
     }
 
-    async fn open_inner(&self, id: SessionId, token: Vec<u8>) -> Result<Session, Error> {
-        let open = pb::Open {
-            session: Some(convert::session_ref(id)),
-            token,
-        };
+    async fn open_inner(
+        &self,
+        id: SessionId,
+        open: pb::Open,
+        skip_unknown: bool,
+    ) -> Result<Session, Error> {
         // From here the handle closes on drop, including on a failed catalog.
         let (reply, release) = self.inner.hold(request::Body::Open(open)).await?;
         let reply::Body::Opened(opened) = reply else {
@@ -751,6 +771,7 @@ impl Client {
             handle: opened.handle,
             target: convert::parse_target(opened.target)?,
             entries: Arc::from([]),
+            skipped: 0,
             probe: None,
             can: None,
         };
@@ -774,11 +795,14 @@ impl Client {
                 session.can = Some(convert::parse_can(can)?);
             }
             for row in page.capabilities {
-                let (capability, bindings) = convert::parse_capability(row)?;
-                entries.push(Entry {
-                    capability,
-                    bindings,
-                });
+                match convert::parse_capability(row) {
+                    Ok((capability, bindings)) => entries.push(Entry {
+                        capability,
+                        bindings,
+                    }),
+                    Err(_) if skip_unknown => session.skipped += 1,
+                    Err(error) => return Err(error.into()),
+                }
             }
             let Some(next) = next else {
                 break;
@@ -852,6 +876,7 @@ pub struct Session {
     handle: u64,
     target: verlet_core::Target,
     entries: Arc<[Entry]>,
+    skipped: usize,
     probe: Option<(String, verlet_core::stm32::Associations)>,
     can: Option<verlet_core::can::Observers>,
 }
@@ -880,6 +905,11 @@ impl Session {
         self.entries
             .iter()
             .map(|e| (&e.capability, e.bindings.as_slice()))
+    }
+
+    /// Catalog entries that [`Client::open_served_async`] could not decode.
+    pub fn skipped(&self) -> usize {
+        self.skipped
     }
 
     /// The exact chip of a probe session, or the chip that a mock stands for.
@@ -1069,11 +1099,18 @@ impl Session {
     /// # Errors
     /// Reports a closed session or transport failure.
     pub fn status(&self) -> Result<SessionStatus, Error> {
-        let reply::Body::Status(s) =
-            self.inner.call(request::Body::Status(pb::GetDiagnostics {
-                handle: self.handle,
-            }))?
-        else {
+        wait(self.status_async())
+    }
+
+    /// As [`Self::status`].
+    ///
+    /// # Errors
+    /// As [`Self::status`].
+    pub async fn status_async(&self) -> Result<SessionStatus, Error> {
+        let request = request::Body::Status(pb::GetDiagnostics {
+            handle: self.handle,
+        });
+        let reply::Body::Status(s) = self.inner.call_async(request).await? else {
             return Err(Error::malformed());
         };
         convert::parse_session_status(s)

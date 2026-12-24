@@ -316,7 +316,8 @@ driver stay in `verlet-daemon`.
 watches, write permits and the message conversions. It opens no socket. The
 owner of the byte stream drives its `Link`, so it also builds for
 `wasm32-unknown-unknown`. `verlet-daemon` connects it to the local endpoint
-with `connect` and re-exports its types.
+with `connect` and re-exports its types. The live page of `verlet serve` drives
+the same client over its WebSocket.
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |

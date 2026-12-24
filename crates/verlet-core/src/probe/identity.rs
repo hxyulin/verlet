@@ -67,20 +67,25 @@ impl Identity {
     }
 
     fn read(self, memory: &mut dyn Memory) -> Result<Block, SourceError> {
+        self.publication(memory)?
+            .ok_or_else(|| SourceError::Gap("firmware identity is not ready".into()))
+    }
+
+    fn publication(self, memory: &mut dyn Memory) -> Result<Option<Block>, SourceError> {
         let mut words = [0; wire::IDENTITY_WORDS];
         memory.read(self.address, &mut words)?;
         if words[0] != wire::IDENTITY_MAGIC {
-            return Err(SourceError::Gap("firmware identity is not ready".into()));
+            return Ok(None);
         }
         let mut build_id = [0; 20];
         for (bytes, word) in build_id.as_chunks_mut::<4>().0.iter_mut().zip(&words[4..]) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
-        Ok(Block {
+        Ok(Some(Block {
             build_id,
             boot: u64::from(words[2]) | (u64::from(words[3]) << 32),
             pulse: words[1],
-        })
+        }))
     }
 
     pub(crate) fn check(
@@ -146,22 +151,24 @@ impl Monitor {
     ) -> Result<(), Error> {
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut previous: Option<Block> = None;
+        let mut published = false;
         loop {
             if cancelled() {
                 return Err(Error::Source(SourceError::Disconnected));
             }
-            let block = device
+            let sample = device
                 .open()
-                .and_then(|mut memory| self.expected.read(&mut *memory));
-            if matches!(block, Err(SourceError::Disconnected)) {
+                .and_then(|mut memory| self.expected.publication(&mut *memory));
+            if matches!(sample, Err(SourceError::Disconnected)) {
                 return Err(Error::Source(SourceError::Disconnected));
             }
-            let block = block.ok();
+            let block = sample.as_ref().copied().ok().flatten();
+            published |= block.is_some();
             match self.update(block, Instant::now()) {
                 Health::WrongFirmware => return Err(Error::ArtifactMismatch),
                 Health::Matched => return Ok(()),
                 _ if Instant::now() >= deadline => {
-                    return Err(self.timeout(previous, block));
+                    return Err(self.timeout(previous, sample, published));
                 }
                 _ => {
                     previous = block;
@@ -171,9 +178,19 @@ impl Monitor {
         }
     }
 
-    fn timeout(&self, previous: Option<Block>, current: Option<Block>) -> Error {
-        match (previous, current) {
-            (Some(a), Some(b)) if a == b && b.build_id == self.expected.build_id => {
+    fn timeout(
+        &self,
+        previous: Option<Block>,
+        sample: Result<Option<Block>, SourceError>,
+        published: bool,
+    ) -> Error {
+        match (previous, sample) {
+            (_, Err(cause)) => Error::IdentityRead {
+                address: self.expected.address,
+                cause,
+            },
+            (_, Ok(None)) if !published => Error::IdentityNotPublished,
+            (Some(a), Ok(Some(b))) if a == b && b.build_id == self.expected.build_id => {
                 Error::HeartbeatStalled
             }
             _ => Error::IdentityUnavailable,

@@ -131,6 +131,10 @@ pub enum Error {
     ArtifactMismatch,
     /// The expected firmware publication has no fresh evidence.
     IdentityUnavailable,
+    /// RAM was readable, but the SDK identity marker never appeared.
+    IdentityNotPublished,
+    /// The probe could not read the identity block at the ELF's address.
+    IdentityRead { address: u64, cause: SourceError },
     /// The selected build ID was present but the firmware did not advance its counter.
     HeartbeatStalled,
     /// The stream has stopped or its last watch detached.
@@ -150,7 +154,10 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::ArtifactMismatch => "artifact_mismatch",
-            Self::IdentityUnavailable | Self::HeartbeatStalled => "identity_unavailable",
+            Self::IdentityUnavailable
+            | Self::IdentityNotPublished
+            | Self::IdentityRead { .. }
+            | Self::HeartbeatStalled => "identity_unavailable",
             Self::UnknownTarget(_) => "unknown_target",
             Self::UnknownCapability(_) => "unknown_capability",
             Self::InvalidMetadata(_) => "invalid_metadata",
@@ -195,6 +202,12 @@ impl fmt::Display for Error {
             Self::IdentityUnavailable => f.write_str(
                 "Verlet could not confirm which firmware is running. Open the ELF you flashed, check that the board is running, then retry.",
             ),
+            Self::IdentityNotPublished => f.write_str(
+                "RAM is readable, but no firmware ID appeared within 1 s. Reload the flashed ELF. If it matches, check for a halt or fault during startup.",
+            ),
+            Self::IdentityRead { address, cause } => write!(
+                f, "Could not read the firmware ID at {address:#010x}. Check board power and the SWD clock. {cause}"
+            ),
             Self::HeartbeatStalled => f.write_str(
                 "The board reported this build ID, but its loop counter did not advance. Check for a halted CPU or a stalled control loop, then retry.",
             ),
@@ -232,7 +245,7 @@ impl fmt::Display for Error {
             Self::QueueFull => f.write_str("device read queue is full"),
             Self::WriteBusy(id) => write!(f, "a write to {id} is in progress"),
             Self::WriteCancelled(id) => write!(f, "write to {id} cancelled before dispatch"),
-            Self::ProbeBusy => f.write_str("probe interface is already in use"),
+            Self::ProbeBusy => f.write_str("Probe is in use. Join the existing session or close the other probe connection and retry."),
             Self::StreamClosed => f.write_str("stream closed"),
             Self::InvalidRate(rate) => {
                 write!(f, "unsupported subscription rate {rate} Hz")
@@ -247,7 +260,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Source(error) => Some(error),
+            Self::Source(error) | Self::IdentityRead { cause: error, .. } => Some(error),
             Self::Call { cause, .. } => Some(cause),
             _ => None,
         }

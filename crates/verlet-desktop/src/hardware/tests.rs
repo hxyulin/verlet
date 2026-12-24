@@ -25,6 +25,38 @@ fn fixture() -> Arc<Image> {
 }
 
 #[test]
+fn refresh_remembers_the_selected_probe_across_an_empty_scan() {
+    let mut s = Setup::default();
+    let a: ProbeSelector = "1234:5678:a".parse().unwrap();
+    let b: ProbeSelector = "1234:5678:b".parse().unwrap();
+    s.refresh(vec![]);
+    s.refresh(vec![a.clone()]);
+    assert_eq!(s.selected, Some(0));
+    s.refresh(vec![]);
+    s.refresh(vec![b.clone()]);
+    assert_eq!(s.selected, None);
+    assert_eq!(s.missing_probe.as_ref(), Some(&a));
+    s.refresh(vec![b, a]);
+    assert_eq!(s.selected, Some(1));
+    assert!(s.missing_probe.is_none());
+}
+
+#[test]
+fn failed_reload_retires_only_the_affected_image_and_its_rtt_address() {
+    let mut s = setup();
+    let image = fixture();
+    s.install(image.clone());
+    s.rtt = true;
+    s.rtt_address = "0x24000000".into();
+    s.finish_elf(std::path::Path::new("other.elf"), Err("missing".into()));
+    assert!(s.image.is_some() && s.rtt);
+    s.finish_elf(&image.path, Err("invalid ELF".into()));
+    assert!(s.image.is_none() && !s.rtt && s.rtt_address.is_empty());
+    let message = s.error.unwrap();
+    assert!(message.contains("app.elf") && message.contains("invalid ELF"));
+}
+
+#[test]
 fn only_a_confirmed_image_records_boot_provenance() {
     let mut setup = setup();
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

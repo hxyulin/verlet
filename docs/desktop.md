@@ -130,7 +130,9 @@ For a new SWD connection, follow these steps.
    The session opens without watches. With an [SDK image](firmware-sdk.md#find-signals-from-the-host),
    the Browser lists its declared signals and parameters. Without an ELF,
    you can use board tools or add a raw address.
-4. **No build ID** means Verlet cannot match this ELF to the running
+4. **ELF has a build ID** describes the file. **Build matched** means
+   the board reported that ID and its heartbeat advanced.
+   **No build ID** means Verlet cannot match this ELF to the running
    firmware. Use the ELF you flashed. **No ELF** means no image is open.
    Hover over **Build matched** for the [running identity](firmware-identity.md)
    and the last heartbeat check. Use **Sets** in Tuning to
@@ -158,6 +160,15 @@ shared clients. Only **Write to target** sends the edit.
 Choose **Workspace → Save as** to keep the chip, SWD clock request and
 physical signal definitions. Reopening a [hardware workspace](hardware-workspaces.md)
 lets you review a rebuild and connect several watches at once.
+
+If **Refresh** loses the selected probe, Verlet waits for that probe or
+an explicit selection. A failed **Reload ELF** clears the old image and
+its RTT address. Reopen the ELF after the build succeeds.
+
+If the probe can read RAM but no firmware ID appears, use **Board tools**
+to verify the flashed image against the ELF. If they match, check the core
+for a [startup fault or stall](debug-inspection.md). A matching ID with a
+stationary counter instead points to the loop that publishes the heartbeat.
 
 If the link ends, the session bar shows **Link lost**. The charts, watches
 and drafts stay. In an unsaved tab, **Reconnect** opens the same probe again

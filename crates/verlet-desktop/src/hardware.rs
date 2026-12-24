@@ -160,6 +160,7 @@ pub struct Setup {
     /// The list is the result of a search. Opening a file does not start one.
     pub scanned: bool,
     pub selected: Option<usize>,
+    pub missing_probe: Option<ProbeSelector>,
     pub speed: SwdSpeed,
     pub mode: AttachMode,
     pub chip: String,
@@ -204,6 +205,7 @@ impl Default for Setup {
             probes: vec![],
             scanned: false,
             selected: None,
+            missing_probe: None,
             speed: SwdSpeed::Auto,
             mode: AttachMode::default(),
             chip: String::new(),
@@ -251,6 +253,37 @@ impl Setup {
         self.unit.clear();
     }
 
+    pub fn clear_elf(&mut self) {
+        self.image = None;
+        self.rtt = false;
+        self.rtt_address.clear();
+        self.browser = Default::default();
+        self.error = None;
+        self.reasons = false;
+    }
+
+    fn finish_elf(&mut self, path: &std::path::Path, result: Result<Image, String>) {
+        match result {
+            Ok(image) => self.select_image(image),
+            Err(error) => {
+                let reload = self.image.as_ref().is_some_and(|i| i.path == path);
+                if reload {
+                    self.clear_elf();
+                }
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let hint = if reload {
+                    " Previous ELF removed. Reopen it after rebuilding."
+                } else {
+                    ""
+                };
+                self.error = Some(format!("Could not open {name}. {error}{hint}"));
+            }
+        }
+    }
+
     pub fn baud(&self) -> &str {
         if self.serial_console {
             &self.console_baud
@@ -286,11 +319,17 @@ impl Setup {
     }
 
     pub(crate) fn refresh(&mut self, probes: Vec<ProbeSelector>) {
-        self.selected = self
+        // An empty scan between unplugging A and plugging in B must not select B.
+        let previous = self
             .selected
             .and_then(|i| self.probes.get(i))
-            .and_then(|old| probes.iter().position(|p| p == old))
-            .or_else(|| (self.probes.is_empty() && probes.len() == 1).then_some(0));
+            .cloned()
+            .or_else(|| self.missing_probe.take());
+        self.selected = match &previous {
+            Some(old) => probes.iter().position(|p| p == old),
+            None => (self.probes.is_empty() && probes.len() == 1).then_some(0),
+        };
+        self.missing_probe = previous.filter(|_| self.selected.is_none());
         self.probes = probes;
         self.scanned = true;
     }
@@ -964,15 +1003,13 @@ impl Desk {
             .setup
             .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
         setup.error = None;
+        let source = path.clone();
         setup.busy = Some(cx.spawn_blocking(
             move || Image::indexed(path),
-            |app, result, _| {
+            move |app, result, _| {
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;
-                match result.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(image) => s.select_image(image),
-                    Err(e) => s.error = Some(e),
-                }
+                s.finish_elf(&source, result.map_err(|e| e.to_string()).and_then(|r| r));
             },
         ));
     }

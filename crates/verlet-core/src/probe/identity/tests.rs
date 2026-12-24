@@ -61,14 +61,40 @@ fn only_repeated_matching_samples_suggest_a_stalled_loop() {
         build_id: [0x12; 20],
         ..block(4)
     });
-    assert_eq!(monitor.timeout(same, same), Error::HeartbeatStalled);
+    assert_eq!(
+        monitor.timeout(same, Ok(same), true),
+        Error::HeartbeatStalled
+    );
     assert_eq!(
         Error::HeartbeatStalled.code(),
         Error::IdentityUnavailable.code()
     );
     for (a, b) in [(None, same), (same, None), (other, other), (other, same)] {
-        assert_eq!(monitor.timeout(a, b), Error::IdentityUnavailable);
+        assert_eq!(monitor.timeout(a, Ok(b), true), Error::IdentityUnavailable);
     }
+}
+
+#[test]
+fn missing_publication_is_distinct_from_a_failed_ram_read() {
+    let monitor = Monitor::new(EXPECTED);
+    let missing = monitor.timeout(None, Ok(None), false);
+    assert_eq!(missing, Error::IdentityNotPublished);
+    assert_eq!(
+        monitor.timeout(None, Ok(None), true),
+        Error::IdentityUnavailable
+    );
+    let cause = SourceError::Failed("SWD transfer timed out".into());
+    let failure = monitor.timeout(None, Err(cause.clone()), false);
+    assert_eq!(failure.code(), missing.code());
+    assert!(failure.to_string().contains("0x24000000"));
+    assert!(failure.to_string().contains("SWD transfer timed out"));
+    assert_eq!(
+        failure,
+        Error::IdentityRead {
+            address: EXPECTED.address,
+            cause
+        }
+    );
 }
 
 #[test]

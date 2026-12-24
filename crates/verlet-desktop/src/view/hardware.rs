@@ -189,6 +189,11 @@ impl Setup {
     fn probe_fields(&self, cx: Ui<'_, '_>) -> Element {
         let probes = select_keyed(cx, "probe-list")
             .accessibility_label("Probe")
+            .placeholder(if self.missing_probe.is_some() {
+                "Previous probe missing. Select a probe"
+            } else {
+                "Select a probe"
+            })
             .options(
                 self.probes
                     .iter()
@@ -197,7 +202,10 @@ impl Setup {
             )
             .on_change(cx.listener(|app, e: &ChoiceEvent, _| {
                 if let Key::Integer(i) = e.key {
-                    app.setup.as_mut().unwrap().selected = Some(i as usize);
+                    let setup = app.setup.as_mut().unwrap();
+                    setup.selected = Some(i as usize);
+                    setup.missing_probe = None;
+                    setup.error = None;
                 }
             }));
         let probes = if let Some(i) = self.selected {
@@ -430,13 +438,7 @@ impl Setup {
                     .size(22., 22.)
                     .accessibility_label("Remove firmware ELF")
                     .on_click(cx.listener(|app, _, _| {
-                        let s = app.setup.as_mut().unwrap();
-                        s.image = None;
-                        s.rtt = false;
-                        s.rtt_address.clear();
-                        s.browser = Default::default();
-                        s.error = None;
-                        s.reasons = false;
+                        app.setup.as_mut().unwrap().clear_elf();
                     }))
             }))
             .child(self.build_buttons(cx))
@@ -844,7 +846,7 @@ impl Setup {
             {
                 rxui::tooltip(
                     cx,
-                    small("Build ID available"),
+                    small("ELF has a build ID"),
                     "Verlet checks that the board is running this build by reading its ID and watching the firmware loop counter advance.",
                 )
             } else if self.image.is_some() && !self.manual {

@@ -95,7 +95,9 @@ A hostile process running as the same user is outside this trust model.
 
 **Attach creates. Open shares.** That rule from the runtime carries over.
 
-- The attaching connection is the administrator. Any holder of an open
+- The attaching connection is the administrator. The session ends with it
+  unless `keep` is set. Another connection that opens the session with its
+  token can also detach it, reset the core and flash. Any holder of an open
   handle can add read-only signals, use exposed operations and manage
   recordings for that attachment. An open handle never prolongs it.
 - `verlet attach` creates a persistent `user` session with `keep`. After
@@ -227,8 +229,8 @@ after itself.
   helper unless it was attached with `keep`.
 - The helper keeps the tokens of the private sessions it attached. Every view of
   the window can list and open them. Other processes cannot.
-- A view cannot flash or reset a board yet. The daemon accepts these only from
-  the connection that attached the session.
+- The helper adds the token when a view opens a session of its window. The view
+  can then flash and reset the board, after the user confirms.
 - A frame that breaks this format ends the helper with an error on stderr.
 
 ## Writes, parameters and the journal

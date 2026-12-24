@@ -71,7 +71,8 @@ pub struct Swd<S = MemorySignal> {
 pub struct Attached {
     /// Opens the session from any connection that may see it.
     pub id: SessionId,
-    /// Opens a private session from another connection.
+    /// Opens a private session from another connection, and lets that
+    /// connection detach the session and change its board.
     pub token: Token,
     /// Target and route.
     pub target: verlet_core::Target,

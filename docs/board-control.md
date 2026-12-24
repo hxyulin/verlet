@@ -125,7 +125,7 @@ started, the daemon finishes the flash even if the command goes away.
 
 | Code | Meaning |
 | --- | --- |
-| `permission_denied` | Only a client that can detach the session can change its board |
+| `permission_denied` | Only a client that can detach the session can change its board: the one that attached it, one that presented its token, or any client for a kept session |
 | `recording_active` | A recording of this session is running. Stop it before `flash`, `reset`, `reset-halt` or a `run` that starts a new boot. |
 | `busy` | Another client is changing this board |
 | `outcome_unknown` | The connection to the daemon broke after the request was sent. Check the board before you retry. |

@@ -293,7 +293,8 @@ message Detach {
 
 message Open {
   SessionRef session = 1;
-  // Required for a private session that this connection did not attach.
+  // Required for a private session that this connection did not attach. For any
+  // session, it lets this connection detach it and change its board.
   bytes token = 2;
 }
 

@@ -87,9 +87,10 @@ struct Attachment {
 }
 
 impl Attachment {
-    /// Whether this connection may detach the session or change its board.
-    fn controlled_by(&self, connection: u64) -> bool {
-        self.admin == Some(connection) || (self.access == Access::User && self.keep)
+    /// Whether a connection may detach the session or change its board.
+    /// `granted` says that it attached the session or presented its token.
+    fn controlled(&self, granted: bool) -> bool {
+        granted || (self.access == Access::User && self.keep)
     }
 }
 
@@ -479,7 +480,8 @@ struct ConnState {
     next_handle: u64,
     watches: BTreeMap<u64, ActiveWatch>,
     next_watch: u64,
-    /// Private sessions this connection attached or opened with their token.
+    /// Sessions this connection attached or presented the token of. It may
+    /// see them if they are private, and control them.
     granted: BTreeSet<u64>,
 }
 
@@ -1083,13 +1085,14 @@ impl Conn {
     fn detach(&self, detach: pb::Detach) -> Result<(), Error> {
         let id = convert::session_id(detach.session)?;
         let number = self.visible(id, &detach.token)?;
+        let granted = self.lock().granted.contains(&number);
         let core = {
             let mut state = self.shared.lock();
             let attachment = state.sessions.get(&number).ok_or_else(|| unknown(id))?;
-            if !attachment.controlled_by(self.id) {
+            if !attachment.controlled(granted) {
                 return Err(Error::new(
                     "permission_denied",
-                    "only the attaching connection can detach this session",
+                    "detaching this session needs its token",
                 ));
             }
             // A flash holds the probe to its end. Reporting a detached session

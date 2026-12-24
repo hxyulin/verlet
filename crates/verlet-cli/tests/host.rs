@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use verlet_client::{Access, Attach, Client, Link, SessionId, Watch};
+use verlet_core::probe::board::{Action, Confirmed};
 use verlet_core::{Receive, WatchEvent, WatchOptions};
 use verlet_daemon::Endpoint;
 
@@ -257,6 +258,28 @@ fn a_private_session_outlives_its_view_and_ends_with_the_helper() {
     eventually("the session ends with the helper", || {
         other.sessions().unwrap().is_empty()
     });
+}
+
+#[test]
+fn only_the_views_of_a_window_can_reset_its_board() {
+    let endpoint = endpoint();
+    let host = Host::new(&endpoint);
+    let profile = include_str!("../../../docs/examples/mock/h723.toml");
+    let attach = Attach::MockProfile(profile.into());
+    let first = host.view(1).client;
+    let id = first.attach(attach, Access::User, false).unwrap().id;
+
+    let reset = |client: &Client| {
+        let board = client.open(id).unwrap().board().unwrap().unwrap();
+        board.control(Action::Reset, Confirmed::by_user())
+    };
+    reset(&first).unwrap();
+    reset(&host.view(2).client).unwrap();
+    let other = verlet_daemon::connect(&Endpoint::named(&*endpoint))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reset(&other).unwrap_err().code(), "permission_denied");
+    host.finish();
 }
 
 #[test]

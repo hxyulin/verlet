@@ -709,8 +709,9 @@ impl Client {
         )
     }
 
-    /// Close an attachment for every client. Only its administrator can, or
-    /// any connection for a kept user session.
+    /// Close an attachment for every client. Only a connection that attached
+    /// it or presented its token can, or any connection for a kept user
+    /// session.
     ///
     /// # Errors
     /// Returns `unknown_session`, `permission_denied` or `busy` during a board

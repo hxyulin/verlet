@@ -135,7 +135,8 @@ fn a_simulated_board_flashes_in_place_and_keeps_its_session() {
 fn only_a_client_that_can_detach_a_session_can_change_its_board() {
     let host = Host::new(Limits::default());
     let owner = host.client();
-    let id = owner.attach(profile(), Access::User, false).unwrap().id;
+    let attached = owner.attach(profile(), Access::User, false).unwrap();
+    let id = attached.id;
     let guest = host.client().open(id).unwrap().board().unwrap().unwrap();
     guest.faults().unwrap();
     for action in [Action::Reset, Action::ResetAndHalt, Action::Run] {
@@ -145,6 +146,22 @@ fn only_a_client_that_can_detach_a_session_can_change_its_board() {
     assert_eq!(code(flash), "permission_denied");
     let board = owner.open(id).unwrap().board().unwrap().unwrap();
     board.control(Action::Reset, yes()).unwrap();
+
+    // The token carries the right to a second connection, and to no third.
+    let trusted = host.client();
+    let session = trusted.open_with(id, attached.token).unwrap();
+    let board = session.board().unwrap().unwrap();
+    board.control(Action::Reset, yes()).unwrap();
+    board
+        .flash(&plan(), AfterFlash::Run, yes(), &mut |_| {})
+        .unwrap();
+    assert_eq!(
+        code(guest.control(Action::Reset, yes())),
+        "permission_denied"
+    );
+    assert_eq!(code(host.client().detach(id)), "permission_denied");
+    trusted.detach(id).unwrap();
+    assert_eq!(code(owner.open(id)), "unknown_session");
 
     let demo = owner.attach(Attach::Demo, Access::Private, false).unwrap();
     assert!(owner.open(demo.id).unwrap().board().unwrap().is_none());

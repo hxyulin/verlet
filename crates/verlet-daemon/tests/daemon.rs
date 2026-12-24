@@ -565,14 +565,13 @@ fn a_private_session_is_hidden_and_needs_its_token() {
     let listed = other.sessions().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].access, Access::Private);
-    // The token opens the session. Only its administrator closes it.
-    assert_eq!(code(other.detach(private.id)), "permission_denied");
-
     let shared = owner.attach(Attach::Demo, Access::User, false).unwrap();
     assert_eq!(other.sessions().unwrap().len(), 2);
     assert_eq!(code(other.detach(shared.id)), "permission_denied");
     owner.detach(shared.id).unwrap();
-    owner.detach(private.id).unwrap();
+    // The token carries the right to close the session too.
+    other.detach(private.id).unwrap();
+    assert_eq!(code(owner.open(private.id)), "unknown_session");
     assert_eq!(
         code(other.open_with(private.id, private.token)),
         "unknown_session"

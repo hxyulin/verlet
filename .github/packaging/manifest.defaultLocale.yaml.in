@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.{schema}.schema.json
+
+PackageIdentifier: {identifier}
+PackageVersion: {version}
+PackageLocale: en-US
+Publisher: hxyulin
+PublisherUrl: https://github.com/hxyulin
+PublisherSupportUrl: https://github.com/hxyulin/verlet/issues
+PackageName: Verlet
+PackageUrl: https://hxyulin.github.io/verlet/
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/hxyulin/verlet/blob/v{version}/README.md#license
+ShortDescription: Real-time debugging and instrumentation for embedded systems
+Tags:
+- arm
+- debugging
+- embedded
+- instrumentation
+- microcontroller
+- swd
+ReleaseNotesUrl: https://github.com/hxyulin/verlet/releases/tag/v{version}
+ManifestType: defaultLocale
+ManifestVersion: {schema}

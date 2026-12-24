@@ -1,0 +1,33 @@
+class Verlet < Formula
+  desc "Read, record, and tune embedded targets from the command line"
+  homepage "https://hxyulin.github.io/verlet/"
+  version "{version}"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_macos do
+    on_arm do
+      url "https://github.com/hxyulin/verlet/releases/download/v#{{version}}/verlet-#{{version}}-aarch64-apple-darwin.zip"
+      sha256 "{mac_arm}"
+    end
+    on_intel do
+      url "https://github.com/hxyulin/verlet/releases/download/v#{{version}}/verlet-#{{version}}-x86_64-apple-darwin.zip"
+      sha256 "{mac_intel}"
+    end
+  end
+
+  on_linux do
+    url "https://github.com/hxyulin/verlet/releases/download/v#{{version}}/verlet-#{{version}}-x86_64-unknown-linux-gnu.zip"
+    sha256 "{linux}"
+    depends_on arch: :x86_64
+  end
+
+  def install
+    bin.install "verlet", "verletd"
+  end
+
+  test do
+    assert_match "verlet-cli #{{version}}", shell_output("#{{bin}}/verlet --version")
+    assert_match "verlet-daemon #{{version}}", shell_output("#{{bin}}/verletd --version")
+    assert_match "motor.state", shell_output("#{{bin}}/verlet --mock capabilities")
+  end
+end

@@ -110,7 +110,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            .github/packaging
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: host-*
@@ -127,11 +129,25 @@ jobs:
       - name: Rehearse signing with a disposable key
         working-directory: dist
         shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           key=$(openssl genpkey -algorithm ED25519)
           printf '%s\n' "$key" | openssl pkey -pubout -out test-key.pem
           printf '%s\n' "$key" | sh ../.github/scripts/sign-release.sh test-key.pem
+          python3 ../.github/scripts/distribution.py "$TAG" --dist . --rehearsal-key test-key.pem
           rm test-key.pem SHA256SUMS.sig
+      - name: Check the tap and WinGet package files
+        run: |
+          ruby -c target/distribution/preview/*/homebrew-tap/Formula/verlet.rb
+          ruby -c target/distribution/preview/*/homebrew-tap/Casks/verlet-desktop.rb
+          ruby .github/scripts/check-winget.rb target/distribution/preview/*/winget-pkgs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.mode == 'dry-run'
+        with:
+          name: distribution-preview
+          path: target/distribution/preview/
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksums
@@ -151,6 +167,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts
+            .github/packaging
             .github/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -176,6 +193,10 @@ jobs:
         run: |
           test -n "$SIGNING_KEY"
           printf '%s\n' "$SIGNING_KEY" | sh ../.github/scripts/sign-release.sh ../release-key.pem
+      - name: Prepare WinGet and Homebrew files from the signed checksums
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: python3 .github/scripts/distribution.py "$TAG" --dist dist
       - name: Create the GitHub prerelease
         working-directory: dist
         env:
@@ -190,6 +211,11 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "Verlet $TAG" "${notes[@]}" \
             "${assets[@]}" SHA256SUMS SHA256SUMS.sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distribution-release
+          path: target/distribution/release/
+          if-no-files-found: error
 
   sdk:
     if: inputs.mode == 'crates-io'

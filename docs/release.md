@@ -39,33 +39,83 @@ Find the downloads in `target/dist`. If the [site icon](assets/verlet.svg)
 changes, run `uv run .github/scripts/icons.py` and commit the regenerated
 assets in `crates/verlet-desktop/icons`.
 
-## Package manager rollout
+## Package manager files
 
-These are proposed channels. Keep GitHub Releases as the source of the
-versioned files and hashes. Generate manifests from the published assets
-after verifying the signed checksum list. Test installation, upgrade and
-removal before submitting an update. Check which copy of `verlet` wins on
-PATH when the desktop CLI installer or Cargo already installed one.
+The release workflow prepares files for two other repositories. It does
+not submit a WinGet PR or push to a tap.
+
+| Workflow mode | Actions artifact | Use |
+| --- | --- | --- |
+| `dry-run` | `distribution-preview` | Inspect the names, aliases and checksums from this build. The test key is disposable. |
+| `github` | `distribution-release` | Use these files after the immutable release is available. |
+
+Each artifact contains a directory named for the tag. A new build can
+change the hashes even at the same commit. Never submit preview hashes.
+
+To regenerate the files independently, use a trusted checkout of the tag.
+Download the release's `SHA256SUMS` and `SHA256SUMS.sig` into `target/dist`.
+Run the [generator](../.github/scripts/distribution.py) from the repository
+root with Python 3.10+ and OpenSSL 3 or newer.
+
+```sh
+python3 .github/scripts/distribution.py v0.1.0-alpha.2
+```
+
+The generator verifies the checksum signature with [the repository
+key](../release-key.pem) and writes `target/distribution/release/v0.1.0-alpha.2/`.
+Keep the tag, key and manifests together when reviewing an update.
 
 ### WinGet
 
-Start with a preview package for Windows x64. Use the host ZIP with
-`InstallerType: zip` and `NestedInstallerType: portable`. List
-`verlet.exe`, `verletd.exe` and `verlet-desktop.exe` at the archive root
-with their corresponding [command aliases](https://raw.githubusercontent.com/microsoft/winget-cli/master/schemas/JSON/manifests/v1.10.0/manifest.installer.1.10.0.json).
-Check all three commands and launch the GUI on a clean Windows account.
-Validate the [manifest](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest)
-and [submit it for review](https://learn.microsoft.com/en-us/windows/package-manager/package/repository).
+Copy the contents of `winget-pkgs/` into a checkout of
+[Microsoft's community repository](https://github.com/microsoft/winget-pkgs).
+The preview package uses the x64 host ZIP. The release check tests that
+the archive contains the CLI, daemon and desktop at the paths used by
+the [WinGet aliases](https://raw.githubusercontent.com/microsoft/winget-cli/master/schemas/JSON/manifests/v1.28.0/manifest.installer.1.28.0.json).
 
-### Homebrew
+On a clean Windows test account, validate the directory and test the
+published download. Local manifest installation requires WinGet's
+`LocalManifestFiles` setting.
 
-Start with a [project tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
-A CLI formula can install `verlet` and `verletd` from the matching host ZIP.
-For the app, [sign and notarize](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
-the macOS distribution and test a cask with architecture-specific DMG URLs
-and checksums. Test Gatekeeper on a clean Mac before recommending the cask.
-Review [Homebrew's cask criteria](https://docs.brew.sh/Acceptable-Casks)
-before submitting to its public catalog.
+```powershell
+$manifest = 'manifests/h/hxyulin/Verlet/Preview/0.1.0-alpha.2'
+winget validate --manifest $manifest
+winget install --manifest $manifest
+```
+
+Open a new terminal and check `verlet --version`, `verletd --version`
+and `verlet-desktop`. Test removal with
+`winget uninstall --id hxyulin.Verlet.Preview --exact`. For subsequent
+releases, also test upgrading from the previous preview. Then
+[submit the manifest directory for review](https://learn.microsoft.com/en-us/windows/package-manager/package/repository).
+
+### Private Homebrew tap
+
+Copy `homebrew-tap/Formula/` and `homebrew-tap/Casks/` into the root of
+the private [tap repository](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
+The formula installs `verlet` and `verletd` from the Apple silicon,
+Intel Mac or Linux x86-64 ZIP. The cask installs only `Verlet.app` from
+the matching DMG. The tap controls access to the recipes. The binaries
+remain public GitHub release assets.
+
+After the tap exists and you have read access, use its authenticated
+[Git URL](https://docs.brew.sh/Taps). For example, with an SSH key and a
+tap named `hxyulin/homebrew-tap`, run
+
+```sh
+brew tap hxyulin/tap git@github.com:hxyulin/homebrew-tap.git
+brew install hxyulin/tap/verlet
+brew test hxyulin/tap/verlet
+# macOS only
+brew install --cask hxyulin/tap/verlet-desktop
+```
+
+Check `type -a verlet` if Cargo or the app previously installed a command.
+Use Homebrew for updates to these installs. Before recommending the cask,
+[sign and notarize](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
+the macOS distribution and test Gatekeeper on a clean Mac. Review
+[Homebrew's cask criteria](https://docs.brew.sh/Acceptable-Casks) before
+submitting to the public catalog.
 
 ## Before beta
 

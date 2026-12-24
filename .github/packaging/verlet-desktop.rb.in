@@ -1,0 +1,14 @@
+cask "verlet-desktop" do
+  arch arm: "aarch64", intel: "x86_64"
+
+  version "{version}"
+  sha256 arm:   "{dmg_arm}",
+         intel: "{dmg_intel}"
+
+  url "https://github.com/hxyulin/verlet/releases/download/v#{{version}}/Verlet-#{{version}}-macOS-#{{arch}}.dmg"
+  name "Verlet"
+  desc "Real-time debugging and instrumentation for embedded systems"
+  homepage "https://hxyulin.github.io/verlet/"
+
+  app "Verlet.app"
+end

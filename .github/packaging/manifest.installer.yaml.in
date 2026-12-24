@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.{schema}.schema.json
+
+PackageIdentifier: {identifier}
+PackageVersion: {version}
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: verlet.exe
+  PortableCommandAlias: verlet
+- RelativeFilePath: verletd.exe
+  PortableCommandAlias: verletd
+- RelativeFilePath: verlet-desktop.exe
+  PortableCommandAlias: verlet-desktop
+Commands:
+- verlet
+- verletd
+- verlet-desktop
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/hxyulin/verlet/releases/download/v{version}/verlet-{version}-x86_64-pc-windows-msvc.zip
+  InstallerSha256: "{windows}"
+ManifestType: installer
+ManifestVersion: {schema}

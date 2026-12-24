@@ -5,6 +5,7 @@ use super::{
     Board, C, ChartId, Desk, Event, History, Plot, Series, Side, SignalId, Ui, Window, grow,
     heading, ink, line, mono, quiet, small, spacer, visible,
 };
+use crate::derived::Kind;
 use crate::view::style;
 use crate::{
     charts::{Definition, Inputs, Plan},
@@ -16,7 +17,6 @@ use rxui::{
 };
 use std::sync::Arc;
 use verlet_core::{ScalarType, Type};
-use verlet_desktop::derived::Kind;
 use verlet_ui::style::row_button;
 
 pub(super) fn reference(key: &str) -> String {

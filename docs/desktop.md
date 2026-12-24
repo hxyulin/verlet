@@ -1023,7 +1023,7 @@ A failure leaves the old row running. Never silently retry another route.
 
 ## Native implementation
 
-The [desktop binary](../crates/verlet-desktop/src/main.rs) uses RXUI's
+The [desktop crate](../crates/verlet-desktop/src/lib.rs) uses RXUI's
 native application, split panes, virtual trees and lists. Keep window state in RXUI entities. Render a plot as one
 `CustomElement` with retained drawing state. Prepare clipped paths using
 RXUI's wgpu renderer first. Measure before introducing a custom GPU pipeline.

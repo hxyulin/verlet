@@ -1,11 +1,11 @@
 //! Local inspection covers every open view while the desktop switch is on.
 mod report;
 use crate::{Desk, charts::Page, workspace::Active};
-use std::collections::HashSet;
-use verlet_desktop::{
+use crate::{
     derived::references,
     snapshot::{self, Snapshot, Source, ViewId},
 };
+use std::collections::HashSet;
 use verlet_inspect::{Capture, Code, Error, Kind, Listing, Output, Query, Scope, View};
 
 impl Desk {

@@ -78,11 +78,11 @@ focus on the task text.
 ## Checks
 
 Run the interaction tests with
-`cargo test -p verlet-desktop --features mock --bin verlet-desktop -- onboarding`.
+`cargo test -p verlet-desktop --features mock --lib -- onboarding`.
 They cover keyboard and pointer use, Escape, isolation, interruptions and
 restarting a stalled simulation.
 
 With a GPU adapter and system fonts, run
-`cargo test -p verlet-desktop --features mock --bin verlet-desktop -- native_guide_from_welcome_to_the_end --ignored`.
+`cargo test -p verlet-desktop --features mock --lib -- native_guide_from_welcome_to_the_end --ignored`.
 This renders the guide at 960 × 660 in light, dark and high contrast.
 Set `VERLET_UI_FRAMES` to an existing directory to keep the raw frames.

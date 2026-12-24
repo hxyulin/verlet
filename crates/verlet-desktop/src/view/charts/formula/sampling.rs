@@ -1,9 +1,9 @@
 //! Keep incomplete age edits out of the compiled graph.
 use super::{C, Ui, grow, line, mono, small};
+use crate::derived::{Alignment, duration_us};
 use crate::{charts::Sampling, view::toggle};
 use indexmap::IndexMap;
 use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input};
-use verlet_desktop::derived::{Alignment, duration_us};
 
 enum Mode {
     Exact,
@@ -235,8 +235,8 @@ pub(super) fn summary(
     driver: &[verlet_core::WatchEvent],
     window: super::Window,
 ) -> Vec<String> {
+    use crate::derived::Match;
     use crate::history::History;
-    use verlet_desktop::derived::Match;
     let History::Derived(data) = result else {
         return vec![];
     };
@@ -263,6 +263,7 @@ pub(super) fn summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::derived::{Domain, Run};
     use crate::{
         charts::{Definition, Frame, Input, Inputs, Plan, SignalId},
         model::Snapshot,
@@ -270,7 +271,6 @@ mod tests {
     };
     use std::sync::Arc;
     use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
-    use verlet_desktop::derived::{Domain, Run};
 
     #[test]
     fn preview_counts_only_visible_positions_and_keeps_pending_samples() {

@@ -7,12 +7,12 @@ use crate::{
     plot::visible,
     workspace::Active,
 };
+use crate::{derived::Alignment, snapshot as api};
 use std::{
     collections::HashMap,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use verlet_core::{ScalarType, Type};
-use verlet_desktop::{derived::Alignment, snapshot as api};
 
 struct CapturedWindow {
     data: crate::history::History,

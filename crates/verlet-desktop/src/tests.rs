@@ -1021,8 +1021,8 @@ fn native_controls_for_analysis() {
 
 #[test]
 fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
+    use crate::derived::{Break, Number, Program};
     use verlet_core::Selector;
-    use verlet_desktop::derived::{Break, Number, Program};
     use verlet_recording::{Capture, Request};
 
     let mut target = verlet_core::demo::target().unwrap();
@@ -1143,7 +1143,7 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
     let readout = trace.window.as_ref().unwrap().displayed.as_ref().unwrap();
     assert_eq!(readout.time_us, 120_000);
     assert!(
-        matches!(readout.event, verlet_desktop::snapshot::Event::Sample { value: verlet_desktop::snapshot::Scalar::F64(v), .. } if Ok(Number::Float(v)) == reference["ripple"][12].value)
+        matches!(readout.event, crate::snapshot::Event::Sample { value: crate::snapshot::Scalar::F64(v), .. } if Ok(Number::Float(v)) == reference["ripple"][12].value)
     );
 
     // Capture the published frame, then seek and drop the calculation cache
@@ -1171,8 +1171,8 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
         capture_id,
         chart_id: chart.id,
         key: "ripple".into(),
-        start_us: Some(verlet_desktop::snapshot::Time(120_000)),
-        end_us: Some(verlet_desktop::snapshot::Time(120_000)),
+        start_us: Some(crate::snapshot::Time(120_000)),
+        end_us: Some(crate::snapshot::Time(120_000)),
         limit: 1,
     };
     assert_eq!(
@@ -1399,8 +1399,8 @@ mod rows;
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_alignment() {
+    use crate::derived::Alignment;
     use rxui::TextInputEvent::{Insert, SelectAll};
-    use verlet_desktop::derived::Alignment;
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     let w = &mut desk.tabs[0].work;

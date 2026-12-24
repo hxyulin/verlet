@@ -1,5 +1,6 @@
 //! Manually delivered target timestamps. Only the reader pump runs on a timer.
 use super::*;
+use crate::derived::{AlignedSeries, Alignment, Break, End, Miss, Number};
 use crate::{
     charts::{Charts, Definition, Frame, Inputs, Sampling, SignalId},
     history::History,
@@ -9,7 +10,6 @@ use verlet_core::{
     Binding, Capability, Descriptor, MockHandlers, MockStream, MockTarget, Operation, ScalarType,
     Signature, Unit,
 };
-use verlet_desktop::derived::{AlignedSeries, Alignment, Break, End, Miss, Number};
 use verlet_recording::{Capture, Request};
 
 fn install(charts: &mut Charts, inputs: &Inputs) -> SignalId {

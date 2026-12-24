@@ -1,6 +1,7 @@
 //! One single-shot trigger per live tab. The tab keeps its last capture until
 //! the trigger is armed again, cleared or the tab closes. Workspace files
 //! store none of this.
+use crate::derived::End;
 use crate::{
     acquire::{Acquisition, Job, Outcome, Span, Status},
     model::{Index, Row, Snapshot, Workspace},
@@ -9,7 +10,6 @@ use crate::{
 };
 use std::sync::{Arc, Mutex};
 use verlet_core::{ScalarType, Type};
-use verlet_desktop::derived::End;
 
 /// The shortest window a live chart shows.
 const MIN_SPAN: u64 = 100_000;

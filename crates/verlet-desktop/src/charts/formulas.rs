@@ -1,9 +1,9 @@
 //! A workspace key belongs to a signal, independently of trace labels or placement.
 use super::{Chart, ChartId, Charts, Side, SignalId, Source};
+use crate::derived::{Alignment, Domain, Formula, Program, Run};
 use indexmap::IndexMap;
 use std::sync::Arc;
 use verlet_core::{ClockSource, Descriptor};
-use verlet_desktop::derived::{Alignment, Domain, Formula, Program, Run};
 
 pub struct Input {
     pub run: Run,
@@ -202,7 +202,7 @@ impl Charts {
     // Its transitive secondaries keep their own matching policies.
     pub fn timelines(&self, inputs: &Inputs, expression: &str) -> Result<Vec<String>, String> {
         let mut timelines = Vec::new();
-        for key in verlet_desktop::derived::references(expression)? {
+        for key in crate::derived::references(expression)? {
             let raw = if inputs.contains_key(&key) {
                 key
             } else if let Some(output) = self

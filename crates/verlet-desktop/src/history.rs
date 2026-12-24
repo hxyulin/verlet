@@ -4,6 +4,7 @@ pub use verlet_ui::history::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::derived::{AlignedSeries, Break, Number, Observation};
     use crate::{
         analysis::analyze,
         charts::Side,
@@ -12,7 +13,6 @@ mod tests {
     };
     use std::sync::Arc;
     use verlet_core::GapReason;
-    use verlet_desktop::derived::{AlignedSeries, Break, Number, Observation};
 
     fn derived(values: impl IntoIterator<Item = Result<Number, Break>>) -> History {
         let observations: Arc<[_]> = values

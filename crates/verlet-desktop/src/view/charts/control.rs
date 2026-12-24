@@ -1,5 +1,6 @@
 //! Apply local commands on the UI thread using the same models as native controls.
 
+use crate::derived::Alignment;
 use crate::{
     Desk, MAX_ROWS,
     charts::{ChartId, Definition, Edit, Inputs, Page, Plan, Sampling, SignalId, Source},
@@ -10,7 +11,6 @@ use std::{
     time::Instant,
 };
 use verlet_core::{WatchOptions, tree::NodeRef};
-use verlet_desktop::derived::Alignment;
 use verlet_inspect::{
     Applied, ChartEdit, Code, Command, Destination, Error, ShareId, Signal, Signals, Step,
     snapshot::{Time, ViewId},

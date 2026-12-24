@@ -1,5 +1,6 @@
 //! Adapter between the active tab or recording and the example arm.
 use super::{Board, C, Ui, grow, heading, ink, line, mono, panel, small, spacer};
+use crate::derived::End;
 use crate::{
     Desk,
     rig::{
@@ -16,7 +17,6 @@ use rxui::{
 };
 use std::time::Instant;
 use verlet_core::{ClockSource, Descriptor};
-use verlet_desktop::derived::End;
 use verlet_ui::style::row_button;
 
 struct Pose {

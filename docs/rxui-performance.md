@@ -94,7 +94,7 @@ the corresponding menu and focus code on each side.
 
 ```sh
 cargo test --locked --release -p verlet-ui --test chart_frames --no-run
-cargo test --locked --release -p verlet-desktop --features mock --bin verlet-desktop --no-run
+cargo test --locked --release -p verlet-desktop --features mock --lib --no-run
 # Run the two executables Cargo prints with these arguments, respectively.
 # chart_frames --ignored --nocapture
 # live_desk_timings --ignored --nocapture

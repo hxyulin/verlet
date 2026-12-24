@@ -565,7 +565,7 @@ fn saved_formulas_keep_unplotted_drivers_unused_definitions_and_pins_on_replay()
         .unwrap();
     let (focused, _) = crate::sharing::focus(draft.finish(), Some(chart_id)).unwrap();
     assert_eq!(focused.formulas.len(), 2);
-    let verlet_desktop::snapshot::Source::Live { watches, .. } = focused.source else {
+    let crate::snapshot::Source::Live { watches, .. } = focused.source else {
         panic!("expected live view")
     };
     assert_eq!(watches.len(), 1);

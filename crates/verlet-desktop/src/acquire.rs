@@ -1,6 +1,7 @@
 //! Bounded copies of the desktop histories around one source-clock instant.
 //! The display pump fills them from readers that already exist. Nothing here
 //! attaches a watch, changes a rate or reads the target.
+use crate::derived::End;
 use crate::{
     history::Event,
     model::{Index, Snapshot},
@@ -12,7 +13,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use verlet_core::{ClockSource, WatchEvent};
-use verlet_desktop::derived::End;
 
 /// A watched row and the history its reader fills. The capture never keeps
 /// the history alive, so a stopped or replaced watch releases its reader.

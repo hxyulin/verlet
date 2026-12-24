@@ -1,10 +1,10 @@
 //! The versioned, portable subset. No session, tree or stream indices cross this boundary.
 use super::*;
 use crate::charts::{Sampling, TraceColor};
+use crate::derived::Alignment;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use verlet_core::{BindingId, CapabilityId, Descriptor, MAX_RATE_HZ, ScalarType, Selector, Unit};
-use verlet_desktop::derived::Alignment;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]

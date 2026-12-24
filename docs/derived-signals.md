@@ -50,7 +50,7 @@ the [recording comparison](../crates/verlet-desktop/src/tests.rs) with
 
 ```sh
 cargo test -p verlet-desktop --test derived
-cargo test -p verlet-desktop --bin verlet-desktop derived_motor
+cargo test -p verlet-desktop --lib derived_motor
 ```
 
 ## Tuning workflow

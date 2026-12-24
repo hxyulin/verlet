@@ -295,7 +295,7 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
     let preview = d.desktop_snapshot(offline).unwrap();
     assert!(matches!(
         preview.source,
-        verlet_desktop::snapshot::Source::Offline {
+        crate::snapshot::Source::Offline {
             ready: 2,
             total: 2,
             ..

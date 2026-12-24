@@ -1,13 +1,13 @@
 //! A pinned step trial and its comparison with newer ones. Tab-local view
 //! state over the watch rows' snapshots. It sends nothing to the target and
 //! is never saved or shared.
+use crate::trials::{Columns, State, Trial, extract};
 use crate::{
     model::{Index, Snapshot, Workspace},
     reader::Pump,
 };
 use std::{cell::RefCell, sync::Arc};
 use verlet_core::{Sample, Value, WatchEvent};
-use verlet_desktop::trials::{Columns, State, Trial, extract};
 
 /// Discovery paths of the tuning demo's trial evidence.
 const RESPONSE: &str = "motor.state.speed";

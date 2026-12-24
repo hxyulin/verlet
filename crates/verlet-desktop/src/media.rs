@@ -1,4 +1,5 @@
 //! Separate capture and playback lifetimes from live display readers.
+use crate::derived::{Domain, End, Run};
 use crate::{
     Desk, Session, SessionId, Tab, Workspace,
     charts::{Charts, SignalId, Source},
@@ -18,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 use verlet_core::{ClockSource, Selector, WatchOptions};
-use verlet_desktop::derived::{Domain, End, Run};
 use verlet_recording::{Capture, Recording, Request, Stats};
 use verlet_ui::tasks::{Lanes, Panel};
 pub use verlet_ui::tracks::Track;

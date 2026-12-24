@@ -1,5 +1,6 @@
 mod scalars;
 
+use crate::derived::{Domain, End};
 use crate::{Session, SessionId, browse::Filter, peripherals::Peripherals};
 use crate::{
     charts::{ChartId, Charts, Edit, SignalId, Source},
@@ -15,7 +16,6 @@ use verlet_core::{
     Descriptor, Operation, Role, Selector, SessionAction, Type, WatchOptions,
     tree::{self, ActionKey, Content, NodeRef, Tree},
 };
-use verlet_desktop::derived::{Domain, End};
 pub use verlet_ui::Snapshot;
 
 pub const MAX_ROWS: usize = 32;

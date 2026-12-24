@@ -28,8 +28,8 @@ impl fmt::Display for SessionId {
     }
 }
 impl SessionId {
-    pub fn run(self) -> verlet_desktop::derived::Run {
-        use verlet_desktop::derived::Run;
+    pub fn run(self) -> crate::derived::Run {
+        use crate::derived::Run;
         match self {
             Self::Local(id) => Run::Live(id),
             Self::Service(id) => Run::Service(*id.instance.as_bytes(), id.number),

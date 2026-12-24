@@ -1,5 +1,6 @@
 //! Chart evaluation jobs share the immutable plans in the tab's undo history.
 use super::{Charts, Plan, SignalId};
+use crate::derived::{self, Domain, Program};
 use crate::{
     history::{Calculated, History},
     model::Snapshot,
@@ -10,7 +11,6 @@ use std::{
     sync::{Arc, mpsc},
     thread,
 };
-use verlet_desktop::derived::{self, Domain, Program};
 impl Charts {
     pub fn invalidate(&mut self) {
         self.cache.get_mut().clear_results();
@@ -345,7 +345,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
 
-    use verlet_desktop::derived::Run;
+    use crate::derived::Run;
 
     const DOMAIN: Domain = Domain {
         run: Run::Recording(1),

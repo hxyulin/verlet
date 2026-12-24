@@ -1,8 +1,8 @@
 //! The reference overlay and the comparison strip under the response chart.
 use super::{Board, C, Chart, Desk, SignalId, Trace, Ui, line, mono, quiet, small};
+use crate::trials::{State, Trial};
 use crate::{history::History, model::Workspace, plot::Series, reference::Compare};
 use rxui::{Element, IntoElement, column};
-use verlet_desktop::trials::{State, Trial};
 
 /// Height the strip adds below the time axis.
 pub(super) const STRIP: f32 = 82.;

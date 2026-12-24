@@ -13,7 +13,7 @@ use std::{
 };
 use verlet_core::{Error, Receive, WatchEvent, probe::Health};
 
-pub use verlet_desktop::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
+pub use crate::{HISTORY_LIMIT as LIMIT, HISTORY_US as WINDOW_US};
 
 #[derive(Default)]
 pub struct History {

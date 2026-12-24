@@ -126,7 +126,7 @@ impl Loaded {
 }
 
 pub struct Bench {
-    pub view_id: verlet_desktop::snapshot::ViewId,
+    pub view_id: crate::snapshot::ViewId,
     pub loaded: Loaded,
     /// The probe to look for first. Connecting still needs a click.
     pub probe: Option<ProbeSelector>,

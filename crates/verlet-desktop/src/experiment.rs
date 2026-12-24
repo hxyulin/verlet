@@ -12,6 +12,10 @@ mod tests;
 pub use actions::{Experiment, Place, Slot, View};
 
 use crate::{
+    HISTORY_LIMIT, HISTORY_US,
+    trials::{Columns, Metrics, Point, State, Trial, extract, number},
+};
+use crate::{
     acquire::Span,
     history::Event,
     media::Playback,
@@ -25,10 +29,6 @@ use std::{
 };
 use verlet_core::{
     BindingId, CapabilityId, ClockSource, ScalarType, Selector, Type, Unit, WatchEvent,
-};
-use verlet_desktop::{
-    HISTORY_LIMIT, HISTORY_US,
-    trials::{Columns, Metrics, Point, State, Trial, extract, number},
 };
 use verlet_recording::{ChangeKind, Outcome, Recording};
 

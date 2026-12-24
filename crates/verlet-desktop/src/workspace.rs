@@ -14,6 +14,7 @@ mod storage;
 pub(crate) use storage::{read as read_toml, relative_hint, replace, resolve, save_copy};
 #[cfg(test)]
 mod tests;
+use crate::derived::Run;
 use crate::{
     Desk, MAX_ROWS, Tab, WatchOptions, Workspace,
     charts::{Chart, ChartId, Charts, Definition, Input, Inputs, Plan, Side, SignalId, Trace},
@@ -29,7 +30,6 @@ use std::{
     sync::Arc,
 };
 use verlet_core::ClockSource;
-use verlet_desktop::derived::Run;
 
 #[derive(Clone)]
 pub struct Loaded {
@@ -41,7 +41,7 @@ pub struct Loaded {
 #[derive(Default)]
 pub struct Document {
     pub dock: crate::docking::Panels,
-    pub view_id: verlet_desktop::snapshot::ViewId,
+    pub view_id: crate::snapshot::ViewId,
     // Identity for asynchronous dialogs, independent of the shared session ID.
     pub token: Arc<()>,
     pub loaded: Option<Loaded>,

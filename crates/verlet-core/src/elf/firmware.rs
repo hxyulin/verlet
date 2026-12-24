@@ -18,7 +18,6 @@ pub struct FirmwareCapability {
     pub(crate) declaration: Capability,
     route: Option<ReadRoute>,
     pub(crate) mailbox: Option<u64>,
-    #[cfg(feature = "probe-rs")]
     pub(crate) identity: Option<crate::Identity>,
 }
 
@@ -520,7 +519,6 @@ impl Row {
             declaration,
             route,
             mailbox,
-            #[cfg(feature = "probe-rs")]
             identity: index.artifact.identity(),
         })
     }

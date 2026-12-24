@@ -1023,21 +1023,23 @@ impl Desk {
                 "PI tuning demo",
                 ready,
                 |app, cx| app.open(true, cx),
-            ))
-            .child(item(
-                cx,
-                "new-mock-board",
-                "Mock board",
-                ready,
-                |app, cx| app.open_mock_board(cx),
-            ))
-            .child(item(
-                cx,
-                "new-profile",
-                "Mock profile…",
-                ready,
-                |app, cx| app.pick_profile(cx),
             ));
+        #[cfg(all(feature = "native", any(feature = "mock", test)))]
+        let list = list.child(item(
+            cx,
+            "new-mock-board",
+            "Mock board",
+            ready,
+            |app, cx| app.open_mock_board(cx),
+        ));
+        #[cfg(any(feature = "mock", test))]
+        let list = list.child(item(
+            cx,
+            "new-profile",
+            "Mock profile…",
+            ready,
+            |app, cx| app.pick_profile(cx),
+        ));
         list
     }
 

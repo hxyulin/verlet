@@ -1,4 +1,8 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
+#[cfg(feature = "native")]
+mod build;
+#[cfg(not(feature = "native"))]
+#[path = "../portable/build_view.rs"]
 mod build;
 mod tools;
 use super::{

@@ -223,7 +223,7 @@ impl Desk {
                     app.dashboard.tools.check(cx);
                 })
                 .label("Check for updates…")
-                .enabled(ready),
+                .enabled(ready && cfg!(feature = "native")),
             )
             .on_command(
                 cx.command(Guide, |app, _, cx| app.open_welcome(cx))

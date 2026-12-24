@@ -11,6 +11,7 @@ description = "Native live signal browser and plots for Verlet"
 [[bin]]
 name = "verlet-desktop"
 path = "src/main.rs"
+required-features = ["native"]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/verlet-{ version }-{ target }.zip"
@@ -18,24 +19,39 @@ pkg-fmt = "zip"
 bin-dir = "{ bin }{ binary-ext }"
 
 [features]
+default = ["native"]
+# Probes, serial ports, firmware builds, the daemon, the updater and the
+# installer. Without it the workbench only reaches sessions it is given.
+native = [
+    "dep:data-encoding",
+    "dep:ring",
+    "dep:shlex",
+    "dep:ureq",
+    "dep:verlet-daemon",
+    "verlet-client/probe-rs",
+    "verlet-core/firmware-build",
+    "verlet-core/probe-rs-batch",
+    "verlet-core/serial",
+    "verlet-inspect/ipc",
+]
 experimental-model = []
-mock = ["verlet-core/mock", "verlet-daemon/mock"]
+mock = ["verlet-core/mock", "verlet-daemon?/mock"]
 
 [dependencies]
 verlet-chip.workspace = true
 verlet-client.workspace = true
-verlet-daemon.workspace = true
-verlet-inspect = { workspace = true, features = ["ipc"] }
+verlet-daemon = { workspace = true, optional = true }
+verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-ui = { workspace = true, features = ["inspect"] }
-verlet-core = { workspace = true, features = ["probe-rs-batch", "firmware-build", "serial", "console"] }
+verlet-core = { workspace = true, features = ["elf", "can", "link", "console"] }
 rxui = { workspace = true, features = ["native-dialogs", "desktop-services", "native-menus"] }
-ring = "0.17"
-data-encoding = "2"
+ring = { version = "0.17", optional = true }
+data-encoding = { version = "2", optional = true }
 sha2 = "0.10"
-shlex = "2"
+shlex = { version = "2", optional = true }
 semver = "1"
-ureq = { version = "~3.6.0", default-features = false, features = ["rustls"] }
+ureq = { version = "~3.6.0", default-features = false, features = ["rustls"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 toml = { version = "1", features = ["preserve_order"] }

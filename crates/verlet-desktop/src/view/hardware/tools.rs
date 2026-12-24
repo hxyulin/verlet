@@ -109,7 +109,7 @@ impl Setup {
                 None => "Use a free probe or open Board tools from a live tab.".into(),
             }))
             .child(spacer());
-        #[cfg(any(feature = "mock", test))]
+        #[cfg(all(feature = "native", any(feature = "mock", test)))]
         let footer = footer.children(self.tools.live.is_none().then(|| {
             quiet(if mock { "Reload fault" } else { "Mock board" })
                 .key("board-demo")

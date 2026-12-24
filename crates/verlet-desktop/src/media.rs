@@ -27,6 +27,11 @@ use verlet_ui::{
 };
 use web_time::{Duration, Instant};
 
+#[cfg(not(feature = "native"))]
+use crate::portable::{has_checkpoint, recover};
+#[cfg(feature = "native")]
+use verlet_recording::{has_checkpoint, recover};
+
 pub struct Job {
     pub session: SessionId,
     pub path: PathBuf,
@@ -532,7 +537,7 @@ impl Desk {
         self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
             move || Playback::open(&path).map_err(|e| {
-                (e, verlet_recording::has_checkpoint(&path).then_some(path))
+                (e, has_checkpoint(&path).then_some(path))
             }),
             move |app, result, _| {
                 app.opening = None;
@@ -589,7 +594,7 @@ impl Desk {
             app.media.interrupted = None;
             app.opening = Some(cx.spawn_blocking(
                 move || {
-                    verlet_recording::recover(source, &destination)
+                    recover(source, &destination)
                         .map(|_| destination)
                         .map_err(|e| e.to_string())
                 },

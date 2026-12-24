@@ -7,13 +7,22 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use verlet_core::{
     CapabilityId, MAX_RATE_HZ, MemoryRead, MemoryType, Runtime, Selector, WatchOptions,
     elf::{ElfIndex, SymbolId, SymbolQuery, Tag},
-    probe::{AttachMode, MemorySignal, ProbeEntry, ProbeMemory, ProbeSelector, SwdSpeed},
+    probe::{AttachMode, MemorySignal, ProbeEntry, ProbeSelector, SwdSpeed},
     tree::NodeRef,
 };
+
+#[cfg(not(feature = "native"))]
+pub use crate::portable::*;
+#[cfg(feature = "native")]
+pub use verlet_core::probe::{ProbeLayout, ProbeMemory};
 
 pub const DEFAULT_POLL_HZ: u32 = 50;
 
 pub mod browser;
+#[cfg(feature = "native")]
+pub mod build;
+#[cfg(not(feature = "native"))]
+#[path = "portable/build.rs"]
 pub mod build;
 pub mod tools;
 use crate::charts::{ChartId, SignalId, Source};
@@ -649,7 +658,7 @@ impl Board {
     pub fn attach<'a>(
         &self,
         runtime: Arc<Runtime>,
-        layout: verlet_core::probe::ProbeLayout,
+        layout: ProbeLayout,
         entries: impl IntoIterator<Item = &'a ProbeEntry>,
         sdk: bool,
         service: bool,
@@ -756,7 +765,7 @@ impl Request {
         Ok(())
     }
 
-    fn layout(&self) -> Result<verlet_core::probe::ProbeLayout, String> {
+    fn layout(&self) -> Result<ProbeLayout, String> {
         let chip = &self.board.chip;
         if matches!(self.action, Action::Connect) {
             let identity = self
@@ -813,6 +822,12 @@ impl Request {
     }
 }
 
+#[cfg(not(feature = "native"))]
+fn service_client() -> Result<verlet_client::Client, String> {
+    crate::session::running()?.ok_or_else(|| "The Verlet service is not running".into())
+}
+
+#[cfg(feature = "native")]
 fn service_client() -> Result<verlet_client::Client, String> {
     verlet_daemon::connect_or_start(&verlet_daemon::Endpoint::from_env(), || {
         verlet_daemon::launch_current("--daemon")

@@ -3,13 +3,13 @@ use super::{
     Desk, Destination, Loaded, MAX_ROWS, Preview, Tab, Workspace,
     bench::{Bench, Review},
 };
-use crate::hardware::{Board, Pending, Restore, Setup};
+use crate::hardware::{Board, Pending, ProbeLayout, Restore, Setup};
 use crate::{Session, SessionId};
 use rxui::Context;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
     MAX_RATE_HZ, Runtime,
-    probe::{MemorySignal, ProbeEntry, ProbeLayout},
+    probe::{MemorySignal, ProbeEntry},
 };
 
 pub(super) enum Connection {

@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use crate::{Desk, Pump, tests::demo_desk};
     use rxui::{TestUi, drawing::GraphicsContext};
-    use std::{num::NonZeroU64, path::Path, sync::Arc, time::Duration, time::Instant};
+    use std::{num::NonZeroU64, path::Path, sync::Arc};
     use verlet_core::{
         Runtime, WatchOptions,
         diagnostic::{
@@ -93,6 +93,7 @@ mod tests {
         },
     };
     use verlet_recording::{Capture, Request};
+    use web_time::{Duration, Instant};
 
     fn faults() -> FaultReport {
         let words = [0, 1 << 25, 1 << 30, 0, 0, 0, 0];

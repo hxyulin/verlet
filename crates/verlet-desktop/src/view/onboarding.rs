@@ -127,7 +127,9 @@ impl Desk {
                 )),
             )
             .children(self.intro_news(cx));
-        let policy = if self.prefs.policy() == Policy::Off {
+        let policy = if cfg!(not(feature = "native")) {
+            ""
+        } else if self.prefs.policy() == Policy::Off {
             "Automatic update checks are off."
         } else if self.prefs.guided {
             "Verlet checks GitHub for updates."
@@ -143,7 +145,7 @@ impl Desk {
                     .border_color(C::Divider)
                     .child(small(policy))
                     .child(spacer())
-                    .child(super::tools::command_button(cx).key("intro-command"))
+                    .children(super::tools::command_button(cx).map(|b| b.key("intro-command")))
                     .child(flush_end(
                         quiet("Settings…")
                             .key("intro-settings")

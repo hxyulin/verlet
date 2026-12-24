@@ -1,4 +1,8 @@
 //! Release discovery and opt-in staging. Only use URLs we construct ourselves.
+#[cfg(feature = "native")]
+mod download;
+#[cfg(not(feature = "native"))]
+#[path = "portable/download.rs"]
 mod download;
 use crate::{Desk, preferences::Policy};
 use download::Progress;
@@ -9,7 +13,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
 };
-use web_time::Duration;
 
 #[derive(Default)]
 pub enum Download {
@@ -127,13 +130,19 @@ fn newest(releases: Vec<Release>, current: &Version, host: &str) -> Option<Versi
         .max_by(Version::cmp_precedence)
 }
 
+#[cfg(not(feature = "native"))]
+pub fn check() -> Result<Option<Version>, String> {
+    Ok(None)
+}
+
+#[cfg(feature = "native")]
 pub fn check() -> Result<Option<Version>, String> {
     let host = host();
     if host.is_empty() {
         return Err("No release builds for this platform.".into());
     }
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
+        .timeout_global(Some(web_time::Duration::from_secs(12)))
         .max_redirects(0)
         .build();
     let bytes = ureq::Agent::new_with_config(config)

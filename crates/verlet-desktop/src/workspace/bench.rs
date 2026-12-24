@@ -1,6 +1,6 @@
 //! Resolve a saved experiment without opening a probe or starting any readers.
 use super::{File, Loaded, Request, Run, SignalId, Snapshot, storage};
-use crate::hardware::{Board, Declaration, Image, Memory};
+use crate::hardware::{Board, Declaration, Image, Memory, ProbeMemory};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +11,7 @@ use std::{
 };
 use verlet_core::{
     MemoryRead, MemoryType,
-    probe::{ProbeMemory, ProbeSelector, SwdSpeed},
+    probe::{ProbeSelector, SwdSpeed},
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,7 @@
 //! The desktop owns view state. A service handle owns a catalog snapshot,
 //! while all tabs of the attachment share its connection and cached health.
+#[cfg(not(feature = "native"))]
+use crate::portable::{ProbeSession, ProbeSnapshot};
 use std::{
     fmt,
     sync::{
@@ -183,6 +185,13 @@ impl From<core::Session> for Session {
     }
 }
 
+/// The host of the workbench will supply this connection.
+#[cfg(not(feature = "native"))]
+pub fn running() -> Result<Option<service::Client>, String> {
+    Ok(None)
+}
+
+#[cfg(feature = "native")]
 fn running() -> Result<Option<service::Client>, String> {
     verlet_daemon::connect(&verlet_daemon::Endpoint::from_env()).map_err(|e| e.to_string())
 }

@@ -15,10 +15,9 @@ use probe_rs_target::{ApAddress, CoreAccessOptions};
 use crate::owner::{Registration, SessionOwner};
 use crate::provider::{Driver, Plan};
 use crate::{
-    Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
-    Descriptor, Device, Error, GuardMode, Interface, MemoryGuard, MemoryRead, Operation, Role,
-    Runtime, RuntimeError, Selector, Session, SessionId, Signature, Source, SourceError,
-    SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
+    Availability, Binding, Capability, CapabilityId, Connection, Device, Error, GuardMode,
+    Interface, MemoryGuard, MemoryRead, Operation, Runtime, RuntimeError, Selector, Session,
+    SessionId, SourceError, Target, TargetId, Transport, Value, WatchOptions,
 };
 
 pub mod board;
@@ -35,7 +34,6 @@ pub mod inspection;
 mod link;
 pub mod live;
 mod mailbox;
-pub(crate) use mailbox::Port as SdkPort;
 mod ram;
 mod rtt;
 pub(crate) use link::Link;
@@ -661,7 +659,7 @@ impl ProbeMemory {
         id: CapabilityId,
         leaf: &crate::elf::ResolvedLeaf<'_>,
         running_build_id: Option<&[u8]>,
-        unit: Option<Unit>,
+        unit: Option<crate::Unit>,
         rate_hz: Option<u32>,
     ) -> Result<ProbeLayout, crate::elf::Error> {
         leaf.artifact().check_build_id(running_build_id)?;
@@ -1060,59 +1058,13 @@ impl MemorySignal {
         let read = self.read.clone();
         let sample: crate::provider::Sampler = Arc::new(move |_| acquire(&read));
         let plan = Plan::Read {
-            clock: ClockSource::Host,
+            clock: crate::ClockSource::Host,
             sample: Arc::clone(&sample),
         };
         SessionOwner::register_batch(
             session,
             vec![ProbeEntry::from(self).registration(plan, Plan::Poll(sample))],
         )
-    }
-
-    /// Opt in to checked, direct RAM replacements for this one session.
-    /// The firmware does not validate, acknowledge or persist these changes.
-    pub fn into_debug_parameter(self) -> ProbeEntry {
-        let mut entry = ProbeEntry::from(self);
-        let read = entry
-            .capability
-            .signature(Operation::Read)
-            .and_then(Signature::output)
-            .expect("memory signal has a read");
-        entry
-            .capability
-            .operations
-            .push(Signature::Write(read.clone()));
-        entry.capability.roles.push(Role::Parameter);
-        entry
-    }
-}
-
-/// One validated source of operations for a probe layout. Ordinary
-/// [`MemorySignal`]s never expose a write binding.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProbeEntry {
-    identity: Option<Identity>,
-    port: Option<SdkPort>,
-    capability: Capability,
-    read: MemoryRead,
-    max_rate_hz: Option<u32>,
-}
-
-impl From<MemorySignal> for ProbeEntry {
-    fn from(signal: MemorySignal) -> Self {
-        let mut descriptor = Descriptor::scalar(signal.read.ty.into());
-        descriptor.unit = signal.unit;
-        let mut operations = vec![Signature::Read(descriptor.clone())];
-        if signal.max_rate_hz.is_some() {
-            operations.push(Signature::Subscribe(descriptor));
-        }
-        Self {
-            port: None,
-            identity: None,
-            capability: Capability::new(signal.id, vec![Role::Signal], operations),
-            read: signal.read,
-            max_rate_hz: signal.max_rate_hz,
-        }
     }
 }
 
@@ -1145,85 +1097,9 @@ impl crate::elf::FirmwareCapability {
         }
         bindings
     }
-
-    /// Only a published operation becomes a live route. A declared write
-    /// cannot turn a mirror into a debugger parameter.
-    pub fn probe_entry(&self) -> Option<ProbeEntry> {
-        Some(self.sdk_signal()?.entry())
-    }
-
-    /// Resolved, exposed SDK operations suitable for a remote attachment.
-    /// Unavailable declarations and catalog-only entries have no live signal.
-    pub fn sdk_signal(&self) -> Option<SdkSignal> {
-        let binding = self.read_binding()?;
-        let mut operations = binding.operations.clone();
-        if self.mailbox.is_some() {
-            operations.push(Operation::Write);
-        }
-        Some(SdkSignal {
-            identity: self.identity,
-            mailbox: self.mailbox,
-            capability: self.declaration.subset(&operations).ok()?,
-            address: binding.read.address,
-            ty: binding.read.ty,
-            direct: binding.source == crate::elf::SignalSource::Direct,
-        })
-    }
-}
-
-fn memory_binding(operation: Operation, rate: Option<u32>, mailbox: bool) -> Binding {
-    Binding {
-        id: if operation == Operation::Write {
-            if mailbox {
-                "swd-parameter"
-            } else {
-                "debug-ram"
-            }
-        } else {
-            "swd"
-        }
-        .parse()
-        .expect("fixed binding ID"),
-        source: Source::Memory,
-        operation,
-        status: Availability::Unknown,
-        subscription: (operation == Operation::Subscribe).then(|| SubscriptionSpec {
-            acquisition: Acquisition::Poll,
-            clock: ClockSource::Host,
-            max_rate_hz: rate.expect("poll rate"),
-        }),
-    }
 }
 
 impl ProbeEntry {
-    /// Recover a plain RAM declaration for a service connection. SDK routes
-    /// and debugger writes must never be silently converted to memory reads.
-    pub fn memory_signal(&self) -> Option<(MemorySignal, Option<Identity>)> {
-        let signal = MemorySignal {
-            id: self.capability.id.clone(),
-            read: self.read.clone(),
-            unit: self
-                .capability
-                .signature(Operation::Read)?
-                .output()?
-                .unit
-                .clone(),
-            max_rate_hz: self.max_rate_hz,
-        };
-        (Self::from(signal.clone()).with_identity(self.identity) == *self)
-            .then_some((signal, self.identity))
-    }
-
-    /// Carry the image contract when constructing an explicit DWARF view.
-    /// An SDK entry always retains its own contract.
-    #[must_use]
-    pub fn with_identity(mut self, identity: Option<Identity>) -> Self {
-        if self.port.is_none() && self.identity.is_none() {
-            self.identity = identity;
-        }
-        self
-    }
-
     // A restored watch may reuse a live parameter. A watch can never
     // acquire a write route by reopening a workspace.
     fn includes_signal(&self, requested: &Self) -> bool {
@@ -1257,15 +1133,6 @@ impl ProbeEntry {
         self.identity.is_none_or(|id| id.accessible(&chip.ram))
             && chip.accepts(&self.read)
             && self.port.is_none_or(|p| p.accessible(&chip.ram))
-    }
-
-    /// Inspect potential bindings offline, before validating the selected chip.
-    pub fn bindings(&self) -> Vec<Binding> {
-        self.capability
-            .operations
-            .iter()
-            .map(|sig| memory_binding(sig.operation(), self.max_rate_hz, self.port.is_some()))
-            .collect()
     }
 
     fn registration(self, read_plan: Plan, poll_plan: Plan) -> Registration {

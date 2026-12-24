@@ -27,6 +27,10 @@ mod startup;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use commands::native_menu;
 pub(crate) use session::Menu;
+#[cfg(feature = "native")]
+mod tools;
+#[cfg(not(feature = "native"))]
+#[path = "portable/tools.rs"]
 mod tools;
 mod workspace;
 use crate::{

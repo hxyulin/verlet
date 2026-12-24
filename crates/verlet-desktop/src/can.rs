@@ -1,4 +1,6 @@
 //! One independent reader per open inspector. Paints and filters never poll a session.
+#[cfg(not(feature = "native"))]
+use crate::portable::ProbeSession;
 use crate::{Desk, Session};
 use std::{
     collections::VecDeque,

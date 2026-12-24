@@ -1,11 +1,15 @@
 //! Local inspection covers every open view while the desktop switch is on.
 mod report;
+#[cfg(not(feature = "native"))]
+pub use crate::portable::Server;
 use crate::{Desk, charts::Page, workspace::Active};
 use crate::{
     derived::references,
     snapshot::{self, Snapshot, Source, ViewId},
 };
 use std::collections::HashSet;
+#[cfg(feature = "native")]
+pub use verlet_inspect::Server;
 use verlet_inspect::{Capture, Code, Error, Kind, Listing, Output, Query, Scope, View};
 
 impl Desk {
@@ -15,7 +19,7 @@ impl Desk {
                 .inspect_wake
                 .clone()
                 .ok_or("Desktop event loop unavailable")?;
-            let server = verlet_inspect::Server::start(move || wake())
+            let server = Server::start(move || wake())
                 .map_err(|e| format!("Cannot share the desktop. {e}"))?;
             self.inspection = Some(server);
         } else {
@@ -25,6 +29,7 @@ impl Desk {
         Ok(())
     }
 
+    #[cfg(feature = "native")]
     fn sync_shared_views(&mut self) {
         if let Some(server) = &mut self.inspection {
             let live = self.tabs.iter().map(|t| t.work.charts.document.view_id);
@@ -97,6 +102,7 @@ impl Desk {
             .ok_or_else(|| Error::new(Code::ShareUnavailable, "This tab is no longer shared"))
     }
 
+    #[cfg(feature = "native")]
     pub fn inspect_requests(&mut self) {
         let Some(first) = self.inspection.as_ref().and_then(|s| s.next_request()) else {
             return;

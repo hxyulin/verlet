@@ -1,5 +1,6 @@
 //! A single producer retains a bounded suffix for independent readers.
 
+#[cfg(any(feature = "serial", feature = "probe-rs"))]
 use crate::CONSOLE_HISTORY_BYTES;
 
 /// A contiguous slice of console bytes within one attachment.
@@ -11,7 +12,9 @@ pub struct ConsoleChunk {
     pub bytes: Vec<u8>,
 }
 
+#[cfg(any(feature = "serial", feature = "probe-rs"))]
 pub(crate) type History = crate::history::retained::History<u8, CONSOLE_HISTORY_BYTES>;
+#[cfg(any(feature = "serial", feature = "probe-rs"))]
 impl History {
     pub fn read(&self, cursor: u64, limit: usize) -> Option<ConsoleChunk> {
         let page = self.page(Some(cursor), limit, ())?;

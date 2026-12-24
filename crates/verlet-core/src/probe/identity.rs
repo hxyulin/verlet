@@ -1,38 +1,13 @@
 //! One live publication per owner. Never hold the status lock while doing I/O.
-use super::{Error, Identity, Memory, Ram, Session, SourceError};
+use super::{
+    Error, FirmwareIdentity, FirmwareStatus, Health, Identity, Memory, Ram, Session, SourceError,
+};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use verlet_firmware::swd::wire;
 
 const PERIOD: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_millis(100);
-
-/// Session-local evidence. A missed health check invalidates old edits even
-/// when the same firmware and boot return.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FirmwareIdentity {
-    pub build_id: [u8; 20],
-    /// Zero means the board cannot distinguish boots. Such a session is read-only for SWD v2.
-    pub boot_id: u64,
-    pub generation: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Health {
-    Matched,
-    Unavailable,
-    Restarted,
-    WrongFirmware,
-    Disconnected,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct FirmwareStatus {
-    pub expected: Identity,
-    pub observed: Option<FirmwareIdentity>,
-    pub health: Health,
-    pub last_confirmed: Option<Instant>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Block {

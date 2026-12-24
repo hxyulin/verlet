@@ -1,5 +1,5 @@
 use super::*;
-use crate::{WatchEvent, WatchOptions};
+use crate::{MemoryType, WatchEvent, WatchOptions};
 use probe_rs::probe::fake_probe::FakeProbe;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 

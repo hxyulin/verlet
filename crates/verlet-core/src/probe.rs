@@ -16,9 +16,9 @@ use crate::owner::{Registration, SessionOwner};
 use crate::provider::{Driver, Plan};
 use crate::{
     Acquisition, Availability, Binding, Capability, CapabilityId, ClockSource, Connection,
-    Descriptor, Device, Error, GuardMode, Interface, MemoryGuard, MemoryRead, MemoryType,
-    Operation, Role, Runtime, RuntimeError, Selector, Session, SessionId, Signature, Source,
-    SourceError, SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
+    Descriptor, Device, Error, GuardMode, Interface, MemoryGuard, MemoryRead, Operation, Role,
+    Runtime, RuntimeError, Selector, Session, SessionId, Signature, Source, SourceError,
+    SubscriptionSpec, Target, TargetId, Transport, Unit, Value, WatchOptions,
 };
 
 pub mod board;
@@ -26,14 +26,11 @@ mod can;
 pub(crate) use can::CanStreams;
 mod diagnostics;
 pub(crate) use diagnostics::Samples;
-pub use diagnostics::{ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats};
-mod sdk;
-pub use sdk::SdkSignal;
 mod identity;
-pub use crate::Identity;
+mod sdk;
+pub use crate::probe_types::*;
 pub(crate) use identity::BootCheck;
 use identity::Monitor;
-pub use identity::{FirmwareIdentity, FirmwareStatus, Health};
 pub mod inspection;
 mod link;
 pub mod live;
@@ -212,32 +209,6 @@ impl RamRead {
 
     pub fn batch(&self, anchor: u64, due: impl Iterator<Item = u64>, scatter: bool) -> Batch {
         self.ram.batch(anchor, due, scatter)
-    }
-}
-
-/// How to establish access to the same RAM. There is no fallback between modes.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum AttachMode {
-    /// Open the Arm memory port without initializing core debugging.
-    #[default]
-    MemAp,
-    /// Allow probe-rs to halt cores and clear breakpoints on attach and drop.
-    Debug,
-}
-
-/// Requested SWD clock. Only an explicit rejection before attachment permits retry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SwdSpeed {
-    /// Try 4 MHz, then 2 MHz, 1 MHz and 400 kHz on slower adapters.
-    #[default]
-    Auto,
-    /// Request this clock alone. The driver may report a rounded value.
-    Khz(NonZeroU32),
-}
-
-impl From<NonZeroU32> for SwdSpeed {
-    fn from(speed: NonZeroU32) -> Self {
-        Self::Khz(speed)
     }
 }
 
@@ -474,20 +445,6 @@ impl std::fmt::Display for ProbeSelector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
-}
-
-/// A single aligned, little-endian IEEE 754 word in the running image.
-/// The memory map can verify RAM bounds but cannot establish the firmware type.
-#[derive(Debug, Clone)]
-pub struct F32Signal {
-    /// Stable capability identity.
-    pub id: CapabilityId,
-    /// Byte address of the four-byte word.
-    pub address: u64,
-    /// Unit of the decoded value.
-    pub unit: Unit,
-    /// Expose polling up to this rate. `None` exposes only one-shot reads.
-    pub max_rate_hz: Option<u32>,
 }
 
 /// The sole owner of an SWD connection. Clone sessions to share it.
@@ -1100,26 +1057,6 @@ impl WorkerLink {
 impl Drop for WorkerLink {
     fn drop(&mut self) {
         drop(self.take());
-    }
-}
-
-/// A named memory read in a probe session. Omit the rate for read-only access.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemorySignal {
-    pub id: CapabilityId,
-    pub read: MemoryRead,
-    pub unit: Option<Unit>,
-    pub max_rate_hz: Option<u32>,
-}
-
-impl From<F32Signal> for MemorySignal {
-    fn from(s: F32Signal) -> Self {
-        Self {
-            id: s.id,
-            read: MemoryRead::at(s.address, MemoryType::F32),
-            unit: Some(s.unit),
-            max_rate_hz: s.max_rate_hz,
-        }
     }
 }
 

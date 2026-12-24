@@ -1,29 +1,10 @@
 //! Resolved scalar SDK declarations can cross a process boundary without the ELF.
 use std::collections::HashSet;
 
-use super::{ProbeEntry, ProbeLayout, ProbeMemory, SdkPort};
+use super::{ProbeEntry, ProbeLayout, ProbeMemory, SdkPort, SdkSignal};
 use crate::{
-    Capability, Descriptor, Error, Identity, MAX_RATE_HZ, MemoryRead, MemoryType, Operation, Role,
-    Signature, TargetId,
+    Descriptor, Error, MAX_RATE_HZ, MemoryRead, MemoryType, Operation, Role, Signature, TargetId,
 };
-
-/// A resolved SDK scalar. The receiving host validates these together
-/// with [ProbeMemory::sdk_layout] before opening the adapter.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SdkSignal {
-    /// Only operations exposed by the SDK binding.
-    pub capability: Capability,
-    /// Scalar storage, or the active word of a parameter slot.
-    pub address: u64,
-    /// Exact storage type.
-    pub ty: MemoryType,
-    /// Existing application storage, rather than an SDK-owned mirror.
-    pub direct: bool,
-    /// Shared request mailbox of a writable parameter.
-    pub mailbox: Option<u64>,
-    /// Build ID publication for identity-enabled SDK images.
-    pub identity: Option<Identity>,
-}
 
 impl SdkSignal {
     /// Only for declarations validated by the ELF reader or sdk_layout.

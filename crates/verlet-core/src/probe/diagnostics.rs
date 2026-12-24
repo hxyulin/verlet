@@ -3,19 +3,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{AttachMode, SwdSpeed};
+use super::{AttachMode, ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats, SwdSpeed};
 use crate::{CapabilityId, Session};
-
-/// Driver compiled into the process that owns the connection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProbeDriver {
-    /// Exact probe-rs dependency version.
-    pub version: String,
-    /// The Git build uses Verlet's probe-rs fork.
-    pub patched: bool,
-    /// Packed CMSIS-DAP reads were compiled in.
-    pub batch_enabled: bool,
-}
 
 impl ProbeDriver {
     /// Inspect the local build without starting a service or enumerating USB.
@@ -27,53 +16,6 @@ impl ProbeDriver {
             batch_enabled: cfg!(verlet_probe_batch),
         }
     }
-}
-
-/// One shared acquisition, independent of how many cursors consume it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SampleStats {
-    /// Watched parent capability.
-    pub capability: CapabilityId,
-    /// Requested sample frequency.
-    pub requested_hz: u32,
-    /// Successful observations in the last complete second, once available.
-    pub effective_hz: Option<u64>,
-    /// Observations since this subscription started.
-    pub samples: u64,
-    /// Lost source slots, excluding overruns of individual readers.
-    pub missed: u64,
-}
-
-/// Completed memory reads in a one-second interval.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ReadStats {
-    /// Successful word payload, including any padding in read blocks.
-    pub bytes: u64,
-    /// Host time in memory reads, including failed calls. Excludes writes.
-    pub busy_us: u64,
-}
-
-/// A point-in-time view of one attached SWD session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProbeDiagnostics {
-    /// Build of the process holding the probe.
-    pub driver: ProbeDriver,
-    /// Probe backend name from probe-rs.
-    pub backend: String,
-    /// Selected attachment strategy.
-    pub mode: AttachMode,
-    /// User's requested clock policy.
-    pub requested: SwdSpeed,
-    /// Clock reported by the driver, not a wire measurement.
-    pub speed_khz: u32,
-    /// Packed reads enabled for this adapter.
-    pub batch_active: bool,
-    /// Last complete second since attach, once available.
-    pub reads: Option<ReadStats>,
-    /// Failed memory calls since attach.
-    pub read_errors: u64,
-    /// Currently active sources, in subscription order.
-    pub sources: Vec<SampleStats>,
 }
 
 // Keep just two buckets. Advancing on observation as well as on publication

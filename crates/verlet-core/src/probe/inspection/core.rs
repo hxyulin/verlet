@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use probe_rs_target::CoreType;
 
 use super::super::{Memory, MemoryDevice, SourceError};
-use super::{Error, Halt, MAX_STACK_BYTES, Regions, copy, fault};
+use super::{CoreSnapshot, Error, Halt, MAX_STACK_BYTES, Regions, StackWindow, copy, fault};
 use crate::Value;
-use crate::diagnostic::{CoreRegisters, CoreReport, FaultReport, Stop, Trace};
+use crate::diagnostic::{CoreRegisters, Stop};
 
 pub(super) const DFSR: u64 = 0xe000_ed30;
 pub(super) const DHCSR: u64 = 0xe000_edf0;
@@ -25,48 +25,6 @@ const S_LOCKUP: u32 = 1 << 19;
 const EVENTS: u32 = 0b11110;
 
 const TIMEOUT: Duration = Duration::from_millis(100);
-
-/// Bytes copied from one stack, starting at its stack pointer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StackWindow {
-    pub address: u32,
-    pub bytes: Vec<u8>,
-}
-
-/// State copied during a single stop.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoreSnapshot {
-    pub stop: Stop,
-    /// The core had stopped executing after a fault inside a fault handler.
-    pub locked_up: bool,
-    pub registers: CoreRegisters,
-    pub faults: FaultReport,
-    /// The main and process stacks. A stack pointer outside RAM has no window.
-    pub stacks: Vec<StackWindow>,
-}
-
-impl CoreSnapshot {
-    /// The state to publish or record. It leaves out the stack windows.
-    pub fn report(&self, trace: Option<Trace>) -> CoreReport {
-        CoreReport {
-            stop: self.stop,
-            locked_up: self.locked_up,
-            registers: self.registers,
-            faults: self.faults.clone(),
-            trace,
-        }
-    }
-
-    /// An aligned stack word, if the capture covered it.
-    #[cfg(feature = "elf")]
-    pub(super) fn word(&self, address: u32) -> Option<u32> {
-        self.stacks.iter().find_map(|window| {
-            let at = address.checked_sub(window.address)? as usize;
-            let bytes = window.bytes.get(at..at.checked_add(4)?)?;
-            Some(u32::from_le_bytes(bytes.try_into().ok()?))
-        })
-    }
-}
 
 fn wait(memory: &mut dyn Memory, bit: u32) -> Result<bool, SourceError> {
     let start = Instant::now();

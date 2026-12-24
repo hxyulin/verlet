@@ -9,34 +9,10 @@ use probe_rs::config::Target;
 use probe_rs::flashing::{FlashAlgorithm, FlashError, FlashLoader};
 use probe_rs_target::{MemoryRange as _, MemoryRegion, NvmRegion, RawFlashAlgorithm};
 
-use super::{BoardError, chain};
+use super::{BoardError, BootImpact, Sector, chain};
 
 /// Small enough to leave a live session room for its polls.
 const COMPARE_BYTES: usize = 1024;
-
-/// A flash sector that the plan erases completely.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sector {
-    pub address: u64,
-    pub size: u64,
-}
-
-impl Sector {
-    fn range(self) -> Range<u64> {
-        self.address..self.address + self.size
-    }
-}
-
-/// What the plan does to the flash that the chip starts from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BootImpact {
-    /// The image replaces the code at this boot address, including any bootloader.
-    Replaced { address: u64 },
-    /// The code at this boot address stays, and still runs first after a reset.
-    Kept { address: u64 },
-    /// The chip definition names no boot flash.
-    Unknown,
-}
 
 /// The exact image and sectors of one flash operation.
 ///

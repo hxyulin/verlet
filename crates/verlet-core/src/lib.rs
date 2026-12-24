@@ -65,13 +65,11 @@ macro_rules! wire_names {
 mod binding;
 #[cfg(all(feature = "firmware-build", not(target_family = "wasm")))]
 pub mod build;
-#[cfg(any(feature = "serial", feature = "probe-rs"))]
 mod byte_history;
 #[cfg(any(feature = "elf", feature = "probe-rs", feature = "can"))]
 pub mod can;
 mod capability;
 mod catalog;
-#[cfg(any(feature = "serial", feature = "probe-rs"))]
 pub use byte_history::ConsoleChunk;
 #[cfg(feature = "console")]
 pub mod console;
@@ -85,7 +83,6 @@ mod history;
 pub use history::{HistoryBatch, HistoryKind};
 mod id;
 /// The RAM publication and linked image expected by an ELF-derived route.
-#[cfg(any(feature = "elf", feature = "probe-rs", feature = "can"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub address: u64,
@@ -104,6 +101,12 @@ mod owner;
 mod presentation;
 #[cfg(feature = "probe-rs")]
 pub mod probe;
+/// Probe data types. The `probe-rs` feature adds the driver.
+#[cfg(not(feature = "probe-rs"))]
+pub mod probe {
+    pub use crate::probe_types::*;
+}
+mod probe_types;
 mod provider;
 mod runtime;
 mod schema;

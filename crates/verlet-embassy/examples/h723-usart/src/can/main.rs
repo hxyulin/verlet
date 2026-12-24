@@ -19,7 +19,8 @@ use panic_halt as _;
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let (mut can, _) = bus::configure();
+    let p = embassy_stm32::init(bus::config());
+    let mut can = bus::controller(p.FDCAN1, p.PD0, p.PD1);
     can.set_fd_data_bitrate(2_000_000, false);
     let (_, rx, _) = can.start(OperatingMode::BusMonitoringMode).split();
     spawner.spawn(bus::receive(rx).unwrap());

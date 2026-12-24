@@ -1,5 +1,8 @@
 # STM32H723VG USART link
 
+For a bare board, start with the [DM-MC02 desktop test](DEMO.md). It combines
+SWD tuning, RTT, task statistics and CAN loopback in one image.
+
 An Embassy image that serves two loop measurements and three receive
 error counts through `verlet_embassy::serve`. It builds for `thumbv7em-none-eabihf` and has not
 run on a board.
@@ -45,7 +48,7 @@ the driver returns counts nothing.
 - One incident can also appear in the link's own fault count. Do not add
   the two.
 
-`src/main.rs` names the part and associates the three counters with USART1.
+`src/main.rs` names the part. `src/serial.rs` links the counters to USART1.
 The [declaration](../../../../docs/stm32.md#firmware-declarations) leaves the
 loadable segments unchanged. List it from the release ELF without a board.
 
@@ -173,7 +176,7 @@ cargo test -p verlet-embassy --test tap
 cargo test -p verlet-embassy --test can
 ```
 
-Change the peripheral, the pins and the DMA channels in `src/main.rs` for
+Change the peripheral, the pins and the DMA channels in `src/main.rs` and `src/serial.rs` for
 another board. Rename the instance in `peripherals!` with them, and the part
 in `chip!` for another chip. The DMA buffers must sit in memory the DMA can reach. This
 image links all RAM into AXI SRAM, so they do. A board that enables the

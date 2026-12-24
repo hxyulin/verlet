@@ -3,9 +3,17 @@
 The [DM-MC02 Classic CAN bench](../crates/verlet-embassy/examples/h723-usart/README.md#dm-mc02-classic-can-bench)
 tests the board transmitter, [Damiao receiver](can.md#damiao-usb2fdcan)
 and MCAP replay. The [reverse check](can.md#isolated-classic-can-bench)
-is experimental. CAN FD and the combined UART image remain planned.
+is experimental. External CAN FD and a combined external CAN and UART
+test remain planned.
 Start with the DM-MC02, its SWD probe and the Damiao adapter on CAN1.
 The other board and UART cable add independent tests. Keep the CAN cable in place throughout the routine suite.
+
+## Start with SWD alone
+
+Use the [DM-MC02 desktop test](../crates/verlet-embassy/examples/h723-usart/DEMO.md)
+to exercise build, flash, reconnect, tuning, recording, RTT and CAN loopback
+with one probe. The motor is simulated. The controller loops back frames
+internally. Use the separate images below to check external traffic.
 
 ## Wire once
 

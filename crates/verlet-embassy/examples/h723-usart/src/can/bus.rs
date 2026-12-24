@@ -50,21 +50,24 @@ verlet_firmware::stm32::peripherals! {
 /// so it knows when a frame did not fit.
 static INBOX: Channel<CriticalSectionRawMutex, FdEnvelope, 8> = Channel::new();
 
-pub fn configure() -> (
-    CanConfigurator<'static>,
-    embassy_stm32::Peri<'static, peripherals::RNG>,
-) {
+pub fn config() -> embassy_stm32::Config {
     let mut config = embassy_stm32::Config::default();
     config.rcc.hse = Some(Hse {
         freq: HSE,
         mode: HseMode::Oscillator,
     });
     config.rcc.mux.fdcansel = mux::Fdcansel::HSE;
-    let p = embassy_stm32::init(config);
+    config
+}
 
-    let mut can = CanConfigurator::new(p.FDCAN1, p.PD0, p.PD1, Irqs);
+pub fn controller(
+    fdcan: embassy_stm32::Peri<'static, peripherals::FDCAN1>,
+    rx: embassy_stm32::Peri<'static, peripherals::PD0>,
+    tx: embassy_stm32::Peri<'static, peripherals::PD1>,
+) -> CanConfigurator<'static> {
+    let mut can = CanConfigurator::new(fdcan, rx, tx, Irqs);
     can.set_bitrate(NOMINAL_BITRATE);
-    (can, p.RNG)
+    can
 }
 
 /// The HAL's envelope, field by field.

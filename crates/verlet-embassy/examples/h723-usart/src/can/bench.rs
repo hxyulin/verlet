@@ -73,8 +73,9 @@ impl Pending {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let (mut can, rng) = bus::configure();
-    let mut rng = rng::Rng::new(rng, RngIrq);
+    let p = embassy_stm32::init(bus::config());
+    let mut can = bus::controller(p.FDCAN1, p.PD0, p.PD1);
+    let mut rng = rng::Rng::new(p.RNG, RngIrq);
     let mut bytes = [0; 8];
     let boot = match with_timeout(Duration::from_millis(50), rng.async_fill_bytes(&mut bytes)).await
     {

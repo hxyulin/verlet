@@ -26,7 +26,15 @@ required-features = ["can"]
 test = false
 bench = false
 
+[[bin]]
+name = "dm-mc02-demo"
+path = "src/demo.rs"
+required-features = ["demo"]
+test = false
+bench = false
+
 [features]
+demo = ["profile", "can", "dep:rtt-target", "dep:defmt", "verlet-firmware/derive"]
 # Profiles both tasks. Without it the image holds no profiling code.
 profile = ["embassy-executor/trace", "verlet-embassy/trace"]
 # Builds both CAN images. The HAL does not report a lost message, so that image
@@ -43,6 +51,8 @@ embassy-time = { version = "0.5.1", features = ["tick-hz-1_000_000"] }
 embedded-can = { version = "0.4.1", optional = true }
 embedded-io-async = "0.7.0"
 panic-halt = "1"
+defmt = { version = "1", optional = true }
+rtt-target = { version = "0.6.2", features = ["defmt"], optional = true }
 static_cell = "2.1"
 verlet-embassy = { path = "../..", features = ["macros"] }
 verlet-firmware = { path = "../../../verlet-firmware", features = ["stm32"] }

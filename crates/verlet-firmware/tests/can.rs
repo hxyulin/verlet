@@ -102,15 +102,47 @@ fn h723_can_release_image() {
     ))
     .unwrap();
     let index = ElfIndex::from_bytes(&image).unwrap();
+    check_h723_observer(&index);
+}
+
+#[test]
+#[ignore = "build the dm-mc02-demo release example first"]
+fn dm_mc02_demo_release_image() {
+    let image = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../verlet-embassy/examples/h723-usart/target/thumbv7em-none-eabihf/release/dm-mc02-demo"
+    ))
+    .unwrap();
+    let index = ElfIndex::from_bytes(&image).unwrap();
+    check_h723_observer(&index);
+    assert!(index.artifact().identity().is_some());
+    assert!(verlet_core::elf::rtt_address(&image).unwrap().is_some());
+    let file = object::File::parse(&*image).unwrap();
+    assert!(file.section_by_name(".defmt").unwrap().size() > 0);
+    assert_eq!(index.stm32().instance("USART1").unwrap().metrics.len(), 3);
+    let signals = index.firmware().unwrap();
+    let mut parameters: Vec<_> = signals
+        .iter()
+        .filter(|s| s.swd_mailbox().is_some())
+        .map(|s| s.declaration().id.as_str())
+        .collect();
+    parameters.sort_unstable();
+    assert_eq!(
+        parameters,
+        ["motor.config.ki", "motor.config.kp", "motor.config.target"]
+    );
+}
+
+fn check_h723_observer(index: &ElfIndex) {
     assert_eq!(index.can().problems(), []);
     let [observer] = index.can().observers() else {
-        panic!("expected one observer in h723-can");
+        panic!("expected one FDCAN1 observer");
     };
     assert_eq!(observer.id.as_str(), "chassis.can");
     assert_eq!(observer.instance.as_deref(), Some("FDCAN1"));
     assert_eq!((observer.capacity, observer.payload), (32, 64));
     assert_eq!(index.stm32().part(), Some("STM32H723VG"));
-    check_counters(&index, observer.address);
+    check_counters(index, observer.address);
 }
 
 fn check_counters(index: &ElfIndex, start: u64) {

@@ -82,6 +82,7 @@ jobs:
           cargo fmt --check
           cargo build --release --locked
           cargo build --release --locked --features can --bin h723-can --bin dm-mc02-can
+          cargo build --release --locked --features demo --bin dm-mc02-demo
       - name: Check the DM-MC02 CAN bench controls
         if: runner.os == 'Linux'
         run: |
@@ -95,7 +96,7 @@ jobs:
             (map(select(any(.bindings[]; .operation == "write" and .status == "available")) | .id) | sort) == ["bench.run_id", "bench.sweep"] and
             (map(.id) | contains(["bench.completed", "bench.failed", "bench.tx", "chassis.can_rx.frames"]))
           ' "$RUNNER_TEMP/dm-can.json"
-      - name: Check the CAN observer and its counters in the H723 release ELF
+      - name: Check CAN observers and the DM-MC02 desktop demo in the release ELFs
         if: runner.os == 'Linux'
         run: cargo test --locked -p verlet-firmware --features can --test can -- --include-ignored
       - name: Check the H723 receive counters in the release ELF

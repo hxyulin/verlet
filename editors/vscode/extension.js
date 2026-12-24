@@ -67,6 +67,9 @@ class Host {
     this.known = new Map();
     /** @type {Map<number, Port>} */
     this.ports = new Map();
+    /** Cancels the build that runs.
+     * @type {(() => void) | undefined} */
+    this.stop = undefined;
   }
 
   /** @param {string} path */
@@ -131,6 +134,14 @@ class Host {
     return uri.path;
   }
 
+  /** @param {string} title */
+  async pickFolder(title) {
+    const [uri] = await vscode.window.showOpenDialog({
+      title, canSelectFiles: false, canSelectFolders: true, defaultUri: this.start(),
+    }) ?? [];
+    return uri?.path ?? null;
+  }
+
   start() {
     const [last] = [...this.folders].slice(-1);
     return last ? this.uri(last) : vscode.workspace.workspaceFolders?.[0]?.uri;
@@ -171,21 +182,94 @@ class Host {
     if (uri.scheme === "https") await vscode.env.openExternal(uri);
   }
 
+  /**
+   * The helper, where this workspace may use it. It reads and writes the disk
+   * of its machine, and it can run commands there.
+   */
+  allowed() {
+    if (this.base.scheme !== "file") throw Error("Boards need a workspace on disk.");
+    if (!vscode.workspace.isTrusted) throw Error("Trust this workspace to use its boards.");
+    return this.helper;
+  }
+
+  /** @param {string} job */
+  async runBuild(job) {
+    if (this.stop) throw Error("Another build is running.");
+    const build = this.allowed()?.build(job);
+    if (!build) throw Error("Nothing here can build firmware.");
+    this.stop = build.stop;
+    try {
+      const answer = await build.done;
+      const path = JSON.parse(answer).built?.path;
+      if (path) this.chosen.add(path);
+      return answer;
+    } finally {
+      build.stop();
+      this.stop = undefined;
+    }
+  }
+
+  async stopBuild() {
+    this.stop?.();
+  }
+
+  /**
+   * Show a line of the firmware's source. The build may have named the file by
+   * its place on another machine, or by its place in the project.
+   * @param {string} path
+   * @param {number} line From 1.
+   */
+  async showSource(path, line) {
+    let uri = path.startsWith("/") ? this.uri(path) : undefined;
+    if (!uri || (await this.stamp(uri)).text === "none") {
+      const parts = path.split("/").filter(part => part && part !== ".");
+      const name = (parts.pop() ?? "").replace(/[[\]{}*?]/g, "?");
+      const found = await vscode.workspace.findFiles(`**/${name}`, undefined, 100);
+      // The candidate that shares the most folders with the path, from its end.
+      const shared = (/** @type {vscode.Uri} */ candidate) => {
+        const folders = candidate.path.split("/").slice(0, -1).reverse();
+        const end = [...parts].reverse();
+        const differs = end.findIndex((part, i) => part !== folders[i]);
+        return differs < 0 ? end.length : differs;
+      };
+      uri = found.sort((a, b) => shared(b) - shared(a))[0];
+    }
+    if (!uri) {
+      void vscode.window.showWarningMessage(`This workspace has no ${path}.`);
+      return;
+    }
+    const at = new vscode.Position(Math.max(line - 1, 0), 0);
+    await vscode.window.showTextDocument(uri, {
+      viewColumn: vscode.ViewColumn.Beside,
+      selection: new vscode.Range(at, at),
+    });
+  }
+
   /** @param {number} number */
   async connect(number) {
     if (!this.helper) return false;
-    // The service writes recordings to its own disk.
-    if (this.base.scheme !== "file") throw Error("Boards need a workspace on disk.");
-    if (!vscode.workspace.isTrusted) throw Error("Trust this workspace to use its boards.");
-    const port = await this.helper.open({
-      receive: bytes => void this.webview.postMessage({ type: "message", port: number, bytes }),
-      closed: reason => {
+    this.ports.set(number, await /** @type {Helper} */ (this.allowed()).open(this.view(number)));
+    return true;
+  }
+
+  /** @param {number} number */
+  async share(number) {
+    const port = await this.allowed()?.share(this.view(number));
+    if (!port) throw Error("Nothing here can reach local programs.");
+    this.ports.set(number, port);
+    return true;
+  }
+
+  /** @param {number} number */
+  view(number) {
+    return {
+      receive: (/** @type {Uint8Array} */ bytes) =>
+        void this.webview.postMessage({ type: "message", port: number, bytes }),
+      closed: (/** @type {string} */ reason) => {
         this.ports.delete(number);
         void this.webview.postMessage({ type: "closed", port: number, reason });
       },
-    });
-    this.ports.set(number, port);
-    return true;
+    };
   }
 
   /** @param {any} message */
@@ -201,7 +285,9 @@ class Host {
       case "call": {
         const calls = {
           pick: this.pick, pickSave: this.pickSave, read: this.read,
-          write: this.write, openUrl: this.openUrl, connect: this.connect,
+          write: this.write, openUrl: this.openUrl, connect: this.connect, share: this.share,
+          showSource: this.showSource,
+          pickFolder: this.pickFolder, runBuild: this.runBuild, stopBuild: this.stopBuild,
         };
         try {
           const call = /** @type {(...args: any[]) => Promise<any>} */ (calls[/** @type {keyof calls} */ (method)]);
@@ -219,6 +305,7 @@ class Host {
   dispose() {
     for (const port of this.ports.values()) port.close();
     this.ports.clear();
+    this.stop?.();
   }
 }
 
@@ -261,7 +348,7 @@ function start(context, connect) {
         host.dispose();
         try {
           const file = uri && await host.open(uri);
-          await webview.postMessage({ type: "start", file, resume });
+          await webview.postMessage({ type: "start", file, resume, editor: !!helper });
         } catch (e) {
           await webview.postMessage({ type: "failed", error: e instanceof Error ? e.message : String(e) });
         }

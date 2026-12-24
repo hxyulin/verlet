@@ -4,7 +4,7 @@
 //! checks each layout against the chip's memory map before it opens a probe,
 //! so the types here accept everything. A [`Session`] in this process is a
 //! replay or a mock, which has no probe, serial port or CAN reader.
-use std::{convert::Infallible, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 use verlet_core::{
     CapabilityId, ConsoleChunk, Error, Identity, MemoryRead, ParameterSnapshot, Runtime, Selector,
     Session, SessionId, TargetId, WatchOptions,
@@ -15,7 +15,6 @@ use verlet_core::{
     },
     stm32::Associations,
 };
-use verlet_inspect::{ShareId, snapshot::ViewId};
 
 const NO_PROBE: &str = "This build of Verlet cannot open a probe";
 
@@ -157,24 +156,6 @@ pub trait ProbeSnapshot {
 }
 
 impl ProbeSnapshot for ParameterSnapshot {}
-
-/// Local processes ask the desktop for its views over a socket. There is none
-/// here, so sharing never starts.
-pub struct Server(Infallible);
-
-impl Server {
-    pub fn start(_wake: impl Fn() + Send + Sync + 'static) -> Result<Self, &'static str> {
-        Err("Use the Verlet desktop to share views")
-    }
-
-    pub fn share_id(&self, _view: ViewId) -> Option<ShareId> {
-        match self.0 {}
-    }
-
-    pub fn view_id(&self, _share: ShareId) -> Option<ViewId> {
-        match self.0 {}
-    }
-}
 
 /// Only a recorder that writes to a file leaves a checkpoint.
 pub fn has_checkpoint(_: impl AsRef<Path>) -> bool {

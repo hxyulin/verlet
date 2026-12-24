@@ -99,6 +99,17 @@ pub(super) fn core_report(snapshot: &CoreReport) -> String {
     text
 }
 
+/// The parts of a trace line that names its source: what comes before the path,
+/// the path and the line number.
+pub(crate) fn source_line(text: &str) -> Option<(&str, &str, u32)> {
+    let (before, place) = text.trim_end().rsplit_once(SOURCE)?;
+    let (path, line) = place.rsplit_once(':')?;
+    Some((before, path, line.parse().ok()?))
+}
+
+/// Comes before the source of a function.
+const SOURCE: &str = "   ";
+
 fn trace_report(text: &mut String, trace: &inspection::Backtrace) {
     use inspection::Via;
     for (i, frame) in trace.frames.iter().enumerate() {
@@ -120,7 +131,7 @@ fn trace_report(text: &mut String, trace: &inspection::Backtrace) {
                 text.push_str(" (inlined)");
             }
             if let Some(file) = &function.file {
-                write!(text, "   {file}").unwrap();
+                write!(text, "{SOURCE}{file}").unwrap();
                 if let Some(line) = function.line {
                     write!(text, ":{line}").unwrap();
                 }

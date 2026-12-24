@@ -22,10 +22,6 @@ pub use verlet_core::probe::{ProbeLayout, ProbeMemory};
 pub const DEFAULT_POLL_HZ: u32 = 50;
 
 pub mod browser;
-#[cfg(feature = "native")]
-pub mod build;
-#[cfg(not(feature = "native"))]
-#[path = "portable/build.rs"]
 pub mod build;
 pub mod tools;
 use crate::charts::{ChartId, SignalId, Source};
@@ -1101,8 +1097,19 @@ impl Desk {
             .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
         setup.error = None;
         let source = path.clone();
-        setup.busy = Some(cx.spawn_blocking(
-            move || Image::indexed(path),
+        #[cfg(target_family = "wasm")]
+        let on_disk = shell::builds();
+        setup.busy = Some(job::request(
+            cx,
+            async move {
+                // Another build may have replaced the file that the page read.
+                // A website cannot look again and keeps the file it was given.
+                #[cfg(target_family = "wasm")]
+                if !shell::fetch(path.clone()).await && on_disk {
+                    return Err(format!("Cannot read {}", path.display()));
+                }
+                Image::indexed(path)
+            },
             move |app, result, _| {
                 let Some(s) = &mut app.setup else { return };
                 s.busy = None;

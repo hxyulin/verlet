@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Binary {
     pub package_id: String,
     pub package: String,
@@ -45,6 +45,7 @@ struct Target {
     required_features: Vec<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn discover(dir: &Path, locked: bool, cancel: &AtomicBool) -> Result<Vec<Binary>, String> {
     let mut cmd = super::command(dir, "cargo");
     cmd.args(["metadata", "--no-deps", "--format-version=1"]);

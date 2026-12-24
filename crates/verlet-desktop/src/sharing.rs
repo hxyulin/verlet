@@ -1,18 +1,12 @@
 //! Local inspection covers every open view while the desktop switch is on.
 mod report;
-#[cfg(not(feature = "native"))]
-pub use crate::portable::Server;
 use crate::{Desk, charts::Page, workspace::Active};
 use crate::{
     derived::references,
     snapshot::{self, Snapshot, Source, ViewId},
 };
 use std::collections::HashSet;
-#[cfg(feature = "native")]
-use verlet_client::wait;
-#[cfg(feature = "native")]
-pub use verlet_inspect::Server;
-use verlet_inspect::{Capture, Code, Error, Kind, Listing, Output, Query, Scope, View};
+use verlet_inspect::{Capture, Code, Error, Kind, Listing, Output, Query, Scope, Server, View};
 
 impl Desk {
     pub fn toggle_sharing(&mut self) -> Result<(), String> {
@@ -21,7 +15,7 @@ impl Desk {
                 .inspect_wake
                 .clone()
                 .ok_or("Desktop event loop unavailable")?;
-            let server = Server::start(move || wake())
+            let server = crate::shell::share(move || wake())
                 .map_err(|e| format!("Cannot share the desktop. {e}"))?;
             self.inspection = Some(server);
         } else {
@@ -31,7 +25,6 @@ impl Desk {
         Ok(())
     }
 
-    #[cfg(feature = "native")]
     fn sync_shared_views(&mut self) {
         if let Some(server) = &mut self.inspection {
             let live = self.tabs.iter().map(|t| t.work.charts.document.view_id);
@@ -104,8 +97,13 @@ impl Desk {
             .ok_or_else(|| Error::new(Code::ShareUnavailable, "This tab is no longer shared"))
     }
 
-    #[cfg(feature = "native")]
     pub fn inspect_requests(&mut self) {
+        if let Some(reason) = self.inspection.as_ref().and_then(Server::failure) {
+            // The switch follows the listener.
+            let _ = self.toggle_sharing();
+            self.error = Some(format!("Sharing stopped. {reason}"));
+            return;
+        }
         let Some(first) = self.inspection.as_ref().and_then(|s| s.next_request()) else {
             return;
         };
@@ -130,12 +128,13 @@ impl Desk {
                     let job = self
                         .shared_id(share_id)
                         .and_then(|id| self.parameter_request(id, share_id, action));
-                    request.respond(move || {
-                        wait(job?).map(|reply| Output::Parameter(Box::new(reply)))
+                    request.respond(async move {
+                        let reply = job?.await?;
+                        Ok(Output::Parameter(Box::new(reply)))
                     });
                 }
                 Query::Analyze(query) => {
-                    request.respond(move || {
+                    request.respond(async move {
                         let interval = store.interval(&query)?;
                         Ok(Output::Analysis(Box::new(report::report(query, interval))))
                     });
@@ -148,21 +147,21 @@ impl Desk {
                     let result = self
                         .shared_id(share_id)
                         .and_then(|id| self.signal_page(id, share_id, search, offset));
-                    request.respond(move || result.map(Output::Signals));
+                    request.respond(async move { result.map(Output::Signals) });
                 }
                 Query::Control { share_id, command } => {
                     let result = self
                         .shared_id(share_id)
                         .and_then(|id| self.control(id, share_id, command));
                     self.sync_parameter_access();
-                    request.respond(move || result.map(Output::Applied));
+                    request.respond(async move { result.map(Output::Applied) });
                 }
                 Query::History(query) => {
-                    request.respond(move || store.query(query).map(Output::History))
+                    request.respond(async move { store.query(query).map(Output::History) })
                 }
                 Query::List {} => {
                     let views = self.shared_views().collect();
-                    request.respond(move || {
+                    request.respond(async move {
                         Ok(Output::List(Listing {
                             views,
                             partial: false,
@@ -175,7 +174,7 @@ impl Desk {
                             Error::new(Code::Internal, "Could not capture the desktop view")
                         })
                     });
-                    request.respond(move || {
+                    request.respond(async move {
                         let mut history = chart_id.map(|_| verlet_inspect::ChartHistory::default());
                         let (snapshot, scope) =
                             focus(draft?.summarize(history.as_mut()), chart_id)?;
@@ -237,6 +236,7 @@ mod tests {
     use super::*;
     use crate::tests::{demo_desk, until};
     use std::{sync::mpsc, thread, time::Duration};
+    use verlet_client::wait;
     use verlet_inspect::{AnalysisQuery, Client, Command, snapshot::Time};
 
     #[test]

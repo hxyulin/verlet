@@ -1,6 +1,6 @@
 //! Fault, register and backtrace captures of a recording. They are read from
 //! the file. Nothing here can reach a target.
-use super::super::{C, Ui, grow, line, mono, small};
+use super::super::{C, Ui, grow, hardware::report_text, line, mono, small};
 use super::seconds;
 use crate::{hardware::tools::diagnostic_report, media::Playback};
 use rxui::{Element, IntoElement, column, label};
@@ -51,11 +51,7 @@ impl Playback {
             Some((i, DiagnosticRecord::Capture(capture))) => detail
                 .key(format!("core-report-{i}"))
                 .children(capture.simulated.then(|| small("Simulated board")))
-                .child(
-                    mono(diagnostic_report(capture))
-                        .selectable(true)
-                        .flex_shrink(0.),
-                ),
+                .child(report_text(cx, &diagnostic_report(capture))),
             Some((_, DiagnosticRecord::Missed { .. })) => detail.child(small(
                 "The recorder fell behind and did not receive these captures",
             )),
@@ -144,6 +140,34 @@ mod tests {
             faults: faults(),
             trace: Some(Trace::new(ImageMatch::Sampled(2048), backtrace)),
         }))
+    }
+
+    #[test]
+    fn a_report_names_the_source_of_each_frame_and_nothing_else() {
+        let kind = core();
+        let DiagnosticKind::Core(report) = &kind else {
+            unreachable!()
+        };
+        let frames = &report.trace.as_ref().unwrap().backtrace.frames;
+        let expected: Vec<_> = frames
+            .iter()
+            .map(|f| (f.functions[0].name.as_str(), f.functions[0].line.unwrap()))
+            .collect();
+        let text = diagnostic_report(&Diagnostic {
+            simulated: false,
+            started_us: 0,
+            finished_us: None,
+            kind: kind.clone(),
+        });
+        let found: Vec<_> = text
+            .lines()
+            .filter_map(crate::hardware::tools::source_line)
+            .collect();
+        assert_eq!(found.len(), expected.len());
+        for ((before, path, line), (name, number)) in found.into_iter().zip(expected) {
+            assert!(before.ends_with(name));
+            assert_eq!((path, line), ("src/control.rs", number));
+        }
     }
 
     /// Signals with a fault read, then a backtrace.

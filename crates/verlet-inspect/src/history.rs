@@ -1,9 +1,7 @@
 //! Short-lived, immutable projections of a focused chart. The store owns
 //! only visible events. In particular it never pins calculation inputs.
-#[cfg(feature = "ipc")]
 mod store;
 
-#[cfg(feature = "ipc")]
 pub use store::HistoryStore;
 
 use crate::{
@@ -71,10 +69,6 @@ pub struct History {
     pub events: Vec<Observation>,
 }
 
-#[cfg_attr(
-    not(feature = "ipc"),
-    expect(dead_code, reason = "only the store reads them")
-)]
 struct Trace {
     key: Box<str>,
     truncated: bool,

@@ -84,7 +84,7 @@ fn cli_and_both_mcp_versions_inspect_the_same_share() {
             while let Some(request) = server.next_request() {
                 let query = request.query.clone();
                 let history = server.history();
-                request.respond(move || {
+                request.respond(async move {
                     Ok(match query {
                         Query::History(query) => Output::History(history.query(query)?),
                         Query::Analyze(q) => {

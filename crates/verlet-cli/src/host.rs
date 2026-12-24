@@ -10,13 +10,15 @@
 //! attached it and ends with the helper.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use prost::Message as _;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
+use verlet_core::build::{Job, Recipe};
 use verlet_daemon::pb::{self, reply, request};
 use verlet_daemon::{Client, Endpoint, Error, relay};
 
@@ -28,11 +30,19 @@ const OPEN: u8 = 0;
 const MESSAGE: u8 = 1;
 /// How many messages the view has processed, as a little-endian `u64`.
 const ACK: u8 = 2;
+/// As [`OPEN`], but the view answers local programs that ask for its state.
+/// Its messages are those of [`verlet_inspect::relay`], without ACK.
+const SHARE: u8 = 4;
 /// Ends a view. From the helper, with the reason as JSON.
 const CLOSE: u8 = 3;
 
 /// View number and kind.
 const HEADER: usize = 5;
+const MAX_PAYLOAD: usize = if relay::MAX_REQUEST > verlet_inspect::MAX_CARRIED {
+    relay::MAX_REQUEST
+} else {
+    verlet_inspect::MAX_CARRIED
+};
 /// Messages of one view that wait for the service. A client sends at most
 /// eight requests at once, and one release for each resource it holds.
 const INBOX: usize = 1024;
@@ -67,7 +77,7 @@ impl Frame {
         }
         input.read_exact(&mut length[first..])?;
         let length = u32::from_le_bytes(length) as usize;
-        if !(HEADER..=HEADER + relay::MAX_REQUEST).contains(&length) {
+        if !(HEADER..=HEADER + MAX_PAYLOAD).contains(&length) {
             return Err(invalid("frame length"));
         }
         let mut header = [0; HEADER];
@@ -133,6 +143,29 @@ pub(super) fn run() -> io::Result<()> {
     result
 }
 
+/// Run one [`Job`] for a page. It is one line of JSON, and so is the answer.
+///
+/// # Errors
+/// Reports a job that is not valid JSON.
+pub(super) fn build() -> io::Result<()> {
+    let mut input = io::BufReader::new(io::stdin());
+    let mut job = String::new();
+    input.read_line(&mut job)?;
+    let job: Job = serde_json::from_str(&job)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::clone(&cancel);
+    thread::Builder::new()
+        .name("host-stdin".into())
+        .spawn(move || {
+            let _ = io::copy(&mut input, &mut io::sink());
+            cancelled.store(true, Ordering::Relaxed);
+        })?;
+    let done = job.run(Recipe::history_file().as_deref(), &cancel);
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &done)?;
+    writeln!(output)
+}
+
 struct View {
     inbox: mpsc::Sender<Vec<u8>>,
     acknowledged: watch::Sender<u64>,
@@ -161,7 +194,7 @@ async fn serve(
             payload,
         } = frame?;
         match kind {
-            OPEN => {
+            OPEN | SHARE => {
                 views.retain(|_, view| !view.task.is_finished());
                 if views.contains_key(&number) {
                     return Err(invalid("view number"));
@@ -170,7 +203,11 @@ async fn serve(
                 let (acknowledged, counts) = watch::channel(0);
                 let (window, out) = (Arc::clone(&window), out.clone());
                 let task = tokio::spawn(async move {
-                    let reason = follow(number, &window, requests, counts, &out).await;
+                    let reason = if kind == SHARE {
+                        share(number, requests, &out).await
+                    } else {
+                        follow(number, &window, requests, counts, &out).await
+                    };
                     let _ = out.send(Frame::closed(number, &reason)).await;
                 });
                 let view = View {
@@ -273,6 +310,32 @@ impl Owner {
     fn token(&self, session: &pb::SessionRef) -> Option<Vec<u8>> {
         let tokens = self.tokens.lock().expect("tokens poisoned");
         tokens.get(session).cloned()
+    }
+}
+
+/// Let local programs ask one view for its state. Returns why that ended.
+async fn share(view: u32, replies: mpsc::Receiver<Vec<u8>>, out: &mpsc::Sender<Frame>) -> Error {
+    let (ask, mut requests) = mpsc::channel(8);
+    let forward = async {
+        while let Some(payload) = requests.recv().await {
+            let kind = MESSAGE;
+            let frame = Frame {
+                view,
+                kind,
+                payload,
+            };
+            if out.send(frame).await.is_err() {
+                break;
+            }
+        }
+        Error::lost()
+    };
+    tokio::select! {
+        ended = verlet_inspect::relay(ask, replies) => match ended {
+            Ok(()) => Error::lost(),
+            Err(e) => Error::new("internal_error", format!("Cannot listen for local programs: {e}")),
+        },
+        reason = forward => reason,
     }
 }
 

@@ -10,10 +10,13 @@ use std::{
     path::{Component, Path, PathBuf},
     pin::pin,
     rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
     task::Poll,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use verlet_client::{Client, Incoming, Link};
+use verlet_core::build::{Done, Job};
+use verlet_inspect::{Carrier, Server};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -67,6 +70,37 @@ extern "C" {
     /// service, or to null if the user cancelled.
     #[wasm_bindgen(method, catch, js_name = choosePort)]
     fn choose_port(this: &Host) -> Result<Promise, JsValue>;
+
+    /// Ask for a folder. Resolves to its path, or to null.
+    #[wasm_bindgen(method, catch, js_name = pickFolder)]
+    fn pick_folder(this: &Host, title: &str) -> Result<Promise, JsValue>;
+
+    /// Whether an editor holds the page. Its helper, on the machine of the
+    /// files, runs builds and lets local programs reach the page.
+    #[wasm_bindgen(method, getter)]
+    fn editor(this: &Host) -> bool;
+
+    /// Show one line of a source file that the firmware was built from.
+    #[wasm_bindgen(method, catch, js_name = showSource)]
+    fn show_source(this: &Host, path: &str, line: u32) -> Result<(), JsValue>;
+
+    /// Listen for local programs that ask for the open views. As `connect`,
+    /// but the messages are those of `verlet_inspect::relay`.
+    #[wasm_bindgen(method, catch)]
+    fn share(
+        this: &Host,
+        receive: &Closure<dyn FnMut(Uint8Array)>,
+        closed: &Closure<dyn FnMut(Option<String>)>,
+    ) -> Result<Promise, JsValue>;
+
+    /// Run one build job. Both sides are JSON, see `verlet_core::build::Job`.
+    /// The page may then read the ELF that the job built.
+    #[wasm_bindgen(method, catch, js_name = runBuild)]
+    fn run_build(this: &Host, job: &str) -> Result<Promise, JsValue>;
+
+    /// Cancel the job that runs.
+    #[wasm_bindgen(method, catch, js_name = stopBuild)]
+    fn stop_build(this: &Host) -> Result<(), JsValue>;
 
     /// Open a link outside the workbench.
     #[wasm_bindgen(method, catch, js_name = openUrl)]
@@ -453,11 +487,134 @@ pub fn choose_port<T: 'static>(
 }
 
 pub fn pick_folder<T: 'static>(
-    _: &mut Context<'_, T>,
-    _: FileDialog,
-    _: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    cx: &mut Context<'_, T>,
+    dialog: FileDialog,
+    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
-    Err(DialogError("Choose folders in the Verlet desktop".into()))
+    let asked = host()?.pick_folder(&dialog.title);
+    let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
+    Ok(deliver(cx, work, done))
+}
+
+/// Whether the page can build firmware.
+pub fn builds() -> bool {
+    host().is_ok_and(|host| host.editor())
+}
+
+/// Whether the page has an editor beside it.
+pub fn shows_source() -> bool {
+    builds()
+}
+
+pub fn show_source(path: &str, line: u32) {
+    if let Ok(host) = host() {
+        let _ = host.show_source(path, line);
+    }
+}
+
+/// Whether local programs can reach the page.
+pub fn shares() -> bool {
+    builds()
+}
+
+/// Let the programs of this user ask for the open views, through the page.
+pub fn share(wake: impl Fn() + Send + Sync + 'static) -> Result<Server, DialogError> {
+    host()?;
+    let (server, carrier) = Server::carried(wake);
+    wasm_bindgen_futures::spawn_local(relay(carrier));
+    Ok(server)
+}
+
+/// Carry requests from the page until sharing is off.
+async fn relay(mut carrier: Carrier) {
+    let (inbox, mut requests) = mpsc::unbounded_channel::<Vec<u8>>();
+    let receive = Closure::new(move |message: Uint8Array| {
+        let _ = inbox.send(message.to_vec());
+    });
+    let ended = carrier.clone();
+    let closed = Closure::new(move |why: Option<String>| {
+        ended.fail(why.unwrap_or_else(|| "The connection closed".into()));
+    });
+    let port = match host() {
+        Ok(host) => settle(host.share(&receive, &closed)).await,
+        Err(error) => Err(error),
+    };
+    let port = match port {
+        Ok(port) => Rc::new(port.unchecked_into::<Port>()),
+        Err(error) => return carrier.fail(error.to_string()),
+    };
+    let answers = carrier.clone();
+    let mut work = pin!(async {
+        while let Some(message) = requests.recv().await {
+            let Some((number, request)) = message.split_first_chunk::<4>() else {
+                continue;
+            };
+            let (number, request) = (*number, request.to_vec());
+            let (port, answers) = (Rc::clone(&port), answers.clone());
+            // One slow answer must not delay the next.
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(reply) = answers.answer(&request).await {
+                    let message = [number.as_slice(), &reply].concat();
+                    let _ = port.send(Uint8Array::from(message.as_slice()));
+                }
+            });
+        }
+    });
+    let mut ended = pin!(carrier.ended());
+    poll_fn(|cx| {
+        if work.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        ended.as_mut().poll(cx)
+    })
+    .await;
+    port.close();
+}
+
+/// The page starts its folder chooser where it likes.
+pub fn last_project() -> Option<PathBuf> {
+    None
+}
+
+/// Run the tools of a project through the page.
+pub fn run_build<T: 'static, R: Send + 'static>(
+    cx: &mut Context<'_, T>,
+    job: Job,
+    _: Arc<AtomicBool>,
+    finish: impl FnOnce(Done) -> R + Send + 'static,
+    done: impl FnOnce(&mut T, Result<R, String>, &mut Context<'_, T>) + 'static,
+) -> Task {
+    let (answer, built) = oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = answer.send(build(job).await.unwrap_or_else(Done::Failed));
+    });
+    cx.spawn(async { built.await.map(finish) }, |app, result, cx| {
+        let result = result.map_err(|e| e.to_string());
+        done(app, result.and_then(|r| r.map_err(|e| e.to_string())), cx);
+    })
+}
+
+async fn build(job: Job) -> Result<Done, String> {
+    let host = host().map_err(|e| e.to_string())?;
+    let job = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+    let answer = settle(host.run_build(&job))
+        .await
+        .map_err(|e| e.to_string())?;
+    let answer = answer.as_string().unwrap_or_default();
+    let mut done = serde_json::from_str(&answer).map_err(|e| format!("Unknown answer: {e}"))?;
+    if let Done::Built(built) = &mut done {
+        if !load(&built.path).await {
+            return Err(format!("Cannot read {}", built.path.display()));
+        }
+        built.bytes = disk::read(&built.path).map_err(|e| e.to_string())?;
+    }
+    Ok(done)
+}
+
+pub fn stop_build() {
+    if let Ok(host) = host() {
+        let _ = host.stop_build();
+    }
 }
 
 pub fn save_file<T: 'static>(

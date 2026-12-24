@@ -1,29 +1,32 @@
 use crate::{
-    Code, Error, MAX_REPLY, MAX_REQUEST, Message, Output, Query, Reply, ShareId, TIMEOUT, VERSION,
-    invalid, local, read_line, snapshot::ViewId, unavailable, version,
+    Code, Error, HistoryStore, MAX_REPLY, Message, Output, Query, Reply, ShareId, VERSION, invalid,
+    snapshot::ViewId, version,
 };
 use std::{
     collections::HashMap,
+    fmt,
+    future::Future,
     io::{self, Write},
-    sync::{Arc, mpsc},
-    thread,
+    pin::Pin,
+    sync::{Arc, Mutex, mpsc},
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{Semaphore, oneshot, watch},
-    time::timeout,
-};
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
-type Job = Box<dyn FnOnce() -> Result<Output, Error> + Send>;
+#[cfg(feature = "ipc")]
+mod local;
 
-/// A request awaiting the UI thread. The response job runs off that thread.
+type Job = Pin<Box<dyn Future<Output = Result<Output, Error>> + Send>>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A request awaiting the UI thread. The response job runs off that thread,
+/// where there is another one.
 pub struct Request {
     pub query: Query,
     reply: oneshot::Sender<Job>,
 }
-impl std::fmt::Debug for Request {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Request")
             .field("query", &self.query)
             .finish_non_exhaustive()
@@ -31,8 +34,32 @@ impl std::fmt::Debug for Request {
 }
 
 impl Request {
-    pub fn respond(self, job: impl FnOnce() -> Result<Output, Error> + Send + 'static) {
-        let _ = self.reply.send(Box::new(job));
+    pub fn respond(self, job: impl Future<Output = Result<Output, Error>> + Send + 'static) {
+        let _ = self.reply.send(Box::pin(job));
+    }
+}
+
+/// Passes requests to the UI thread.
+#[derive(Clone)]
+struct Queue {
+    requests: mpsc::SyncSender<Request>,
+    wake: Wake,
+}
+
+impl Queue {
+    /// Hand over one message. The answer is the job that makes its reply.
+    fn ask(&self, message: &[u8]) -> Result<oneshot::Receiver<Job>, Error> {
+        let msg: Message = serde_json::from_slice(message).map_err(|_| invalid())?;
+        if msg.protocol != VERSION {
+            return Err(version());
+        }
+        let (reply, job) = oneshot::channel();
+        let query = msg.query;
+        self.requests
+            .try_send(Request { query, reply })
+            .map_err(|_| busy())?;
+        (self.wake)();
+        Ok(job)
     }
 }
 
@@ -41,43 +68,78 @@ impl Request {
 pub struct Server {
     lifetime: watch::Sender<()>,
     requests: mpsc::Receiver<Request>,
-    history: crate::HistoryStore,
+    history: HistoryStore,
     views: HashMap<ViewId, ShareId>,
+    failure: Arc<Mutex<Option<String>>>,
 }
-impl std::fmt::Debug for Server {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Server")
             .field("shared_views", &self.views.len())
             .finish_non_exhaustive()
     }
 }
 
-impl Server {
-    /// The wake callback must schedule a UI turn.
-    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let listener = {
-            let _enter = rt.enter();
-            local::Listener::bind()?
+/// The way from a listener in another process to a [`Server`].
+#[derive(Clone)]
+pub struct Carrier {
+    queue: Queue,
+    lifetime: watch::Receiver<()>,
+    failure: Arc<Mutex<Option<String>>>,
+}
+
+impl Carrier {
+    /// Answer one message that `relay` passed on. `None` once sharing is off.
+    pub async fn answer(&self, message: &[u8]) -> Option<Vec<u8>> {
+        let reply = match self.queue.ask(message) {
+            // The server drops a request that it will not answer.
+            Ok(job) => job.await.ok()?.await,
+            Err(e) => Err(e),
         };
-        let (tx, requests) = mpsc::sync_channel(8);
-        let (lifetime, shutdown) = watch::channel(());
-        let history = crate::HistoryStore::default();
-        let expiry = history.clone();
-        thread::Builder::new()
-            .name("desktop-inspection".into())
-            .spawn(move || {
-                rt.block_on(listen(listener, shutdown, tx, Arc::new(wake), expiry));
-                rt.shutdown_background();
-            })?;
-        Ok(Self {
+        let shared = matches!(self.lifetime.has_changed(), Ok(false));
+        shared.then(|| encode(reply))
+    }
+
+    /// Waits until sharing is off.
+    pub async fn ended(&mut self) {
+        let _ = self.lifetime.changed().await;
+    }
+
+    /// Report that the listener is gone.
+    pub fn fail(&self, reason: String) {
+        *self.failure.lock().expect("failure lock poisoned") = Some(reason);
+        (self.queue.wake)();
+    }
+}
+
+impl Server {
+    /// Share through a listener in another process. The wake callback must
+    /// schedule a UI turn.
+    pub fn carried(wake: impl Fn() + Send + Sync + 'static) -> (Self, Carrier) {
+        let (requests, received) = mpsc::sync_channel(8);
+        let (lifetime, ended) = watch::channel(());
+        let failure = Arc::default();
+        let carrier = Carrier {
+            queue: Queue {
+                requests,
+                wake: Arc::new(wake),
+            },
+            lifetime: ended,
+            failure: Arc::clone(&failure),
+        };
+        let server = Self {
             lifetime,
-            requests,
-            history,
+            requests: received,
+            history: HistoryStore::default(),
             views: HashMap::new(),
-        })
+            failure,
+        };
+        (server, carrier)
+    }
+
+    /// Why nobody can reach this server any more.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.lock().expect("failure lock poisoned").clone()
     }
 
     /// Refresh the routing table before serving a batch of requests.
@@ -107,11 +169,12 @@ impl Server {
             .find_map(|(id, &address)| (address == share).then_some(*id))
     }
 
-    pub fn history(&self) -> crate::HistoryStore {
+    pub fn history(&self) -> HistoryStore {
         self.history.clone()
     }
 
     pub fn next_request(&self) -> Option<Request> {
+        self.history.expire();
         loop {
             let request = self.requests.try_recv().ok()?;
             if !request.reply.is_closed() {
@@ -130,106 +193,8 @@ impl Drop for Server {
     }
 }
 
-async fn listen(
-    mut listener: local::Listener,
-    mut lifetime: watch::Receiver<()>,
-    tx: mpsc::SyncSender<Request>,
-    wake: Arc<impl Fn() + Send + Sync + 'static>,
-    history: crate::HistoryStore,
-) {
-    let slots = Arc::new(Semaphore::new(8));
-    let mut expiry = tokio::time::interval(std::time::Duration::from_secs(1));
-    loop {
-        let accepted = tokio::select! {
-            biased;
-            _ = lifetime.changed() => break,
-            _ = expiry.tick() => {
-                history.expire();
-                continue;
-            },
-            stream = listener.accept() => stream,
-        };
-        let Ok(mut stream) = accepted else {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            continue;
-        };
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
-            let _ = timeout(
-                std::time::Duration::from_millis(10),
-                stream.write_all(&encode(Err(busy()))),
-            )
-            .await;
-            continue;
-        };
-        let tx = tx.clone();
-        let wake = wake.clone();
-        let mut guard = lifetime.clone();
-        tokio::spawn(async move {
-            // Count a cancelled request until its blocking work also finishes.
-            let permit = Arc::new(permit);
-            let guard_at_write = guard.clone();
-            let service = serve(&mut stream, tx, &*wake, guard_at_write, permit.clone());
-            // Revocation invalidates in-flight lists as well as snapshots.
-            tokio::select! {
-                biased;
-                _ = guard.changed() => (),
-                _ = timeout(TIMEOUT, service) => (),
-            }
-        });
-    }
-}
-
-fn busy() -> Error {
+pub(crate) fn busy() -> Error {
     Error::new(Code::Busy, "Desktop inspection queue is full")
-}
-
-async fn serve(
-    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    tx: mpsc::SyncSender<Request>,
-    wake: &impl Fn(),
-    guard: watch::Receiver<()>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
-) {
-    let result = async {
-        let request = read_line(stream, MAX_REQUEST).await?;
-        let msg: Message = serde_json::from_slice(&request).map_err(|_| invalid())?;
-        if msg.protocol != VERSION {
-            return Err(version());
-        }
-        let (reply, rx) = oneshot::channel();
-        tx.try_send(Request {
-            query: msg.query,
-            reply,
-        })
-        .map_err(|_| busy())?;
-        wake();
-        Ok(rx)
-    }
-    .await;
-    let bytes = match result {
-        Err(e) => encode(Err(e)),
-        Ok(rx) => {
-            let mut extra = [0u8; 1];
-            let response = async {
-                let Ok(job) = rx.await else {
-                    return encode(Err(unavailable()));
-                };
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    encode(job())
-                })
-                .await
-                .unwrap_or_else(|_| encode(Err(unavailable())))
-            };
-            tokio::select! {
-                _ = stream.read(&mut extra) => return,
-                result = response => result,
-            }
-        }
-    };
-    if matches!(guard.has_changed(), Ok(false)) {
-        let _ = stream.write_all(&bytes).await;
-    }
 }
 
 struct Limited(Vec<u8>);
@@ -266,144 +231,4 @@ fn encode(result: Result<Output, Error>) -> Vec<u8> {
     }
     buf.0.push(b'\n');
     buf.0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Client, Kind, Listing, View, snapshot::Page};
-    use std::time::Duration;
-
-    fn view(share_id: ShareId) -> View {
-        View {
-            target: None,
-            owner: None,
-            session: None,
-            share_id,
-            workspace: None,
-            source: Kind::Live,
-            page: Page::Charts,
-            selected: true,
-        }
-    }
-    fn listing(id: ShareId) -> Output {
-        Output::List(Listing {
-            views: vec![view(id)],
-            partial: false,
-        })
-    }
-
-    #[test]
-    fn discovery_joins_instances_and_revocation_cancels_pending_replies() {
-        let (tx, rx) = mpsc::channel();
-        let start = || {
-            let tx = tx.clone();
-            let mut server = Server::start(move || {
-                let _ = tx.send(());
-            })
-            .unwrap();
-            let view = ViewId::default();
-            server.sync_views([view]);
-            let id = server.share_id(view).unwrap();
-            (server, id)
-        };
-        let (a, first_id) = start();
-        let (b, second_id) = start();
-        let list = || {
-            thread::spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap()
-                    .block_on(Client.list())
-                    .unwrap()
-            })
-        };
-        let task = list();
-        for _ in 0..2 {
-            rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        }
-        a.next_request()
-            .unwrap()
-            .respond(move || Ok(listing(first_id)));
-        b.next_request()
-            .unwrap()
-            .respond(move || Ok(listing(second_id)));
-        let both = task.join().unwrap();
-        assert!(both.views.iter().any(|v| v.share_id == first_id));
-        assert!(both.views.iter().any(|v| v.share_id == second_id));
-
-        let task = list();
-        for _ in 0..2 {
-            rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        }
-        let (started, wait) = mpsc::channel();
-        let (resume, blocked) = mpsc::channel();
-        a.next_request().unwrap().respond(move || {
-            started.send(()).unwrap();
-            blocked.recv_timeout(Duration::from_secs(2)).unwrap();
-            Ok(listing(first_id))
-        });
-        wait.recv_timeout(Duration::from_secs(2)).unwrap();
-        drop(a);
-        resume.send(()).unwrap();
-        b.next_request()
-            .unwrap()
-            .respond(move || Ok(listing(second_id)));
-        let remaining = task.join().unwrap();
-        assert!(!remaining.views.iter().any(|v| v.share_id == first_id));
-        assert!(remaining.views.iter().any(|v| v.share_id == second_id));
-    }
-
-    #[tokio::test]
-    async fn invalid_requests_never_reach_the_desktop() {
-        for (text, code) in [
-            (
-                r#"{"protocol":"invalid","op":"list"}"#.to_owned(),
-                Code::UnsupportedVersion,
-            ),
-            (
-                r#"{"protocol":"verlet.inspect.v1","op":"list","path":"anything"}"#.into(),
-                Code::InvalidRequest,
-            ),
-            (
-                r#"{"protocol":"verlet.inspect.v1","op":"write"}"#.into(),
-                Code::InvalidRequest,
-            ),
-            ("x".repeat(MAX_REQUEST), Code::TooLarge),
-        ] {
-            let (mut client, mut server) = tokio::io::duplex(MAX_REQUEST + 1);
-            let (tx, _rx) = mpsc::sync_channel(1);
-            let (_changes, guard) = watch::channel(());
-            let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
-            client
-                .write_all(format!("{text}\n").as_bytes())
-                .await
-                .unwrap();
-            serve(
-                &mut server,
-                tx,
-                &|| panic!("unexpected wake"),
-                guard,
-                Arc::new(permit),
-            )
-            .await;
-            let reply: Reply =
-                serde_json::from_slice(&read_line(&mut client, MAX_REPLY).await.unwrap()).unwrap();
-            assert_eq!(reply.error.unwrap().code, code);
-        }
-    }
-
-    #[test]
-    fn oversize_replies_are_whole_errors() {
-        let mut row = view(ShareId(Uuid::new_v4()));
-        row.workspace = Some("x".repeat(MAX_REPLY));
-        let buf = encode(Ok(Output::List(Listing {
-            views: vec![row],
-            partial: false,
-        })));
-        let reply: Reply = serde_json::from_slice(&buf).unwrap();
-        assert!(!reply.ok);
-        assert_eq!(reply.error.unwrap().code, Code::TooLarge);
-    }
 }

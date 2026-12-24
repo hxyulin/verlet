@@ -1096,7 +1096,7 @@ impl Desk {
                 .child(tool("board-reset-halt", Tool::ResetHalt))
                 .child(tool("board-flash", Tool::Flash))
                 .child(menu_separator());
-            if cfg!(feature = "native") {
+            if crate::shell::builds() {
                 list = list.child(item(
                     cx,
                     "board-build",

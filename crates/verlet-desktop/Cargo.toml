@@ -20,15 +20,13 @@ bin-dir = "{ bin }{ binary-ext }"
 
 [features]
 default = ["native"]
-# Probes, serial ports, firmware builds, the daemon, the updater and the
+# Probes, serial ports, the daemon, the updater and the
 # installer. Without it the workbench only reaches sessions it is given.
 native = [
     "dep:data-encoding",
     "dep:ring",
-    "dep:shlex",
     "dep:ureq",
     "dep:verlet-daemon",
-    "verlet-core/firmware-build",
     "verlet-core/probe-rs-batch",
     "verlet-core/serial",
     "verlet-inspect/ipc",
@@ -43,11 +41,11 @@ verlet-daemon = { workspace = true, optional = true }
 verlet-inspect.workspace = true
 verlet-recording.workspace = true
 verlet-ui = { workspace = true, features = ["inspect"] }
-verlet-core = { workspace = true, features = ["elf", "can", "link", "console"] }
+verlet-core = { workspace = true, features = ["elf", "can", "link", "console", "firmware-build"] }
 ring = { version = "0.17", optional = true }
 data-encoding = { version = "2", optional = true }
 sha2 = "0.10"
-shlex = { version = "2", optional = true }
+shlex = "2"
 semver = "1"
 ureq = { version = "~3.6.0", default-features = false, features = ["rustls"], optional = true }
 serde.workspace = true

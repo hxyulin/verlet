@@ -15,7 +15,7 @@ mod live;
 mod plan;
 mod reconnect;
 mod relink;
-pub(crate) use inspect::diagnostic_report;
+pub(crate) use inspect::{diagnostic_report, source_line};
 use reconnect::Reconnect;
 pub(crate) use relink::Relink;
 use std::fmt::Write;

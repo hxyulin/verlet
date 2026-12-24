@@ -387,7 +387,7 @@ struct Desk {
     offline_sets: parameters::sets::Sets,
     experiment: experiment::Experiment,
     tuning: parameters::Tuning,
-    inspection: Option<sharing::Server>,
+    inspection: Option<verlet_inspect::Server>,
     inspect_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     home: bool,
     /// Welcome or the guide, over the view that the other fields choose.
@@ -412,7 +412,7 @@ struct Desk {
     /// Sessions that did not end cleanly after this window left them.
     departures: Arc<Mutex<Vec<(SessionId, String)>>>,
     setup: Option<hardware::Setup>,
-    last_build: Option<hardware::build::Recipe>,
+    last_build: Option<verlet_core::build::Recipe>,
     error: Option<String>,
     search_focus: FocusHandle,
     changes: ScrollHandle,
@@ -477,7 +477,6 @@ impl Desk {
         }
         self.report_departures();
         self.follow_links(cx);
-        #[cfg(feature = "native")]
         self.inspect_requests();
         self.sync_parameters();
         self.sync_tasks();

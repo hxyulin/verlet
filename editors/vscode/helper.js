@@ -5,11 +5,21 @@
 // vscode.dev never loads it.
 const { spawn } = require("node:child_process");
 
-const OPEN = 0, MESSAGE = 1, ACK = 2, CLOSE = 3;
+const OPEN = 0, MESSAGE = 1, ACK = 2, CLOSE = 3, SHARE = 4;
 const HEADER = 5;
 
 /** @typedef {{ receive(bytes: Uint8Array): void, closed(reason: string): void }} View */
 /** @typedef {{ send(bytes: Uint8Array): void, ack(count: number): void, close(): void }} Port */
+
+/**
+ * @param {string} command
+ * @param {NodeJS.ErrnoException} error
+ */
+function unstarted(command, error) {
+  return error.code === "ENOENT"
+    ? `Cannot find ${command}. Install the Verlet command line, or set verlet.cliPath.`
+    : `Cannot start ${command}. ${error.message}`;
+}
 
 /**
  * @param {number} view
@@ -100,10 +110,7 @@ class Helper {
     const started = new Promise((resolve, reject) => {
       child.once("spawn", () => resolve(child));
       child.once("error", error => {
-        const missing = /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT";
-        const reason = missing
-          ? `Cannot find ${command}. Install the Verlet command line, or set verlet.cliPath.`
-          : `Cannot start ${command}. ${error.message}`;
+        const reason = unstarted(command, error);
         ended(reason);
         reject(Error(reason));
       });
@@ -114,14 +121,31 @@ class Helper {
   }
 
   /**
+   * Connect a view to the service.
    * @param {View} view
+   */
+  open(view) {
+    return this.join(view, OPEN);
+  }
+
+  /**
+   * Let local programs ask a view for its state.
+   * @param {View} view
+   */
+  share(view) {
+    return this.join(view, SHARE);
+  }
+
+  /**
+   * @param {View} view
+   * @param {number} kind
    * @returns {Promise<Port>}
    */
-  async open(view) {
+  async join(view, kind) {
     const { stdin } = await (this.child ?? this.start());
     const number = this.next++;
     this.views.set(number, view);
-    stdin.write(frame(number, OPEN));
+    stdin.write(frame(number, kind));
     return {
       send: bytes => void stdin.write(frame(number, MESSAGE, bytes)),
       ack: count => {
@@ -133,6 +157,29 @@ class Helper {
         if (this.views.delete(number)) stdin.write(frame(number, CLOSE));
       },
     };
+  }
+
+  /**
+   * Run one build job in its own process. `stop` cancels it.
+   * @param {string} job
+   */
+  build(job) {
+    const command = this.command();
+    const child = spawn(command, ["host", "--build"], { windowsHide: true });
+    let output = "", problem = "";
+    child.stdout.setEncoding("utf8").on("data", text => output += text);
+    child.stderr.setEncoding("utf8").on("data", text => problem += text);
+    child.stdin.on("error", error => this.log(error.message));
+    child.stdin.write(`${job}\n`);
+    /** @type {Promise<string>} */
+    const done = new Promise((resolve, reject) => {
+      child.once("error", error => reject(Error(unstarted(command, error))));
+      child.once("close", code => {
+        if (code === 0) resolve(output);
+        else reject(Error(problem.trim() || `The Verlet helper ended with code ${code}.`));
+      });
+    });
+    return { done, stop: () => void child.stdin.end() };
   }
 
   /** The helper ends with its input, and so do the sessions of this window. */

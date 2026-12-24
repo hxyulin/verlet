@@ -256,18 +256,21 @@ impl Desk {
     fn share_page(&self, cx: Ui<'_, '_>, content: Element) -> Element {
         let shared = self.inspection.is_some();
         let access = "Apps running as you can view all tabs, edit charts, add watches and write parameters to connected targets.";
-        let mut content = content
-            .child(
-                rxui::switch(shared, "Share all tabs with local apps")
-                    .key("share-desktop")
-                    .on_change(cx.listener(|app, _, _| {
-                        app.dashboard.message = app.toggle_sharing().err();
-                    }))
-                    .into_element()
-                    .accessibility_description(access),
-            )
-            .child(small(access).color(if shared { C::Warning } else { C::TextMuted }))
-            .child(small("Turning this off stops their access at once."));
+        let mut content = content;
+        if crate::shell::shares() {
+            content = content
+                .child(
+                    rxui::switch(shared, "Share all tabs with local apps")
+                        .key("share-desktop")
+                        .on_change(cx.listener(|app, _, _| {
+                            app.dashboard.message = app.toggle_sharing().err();
+                        }))
+                        .into_element()
+                        .accessibility_description(access),
+                )
+                .child(small(access).color(if shared { C::Warning } else { C::TextMuted }))
+                .child(small("Turning this off stops their access at once."));
+        }
         if let Some(id) = self.selected_view_id() {
             content = content.child(
                 line().child(

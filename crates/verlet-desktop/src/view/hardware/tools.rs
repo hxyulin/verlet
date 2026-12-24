@@ -1,6 +1,7 @@
 //! Keep the native confirmation separate from the editable request.
 use super::*;
-use crate::hardware::tools::{Phase, Tool};
+use crate::hardware::tools::{Phase, Tool, source_line};
+use crate::shell;
 
 const TOOLS: [Tool; 10] = [
     Tool::Flash,
@@ -155,7 +156,7 @@ impl Setup {
                 let body = if let Some(flash) = &plan.flash {
                     body.child(flash_review(cx, flash, plan))
                 } else {
-                    body.child(report(&plan.summary))
+                    body.child(report(cx, &plan.summary))
                         .child(small(plan.effect.clone()).fill_width().color(C::Warning))
                 };
                 body.child(
@@ -195,7 +196,7 @@ impl Setup {
             }
             Phase::Finished(result) => {
                 body = match result {
-                    Ok(text) => body.child(report(text)),
+                    Ok(text) => body.child(report(cx, text)),
                     Err(error) => body
                         .child(heading("Operation failed").color(C::Danger))
                         .child(
@@ -237,13 +238,36 @@ impl Setup {
     }
 }
 
-fn report(text: &str) -> Element {
+fn report(cx: Ui<'_, '_>, text: &str) -> Element {
     column()
         .fill_width()
         .max_height(320.)
         .scroll_y()
         .scroll_x()
-        .child(mono(text.to_owned()).selectable(true).flex_shrink(0.))
+        .child(report_text(cx, text))
+}
+
+/// A diagnostic report. Beside an editor, each source line leads to its file.
+pub(in crate::view) fn report_text(cx: Ui<'_, '_>, text: &str) -> Element {
+    let plain = |text: &str| mono(text.to_owned()).selectable(true).flex_shrink(0.);
+    if !shell::shows_source() {
+        return plain(text);
+    }
+    let lines = text.lines().enumerate().map(|(i, text)| {
+        let Some((before, path, number)) = source_line(text) else {
+            return plain(text);
+        };
+        let shown = path.to_owned();
+        let source = quiet(format!("{path}:{number}"))
+            .key(format!("source-{i}"))
+            .height(17.)
+            .on_click(cx.listener(move |_, _, _| shell::show_source(&shown, number)));
+        line()
+            .flex_shrink(0.)
+            .child(plain(before))
+            .child(source.flex_shrink(0.))
+    });
+    column().flex_shrink(0.).children(lines.collect::<Vec<_>>())
 }
 
 fn flash_review(

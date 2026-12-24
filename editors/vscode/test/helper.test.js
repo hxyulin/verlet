@@ -1,6 +1,9 @@
 // Runs a real helper against a service of its own:
 //   VERLET=target/debug/verlet node --test editors/vscode/test/helper.test.js
 const assert = require("node:assert/strict");
+const { mkdtempSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const test = require("node:test");
 const { Helper } = require("../helper");
 
@@ -39,4 +42,30 @@ test("a missing program names the setting", async () => {
   const helper = new Helper(() => "/nowhere/verlet", () => {});
   await assert.rejects(helper.open(view().handlers), /verlet\.cliPath/);
   assert.equal(helper.running, false);
+});
+
+test("a build job reads a project, reports a failure and stops", async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "verlet-build-")));
+  t.after(() => rmSync(dir, { recursive: true }));
+  writeFileSync(join(dir, "verlet-build.toml"), `
+[presets.wait]
+command = ["node", "-e", "setTimeout(Date, 60000)"]
+elf = "app.elf"
+[presets.fail]
+command = ["node", "-e", "console.error('no linker'); process.exit(3)"]
+elf = "app.elf"
+`);
+  const helper = new Helper(() => verlet, () => {});
+  const run = job => helper.build(JSON.stringify(job));
+  const read = run({ discover: { dir, builder: null } });
+  const [recipe, problem] = JSON.parse(await read.done).project;
+  assert.equal(problem, null);
+  assert.deepEqual(Object.keys(recipe.presets), ["fail", "wait"]);
+
+  const failed = JSON.parse(await run({ build: { ...recipe, name: "fail" } }).done).failed;
+  assert.match(failed, /no linker/);
+
+  const waiting = run({ build: { ...recipe, name: "wait" } });
+  setTimeout(waiting.stop, 300);
+  assert.equal(JSON.parse(await waiting.done).failed, "Build cancelled");
 });

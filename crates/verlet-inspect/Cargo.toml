@@ -10,7 +10,7 @@ description = "Local inspection, analysis and control of a shared Verlet desktop
 
 [features]
 # The local endpoint, its client and its server. Not for wasm32.
-ipc = ["dep:rustix", "dep:tokio", "dep:windows-sys"]
+ipc = ["dep:rustix", "dep:windows-sys", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/time"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
@@ -18,7 +18,8 @@ verlet-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["serde"] }
-tokio = { workspace = true, optional = true }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+web-time.workspace = true
 toml = "1"
 
 [target.'cfg(unix)'.dependencies]

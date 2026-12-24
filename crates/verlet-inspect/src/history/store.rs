@@ -3,8 +3,8 @@ use crate::{AnalysisQuery, Code, Error, snapshot::Chart};
 use std::{
     collections::{HashSet, VecDeque},
     sync::Mutex,
-    time::{Duration, Instant},
 };
+use web_time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(30);
 const MAX_CAPTURES: usize = 4;

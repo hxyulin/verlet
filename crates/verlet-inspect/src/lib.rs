@@ -1,7 +1,8 @@
 //! Local inspection, analysis and control of a shared desktop.
 //!
-//! The types build for `wasm32-unknown-unknown`. The `ipc` feature adds the
-//! local endpoint with its `Client` and `Server`.
+//! The `ipc` feature adds the local endpoint and its `Client`. A desktop in a
+//! browser has no endpoint, so another process holds it and carries the
+//! messages, see [`Server::carried`] and `relay`.
 #[cfg(feature = "ipc")]
 mod client;
 mod history;
@@ -13,9 +14,9 @@ mod local;
 mod local;
 mod operations;
 mod parameters;
-#[cfg(feature = "ipc")]
 mod protocol;
 #[cfg(feature = "ipc")]
+mod relay;
 mod server;
 pub mod sets;
 pub mod snapshot;
@@ -30,10 +31,9 @@ pub mod endpoint {
 
 #[cfg(feature = "ipc")]
 pub use client::Client;
-#[cfg(feature = "ipc")]
-pub use history::HistoryStore;
 pub use history::{
-    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, Interval, MAX_LIMIT,
+    CaptureId, ChartHistory, DEFAULT_LIMIT, History, HistoryQuery, HistoryStore, Interval,
+    MAX_LIMIT,
 };
 pub use operations::{
     AnalysisQuery, Applied, ChartEdit, Command, Destination, Frequency, Peak, Proposal, Report,
@@ -44,13 +44,12 @@ pub use parameters::{
     ParameterResult, ParameterValue,
 };
 #[cfg(feature = "ipc")]
-pub use server::{Request, Server};
+pub use relay::{MAX_CARRIED, relay};
+pub use server::{Carrier, Request, Server};
 
+use protocol::{MAX_REPLY, Message, Reply, VERSION, invalid, version};
 #[cfg(feature = "ipc")]
-use protocol::{
-    MAX_REPLY, MAX_REQUEST, Message, Reply, TIMEOUT, VERSION, internal, invalid, read_line,
-    timeout, version,
-};
+use protocol::{MAX_REQUEST, TIMEOUT, internal, read_line, timeout};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -257,10 +256,13 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-#[cfg(feature = "ipc")]
 fn unavailable() -> Error {
     Error::new(
         Code::ShareUnavailable,
         "Share unavailable. List shared tabs again.",
     )
 }
+
+/// Every test that lists the desktops of this user finds the others' too.
+#[cfg(all(test, feature = "ipc"))]
+static LISTENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

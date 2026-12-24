@@ -1,6 +1,6 @@
 use super::Plan;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -48,12 +48,14 @@ impl Variable {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn presets(dir: &Path) -> Result<BTreeMap<String, Preset>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct File {
         presets: BTreeMap<String, Preset>,
     }
+    use std::io::Read;
     let path = dir.join("verlet-build.toml");
     let mut text = String::new();
     std::fs::File::open(&path)

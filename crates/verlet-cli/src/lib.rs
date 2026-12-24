@@ -228,8 +228,11 @@ enum Command {
     #[command(hide = true)]
     Host {
         /// Exchange frames on stdin and stdout until stdin closes
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "build")]
         stdio: bool,
+        /// Run the build job on stdin. Closing stdin cancels it
+        #[arg(long, conflicts_with = "stdio")]
+        build: bool,
     },
     /// Check the current value and replace a declared parameter
     Write {
@@ -910,6 +913,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         } => service::daemon(*idle_ms, *fake_probes),
         #[cfg(not(any(feature = "mock", test)))]
         Command::Daemon { idle_ms } => service::daemon(*idle_ms, false),
+        Command::Host { build: true, .. } => host::build().map_err(CliError::Io),
         Command::Host { .. } => host::run().map_err(CliError::Io),
         Command::Capabilities {
             session: Some(id), ..

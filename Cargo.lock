@@ -5465,6 +5465,8 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2",
+ "shlex",
+ "tempfile",
  "toml",
  "verlet-can",
  "verlet-firmware",
@@ -5603,6 +5605,7 @@ dependencies = [
  "toml",
  "uuid",
  "verlet-core",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 

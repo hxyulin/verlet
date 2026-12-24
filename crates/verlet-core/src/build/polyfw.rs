@@ -1,5 +1,7 @@
 //! Use PolyFW's versioned report. Never infer paths from Cargo conventions.
-use super::{Capture, Output, Plan, command, run};
+#[cfg(not(target_family = "wasm"))]
+use super::{Capture, command, run};
+use super::{Output, Plan};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -11,6 +13,7 @@ use std::{
 
 // PolyFW 0.6 can return only the OS error when it cannot spawn cargo metadata.
 // Check the failed command's PATH without running a second tool.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn explain_missing_cargo(cmd: &Command, diagnostics: &mut String) {
     let Some((_, Some(path))) = cmd.get_envs().find(|(key, _)| *key == "PATH") else {
         return;
@@ -53,6 +56,7 @@ pub struct Image {
 }
 
 impl Polyfw {
+    #[cfg(not(target_family = "wasm"))]
     pub fn discover(dir: &Path, cancel: &AtomicBool) -> Result<Self, String> {
         if !dir.join("polyfw.toml").is_file() {
             return Err(format!("No polyfw.toml in {}", dir.display()));
@@ -69,6 +73,7 @@ impl Polyfw {
         Self::parse(&json).map_err(|e| format!("{e}\n{log}"))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn parse(json: &[u8]) -> Result<Self, String> {
         let project: Self = serde_json::from_slice(json)
             .map_err(|e| format!("Invalid plfw info --json=2 report: {e}"))?;
@@ -98,7 +103,9 @@ impl Polyfw {
                 )
             })?
             .path;
-        if !path.is_absolute() || firmware.starts_with('-') || profile.starts_with('-') {
+        // Paths of a browser build have no prefix, so none counts as absolute there.
+        let absolute = path.is_absolute() || (cfg!(target_family = "wasm") && path.has_root());
+        if !absolute || firmware.starts_with('-') || profile.starts_with('-') {
             return Err("Invalid firmware, profile or output path from plfw info".into());
         }
         Ok(Plan {

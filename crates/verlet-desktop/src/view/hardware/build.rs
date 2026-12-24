@@ -1,6 +1,6 @@
 use super::*;
-use crate::hardware::build::{Form, Recipe};
-use verlet_core::build::Builder;
+use crate::{hardware::build::Form, shell};
+use verlet_core::build::{Builder, Recipe};
 
 impl Setup {
     pub(super) fn build_buttons(&self, cx: Ui<'_, '_>) -> Element {
@@ -12,6 +12,9 @@ impl Setup {
                     .key("reload-elf")
                     .on_click(cx.listener(move |app, _, cx| app.load_elf(path.clone(), cx))),
             );
+        }
+        if !shell::builds() {
+            return buttons;
         }
         buttons.child(
             quiet("Build…")

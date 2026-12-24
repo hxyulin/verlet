@@ -1,8 +1,4 @@
 //! Probe selection, offline ELF browsing and RAM preflight.
-#[cfg(feature = "native")]
-mod build;
-#[cfg(not(feature = "native"))]
-#[path = "../portable/build_view.rs"]
 mod build;
 mod tools;
 use super::{
@@ -14,6 +10,7 @@ use rxui::{
     ChoiceEvent, Element, IntoElement, Key, Overlay, TextChangeEvent, TextOverflow, button, choice,
     column, modal, select_keyed, text_input,
 };
+pub(super) use tools::report_text;
 use verlet_core::{
     MemoryType,
     probe::{AttachMode, SwdSpeed},

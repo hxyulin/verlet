@@ -11,7 +11,7 @@ exclude = ["/build.rs"]
 description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]
-firmware-build = ["elf", "dep:command-group", "dep:toml"]
+firmware-build = ["elf", "dep:command-group", "dep:shlex", "dep:tempfile", "dep:toml"]
 # The demo targets and mock targets from a TOML profile.
 mock = ["dep:serde", "dep:toml"]
 console = ["dep:defmt-decoder"]
@@ -27,6 +27,7 @@ probe-rs-batch = ["probe-rs"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 command-group = { version = "5", optional = true }
+tempfile = { workspace = true, optional = true }
 
 [dependencies]
 web-time.workspace = true
@@ -43,6 +44,7 @@ addr2line = { version = "0.27", optional = true, default-features = false, featu
 rustc-demangle = { version = "0.1", optional = true }
 cpp_demangle = { version = "0.6", optional = true }
 sha2 = { version = "0.10", optional = true }
+shlex = { version = "2", optional = true }
 # No default features: port enumeration would need libudev on Linux.
 serialport = { version = "4.10", optional = true, default-features = false }
 

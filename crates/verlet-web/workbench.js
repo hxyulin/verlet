@@ -136,6 +136,7 @@ function save(path, data) {
 
 const host = {
   serial,
+  editor: false,
 
   async connect(receive, closed) {
     if (code) return gateway(receive, closed);

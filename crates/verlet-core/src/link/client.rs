@@ -25,20 +25,25 @@ const BUSY_WAIT: Duration = Duration::from_millis(10);
 const GAP_REASON: &str = "missing samples, time marks first received sample after loss";
 const CUTOVER_REASON: &str = "missing samples, time marks the subscription change after loss";
 
-/// One byte stream to a device, owned by one driver.
-pub trait Pipe: Send {
+/// One byte stream to a device, owned by one driver. An implementation may
+/// write its methods as `async fn`, and block in them if its host can.
+pub trait Pipe {
     /// Sends every byte.
     ///
     /// # Errors
     /// Any error ends the attachment.
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+    fn write(&mut self, bytes: &[u8]) -> impl Future<Output = std::io::Result<()>>;
 
     /// Waits up to `wait` for bytes and returns how many it stored. Zero
     /// means none arrived in time.
     ///
     /// # Errors
     /// Any error ends the attachment.
-    fn read(&mut self, buffer: &mut [u8], wait: Duration) -> std::io::Result<usize>;
+    fn read(
+        &mut self,
+        buffer: &mut [u8],
+        wait: Duration,
+    ) -> impl Future<Output = std::io::Result<usize>>;
 
     /// Monotonic host time. The driver measures timeouts and the lease with it.
     fn elapsed(&self) -> Duration;
@@ -293,6 +298,9 @@ pub fn fresh_lease() -> u32 {
 
 /// The driver of one link: it frames, matches tags, keeps the lease and
 /// packs watches into the device's sets. It reconnects nothing by itself.
+///
+/// Await each call to its end. A request that is dropped halfway can leave the
+/// stream layout unknown, so end the attachment then.
 pub struct Client<P> {
     pipe: P,
     /// Received bytes not yet decoded.
@@ -328,7 +336,7 @@ impl<P: Pipe> Client<P> {
     /// # Errors
     /// [`LinkError::Refused`] with busy while another host holds a lease,
     /// which the device drops three seconds after its last renewal.
-    pub fn attach(pipe: P, lease: u32) -> Result<Self, LinkError> {
+    pub async fn attach(pipe: P, lease: u32) -> Result<Self, LinkError> {
         if lease == 0 {
             return Err(LinkError::Protocol("a lease ID is not zero"));
         }
@@ -367,18 +375,18 @@ impl<P: Pipe> Client<P> {
             trace_time_us: 0,
             trace_refused: None,
         };
-        let info = client.request(wire::HELLO, &[wire::VERSION])?;
+        let info = client.request(wire::HELLO, &[wire::VERSION]).await?;
         client.info = parse_info(&info).ok_or(LinkError::Protocol("malformed hello reply"))?;
         client.sets = (0..client.info.sets).map(|_| None).collect();
-        client.describe()?;
+        client.describe().await?;
         Ok(client)
     }
 
-    fn describe(&mut self) -> Result<(), LinkError> {
+    async fn describe(&mut self) -> Result<(), LinkError> {
         let mut hash = wire::FNV_OFFSET;
         while self.entries.len() < usize::from(self.info.entries) {
             let first = self.entries.len() as u16;
-            let page = self.request(wire::DESCRIBE, &first.to_le_bytes())?;
+            let page = self.request(wire::DESCRIBE, &first.to_le_bytes()).await?;
             let mut page = Reader(&page);
             let (Some(echo), Some(count)) = (page.u16(), page.u8()) else {
                 return Err(self.close(LinkError::Protocol("malformed catalog page")));
@@ -449,10 +457,10 @@ impl<P: Pipe> Client<P> {
 
     /// Receives for up to `wait` and handles whole frames, up to the reply
     /// a request waits for.
-    fn pump(&mut self, wait: Duration) -> Result<(), LinkError> {
+    async fn pump(&mut self, wait: Duration) -> Result<(), LinkError> {
         if self.input.is_empty() {
             let mut buffer = [0; 512];
-            let count = match self.pipe.read(&mut buffer, wait) {
+            let count = match self.pipe.read(&mut buffer, wait).await {
                 Ok(count) => count.min(buffer.len()),
                 Err(error) => return Err(self.close(LinkError::Io(error.to_string()))),
             };
@@ -550,7 +558,7 @@ impl<P: Pipe> Client<P> {
     }
 
     /// Sends one request and waits for its reply, handling samples meanwhile.
-    fn request(&mut self, kind: u8, body: &[u8]) -> Result<Vec<u8>, LinkError> {
+    async fn request(&mut self, kind: u8, body: &[u8]) -> Result<Vec<u8>, LinkError> {
         self.check_open()?;
         if kind != wire::HELLO
             && wire::REQUEST_HEADER + body.len() > usize::from(self.info.max_message)
@@ -579,14 +587,14 @@ impl<P: Pipe> Client<P> {
                 return Err(LinkError::Refused(status::TOO_LARGE));
             };
             let sent = self.pipe.elapsed();
-            if let Err(error) = self.pipe.write(&encoded[..len]) {
+            if let Err(error) = self.pipe.write(&encoded[..len]).await {
                 return Err(self.close(LinkError::Io(error.to_string())));
             }
             self.awaiting = Some((kind | wire::REPLY, self.tag));
             while let Some(left) = REPLY_TIMEOUT.checked_sub(self.pipe.elapsed() - sent)
                 && !left.is_zero()
             {
-                if let Err(error) = self.pump(left) {
+                if let Err(error) = self.pump(left).await {
                     self.awaiting = None;
                     return Err(error);
                 }
@@ -622,7 +630,7 @@ impl<P: Pipe> Client<P> {
     /// # Errors
     /// [`LinkError::Refused`] for a handle the link does not serve or a
     /// reply over the message limit. A fatal error ends the attachment.
-    pub fn read(&mut self, handles: &[u16]) -> Result<(u64, Vec<Value>), LinkError> {
+    pub async fn read(&mut self, handles: &[u16]) -> Result<(u64, Vec<Value>), LinkError> {
         self.check_open()?;
         let Ok(count) = u8::try_from(handles.len()) else {
             return Err(LinkError::Refused(status::TOO_LARGE));
@@ -632,7 +640,7 @@ impl<P: Pipe> Client<P> {
         }
         let mut body = vec![count];
         body.extend(handles.iter().flat_map(|handle| handle.to_le_bytes()));
-        let reply = self.request(wire::READ, &body)?;
+        let reply = self.request(wire::READ, &body).await?;
         let mut reply = Reader(&reply);
         let values = reply.u64().and_then(|time_us| {
             let values = handles.iter().map(|&handle| {
@@ -668,7 +676,7 @@ impl<P: Pipe> Client<P> {
     /// [`LinkError::Refused`] with unknown or not exposed, on every call,
     /// for a device without a profiler on this link. A fatal error ends
     /// the attachment.
-    pub fn drain_trace(&mut self, limit: u16) -> Result<Vec<TraceRecord>, LinkError> {
+    pub async fn drain_trace(&mut self, limit: u16) -> Result<Vec<TraceRecord>, LinkError> {
         self.check_open()?;
         if let Some(code) = self.trace_refused {
             return Err(LinkError::Refused(code));
@@ -680,7 +688,7 @@ impl<P: Pipe> Client<P> {
                 records.push(record);
                 continue;
             }
-            match self.fetch_trace(limit - records.len()) {
+            match self.fetch_trace(limit - records.len()).await {
                 Ok(0) => break,
                 Ok(_) => {}
                 // The records already taken left the device for good.
@@ -699,10 +707,10 @@ impl<P: Pipe> Client<P> {
 
     /// One trace request for up to `want` records. Returns how many
     /// records it queued, a loss marker included.
-    fn fetch_trace(&mut self, want: usize) -> Result<usize, LinkError> {
+    async fn fetch_trace(&mut self, want: usize) -> Result<usize, LinkError> {
         let want = want.min(usize::from(u8::MAX)) as u8;
         let flags = u8::from(self.trace_rewind) * wire::TRACE_REWIND;
-        let reply = match self.request(wire::TRACE, &[flags, want]) {
+        let reply = match self.request(wire::TRACE, &[flags, want]).await {
             Ok(reply) => reply,
             Err(LinkError::Refused(code @ (status::UNKNOWN | status::NOT_EXPOSED))) => {
                 self.trace_refused = Some(code);
@@ -773,7 +781,7 @@ impl<P: Pipe> Client<P> {
     /// [`LinkError::Refused`] if the device has no free set, the set would
     /// exceed the message limit or the link budget, or the handle is not
     /// served. The watches already running are unchanged then.
-    pub fn watch(
+    pub async fn watch(
         &mut self,
         handle: u16,
         period: u16,
@@ -803,7 +811,7 @@ impl<P: Pipe> Client<P> {
             .map_or(Vec::new(), |set| set.layout.clone());
         if !layout.contains(&handle) {
             layout.push(handle);
-            self.arrange(slot, period, layout)?;
+            self.arrange(slot, period, layout).await?;
         }
         let id = MemberId(self.next_member);
         self.next_member += 1;
@@ -817,7 +825,7 @@ impl<P: Pipe> Client<P> {
     ///
     /// # Errors
     /// A fatal error ends the attachment. An unknown ID does nothing.
-    pub fn unwatch(&mut self, id: MemberId) -> Result<(), LinkError> {
+    pub async fn unwatch(&mut self, id: MemberId) -> Result<(), LinkError> {
         self.check_open()?;
         let found = self.sets.iter().enumerate().find_map(|(slot, set)| {
             let at = set
@@ -842,7 +850,7 @@ impl<P: Pipe> Client<P> {
             .copied()
             .filter(|&h| h != handle)
             .collect();
-        self.arrange(slot, period, layout)
+        self.arrange(slot, period, layout).await
     }
 
     /// Ends every stream on the device and forgets its watches. No sink
@@ -850,7 +858,7 @@ impl<P: Pipe> Client<P> {
     ///
     /// # Errors
     /// A fatal error ends the attachment.
-    pub fn release(&mut self) -> Result<(), LinkError> {
+    pub async fn release(&mut self) -> Result<(), LinkError> {
         self.check_open()?;
         for slot in 0..self.sets.len() {
             let Some(set) = self.sets[slot].as_mut() else {
@@ -858,25 +866,29 @@ impl<P: Pipe> Client<P> {
             };
             set.members.clear();
             let period = set.period;
-            self.arrange(slot, period, Vec::new())?;
+            self.arrange(slot, period, Vec::new()).await?;
         }
         Ok(())
     }
 
     /// Replaces the layout of one device set and settles the stream it ends.
-    fn arrange(&mut self, slot: usize, period: u16, layout: Vec<u16>) -> Result<(), LinkError> {
-        let request = |client: &mut Self| {
-            if layout.is_empty() {
-                let stream = client.sets[slot].as_ref().map_or(0, |set| set.stream);
-                return client.request(wire::UNSUBSCRIBE, &stream.to_le_bytes());
-            }
+    async fn arrange(
+        &mut self,
+        slot: usize,
+        period: u16,
+        layout: Vec<u16>,
+    ) -> Result<(), LinkError> {
+        let (kind, body) = if layout.is_empty() {
+            let stream = self.sets[slot].as_ref().map_or(0, |set| set.stream);
+            (wire::UNSUBSCRIBE, stream.to_le_bytes().to_vec())
+        } else {
             let mut body = vec![slot as u8];
             body.extend(period.to_le_bytes());
             body.push(layout.len() as u8);
             body.extend(layout.iter().flat_map(|handle| handle.to_le_bytes()));
-            client.request(wire::SUBSCRIBE, &body)
+            (wire::SUBSCRIBE, body)
         };
-        let mut reply = request(self);
+        let mut reply = self.request(kind, &body).await;
         for _ in 0..BUSY_RETRIES {
             if reply != Err(LinkError::Refused(status::BUSY)) {
                 break;
@@ -885,9 +897,9 @@ impl<P: Pipe> Client<P> {
             while let Some(left) = until.checked_sub(self.pipe.elapsed())
                 && !left.is_zero()
             {
-                self.pump(left)?;
+                self.pump(left).await?;
             }
-            reply = request(self);
+            reply = self.request(kind, &body).await;
         }
         let reply = reply?;
         let mut reply = Reader(&reply);
@@ -947,7 +959,7 @@ impl<P: Pipe> Client<P> {
     /// # Errors
     /// A fatal error ends the attachment and every watch: a pipe failure, a
     /// device that reset or dropped the lease, or a protocol violation.
-    pub fn service(&mut self, wait: Duration) -> Result<(), LinkError> {
+    pub async fn service(&mut self, wait: Duration) -> Result<(), LinkError> {
         self.check_open()?;
         let now = self.pipe.elapsed();
         if now - self.renewed >= LEASE {
@@ -955,10 +967,10 @@ impl<P: Pipe> Client<P> {
         }
         let since = now - self.last_ping;
         if since < PING_INTERVAL {
-            return self.pump(wait.min(PING_INTERVAL - since));
+            return self.pump(wait.min(PING_INTERVAL - since)).await;
         }
         self.last_ping = now;
-        match self.request(wire::PING, &[]) {
+        match self.request(wire::PING, &[]).await {
             Ok(reply) => {
                 let mut reply = Reader(&reply);
                 let (Some(time), Some(errors), Some(count)) =

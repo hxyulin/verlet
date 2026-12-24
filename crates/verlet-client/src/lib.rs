@@ -9,8 +9,6 @@
 //! Each call has an `_async` form. The form without the suffix waits on the
 //! calling thread, so it is absent from wasm32 builds.
 
-#[cfg(not(target_family = "wasm"))]
-mod call;
 mod client;
 /// Conversions between core types and session messages, for both ends.
 pub mod convert;
@@ -20,8 +18,6 @@ mod session;
 
 use std::{fmt, str::FromStr};
 
-#[cfg(not(target_family = "wasm"))]
-pub use call::wait;
 #[cfg(feature = "board")]
 pub use client::board::LiveBoard;
 pub use client::operations::{ParameterSnapshot, Trace, WriteJournal, WritePermit};
@@ -33,6 +29,8 @@ pub use error::Error;
 pub use outcome::{CheckedWrite, JournalEntry, RecordingJob, RecordingState};
 pub use session::{Attach, Attached, Observations, SessionStatus, SessionSummary, Swd};
 pub use uuid::Uuid;
+#[cfg(not(target_family = "wasm"))]
+pub use verlet_core::wait;
 
 /// Who can list and open an attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

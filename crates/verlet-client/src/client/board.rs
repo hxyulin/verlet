@@ -2,8 +2,6 @@
 //! `verlet_core::probe::live::LiveBoard`.
 use super::operations::Resource;
 use super::{Error, Inner, Release, Session, mpsc, pb, reply, request};
-#[cfg(not(target_family = "wasm"))]
-use crate::call::wait;
 use crate::convert::{IMAGE_PART, action_name};
 use std::future::{Future as _, poll_fn};
 use std::ops::Range;
@@ -18,6 +16,8 @@ use verlet_core::probe::board::{
 use verlet_core::probe::inspection::{
     CoreSnapshot, DebugImage, Halt, MAX_STACK_BYTES, RegisterWidth, StackWindow,
 };
+#[cfg(not(target_family = "wasm"))]
+use verlet_core::wait;
 use verlet_wire as wire;
 
 /// Progress messages that wait for the caller. Later ones replace nothing and

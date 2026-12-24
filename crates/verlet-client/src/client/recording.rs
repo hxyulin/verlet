@@ -6,9 +6,9 @@ use verlet_wire as wire;
 
 use super::Session;
 use super::{pb, reply, request};
-#[cfg(not(target_family = "wasm"))]
-use crate::call::wait;
 use crate::{Error, RecordingJob, Uuid};
+#[cfg(not(target_family = "wasm"))]
+use verlet_core::wait;
 
 impl Session {
     /// Start an MCAP writer on the daemon host. An existing file is never

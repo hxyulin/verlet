@@ -120,6 +120,10 @@ mod subscription;
 mod target;
 pub mod tree;
 mod value;
+#[cfg(not(target_family = "wasm"))]
+mod wait;
+#[cfg(not(target_family = "wasm"))]
+pub use wait::wait;
 
 pub use binding::{Acquisition, Binding, ClockSource, SubscriptionSpec, WatchOptions};
 pub use capability::{

@@ -1,4 +1,4 @@
-//! One implementation of each call. Blocking callers wait on the future.
+//! Blocking calls over the one asynchronous implementation.
 
 use std::future::Future;
 use std::pin::pin;
@@ -15,7 +15,7 @@ impl Wake for Unpark {
 }
 
 /// Runs a call to its end on this thread. A browser has no thread to park, so
-/// code for wasm32 awaits the `_async` form.
+/// code for wasm32 awaits the call.
 pub fn wait<T>(call: impl Future<Output = T>) -> T {
     let mut call = pin!(call);
     let waker = Waker::from(Arc::new(Unpark(thread::current())));

@@ -1,10 +1,10 @@
 //! Typed calls over an open catalog. All mutations are sent at most once.
 use super::{Client, Error, Inner, Release, Session, pb, reply, request};
-#[cfg(not(target_family = "wasm"))]
-use crate::call::wait;
 use crate::convert::signature;
 use crate::{CheckedWrite, JournalEntry};
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use verlet_core::wait;
 use verlet_core::{CapabilityId, Descriptor, Operation, Value, probe::FirmwareIdentity};
 use verlet_wire as wire;
 use web_time::{Duration, Instant};

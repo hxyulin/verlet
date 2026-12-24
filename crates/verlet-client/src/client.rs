@@ -20,11 +20,11 @@ use verlet_wire::session::{
 };
 use web_time::{Duration, Instant};
 
-#[cfg(not(target_family = "wasm"))]
-use crate::call::wait;
 use crate::{
     Access, Attach, Attached, Error, SessionId, SessionStatus, SessionSummary, Token, Uuid, convert,
 };
+#[cfg(not(target_family = "wasm"))]
+use verlet_core::wait;
 
 #[cfg(feature = "board")]
 pub(crate) mod board;

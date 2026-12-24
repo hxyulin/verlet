@@ -28,7 +28,7 @@ impl Runtime {
     /// hold. No session is published on failure.
     pub fn attach_link<P, O>(&self, target: Target, mut open: O) -> Result<SessionId, RuntimeError>
     where
-        P: Pipe + 'static,
+        P: Pipe + Send + 'static,
         O: FnMut() -> Result<P, RuntimeError> + Send + 'static,
     {
         self.start_worker(move |cancelled| {

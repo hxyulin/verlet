@@ -5,6 +5,8 @@
 //! reads the typed catalog from the board and returns a [`Session`] source
 //! whose reads and watches carry target time.
 //!
+//! A host that cannot block, such as a browser, uses [`Driven`] instead.
+//!
 //! The driver owns one [`Pipe`]. With the `serial` feature, [`serial::open`]
 //! makes one from a host serial port. There is no USB or RTT pipe yet. The
 //! owner of an [`Attached`] link calls [`Attached::service`] in a loop, or
@@ -22,8 +24,12 @@
 //! [`Session`]: crate::Session
 //! [`Runtime::attach_link`]: crate::Runtime::attach_link
 
+#[cfg(not(target_family = "wasm"))]
+mod attached;
 mod client;
+mod driven;
 mod port;
+#[cfg(not(target_family = "wasm"))]
 mod runtime;
 #[cfg(feature = "serial")]
 pub mod serial;
@@ -34,9 +40,12 @@ pub mod serial {
 }
 mod session;
 
+#[cfg(not(target_family = "wasm"))]
+pub use attached::{Attached, attach};
 pub use client::{
     Client, Diagnostics, Entry, Info, LinkError, MemberId, Pipe, Sink, TRACE_BATCH, TraceRecord,
     fresh_lease,
 };
+pub use driven::Driven;
 pub(crate) use session::Report;
-pub use session::{Attached, Status, attach};
+pub use session::Status;

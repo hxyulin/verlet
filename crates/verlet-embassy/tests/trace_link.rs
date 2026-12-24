@@ -75,14 +75,14 @@ impl Board {
 struct Cable(Arc<Mutex<Board>>);
 
 impl Pipe for Cable {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+    async fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let mut board = self.0.lock().unwrap();
         let now = board.target_us;
         board.port.receive(bytes, now);
         Ok(())
     }
 
-    fn read(&mut self, buffer: &mut [u8], wait: Duration) -> std::io::Result<usize> {
+    async fn read(&mut self, buffer: &mut [u8], wait: Duration) -> std::io::Result<usize> {
         let mut board = self.0.lock().unwrap();
         let mut waited = Duration::ZERO;
         loop {

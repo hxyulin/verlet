@@ -6,11 +6,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::time::Duration;
 
-use verlet_core::link::{self, Attached, LinkError, Pipe};
+use verlet_core::link::{self, Attached, Driven, LinkError, Pipe};
 use verlet_core::{
     Acquisition, CapabilityId, ClockSource, Connection, Descriptor, Device, Error, Interface,
     Limits, Operation, Role, ScalarType, Session, Signature, Source, SourceError, Target,
-    Transport, Value, Watch, WatchEvent,
+    Transport, Value, Watch, WatchEvent, wait,
 };
 use verlet_firmware::runtime::{Config, FramedPort, Runtime, Sampler, frame, wire};
 use verlet_firmware::swd::{BootControl, BootMailbox, Identity};
@@ -148,7 +148,7 @@ impl Board {
 struct Cable(Arc<Mutex<Board>>);
 
 impl Pipe for Cable {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+    async fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let mut board = self.0.lock().unwrap();
         let board = &mut *board;
         if board.unplugged {
@@ -163,7 +163,7 @@ impl Pipe for Cable {
         Ok(())
     }
 
-    fn read(&mut self, buffer: &mut [u8], wait: Duration) -> std::io::Result<usize> {
+    async fn read(&mut self, buffer: &mut [u8], wait: Duration) -> std::io::Result<usize> {
         let mut board = self.0.lock().unwrap();
         let mut waited = Duration::ZERO;
         loop {
@@ -927,13 +927,13 @@ fn a_board_reset_ends_every_watch_once_and_a_new_session_starts_clean() {
 fn an_oversize_request_never_reaches_the_device_or_closes_the_link() {
     let bench = Bench::new();
     bench.alone(3500);
-    let mut client = link::Client::attach(Cable(Arc::clone(&bench.board)), 123).unwrap();
+    let mut client = wait(link::Client::attach(Cable(Arc::clone(&bench.board)), 123)).unwrap();
     let handle = client.entries().iter().position(|e| e.read).unwrap() as u16;
-    let error = client.read(&[handle; 255]).unwrap_err();
+    let error = wait(client.read(&[handle; 255])).unwrap_err();
     assert_eq!(error, LinkError::Refused(wire::status::TOO_LARGE));
     assert!(!error.is_fatal());
     assert_eq!(bench.count(wire::READ), 0);
-    assert!(client.read(&[handle]).is_ok());
+    assert!(wait(client.read(&[handle])).is_ok());
 }
 
 #[test]
@@ -968,6 +968,73 @@ fn an_unplugged_cable_ends_the_session() {
         bench.session.watch(&id("loop.ticks"), 100).unwrap_err(),
         Error::Source(SourceError::Disconnected)
     );
+}
+
+#[test]
+fn one_task_reads_and_watches_without_a_second_thread() {
+    let (_serial, board) = plugged();
+    let cable = Cable(Arc::clone(&board));
+    let mut link = wait(Driven::attach(cable, 7, target())).unwrap();
+    assert!(link.session().capabilities().count() > 1);
+
+    let names = ["loop.ticks", "motor.kp", "loop.ticks"].map(id);
+    let readings = wait(link.read(&names)).unwrap();
+    assert_eq!(readings.len(), 3);
+    assert_eq!(readings[0].value, readings[2].value);
+    assert!(readings.iter().all(|r| r.time_us == readings[0].time_us));
+    assert_eq!(readings[0].clock, ClockSource::Target);
+    // A value answers one request only.
+    assert!(link.session().read(&id("motor.kp")).is_err());
+    assert!(wait(link.read(&[id("motor.hidden")])).is_err());
+
+    let mut tap = Tap {
+        watch: link.session().watch(&id("loop.ticks"), 100).unwrap(),
+        events: Vec::new(),
+        error: None,
+    };
+    let turn = |link: &mut Driven<Cable>| wait(link.service(TICK * 5));
+    let end = board.lock().unwrap().host + TICK * 100;
+    while board.lock().unwrap().host < end {
+        turn(&mut link).unwrap();
+        tap.drain();
+    }
+    assert!(tap.samples().len() >= 9);
+    tap.assert_contiguous();
+    tap.assert_ticks_match_times();
+
+    let count = |kind| {
+        let board = board.lock().unwrap();
+        board.requests.iter().filter(|&&k| k == kind).count()
+    };
+    assert_eq!(count(wire::UNSUBSCRIBE), 0);
+    drop(tap);
+    turn(&mut link).unwrap();
+    assert_eq!(count(wire::UNSUBSCRIBE), 1);
+
+    // This board has no profiler.
+    assert_eq!(
+        wait(link.drain_trace(8)).unwrap_err(),
+        Error::TraceUnsupported
+    );
+}
+
+#[test]
+fn a_task_driven_link_ends_its_watches_with_the_cable() {
+    let (_serial, board) = plugged();
+    let cable = Cable(Arc::clone(&board));
+    let mut link = wait(Driven::attach(cable, 7, target())).unwrap();
+    let mut tap = Tap {
+        watch: link.session().watch(&id("loop.ticks"), 100).unwrap(),
+        events: Vec::new(),
+        error: None,
+    };
+    wait(link.service(TICK * 30)).unwrap();
+    board.lock().unwrap().unplugged = true;
+    let error = wait(link.service(TICK * 30)).unwrap_err();
+    assert_eq!(error, LinkError::Io("unplugged".into()));
+    tap.drain();
+    assert!(tap.error.is_some());
+    assert!(link.session().watch(&id("loop.ticks"), 100).is_err());
 }
 
 /// Polls until `done`, for a worker that finishes on its own thread.

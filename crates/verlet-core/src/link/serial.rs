@@ -229,12 +229,12 @@ impl SerialPort {
 }
 
 impl Pipe for SerialPort {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+    async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.wait(WRITE_TIMEOUT)?;
         self.port.write_all(bytes)
     }
 
-    fn read(&mut self, buffer: &mut [u8], wait: Duration) -> io::Result<usize> {
+    async fn read(&mut self, buffer: &mut [u8], wait: Duration) -> io::Result<usize> {
         self.wait(wait)?;
         match self.port.read(buffer) {
             // A readable port with nothing to read has lost its device.
@@ -302,7 +302,7 @@ impl Runtime {
                 let mut buffer = [0; SERIAL_CHUNK_BYTES];
                 while owner.session.shared.check_open().is_ok() {
                     // Bound the time until detach can close an idle port.
-                    match port.read(&mut buffer, Duration::from_millis(10)) {
+                    match crate::wait(port.read(&mut buffer, Duration::from_millis(10))) {
                         Ok(0) => continue,
                         Ok(n) => console
                             .history

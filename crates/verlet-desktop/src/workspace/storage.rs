@@ -1,18 +1,12 @@
 use super::*;
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Component,
-};
-use tempfile::NamedTempFile;
+use crate::disk;
+use std::{io::Read, path::Component};
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 
 pub(crate) fn read(path: &Path) -> Result<String, String> {
     let mut text = String::new();
-    let mut file = fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(LIMIT + 1);
+    let mut file = disk::open(path).map_err(|e| e.to_string())?.take(LIMIT + 1);
     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
         return Err("Document exceeds 2 MiB".into());
@@ -27,8 +21,8 @@ fn directory(path: &Path) -> &Path {
 }
 
 pub(crate) fn relative_hint(document: &Path, recording: &Path) -> Option<String> {
-    let root = directory(document).canonicalize().ok()?;
-    let file = recording.canonicalize().ok()?;
+    let root = disk::canonicalize(directory(document)).ok()?;
+    let file = disk::canonicalize(recording).ok()?;
     Some(
         file.strip_prefix(root)
             .ok()?
@@ -67,9 +61,9 @@ pub(crate) fn resolve(document: &Path, hint: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let root = directory(document).canonicalize().ok()?;
-    let path = root.join(hint).canonicalize().ok()?;
-    (path.starts_with(root) && path.is_file()).then_some(path)
+    let root = disk::canonicalize(directory(document)).ok()?;
+    let path = disk::canonicalize(root.join(hint)).ok()?;
+    (path.starts_with(root) && disk::is_file(&path)).then_some(path)
 }
 
 impl Snapshot {
@@ -122,19 +116,17 @@ pub(crate) fn replace(path: &Path, text: &str, opened: &str, kind: &str) -> Resu
 }
 
 fn write(path: &Path, text: &str, previous: Option<(&str, &str)>) -> Result<(), String> {
-    let mut temp = NamedTempFile::new_in(directory(path)).map_err(|e| e.to_string())?;
-    temp.write_all(text.as_bytes())
-        .and_then(|_| temp.flush())
-        .and_then(|_| temp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    let staged = disk::stage(directory(path), text.as_bytes()).map_err(|e| e.to_string())?;
+    staged.sync().map_err(|e| e.to_string())?;
     if let Some((opened, kind)) = previous {
         if read(path).as_deref() != Ok(opened) {
             return Err(format!("{kind} changed on disk. Reload it or save a copy."));
         }
-        temp.persist(path).map_err(|e| e.error.to_string())?;
+        staged.replace(path).map_err(|e| e.to_string())?;
     } else {
-        temp.persist_noclobber(path)
-            .map_err(|e| format!("Choose a new file name. {}", e.error))?;
+        staged
+            .create(path)
+            .map_err(|e| format!("Choose a new file name. {e}"))?;
     }
     Ok(())
 }

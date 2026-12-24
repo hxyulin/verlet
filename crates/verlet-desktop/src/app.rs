@@ -91,21 +91,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .woken(move |cx| {
             if let Some(entity) = target.borrow().as_ref() {
-                entity.update(cx, |desk, cx| {
-                    if desk.pump.pending() {
-                        desk.refresh();
-                    }
-                    desk.follow_links(cx);
-                    desk.inspect_requests();
-                    desk.sync_parameters();
-                    desk.sync_tasks();
-                    desk.sync_console();
-                    for tab in &mut desk.tabs {
-                        tab.can.sync(tab.connected);
-                    }
-                    #[cfg(any(feature = "mock", test))]
-                    desk.refresh_guide(cx);
-                });
+                entity.update(cx, |desk, cx| desk.woken(cx));
             }
         })
         .run(|cx| {

@@ -1,6 +1,7 @@
 //! Offline signal selection and the lifetime of desktop hardware sessions.
+use crate::shell::{self, FileDialog};
 use crate::{Desk, Session, SessionId, Tab, Workspace, model};
-use rxui::{Context, FileDialog, Task};
+use rxui::{Context, Task};
 mod declaration;
 pub use declaration::{Declaration, Memory};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
@@ -103,7 +104,10 @@ impl Image {
     }
 
     pub fn indexed(path: PathBuf) -> Result<Self, String> {
-        let bytes = verlet_core::elf::read_image(&path).map_err(|e| e.to_string())?;
+        let bytes = crate::disk::open(&path)
+            .map_err(verlet_core::elf::Error::Io)
+            .and_then(verlet_core::elf::read_image_from)
+            .map_err(|e| e.to_string())?;
         Self::snapshot(path, &bytes)
     }
 
@@ -189,7 +193,7 @@ pub struct Setup {
     pub rate: String,
     pub busy: Option<Task>,
     pub error: Option<String>,
-    pub picker: Option<rxui::DialogTask>,
+    pub picker: Option<shell::DialogTask>,
 }
 
 impl Default for Setup {
@@ -1026,7 +1030,7 @@ impl Desk {
 
     pub fn choose_elf(&mut self, cx: &mut Context<'_, Self>) {
         let dialog = FileDialog::new().title("Open firmware ELF");
-        let task = cx.pick_file(dialog, |app, result, cx| {
+        let task = shell::pick_file(cx, dialog, |app, result, cx| {
             let Some(setup) = &mut app.setup else { return };
             setup.picker = None;
             match result {

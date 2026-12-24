@@ -36,17 +36,21 @@ mod reference;
 mod rig;
 mod scope;
 mod session;
+mod shell;
 pub mod trials;
 mod updates;
 use session::{Session, SessionId};
 mod can;
 mod console;
+mod disk;
 mod files;
 mod sharing;
 mod states;
 mod tasks;
 mod trigger;
 mod view;
+#[cfg(target_family = "wasm")]
+pub mod web;
 mod workspace;
 
 #[cfg(feature = "native")]
@@ -459,6 +463,24 @@ impl Desk {
         })
     }
 
+    /// Take what the workers have published since the last call.
+    fn woken(&mut self, cx: &mut Context<'_, Self>) {
+        if self.pump.pending() {
+            self.refresh();
+        }
+        self.follow_links(cx);
+        #[cfg(feature = "native")]
+        self.inspect_requests();
+        self.sync_parameters();
+        self.sync_tasks();
+        self.sync_console();
+        for tab in &mut self.tabs {
+            tab.can.sync(tab.connected);
+        }
+        #[cfg(any(feature = "mock", test))]
+        self.refresh_guide(cx);
+    }
+
     fn refresh(&mut self) {
         self.pump.acknowledge();
         // A background tab captures too. Its own rows refresh when selected.
@@ -690,7 +712,7 @@ impl Desk {
         }
     }
 
-    fn prepare_close(&mut self) -> rxui::CloseResponse {
+    fn prepare_close(&mut self) -> shell::CloseResponse {
         self.remember_layout();
         if self.media.job.is_some() {
             self.media.quit_after_save = true;

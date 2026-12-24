@@ -1,4 +1,5 @@
 //! Saved values are portable. Only an explicit, tab-local review can create a write plan.
+use crate::shell;
 mod actions;
 mod apply;
 use apply::{Evidence, Progress};
@@ -38,7 +39,7 @@ pub struct Sets {
     pub results: bool,
     pub progress: Option<Arc<Progress>>,
     task: Option<rxui::Task>,
-    dialog: Option<rxui::DialogTask>,
+    dialog: Option<shell::DialogTask>,
 }
 
 impl Sets {

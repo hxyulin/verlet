@@ -6,13 +6,14 @@ use super::{
     manifest::{self, AnchorFile, Manifest, RunFile, Saved, SetRef},
     scan,
 };
+use crate::shell::{self, DialogError, FileDialog};
 use crate::{
     Desk,
     model::Snapshot,
     parameters::sets::{Compare, Decision, Document, Observations},
     plot::Window,
 };
-use rxui::{Context, DialogError, FileDialog};
+use rxui::Context;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -778,7 +779,7 @@ impl Desk {
                 },
             ));
         };
-        match cx.pick_file(dialog, reply) {
+        match shell::pick_file(cx, dialog, reply) {
             Ok(task) => task.detach(),
             Err(error) => self.experiment.message = Some(error.to_string()),
         }
@@ -798,7 +799,7 @@ impl Desk {
                 Err(error) => app.experiment.message = Some(error.to_string()),
             }
         };
-        match cx.pick_file(dialog, reply) {
+        match shell::pick_file(cx, dialog, reply) {
             Ok(task) => task.detach(),
             Err(error) => self.experiment.message = Some(error.to_string()),
         }
@@ -815,7 +816,7 @@ impl Desk {
             Ok(None) => {}
             Err(error) => app.experiment.message = Some(error.to_string()),
         };
-        match cx.pick_file(dialog, reply) {
+        match shell::pick_file(cx, dialog, reply) {
             Ok(task) => task.detach(),
             Err(error) => self.experiment.message = Some(error.to_string()),
         }
@@ -875,7 +876,7 @@ impl Desk {
             Ok(None) => {}
             Err(error) => app.experiment.message = Some(error.to_string()),
         };
-        match cx.save_file(dialog, reply) {
+        match shell::save_file(cx, dialog, reply) {
             Ok(task) => task.detach(),
             Err(error) => e.message = Some(error.to_string()),
         }

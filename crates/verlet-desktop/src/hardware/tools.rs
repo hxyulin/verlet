@@ -1,8 +1,9 @@
 //! One-shot operations on a free probe or a live session. Review owns an immutable plan.
 //! Only the native confirmation moves that plan to the blocking worker.
 use super::{ConnectionPage, Image, Setup};
+use crate::shell::CloseResponse;
 use crate::{Desk, Session};
-use rxui::{CloseResponse, Context};
+use rxui::Context;
 use std::sync::{Arc, Mutex};
 #[cfg(all(feature = "native", any(feature = "mock", test)))]
 use verlet_core::probe::board::MockBoard;

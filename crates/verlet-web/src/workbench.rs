@@ -1,0 +1,26 @@
+//! The desktop's workbench for a page, with the page's file access.
+use crate::FONT;
+use verlet_desktop::web::{self, Host};
+use wasm_bindgen::prelude::*;
+
+/// A workbench on the page's canvas. It stays until the page goes away.
+#[wasm_bindgen]
+pub struct Workbench(web::Workbench);
+
+/// Mount the workbench on the canvas with this ID. `host` opens and saves
+/// files. Fails without WebGPU.
+#[wasm_bindgen]
+pub async fn workbench(canvas: String, host: Host) -> Result<Workbench, String> {
+    rxui::web::log_panics();
+    web::mount(&canvas, vec![FONT.to_vec()], host)
+        .await
+        .map(Workbench)
+}
+
+#[wasm_bindgen]
+impl Workbench {
+    /// Open a recording, a workspace or a firmware image.
+    pub async fn open(&self, path: String, bytes: Vec<u8>) -> Result<(), String> {
+        self.0.open(path, bytes).await
+    }
+}

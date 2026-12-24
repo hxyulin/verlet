@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell;
 use rxui::{TestUi, drawing::GraphicsContext};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 use web_time::{Duration, Instant};
@@ -748,7 +749,7 @@ fn quitting_finalizes_a_recording_before_releasing_the_session() {
     }
     assert!(matches!(
         desk.prepare_close(),
-        rxui::CloseResponse::KeepOpen
+        shell::CloseResponse::KeepOpen
     ));
     let mut job = desk.media.job.take().unwrap();
     assert!(job.stopping() && desk.media.quit_after_save);
@@ -760,7 +761,7 @@ fn quitting_finalizes_a_recording_before_releasing_the_session() {
             .len(),
         stats.streams
     );
-    assert!(matches!(desk.prepare_close(), rxui::CloseResponse::Close));
+    assert!(matches!(desk.prepare_close(), shell::CloseResponse::Close));
 }
 
 #[test]

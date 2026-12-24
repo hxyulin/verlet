@@ -1,5 +1,6 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::derived::{Domain, End, Run};
+use crate::shell::{self, FileDialog};
 use crate::{
     Desk, Session, SessionId, Tab, Workspace,
     charts::{Charts, SignalId, Source},
@@ -8,7 +9,7 @@ use crate::{
     reader::LIMIT,
     states::Timeline,
 };
-use rxui::{Context, FileDialog, Task};
+use rxui::{Context, Task};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -320,7 +321,7 @@ pub struct Media {
     pub quit_after_save: bool,
     pub interrupted: Option<(String, PathBuf)>,
     pub monitor: Option<Task>,
-    pub save_dialog: Option<rxui::DialogTask>,
+    pub save_dialog: Option<shell::DialogTask>,
     pub files: Vec<Playback>,
     pub selected: Option<usize>,
     pub saved: Option<String>,
@@ -396,7 +397,7 @@ impl Desk {
             .unwrap_or_default()
             .as_secs();
         self.media.suggest(&target, now, |name| {
-            folder.is_some_and(|folder| folder.join(name).exists())
+            folder.is_some_and(|folder| crate::disk::exists(&folder.join(name)))
         })
     }
 
@@ -428,7 +429,7 @@ impl Desk {
         }
         // Keep shared commands from changing the recording inputs while the
         // user is choosing the destination.
-        match cx.save_file(dialog, move |app, result, cx| {
+        match shell::save_file(cx, dialog, move |app, result, cx| {
             app.media.save_dialog = None;
             match result {
                 Ok(Some(path)) => app.start_capture(token, path, cx),
@@ -455,7 +456,7 @@ impl Desk {
         if path.extension().is_none() {
             path.set_extension("mcap");
         }
-        if path.exists() {
+        if crate::disk::exists(&path) {
             self.retry_recording(&token, &path, cx);
             return;
         }
@@ -487,7 +488,7 @@ impl Desk {
                                 s.samples,
                                 s.missing
                             ));
-                            if quit && let Err(e) = cx.request_quit() {
+                            if quit && let Err(e) = shell::request_quit(cx) {
                                 app.error =
                                     Some(format!("Recording saved. Quit again to exit. {e}"));
                             }
@@ -577,7 +578,7 @@ impl Desk {
             .title("Recover watch recording")
             .filter("MCAP", ["mcap"])
             .file_name(name);
-        match cx.save_file(dialog, move |app, result, cx| {
+        match shell::save_file(cx, dialog, move |app, result, cx| {
             app.media.save_dialog = None;
             let mut destination = match result {
                 Ok(Some(path)) => path,
@@ -689,7 +690,7 @@ impl Tasks {
 fn decode(path: &Path) -> Result<(Recording, String), String> {
     use sha2::{Digest, Sha256};
     use std::io::{self, BufReader, Read};
-    struct Reader(std::fs::File, Sha256);
+    struct Reader(crate::disk::File, Sha256);
     impl Read for Reader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = self.0.read(buf)?;
@@ -697,7 +698,7 @@ fn decode(path: &Path) -> Result<(Recording, String), String> {
             Ok(n)
         }
     }
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::disk::open(path).map_err(|e| e.to_string())?;
     let mut reader = Reader(file, Sha256::new());
     // A file can hold watch streams, a task trace or both.
     let recording = Recording::any_from_reader(BufReader::new(&mut reader))

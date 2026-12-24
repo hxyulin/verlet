@@ -1,8 +1,9 @@
 //! Opens a mock described by a TOML profile in a new tab.
 
+use crate::shell::{self, FileDialog};
 use std::path::{Path, PathBuf};
 
-use rxui::{Context, FileDialog};
+use rxui::Context;
 use verlet_core::{Runtime, Session, mock_profile};
 
 use crate::{Desk, Tab, model::Workspace};
@@ -13,7 +14,7 @@ impl Desk {
         let dialog = FileDialog::new()
             .title("Open a mock profile")
             .filter("Mock profile", ["toml"]);
-        match cx.pick_file(dialog, |app, result, cx| match result {
+        match shell::pick_file(cx, dialog, |app, result, cx| match result {
             Ok(Some(path)) => app.open_profile(path, cx),
             Err(e) => app.error = Some(e.to_string()),
             Ok(None) => {}

@@ -1,0 +1,150 @@
+//! The files that the workbench opens and saves. The desktop uses the file
+//! system. A browser build keeps in memory what its page has read, and hands
+//! every saved file to the page.
+//!
+//! Firmware builds, the updater and the recorder are desktop only and use the
+//! file system directly.
+
+#[cfg(not(target_family = "wasm"))]
+pub use native::*;
+#[cfg(target_family = "wasm")]
+pub use page::*;
+
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    pub use std::{
+        fs::{File, canonicalize, create_dir_all, read},
+        io::Result,
+    };
+    use std::{io::Write as _, path::Path};
+
+    pub fn open(path: impl AsRef<Path>) -> Result<File> {
+        File::open(path)
+    }
+
+    pub fn exists(path: &Path) -> bool {
+        path.exists()
+    }
+
+    pub fn is_file(path: &Path) -> bool {
+        path.is_file()
+    }
+
+    /// Complete new contents beside their destination, which stays unchanged
+    /// until [`Self::replace`] or [`Self::create`].
+    pub struct Staged(tempfile::NamedTempFile);
+
+    pub fn stage(folder: &Path, bytes: &[u8]) -> Result<Staged> {
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        file.write_all(bytes)?;
+        Ok(Staged(file))
+    }
+
+    impl Staged {
+        /// Reach the disk before the new contents take the file's name.
+        pub fn sync(&self) -> Result<()> {
+            self.0.as_file().sync_all()
+        }
+
+        pub fn replace(self, path: &Path) -> Result<()> {
+            self.0.persist(path).map(drop).map_err(|e| e.error)
+        }
+
+        /// Fails if the file exists.
+        pub fn create(self, path: &Path) -> Result<()> {
+            self.0
+                .persist_noclobber(path)
+                .map(drop)
+                .map_err(|e| e.error)
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+mod page {
+    use std::{
+        collections::HashMap,
+        io::{Cursor, ErrorKind, Result},
+        path::{Component, Path, PathBuf},
+        sync::{Arc, LazyLock, Mutex, MutexGuard},
+    };
+
+    type Files = HashMap<PathBuf, Arc<[u8]>>;
+    pub type File = Cursor<Arc<[u8]>>;
+
+    fn files() -> MutexGuard<'static, Files> {
+        static FILES: LazyLock<Mutex<Files>> = LazyLock::new(Mutex::default);
+        FILES.lock().expect("files poisoned")
+    }
+
+    /// Keep a file that the page has read.
+    pub fn insert(path: PathBuf, bytes: Vec<u8>) {
+        files().insert(path, bytes.into());
+    }
+
+    fn get(path: &Path) -> Result<Arc<[u8]>> {
+        let path = canonicalize(path)?;
+        let found = files().get(&path).cloned();
+        found.ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+        get(path.as_ref()).map(|bytes| bytes.to_vec())
+    }
+
+    pub fn exists(path: &Path) -> bool {
+        get(path).is_ok()
+    }
+
+    pub fn is_file(path: &Path) -> bool {
+        exists(path)
+    }
+
+    pub fn create_dir_all(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    /// The path without `.` and `..`. The page returns no links.
+    pub fn canonicalize(path: impl AsRef<Path>) -> Result<PathBuf> {
+        let mut real = PathBuf::from("/");
+        for part in path.as_ref().components() {
+            match part {
+                Component::Normal(name) => real.push(name),
+                Component::ParentDir => drop(real.pop()),
+                _ => {}
+            }
+        }
+        Ok(real)
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> Result<File> {
+        get(path.as_ref()).map(Cursor::new)
+    }
+
+    pub struct Staged(Vec<u8>);
+
+    pub fn stage(_: &Path, bytes: &[u8]) -> Result<Staged> {
+        Ok(Staged(bytes.to_vec()))
+    }
+
+    impl Staged {
+        pub fn sync(&self) -> Result<()> {
+            Ok(())
+        }
+
+        /// The page saves the file later and reports a failure then.
+        pub fn replace(self, path: &Path) -> Result<()> {
+            let path = canonicalize(path)?;
+            insert(path.clone(), self.0.clone());
+            crate::shell::save(path, self.0);
+            Ok(())
+        }
+
+        pub fn create(self, path: &Path) -> Result<()> {
+            if exists(path) {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            self.replace(path)
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Build only by explicit user action. Reusing a selection never runs a command.
 use super::{Desk, Image};
-use rxui::{Context, FileDialog};
+use crate::shell::{self, FileDialog};
+use rxui::Context;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -281,7 +282,7 @@ impl Desk {
         if let Some(last) = history().first() {
             dialog = dialog.directory(&last.dir)
         }
-        let task = cx.pick_folder(dialog, |app, result, cx| {
+        let task = shell::pick_folder(cx, dialog, |app, result, cx| {
             let Some(s) = &mut app.setup else { return };
             s.picker = None;
             match result {
@@ -303,7 +304,7 @@ impl Desk {
         let dialog = FileDialog::new()
             .title("Choose expected output ELF")
             .directory(&form.recipe.dir);
-        let task = cx.pick_file(dialog, |app, result, _| {
+        let task = shell::pick_file(cx, dialog, |app, result, _| {
             let Some(s) = &mut app.setup else { return };
             s.picker = None;
             match result {

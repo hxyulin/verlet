@@ -1,5 +1,6 @@
 //! The menu bar resolves actions against the current tab and modal state.
 use super::{Desk, Element, Panel, Panels, Ui};
+use crate::shell;
 use crate::{hardware::ConnectionPage, workspace::Page};
 use rxui::{Command, Shortcut};
 
@@ -232,8 +233,9 @@ impl Desk {
             )
             .on_command(
                 cx.command(Docs, |app, _, cx| {
-                    match cx.open_url(
-                        "https://hxyulin.github.io/verlet/docs/guide.html",
+                    match shell::open_url(
+                        cx,
+                        "https://hxyulin.github.io/verlet/docs/guide.html".into(),
                         |app, result, _| {
                             if let Err(e) = result {
                                 app.error = Some(e.to_string());

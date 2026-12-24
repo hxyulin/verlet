@@ -1,6 +1,7 @@
 //! One independent reader per open inspector. Paints and filters never poll a session.
 #[cfg(not(feature = "native"))]
 use crate::portable::ProbeSession;
+use crate::shell;
 use crate::{Desk, Session};
 use std::{
     collections::VecDeque,
@@ -135,7 +136,7 @@ pub struct Inspector {
     pub scroll: rxui::ScrollHandle,
     pub window: Window,
     pub error: Option<String>,
-    pub picker: Option<rxui::DialogTask>,
+    pub picker: Option<shell::DialogTask>,
     job: Option<Job>,
 }
 impl Inspector {
@@ -257,11 +258,11 @@ impl Desk {
     pub fn record_can(&mut self, cx: &mut rxui::Context<'_, Self>) {
         let tab = self.active();
         let view = tab.work.charts.document.view_id;
-        let dialog = rxui::FileDialog::new()
+        let dialog = shell::FileDialog::new()
             .title("Record CAN history")
             .filter("MCAP", ["mcap"])
             .file_name("can.mcap");
-        match cx.save_file(dialog, move |app, result, _| {
+        match shell::save_file(cx, dialog, move |app, result, _| {
             let Some(tab) = app
                 .tabs
                 .iter_mut()

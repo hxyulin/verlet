@@ -151,7 +151,7 @@ impl Manifest {
 
     pub fn open(path: &Path) -> Result<(Self, Saved), String> {
         let mut text = String::new();
-        std::fs::File::open(path)
+        crate::disk::open(path)
             .map_err(|e| e.to_string())?
             .take(LIMIT + 1)
             .read_to_string(&mut text)

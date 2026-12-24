@@ -9,6 +9,8 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod chart;
 mod live;
+#[cfg(all(target_arch = "wasm32", feature = "desk"))]
+mod workbench;
 mod workspace;
 
 // Use the same face in the WebGPU hosts and the offscreen replay test.

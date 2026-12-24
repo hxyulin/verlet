@@ -30,6 +30,7 @@ verlet-client = { path = "crates/verlet-client", version = "=0.1.0-alpha.2" }
 verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha.2" }
 verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha.2" }
 verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha.2" }
+verlet-desktop = { path = "crates/verlet-desktop", version = "=0.1.0-alpha.2", default-features = false }
 verlet-inspect = { path = "crates/verlet-inspect", version = "=0.1.0-alpha.2" }
 verlet-ui = { path = "crates/verlet-ui", version = "=0.1.0-alpha.2" }
 verlet-recording = { path = "crates/verlet-recording", version = "=0.1.0-alpha.2" }

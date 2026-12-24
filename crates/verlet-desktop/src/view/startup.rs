@@ -1,5 +1,6 @@
 //! Home is a view over the tab strip. It owns no sessions.
 use super::*;
+use crate::shell;
 use crate::{
     hardware::ConnectionPage,
     preferences::{Appearance, Kind, Policy},
@@ -285,16 +286,21 @@ impl Desk {
                             row = row.child(small("Verified").color(C::Success)).child(
                                 quiet("Show file")
                                     .key("reveal-update")
-                                    .on_click(cx.listener(move |app, _, cx| match cx.reveal_file(
-                                        path.clone(),
-                                        |app, result, _| {
-                                            app.dashboard.tools.message =
-                                                result.err().map(|e| e.to_string());
+                                    .on_click(cx.listener(
+                                        move |app, _, cx| match shell::reveal_file(
+                                            cx,
+                                            path.clone(),
+                                            |app, result, _| {
+                                                app.dashboard.tools.message =
+                                                    result.err().map(|e| e.to_string());
+                                            },
+                                        ) {
+                                            Ok(task) => task.detach(),
+                                            Err(e) => {
+                                                app.dashboard.tools.message = Some(e.to_string())
+                                            }
                                         },
-                                    ) {
-                                        Ok(task) => task.detach(),
-                                        Err(e) => app.dashboard.tools.message = Some(e.to_string()),
-                                    })),
+                                    )),
                             );
                         }
                         Download::Idle | Download::Failed(_)

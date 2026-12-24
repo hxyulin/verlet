@@ -1,5 +1,6 @@
 //! One independent reader per open console. Only the probe owner touches RAM.
 //! Never poll USB, the daemon or an ELF from the UI thread.
+use crate::shell;
 use std::{
     collections::VecDeque,
     sync::{
@@ -158,7 +159,7 @@ pub struct Console {
     pub format: Format,
     pub table: Option<Arc<Table>>,
     pub elf: Option<String>,
-    pub picker: Option<rxui::DialogTask>,
+    pub picker: Option<shell::DialogTask>,
     pub loading: Option<rxui::Task>,
     pub scroll: rxui::ScrollHandle,
     pub frozen: bool,
@@ -357,8 +358,9 @@ impl Desk {
         let Some(console) = &mut tab.console else {
             return;
         };
-        let picker = cx.pick_file(
-            rxui::FileDialog::new().title("Open defmt ELF"),
+        let picker = shell::pick_file(
+            cx,
+            shell::FileDialog::new().title("Open defmt ELF"),
             move |app, result, cx| {
                 let Some(tab) = app
                     .tabs

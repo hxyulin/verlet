@@ -339,10 +339,13 @@ pub fn image_digest(bytes: &[u8]) -> String {
 
 /// Read one bounded image for clients that also need the original ELF bytes.
 pub fn read_image(path: impl AsRef<Path>) -> Result<Vec<u8>, Error> {
+    read_image_from(File::open(path).map_err(Error::Io)?)
+}
+
+/// As [`read_image`], for a file that is already open.
+pub fn read_image_from(file: impl Read) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(Error::Io)?
-        .take(MAX_FILE + 1)
+    file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
         .map_err(Error::Io)?;
     if bytes.len() as u64 > MAX_FILE {

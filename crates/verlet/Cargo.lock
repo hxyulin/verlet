@@ -2661,6 +2661,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-client"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "prost",
+ "tokio",
+ "uuid",
+ "verlet-core",
+ "verlet-recording",
+ "verlet-wire",
+ "web-time",
+]
+
+[[package]]
 name = "verlet-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -2681,6 +2694,7 @@ dependencies = [
  "verlet-can",
  "verlet-firmware",
  "verlet-trace",
+ "web-time",
 ]
 
 [[package]]
@@ -2693,6 +2707,7 @@ dependencies = [
  "prost",
  "tokio",
  "uuid",
+ "verlet-client",
  "verlet-core",
  "verlet-inspect",
  "verlet-recording",
@@ -2731,6 +2746,7 @@ dependencies = [
  "verlet-core",
  "verlet-trace",
  "verlet-wire",
+ "web-time",
 ]
 
 [[package]]
@@ -2825,6 +2841,16 @@ name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

@@ -7,13 +7,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use verlet_client::{MAX_HANDLES, MAX_REQUESTS, MAX_RESOURCES, MAX_WATCHES};
 use verlet_core::link::serial;
 use verlet_core::probe::ProbeSelector;
-use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
+use verlet_core::{Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
 
@@ -25,10 +24,6 @@ mod operations;
 
 /// Replies waiting for the socket. A client that stops reading stops being read.
 const CONTROL_QUEUE: usize = 64;
-/// Events of one watch in one message.
-const BATCH_EVENTS: usize = 64;
-/// Encoded size at which a batch closes early.
-const BATCH_BYTES: usize = 256 * 1024;
 /// How long the drain thread sleeps when no watch had an event.
 const DRAIN_PAUSE: Duration = Duration::from_millis(4);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -708,29 +703,8 @@ impl Conn {
                 if out.capacity() < 2 {
                     break;
                 }
-                let watch = &mut state
-                    .watches
-                    .get_mut(&id)
-                    .expect("listed under this lock")
-                    .watch;
-                let mut batch = Vec::new();
-                let mut bytes = 0;
-                let mut end = None;
-                while batch.len() < BATCH_EVENTS && bytes < BATCH_BYTES {
-                    match watch.recv_timeout(Duration::ZERO) {
-                        Ok(Receive::Event(event)) => {
-                            let frame = wire::frame(&event, watch.descriptor());
-                            bytes += frame.encoded_len();
-                            batch.push(frame);
-                        }
-                        Ok(Receive::TimedOut) => break,
-                        Ok(Receive::Closed) => end = Some(None),
-                        Err(error) => end = Some(Some(Error::from(error).into())),
-                    }
-                    if end.is_some() {
-                        break;
-                    }
-                }
+                let active = state.watches.get_mut(&id).expect("listed under this lock");
+                let (batch, end) = convert::batch(&mut active.watch);
                 let send = |body| out.try_send(pb::Message { body: Some(body) }).is_ok();
                 if !batch.is_empty() {
                     forwarded = true;
@@ -889,39 +863,8 @@ impl Conn {
                 Ok(reply::Body::Diagnostics(convert::diagnostics(stats)))
             }),
             B::Catalog(c) => self.session(c.handle).and_then(|session| {
-                // A snapshot can span many add-signals requests. Leave room for
-                // the envelope, request ID, continuation and length prefixes.
-                let mut remaining = frame::MAX_MESSAGE - 64;
-                let offset = c.offset.unwrap_or(0) as usize;
-                let mut page = pb::Catalog::default();
-                // A client that takes one unpaged reply predates these.
-                if c.offset == Some(0) {
-                    page.chip = session.chip().map(str::to_owned);
-                    page.stm32 = session.stm32().and_then(convert::stm32);
-                    if c.include_can {
-                        page.can = session.can().map(convert::can);
-                    }
-                    remaining = remaining.checked_sub(page.encoded_len()).ok_or_else(|| {
-                        Error::new("catalog_too_large", "catalog metadata exceeds one reply")
-                    })?;
-                }
-                for (cap, bindings) in session.discovery().skip(offset) {
-                    let row = convert::capability(cap, bindings);
-                    let bytes = prost::encoding::message::encoded_len(1, &row);
-                    if bytes > remaining {
-                        if page.capabilities.is_empty() || c.offset.is_none() {
-                            return Err(Error::new(
-                                "catalog_too_large",
-                                "catalog does not fit a single reply",
-                            ));
-                        }
-                        page.next = Some((offset + page.capabilities.len()) as u32);
-                        break;
-                    }
-                    remaining -= bytes;
-                    page.capabilities.push(row);
-                }
-                Ok(reply::Body::Catalog(page))
+                convert::catalog(&session, c.offset, session.can().filter(|_| c.include_can))
+                    .map(reply::Body::Catalog)
             }),
             B::Read(r) => self.session(r.handle).and_then(|session| {
                 let selection = wire::selection(r.selection)

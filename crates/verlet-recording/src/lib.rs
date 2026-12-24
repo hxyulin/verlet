@@ -34,7 +34,7 @@ pub mod wire {
 }
 
 pub use can::{Bus, BusCapture, BusStats};
-pub use capture::{Capture, Request, Stats};
+pub use capture::{Capture, MemoryCapture, Request, Stats};
 pub use change::Change;
 pub use diagnostic::RecordedDiagnostic;
 pub use playback::{Event, Recording};

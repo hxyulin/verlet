@@ -5,7 +5,7 @@ use crate::{
 use prost::Message;
 use std::{
     fs::File,
-    io::{BufWriter, Seek, Write},
+    io::{BufWriter, Cursor, Seek, Write},
     num::NonZeroU64,
     path::Path,
     sync::{
@@ -95,6 +95,15 @@ enum Job {
     Flush,
 }
 
+/// Where a reader puts its frames.
+trait Sink {
+    /// Returns false once writing has failed. The writer holds the error.
+    fn write(&mut self, channel: Option<u16>, log: u64, frame: &impl Message) -> bool;
+    /// Completes the chunk, so that recovery can read it after a crash.
+    fn flush(&mut self) {}
+    fn failed(&self) -> bool;
+}
+
 /// The reader's end of the queue to the thread that compresses and writes.
 struct Queue<'a, 'scope, T> {
     jobs: mpsc::Sender<Job>,
@@ -103,10 +112,10 @@ struct Queue<'a, 'scope, T> {
     writer: &'a ScopedJoinHandle<'scope, T>,
 }
 
-impl<T> Queue<'_, '_, T> {
+impl<T> Sink for Queue<'_, '_, T> {
     /// Waits while the queue is full. The session then reports what the reader
-    /// missed. Returns false once the writer has failed.
-    fn write(&self, channel: Option<u16>, log: u64, frame: &impl Message) -> bool {
+    /// missed.
+    fn write(&mut self, channel: Option<u16>, log: u64, frame: &impl Message) -> bool {
         let frame = frame.encode_to_vec();
         let cost = frame.len() + QUEUE_OVERHEAD;
         // One frame always fits an empty queue.
@@ -128,46 +137,67 @@ impl<T> Queue<'_, '_, T> {
         false
     }
 
-    fn flush(&self) -> bool {
-        self.jobs.send(Job::Flush).is_ok()
+    fn flush(&mut self) {
+        let _ = self.jobs.send(Job::Flush);
+    }
+
+    fn failed(&self) -> bool {
+        self.writer.is_finished()
     }
 }
 
-/// Runs until the reader drops its end. Session events get a channel only once
-/// one arrives.
-fn write_jobs<W: Write + Seek>(
-    mut writer: mcap::Writer<W>,
-    target: &str,
-    jobs: &mpsc::Receiver<Job>,
-    queued: &AtomicUsize,
-) -> Result<mcap::Writer<W>, Error> {
-    let mut events = None;
-    for job in jobs {
-        let Job::Write {
-            channel,
-            log,
-            frame,
-        } = job
-        else {
-            writer.flush()?;
-            continue;
-        };
-        let channel = match channel.or(events) {
+/// The open file. Session events get a channel only once one arrives.
+struct Output<W: Write + Seek> {
+    writer: mcap::Writer<W>,
+    target: String,
+    events: Option<u16>,
+}
+
+impl<W: Write + Seek> Output<W> {
+    fn write(&mut self, channel: Option<u16>, log: u64, frame: &[u8]) -> Result<(), Error> {
+        let channel = match channel.or(self.events) {
             Some(id) => id,
             None => {
-                let schema = writer.add_schema(EVENT_SCHEMA, "protobuf", DESCRIPTOR)?;
-                *events.insert(writer.add_channel(
+                let schema = self
+                    .writer
+                    .add_schema(EVENT_SCHEMA, "protobuf", DESCRIPTOR)?;
+                *self.events.insert(self.writer.add_channel(
                     schema,
                     EVENT_TOPIC,
                     "protobuf",
-                    &[("target".into(), target.into())].into(),
+                    &[("target".into(), self.target.clone())].into(),
                 )?)
             }
         };
-        write_bytes(&mut writer, channel, log, &frame)?;
-        queued.fetch_sub(frame.len() + QUEUE_OVERHEAD, Ordering::AcqRel);
+        write_bytes(&mut self.writer, channel, log, frame)
     }
-    Ok(writer)
+
+    fn finish(mut self) -> Result<W, Error> {
+        self.writer.finish()?;
+        Ok(self.writer.into_inner())
+    }
+}
+
+/// Runs until the reader drops its end.
+fn write_jobs<W: Write + Seek>(
+    mut output: Output<W>,
+    jobs: &mpsc::Receiver<Job>,
+    queued: &AtomicUsize,
+) -> Result<Output<W>, Error> {
+    for job in jobs {
+        match job {
+            Job::Flush => output.writer.flush()?,
+            Job::Write {
+                channel,
+                log,
+                frame,
+            } => {
+                output.write(channel, log, &frame)?;
+                queued.fetch_sub(frame.len() + QUEUE_OVERHEAD, Ordering::AcqRel);
+            }
+        }
+    }
+    Ok(output)
 }
 
 /// Why the reader stopped early.
@@ -186,11 +216,11 @@ struct Changes {
 
 impl Changes {
     /// Queues every waiting entry.
-    fn drain<T>(
+    fn drain(
         &mut self,
-        queue: &Queue<'_, '_, T>,
+        sink: &mut impl Sink,
         budget: &mut Budget,
-        now: impl Fn() -> u64,
+        clock: &Clock,
     ) -> Result<(), Stop> {
         let mut events: Vec<_> = self.journal.drain().iter().map(wire::journal).collect();
         // One pass takes a bounded number, so new captures cannot extend it.
@@ -203,7 +233,7 @@ impl Changes {
             if !budget.take(event.encoded_len()) {
                 return Err(Stop::Limit);
             }
-            if !queue.write(None, now(), &event) {
+            if !sink.write(None, clock.now(), &event) {
                 return Err(Stop::Writer);
             }
         }
@@ -322,19 +352,20 @@ impl Capture {
         Ok(budget)
     }
 
-    /// Returns the finished file, and the failure that it already records.
-    fn record<W: Write + Seek + Send>(
+    /// Declares the streams in a new file.
+    fn begin<W: Write + Seek>(
         self,
         mut writer: mcap::Writer<W>,
         start: u64,
         limit: Option<NonZeroU64>,
-        stop: &mut impl FnMut(Stats) -> bool,
         budget: Budget,
-        capacity: usize,
-    ) -> Result<(W, Stats, Option<Error>), Error> {
+    ) -> Result<(Reader, Output<W>), Error> {
         let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
-        let clock = Instant::now();
-        let mut readers = Vec::new();
+        let clock = Clock {
+            start,
+            begun: Instant::now(),
+        };
+        let mut streams = Vec::new();
         for (i, (watch, body)) in self.channels.into_iter().enumerate() {
             let topic = format!("/verlet/{}/{}", watch.capability().id, i + 1);
             let id = writer.add_channel(
@@ -356,178 +387,337 @@ impl Capture {
                     ..Default::default()
                 },
             )?;
-            readers.push((id, Some(watch), 0u64));
+            streams.push((id, Some(watch), 0u64));
         }
         // Flush declarations before reporting that capture has started. A complete
         // chunk is the unit that can be recovered after a process interruption.
         writer.flush()?;
-        let changes = Changes {
-            journal: self.journal,
-            diagnostics: self.diagnostics,
+        let reader = Reader {
+            stats: Stats {
+                streams: streams.len(),
+                ..Stats::default()
+            },
+            streams,
+            changes: Changes {
+                journal: self.journal,
+                diagnostics: self.diagnostics,
+            },
+            limit,
+            remaining: budget.events,
+            budget,
+            clock,
+            checkpoint: None,
+            failure: None,
+            draining: false,
         };
-        let now = || start.saturating_add(clock.elapsed().as_nanos() as u64);
+        let output = Output {
+            writer,
+            target: self.target,
+            events: None,
+        };
+        Ok((reader, output))
+    }
+
+    /// Returns the finished file, and the failure that it already records.
+    fn record<W: Write + Seek + Send>(
+        self,
+        writer: mcap::Writer<W>,
+        start: u64,
+        limit: Option<NonZeroU64>,
+        stop: &mut impl FnMut(Stats) -> bool,
+        budget: Budget,
+        capacity: usize,
+    ) -> Result<(W, Stats, Option<Error>), Error> {
+        let (mut reader, output) = self.begin(writer, start, limit, budget)?;
         let (jobs, received) = mpsc::channel();
         let queued = AtomicUsize::new(0);
         // The session keeps a short history per watch. Only this thread reads
         // it, so a slow disk delays the file and loses no samples.
-        let (writer, stats, failure) = thread::scope(|scope| {
+        let output = thread::scope(|scope| {
             let writer = thread::Builder::new()
                 .name("recording-writer".into())
                 .spawn_scoped(scope, || {
                     // Dropped with this thread, so a send after a failure fails.
                     let received = received;
-                    write_jobs(writer, &self.target, &received, &queued)
+                    write_jobs(output, &received, &queued)
                 })?;
-            let queue = Queue {
+            let mut queue = Queue {
                 jobs,
                 queued: &queued,
                 capacity,
                 writer: &writer,
             };
-            let (stats, failure) = read(readers, changes, limit, stop, budget, &queue, now);
+            loop {
+                let stopping = !reader.draining && stop(reader.stats);
+                match reader.turn(&mut queue, stopping) {
+                    Turn::Busy => {}
+                    Turn::Idle => thread::sleep(Duration::from_millis(1)),
+                    Turn::Ended => break,
+                }
+            }
             drop(queue);
-            let writer = writer
+            writer
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-            Ok::<_, Error>((writer, stats, failure))
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         })?;
-        let mut writer = writer;
-        writer.finish()?;
-        Ok((writer.into_inner(), stats, failure))
+        let failure = reader.failure.map(|(_, err)| err);
+        Ok((output.finish()?, reader.stats, failure))
+    }
+
+    /// Records in memory, for a host that has no threads or no files. The
+    /// owner calls [`MemoryCapture::turn`] until it ends.
+    ///
+    /// # Errors
+    /// Fails if the stream declarations exceed the recording limits.
+    pub fn in_memory(self, limit: Option<NonZeroU64>) -> Result<MemoryCapture, Error> {
+        let budget = self.budget(MAX_EVENTS)?;
+        let writer = writer_to(Cursor::new(Vec::new()))?;
+        let (reader, output) = self.begin(writer, unix_ns()?, limit, budget)?;
+        Ok(MemoryCapture {
+            reader,
+            sink: Memory {
+                output,
+                failure: None,
+            },
+            ended: false,
+        })
     }
 }
 
-/// Moves events from the watches to the queue until the capture ends, then
-/// queues the end of each stream. Stops at once if the writer fails.
-fn read<T>(
-    mut readers: Vec<(u16, Option<Watch>, u64)>,
-    mut changes: Changes,
-    limit: Option<NonZeroU64>,
-    stop: &mut impl FnMut(Stats) -> bool,
-    mut budget: Budget,
-    queue: &Queue<'_, '_, T>,
-    now: impl Fn() -> u64,
-) -> (Stats, Option<Error>) {
-    let mut stats = Stats {
-        streams: readers.len(),
-        ..Stats::default()
-    };
-    let mut checkpoint = None::<Instant>;
-    let mut remaining = budget.events;
-    let mut failure = None;
-    let mut draining = false;
-    // One event per watch per turn avoids starving quieter sources. The core
-    // reports any overrun while a full queue stalls this reader.
-    'capture: loop {
-        if queue.writer.is_finished() {
-            return (stats, None);
+/// A recording that its owner drives and that stays in memory. It ends with
+/// [`Error::Limit`] when it is as large as the player allows.
+pub struct MemoryCapture {
+    reader: Reader,
+    sink: Memory,
+    ended: bool,
+}
+
+struct Memory {
+    output: Output<Cursor<Vec<u8>>>,
+    failure: Option<Error>,
+}
+
+impl Sink for Memory {
+    fn write(&mut self, channel: Option<u16>, log: u64, frame: &impl Message) -> bool {
+        self.failure = self
+            .output
+            .write(channel, log, &frame.encode_to_vec())
+            .err();
+        self.failure.is_none()
+    }
+
+    fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+}
+
+impl std::fmt::Debug for MemoryCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryCapture")
+            .field("stats", &self.reader.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MemoryCapture {
+    /// Records what waits now. `stop` records what is already pending and then
+    /// ends the capture. Returns false once it has ended.
+    pub fn turn(&mut self, stop: bool) -> bool {
+        // The watches hold a bounded history, so a turn that stays busy only
+        // follows samples that arrive meanwhile.
+        while !self.ended {
+            match self.reader.turn(&mut self.sink, stop) {
+                Turn::Busy => {}
+                Turn::Idle => return true,
+                Turn::Ended => self.ended = true,
+            }
         }
-        if !draining && (failure.is_some() || stop(stats)) {
+        false
+    }
+
+    /// Counts so far.
+    pub fn stats(&self) -> Stats {
+        self.reader.stats
+    }
+
+    /// The finished file, and the failure that it already records. A capture
+    /// that has not ended is stopped first.
+    ///
+    /// # Errors
+    /// Returns an error if the file could not be written.
+    pub fn finish(mut self) -> Result<(Vec<u8>, Option<Error>), Error> {
+        while self.turn(true) {}
+        if let Some(error) = self.sink.failure {
+            return Err(error);
+        }
+        let file = self.sink.output.finish()?.into_inner();
+        Ok((file, self.reader.failure.map(|(_, err)| err)))
+    }
+}
+
+/// Recorder time in Unix nanoseconds.
+struct Clock {
+    start: u64,
+    begun: Instant,
+}
+
+impl Clock {
+    fn now(&self) -> u64 {
+        self.start
+            .saturating_add(self.begun.elapsed().as_nanos() as u64)
+    }
+}
+
+enum Turn {
+    Busy,
+    /// Nothing waited. More can arrive.
+    Idle,
+    /// The capture is over, and the file has the end of each stream unless the
+    /// writer failed.
+    Ended,
+}
+
+/// Moves events from the watches to a sink until the capture ends.
+struct Reader {
+    /// Channel, open watch and event count of each stream.
+    streams: Vec<(u16, Option<Watch>, u64)>,
+    changes: Changes,
+    limit: Option<NonZeroU64>,
+    budget: Budget,
+    stats: Stats,
+    clock: Clock,
+    checkpoint: Option<Instant>,
+    /// Events that the budget allowed at the last checkpoint.
+    remaining: usize,
+    /// The first failure and its channel.
+    failure: Option<(u16, Error)>,
+    draining: bool,
+}
+
+impl Reader {
+    /// Takes at most one event of each watch, so a hot stream cannot starve a
+    /// quiet one. The core reports any overrun while a full sink stalls this.
+    fn turn(&mut self, sink: &mut impl Sink, stop: bool) -> Turn {
+        if sink.failed() {
+            return Turn::Ended;
+        }
+        if !self.draining && (self.failure.is_some() || stop) {
             // A hot stream must not prolong Stop, or lose its queued tail
             // just because another stream reported an error first.
-            for (_, watch, _) in &mut readers {
+            for (_, watch, _) in &mut self.streams {
                 if let Some(watch) = watch {
                     watch.stop_after_pending();
                 }
             }
-            draining = true;
-            match changes.drain(queue, &mut budget, &now) {
+            self.draining = true;
+            match self.changes.drain(sink, &mut self.budget, &self.clock) {
                 Ok(()) => {}
-                Err(Stop::Writer) => return (stats, None),
-                Err(Stop::Limit) => {
-                    failure.get_or_insert((readers[0].0, Error::Limit));
-                    break;
-                }
+                Err(Stop::Writer) => return Turn::Ended,
+                Err(Stop::Limit) => return self.full(sink),
             }
         }
-        if readers.iter().all(|(_, watch, _)| watch.is_none()) {
-            break;
+        if self.streams.iter().all(|(_, watch, _)| watch.is_none()) {
+            return self.end(sink);
         }
         let mut idle = true;
-        for (id, slot, count) in &mut readers {
+        for (id, slot, count) in &mut self.streams {
             let Some(watch) = slot else { continue };
             let received = watch.recv_timeout(Duration::ZERO);
-            let log = now();
+            let log = self.clock.now();
             match received {
                 Ok(Receive::TimedOut) => continue,
                 Ok(Receive::Closed) => *slot = None,
                 Ok(Receive::Event(event)) => {
                     idle = false;
                     let frame = wire::frame(&event, watch.descriptor());
-                    if !budget.take(frame.encoded_len()) {
-                        failure.get_or_insert((*id, Error::Limit));
-                        break 'capture;
+                    if !self.budget.take(frame.encoded_len()) {
+                        self.failure.get_or_insert((*id, Error::Limit));
+                        return self.end(sink);
                     }
                     match &event {
-                        WatchEvent::Sample(_) => stats.samples += 1,
+                        WatchEvent::Sample(_) => self.stats.samples += 1,
                         WatchEvent::Gap { count, .. } => {
-                            stats.missing = stats.missing.saturating_add(*count)
+                            self.stats.missing = self.stats.missing.saturating_add(*count)
                         }
                     }
-                    if !queue.write(Some(*id), log, &frame) {
-                        return (stats, None);
+                    if !sink.write(Some(*id), log, &frame) {
+                        return Turn::Ended;
                     }
                     *count += 1;
-                    if limit.is_some_and(|n| *count == n.get()) {
+                    if self.limit.is_some_and(|n| *count == n.get()) {
                         *slot = None;
                     }
                 }
                 Err(err) => {
                     *slot = None;
-                    failure.get_or_insert((*id, Error::Live(err)));
+                    self.failure.get_or_insert((*id, Error::Live(err)));
                 }
             }
         }
-        if !draining {
-            match changes.drain(queue, &mut budget, &now) {
+        if !self.draining {
+            match self.changes.drain(sink, &mut self.budget, &self.clock) {
                 Ok(()) => {}
-                Err(Stop::Writer) => return (stats, None),
-                Err(Stop::Limit) => {
-                    // The limit ends the whole capture. Report it on the first stream.
-                    failure.get_or_insert((readers[0].0, Error::Limit));
-                    break;
+                Err(Stop::Writer) => return Turn::Ended,
+                Err(Stop::Limit) => return self.full(sink),
+            }
+        }
+        if self.remaining != self.budget.events
+            && self
+                .checkpoint
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            sink.flush();
+            self.checkpoint = Some(Instant::now());
+            self.remaining = self.budget.events;
+        }
+        if idle && !self.draining && self.failure.is_none() {
+            Turn::Idle
+        } else {
+            Turn::Busy
+        }
+    }
+
+    /// The limit ends the whole capture. The first stream reports it.
+    fn full(&mut self, sink: &mut impl Sink) -> Turn {
+        self.failure
+            .get_or_insert((self.streams[0].0, Error::Limit));
+        self.end(sink)
+    }
+
+    /// Writes the end of each stream.
+    fn end(&mut self, sink: &mut impl Sink) -> Turn {
+        // Count-limited captures may have reached the end without an explicit stop.
+        if !self.draining
+            && self.failure.is_none()
+            && matches!(
+                self.changes.drain(sink, &mut self.budget, &self.clock),
+                Err(Stop::Limit)
+            )
+        {
+            self.failure = Some((self.streams[0].0, Error::Limit));
+        }
+        for &(id, _, _) in &self.streams {
+            let mut end = Finish::default();
+            if let Some((failed, err)) = &self.failure
+                && *failed == id
+            {
+                end.code = match err {
+                    Error::Live(e) => e.code(),
+                    _ => "recording_limit",
                 }
+                .into();
+                end.message = err.to_string();
+            }
+            let end = Frame {
+                body: Some(Body::Finish(end)),
+                ..Default::default()
+            };
+            if !sink.write(Some(id), self.clock.now(), &end) {
+                break;
             }
         }
-        if remaining != budget.events
-            && checkpoint.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
-        {
-            queue.flush();
-            checkpoint = Some(Instant::now());
-            remaining = budget.events;
-        }
-        if idle && !draining && failure.is_none() {
-            thread::sleep(Duration::from_millis(1));
-        }
+        Turn::Ended
     }
-    // Count-limited captures may have reached the end without an explicit stop.
-    if !draining
-        && failure.is_none()
-        && matches!(changes.drain(queue, &mut budget, &now), Err(Stop::Limit))
-    {
-        failure = Some((readers[0].0, Error::Limit));
-    }
-    for (id, _, _) in readers {
-        let mut end = Finish::default();
-        if let Some((failed, err)) = &failure
-            && *failed == id
-        {
-            end.code = match err {
-                Error::Live(e) => e.code(),
-                _ => "recording_limit",
-            }
-            .into();
-            end.message = err.to_string();
-        }
-        let end = Frame {
-            body: Some(Body::Finish(end)),
-            ..Default::default()
-        };
-        if !queue.write(Some(id), now(), &end) {
-            break;
-        }
-    }
-    (stats, failure.map(|(_, err)| err))
 }
 
 /// Creates a recording file and returns its writer with the capture start
@@ -535,11 +725,13 @@ fn read<T>(
 pub(crate) fn create(path: &Path) -> Result<(mcap::Writer<BufWriter<File>>, u64), Error> {
     let file = File::create_new(path)?;
     let writer = writer(file)?;
-    let start = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Invalid("host clock before epoch"))?
-        .as_nanos() as u64;
-    Ok((writer, start))
+    Ok((writer, unix_ns()?))
+}
+
+fn unix_ns() -> Result<u64, Error> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_err(|_| Error::Invalid("host clock before epoch"))?;
+    Ok(now.as_nanos() as u64)
 }
 
 pub(crate) fn writer(file: File) -> Result<mcap::Writer<BufWriter<File>>, Error> {
@@ -589,13 +781,44 @@ fn write_bytes<W: Write + Seek>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::Cursor,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicU64},
-        },
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
     };
+
+    #[test]
+    fn a_capture_in_memory_takes_turns_and_ends_with_its_source() {
+        let mut target = verlet_core::demo::target().unwrap();
+        let session = target.open().unwrap();
+        let subscribe = || {
+            let speed = Request {
+                id: "sim.speed".parse().unwrap(),
+                selection: vec![],
+                options: WatchOptions::new(100),
+                origin_json: None,
+            };
+            Capture::subscribe(&session, [speed]).unwrap()
+        };
+        let mut stopped = subscribe().in_memory(None).unwrap();
+        let mut counted = subscribe().in_memory(NonZeroU64::new(2)).unwrap();
+        let mut lost = subscribe().in_memory(None).unwrap();
+        for n in 1..=4 {
+            target.sample_due();
+            target.advance_us(10_000).unwrap();
+            assert!(stopped.turn(false) && lost.turn(false));
+            assert_eq!(counted.turn(false), n < 2);
+            assert_eq!(stopped.stats().samples, n);
+        }
+        drop(target);
+        for (capture, samples, failed) in [(stopped, 4, true), (counted, 2, false), (lost, 4, true)]
+        {
+            let (file, failure) = capture.finish().unwrap();
+            assert_eq!(failure.is_some(), failed);
+            let recording = crate::Recording::from_reader(file.as_slice()).unwrap();
+            assert_eq!(recording.seek(0).len(), samples);
+            assert_eq!(recording.streams()[0].failure.is_some(), failed);
+        }
+    }
 
     #[test]
     fn capture_limit_leaves_a_playable_file() {

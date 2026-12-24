@@ -16,11 +16,13 @@ use crate::{Error, SessionId};
 
 mod can;
 mod operation;
+mod serve;
 pub use can::{
     batch as can_batch, observers as can, parse_batch as parse_can_batch,
     parse_observers as parse_can, parse_stats as parse_can_stats, stats as can_stats,
 };
 pub use operation::{ACTIONS, IMAGE_PART, action_name, signature};
+pub use serve::{BATCH_EVENTS, batch, catalog, recording, recording_failure, trace_record};
 
 pub fn session_ref(id: SessionId) -> pb::SessionRef {
     pb::SessionRef {

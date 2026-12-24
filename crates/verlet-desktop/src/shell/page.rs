@@ -58,6 +58,16 @@ extern "C" {
         closed: &Closure<dyn FnMut(Option<String>)>,
     ) -> Result<Promise, JsValue>;
 
+    /// Whether `connect` reaches a service that opens serial ports in this
+    /// browser, and nothing else.
+    #[wasm_bindgen(method, getter)]
+    fn serial(this: &Host) -> bool;
+
+    /// Ask which serial port this page may use. Resolves to a name for the
+    /// service, or to null if the user cancelled.
+    #[wasm_bindgen(method, catch, js_name = choosePort)]
+    fn choose_port(this: &Host) -> Result<Promise, JsValue>;
+
     /// Open a link outside the workbench.
     #[wasm_bindgen(method, catch, js_name = openUrl)]
     fn open_url(this: &Host, url: &str) -> Result<(), JsValue>;
@@ -423,6 +433,22 @@ pub fn pick_file<T: 'static>(
             .await
             .map(Some)
     };
+    Ok(deliver(cx, work, done))
+}
+
+/// Whether the page opens serial ports itself. It then reaches no debug probe
+/// and no session of another program.
+pub fn opens_ports() -> bool {
+    host().is_ok_and(|host| host.serial())
+}
+
+/// Ask for a serial port. The result is its name.
+pub fn choose_port<T: 'static>(
+    cx: &mut Context<'_, T>,
+    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+) -> Result<DialogTask, DialogError> {
+    let asked = host()?.choose_port();
+    let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
     Ok(deliver(cx, work, done))
 }
 

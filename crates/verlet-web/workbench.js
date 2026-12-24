@@ -86,9 +86,73 @@ function gateway(receive, closed) {
   });
 }
 
+// A gateway already has a board. Any other page opens a port of its own.
+const serial = !code && "serial" in navigator;
+let worker;
+const lines = new Set();
+// The last recording, so that the workbench can open it after the download.
+let recorded;
+
+// The service in a worker of this page. It holds the port.
+function device(receive, closed) {
+  if (!worker) {
+    worker = new Worker(new URL("device.js", import.meta.url), { type: "module" });
+    worker.onerror = event => {
+      worker.terminate();
+      worker = undefined;
+      for (const lost of lines) lost(event.message || "The serial worker did not start");
+      lines.clear();
+    };
+  }
+  const { port1: line, port2: far } = new MessageChannel();
+  lines.add(closed);
+  line.onmessage = ({ data }) => {
+    if (data.file) {
+      recorded = data;
+      save(data.path, data.file);
+    } else if (lines.has(closed)) receive(data);
+  };
+  worker.postMessage(far, [far]);
+  return {
+    send: bytes => line.postMessage(bytes),
+    close() {
+      lines.delete(closed);
+      line.postMessage(null);
+    },
+  };
+}
+
+addEventListener("beforeunload", event => {
+  if (lines.size) event.preventDefault();
+});
+
+function save(path, data) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([data]));
+  link.download = path.slice(path.lastIndexOf("/") + 1);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+}
+
 const host = {
+  serial,
+
   async connect(receive, closed) {
-    return code ? gateway(receive, closed) : null;
+    if (code) return gateway(receive, closed);
+    return serial ? device(receive, closed) : null;
+  },
+
+  async choosePort() {
+    let chosen;
+    try {
+      chosen = await navigator.serial.requestPort();
+    } catch (error) {
+      if (error.name === "NotFoundError") return null;
+      throw error;
+    }
+    const { ports } = await import("./ports.js");
+    for (const [name, port] of await ports()) if (port === chosen) return name;
+    throw Error("The browser no longer lists this port.");
   },
 
   async pick(_title, extensions) {
@@ -103,6 +167,7 @@ const host = {
 
   async read(path) {
     if (path.startsWith(SITE)) return download(path);
+    if (path === recorded?.path) return recorded.file;
     if (!path.startsWith(SETTINGS)) return null;
     const text = localStorage.getItem(path);
     return text === null ? null : new TextEncoder().encode(text);
@@ -113,11 +178,7 @@ const host = {
       localStorage.setItem(path, new TextDecoder().decode(data));
       return;
     }
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([data]));
-    link.download = path.slice(path.lastIndexOf("/") + 1);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    save(path, data);
   },
 
   openUrl(url) {

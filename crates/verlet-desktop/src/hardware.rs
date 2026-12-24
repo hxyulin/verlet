@@ -163,6 +163,8 @@ pub struct Setup {
     pub page: ConnectionPage,
     pub serial_console: bool,
     pub port: String,
+    /// The browser asks for the port, and opens it without a service.
+    pub browser_port: bool,
     pub runtime_baud: String,
     pub console_baud: String,
     pub service: bool,
@@ -209,6 +211,7 @@ impl Default for Setup {
             tools: Default::default(),
             serial_console: false,
             port: String::new(),
+            browser_port: shell::opens_ports(),
             runtime_baud: verlet_core::link::serial::DEFAULT_BAUD.to_string(),
             console_baud: verlet_core::link::serial::CONSOLE_BAUD.to_string(),
             // Without the probe driver only the service opens probes.
@@ -898,6 +901,30 @@ impl Desk {
 
     pub fn join_service(&mut self, id: verlet_client::SessionId, cx: &mut Context<'_, Self>) {
         self.open_service(Session::join(id), cx);
+    }
+
+    /// Ask the browser for a port. It answers only right after a click.
+    pub fn choose_port(&mut self, cx: &mut Context<'_, Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let asked = shell::choose_port(cx, |app, chosen, _| {
+                let Some(setup) = &mut app.setup else { return };
+                setup.picker = None;
+                match chosen {
+                    Ok(Some(port)) => setup.port = port.to_string_lossy().into_owned(),
+                    Ok(None) => {}
+                    Err(e) => setup.error = Some(e.to_string()),
+                }
+            });
+            let setup = self.setup.as_mut().unwrap();
+            setup.error = None;
+            match asked {
+                Ok(picker) => setup.picker = Some(picker),
+                Err(e) => setup.error = Some(e.to_string()),
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
     }
 
     pub fn connect_serial(&mut self, cx: &mut Context<'_, Self>) {

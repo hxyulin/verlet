@@ -177,6 +177,28 @@ fn native_serial_connection_validates_before_starting_a_service() {
     assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
     assert!(ui.click("transport-swd").unwrap());
     assert!(ui.element("serial-port").unwrap().is_none());
+
+    // A browser asks for the port itself and reaches nothing else.
+    let root = ui.entity().clone();
+    let change = |ui: &mut TestUi<Desk>, change: fn(&mut Desk)| {
+        ui.runtime().update(|cx| root.update(cx, |d, _| change(d)));
+        ui.render().unwrap();
+    };
+    change(&mut ui, |d| {
+        d.setup = Some(Setup {
+            browser_port: true,
+            ..Setup::for_connection(ConnectionPage::Serial)
+        });
+    });
+    for absent in ["transport-swd", "serial-port", "serial-console"] {
+        assert!(ui.element(absent).unwrap().is_none(), "{absent}");
+    }
+    assert!(ui.element("choose-port").unwrap().is_some());
+    assert!(ui.semantics("connect-serial").unwrap().unwrap().disabled);
+    change(&mut ui, |d| {
+        d.setup.as_mut().unwrap().port = "USB 1209:4853".into();
+    });
+    assert!(!ui.semantics("connect-serial").unwrap().unwrap().disabled);
     assert!(ui.click("cancel-probe").unwrap());
 }
 

@@ -21,6 +21,10 @@ mod native {
         rxui::ThemeMode::System
     }
 
+    pub fn opens_ports() -> bool {
+        false
+    }
+
     pub fn pick_file<T: 'static>(
         cx: &mut Context<'_, T>,
         dialog: FileDialog,

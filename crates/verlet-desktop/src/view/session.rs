@@ -258,6 +258,12 @@ impl Desk {
     }
 
     pub(super) fn open_connect(&mut self, page: ConnectionPage, cx: &mut Context<'_, Self>) {
+        if crate::shell::opens_ports() {
+            self.setup = Some(crate::hardware::Setup::for_connection(
+                ConnectionPage::Serial,
+            ));
+            return;
+        }
         let bench = self.intro.is_none() && !self.on_home() && self.bench().is_some();
         if bench && page == ConnectionPage::Swd {
             self.choose_bench_probe(cx);
@@ -1000,13 +1006,11 @@ impl Desk {
                 self.can_connect(),
                 |app, cx| app.open_connect(ConnectionPage::Swd, cx),
             ))
-            .child(item(
-                cx,
-                "join-session",
-                "Join a session…",
-                ready,
-                |app, cx| app.open_connect(ConnectionPage::Join, cx),
-            ))
+            .children((!crate::shell::opens_ports()).then(|| {
+                item(cx, "join-session", "Join a session…", ready, |app, cx| {
+                    app.open_connect(ConnectionPage::Join, cx)
+                })
+            }))
             .child(menu_separator())
             .child(file)
             .child(item(

@@ -135,39 +135,52 @@ impl Setup {
                 }),
             ));
         }
+        let port = if self.browser_port {
+            line()
+                .fill_width()
+                .gap(8.)
+                .child(
+                    button("Choose port…")
+                        .key("choose-port")
+                        .on_click(cx.listener(|app, _, cx| app.choose_port(cx))),
+                )
+                .child(small(self.port.clone()))
+                .child(spacer())
+        } else {
+            line()
+                .fill_width()
+                .gap(8.)
+                .child(small("Port"))
+                .child(grow(self.input(
+                    cx,
+                    "serial-port",
+                    hint,
+                    |s| &mut s.port,
+                    &self.port,
+                )))
+        };
         let mut form = column()
             .fill_width()
             .gap(10.)
-            .child(line().child(modes))
+            // A page speaks to the runtime only.
+            .children((!self.browser_port).then(|| line().child(modes)))
             .child(
-                line()
-                    .fill_width()
-                    .gap(8.)
-                    .child(small("Port"))
-                    .child(grow(self.input(
+                port.child(small("Baud")).child(
+                    self.input(
                         cx,
-                        "serial-port",
-                        hint,
-                        |s| &mut s.port,
-                        &self.port,
-                    )))
-                    .child(small("Baud"))
-                    .child(
-                        self.input(
-                            cx,
-                            "serial-baud",
-                            "Serial baud rate",
-                            |s| {
-                                if s.serial_console {
-                                    &mut s.console_baud
-                                } else {
-                                    &mut s.runtime_baud
-                                }
-                            },
-                            self.baud(),
-                        )
-                        .width(100.),
-                    ),
+                        "serial-baud",
+                        "Serial baud rate",
+                        |s| {
+                            if s.serial_console {
+                                &mut s.console_baud
+                            } else {
+                                &mut s.runtime_baud
+                            }
+                        },
+                        self.baud(),
+                    )
+                    .width(100.),
+                ),
             );
         if let Some(error) = &self.error {
             form = form.child(small(error.clone()).color(C::Danger).selectable(true));
@@ -185,6 +198,7 @@ impl Setup {
                 .child(
                     button("Connect")
                         .key("connect-serial")
+                        .disabled(self.browser_port && self.port.is_empty())
                         .on_click(cx.listener(|app, _, cx| app.connect_serial(cx))),
                 ),
         )
@@ -799,6 +813,7 @@ impl Setup {
         };
         let mut header = dialog_header().child(heading(title).margin_right(6.));
         if choose_transport
+            && !self.browser_port
             && self.tools.live.is_none()
             && !self.tools.simulated()
             && self.busy.is_none()

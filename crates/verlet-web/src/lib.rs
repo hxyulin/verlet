@@ -8,6 +8,8 @@
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod chart;
+#[cfg(target_arch = "wasm32")]
+mod device;
 mod live;
 #[cfg(all(target_arch = "wasm32", feature = "desk"))]
 mod workbench;

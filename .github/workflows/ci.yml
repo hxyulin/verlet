@@ -124,7 +124,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo check --locked --target wasm32-unknown-unknown -p verlet-wire -p verlet-client -p verlet-inspect
+          cargo check --locked --target wasm32-unknown-unknown -p verlet-wire -p verlet-client -p verlet-device -p verlet-inspect
           cargo check --locked --target wasm32-unknown-unknown -p verlet-core --features elf,link,can,mock,console
           # The clocks of std panic in a browser. These crates use web_time.
           if git grep -nE '(^|[^_a-z:]|std::)time::(\{[^}]*)?(Instant|SystemTime)' -- crates/verlet-{core,client,recording,ui,desktop}/src; then

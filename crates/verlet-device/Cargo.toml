@@ -1,0 +1,26 @@
+[package]
+name = "verlet-device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Verlet session service on one task, for a browser that owns the port"
+
+[dependencies]
+verlet-client.workspace = true
+verlet-core = { workspace = true, features = ["link"] }
+verlet-recording.workspace = true
+verlet-wire.workspace = true
+prost.workspace = true
+# Channels only. The crate needs no Tokio runtime.
+tokio = { version = "1", default-features = false, features = ["sync"] }
+web-time.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+verlet-firmware.workspace = true
+
+[lints]
+workspace = true

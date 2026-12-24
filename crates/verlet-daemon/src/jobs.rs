@@ -6,29 +6,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use verlet_core::{Session, SessionId, WatchOptions};
+use verlet_core::{Session, SessionId};
 use verlet_recording::{Capture, Request, Stats};
-use verlet_wire as wire;
 
 use crate::{Error, RecordingState, Uuid, convert, pb};
 
 const MAX_WRITERS: usize = 8;
 const MAX_JOBS: usize = 64;
-
-fn failure(error: verlet_recording::Error) -> Error {
-    use verlet_recording::Error as E;
-    let code = match &error {
-        E::Live(e) => e.code(),
-        E::Limit => "recording_limit",
-        E::Io(_) => "io_error",
-        _ => "recording_error",
-    };
-    // A session listing contains up to MAX_JOBS diagnostics in a single reply.
-    Error::new(
-        code,
-        error.to_string().chars().take(4096).collect::<String>(),
-    )
-}
 
 #[derive(Default)]
 struct Progress {
@@ -71,7 +55,7 @@ impl Job {
             })
         }))
         .map_err(|_| Error::new("internal_error", "recording worker panicked"))
-        .and_then(|r| r.map_err(failure));
+        .and_then(|r| r.map_err(convert::recording_failure));
         let mut p = self.progress.lock().expect("writer progress poisoned");
         p.state = Some(match result {
             Ok(stats) => {
@@ -162,32 +146,7 @@ impl Jobs {
                 "recording requires an absolute path up to 4096 bytes",
             ));
         }
-        if !(1..=verlet_client::MAX_WATCHES).contains(&request.streams.len()) {
-            return Err(Error::invalid("recording requires 1 to 64 streams"));
-        }
-        let count = request
-            .count
-            .map(|n| {
-                NonZeroU64::new(n).ok_or_else(|| Error::invalid("recording count must be positive"))
-            })
-            .transpose()?;
-        let requests = request
-            .streams
-            .into_iter()
-            .map(|s| {
-                Ok(Request {
-                    id: s.capability.parse()?,
-                    selection: wire::selection(s.selection)
-                        .map_err(|_| Error::invalid("invalid selection"))?,
-                    options: WatchOptions {
-                        rate_hz: s.rate_hz,
-                        binding: s.binding.map(|b| b.parse()).transpose()?,
-                        clock: convert::clock(s.clock.as_deref())?,
-                    },
-                    origin_json: s.origin_json,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        let (requests, count) = convert::recording(request.streams, request.count)?;
         if self.0.iter().filter(|j| !j.finished()).count() >= MAX_WRITERS {
             return Err(Error::new("busy", "too many recording jobs"));
         }

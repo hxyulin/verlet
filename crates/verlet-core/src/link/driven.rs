@@ -196,6 +196,15 @@ impl<P: Pipe> Driven<P> {
         result
     }
 
+    /// Ends the device's streams before the link drops. The device drops the
+    /// lease by itself.
+    ///
+    /// # Errors
+    /// Reports a device that did not answer.
+    pub async fn release(&mut self) -> Result<(), LinkError> {
+        self.client.release().await
+    }
+
     async fn apply(&mut self, command: Command) -> Result<(), LinkError> {
         match command {
             Command::Stop(watch) => match self.members.remove(&watch) {

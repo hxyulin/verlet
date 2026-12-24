@@ -8,6 +8,7 @@ default-members = [
     "crates/verlet-cli",
     "crates/verlet-client",
     "crates/verlet-core",
+    "crates/verlet-device",
     "crates/verlet-firmware",
     "crates/verlet-inspect",
     "crates/verlet-recording",
@@ -28,6 +29,7 @@ verlet-can = { path = "crates/verlet-can", version = "=0.1.0-alpha.2" }
 verlet-chip = { path = "crates/verlet-chip", version = "=0.1.0-alpha.2" }
 verlet-client = { path = "crates/verlet-client", version = "=0.1.0-alpha.2" }
 verlet-core = { path = "crates/verlet-core", version = "=0.1.0-alpha.2" }
+verlet-device = { path = "crates/verlet-device", version = "=0.1.0-alpha.2" }
 verlet-daemon = { path = "crates/verlet-daemon", version = "=0.1.0-alpha.2" }
 verlet-firmware = { path = "crates/verlet-firmware", version = "=0.1.0-alpha.2" }
 verlet-desktop = { path = "crates/verlet-desktop", version = "=0.1.0-alpha.2", default-features = false }

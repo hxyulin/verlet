@@ -5533,6 +5533,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "verlet-device"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "prost",
+ "tokio",
+ "verlet-client",
+ "verlet-core",
+ "verlet-firmware",
+ "verlet-recording",
+ "verlet-wire",
+ "web-time",
+]
+
+[[package]]
 name = "verlet-embassy"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -5631,17 +5645,21 @@ dependencies = [
 name = "verlet-web"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "js-sys",
  "pollster",
  "prost",
  "rxui",
+ "tokio",
  "verlet-client",
  "verlet-core",
  "verlet-desktop",
+ "verlet-device",
  "verlet-recording",
  "verlet-ui",
  "verlet-wire",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]

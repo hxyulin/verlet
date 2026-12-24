@@ -335,13 +335,15 @@ impl Stalled {
         })
     }
 
-    /// Read the backlog up to its first gap. Returns the gap's code and size.
-    fn first_gap(mut self) -> Outcome<Option<(String, u64)>> {
+    /// Read the first `slots` slots up to their first gap. Returns the gap's
+    /// code and size.
+    fn first_gap(mut self, slots: u64) -> Outcome<Option<(String, u64)>> {
         use prost::Message as _;
         self.runtime.block_on(async {
             let mut next = 0;
-            // The backlog is bounded, so a stream without a gap ends here too.
-            while next < STALLED_SLOTS {
+            // A slow run may not overrun the stream. New slots keep arriving,
+            // so only the count ends the read then.
+            while next < slots {
                 let Ok(message) =
                     tokio::time::timeout(Duration::from_secs(1), self.messages.next()).await
                 else {
@@ -859,7 +861,7 @@ impl Harness {
 
         let slots =
             (session.read(&ticks())?.reading().time_us - origin) * u64::from(rate) / 1_000_000;
-        let gap = stalled.first_gap()?;
+        let gap = stalled.first_gap(slots.min(STALLED_SLOTS))?;
         self.failures.check(
             match &gap {
                 Some((code, _)) => code == "buffer_overrun",

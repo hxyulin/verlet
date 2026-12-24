@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-# Only the Git checkout uses the fork’s batch API.
-exclude = ["build.rs"]
+# Omit the fork's build script, but keep the firmware builder in src/build.rs.
+exclude = ["/build.rs"]
 description = "Typed embedded instrumentation sessions for Verlet"
 
 [features]

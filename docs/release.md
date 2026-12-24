@@ -6,10 +6,11 @@ Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
 
-The desktop, web viewer and shared UI use a Git revision of RXUI for the
-new menu and keyboard APIs. Build these packages from the workspace.
-Before publishing them to crates.io, switch to a registry version of RXUI
-that includes those APIs. The firmware SDK has no RXUI dependency.
+The desktop, web viewer and shared UI need RXUI 0.2.0. Until it lands on
+crates.io, the Git pin supports local builds and GitHub rehearsals. Before
+tagging alpha.2, replace the workspace pin with `rxui = "=0.2.0"`, update
+the lockfile and rerun the native and WebAssembly checks. The firmware SDK
+and CLI have no RXUI dependency.
 
 ## Desktop downloads
 
@@ -145,6 +146,10 @@ and the separate UART bench check in the hardware backlog.
 
 From the repository root, use the pinned Rust toolchain and Python 3.11 or newer.
 [Build the web assets](web.md#build) before packaging the CLI.
+
+While the workspace pins RXUI to Git, rehearse the other 13 packages with
+`cargo publish --dry-run --locked --workspace --exclude verlet-desktop --exclude verlet-ui --exclude verlet-web`.
+After switching to crates.io, run the full rehearsal below.
 
 ```sh
 cargo publish --dry-run --locked --workspace
@@ -316,14 +321,16 @@ Download the ZIP matching your Rust host triple from the
 [verify the archive](#verify-a-download) and extract it. Run `verlet-desktop tracking.verlet.toml`
 from that directory to open the demo.
 
+After the GitHub release and crates.io uploads are live, update the download
+links in [Install Verlet](install.md) and the [README](../README.md).
 Install one copy of the CLI. Both `verlet` and `verlet-cli` install `verlet`.
 Use the explicit prerelease version with either installer.
 
 ```sh
 # Prebuilt
-cargo binstall verlet --version 0.1.0-alpha
+cargo binstall verlet --version 0.1.0-alpha.2
 # From crates.io sources, without the CMSIS-DAP patch
-cargo install verlet --version 0.1.0-alpha --locked --features mock
+cargo install verlet --version 0.1.0-alpha.2 --locked --features mock
 ```
 
 Substitute `verlet-daemon` for `verletd` or `verlet-desktop` for the GUI.
@@ -331,7 +338,7 @@ Keep all host tools on the same release. Pin the firmware SDK separately.
 
 ```toml
 [dependencies]
-verlet-firmware = "=0.1.0-alpha"
+verlet-firmware = "=0.1.0-alpha.2"
 ```
 
 See the [SDK guide](firmware-sdk.md) for linking and live signal discovery.

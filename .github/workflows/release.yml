@@ -33,10 +33,21 @@ jobs:
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '[.packages[].version] | unique | select(length == 1) | .[0]')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]
+          standalone=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path crates/verlet/Cargo.toml | jq -er '.packages[] | select(.name == "verlet") | .version')
+          test "$standalone" = "$version"
           if [[ "$MODE" != dry-run ]]; then
             test "$GITHUB_REF" = "refs/tags/v$version"
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Check the crates.io firmware builder and probe driver
+        run: |
+          # The CLI needs src/build.rs. The root build.rs enables Git-only probe APIs.
+          cargo package --locked --list -p verlet-core > "$RUNNER_TEMP/core-files"
+          grep -Fxq 'src/build.rs' "$RUNNER_TEMP/core-files"
+          if grep -Fxq 'build.rs' "$RUNNER_TEMP/core-files"; then
+            echo "::error::The crates.io package includes the Git-only probe build script"
+            exit 1
+          fi
       - name: Verify the SDK package
         run: |
           cmp LICENSE-MIT crates/verlet-firmware/LICENSE-MIT

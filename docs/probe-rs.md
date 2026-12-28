@@ -65,8 +65,41 @@ package excludes the [build script](../crates/verlet-core/build.rs) that
 enables the fork APIs. Linux CI exercises both paths.
 
 Keep the two revisions together on upgrades. Recheck the attach and drop
-paths, compare the [bench results](swd-performance.md), and replace the
-Git dependencies once an upstream release supports the required APIs.
+paths and compare the [bench results](swd-performance.md).
+
+### Removing the fork
+
+Most of the patch can go after the next probe-rs release. The upstream
+replacements are already merged, but 0.32.0 was still the latest release on
+29 December 2026 and does not contain them.
+
+| Patch | Upstream replacement | Difference |
+| --- | --- | --- |
+| Address and data in one command | [#4345](https://github.com/probe-rs/probe-rs/pull/4345) | Reads larger than one packet send the address separately |
+| Several independent requests in flight | [#4331](https://github.com/probe-rs/probe-rs/pull/4331) | Covers block reads within one 1 KiB page |
+| Scattered words in one command | [#4345](https://github.com/probe-rs/probe-rs/pull/4345) | Sends one packet at a time when the words need several |
+
+[#4571](https://github.com/probe-rs/probe-rs/pull/4571) proposed keeping
+requests in flight across pages and scattered packets. It was closed without
+merging. Its author measured about an 8% gain in reads after the review fixes.
+
+When a release contains #4331 and #4345:
+
+1. Replace both Git dependencies in the [workspace manifest](../Cargo.toml)
+   with that release.
+2. In the [probe link](../crates/verlet-core/src/probe/link.rs), replace
+   `read_independent_32` with `read_32`. Replace `read_scattered_32` with
+   `execute_memory_operations` and `Read32` operations, and check the result
+   of each operation.
+3. Repeat the [board recording](swd-performance.md#cli-recording-on-the-board)
+   at 1 kHz and time reads of scattered words. Compare both with the fork.
+4. If the rates hold, remove the `probe-rs-batch` feature, the
+   [build script](../crates/verlet-core/build.rs) with its two `cfg` flags and
+   the CI step that tests the published release separately. Update the
+   [driver diagnostics](#probe-diagnostics), which report the patch.
+
+Verlet has not been built or measured against these upstream changes. If the
+bench shows a loss, keep the fork and propose only the missing part upstream.
 
 ## Why the attachment matters
 

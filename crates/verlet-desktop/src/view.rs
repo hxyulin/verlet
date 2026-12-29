@@ -298,7 +298,16 @@ impl Desk {
                 }
             }
             Some(Dialog::Sets) => self.offline_sets.show = false,
-            Some(Dialog::Workspace) => self.close_dashboard(),
+            Some(Dialog::Workspace) => {
+                if self.opening.is_some() || self.dashboard.saving.is_some() {
+                    return;
+                }
+                if self.dashboard.tools.is_open() {
+                    self.dashboard.tools.back();
+                } else {
+                    self.close_dashboard();
+                }
+            }
             Some(Dialog::Welcome) => self.close_intro(cx),
             None => return,
         }
@@ -311,7 +320,16 @@ impl Desk {
         };
         let open = ui.keep(("dialog", kind), || Value::new(Some(kind)));
         ui.dialog(&open, |d, kind, ui| {
-            ui.column().raised().padding(18.).gap(10.).show(|ui| {
+            let own_actions = matches!(
+                kind,
+                Dialog::Review
+                    | Dialog::LiveSets
+                    | Dialog::Sets
+                    | Dialog::Experiment
+                    | Dialog::Workspace
+            );
+            let padding = if own_actions { 0. } else { 18. };
+            ui.column().raised().padding(padding).gap(10.).show(|ui| {
                 match kind {
                     Dialog::Warning => {
                         if let Some(w) = &d.watch_warning {
@@ -338,7 +356,9 @@ impl Desk {
                     Dialog::Workspace => d.page_workspace(ui),
                     Dialog::Welcome => d.page_onboarding(ui),
                 }
-                ui.button("Cancel").on_click(Desk::cancel_dialog);
+                if !own_actions {
+                    ui.button("Cancel").on_click(Desk::cancel_dialog);
+                }
             });
         })
         .on_close_request(|d, cx| {
@@ -403,5 +423,57 @@ impl View for Desk {
             ui.part(Desk::workspace_body);
             ui.part(Desk::dialogs);
         });
+    }
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    use crate::tests::demo_desk;
+    use rxui::{Find, Key, TestUi};
+
+    #[test]
+    fn workspace_cannot_be_dismissed_while_opening_or_saving() {
+        for saving in [false, true] {
+            let mut ui = TestUi::new(demo_desk(), [960., 660.]);
+            ui.update(|desk, cx| {
+                desk.dashboard.open = true;
+                let task = cx.after(std::time::Duration::from_secs(60), |_, _| {});
+                if saving {
+                    desk.dashboard.saving = Some(task);
+                } else {
+                    desk.opening = Some(task);
+                }
+                cx.notify();
+            });
+            assert!(ui.find(Find::key("cancel-workspace")).is_disabled);
+            ui.key(Key::Escape);
+            assert!(ui.read(|desk| desk.dashboard.open && desk.control_dialog_open()));
+            ui.click_at([2., 2.]);
+            assert!(ui.read(|desk| desk.dashboard.open));
+            ui.update(|desk, cx| {
+                desk.opening = None;
+                desk.dashboard.saving = None;
+                cx.notify();
+            });
+            ui.key(Key::Escape);
+            assert!(ui.read(|desk| !desk.dashboard.open));
+            assert!(ui.warnings().is_empty());
+        }
+    }
+
+    #[test]
+    fn escape_dismisses_comparison_dialogs() {
+        let mut ui = TestUi::new(demo_desk(), [960., 660.]);
+        for experiment in [true, false] {
+            ui.update(|desk, cx| {
+                desk.experiment.show = experiment;
+                desk.offline_sets.show = !experiment;
+                cx.notify();
+            });
+            assert!(ui.read(|desk| desk.control_dialog_open()));
+            ui.key(Key::Escape);
+            assert!(ui.read(|desk| !desk.experiment.show && !desk.offline_sets.show));
+        }
+        assert!(ui.warnings().is_empty());
     }
 }

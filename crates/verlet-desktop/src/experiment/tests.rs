@@ -1095,72 +1095,68 @@ fn a_response_at_its_own_rate_is_measured_from_its_own_samples() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_compare_two_trials_of_a_replayed_recording() {
-    use rxui::{TestUi, drawing::GraphicsContext};
+    use rxui::Find;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pi.mcap");
     pi(&path, None, 1, 1.8);
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1100, 760];
-    let mut ui = TestUi::new(&graphics, size, demo_desk()).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, cx| desk.load_recording(path.clone(), cx)));
+    let mut ui = crate::tests::rendered(demo_desk(), size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+
+    ui.update(|desk, cx| {
+        desk.load_recording(path.clone(), cx);
+        cx.notify();
+    });
     finish(&mut ui);
     assert!(ui.read(|d| d.media.selected == Some(0)));
 
     // The open menu opens the comparison on the replayed recording.
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("compare-runs").unwrap());
+    ui.click(Find::key("open-menu"));
+    ui.click(Find::key("compare-runs"));
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     assert!(ui.read(|d| {
         let e = &d.experiment;
         e.show && e.files.len() == 1 && e.draft.trial && matches!(e.scan(), Some(Ok(_)))
     }));
     // A marked trial needs no command or edge settings.
-    assert!(ui.element("adjust-steps").unwrap().is_some());
-    assert!(ui.element("method-trial").unwrap().is_none());
-    assert!(ui.element("experiment-strip").unwrap().is_none());
-    assert!(ui.element("experiment-command").unwrap().is_none());
-    assert!(ui.element("apply-step-settings").unwrap().is_none());
-    assert!(ui.element("save-experiment").unwrap().is_none());
+    assert!(ui.has(Find::key("adjust-steps")));
+    assert!(!ui.has(Find::key("method-trial")));
+    assert!(!ui.has(Find::key("experiment-strip")));
+    assert!(!ui.has(Find::key("experiment-command")));
+    assert!(!ui.has(Find::key("apply-step-settings")));
+    assert!(!ui.has(Find::key("save-experiment")));
     frame(&mut ui, "experiment-steps", size);
 
-    assert!(ui.click("baseline-1").unwrap());
-    assert!(ui.click("candidate-3").unwrap());
+    ui.click(Find::key("baseline-1"));
+    ui.click(Find::key("candidate-3"));
     let c = ui.read(|d| d.experiment.comparison().unwrap());
     assert!(close(c.change(Metric::Overshoot).unwrap(), -14.85, 0.02));
-    assert!(ui.element("overlay-plot").unwrap().is_some());
-    let modal = ui.element("experiment").unwrap().unwrap().bounds;
-    assert!(modal.height <= size[1] as f32, "{modal:?}");
+    assert!(ui.has(Find::key("overlay-plot")));
+    let modal = ui.find(Find::key("experiment")).rect;
+    assert!(modal[3] <= size[1] as f32, "{modal:?}");
     frame(&mut ui, "experiment-compared", size);
 
-    assert!(ui.click("experiment-details").unwrap());
-    assert!(ui.element("note-0").unwrap().is_some());
-    assert!(ui.element("set-1").unwrap().is_some());
-    let modal = ui.element("experiment").unwrap().unwrap().bounds;
-    assert!(modal.height <= size[1] as f32, "{modal:?}");
+    ui.click(Find::key("experiment-details"));
+    assert!(ui.has(Find::key("note-0")));
+    assert!(ui.has(Find::key("set-1")));
+    let modal = ui.find(Find::key("experiment")).rect;
+    assert!(modal[3] <= size[1] as f32, "{modal:?}");
     frame(&mut ui, "experiment-details", size);
 
     // An ordinary command step asks for its settings.
-    assert!(ui.click("adjust-steps").unwrap());
-    assert!(ui.click("method-edge").unwrap());
+    ui.click(Find::key("adjust-steps"));
+    ui.click(Find::key("method-edge"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.element("experiment-command").unwrap().is_some());
-    assert!(ui.element("apply-step-settings").unwrap().is_some());
+    ui.settle();
+    assert!(ui.has(Find::key("experiment-command")));
+    assert!(ui.has(Find::key("apply-step-settings")));
     assert!(ui.read(|d| !d.experiment.draft.trial));
     frame(&mut ui, "experiment-edge", size);
 
-    assert!(ui.click("close-experiment").unwrap());
+    ui.click(Find::key("close-experiment"));
     assert!(ui.read(|d| !d.experiment.show && d.experiment.slots[0].is_some()));
-    assert!(ui.element("experiment").unwrap().is_none());
+    assert!(!ui.has(Find::key("experiment")));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

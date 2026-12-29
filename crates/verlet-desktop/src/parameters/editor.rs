@@ -72,6 +72,7 @@ impl Panel {
     /// Opens one parameter and closes the rest. Their drafts stay.
     pub fn open(&mut self, index: Option<usize>) {
         for (i, row) in self.rows.iter_mut().enumerate() {
+            row.awaiting = None;
             row.open = Some(i) == index;
         }
     }
@@ -367,30 +368,32 @@ impl Desk {
         {
             tab.parameters.search.clear();
         }
-        let place = Some(tab.parameters.draft_focus.clone());
         tab.parameters.open(Some(index));
+        // A ref per opening keeps a late blur or read from targeting another field.
+        tab.parameters.draft_focus = ElementRef::new();
         let row = &mut tab.parameters.rows[index];
         let read = row.edits() == 0 && tab.connected && !row.spec.info.fields.is_empty();
-        if read {
-            row.awaiting.clone_from(&place);
+        if read && row.draft.is_empty() && !row.busy() && row.spec.info.read_only.is_none() {
+            row.awaiting = Some(tab.parameters.draft_focus.clone());
         }
-        let _ = match place {
-            Some(place) => cx.focus(&place),
-            None => cx.focus(&self.landing),
-        };
+        self.land(cx);
         if read {
             self.read_parameter(index, cx);
         }
+        cx.notify();
     }
 
-    /// The panel is on screen now. Moves focus from the landing to its field.
+    /// Focus the editor while the first read is in flight. The reply may
+    /// transfer focus only while this exact opening is still active.
     pub fn land(&mut self, cx: &mut Cx<'_, Self>) {
-        let parameters = &mut self.active().parameters;
-        let place = parameters.draft_focus.clone();
-        if let Some(row) = parameters.rows.iter_mut().find(|r| r.open && r.busy()) {
-            row.awaiting = Some(place.clone());
+        let panel = &self.active().parameters;
+        let Some(index) = panel.opened() else { return };
+        let row = &panel.rows[index];
+        if row.draft.is_empty() || row.spec.info.read_only.is_some() {
+            cx.focus(&panel.focus);
+        } else {
+            cx.focus(&panel.draft_focus);
         }
-        let _ = cx.focus(&place);
     }
 
     /// Reads several rows in one task, in order. A draft keeps its baseline.
@@ -530,18 +533,34 @@ impl Desk {
             },
             move |app, result, cx| {
                 app.sync_parameters();
-                if let Some(tab) = app
-                    .tabs
-                    .iter_mut()
-                    .find(|t| Weak::ptr_eq(&Arc::downgrade(&t.parameters.lifetime), &lifetime))
+                let visible = app.board_is_live() && !app.on_home() && !app.control_dialog_open();
+                let current = app.current;
+                if let Some((position, tab)) =
+                    app.tabs.iter_mut().enumerate().find(|(_, t)| {
+                        Weak::ptr_eq(&Arc::downgrade(&t.parameters.lifetime), &lifetime)
+                    })
                 {
                     let row = &mut tab.parameters.rows[index];
                     row.task = None;
                     row.settle();
                     if let Some(place) = row.awaiting.take()
+                        && visible
+                        && position == current
+                        && row.open
+                        && !tab.parameters.sets.show
+                        && tab
+                            .work
+                            .charts
+                            .document
+                            .dock
+                            .visible(crate::docking::Panel::Tuning)
+                        && tab.connected
+                        && !apply
+                        && matches!(result, Ok(Ok(false)))
                         && !row.draft.is_empty()
+                        && place == tab.parameters.draft_focus
                     {
-                        let _ = cx.focus(&place);
+                        cx.focus(&place);
                     }
                     match result {
                         Ok(Ok(true)) => row.discard(),

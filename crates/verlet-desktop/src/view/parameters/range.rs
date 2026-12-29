@@ -1,3 +1,49 @@
+//! Where a parameter sits between its limits.
+use rxui::{Role, Ui, theme as C};
+
+pub(super) fn bar(
+    ui: &mut Ui<'_, crate::Desk>,
+    limits: [f64; 2],
+    baseline: Option<&str>,
+    active: &str,
+    draft: Option<&str>,
+    said: String,
+    tip: String,
+) {
+    let at = |text: &str| {
+        let value: f64 = text.parse().ok()?;
+        let [low, high] = limits;
+        (value.is_finite() && high > low)
+            .then(|| ((value - low) / (high - low)).clamp(0., 1.) as f32)
+    };
+
+    let baseline = baseline.and_then(at);
+    let active = at(active);
+    let draft = draft.and_then(at);
+    let bar = ui
+        .canvas(move |_, c| {
+            let [w, h] = c.size();
+            let x = |at: f32| 4. + at * (w - 8.);
+            let mid = h / 2.;
+            c.fill_rect([0., mid - 1., w, 2.], 1., C::INPUT_BORDER);
+            if let Some(at) = baseline {
+                c.fill_rect([x(at) - 1., mid - 5., 2., 10.], 0., C::TEXT_MUTED);
+            }
+            for (at, color) in [(active, C::TEXT), (draft, C::WARNING)] {
+                if let Some(at) = at {
+                    c.fill_circle([x(at), mid], 4., color);
+                }
+            }
+        })
+        .fill_width()
+        .height(12.)
+        .key("param-range")
+        .accessibility_role(Role::Image)
+        .accessibility_label(said);
+    if !tip.is_empty() {
+        bar.tooltip(tip);
+    }
+}
 /// One step of a typed number. A step is a tenth of the leading digit of the
 /// active value, or 1 for an integer. `None` leaves the text alone.
 pub(super) fn step(
@@ -63,11 +109,4 @@ fn a_step_follows_the_size_of_the_active_value_and_stops_at_the_limits() {
     assert_eq!(step("0", "0", Some([-1., 1.]), false, 1.).unwrap(), "0.01");
     assert_eq!(step("7", "7", Some([0., 8.]), true, 10.).unwrap(), "8");
     assert_eq!(step("fast", "1", None, false, 1.), None);
-}
-
-// RXUI03-STUB D page_range
-impl crate::Desk {
-    pub(crate) fn page_range(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Range · unavailable during migration");
-    }
 }

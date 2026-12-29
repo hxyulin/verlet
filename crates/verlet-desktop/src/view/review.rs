@@ -2,7 +2,7 @@ use super::{Desk, Row, WatchAction};
 use crate::workspace::Active;
 use verlet_inspect::{Code, Error, Proposal, snapshot::ViewId};
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Action {
     Watch(WatchAction),
     SaveWorkspace,
@@ -10,10 +10,11 @@ enum Action {
     Trigger(crate::scope::Draft),
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Review {
     pub view: ViewId,
     pub proposal: Proposal,
+    session: Option<crate::SessionId>,
     action: Action,
     detail: String,
     affected: Vec<String>,
@@ -203,6 +204,7 @@ impl Desk {
             },
             view,
             proposal: proposal.clone(),
+            session: live().ok().map(|work| work.id),
             action,
             detail,
         })
@@ -246,16 +248,87 @@ impl Desk {
     }
 }
 
+impl Desk {
+    pub(crate) fn page_review(&self, ui: &mut rxui::Ui<'_, Self>) {
+        use verlet_ui::style::{heading, line, quiet, small};
+        let Some(review) = self.review.clone() else {
+            return;
+        };
+        let (title, warning, accept) = match &review.action {
+            Action::Watch(WatchAction::Stop(_)) => (
+                "Stop watch?",
+                "These formulas will stop updating",
+                "Stop watch",
+            ),
+            Action::Watch(WatchAction::Remove(_)) => (
+                "Remove watch?",
+                "This also deletes these formulas",
+                "Remove watch",
+            ),
+            Action::Watch(WatchAction::Record) => (
+                "Record active watches?",
+                "This recording will omit these inputs",
+                "Choose file…",
+            ),
+            Action::Trigger(_) => ("Arm trigger?", "", "Arm"),
+            Action::Update(..) => ("Update watch?", "", "Update watch"),
+            Action::SaveWorkspace => ("Save workspace as?", "", "Choose file…"),
+        };
+
+        ui.column()
+            .width(460.)
+            .padding(14.)
+            .gap(12.)
+            .accessibility_label(title)
+            .key("client-proposal")
+            .show(|ui| {
+                small(ui, "Local client request");
+                heading(ui, title);
+                ui.scroll().fill_width().max_height(140.).show(|ui| {
+                    small(ui, review.detail.clone());
+                });
+                if !review.affected.is_empty() {
+                    small(ui, warning);
+                    ui.scroll().fill_width().max_height(180.).show(|ui| {
+                        small(ui, review.affected.join(", "));
+                    });
+                }
+                line(ui)
+                    .key((
+                        review.view,
+                        review.session,
+                        title,
+                        review.detail.clone(),
+                        review.affected.clone(),
+                    ))
+                    .fill_width()
+                    .show(|ui| {
+                        ui.spacer();
+                        quiet(ui, "Cancel")
+                            .key("cancel-proposal")
+                            .on_click(Desk::cancel_dialog);
+                        ui.button(accept)
+                            .key("accept-proposal")
+                            .on_click(move |d, cx| {
+                                if d.review.as_ref() == Some(&review) {
+                                    d.accept_review(cx);
+                                    cx.notify();
+                                }
+                            });
+                    });
+            });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::tests::demo_desk;
-    use rxui::{TestUi, drawing::GraphicsContext};
+    use rxui::{Find, Key};
     use verlet_inspect::{Command, Proposal};
 
     #[test]
     #[ignore = "requires a GPU adapter and system fonts"]
     fn only_a_native_click_can_remove_a_watch() {
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
         let mut desk = demo_desk();
         let id = desk.selected_view_id().unwrap();
         let share = "c9315616-9151-4e93-8b57-b34dcbf1bbdb".parse().unwrap();
@@ -265,16 +338,31 @@ mod tests {
             },
         };
         desk.control(id, share, command.clone()).unwrap();
-        let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.render().unwrap();
-        assert!(ui.click("cancel-proposal").unwrap());
+        let mut ui = crate::tests::rendered(desk, [1180., 780.]);
+
+        ui.settle();
+        ui.click(Find::key("cancel-proposal"));
         assert!(ui.read(|d| d.review.is_none() && d.tabs[0].work.rows.len() == 2));
-        let root = ui.entity().clone();
-        ui.runtime()
-            .update(|cx| root.update(cx, |d, _| d.control(id, share, command).unwrap()));
-        ui.render().unwrap();
-        assert!(ui.click("accept-proposal").unwrap());
+        for escape in [true, false] {
+            ui.update(|d, cx| {
+                d.control(id, share, command.clone()).unwrap();
+                cx.notify();
+            });
+            if escape {
+                ui.key(Key::Escape);
+            } else {
+                ui.click_at([1., 1.]);
+                assert!(ui.read(|d| d.tabs[0].work.rows.len() == 2));
+                ui.key(Key::Escape);
+            }
+            assert!(ui.read(|d| d.review.is_none() && d.tabs[0].work.rows.len() == 2));
+        }
+        ui.update(|d, cx| {
+            d.control(id, share, command).unwrap();
+            cx.notify();
+        });
+        ui.settle();
+        ui.click(Find::key("accept-proposal"));
         assert!(ui.read(|d| d.review.is_none() && d.tabs[0].work.rows.len() == 1));
         let key = ui.read(|d| {
             d.desktop_snapshot(id).unwrap().charts[0].traces[0]
@@ -296,22 +384,15 @@ mod tests {
                 after_ms: 500,
             },
         ] {
-            ui.runtime().update(|cx| {
-                root.update(cx, |d, _| {
-                    d.control(id, share, Command::Prepare { proposal }).unwrap()
-                })
+            ui.update(|d, cx| {
+                d.control(id, share, Command::Prepare { proposal }).unwrap();
+                cx.notify();
             });
-            ui.render().unwrap();
-            assert!(ui.click("accept-proposal").unwrap());
+            ui.settle();
+            ui.click(Find::key("accept-proposal"));
         }
         assert!(ui.read(|d| d.tabs[0].work.rows[0].options.rate_hz == 50
             && d.tabs[0].work.trigger.status().is_some()));
-    }
-}
-
-// RXUI03-STUB D page_review
-impl crate::Desk {
-    pub(crate) fn page_review(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Review · unavailable during migration");
+        assert!(ui.warnings().is_empty());
     }
 }

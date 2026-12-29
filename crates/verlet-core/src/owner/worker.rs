@@ -46,7 +46,7 @@ pub(super) enum Request {
         limit: usize,
     },
     One(Snapshot),
-    Write(u64, Value),
+    Write(crate::CapabilityId, u64, Value),
     ReadParameter(SdkPort, FirmwareIdentity),
     Parameter {
         port: SdkPort,
@@ -57,7 +57,10 @@ pub(super) enum Request {
     },
     Many(Batch, Vec<Snapshot>),
     /// Needs the device itself, because a capture reopens its port.
-    Board(BoardTurn),
+    Board {
+        control: bool,
+        turn: BoardTurn,
+    },
 }
 
 /// One turn with the whole device. It answers its caller on a channel of its
@@ -71,6 +74,8 @@ pub(crate) type Ending = Box<dyn FnOnce(crate::probe::Link) + Send>;
 #[derive(Default)]
 pub(super) struct RequestQueue {
     scatter: bool,
+    pub(super) recovering: bool,
+    pub(super) generation: u64,
     pending: VecDeque<(Request, mpsc::Sender<TransferResult>)>,
     // Disconnect drops all senders, including for a transfer still in USB.
     in_flight: Option<mpsc::Sender<TransferResult>>,
@@ -81,7 +86,7 @@ impl RequestQueue {
     /// still means that submission may have happened.
     pub(super) fn cancel_pending_edits(&self) {
         for (request, reply) in &self.pending {
-            if let Request::Parameter { id, .. } = request {
+            if let Request::Parameter { id, .. } | Request::Write(id, ..) = request {
                 let _ = reply.send(Err(Error::WriteCancelled(id.clone())));
             }
         }
@@ -91,6 +96,11 @@ impl RequestQueue {
         &mut self,
         request: Request,
     ) -> Result<mpsc::Receiver<TransferResult>, Error> {
+        if self.recovering {
+            return Err(Error::Source(SourceError::Gap(
+                "probe link recovering".into(),
+            )));
+        }
         if self.pending.len() == MAX_PENDING {
             return Err(Error::QueueFull);
         }
@@ -126,6 +136,7 @@ struct Streams {
 
 #[derive(Default)]
 struct Schedule {
+    can_reopen: bool,
     streams: Streams,
     last_poll: Option<SubscriptionId>,
     prefer_request: bool,
@@ -274,15 +285,15 @@ impl Claim {
 enum Interface {
     Usable,
     Reopen,
+    Lost,
 }
 
 impl Interface {
     fn after<T>(result: &Result<T, SourceError>) -> Self {
         match result {
             Ok(_) | Err(SourceError::Gap(_)) => Self::Usable,
-            Err(SourceError::Failed(_) | SourceError::Permanent(_) | SourceError::Disconnected) => {
-                Self::Reopen
-            }
+            Err(SourceError::Disconnected) => Self::Lost,
+            Err(SourceError::Failed(_) | SourceError::Permanent(_)) => Self::Reopen,
         }
     }
 }
@@ -296,20 +307,17 @@ impl Request {
     ) -> (Interface, TransferResult) {
         let shared = &session.shared;
         match self {
-            Self::Board(_) => unreachable!("board turns run without an open port"),
+            Self::Board { .. } => unreachable!("board turns run without an open port"),
             Self::Rtt(channel, cursor) => {
                 let result = streams.rtt.read(session, memory, channel, cursor);
                 let interface = Interface::after(&result);
-                (
-                    interface,
-                    shared.check_loss(result.map(Transfer::Rtt).map_err(Error::Source)),
-                )
+                (interface, result.map(Transfer::Rtt).map_err(Error::Source))
             }
             Self::CanStats(observer) => {
                 let result = streams.can.stats(session, memory, observer);
                 let interface = Interface::after(&result);
                 let result = result.map(Transfer::CanStats).map_err(Error::Source);
-                (interface, shared.check_loss(result))
+                (interface, result)
             }
             Self::Can {
                 observer,
@@ -319,7 +327,7 @@ impl Request {
                 let result = streams.can.read(session, memory, observer, cursor, limit);
                 let interface = Interface::after(&result);
                 let result = result.map(Transfer::Can).map_err(Error::Source);
-                (interface, shared.check_loss(result))
+                (interface, result)
             }
             Self::ReadParameter(port, firmware) => {
                 if session.firmware_identity() != Some(firmware) {
@@ -349,7 +357,7 @@ impl Request {
                         revision,
                     ))
                 });
-                (interface, shared.check_loss(result))
+                (interface, result)
             }
             Self::Parameter {
                 port,
@@ -380,11 +388,18 @@ impl Request {
                         }
                         | Error::Source(SourceError::Gap(_)),
                     ) => Interface::Usable,
+                    Err(
+                        Error::Source(SourceError::Disconnected)
+                        | Error::Call {
+                            cause: crate::CallError::Disconnected,
+                            ..
+                        },
+                    ) => Interface::Lost,
                     Err(_) => Interface::Reopen,
                 };
                 (interface, result.map(|()| Transfer::Written))
             }
-            Self::Write(address, value) => {
+            Self::Write(_, address, value) => {
                 // A store occupies one turn and is never part of a retry batch.
                 let result = memory.write(address, &value);
                 (
@@ -416,7 +431,7 @@ impl Request {
                         })
                         .collect()
                 });
-                (interface, shared.check_loss(result).map(Transfer::Samples))
+                (interface, result.map(Transfer::Samples))
             }
         }
     }
@@ -437,11 +452,14 @@ impl SessionOwner {
     /// transfers. The borrow ends here, before the caller tears down the device.
     /// The session has closed on return, so an [`Ending`] has the probe to itself.
     pub(crate) fn run_probe(self, device: &mut dyn MemoryDevice) -> Option<Ending> {
-        let mut schedule = Schedule::default();
+        let mut schedule = Schedule {
+            can_reopen: device.can_reopen(),
+            ..Schedule::default()
+        };
         let mut next = self.next_work(&mut schedule);
         while let Some(work) = next {
             next = match work {
-                Work::Request(Request::Board(turn)) => {
+                Work::Request(Request::Board { turn, .. }) => {
                     if let Some(ending) = turn(device) {
                         return Some(ending);
                     }
@@ -465,16 +483,114 @@ impl SessionOwner {
         loop {
             let interface = match &mut opened {
                 Ok(memory) => self.perform(work, &mut **memory, schedule),
-                Err(error) => {
-                    self.perform(work, &mut Unavailable(error.clone()), schedule);
-                    Interface::Reopen
-                }
+                Err(error) => self.perform(work, &mut Unavailable(error.clone()), schedule),
             };
+            if interface == Interface::Lost {
+                drop(opened);
+                schedule.retries.clear();
+                self.recover(device)?;
+                return self.next_work(schedule);
+            }
             let next = self.next_work(schedule)?;
-            if interface == Interface::Reopen || matches!(next, Work::Request(Request::Board(_))) {
+            if interface == Interface::Reopen
+                || matches!(next, Work::Request(Request::Board { .. }))
+            {
                 return Some(next);
             }
             work = next;
+        }
+    }
+
+    fn begin_recovery(&self, schedule: &Schedule) -> bool {
+        use crate::probe::Health;
+        let shared = &self.session.shared;
+        if !schedule.can_reopen
+            || self.session.waiting_at_reset()
+            || !self.session.firmware_status().is_some_and(|s| {
+                matches!(s.health, Health::Matched | Health::Unavailable)
+                    && s.observed.is_some_and(|id| id.boot_id != 0)
+            })
+        {
+            shared.disconnect();
+            return false;
+        }
+        self.session.suspend_identity();
+        let mut state = shared.lock();
+        let Some(queue) = state.live.as_mut().and_then(|live| live.queue.as_mut()) else {
+            return false;
+        };
+        queue.recovering = true;
+        queue.generation += 1;
+        queue.cancel_pending_edits();
+        // Never dispatch an old request after the link returns. A queued
+        // control request cancels recovery, just like one arriving during backoff.
+        let pending = std::mem::take(&mut queue.pending);
+        drop(state);
+        if pending
+            .iter()
+            .any(|(r, _)| matches!(r, Request::Board { control: true, .. }))
+        {
+            shared.disconnect();
+            return false;
+        }
+        for (request, reply) in pending {
+            if !matches!(request, Request::Parameter { .. } | Request::Write(..)) {
+                let _ = reply.send(Err(Error::Source(SourceError::Gap(
+                    "probe link lost".into(),
+                ))));
+            }
+        }
+        true
+    }
+
+    fn recover(&self, device: &mut dyn MemoryDevice) -> Option<()> {
+        self.session.shared.check_open().ok()?;
+        let shared = &self.session.shared;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let wait = |delay: Duration| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (state, _) = shared
+                .0
+                .schedule
+                .wait_timeout_while(shared.lock(), delay.min(remaining), |state| {
+                    state.live.is_some()
+                })
+                .expect("session state lock poisoned");
+            (state.live.is_some() && Instant::now() < deadline).then_some(())
+        };
+        let mut delay = Duration::from_millis(25);
+        loop {
+            wait(delay)?;
+            delay = (delay * 2).min(Duration::from_millis(200));
+            if device.reopen().is_err() {
+                continue;
+            }
+            self.session.suspend_identity();
+            loop {
+                if shared.check_open().is_err() || Instant::now() >= deadline {
+                    return None;
+                }
+                let check = device
+                    .open()
+                    .and_then(|mut port| self.session.check_health(&mut *port));
+                if check.is_err() {
+                    break;
+                }
+                if self.session.firmware_identity().is_some() {
+                    let mut state = shared.lock();
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    let live = state.live.as_mut()?;
+                    live.queue.as_mut()?.recovering = false;
+                    let now = live.driver.now();
+                    for active in state.subscriptions.values_mut() {
+                        active.history.recovered(now);
+                    }
+                    return Some(());
+                }
+                wait(Duration::from_millis(5))?;
+            }
         }
     }
 
@@ -509,7 +625,11 @@ impl SessionOwner {
     fn perform(&self, work: Work, memory: &mut dyn Memory, schedule: &mut Schedule) -> Interface {
         let shared = &self.session.shared;
         if matches!(work, Work::Health) {
-            return Interface::after(&self.session.check_health(memory));
+            let interface = Interface::after(&self.session.check_health(memory));
+            if interface == Interface::Lost {
+                self.begin_recovery(schedule);
+            }
+            return interface;
         }
         // Continue resolving deadlines as gaps while the heartbeat is stale.
         // Do not issue transfers or leave interactive requests queued indefinitely.
@@ -524,14 +644,28 @@ impl SessionOwner {
             Work::Health => unreachable!(),
             Work::Poll(poll) => poll,
             Work::Request(request) => {
-                let (interface, result) = request.run(&self.session, memory, &mut schedule.streams);
-                let mut state = shared.lock();
-                if let Some(reply) = state
+                let (interface, mut result) =
+                    request.run(&self.session, memory, &mut schedule.streams);
+                // Preserve the completed turn's evidence before a terminal loss
+                // drops the queue. In particular, SDK staging can prove no submit.
+                let reply = shared
+                    .lock()
                     .live
                     .as_mut()
                     .and_then(|live| live.queue.as_mut())
-                    .and_then(|queue| queue.in_flight.take())
-                {
+                    .and_then(|queue| queue.in_flight.take());
+                if interface == Interface::Lost && self.begin_recovery(schedule) {
+                    // The caller must not retire this owner while settling a lost store.
+                    result = match result {
+                        Err(Error::Call { id, operation, .. }) => Err(Error::Call {
+                            id,
+                            operation,
+                            cause: crate::CallError::Failed("probe link lost".into()),
+                        }),
+                        _ => Err(Error::Source(SourceError::Gap("probe link lost".into()))),
+                    };
+                }
+                if let Some(reply) = reply {
                     let _ = reply.send(result);
                 }
                 return interface;
@@ -545,7 +679,11 @@ impl SessionOwner {
             Poll::Alone(claim) => {
                 let (interface, result) =
                     shared.observe_with(&claim.snapshot, Operation::Subscribe, memory);
-                shared.publish(claim, result);
+                if interface == Interface::Lost {
+                    self.begin_recovery(schedule);
+                } else {
+                    shared.publish(claim, result);
+                }
                 pass.pending = &[];
                 interface
             }
@@ -553,6 +691,11 @@ impl SessionOwner {
                 let result = claims[0].direct().0.read_batch(batch, memory);
                 let end = Instant::now();
                 let interface = Interface::after(&result);
+                if interface == Interface::Lost {
+                    pass.pending = &[];
+                    self.begin_recovery(schedule);
+                    return interface;
+                }
                 if !batch.is_single() && matches!(result, Err(SourceError::Failed(_))) {
                     pass.pending = &[];
                     drop(pass);
@@ -569,7 +712,7 @@ impl SessionOwner {
                         .map_err(Clone::clone)
                         .and_then(|words| read.decode(words[index]));
                     let value = claim.snapshot.settle(Operation::Subscribe, value, end);
-                    shared.publish(claim, shared.check_loss(value));
+                    shared.publish(claim, value);
                 }
                 pass.pending = &[];
                 interface
@@ -608,14 +751,19 @@ impl Shared {
 
     /// Queue a turn that borrows the whole device. If the session closes first,
     /// the turn is dropped without running.
-    pub(crate) fn queue_board(&self, turn: BoardTurn) -> Result<(), Error> {
+    pub(crate) fn queue_board(&self, control: bool, turn: BoardTurn) -> Result<(), Error> {
         let mut state = self.lock();
         let live = state.live.as_mut().ok_or_else(disconnected)?;
         let queue = live
             .queue
             .as_mut()
             .ok_or(Error::InvalidMetadata("board tools need a managed probe"))?;
-        queue.submit(Request::Board(turn))?;
+        if control && queue.recovering {
+            drop(state);
+            self.disconnect();
+            return Err(disconnected());
+        }
+        queue.submit(Request::Board { control, turn })?;
         self.0.schedule.notify_one();
         Ok(())
     }
@@ -737,7 +885,7 @@ impl Shared {
         let result = read.sample_with(memory);
         let interface = Interface::after(&result);
         let reply = snapshot.settle(operation, result, Instant::now());
-        (interface, self.check_loss(reply))
+        (interface, reply)
     }
 }
 

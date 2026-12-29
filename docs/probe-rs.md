@@ -228,8 +228,9 @@ Requesting diagnostics does not read the target or reset any counters.
 **Auto** requests 4,000 kHz. Only a driver rejection of an unsupported
 clock before attachment retries at 2,000, 1,000 and finally 400 kHz.
 An explicit clock such as `--speed-khz 10000` makes one request.
-Link errors, timeouts and failed attachments never trigger a retry or a
-switch to Debug. If a probe accepts a clock but SWD traffic fails, select
+Initial attachment stops on other errors.
+[Link recovery](runtime.md#recovering-a-managed-probe) keeps the selected clock.
+If a probe accepts a clock but SWD traffic fails, select
 1,000 or 400 kHz and reconnect.
 
 The OmniCtrl probe reported a 48 MHz base clock and a minimum divisor of
@@ -340,9 +341,12 @@ watches share one acquisition per deadline. The host stamps completed reads
 with a monotonic clock. A [gap after a slow read](subscriptions.md#bounded-delivery)
 can share the previous sample's timestamp.
 
-One mutex serializes transfers outside the session registry lock. A failed RAM poll counts toward the
-[read failure limit](failures.md#reads-and-watches). Recognized transport loss [disconnects all
-clients](failures.md#reads-and-watches). Closing the owner releases the probe
+One mutex serializes transfers outside the session registry lock.
+A failed RAM poll counts toward the
+[read failure limit](failures.md#reads-and-watches).
+A managed MEM-AP worker can [recover a lost link](runtime.md#recovering-a-managed-probe)
+when it can verify the same boot.
+Closing the owner releases the probe
 after in-flight work, even if sessions or watches still exist.
 
 ## Still open
@@ -359,8 +363,8 @@ after in-flight work, even if sessions or watches still exist.
   core halt, step, reset, breakpoint change or target-memory write in the
   MEM-AP watch path. Test busy probes and inaccessible RAM without escalation.
 - Attach two readers, drop one and confirm the transfer count stays at one
-  per deadline. Rejoin, unplug during a read and check both clients' terminal
-  errors.
+  per deadline. Rejoin, unplug during a read and check both clients' gaps on recovery.
+  Keep the probe unplugged past the deadline and check both terminal errors.
 - On an inert bench with outputs disabled, record an independent GPIO
   heartbeat and CAN traffic before, during and after repeated attachments.
   Compare maximum gaps, missed deadlines, boot identity and feedback loss

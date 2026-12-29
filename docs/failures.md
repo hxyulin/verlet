@@ -115,8 +115,11 @@ gap due to [buffer eviction](subscriptions.md#bounded-delivery) sees
 A competing attachment to an interface already reserved in this process
 fails with `probe_busy`. A full read queue returns `queue_full` without
 issuing a transfer. A caller can submit a fresh read later. Closing a
-connection returns `disconnected` to blocked readers. A reconnect creates
-a new attachment. The runtime never retries through a different mode.
+connection returns `disconnected` to blocked readers.
+[Link recovery](runtime.md#recovering-a-managed-probe)
+keeps the same attachment when the worker confirms the same boot.
+Reconnecting after a terminal disconnect creates a new attachment.
+The runtime never retries through a different mode.
 
 ## CLI and scripts
 

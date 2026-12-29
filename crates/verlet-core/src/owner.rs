@@ -433,6 +433,16 @@ impl Shared {
         )
     }
 
+    #[cfg(feature = "probe-rs")]
+    pub(crate) fn probe_generation(&self) -> Result<u64, Error> {
+        Ok(self
+            .lock()
+            .live()?
+            .queue
+            .as_ref()
+            .map_or(0, |q| q.generation))
+    }
+
     pub fn check_open(&self) -> Result<(), Error> {
         self.lock().live().map(|_| ())
     }
@@ -533,10 +543,19 @@ impl Shared {
     pub fn reserve_write<'a>(&'a self, id: &'a CapabilityId) -> Result<WriteGuard<'a>, Error> {
         let mut state = self.lock();
         let live = state.live.as_mut().ok_or_else(disconnected)?;
+        #[cfg(feature = "probe-rs")]
+        if live.queue.as_ref().is_some_and(|queue| queue.recovering) {
+            return Err(Error::WriteCancelled(id.clone()));
+        }
         if !live.writes.insert(id.clone()) {
             return Err(Error::WriteBusy(id.clone()));
         }
-        Ok(WriteGuard { shared: self, id })
+        Ok(WriteGuard {
+            shared: self,
+            id,
+            #[cfg(feature = "probe-rs")]
+            generation: live.queue.as_ref().map_or(0, |q| q.generation),
+        })
     }
 
     /// An error means nothing was sent. The reply carries the handler's own failure.
@@ -561,7 +580,7 @@ impl Shared {
             Plan::MemoryWrite(_) | Plan::ParameterWrite(_) => {
                 let request = match (&plan, _expected, &value) {
                     (Plan::MemoryWrite(address), _, _) => {
-                        worker::Request::Write(*address, value.clone())
+                        worker::Request::Write(_guard.id.clone(), *address, value.clone())
                     }
                     (Plan::ParameterWrite(port), Some(before), Value::F32(after)) => {
                         let Value::F32(active) = before.value() else {
@@ -584,11 +603,15 @@ impl Shared {
                         .queue
                         .as_mut()
                         .ok_or(Error::InvalidMetadata("missing probe worker"))?;
+                    if queue.recovering || _guard.generation != queue.generation {
+                        return Err(Error::WriteCancelled(_guard.id.clone()));
+                    }
                     let receiver = queue.submit(request)?;
                     (receiver, live.driver.now(), state.journal.dispatch())
                 };
                 self.0.schedule.notify_one();
                 let reply = match receiver.recv() {
+                    Ok(Err(error @ Error::WriteCancelled(_))) => return Err(error),
                     Ok(Ok(_)) => Ok(()),
                     // SDK staging is reversible up to the submit store. A
                     // preflight failure never enters the write journal.
@@ -946,6 +969,8 @@ impl Shared {
 }
 
 pub(crate) struct WriteGuard<'a> {
+    #[cfg(feature = "probe-rs")]
+    pub(crate) generation: u64,
     shared: &'a Shared,
     id: &'a CapabilityId,
 }

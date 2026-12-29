@@ -1032,3 +1032,28 @@ fn permanent_address_failure_ends_the_first_poll() {
     assert_eq!(watch.poll(), Err(Error::Source(error)));
     assert_eq!(bench.owner.next_due_us(), None);
 }
+
+#[test]
+fn recovery_counts_unpublished_claims_and_clips_each_reader_at_its_join() {
+    let mut bench = Bench::new(&[("a", u32_at(0))]);
+    bench.clock_ms(10010);
+    let mut first = bench.watch("a", 4);
+    let Step::Run(Work::Poll(_)) = bench.schedule.next(&mut bench.session.shared.lock()) else {
+        panic!()
+    };
+    bench.clock_ms(10300);
+    let mut joined = bench.watch("a", 4);
+    for active in bench.session.shared.lock().subscriptions.values_mut() {
+        active.history.recovered(10_800_000);
+    }
+    for (watch, expected) in [(&mut first, 4), (&mut joined, 2)] {
+        assert!(
+            matches!(watch.poll(),Ok(Some(WatchEvent::Gap{sequence:0,count,reason:GapReason::Source(reason),..})) if count==expected && reason=="probe link lost")
+        );
+        assert_eq!(watch.poll(), Ok(None));
+    }
+    bench.clock_ms(11010);
+    assert_eq!(bench.drain(), [Read(RAM, 1)]);
+    assert_eq!(sample(&mut first).0, 4);
+    assert_eq!(sample(&mut joined).0, 2);
+}

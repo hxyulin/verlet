@@ -80,6 +80,15 @@ pub(crate) trait Memory {
 pub(crate) trait MemoryDevice {
     fn open(&mut self) -> Result<Box<dyn Memory + '_>, SourceError>;
 
+    /// Only a managed, serial-numbered MEM-AP link supplies a reopen operation.
+    fn reopen(&mut self) -> Result<(), Error> {
+        Err(Error::Source(SourceError::Disconnected))
+    }
+
+    fn can_reopen(&self) -> bool {
+        false
+    }
+
     /// Reset, halt or resume the core behind this device.
     fn control(&mut self, _: board::Action) -> Result<board::CoreState, board::BoardError> {
         Err(board::BoardError::Access(
@@ -1006,7 +1015,7 @@ impl Runtime {
         selector: ProbeSelector,
         speed_khz: impl Into<SwdSpeed>,
         mode: AttachMode,
-        open: impl FnOnce(&ProbeSelector) -> Result<Probe, Error> + Send + 'static,
+        open: impl Fn(&ProbeSelector) -> Result<Probe, Error> + Send + 'static,
     ) -> Result<SessionId, RuntimeError> {
         let speed_khz = speed_khz.into();
         self.start_worker(move |cancelled| {
@@ -1016,6 +1025,7 @@ impl Runtime {
             let mut link = guard
                 .take()
                 .ok_or(Error::Source(SourceError::Disconnected))?;
+            link.allow_reopen(target.speed_khz, open);
             let session = target.owner.enable_queue(link.scatter)?;
             Ok((session, move || {
                 // Until the first read is added, only the worker keeps the

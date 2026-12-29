@@ -764,40 +764,8 @@ fn native_controls_for_paged_signals() {
 
 #[cfg(target_os = "macos")]
 mod costs {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        static ALLOCS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    struct Heap;
-    #[global_allocator]
-    static HEAP: Heap = Heap;
-
-    // SAFETY: System receives each allocation and release unchanged. Counting
-    // uses a constant-initialized thread-local integer and cannot allocate.
-    unsafe impl GlobalAlloc for Heap {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.set(ALLOCS.get().wrapping_add(1));
-            // SAFETY: layout comes from the caller of GlobalAlloc::alloc.
-            unsafe { System.alloc(layout) }
-        }
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.set(ALLOCS.get().wrapping_add(1));
-            // SAFETY: layout comes from the caller of GlobalAlloc::alloc_zeroed.
-            unsafe { System.alloc_zeroed(layout) }
-        }
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            ALLOCS.set(ALLOCS.get().wrapping_add(1));
-            // SAFETY: the caller supplies the original allocation and a valid size.
-            unsafe { System.realloc(ptr, layout, size) }
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            // SAFETY: the allocation came from System with this layout.
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
+    use crate::tests::performance::heap::ALLOCS;
+    use std::sync::atomic::Ordering::Relaxed;
 
     fn instructions() -> u64 {
         let mut out = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
@@ -818,9 +786,9 @@ mod costs {
 
     pub fn measure(run: impl FnOnce()) -> (u64, u64) {
         let start = instructions();
-        let allocations = ALLOCS.get();
+        let allocations = ALLOCS.load(Relaxed);
         run();
-        (ALLOCS.get() - allocations, instructions() - start)
+        (ALLOCS.load(Relaxed) - allocations, instructions() - start)
     }
 }
 

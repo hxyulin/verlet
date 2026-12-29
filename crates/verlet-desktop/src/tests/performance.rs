@@ -58,7 +58,7 @@ fn live_desk_timings() {
 }
 
 #[path = "../../../../tools/rxui_alloc.rs"]
-mod heap;
+pub(super) mod heap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn catalog(reads: &Arc<AtomicUsize>, expand: bool) -> Desk {

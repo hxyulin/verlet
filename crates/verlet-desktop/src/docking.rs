@@ -200,8 +200,6 @@ pub struct Panels {
     arranged: Option<DockNode>,
     /// The width of the window, which the view measures.
     window: Cell<f32>,
-    /// A classic scrollbar can take space without changing the window size.
-    viewport: Cell<f32>,
     divider_revision: rxui::Value<u64>,
     /// Hidden panels keep their place in the tree.
     hidden: Vec<Panel>,
@@ -222,7 +220,6 @@ impl Panels {
             defaults: Defaults::new(mode),
             arranged: None,
             window: Cell::new(WIDE),
-            viewport: Cell::new(WIDE),
             divider_revision: rxui::Value::new(0),
             hidden: vec![],
         }
@@ -231,12 +228,6 @@ impl Panels {
     /// Follows the window width until the user arranges the panels.
     pub fn fit(&self, width: f32) {
         self.window.set(width);
-        self.viewport.set(width);
-    }
-
-    /// Use the scrollport for tools, but keep the window breakpoint stable.
-    pub fn fit_viewport(&self, width: f32) {
-        self.viewport.set(width);
     }
 
     fn tree(&self) -> &DockNode {
@@ -406,12 +397,7 @@ impl Panels {
         self.divider_revision.get();
         let tree = self.displayed();
         let root = &tree;
-        width_in(root, panel.key(), self.viewport.get().max(minimum(root)[0]))
-    }
-
-    /// Whether a panel has a dock header to itself.
-    pub fn alone(&self, panel: Panel) -> bool {
-        self.siblings(panel).next().is_none()
+        width_in(root, panel.key(), self.window.get().max(minimum(root)[0]))
     }
 
     /// A grouped Browser yields its space to a sibling. A pane of its own
@@ -786,16 +772,6 @@ mod tests {
         restored.set_console(false, false);
         assert_eq!(restored.snapshot(), Panels::default().snapshot());
         assert!(live.snapshot().restore(Mode::Replay).is_none());
-    }
-
-    #[test]
-    fn a_scrollbar_reduces_the_tool_width_without_switching_layouts() {
-        let panels = Panels::default();
-        panels.fit(WIDE);
-        let width = panels.width(Panel::Analysis).unwrap();
-        panels.fit_viewport(WIDE - 14.);
-        assert!(panels.visible(Panel::Browser) && panels.visible(Panel::Tuning));
-        assert!(panels.width(Panel::Analysis).unwrap() < width);
     }
 
     #[test]

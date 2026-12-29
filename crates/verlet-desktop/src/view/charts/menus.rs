@@ -169,8 +169,18 @@ impl Board<'_> {
 
                                 let allowed =
                                     self.lesson().is_none_or(|l| l.allows(l.control(id.raw())));
-                                row_button(ui, 48.)
-                                    .fill_width()
+                                // Give the guide's single enabled signal the keyboard.
+                                let focus = (guided && allowed).then(rxui::ElementRef::new);
+                                if let Some(first) = focus.clone() {
+                                    ui.on_mount(move |_, cx| cx.focus(&first));
+                                }
+                                let row = row_button(ui, 48.);
+                                let row = if let Some(first) = &focus {
+                                    row.reference(first)
+                                } else {
+                                    row
+                                };
+                                row.fill_width()
                                     .inert(!allowed)
                                     .tooltip(self.detail(id))
                                     .key(format!("place-{id}"))

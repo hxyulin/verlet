@@ -402,18 +402,10 @@ impl<'a> Board<'a> {
     ) -> Plot {
         let mut plot = Plot::new(series, view.window, C::DIVIDER, C::WARNING, None);
         plot.guides = if let Some(l) = self.lesson() {
-            l.peak.and_then(|peak| {
-                c.traces
-                    .iter()
-                    .position(|t| t.signal == SignalId::Raw(l.speed))
-                    .map(|i| crate::plot::Guides {
-                        at: [u64::MAX; 2],
-                        active: 0,
-                        colors: [rxui::Color::NONE; 2],
-                        points: vec![(i, peak.time_us)],
-                        levels: vec![],
-                    })
-            })
+            c.traces
+                .iter()
+                .position(|t| t.signal == SignalId::Raw(l.speed))
+                .and_then(|i| l.guides(i))
         } else {
             self.guides(c, view, &plot, theme)
         };
@@ -907,14 +899,13 @@ impl<'a> Board<'a> {
                         .on_pointer_move(move |app, e, cx| {
                             let view = motion.get();
                             let end = view.end;
-                            if let Some(s) = &mut app.charts().selection
+                            if e.drag.is_some()
+                                && let Some(s) = &mut app.charts().selection
                                 && s.focus.clock == clock
                                 && s.focus.isolated == isolated
                             {
-                                if e.drag.is_some() {
-                                    s.drag_to(view.window.at(chart::fraction(e, cx)));
-                                    cx.notify();
-                                }
+                                s.drag_to(view.window.at(chart::fraction(e, cx)));
+                                cx.notify();
                             }
                             let x = chart::fraction(e, cx);
                             app.charts().cursor = Some((clock, x, isolated));

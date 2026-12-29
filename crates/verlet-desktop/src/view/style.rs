@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 #[cfg(test)]
 use verlet_ui::style::contrast;
 pub(crate) use verlet_ui::style::themes;
-pub(super) use verlet_ui::style::{CHART, CLOCK, MEASURE, SIGNAL, dialog, name_button, swatch};
+pub(super) use verlet_ui::style::{CHART, SIGNAL, dialog, name_button};
 
 fn glyph(path: &str) -> Icon {
     Icon::from_svg_path([24., 24.], path).expect("valid built-in icon")

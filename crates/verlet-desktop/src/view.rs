@@ -352,29 +352,14 @@ impl Desk {
                 }
                 return;
             }
-            let own_actions = matches!(
-                kind,
-                Dialog::Review
-                    | Dialog::LiveSets
-                    | Dialog::Sets
-                    | Dialog::Experiment
-                    | Dialog::Workspace
-            );
-            let padding = if own_actions { 0. } else { 18. };
-            ui.column().raised().padding(padding).gap(10.).show(|ui| {
-                match kind {
-                    Dialog::Warning => unreachable!(),
-                    Dialog::Review => d.page_review(ui),
-                    Dialog::Setup => unreachable!(),
-                    Dialog::Formula => d.page_formula(ui),
-                    Dialog::Analysis => d.page_analysis(ui),
-                    Dialog::Experiment => d.experiment_dialog(ui),
-                    Dialog::LiveSets | Dialog::Sets => d.page_sets(ui),
-                    Dialog::Workspace => d.page_workspace(ui),
-                }
-                if !own_actions {
-                    ui.button("Cancel").on_click(Desk::cancel_dialog);
-                }
+            ui.column().raised().show(|ui| match kind {
+                Dialog::Warning | Dialog::Setup => unreachable!("handled above"),
+                Dialog::Review => d.page_review(ui),
+                Dialog::Formula => d.page_formula(ui),
+                Dialog::Analysis => d.page_analysis(ui),
+                Dialog::Experiment => d.experiment_dialog(ui),
+                Dialog::LiveSets | Dialog::Sets => d.page_sets(ui),
+                Dialog::Workspace => d.page_workspace(ui),
             });
         })
         // RXUI blends in linear light. A 50% sRGB backdrop leaves 21.4% linear light.

@@ -465,8 +465,7 @@ impl Experiment {
                 .show(|ui| {
                     ui.column().fill_width().show(|ui| {
                         ui.row().height(ROW * start as f32);
-                        for i in start..end {
-                            let step = &scan.steps[i];
+                        for (i, step) in scan.steps.iter().enumerate().take(end).skip(start) {
                             line(ui)
                                 .key(i)
                                 .fill_width()

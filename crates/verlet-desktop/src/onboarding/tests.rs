@@ -356,7 +356,7 @@ fn the_demonstration_only_paints() {
 #[test]
 fn a_second_misplaced_press_plays_the_task_again() {
     let mut ui = guided();
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0u64);
     let at = |ui: &mut Window, ms| {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
         ui.settle();
@@ -692,7 +692,7 @@ fn native_guide_from_welcome_to_the_end() {
         ("dark", themes.dark().clone()),
     ];
     // Every page fits the smallest window in every theme.
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0u64);
     let at = |ui: &mut Window, ms| {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
         ui.settle();

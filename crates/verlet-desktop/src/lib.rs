@@ -181,8 +181,6 @@ struct Tab {
     details_open: Option<bool>,
     /// Measures the Browser.
     pane: ScrollHandle,
-    /// The Browser row under the pointer.
-    hovered: Option<String>,
     /// Where the unsearched list of each filter was scrolled, with the row
     /// chosen then.
     places: HashMap<Filter, ([f32; 2], Option<At>)>,
@@ -246,7 +244,6 @@ impl Tab {
             details_focus: ElementRef::new(),
             details_open: None,
             pane: ScrollHandle::new(),
-            hovered: None,
             places: HashMap::new(),
         };
         if let Some(row) = tab.work.rows.first() {
@@ -423,8 +420,6 @@ struct Desk {
     error: Option<String>,
     search_focus: ElementRef,
     changes: ScrollHandle,
-    replay_can: ScrollHandle,
-    replay_captures: ScrollHandle,
 }
 
 impl Desk {
@@ -477,8 +472,6 @@ impl Desk {
             error: None,
             search_focus: ElementRef::new(),
             changes: ScrollHandle::new(),
-            replay_can: ScrollHandle::new(),
-            replay_captures: ScrollHandle::new(),
         })
     }
 

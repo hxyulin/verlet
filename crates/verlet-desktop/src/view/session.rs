@@ -1169,7 +1169,7 @@ impl Desk {
             .background(C::SURFACE)
             .show(|ui| {
                 ui.label("")
-                    .leading_icon(style::MARK.clone())
+                    .leading_icon(*style::MARK)
                     .icon_size(22.)
                     .width(22.)
                     .height(22.)

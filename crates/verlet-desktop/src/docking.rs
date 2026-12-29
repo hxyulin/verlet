@@ -1077,6 +1077,9 @@ mod tests {
         let entity = rxui::Entity::new(desk);
         let mut ui = TestUi::of(&entity, [1180., 780.]);
         ui.settle();
+        ui.click(Find::key("panels-menu"));
+        ui.click(Find::key("reset-panels"));
+        ui.settle();
         let observed = entity.clone();
         let current =
             rxui::derive(move || observed.read(|d| d.tabs[0].work.charts.document.dock.layout()));

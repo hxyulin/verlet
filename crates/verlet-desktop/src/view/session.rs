@@ -1161,6 +1161,8 @@ impl Desk {
         line(ui)
             .key("session-bar")
             .height(BAR)
+            .border_bottom(1.)
+            .border_color(C::DIVIDER)
             .fill_width()
             .gap(6.)
             .padding_x(10.)
@@ -1314,6 +1316,12 @@ impl Desk {
                             cx.notify();
                         });
                 } else {
+                    ui.on_unmount(|d, cx| {
+                        if d.menu == Some(Menu::More) {
+                            d.menu = None;
+                            cx.notify();
+                        }
+                    });
                     ui.icon_button(Icon::ELLIPSIS, "Workspace, sharing and settings")
                         .width(26.)
                         .height(26.)
@@ -1329,11 +1337,12 @@ impl Desk {
                     s.buttons(ui);
                 }
             });
-        ui.divider();
         if let Some(s) = strip.filter(|_| !inline) {
             line(ui)
                 .key("session-row")
                 .height(36.)
+                .border_bottom(1.)
+                .border_color(C::DIVIDER)
                 .fill_width()
                 .gap(4.)
                 .padding_left(12.)
@@ -1347,7 +1356,6 @@ impl Desk {
                         draw(ui);
                     }
                 });
-            ui.divider();
         }
     }
 }
@@ -1744,6 +1752,40 @@ mod tests {
             );
             ui.key(Key::Escape);
         }
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn a_single_session_bar_ends_where_the_dock_starts() {
+        let mut ui = crate::tests::rendered(demo_desk(), [760., 560.]);
+        for width in [760., 960., 1440.] {
+            ui.resize([width, 560.]);
+            ui.settle();
+            assert_eq!(ui.find(Find::key("session-bar")).rect, [0., 0., width, BAR]);
+            assert!(!ui.has(Find::key("session-row")));
+            assert_eq!(ui.find((Role::Tab, "Analysis")).rect[1], BAR);
+        }
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn widening_the_window_closes_more_and_restores_the_buttons() {
+        let mut ui = TestUi::new(demo_desk(), [960., 660.]);
+        ui.click(Find::key("more-menu"));
+        assert!(ui.has(Find::key("menu")));
+        ui.resize([1440., 900.]);
+        ui.settle();
+        assert!(!ui.has(Find::key("more-menu")));
+        assert!(!ui.has(Find::key("menu")));
+        assert!(ui.read(|d| d.menu.is_none()));
+        for key in ["workspace", "share", "settings"] {
+            assert!(ui.has(Find::key(key)));
+        }
+        ui.resize([960., 660.]);
+        ui.settle();
+        assert!(!ui.has(Find::key("menu")));
+        ui.click(Find::key("more-menu"));
+        assert!(ui.has(Find::key("menu")));
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }

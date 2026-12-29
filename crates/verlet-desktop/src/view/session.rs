@@ -451,6 +451,7 @@ impl Desk {
             return;
         };
         let dock = &board.charts().document.dock;
+        dock.fit(ui.window_size()[0]);
         for p in Panel::EACH.into_iter().filter(|p| dock.available(*p)) {
             rows.check(
                 ui,
@@ -1026,10 +1027,12 @@ impl Desk {
         let roomy = home || window >= ROOMY;
         let busy = self.opening.is_some();
         let shared = self.inspection.is_some();
-        let browser = self
-            .board()
-            .filter(|_| !home)
-            .map(|b| b.charts().document.dock.visible(Panel::Browser));
+        let browser = self.board().filter(|_| !home).map(|b| {
+            // Chrome can run before workspace_body on mount or resize.
+            let dock = &b.charts().document.dock;
+            dock.fit(window);
+            dock.visible(Panel::Browser)
+        });
         let strip = self.strip().filter(|_| !home);
         let state = match self.board().filter(|_| !home) {
             Some(Active::Replay(_)) => Some(("Replay", C::TEXT_MUTED)),
@@ -1686,6 +1689,35 @@ mod tests {
         deliver(&mut ui);
         assert!(ui.has("2 failed"));
         assert!(ui.find(Find::key("record")).is_disabled);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn browser_controls_follow_the_current_layout_on_mount_and_resize() {
+        let mut desk = demo_desk();
+        desk.change_panels(|panels| {
+            panels.set_tuning(true);
+            panels.show(Panel::Tuning);
+        });
+        let mut ui = TestUi::new(desk, [960., 660.]);
+        for (width, browser) in [(960., false), (1280., true), (960., false)] {
+            ui.resize([width, 660.]);
+            ui.settle();
+            assert_eq!(
+                ui.find(Find::key("toggle-browser")).checked,
+                Some(browser.into())
+            );
+            ui.click(Find::key("panels-menu"));
+            assert_eq!(
+                ui.find(Find::key("panel-browser")).checked,
+                Some(browser.into())
+            );
+            assert_eq!(
+                ui.find(Find::key("panel-tuning")).checked,
+                Some(true.into())
+            );
+            ui.key(Key::Escape);
+        }
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }

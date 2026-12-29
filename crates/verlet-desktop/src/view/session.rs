@@ -569,7 +569,7 @@ impl<'a> Strip<'a> {
     }
 }
 /// The timer belongs to the mounted control. A hidden pane stops ticking.
-fn second_clock(ui: &mut Ui<'_, Desk>) -> u64 {
+pub(super) fn second_clock(ui: &mut Ui<'_, Desk>) -> u64 {
     fn tick(_clock: &mut Value<u64>, cx: &mut Cx<'_, Value<u64>>) {
         cx.after(web_time::Duration::from_secs(1), |clock, cx| {
             clock.set(clock.get().wrapping_add(1));

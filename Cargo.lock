@@ -5387,6 +5387,7 @@ dependencies = [
 name = "verlet-desktop"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "accesskit",
  "critical-section",
  "data-encoding",
  "flate2",

@@ -63,41 +63,19 @@ impl Receipt {
     }
 }
 
-// Compare decimal digits, including those beyond f64 precision. Accept the
-// shortest round-trip spelling of an f32 and equivalent decimal forms.
-fn decimal(s: &str) -> Option<(String, i64)> {
-    let (m, e) = match s.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<i64>().ok()?),
-        None => (s, 0),
-    };
-    let m = m.trim_start_matches(['+', '-']);
-    let places = m.split_once('.').map_or(0, |(_, frac)| frac.len());
-    let digits = m.replace('.', "");
-    let digits = digits.trim_start_matches('0');
-    if digits.is_empty() {
-        return Some((String::new(), 0));
-    }
-    let short = digits.trim_end_matches('0');
-    Some((
-        short.into(),
-        e.checked_sub(places as i64)?
-            .checked_add((digits.len() - short.len()) as i64)?,
-    ))
-}
-
-fn exact(d: &Descriptor, text: &str) -> Result<Value, String> {
-    let v = parse(d, text).ok_or_else(|| format!("Invalid {} or outside limits", d.ty))?;
-    if text.trim() != text
-        || matches!(v,Value::F32(x) if decimal(text).is_none() || decimal(text)!=decimal(&x.to_string()))
-    {
-        return Err(format!("Enter an exact {}", d.ty));
-    }
-    Ok(v)
+/// Rounds a decimal to the nearest value, but never a nonzero one to zero.
+fn cell_value(d: &Descriptor, text: &str) -> Result<Value, String> {
+    let digits = text.split(['e', 'E']).next().unwrap_or_default();
+    parse(d, text)
+        .filter(|v| {
+            !matches!(v, Value::F32(x) if *x == 0. && digits.contains(|c| matches!(c, '1'..='9')))
+        })
+        .ok_or_else(|| format!("Invalid {} or outside limits", d.ty))
 }
 
 impl Spec {
     pub(crate) fn table_input(&self, field: Option<&str>, text: &str) -> Result<Value, String> {
-        exact(self.member(field).ok_or("Unknown field")?, text)
+        cell_value(self.member(field).ok_or("Unknown field")?, text)
     }
 }
 
@@ -192,6 +170,7 @@ impl Desk {
     ) -> Result<(), String> {
         let tab = &self.tabs[tab_index];
         permit.upgrade().ok_or("Editing disabled")?;
+        let text = text.trim().to_owned();
         let spec = tab.destination(i)?;
         let signal = tab.work.nodes[i].signal.as_ref().unwrap();
         let path = signal.selection.clone();
@@ -200,7 +179,7 @@ impl Desk {
             [Selector::Field(name)] => Some(name.clone()),
             _ => return Err("Unsupported parameter field".into()),
         };
-        let sent = exact(&signal.descriptor, &text)?;
+        let sent = cell_value(&signal.descriptor, &text)?;
         let Some(spec) = spec.cloned() else {
             return self.enable_cell(i, text, permit, cx);
         };
@@ -280,26 +259,21 @@ mod tests {
     #[test]
     fn table_parsing_and_limits() {
         let f = Descriptor::scalar(ScalarType::F32).with_limits(Limits::F32(-2., 2.));
-        for s in [
-            "NaN",
-            "inf",
-            "1.2x",
-            "1.20000000000000001",
-            "1e-50",
-            "2.1",
-            " 2",
-        ] {
-            assert!(exact(&f, s).is_err(), "{s}")
+        for s in ["NaN", "inf", "1.2x", "1e-50", "2.1", ""] {
+            assert!(cell_value(&f, s).is_err(), "{s}")
         }
-        for s in ["1.2", "12e-1", "1.2000"] {
-            assert_eq!(exact(&f, s), Ok(Value::F32(1.2)))
+        for s in ["1.2", "12e-1", "1.2000", "1.20000000000000001"] {
+            assert_eq!(cell_value(&f, s), Ok(Value::F32(1.2)))
         }
         let either = f.with_limits(Limits::F32Either(-1., 1.));
-        assert!(exact(&either, "0").is_err());
+        assert!(cell_value(&either, "0").is_err());
         let u = Descriptor::scalar(ScalarType::U64);
-        assert_eq!(exact(&u, "18446744073709551615"), Ok(Value::U64(u64::MAX)));
+        assert_eq!(
+            cell_value(&u, "18446744073709551615"),
+            Ok(Value::U64(u64::MAX))
+        );
         for s in ["18446744073709551616", "-1", "1.0"] {
-            assert!(exact(&u, s).is_err())
+            assert!(cell_value(&u, s).is_err())
         }
     }
 

@@ -30,6 +30,7 @@ impl Desk {
                                 .disabled(!tab.connected || w.session.viewer())
                                 .on_click(cx.listener(|app, _, _| app.toggle_editing())),
                         )
+                        .child(small(if busy { "Pending…" } else { "" }))
                         .child(spacer())
                         .child(quiet("Fill").key("table-fill").on_click(
                             cx.listener(|app, _, _| app.change_panels(Panels::table_only)),
@@ -64,9 +65,6 @@ impl Desk {
         body = body.child(search);
         if let Some(e) = &sheet.error {
             body = body.child(small(e.clone()).color(C::Warning))
-        }
-        if busy {
-            body = body.child(small("Pending…"))
         }
         let pane = w.charts.document.dock.width(Panel::Table).unwrap_or(800.);
         let narrow = pane < 460.;
@@ -115,7 +113,7 @@ impl Desk {
                 });
             let problem = tab.destination(i).err();
             let value = sample.clone().unwrap_or_else(|| "—".into());
-            let cell = if enabled && problem.is_none() && !busy {
+            let cell = if enabled && problem.is_none() {
                 let draft = sheet
                     .draft
                     .as_ref()

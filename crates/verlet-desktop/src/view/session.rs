@@ -1131,6 +1131,28 @@ impl Desk {
             .sum::<f32>();
         let room = window - used - tabs_width - strip.as_ref().map_or(0., Strip::width);
         let second = room < 0.;
+        // Reserve the state and close button once, and a dot and gap per tab.
+        // Scroll only once a readable start of each name no longer fits.
+        let count = tabs.len().max(1) as f32;
+        let names = window - used - 40. - state.map_or(0., |(s, _)| width_of(s) + 8.);
+        let compact =
+            (tabs_width > window - used).then(|| (names / count - 20.).floor().clamp(70., 120.));
+        let front = tabs.iter().position(|t| t.3).unwrap_or_default();
+        let scroll = ui.keep(
+            ("tab-scroll", front, tabs.len(), compact == Some(70.)),
+            || {
+                let handle = rxui::ScrollHandle::new();
+                if compact == Some(70.) {
+                    let before = tabs
+                        .iter()
+                        .take(front)
+                        .map(|t| if t.4.is_some() { 90. } else { 76. })
+                        .sum::<f64>();
+                    handle.set_offset([before, 0.]);
+                }
+                handle
+            },
+        );
         let least = strip
             .as_ref()
             .and_then(|s| s.notice.as_ref())
@@ -1175,6 +1197,7 @@ impl Desk {
                 ui.scroll()
                     .axes(rxui::ScrollAxes::Horizontal)
                     .key("session-tabs")
+                    .scroll_handle(&scroll)
                     .shrink_width()
                     .height(32.)
                     .show(|ui| {
@@ -1201,11 +1224,14 @@ impl Desk {
                                     } else {
                                         b
                                     };
-                                    let b = if front {
-                                        b.color(C::TEXT)
+                                    let b = if let Some(width) = compact {
+                                        b.width(width).tooltip(title)
+                                    } else if front {
+                                        b
                                     } else {
-                                        b.color(C::TEXT_MUTED).max_width(120.).tooltip(title)
+                                        b.max_width(120.).tooltip(title)
                                     };
+                                    let b = b.color(if front { C::TEXT } else { C::TEXT_MUTED });
                                     b.on_click(move |d, cx| d.switch_view(id, cx));
                                     if front {
                                         if let Some((title, color)) = state {

@@ -174,6 +174,7 @@ impl Desk {
             cx.focus(&intro.focus);
             self.menu = None;
             self.intro = Some(intro);
+            cx.notify();
         }
     }
 
@@ -181,6 +182,7 @@ impl Desk {
     pub(crate) fn close_intro(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(intro) = self.intro.take() {
             self.prefs.skip();
+            cx.notify();
             if intro.focused {
                 cx.focus(&self.below.handle);
             }

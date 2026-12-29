@@ -233,6 +233,7 @@ impl Desk {
         let intro = self.intro.as_mut().expect("checked above");
         cx.focus(guide.target(intro.keyboard));
         intro.page = Page::Guide(Box::new(guide));
+        cx.notify();
     }
 
     /// Takes new samples of the simulation. Real tabs refresh on their own.

@@ -6,10 +6,10 @@ use crate::{
     preferences::Preferences,
     tests::{demo_desk, frame},
 };
-use rxui::{Find, Key, Modifiers, PointerButton, TestUi};
+use rxui::{Find, Key, PointerButton, TestUi};
 use std::path::PathBuf;
 
-type Window = TestUi<Desk, M>;
+type Window = TestUi<Desk, rxui::render::engine::Engine>;
 const SIZE: [u32; 2] = [960, 660];
 
 fn empty_desk() -> Desk {
@@ -428,15 +428,7 @@ fn a_task_ignores_every_other_input() {
     ui.settle();
     for key in [Key::Char(' '), Key::Char('f')] {
         key_to(&mut ui, key);
-        ui.key(rxui::KeyEvent {
-            key,
-            is_repeat: false,
-            modifiers: Modifiers {
-                meta: true,
-                control: !cfg!(target_os = "macos"),
-                ..Default::default()
-            },
-        });
+        ui.key(key.with_command());
         ui.settle();
     }
     assert_eq!(task(&mut ui), Some(Task::Compare));

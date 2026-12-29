@@ -281,8 +281,24 @@ mod tests {
                 toggle(ui, "On", true);
                 toggle(ui, "Off", false);
                 small(ui, "rad/s");
+                cursor_button(ui, "A", Color::rgb(123, 181, 255), true);
+                cursor_button(ui, "B", Color::rgb(255, 185, 91), false);
             });
         }
+    }
+    #[test]
+    fn both_cursor_buttons_keep_their_trace_color() {
+        let ui = TestUi::new(Samples, [400., 300.]);
+        for (label, color) in [
+            ("A", Color::rgb(123, 181, 255)),
+            ("B", Color::rgb(255, 185, 91)),
+        ] {
+            assert_eq!(
+                ui.find(rxui::Find::key(format!("handle-{label}"))).color,
+                color
+            );
+        }
+        assert!(ui.warnings().is_empty());
     }
     #[derive(Default)]
     struct Measure(std::rc::Rc<std::cell::RefCell<HashMap<String, u16>>>);

@@ -426,7 +426,7 @@ impl Board<'_> {
                 .height(ROW)
                 .padding_x(5.)
                 .color(C::TEXT)
-                .tooltip(self.detail(id))
+                .tooltip(format!("{} · {} Hz", self.detail(id), self.state_rate(raw)))
                 .on_click(on(move |b| {
                     b.states.focus = Some(id);
                     b.states.note = None;

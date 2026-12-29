@@ -156,7 +156,7 @@ fn replay_reads_the_index_at_the_source_time_in_both_directions() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_the_model_view() {
-    let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+    let mut ui = crate::tests::rendered(demo_desk(), [1180., 780.]);
     ui.update(|_, cx| {
         cx.set_themes(crate::view::themes());
         cx.set_theme_mode(rxui::ThemeMode::Dark);
@@ -168,15 +168,13 @@ fn native_controls_for_the_model_view() {
     ui.click(Find::key("page-model"));
     let empty = ui.picture(1.).pixels;
     ui.click(Find::key("rig-demo"));
-    let refresh = |ui: &mut TestUi<Desk>, ready: &dyn Fn(&Desk) -> bool| {
+    let refresh = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>,
+                   ready: &dyn Fn(&Desk) -> bool| {
         let start = Instant::now();
         while !ui.read(ready) {
             assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
             std::thread::sleep(Duration::from_millis(5));
-            ui.update(|d, cx| {
-                d.refresh();
-                cx.notify();
-            });
+            ui.update(Desk::woken);
         }
     };
     refresh(&mut ui, &|d| {

@@ -1,5 +1,8 @@
 use super::*;
 use rxui::{ScrollAxes, ScrollHandle, controls::select};
+#[cfg(test)]
+thread_local! { static STACK_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Desk {
     pub(super) fn display_board(&self) -> Board<'_> {
         match self.chart_board() {
@@ -165,26 +168,38 @@ impl Desk {
         });
     }
     fn chart_stack(&self, ui: &mut Ui<'_, Desk>) {
+        #[cfg(test)]
+        STACK_RUNS.set(STACK_RUNS.get() + 1);
         if self.board().is_none() {
             return;
         }
-        let board = self.display_board();
+        let board = self.chart_board();
+        let board = if board.lesson().is_some()
+            || board.charts().definitions().next().is_some()
+            || board.shown().any(|c| board.has_trial(c))
+        {
+            self.display_board()
+        } else {
+            board
+        };
         let book = board.charts();
         if book.page != Page::Charts {
             return;
         }
 
         if board.prepare() {
-            let wake = ui.keep("formula-ready", || Value::new(0u64));
-            let generation = wake.get();
-
-            ui.on_mount(move |_, cx| {
-                let wake = wake.clone();
-                cx.after(std::time::Duration::from_millis(16), move |_, _| {
-                    wake.set(generation.wrapping_add(1))
+            // The worker publishes raw and derived samples as a single batch. A frozen
+            // window may never see another sample, so poll until that batch settles.
+            fn tick(_: &mut Value<u64>, cx: &mut Cx<'_, Value<u64>>) {
+                cx.after(web_time::Duration::from_millis(16), |wake, cx| {
+                    wake.set(wake.get().wrapping_add(1));
+                    tick(wake, cx);
                 })
                 .detach();
-            });
+            }
+            let wake = ui.keep("formula-ready", || Value::new(0u64));
+            ui.control(wake.clone(), |_, ui| ui.on_mount(tick));
+            wake.get();
         }
         if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
             small(ui, error.clone())
@@ -345,21 +360,40 @@ mod tests {
         let mut ui = TestUi::new(desk, [1180., 780.]);
         assert_eq!(ui.read(|d| d.chart_board().shown().count()), 2);
         let [x, y] = ui.find(Find::key("chart-1")).center();
+        let frames = |ui: &mut TestUi<Desk>| {
+            let mut total = ui.frame();
+            for _ in 0..8 {
+                if !ui.window().needs_frame() {
+                    return total;
+                }
+                let next = ui.frame();
+                total.parts += next.parts;
+                total.canvases += next.canvases;
+            }
+            panic!("chart update did not settle");
+        };
         let sample = |ui: &mut TestUi<Desk>| {
             ui.view().update(|app, _| {
                 app.refresh();
                 app.readings.set(app.readings.get().wrapping_add(1));
             });
-            let counts = ui.frame();
+            let counts = frames(ui);
             ui.settle();
             counts
         };
         std::thread::sleep(std::time::Duration::from_millis(20));
+        let stacks = STACK_RUNS.get();
         let live = sample(&mut ui);
+        assert_eq!(STACK_RUNS.get(), stacks);
+        assert!(live.canvases >= 2);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.view().update(Desk::woken);
+        let worker = frames(&mut ui);
+        ui.settle();
         ui.window().pointer_moved([x, y]);
         ui.settle();
         ui.window().pointer_moved([x + 12., y]);
-        let pointer = ui.frame();
+        let pointer = frames(&mut ui);
         ui.settle();
         ui.click(Find::key("freeze"));
         let frozen = sample(&mut ui);
@@ -370,7 +404,9 @@ mod tests {
         });
         assert!(!ui.has(Find::key("chart-stack")));
         let hidden = sample(&mut ui);
-        eprintln!("counts live={live:?} pointer={pointer:?} frozen={frozen:?} hidden={hidden:?}");
+        eprintln!(
+            "counts live={live:?} worker={worker:?} pointer={pointer:?} frozen={frozen:?} hidden={hidden:?}"
+        );
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
         assert_eq!(pointer.canvases, 2);
         assert_eq!(hidden.canvases, 0);

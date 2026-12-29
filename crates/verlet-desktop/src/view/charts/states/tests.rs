@@ -206,7 +206,7 @@ fn replay_finds_changes_beyond_the_window_and_keeps_gaps_separate() {
 fn native_states_can_start_watching_without_the_browser() {
     let desk = demo_desk();
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|v| v as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
     ui.update(|_, cx| {
         cx.set_themes(crate::view::themes());
         cx.set_theme_mode(rxui::ThemeMode::Dark);
@@ -241,7 +241,7 @@ fn native_controls_for_states() {
     for row in &mut w.rows {
         row.live = history.clone();
     }
-    let mut ui = TestUi::new(desk, [1180., 780.]);
+    let mut ui = crate::tests::rendered(desk, [1180., 780.]);
     ui.update(|_, cx| {
         cx.set_themes(crate::view::themes());
         cx.set_theme_mode(rxui::ThemeMode::Dark);
@@ -250,7 +250,9 @@ fn native_controls_for_states() {
     assert!(ui.read(|d| d.tabs[0].work.charts.page == charts::Page::States));
     ui.frame();
     assert!(ui.find_all(Find::key("chart-stack")).is_empty());
-    let pinned = |ui: &mut TestUi<Desk>| ui.read(|d| d.board().unwrap().charts().pinned);
+    let pinned = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.read(|d| d.board().unwrap().charts().pinned)
+    };
 
     // The first step freezes live data and pans back to a known boundary.
     ui.click(Find::key("previous-change"));

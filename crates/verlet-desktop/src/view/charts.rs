@@ -44,7 +44,7 @@ pub(super) enum Board<'a> {
     Live(&'a Workspace),
     Replay(&'a Playback, u64),
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Viewport {
     window: Window,
     end: u64,
@@ -277,8 +277,6 @@ fn unit(t: &Trace) -> String {
 }
 
 struct ChartCursor {
-    hover: Option<f64>,
-    pinned: Option<u64>,
     at: Option<u64>,
 }
 
@@ -292,8 +290,6 @@ impl Board<'_> {
             .map(|(_, x, _)| x);
         let pinned = self.pinned(clock).filter(|&us| window.contains(us));
         ChartCursor {
-            hover,
-            pinned,
             at: hover.map(|x| window.at(x)).or(pinned),
         }
     }
@@ -399,13 +395,11 @@ impl<'a> Board<'a> {
         theme: &rxui::Theme,
     ) -> rows::Piece<'a, Desk> {
         let (id, clock, window) = (c.id, c.clock, view.window);
-        let linked = self.linked(c, view);
-        let inspected = self.pinned(clock).filter(|&us| window.contains(us));
-        let cursor = inspected.map(|us| window.x(us) as f64).or_else(|| {
-            view.playhead
-                .filter(|_| linked.is_none())
-                .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
-        });
+        let pinned = self.pinned(clock);
+        let inspected = pinned.filter(|&us| window.contains(us));
+        let linked = self.linked(c, view).is_some();
+        let current = Value::new(view);
+        let bounds = current.derive(|v| v.window);
         let dual = c.axis(Side::Right).is_some();
         let compact = c.traces.iter().filter(|t| c.visible(t)).count() <= 4;
 
@@ -414,7 +408,7 @@ impl<'a> Board<'a> {
         let mut names = Vec::new();
         let mut entries = Vec::new();
         let floating = self.charts().selection.is_none() && compact;
-        let mut probes = Vec::new();
+        let mut sources = Vec::new();
         for t in &c.traces {
             let signal = t.signal;
             if self.charts().missing(signal).is_some() {
@@ -437,14 +431,15 @@ impl<'a> Board<'a> {
                     Some(Event::Invalid { reason, .. }) => detail.push_str(&format!(" · {reason}")),
                     _ => {}
                 }
-                let probe = chart::ReadingSource {
-                    name: name.to_owned(),
-                    ink: color,
-                    descriptor: self.descriptor(signal).clone(),
-                    data: data.clone(),
-                };
-                probes.push(probe.clone());
-                note = Some(probe);
+                let samples = Value::new(data.clone());
+                sources.push((
+                    signal,
+                    samples.clone(),
+                    name.to_owned(),
+                    color,
+                    self.descriptor(signal).clone(),
+                ));
+                note = Some(samples);
                 names.push(name);
                 series.push(Series {
                     data,
@@ -457,9 +452,47 @@ impl<'a> Board<'a> {
             }
             entries.push((t, name, shown, color, detail, note));
         }
-        let readout = chart::Hover::linked(&pointer, clock, window, probes, floating);
-        let hover = readout.x.clone();
-        let mut plot = Plot::new(series, window, C::DIVIDER, C::WARNING, cursor);
+        let hover =
+            pointer.derive(move |p| p.filter(|(domain, _)| *domain == clock).map(|(_, x)| x));
+        let panel = {
+            let h = hover.clone();
+            let window = bounds.clone();
+            let sources = sources.clone();
+            rxui::derive(move || {
+                let x = h.get().filter(|_| floating)?;
+                let time = window.get().at(x);
+                let rows = sources
+                    .iter()
+                    .filter_map(|(_, samples, name, ink, descriptor)| {
+                        samples.with(|data| {
+                            let sample = nearest(data.events(), time)?.sample()?;
+                            Some(chart::Reading {
+                                name: name.clone(),
+                                ink: *ink,
+                                value: chart::value(sample.value, descriptor),
+                            })
+                        })
+                    })
+                    .collect();
+                Some(chart::Readout { x, time, rows })
+            })
+        };
+        let time = hover.clone();
+        let x = {
+            let h = hover.clone();
+            let v = current.clone();
+            rxui::derive(move || {
+                h.get().or_else(|| {
+                    let v = v.get();
+                    pinned
+                        .filter(|&us| v.window.contains(us))
+                        .or(v.playhead.filter(|_| !linked))
+                        .map(|us| v.window.x(us) as f64)
+                })
+            })
+        };
+        let readout = chart::Hover { x, panel };
+        let mut plot = Plot::new(series, window, C::DIVIDER, C::WARNING, None);
         plot.guides = if let Some(l) = self.lesson() {
             l.peak.and_then(|peak| {
                 c.traces
@@ -496,6 +529,7 @@ impl<'a> Board<'a> {
                 }
             }
         }
+        let legend_view = current.clone();
         let header = Box::new(move |ui: &mut Ui<'_, Desk>| {
             chart::header(
                 ui,
@@ -594,15 +628,87 @@ impl<'a> Board<'a> {
                                         button.on_click(on(move |b| b.open_menu(menu)));
                                         self.popup(ui, menu);
                                     }
-                                    if let Some(probe) = note {
-                                        probe.note(
-                                            ui,
-                                            &hover,
-                                            window,
-                                            floating,
-                                            inspected,
-                                            view.playhead,
-                                        );
+                                    if let Some(data) = note {
+                                        let view = legend_view.clone();
+                                        let h = hover.clone();
+                                        ui.part(move |app, ui| {
+                                            if app.board().is_none() {
+                                                return;
+                                            }
+                                            let b = app.chart_board();
+                                            let v = view.get();
+                                            let x = h.get();
+                                            let inspected =
+                                                x.map(|x| v.window.at(x)).or_else(|| {
+                                                    pinned.filter(|&us| v.window.contains(us))
+                                                });
+                                            data.with(|data| {
+                                                if let Board::Live(w) = b
+                                                    && let Some(row) = w.row(b.driver(signal))
+                                                    && !row.running()
+                                                {
+                                                    small(ui, super::status(row)).color(
+                                                        if row.failure.is_some() {
+                                                            C::DANGER
+                                                        } else {
+                                                            C::TEXT_MUTED
+                                                        },
+                                                    );
+                                                    return;
+                                                }
+                                                match b.readout(data, v, inspected) {
+                                                    Some(Event::Sample(s)) => {
+                                                        if inspected.is_some()
+                                                            && (!floating || x.is_none())
+                                                        {
+                                                            mono(
+                                                                ui,
+                                                                chart::value(
+                                                                    s.value,
+                                                                    b.descriptor(signal),
+                                                                ),
+                                                            )
+                                                            .color(color)
+                                                            .max_width(140.);
+                                                        }
+                                                    }
+                                                    Some(Event::Gap { count, reason, .. }) => {
+                                                        small(ui, format!("Gap ×{count}"))
+                                                            .color(C::WARNING)
+                                                            .tooltip(reason.to_string());
+                                                    }
+                                                    Some(Event::WarmingUp { .. }) => {
+                                                        small(ui, "Warming up");
+                                                    }
+                                                    Some(Event::Invalid { reason, .. }) => {
+                                                        small(ui, "Invalid")
+                                                            .color(C::WARNING)
+                                                            .tooltip(reason.to_string());
+                                                    }
+                                                    None if data.waiting().is_some() => {
+                                                        small(ui, "Waiting");
+                                                    }
+                                                    None if matches!(
+                                                        signal,
+                                                        SignalId::Derived(_)
+                                                    ) && b
+                                                        .charts()
+                                                        .calculated(signal)
+                                                        .is_none() =>
+                                                    {
+                                                        small(ui, "Calculating…");
+                                                    }
+                                                    None => {
+                                                        small(ui, "—");
+                                                    }
+                                                }
+                                                let incomplete = b.charts().incomplete(signal);
+                                                if incomplete > 0 {
+                                                    small(ui, format!("{incomplete} incomplete"))
+                                                        .color(C::WARNING);
+                                                }
+                                            });
+                                        });
                                     }
                                     if dual {
                                         small(ui, if t.side == Side::Left { "L" } else { "R" })
@@ -669,8 +775,53 @@ impl<'a> Board<'a> {
         let pins = self.has_pins(c, view);
         let trial = self.has_trial(c);
         let body = Box::new(move |ui: &mut Ui<'_, Desk>| {
-            let time = readout.x.clone();
-            chart::body(
+            let plot = Value::new(std::rc::Rc::new(plot));
+            let publish = plot.clone();
+            let frame = current.clone();
+            let previous = std::cell::Cell::new(window);
+            // The transport moves independently of indexed data. Refresh the latter only
+            // at a window boundary. Frozen and stopped charts have no sample dependency.
+            if view.isolated.is_none()
+                && self.charts().definitions().next().is_none()
+                && self.lesson().is_none()
+                && !trial
+            {
+                ui.part(move |app, ui| {
+                    if app.board().is_none() {
+                        return;
+                    }
+                    let b = app.display_board();
+                    let Some(c) = b.shown().find(|c| c.id == id) else {
+                        return;
+                    };
+                    let next = b.chart_view(c, b.viewport(clock));
+                    frame.set(next);
+                    if matches!(b, Board::Replay(..))
+                        && previous.replace(next.window) == next.window
+                    {
+                        return;
+                    }
+                    let mut lines = Vec::with_capacity(sources.len());
+                    for (signal, data, _, ink, descriptor) in &sources {
+                        let Some(trace) = c.traces.iter().find(|t| t.signal == *signal) else {
+                            return;
+                        };
+                        let samples = b.history(*signal, next.window);
+                        data.set(samples.clone());
+                        lines.push(Series {
+                            data: samples,
+                            ink: *ink,
+                            side: trace.side,
+                            step: chart::step(descriptor),
+                        });
+                    }
+                    let mut updated = Plot::new(lines, next.window, C::DIVIDER, C::WARNING, None);
+                    updated.guides = b.guides(c, next, &updated, &ui.theme());
+                    publish.set(std::rc::Rc::new(updated));
+                })
+                .height(0.);
+            }
+            chart::live_body(
                 ui,
                 id.0,
                 plot,
@@ -679,7 +830,9 @@ impl<'a> Board<'a> {
                 readout,
                 |graph| {
                     let isolated = view.isolated;
-                    let end = view.end;
+                    let motion = current.clone();
+                    let zoom = current.clone();
+                    let press = current.clone();
                     let moving = pointer.clone();
                     let graph = graph
                         .key(format!("chart-{}", id.0))
@@ -726,6 +879,8 @@ impl<'a> Board<'a> {
                             }
                         })
                         .on_pointer_move(move |app, e, cx| {
+                            let view = motion.get();
+                            let end = view.end;
                             if let Some(s) = &mut app.charts().selection
                                 && s.focus.clock == clock
                                 && s.focus.isolated == isolated
@@ -761,6 +916,7 @@ impl<'a> Board<'a> {
                             }
                         })
                         .on_wheel(move |app, e, cx| {
+                            let end = zoom.get().end;
                             if e.delta[1] == 0. {
                                 return;
                             }
@@ -785,6 +941,7 @@ impl<'a> Board<'a> {
                             cx.notify();
                         })
                         .on_pointer_down(move |app, e, cx| {
+                            let view = press.get();
                             if e.button != Some(PointerButton::Primary) {
                                 return;
                             }
@@ -823,7 +980,10 @@ impl<'a> Board<'a> {
             );
 
             if axis {
-                chart::fitted_ticks(ui, window, width);
+                let ticks = bounds.clone();
+                ui.part(move |_, ui| chart::fitted_ticks(ui, ticks.get(), width))
+                    .fill_width()
+                    .height(chart::LINE);
             }
             if trial {
                 self.trial_strip(c, ui);
@@ -832,8 +992,18 @@ impl<'a> Board<'a> {
                 ui,
                 pins,
                 compact,
-                time.derive(move |x| x.map(|x| window.at(x))),
-                |ui| self.pins(c, view, ui),
+                time.derive(move |x| x.map(|x| bounds.get().at(x))),
+                |ui| {
+                    ui.part(move |app, ui| {
+                        if app.board().is_some() {
+                            let b = app.chart_board();
+                            if let Some(c) = b.shown().find(|c| c.id == id) {
+                                let _ = app.display_board();
+                                b.pins(c, current.get(), ui);
+                            }
+                        }
+                    });
+                },
             );
         });
         rows::Piece {

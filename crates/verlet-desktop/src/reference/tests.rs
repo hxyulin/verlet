@@ -281,18 +281,17 @@ fn the_tune_tab_pins_from_its_watch_rows() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_pin_and_unpin_a_trial() {
-    use rxui::{Find, TestUi};
+    use rxui::Find;
     let runtime = std::sync::Arc::new(Runtime::new());
     let sid = runtime.attach_mock(tuning_target().unwrap()).unwrap();
     let session = runtime.client().open(sid).unwrap();
     let pump = crate::reader::Pump::new(|| true).unwrap();
     let desk = Desk::new(runtime, pump, Some(session)).unwrap();
-    let latest = |desk: &mut Desk| {
-        desk.refresh();
+    let latest = |desk: &Desk| {
         let work = &desk.active().work;
         work.compare.found(work).unwrap().latest.clone()
     };
-    let mut ui = TestUi::new(desk, [1180., 780.]);
+    let mut ui = crate::tests::rendered(desk, [1180., 780.]);
     ui.frame();
     // Nothing is complete in the first three seconds.
     assert!(!ui.find_all(Find::key("pin-trial")).is_empty());
@@ -302,9 +301,8 @@ fn native_controls_pin_and_unpin_a_trial() {
     let start = Instant::now();
     while ui
         .update(|desk, cx| {
-            let value = latest(desk);
-            cx.notify();
-            value
+            Desk::woken(desk, cx);
+            latest(desk)
         })
         .is_none()
     {

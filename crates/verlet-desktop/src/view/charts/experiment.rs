@@ -138,23 +138,60 @@ fn field(
 impl Desk {
     pub(crate) fn page_experiment(&self, ui: &mut Ui<'_, Desk>) {
         let e = &self.experiment;
-        ui.column().fill_width().gap(10.).padding(12.).show(|ui|{
-e.header(ui);
-if let Some(message)=&e.message{small(ui,message.clone()).key("experiment-message").selectable();}
-if let Some(version)=e.unsupported{small(ui,format!("Measured by rules version {version}. This build knows version {MEASUREMENT}, so it shows no results.")).color(C::WARNING);}
-if e.files.is_empty()&&e.slots.iter().all(Option::is_none){
-if e.busy(){small(ui,"Reading the recording…");}else{ui.button("Open recording…").key("add-recording").font_size(12.).on_click(|app,cx|{app.add_recording(None,cx);cx.notify();});}
-return;}
-if e.files.get(e.viewing).is_some()&&e.unsupported.is_none(){
-e.mapping(ui);
-if e.draft.trial||e.roles.as_ref().is_some_and(|r|r.command.is_some()){e.settings(ui);e.steps(ui);}
-}
-if let Some(view)=&e.overlay{e.overlay(view,ui);}
-if e.slots.iter().any(Option::is_some){let comparison=e.comparison();e.strip(comparison.as_ref(),ui);if e.details{e.evidence(comparison.as_ref(),ui);}}
-});
+        ui.column()
+            .fill_width()
+            .gap(10.)
+            .padding(12.)
+            .show(|ui| e.content(ui));
     }
 }
 impl Experiment {
+    fn content(&self, ui: &mut Ui<'_, Desk>) {
+        let e = self;
+        e.header(ui);
+        if let Some(message) = &e.message {
+            small(ui, message.clone())
+                .key("experiment-message")
+                .selectable();
+        }
+        if let Some(version) = e.unsupported {
+            let rules = format!(
+                "Measured by rules version {version}. This build knows version {MEASUREMENT}, so it shows no results."
+            );
+            small(ui, rules).color(C::WARNING);
+        }
+        if e.files.is_empty() && e.slots.iter().all(Option::is_none) {
+            if e.busy() {
+                small(ui, "Reading the recording…");
+            } else {
+                ui.button("Open recording…")
+                    .key("add-recording")
+                    .font_size(12.)
+                    .on_click(|app, cx| {
+                        app.add_recording(None, cx);
+                        cx.notify();
+                    });
+            }
+            return;
+        }
+        if e.files.get(e.viewing).is_some() && e.unsupported.is_none() {
+            e.mapping(ui);
+            if e.draft.trial || e.roles.as_ref().is_some_and(|r| r.command.is_some()) {
+                e.settings(ui);
+                e.steps(ui);
+            }
+        }
+        if let Some(view) = &e.overlay {
+            e.overlay(view, ui);
+        }
+        if e.slots.iter().any(Option::is_some) {
+            let comparison = e.comparison();
+            e.strip(comparison.as_ref(), ui);
+            if e.details {
+                e.evidence(comparison.as_ref(), ui);
+            }
+        }
+    }
     fn header(&self, ui: &mut Ui<'_, Desk>) {
         let busy = self.busy();
         line(ui).fill_width().show(|ui| {

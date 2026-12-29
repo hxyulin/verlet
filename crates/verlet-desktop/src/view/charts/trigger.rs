@@ -58,11 +58,8 @@ mod tests {
     use rxui::{Find, TestUi};
     use web_time::{Duration, Instant};
 
-    fn refresh(ui: &mut TestUi<Desk>) {
-        ui.update(|desk, cx| {
-            desk.refresh();
-            cx.notify();
-        });
+    fn refresh(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) {
+        ui.update(Desk::woken);
     }
 
     #[test]
@@ -73,7 +70,7 @@ mod tests {
             w.rows.iter().all(|r| r.live.latest().is_some())
         });
         let node = desk.tabs[0].work.rows[0].node;
-        let mut ui = TestUi::new(desk, [1180., 780.]);
+        let mut ui = crate::tests::rendered(desk, [1180., 780.]);
 
         ui.frame();
         assert!(ui.find_all(Find::key("trigger-strip")).is_empty());

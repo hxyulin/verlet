@@ -207,6 +207,8 @@ pub struct Row {
     pub acquisition: Acquisition,
     pub updated: Option<web_time::Instant>,
     pub live: Snapshot,
+    /// Only cells displaying this watch follow its published events.
+    pub revision: rxui::Value<u64>,
     pub frozen: Option<Snapshot>,
     pub failure: Option<String>,
     pub missing: u64,
@@ -234,6 +236,7 @@ impl Row {
         };
         let before = sequence(&self.live);
         history.publish(&mut self.live);
+        self.revision.set(self.live.total);
         if sequence(&self.live) != before {
             self.updated = Some(web_time::Instant::now());
         }
@@ -647,6 +650,7 @@ impl Workspace {
             acquisition: watch.acquisition(),
             updated: None,
             live: Snapshot::new(Arc::default()),
+            revision: rxui::Value::default(),
             frozen: None,
             failure: None,
             missing: 0,

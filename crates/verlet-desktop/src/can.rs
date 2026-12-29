@@ -23,13 +23,14 @@ const WINDOW: usize = 1024;
 
 #[derive(Default)]
 pub struct Options {
+    pub horizontal: rxui::ScrollHandle,
     pub filter: String,
     pub grouped: bool,
     /// Column widths that the user changed.
     pub widths: std::collections::HashMap<String, f32>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Event(Event),
     Expired(u64),

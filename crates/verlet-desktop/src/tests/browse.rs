@@ -1,8 +1,12 @@
 //! The Browser rows and the slot table over a catalog with colliding
 //! paths and arrays far larger than one page. Every source counts its calls.
 use super::*;
+use crate::browse::Key;
 use crate::browse::{Filter, Item, MORE};
-use rxui::{Key, TreeCommand};
+pub(crate) enum TreeCommand {
+    Select(Key),
+    Expand(Key, bool),
+}
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verlet_core::{
     Descriptor, Field, Length, MockSignal, MockTarget, ScalarType, Selector, Type, Unit,
@@ -111,14 +115,14 @@ fn field(name: &str) -> Selector {
 fn labels(tab: &Tab) -> Vec<String> {
     let state = &tab.browse.state;
     (0..state.rows().len())
-        .map(|i| state.node(i).label.clone())
+        .map(|i| state.rows().get_at(i).unwrap().label.clone())
         .collect()
 }
 
 fn row(tab: &Tab, label: &str) -> Key {
     let state = &tab.browse.state;
     (0..state.rows().len())
-        .map(|i| state.node(i))
+        .map(|i| state.rows().get_at(i).unwrap())
         .find(|node| node.label == label)
         .unwrap_or_else(|| panic!("no row {label}"))
         .key
@@ -129,7 +133,7 @@ fn row(tab: &Tab, label: &str) -> Key {
 fn row_at(tab: &Tab, at: &NodeRef) -> Key {
     let state = &tab.browse.state;
     (0..state.rows().len())
-        .map(|i| &state.node(i).key)
+        .map(|i| state.rows().get_at(i).unwrap().key.clone())
         .find(
             |key| matches!(tab.browse.item(key), Some(Item::Node { at: found, .. }) if found == at),
         )
@@ -140,11 +144,20 @@ fn row_at(tab: &Tab, at: &NodeRef) -> Key {
 /// What a pointer or key does: propose, accept, then settle.
 pub(crate) fn command(tab: &mut Tab, command: TreeCommand) {
     let before = tab.browse.row();
-    let state = &mut tab.browse.state;
-    let proposal = state
-        .propose(command, Default::default(), 1, Duration::ZERO)
-        .expect("visible row");
-    assert!(state.apply(&proposal));
+    match command {
+        TreeCommand::Expand(k, open) => tab.browse.state.set_open(k, open),
+        TreeCommand::Select(k) => {
+            let rows = tab.browse.state.rows();
+            let selected = rxui::Selection::default();
+            rows.with(|rows| {
+                selected.select(rows.iter().find(|n| n.key == k).expect("visible row"))
+            });
+            tab.browse.selection = selected
+                .get()
+                .and_then(|id| rows.get(id))
+                .map(|n| n.key.clone());
+        }
+    }
     tab.settle_tree(before.as_ref());
 }
 
@@ -224,7 +237,13 @@ fn colliding_paths_keep_a_row_and_a_slot_per_declaration() {
         );
         // A scalar with a declaration below it is a signal and a branch.
         let gate = row(&tab, "gate");
-        assert!(tab.browse.state.data().node(&gate).unwrap().branch);
+        assert!(
+            tab.browse.state.rows().with(|rows| rows
+                .iter()
+                .find(|r| r.key == gate)
+                .unwrap()
+                .branch)
+        );
         click(&mut tab, "gate");
         assert_eq!(selected_path(&tab), Some("gate"));
         click(&mut tab, "level");
@@ -250,7 +269,13 @@ fn a_second_scalar_at_a_path_cannot_claim_the_rows_below_it() {
     assert!(at("gate · gate.alt") < at("gate") && at("gate") + 1 == at("level"));
     for label in ["gate · gate", "gate · gate.alt"] {
         let key = row(&tab, label);
-        assert!(!tab.browse.state.data().node(&key).unwrap().branch);
+        assert!(
+            !tab.browse.state.rows().with(|rows| rows
+                .iter()
+                .find(|r| r.key == key)
+                .unwrap()
+                .branch)
+        );
     }
     click(&mut tab, "gate");
     assert_eq!(tab.selected, None);
@@ -489,10 +514,14 @@ fn paths_flatten_to_one_heading_each_and_repeated_results_name_their_parent() {
         "kp",
     ];
     assert_eq!(labels(&tab), all);
-    let levels: Vec<_> = tab.browse.state.rows().iter().map(|r| r.level).collect();
+    let levels: Vec<_> = tab
+        .browse
+        .state
+        .rows()
+        .with(|rows| rows.iter().map(|r| r.level).collect());
     assert_eq!(levels, [1, 1, 2, 1, 2, 2, 1, 2, 1, 2]);
     // Headings after the first row have space above them.
-    let heights: Vec<_> = (0..4).map(|i| tab.browse.rows.height(i).unwrap()).collect();
+    let heights: Vec<_> = (0..4).map(|i| tab.browse.rows[i].1).collect();
     assert_eq!(heights, [25., 34., 25., 34.]);
 
     // A closed heading counts its rows and leaves the paths below it alone.
@@ -649,8 +678,8 @@ fn browsing_never_asks_the_target() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_paged_signals() {
-    use rxui::{KeyboardKey, SemanticAction, SemanticRole, TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use rxui::{Key as KeyboardKey, Role as SemanticRole, TestUi};
+
     let reads = Arc::new(AtomicUsize::new(0));
     let runtime = Arc::new(Runtime::new());
     let session = open(&runtime, target(&reads, declared()));
@@ -658,21 +687,34 @@ fn native_controls_for_paged_signals() {
     desk.tabs
         .push(Tab::from_workspace(Workspace::empty(session).unwrap()));
     let size = [1180, 780];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
+
     frame(&mut ui, "signals", size);
-    let item = |ui: &mut TestUi<Desk>, label: &str| {
-        ui.ui()
-            .semantics()
-            .find(|n| n.role == SemanticRole::TreeItem && n.label == Some(label))
-            .map(|n| (n.id, n.expanded))
+    let item = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, label: &str| {
+        ui.find_all((SemanticRole::TreeItem, label))
+            .into_iter()
+            .next()
+            .map(|n| (n.name, n.expanded))
     };
     // Two rows that share a name are told apart for assistive technology too.
     assert!(item(&mut ui, "speed · motor.state").is_some());
     assert!(item(&mut ui, "speed · raw.speed").is_some());
     let (samples, expanded) = item(&mut ui, "samples").unwrap();
     assert_eq!(expanded, Some(false));
-    assert!(ui.semantic_action(SemanticAction::Expand(samples)).unwrap());
+    let update = ui.window().start_accessibility("Verlet");
+    let target_node = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == accesskit::Role::TreeItem && n.label() == Some(samples.as_str()))
+        .expect("samples")
+        .0;
+    assert!(ui.window().accessibility_action(&accesskit::ActionRequest {
+        action: accesskit::Action::Expand,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node,
+        data: None
+    }));
+    ui.settle();
     frame(&mut ui, "signals-page", size);
     assert_eq!(item(&mut ui, "samples").unwrap().1, Some(true));
     assert!(item(&mut ui, "[0]").is_some());
@@ -680,10 +722,10 @@ fn native_controls_for_paged_signals() {
     // The request row sits two rows above the end. Reaching it by keyboard
     // loads the next page and continues on its first element.
     let first = ui.read(|d| row_at(&d.tabs[0], &value("wave.samples", vec![Selector::Index(0)])));
-    assert!(ui.click(first).unwrap());
+    ui.click(Find::key(first));
     key(&mut ui, KeyboardKey::End);
-    key(&mut ui, KeyboardKey::ArrowUp);
-    key(&mut ui, KeyboardKey::ArrowUp);
+    key(&mut ui, KeyboardKey::Up);
+    key(&mut ui, KeyboardKey::Up);
     frame(&mut ui, "signals-more", size);
     let selected = ui.read(|d| {
         let tab = &d.tabs[0];
@@ -694,20 +736,124 @@ fn native_controls_for_paged_signals() {
     assert!(item(&mut ui, "[64]").is_some());
     // A search starts at the top. Clearing it returns to the same rows.
     // Nothing else in this window scrolls.
-    let top = |ui: &mut TestUi<Desk>| {
-        ui.render().unwrap();
-        ui.ui()
-            .semantics()
-            .map(|n| n.scroll_offset[1])
-            .fold(0., f32::max)
+    let top = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.settle();
+        ui.read(|d| d.tabs[0].scroll.offset()[1])
     };
     let before = top(&mut ui);
     assert!(before > 0.);
-    assert!(ui.click("search").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("voltage".into()))
-        .unwrap();
+    ui.click(Find::key("search"));
+    ui.write("voltage");
     assert_eq!(top(&mut ui), 0.);
     key(&mut ui, KeyboardKey::Escape);
     assert_eq!(top(&mut ui), before);
     assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(target_os = "macos")]
+mod costs {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    struct Heap;
+    #[global_allocator]
+    static HEAP: Heap = Heap;
+
+    // SAFETY: System receives each allocation and release unchanged. Counting
+    // uses a constant-initialized thread-local integer and cannot allocate.
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: layout comes from the caller of GlobalAlloc::alloc.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: layout comes from the caller of GlobalAlloc::alloc_zeroed.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: the caller supplies the original allocation and a valid size.
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the allocation came from System with this layout.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    fn instructions() -> u64 {
+        let mut out = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
+        // SAFETY: flavor V4 requires exactly this output buffer, which lives
+        // through the synchronous call and is read only on success.
+        unsafe {
+            assert_eq!(
+                libc::proc_pid_rusage(
+                    libc::getpid(),
+                    libc::RUSAGE_INFO_V4,
+                    out.as_mut_ptr().cast()
+                ),
+                0
+            );
+            out.assume_init().ri_instructions
+        }
+    }
+
+    pub fn measure(run: impl FnOnce()) -> (u64, u64) {
+        let start = instructions();
+        let allocations = ALLOCS.get();
+        run();
+        (ALLOCS.get() - allocations, instructions() - start)
+    }
+}
+
+#[test]
+#[ignore = "100,000-symbol search timing"]
+fn one_symbol_keystroke() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let runtime = Runtime::new();
+    let names: Vec<_> = (0..100_000)
+        .map(|i| format!("bank{}.signal{i:05}", i / 1000))
+        .collect();
+    let symbols = names
+        .iter()
+        .map(|name| (name.as_str(), name.as_str(), count()))
+        .collect();
+    let mut tab = tab(&runtime, target(&reads, symbols));
+    let mut samples = Vec::with_capacity(12);
+    let counts_only = std::env::var_os("VERLET_COUNTS_ONLY").is_some();
+    for _ in 0..12 {
+        tab.narrow("signal999".into(), Filter::All);
+        let start = (!counts_only).then(Instant::now);
+        #[cfg(target_os = "macos")]
+        let total = costs::measure(|| tab.narrow("signal9999".into(), Filter::All));
+        #[cfg(not(target_os = "macos"))]
+        tab.narrow("signal9999".into(), Filter::All);
+        if let Some(start) = start {
+            samples.push(start.elapsed().as_micros());
+        }
+        assert_eq!(tab.browse.state.rows().len(), 10);
+        #[cfg(target_os = "macos")]
+        {
+            // Repeat just the catalog traversal used in Browse::hits.
+            let work = &tab.work;
+            let matching = costs::measure(|| {
+                std::hint::black_box(
+                    work.tree_index()
+                        .search_where("signal9999", 0..200, |at| work.matches(Filter::All, at)),
+                );
+            });
+            eprintln!("query (allocations, instructions) {total:?} matching {matching:?}");
+        }
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    samples.sort_unstable();
+    if !samples.is_empty() {
+        eprintln!("100000 symbols, query signal999 -> signal9999, microseconds {samples:?}");
+    }
 }

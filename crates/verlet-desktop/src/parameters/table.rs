@@ -6,19 +6,52 @@ use verlet_core::Selector;
 
 #[derive(Default)]
 pub(crate) struct Sheet {
+    pub scroll: rxui::ScrollHandle,
     pub focus: [rxui::ElementRef; crate::model::MAX_ROWS],
     pub query: String,
     pub choices: Vec<crate::hardware::table::Choice>,
     pub draft: Option<(Index, String)>,
+    origin: Option<CellTarget>,
     pub results: HashMap<Index, Receipt>,
     pub pending: Option<Task>,
     pub error: Option<String>,
 }
 
+/// Both the session and the editing permission can change while a field is mounted.
+#[derive(Clone)]
+pub(crate) struct CellTarget {
+    session: Weak<()>,
+    permit: Weak<()>,
+    at: verlet_core::tree::NodeRef,
+}
+impl CellTarget {
+    pub(crate) fn new(tab: &Tab, i: Index, permit: &Arc<()>) -> Self {
+        Self {
+            session: Arc::downgrade(&tab.parameters.lifetime),
+            permit: Arc::downgrade(permit),
+            at: tab.work.nodes[i].at.clone(),
+        }
+    }
+
+    pub(crate) fn matches(&self, tab: &Tab, i: Index, permit: &Arc<()>) -> bool {
+        self.session
+            .ptr_eq(&Arc::downgrade(&tab.parameters.lifetime))
+            && self.permit.ptr_eq(&Arc::downgrade(permit))
+            && tab.work.row(i).is_some()
+            && tab.work.nodes[i].at == self.at
+    }
+}
+
 impl Sheet {
+    pub(crate) fn propose(&mut self, i: Index, text: String, target: CellTarget) {
+        self.draft = Some((i, text));
+        self.origin = Some(target);
+    }
+
     pub fn blur(&mut self, i: Index) {
         if self.draft.as_ref().is_some_and(|(n, _)| *n == i) {
             self.draft = None;
+            self.origin = None;
         }
     }
 }
@@ -128,12 +161,23 @@ impl Desk {
 
     pub(crate) fn submit_cell(&mut self, i: Index, undo: bool, cx: &mut Cx<'_, Self>) {
         let tab = &self.tabs[self.current];
-        let Some(permit) = self.editing.get(&tab.work.id).map(Arc::downgrade) else {
+        let Some(permit) = self.editing.get(&tab.work.id) else {
             return;
         };
         if tab.sheet.pending.is_some() || tab.work.row(i).is_none() {
             return;
         }
+        if !undo
+            && !tab
+                .sheet
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.matches(tab, i, permit))
+        {
+            self.active().sheet.blur(i);
+            return;
+        }
+        let permit = Arc::downgrade(permit);
         let input = if undo {
             tab.sheet
                 .results
@@ -284,6 +328,10 @@ mod tests {
         assert!(!desk.editing.contains_key(&id));
         desk.toggle_editing();
         let permit = Arc::downgrade(&desk.editing[&id]);
+        let tab = &desk.tabs[desk.current];
+        let i = tab.work.rows[0].node;
+        let target = CellTarget::new(tab, i, &desk.editing[&id]);
+        assert!(target.matches(tab, i, &desk.editing[&id]));
         let sheet = &mut desk.active().sheet;
         sheet.draft = Some((1, "9".into()));
         sheet.blur(1);
@@ -291,6 +339,7 @@ mod tests {
         desk.toggle_editing();
         assert!(permit.upgrade().is_none());
         desk.toggle_editing();
+        assert!(!target.matches(&desk.tabs[desk.current], i, &desk.editing[&id]));
         let next = crate::open_tuning(&desk.runtime).unwrap();
         desk.prefs.table_first = true;
         desk.add_tab(Tab::new(next, &desk.pump).unwrap());

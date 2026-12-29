@@ -26,34 +26,23 @@ impl Desk {
     }
     pub(crate) fn page_playback(&self, ui: &mut Ui<'_, Self>) {
         let Some(p) = self.replay_file() else { return };
-        ui.part(|d, ui| {
-            if let Some(p) = d.replay_file() {
-                let now = Instant::now();
-                let playing = p.playing(now);
-                if playing {
-                    super::startup::interval(ui, 16);
-                }
-                p.sync_playhead(now);
-                p.timeline(ui, p.playhead(), playing);
-            }
-        });
+        if !p.tracks.is_empty() {
+            ui.column()
+                .fill()
+                .key(format!("workspace-{}", self.current))
+                .show(|ui| self.docked(ui, &p.charts.document.dock));
+        }
         if p.tasks
             .as_ref()
             .is_some_and(|t| t.show || p.tracks.is_empty())
         {
-            let height = (ui.window_size()[1] - 160.).max(0.);
             let tasks = ui
                 .column()
-                .fill_width()
+                .fill()
                 .min_height(190.)
                 .border_top(1.)
                 .border_color(C::DIVIDER)
                 .key("replay-tasks");
-            let tasks = if p.tracks.is_empty() {
-                tasks.fill_height()
-            } else {
-                tasks.height((height * 0.45).max(190.))
-            };
             tasks.show(|ui| {
                 ui.part(|d, ui| {
                     if let Some(p) = d.replay_file()
@@ -82,6 +71,17 @@ impl Desk {
                 }
             });
         }
+        ui.part(|d, ui| {
+            if let Some(p) = d.replay_file() {
+                let now = Instant::now();
+                let playing = p.playing(now);
+                if playing {
+                    super::startup::interval(ui, 16);
+                }
+                p.sync_playhead(now);
+                p.timeline(ui, p.playhead(), playing);
+            }
+        });
     }
     pub(crate) fn page_replay_browser(&self, ui: &mut Ui<'_, Self>) {
         let Some(p) = self.replay_file() else { return };
@@ -116,17 +116,6 @@ impl Desk {
 }
 
 impl Playback {
-    /// Why the recording ended early, if it did.
-    pub(super) fn diagnostic(&self) -> Option<String> {
-        let stream = self.recording.streams().iter().find_map(|s| {
-            let (_, e) = s.failure.as_ref()?;
-            Some(format!("{} ended with {e}", s.id))
-        });
-        stream.or_else(|| {
-            let (_, message) = self.recording.trace()?.failure()?;
-            Some(format!("Task trace ended with {message}"))
-        })
-    }
     fn signals(&self, ui: &mut Ui<'_, Desk>, query: &str) {
         let theme = ui.theme();
         ui.column().fill_width().gap(3.).show(|ui| {
@@ -308,5 +297,94 @@ impl Playback {
                         });
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Pump, Runtime,
+        docking::{Mode, Panel, Panels},
+    };
+    use rxui::Find;
+    use std::{path::Path, sync::Arc};
+
+    fn replay(name: &str) -> Desk {
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../verlet-web/fixtures")
+            .join(name);
+        desk.media.files.push(Playback::open(&path).unwrap());
+        desk.media.selected = Some(0);
+        desk
+    }
+
+    #[test]
+    fn a_task_only_recording_has_no_dock() {
+        let ui = rxui::TestUi::new(replay("tasks.mcap"), [1180., 780.]);
+        assert!(!ui.has(Find::key("workspace-0")));
+        assert!(!ui.has(Find::key("chart-toolbar")));
+        assert!(!ui.has(Find::key("search-file")));
+        let [_, y, _, h] = ui.find(Find::key("replay-tasks")).rect;
+        assert!(h > 500.);
+        assert!(y + h <= ui.find(Find::key("timeline")).rect[1]);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn replay_opens_a_version_one_dock_above_tasks_and_transport() {
+        // RXUI 0.2 stored panel names and the browser width in the v1 extension.
+        let old: toml::Table = toml::from_str(
+            r#"
+[verlet_replay_dock_v1]
+collapsed = true
+
+[verlet_replay_dock_v1.root]
+axis = "horizontal"
+kind = "split"
+
+[verlet_replay_dock_v1.root.first]
+kind = "tabs"
+panels = ["browser"]
+selected = "browser"
+
+[verlet_replay_dock_v1.root.position]
+pixels = 240.0
+
+[verlet_replay_dock_v1.root.second]
+kind = "tabs"
+panels = ["analysis"]
+selected = "analysis"
+
+"#,
+        )
+        .unwrap();
+        let mut desk = replay("tasks-and-watches.mcap");
+        desk.playback().charts.document.dock = Panels::load(Mode::Replay, &old);
+        let mut ui = rxui::TestUi::new(desk, [1180., 780.]);
+        assert!(!ui.has(Find::key("search-file")));
+        assert!(!ui.read(|d| {
+            d.media.files[0]
+                .charts
+                .document
+                .dock
+                .visible(Panel::Browser)
+        }));
+        ui.update(|d, cx| {
+            d.change_panels(|dock| dock.show(Panel::Browser));
+            cx.notify();
+        });
+        assert!(ui.has(Find::key("search-file")));
+        assert_eq!(
+            ui.read(|d| d.media.files[0].charts.document.dock.width(Panel::Browser)),
+            Some(240.)
+        );
+        let [_, y, _, h] = ui.find(Find::key("chart-stack")).rect;
+        let [_, tasks, _, height] = ui.find(Find::key("replay-tasks")).rect;
+        assert!(y + h <= tasks);
+        assert!(tasks + height <= ui.find(Find::key("timeline")).rect[1]);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }

@@ -199,6 +199,7 @@ impl Desk {
         }
         if self.media.selected.is_some() {
             ui.part(Desk::page_playback);
+            return;
         }
         let Some(board) = self.board() else { return };
         let tasks = self.board_is_live() && self.tabs[self.current].tasks.is_some();

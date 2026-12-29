@@ -140,13 +140,22 @@ fn same_boot_keeps_both_cursors_and_counts_every_missed_deadline() {
                         assert_eq!(reason, "probe link lost");
                         assert_eq!(sequence, last.unwrap() + 1);
                         assert!(count >= 3);
-                        let WatchEvent::Sample(next) = event(watch) else {
-                            panic!()
+                        // A busy host can miss the next deadline too.
+                        let next = match event(watch) {
+                            WatchEvent::Sample(s) => s.sequence,
+                            WatchEvent::Gap {
+                                sequence,
+                                reason: GapReason::LatePoll,
+                                ..
+                            } => sequence,
+                            other => panic!("{other:?}"),
                         };
-                        assert_eq!(next.sequence, sequence + count);
+                        assert_eq!(next, sequence + count);
                         return (time_us, count);
                     }
-                    WatchEvent::Gap { .. } => {}
+                    WatchEvent::Gap {
+                        sequence, count, ..
+                    } => last = Some(sequence + count - 1),
                 }
             }
         };

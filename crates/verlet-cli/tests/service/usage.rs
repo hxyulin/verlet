@@ -106,18 +106,18 @@ fn bounded_sampling_preserves_source_times_and_gaps() {
         "100",
     ];
     let rows = super::lines(&service.success(&[&args[..], &["--count", "3"]].concat()));
-    assert_eq!(rows.len(), 6);
-    for name in ["sim.counter", "motor.state"] {
-        let events = rows
+    assert_eq!(rows.len(), 8);
+    for (header, name) in rows.iter().zip(["sim.counter", "motor.state"]) {
+        assert_eq!(header["kind"], "stream");
+        assert_eq!(header["capability"], name);
+        assert!(header["clock"].is_string());
+        let events = rows[2..]
             .iter()
-            .filter(|row| row["capability"] == name)
+            .filter(|row| row["stream"] == header["stream"])
             .collect::<Vec<_>>();
         assert_eq!(events.len(), 3);
-        assert!(
-            events
-                .iter()
-                .all(|r| r["time_us"].is_string() && r["clock"].is_string())
-        );
+        assert!(events.iter().all(|r| r["time_us"].is_string()));
+        assert!(events.iter().all(|r| r.get("capability").is_none()));
     }
     let timed = service.success(&[&args[..], &["--duration-ms", "100"]].concat());
     assert!(!timed.is_empty());
@@ -137,7 +137,8 @@ fn bounded_sampling_preserves_source_times_and_gaps() {
         "210",
     ]);
     let rows = super::lines(&samples);
-    assert_eq!(rows.len(), 420);
+    assert_eq!(rows.len(), 422);
+    assert_eq!(rows[0]["unit"], "cdegC");
     assert!(rows.iter().any(|r| r["kind"] == "gap"
         && r["reason"] == "sensor bus busy"
         && r["count"].is_string()

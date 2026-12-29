@@ -46,6 +46,19 @@ impl Sample {
             .enumerate()
             .map(|(index, id)| Ok((index + 1, subscribe(id)?, 0u64)))
             .collect::<Result<Vec<_>, CliError>>()?;
+        // Once per stream, not on every row.
+        for (index, watch, _) in &streams {
+            let mut row = json!({
+                "kind": "stream",
+                "stream": index,
+                "capability": watch.capability().id.as_str(),
+                "clock": watch.clock_source().to_string(),
+            });
+            if let Some(unit) = &watch.descriptor().unit {
+                row["unit"] = json!(unit.to_string());
+            }
+            writeln!(out, "{row}")?;
+        }
         super::install_interrupt_handler()?;
         let duration = self.duration_ms.map(|n| Duration::from_millis(n.get()));
         let start = Instant::now();
@@ -67,8 +80,6 @@ impl Sample {
                 };
                 let mut row = output::event_json(&event);
                 row["stream"] = json!(*index);
-                row["capability"] = json!(watch.capability().id.as_str());
-                row["clock"] = json!(watch.clock_source().to_string());
                 writeln!(out, "{row}")?;
                 out.flush()?;
                 *seen += 1;

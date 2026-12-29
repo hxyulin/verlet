@@ -132,11 +132,10 @@ pub fn cursor_button<'a, 'u, V: 'static>(
     let b = compact_button(ui, label)
         .key(format!("handle-{label}"))
         .accessibility_checked(active)
-        .color(color)
         .width(30.)
         .height(24.)
         .padding_x(0.);
-    if active { b } else { b.quiet() }
+    if active { b } else { b.quiet() }.color(color)
 }
 pub fn row_button<'a, 'u, V: 'static>(
     ui: &'a mut rxui::Ui<'u, V>,

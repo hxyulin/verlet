@@ -44,7 +44,7 @@ impl Playback {
                 Panel::Browser => super::short_pane(self.browser(cx), super::browser::HEIGHT),
                 Panel::Analysis => Board::Replay(self, pos).view(cx, line(), changes),
                 Panel::Tuning => self.writes(cx, pos),
-                Panel::Watches | Panel::Console | Panel::Can => {
+                Panel::Table | Panel::Watches | Panel::Console | Panel::Can => {
                     unreachable!("replay layouts hold only Browser, Analysis and Tuning")
                 }
             });

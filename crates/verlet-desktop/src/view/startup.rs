@@ -227,6 +227,17 @@ impl Desk {
                 .gap(7.)
                 .child(section("General"))
                 .child(appearance)
+                .child(
+                    setting("Open live tabs in Table").child(
+                        toggle(if p.table_first { "On" } else { "Off" }, p.table_first)
+                            .width(54.)
+                            .key("table-first")
+                            .on_click(cx.listener(|app, _, _| {
+                                app.prefs.table_first = !app.prefs.table_first;
+                                app.prefs.save();
+                            })),
+                    ),
+                )
                 .child(setting("Language").child(small("English")))
                 .child(
                     setting("Remember files and layouts")

@@ -9,6 +9,7 @@ pub enum Panel {
     Browser,
     Analysis,
     Watches,
+    Table,
     Tuning,
     Can,
     #[serde(alias = "rtt")]
@@ -17,10 +18,11 @@ pub enum Panel {
 
 impl Panel {
     /// The order of the Panels menu.
-    pub const EACH: [Self; 6] = [
+    pub const EACH: [Self; 7] = [
         Self::Browser,
         Self::Analysis,
         Self::Watches,
+        Self::Table,
         Self::Tuning,
         Self::Console,
         Self::Can,
@@ -30,6 +32,7 @@ impl Panel {
         match self {
             Self::Browser => "Browser",
             Self::Analysis => "Analysis",
+            Self::Table => "Table",
             Self::Watches => "Watches",
             Self::Tuning => "Tuning",
             Self::Can => "CAN",
@@ -277,6 +280,14 @@ impl Panels {
         if !enabled {
             self.remove(Panel::Tuning);
         } else if self.defaults.wide.group_for(&Panel::Tuning.key()).is_none() {
+            // Enabling the first RAM binding must not displace a full Table.
+            if self.visible(Panel::Table)
+                && self.hidden.contains(&Panel::Browser)
+                && self.hidden.contains(&Panel::Analysis)
+                && self.hidden.contains(&Panel::Watches)
+            {
+                self.hidden.push(Panel::Tuning);
+            }
             self.defaults.add_tuning();
             if let Some(tree) = &mut self.arranged
                 && tree.group_for(&Panel::Tuning.key()).is_none()
@@ -344,7 +355,22 @@ impl Panels {
             == Some(&key)
     }
 
+    pub fn available(&self, panel: Panel) -> bool {
+        self.has(panel) || (self.mode == Mode::Live && panel == Panel::Table)
+    }
+
+    pub fn table_only(&mut self) {
+        self.show(Panel::Table);
+        self.hidden = Panel::EACH
+            .into_iter()
+            .filter(|&p| p != Panel::Table && self.has(p))
+            .collect();
+    }
+
     pub fn show(&mut self, panel: Panel) {
+        if panel == Panel::Table && self.mode == Mode::Live {
+            self.optional(panel, true, true);
+        }
         self.hidden.retain(|p| *p != panel);
         // Both defaults follow, so the choice survives a resize.
         let key = panel.key();
@@ -612,7 +638,7 @@ impl Saved {
         if !has(Panel::Analysis)
             || !has(Panel::Browser)
             || has(Panel::Watches) != (mode == Mode::Live)
-            || mode == Mode::Replay && (has(Panel::Console) || has(Panel::Can))
+            || mode == Mode::Replay && (has(Panel::Console) || has(Panel::Can) || has(Panel::Table))
             || self.hidden.iter().any(|p| !has(*p))
         {
             return None;
@@ -773,6 +799,20 @@ mod tests {
         let restored = reopen(&live);
         assert!(restored.arranged.is_none());
         assert_eq!(restored.hidden, [Panel::Watches]);
+    }
+
+    #[test]
+    fn table_layout_round_trips_without_changing_the_default() {
+        let mut live = Panels::default();
+        assert!(!live.visible(Panel::Table));
+        live.set_tuning(false);
+        live.table_only();
+        live.set_tuning(true);
+        assert!(!live.visible(Panel::Tuning));
+        let restored = reopen(&live);
+        assert!(restored.visible(Panel::Table));
+        assert!(!restored.visible(Panel::Browser));
+        assert!(!Panels::new(Mode::Replay).available(Panel::Table));
     }
 
     #[test]

@@ -690,7 +690,7 @@ follows the window. Once you move or resize a panel, your arrangement stays
 at every width. A workspace saved before Tuning had a panel opens with it
 beside the Browser.
 
-Drag a **Browser**, **Tuning**, **Analysis**, **Watches** or **Console** tab by its title. Drop on the
+Drag a **Browser**, **Tuning**, **Analysis**, **Table**, **Watches** or **Console** tab by its title. Drop on the
 highlighted edge of a pane to split it or in the center to group the panels
 as tabs. Drag a divider to resize. Drag a tab along a header to reorder it.
 If the layout is wider or taller than the window, scroll to reach the other
@@ -929,6 +929,7 @@ keeps acquisition running. A tab name is a label. Use the runtime's
 | --- | --- |
 | Session bar | See session status, target, transport and warnings. Record or open **Board** and **Panels**. In narrow windows, **⋯** holds **Workspace**, **Share** and **Settings**. Active sharing stays visible. Errors and facts that do not fit take a second row. |
 | Browser | Filter and search the live tree. Read, watch or plot the selected row in its details, or open a parameter in Tuning. The filter menu switches to the symbols of the ELF. **Address** opens the manual memory form. |
+| Table | Watch live values and edit one field at a time. |
 | Tuning | See the active value, draft, range, baseline and write result of one parameter. Write it, restore it or review several drafts. It stays open while you browse another signal. |
 | Analysis | Stack lanes by unit. Show the actual clock, time range, shared cursor and gap markers. Hide a lane without stopping its watch. |
 | Watches | See the trend, latest value and state. Hover over the signal name for type, binding and rate. Select it to open its details in the Browser. |
@@ -984,6 +985,30 @@ connecting hardware. The plot stays visible throughout.
 - Preserve explicit union choices and unverified builds in the inspector.
   A different ELF opens separately. Never retarget existing traces by name.
   Copy the exact ID, address or selection for CLI use.
+
+## Table
+
+Choose **Panels → Table** in a live tab.
+Choose **Fill** to give Table the whole work area.
+**Panels → Reset panels** restores the usual layout.
+Turn on **Settings → Open live tabs in Table** to start new sessions there.
+The usual layout remains the default.
+
+Type a capability name or a symbol from the loaded ELF.
+Press Enter to add the first match or click a suggestion.
+A record or array adds its scalar fields.
+Choose a smaller branch if it exceeds the watch limit.
+New watches request 10 Hz.
+Existing watches keep their rates.
+Table and Watches show the same list.
+Use the arrows to move a row.
+Choose **×** to remove its watch.
+Save the workspace to keep the rows and layout.
+
+A dash means there is no current sample.
+**Stale** marks an old value or a stopped watch.
+Freezing a chart leaves Table live.
+See [Edit in Table](parameter-tuning.md#edit-in-table) for checked writes.
 
 ## Watches and plots
 

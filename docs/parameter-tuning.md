@@ -12,6 +12,36 @@ available with the `mock` feature.
 cargo run --locked -p verlet-desktop --features mock
 ```
 
+## Edit in Table
+
+Choose **Panels → Table**.
+Type a name such as `motor.config` in the PI tuning demo and press Enter.
+Turn on **Allow editing** for this session.
+Click the value of `kp` or Tab to it.
+Type `1.8` and press Enter to write.
+Escape cancels the draft.
+Leaving the field also cancels it.
+The switch applies to all tabs on this session.
+A new session starts read only.
+Workspaces never save this permission.
+
+Table reads the active value just before a checked write.
+A record write keeps the other fields from that read.
+A changed baseline rejects the write.
+**Verified** means the readback matched.
+**Undo** makes another checked write of the previous field value.
+It refuses to overwrite a field that changed since verification.
+After **Unknown outcome**, check the target before making another edit.
+Table never retries a write.
+
+SDK parameters use the firmware route.
+A direct ELF scalar uses the [RAM edit](#edit-a-scalar-in-ram) route.
+The first submission adds the RAM binding to the direct session.
+Like other RAM bindings, it remains available in Tuning until disconnect.
+Turning off **Allow editing** blocks further Table edits.
+A service session can use RAM bindings enabled at attach.
+It cannot enable another RAM binding while connected.
+
 ## Edit an SDK parameter
 
 Choose **Connect** with the matching ELF. Select a parameter in the

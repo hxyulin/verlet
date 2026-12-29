@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use uuid::Uuid;
 use verlet_core::Value;
 use verlet_recording::{ChangeKind, Stats};
 use verlet_wire::session::pb;
 
-use crate::Error;
+use crate::{Error, SessionId, SessionSummary};
 
 /// Outcome of a checked replacement. A readback failure follows a confirmed write.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,44 @@ pub struct RecordingJob {
     pub stats: Stats,
     /// Files are ready for playback once the writer succeeds.
     pub state: RecordingState,
+}
+
+/// The sessions and recordings of one service at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overview {
+    pub sessions: Vec<SessionSummary>,
+    /// In start order. Some can belong to sessions that have ended.
+    pub recordings: Vec<RecordingStatus>,
+}
+
+/// A recording and how recently it advanced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingStatus {
+    pub session: SessionId,
+    pub job: RecordingJob,
+    /// From the start to now, or to the end.
+    pub elapsed: Duration,
+    /// Since the count of samples last grew. `None` before the first one.
+    pub last_sample_age: Option<Duration>,
+    /// Since the writer ended. `None` while it runs.
+    pub ended_age: Option<Duration>,
+    /// Why a complete recording ended: `requested`, `count`, `detached`,
+    /// `client_gone` or `shutdown`.
+    pub stop_reason: Option<String>,
+}
+
+impl TryFrom<pb::RecordingStatus> for RecordingStatus {
+    type Error = Error;
+    fn try_from(r: pb::RecordingStatus) -> Result<Self, Error> {
+        Ok(Self {
+            session: crate::convert::session_id(r.session).map_err(|_| Error::malformed())?,
+            job: r.job.ok_or_else(Error::malformed)?.try_into()?,
+            elapsed: Duration::from_millis(r.elapsed_ms),
+            last_sample_age: r.last_sample_age_ms.map(Duration::from_millis),
+            ended_age: r.ended_age_ms.map(Duration::from_millis),
+            stop_reason: (!r.stop_reason.is_empty()).then_some(r.stop_reason),
+        })
+    }
 }
 
 /// The daemon publishes a job only after opening its file.

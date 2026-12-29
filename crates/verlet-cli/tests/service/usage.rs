@@ -7,7 +7,7 @@ fn command_hints_and_detach_alias() {
     for (args, hint) in [
         (&["list"][..], "doctor --json"),
         (&["signals"], "capabilities"),
-        (&["jobs"], "recordings"),
+        (&["jobs"], "verlet status"),
         (&["flash"], "board flash"),
         (
             &["recordings", "stop"],

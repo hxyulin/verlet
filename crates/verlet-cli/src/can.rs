@@ -165,7 +165,7 @@ impl Args {
         if self.background {
             let job =
                 s.start_can_recording(self.output.as_ref().expect("required for background"), id)?;
-            return crate::capture::print_job(s.id(), &job, self.json, out);
+            return crate::capture::print_started(s.id(), &job, self.json, out);
         }
         if self.follow {
             crate::install_interrupt_handler()?;

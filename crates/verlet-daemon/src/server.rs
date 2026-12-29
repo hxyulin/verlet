@@ -17,7 +17,7 @@ use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
 
-use crate::jobs::Source;
+use crate::jobs::{self, Origin, Source};
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
@@ -272,7 +272,7 @@ impl Server {
         let writers = {
             let mut state = self.shared.lock();
             state.stopped = true;
-            state.jobs.stopping(None)
+            state.jobs.stopping(None, jobs::SHUTDOWN)
         };
         for writer in writers {
             let _ = writer.status(true);
@@ -555,7 +555,10 @@ impl Drop for Guard {
         for id in orphans {
             // Never wait for disk I/O on the connection task. The idle check
             // and shutdown both account for writers still flushing an MCAP.
-            conn.shared.lock().jobs.stopping(Some(id));
+            conn.shared
+                .lock()
+                .jobs
+                .stopping(Some(id), jobs::CLIENT_GONE);
             let _ = conn.shared.runtime.detach(id);
         }
     }
@@ -822,6 +825,18 @@ impl Conn {
                 return;
             }
             B::Sessions(_) => self.sessions().map(reply::Body::Sessions),
+            B::Overview(_) => self.sessions().map(|list| {
+                let granted = self.lock().granted.clone();
+                let recordings = self
+                    .shared
+                    .lock()
+                    .jobs
+                    .overview(self.shared.instance, |number| granted.contains(&number));
+                reply::Body::Overview(pb::Overview {
+                    sessions: list.sessions,
+                    recordings,
+                })
+            }),
             B::ListProbes(_) => Ok(reply::Body::Probes(self.shared.probes())),
             B::ListSerialPorts(_) => serial_ports().map(reply::Body::SerialPorts),
             B::Attach(a) => self.attach(a).map(reply::Body::Attached),
@@ -1025,8 +1040,8 @@ impl Conn {
             let job = {
                 let mut state = self.shared.lock();
                 let core = session.id().expect("managed session");
-                let attachment = state.sessions.values().find(|a| a.core == core);
-                let Some(attachment) = attachment.filter(|_| !state.stopped) else {
+                let attachment = state.sessions.iter().find(|(_, a)| a.core == core);
+                let Some((&number, attachment)) = attachment.filter(|_| !state.stopped) else {
                     return Err(Error::new("disconnected", "session is closing"));
                 };
                 if attachment.changing {
@@ -1035,7 +1050,11 @@ impl Conn {
                 if self.is_closed() {
                     return Err(Error::new("disconnected", "connection closed"));
                 }
-                state.jobs.start(session, file, source()?, owner)?
+                let origin = Origin {
+                    number,
+                    shared: attachment.access == Access::User,
+                };
+                state.jobs.start(session, file, source()?, owner, origin)?
             };
             job.status(false).map(reply::Body::Recording)
         })
@@ -1158,7 +1177,7 @@ impl Conn {
             }
             state.sessions.remove(&number).expect("present").core
         };
-        let writers = self.shared.lock().jobs.stopping(Some(core));
+        let writers = self.shared.lock().jobs.stopping(Some(core), jobs::DETACHED);
         // The jobs leave with their session, so this is the last chance to
         // report a file that could not be completed.
         let mut unfinished = None;

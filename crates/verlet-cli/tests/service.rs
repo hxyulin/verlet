@@ -773,6 +773,76 @@ fn the_service_commands_reject_options_they_cannot_honor() {
 }
 
 #[test]
+fn status_follows_a_recording_past_the_end_of_its_session() {
+    let service = Service::idle();
+    let json = |args: &[&str]| -> Value {
+        serde_json::from_str(&service.success(&[&["status", "--json"], args].concat())).unwrap()
+    };
+    assert_eq!(
+        json(&[]),
+        json!({"daemon_running": false, "sessions": [], "recordings": []})
+    );
+    let mut service = service;
+    service.launch(&[]);
+    let service = service;
+    let json = |args: &[&str]| -> Value {
+        serde_json::from_str(&service.success(&[&["status", "--json"], args].concat())).unwrap()
+    };
+    let id = service.attach_mock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("status.mcap");
+    let started = service.success(&[
+        "record",
+        "motor.state",
+        "--session",
+        &id,
+        "-o",
+        path.to_str().unwrap(),
+    ]);
+    let job = started.split_whitespace().next().unwrap();
+    assert!(started.contains(&format!("verlet status --job {job}")));
+    let ready = json(&["--job", job, "--wait", "data"]);
+    assert_eq!(ready["sessions"][0]["session"], id);
+    let row = &ready["recordings"][0];
+    assert_eq!(row["session_state"], "running");
+    assert!(row["last_sample_age_ms"].is_u64() && row["elapsed_ms"].is_u64());
+    assert!(row["ended_age_ms"].is_null() && row["stop_reason"].is_null());
+    let end = ["status", "--job", job, "--wait", "end", "--timeout-ms", "1"];
+    let output = service.run(&[&end[..], &["--json"]].concat());
+    assert_eq!(output.status.code(), Some(1));
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown["recordings"][0]["state"], "running");
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "timeout");
+
+    service.success(&["detach", &id]);
+    // The service would otherwise be idle for long enough to exit.
+    sleep(Duration::from_millis(700));
+    let ended = json(&["--session", &id]);
+    assert_eq!(ended["sessions"], json!([]));
+    let row = &ended["recordings"][0];
+    assert_eq!(row["session_state"], "ended");
+    assert_eq!(row["state"], "complete");
+    assert_eq!(row["stop_reason"], "detached");
+    assert!(row["ended_age_ms"].is_u64());
+    assert_eq!(
+        json(&["--job", job, "--wait", "end"])["recordings"][0]["job"],
+        job
+    );
+    assert!(service.success(&["status"]).contains("session"));
+    service.error(
+        &[
+            "status",
+            "--job",
+            "00000000-0000-4000-8000-000000000000",
+            "--json",
+        ],
+        1,
+        "unknown_recording",
+    );
+}
+
+#[test]
 fn recording_jobs_outlive_the_start_command_and_replay_after_stop() {
     let service = Service::started(&[]);
     let id = service.attach_mock();

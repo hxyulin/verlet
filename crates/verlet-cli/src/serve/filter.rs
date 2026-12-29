@@ -83,6 +83,7 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
         None
         | Some(
             B::Sessions(_)
+            | B::Overview(_)
             | B::ListProbes(_)
             | B::ListSerialPorts(_)
             | B::Attach(_)
@@ -315,6 +316,7 @@ mod tests {
             B::ControlBoard(pb::ControlBoard::default()),
             B::StageImage(pb::StageImage::default()),
             B::FlashBoard(pb::FlashBoard::default()),
+            B::Overview(pb::GetOverview::default()),
             B::IdentifyBoard(pb::GetBoard::default()),
             B::FlashIdentified(pb::FlashBoard::default()),
         ] {

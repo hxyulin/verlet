@@ -22,6 +22,7 @@ mod sample;
 mod serve;
 mod serve_assets;
 mod service;
+mod status;
 mod summary;
 mod symbols;
 mod terminal;
@@ -324,6 +325,8 @@ enum Command {
     Record(capture::Record),
     /// Capture task scheduling events from a serial session to MCAP
     Trace(capture::Trace),
+    /// Show shared sessions and whether their recordings advance
+    Status(status::Status),
     /// List, inspect or stop MCAP writers on a shared session
     Recordings(capture::Recordings),
     /// Save the complete checkpoints of an interrupted watch recording to a new file
@@ -887,6 +890,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
                 ..
             })
             | Command::Recordings(_)
+            | Command::Status(_)
             | Command::Write {
                 session: Some(_),
                 ..
@@ -958,6 +962,7 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
             .and_then(|session| args.run(&session, out)),
         Command::Record(args) => args.start(out),
         Command::Recordings(args) => args.run(out),
+        Command::Status(args) => args.run(out),
         Command::Write {
             session: Some(session),
             id,
@@ -1256,6 +1261,7 @@ fn run_live(
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Recordings(_)
+        | Command::Status(_)
         | Command::Can(_)
         | Command::Trace(_)
         | Command::Serve(_)

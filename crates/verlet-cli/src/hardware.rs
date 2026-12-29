@@ -710,6 +710,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Symbols { .. }
         | Command::Detach { .. }
         | Command::Recordings(_)
+        | Command::Status(_)
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Diagnostics { .. }

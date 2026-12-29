@@ -88,6 +88,7 @@ impl Log {
     pub fn received(&mut self, body: &Body) {
         let operation = match body {
             Body::Sessions(_) => "sessions",
+            Body::Overview(_) => "overview",
             Body::Attach(_) => "attach",
             Body::Detach(_) => "detach",
             Body::Open(_) => "open",

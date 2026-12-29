@@ -246,6 +246,7 @@ impl Desk {
                     }
                 })
                 .backdrop(backdrop)
+                .on_key(Desk::keep_window)
                 .on_close_request(on(|b| {
                     if let Some(s) = &mut b.selection {
                         s.more = false;

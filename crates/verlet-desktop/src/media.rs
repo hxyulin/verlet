@@ -629,16 +629,29 @@ impl Desk {
         self.error = None;
         self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
-            move || Playback::decode(&path).map_err(|e| {
-                (e, disk::open(&path).is_ok_and(has_checkpoint).then_some(path))
-            }),
+            move || {
+                Playback::decode(&path).map_err(|e| {
+                    (
+                        e,
+                        disk::open(&path).is_ok_and(has_checkpoint).then_some(path),
+                    )
+                })
+            },
             move |app, result, cx| {
- cx.notify();
+                cx.notify();
                 app.opening = None;
-                match result.map_err(|e| (e.to_string(), None)).and_then(|r| r).and_then(|d|d.finish().map_err(|e|(e,None))) {
+                let file = result
+                    .map_err(|e| (e.to_string(), None))
+                    .and_then(|r| r)
+                    .and_then(|d| d.finish().map_err(|e| (e, None)));
+                match file {
                     Ok(mut file) => {
-                        if let Some(layout) = layout && let Err(e) = layout.apply_replay(&mut file,app) {
-                            app.error = Some(format!("Opened the recording without its previous layout. {e}"));
+                        if let Some(layout) = layout
+                            && let Err(e) = layout.apply_replay(&mut file, app)
+                        {
+                            app.error = Some(format!(
+                                "Opened the recording without its previous layout. {e}"
+                            ));
                         }
                         app.enter_tab();
                         app.prefs
@@ -649,7 +662,11 @@ impl Desk {
                         app.media.files.push(file);
                     }
                     Err((_, Some(path))) => {
-                        let message = format!("{} was interrupted. Try saving the complete watch samples to a new file.", path.file_name().unwrap_or_default().to_string_lossy());
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let message = format!(
+                            "{name} was interrupted. \
+                             Try saving the complete watch samples to a new file."
+                        );
                         app.media.interrupted = Some((message.clone(), path));
                         app.error = Some(message);
                     }

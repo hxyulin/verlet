@@ -335,6 +335,13 @@ impl Desk {
         }
         cx.notify();
     }
+    /// Every dialog needs this. Commands do not reach a dialog, so RXUI would close the window
+    /// for the key of Close tab.
+    fn keep_window(&mut self, e: &rxui::KeyEvent, cx: &mut Cx<'_, Self>) {
+        if e.key == rxui::Key::Char('w') && e.modifiers.command() {
+            cx.prevent_default();
+        }
+    }
     fn dialogs(&self, ui: &mut Ui<'_, Self>) {
         self.sync_parameter_access();
         let Some(kind) = self.dialog_kind() else {
@@ -368,12 +375,7 @@ impl Desk {
         } else {
             rxui::Color::rgb(0, 0, 0).with_alpha(0.786)
         })
-        // Commands do not reach a dialog. RXUI would close the window for the key of Close tab.
-        .on_key(|_, e, cx| {
-            if e.key == rxui::Key::Char('w') && e.modifiers.command() {
-                cx.prevent_default();
-            }
-        })
+        .on_key(Desk::keep_window)
         .on_close_request(|d, cx| {
             cx.prevent_default();
             d.cancel_dialog(cx);

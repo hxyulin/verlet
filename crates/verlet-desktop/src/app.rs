@@ -56,10 +56,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         desk.accept_service(joined)?;
     }
     let pixels: &[u8; 64 * 64 * 4] = include_bytes!("../icons/verlet.rgba");
-    let rendering = if std::env::var_os("VERLET_CPU").is_some() {
-        Rendering::Cpu
-    } else {
-        Rendering::Gpu
+    // The CPU starts faster and needs far less memory. Moving charts are faster on the GPU.
+    let rendering = match std::env::var("VERLET_RENDERER").as_deref() {
+        Ok("cpu") => Rendering::Cpu,
+        Ok("gpu") => Rendering::Gpu,
+        _ => Rendering::Adaptive,
     };
     let app = App::new("verlet-desktop")
         .icon(rxui::Image::from_rgba([64, 64], pixels.to_vec())?)

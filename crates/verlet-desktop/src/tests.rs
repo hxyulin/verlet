@@ -112,7 +112,11 @@ pub(crate) fn frame(
 
 #[test]
 fn the_close_key_closes_a_tab_and_never_the_window() {
-    let mut ui = TestUi::new(demo_desk(), [1280., 820.]);
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| r.live.events.len() > 10)
+    });
+    let mut ui = TestUi::new(desk, [1280., 820.]);
     ui.update(|_, cx| Desk::guard_close(cx));
     let close = rxui::Key::Char('w').with_command();
     ui.key(rxui::Key::Char(',').with_command());
@@ -122,6 +126,11 @@ fn the_close_key_closes_a_tab_and_never_the_window() {
     assert!(ui.read(|d| d.dashboard.open && d.tabs.len() == 1));
     ui.key(rxui::Key::Escape);
     ui.click(rxui::Find::key("open-menu"));
+    ui.key(close);
+    assert!(!ui.has_quit() && ui.read(|d| d.tabs.len() == 1));
+    ui.key(rxui::Key::Escape);
+    ui.click(rxui::Find::key("measure"));
+    ui.click(rxui::Find::key("measure-more"));
     ui.key(close);
     assert!(!ui.has_quit() && ui.read(|d| d.tabs.len() == 1));
     ui.key(rxui::Key::Escape);

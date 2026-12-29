@@ -431,6 +431,18 @@ mod dialog_tests {
     use crate::tests::demo_desk;
     use rxui::{Find, Key, TestUi};
 
+    fn cannot_switch(desk: &mut super::Desk) {
+        use verlet_inspect::{Code, Command};
+        let view = desk.selected_view_id().unwrap();
+        let share = "c9315616-9151-4e93-8b57-b34dcbf1bbdb".parse().unwrap();
+        assert_eq!(
+            desk.control(view, share, Command::Select {})
+                .unwrap_err()
+                .code,
+            Code::Busy
+        );
+    }
+
     #[test]
     fn workspace_cannot_be_dismissed_while_opening_or_saving() {
         for saving in [false, true] {
@@ -451,6 +463,7 @@ mod dialog_tests {
             ui.click_at([2., 2.]);
             assert!(ui.read(|desk| desk.dashboard.open));
             ui.update(|desk, cx| {
+                cannot_switch(desk);
                 desk.opening = None;
                 desk.dashboard.saving = None;
                 cx.notify();
@@ -468,6 +481,7 @@ mod dialog_tests {
             ui.update(|desk, cx| {
                 desk.experiment.show = experiment;
                 desk.offline_sets.show = !experiment;
+                cannot_switch(desk);
                 cx.notify();
             });
             assert!(ui.read(|desk| desk.control_dialog_open()));

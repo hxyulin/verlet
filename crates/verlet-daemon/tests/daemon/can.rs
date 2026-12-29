@@ -249,6 +249,23 @@ fn kept_recording_outlives_its_client_and_stop_seals_every_frame() {
 }
 
 #[test]
+fn an_idle_bus_adds_nothing_to_the_file() {
+    let host = Host::new(Limits::default());
+    let owner = host.client();
+    let attached = attach_ring(&host, &owner, Access::User);
+    let session = owner.open(attached.id).unwrap();
+    let file = recording_path();
+    let job = session.start_can_recording(&file, &id("bus.ring")).unwrap();
+    // Long enough for many polls of the unchanged ring.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    session.stop_recording(job.id).unwrap();
+    let recording =
+        verlet_recording::Recording::any_from_reader(std::fs::File::open(&file).unwrap()).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(recording.observer().unwrap().pages().len(), 1);
+}
+
+#[test]
 fn recording_reserves_a_new_file_before_replying() {
     let host = Host::new(Limits::default());
     let owner = host.client();

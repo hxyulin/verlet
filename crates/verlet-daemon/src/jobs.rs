@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use verlet_core::can::{Event, MAX_BATCH_EVENTS};
+use verlet_core::can::{Event, MAX_BATCH_EVENTS, Stats as CanStats};
 use verlet_core::{CapabilityId, Session, SessionId, WatchOptions};
 use verlet_recording::{Capture, ObserverWriter, Request, Stats};
 use verlet_wire as wire;
@@ -83,7 +83,9 @@ impl Job {
             ..Stats::default()
         };
         self.update(stats);
+        let pause = if observer.stores_frames() { 10 } else { 100 };
         let mut cursor = None;
+        let mut last = None;
         let result = loop {
             // Always take the first page, even if Stop raced the start reply.
             if cursor.is_some() && self.stop.load(Ordering::Acquire) {
@@ -93,8 +95,20 @@ impl Job {
                 Ok(page) => page,
                 Err(error) => break Err(verlet_recording::Error::from(error)),
             };
-            if let Err(error) = writer.push(&page) {
-                break Err(error);
+            // An idle bus must not use up the limits of a long recording.
+            let idle = page.events.is_empty()
+                && page.missed == 0
+                && last.is_some_and(|seen: CanStats| {
+                    CanStats {
+                        time_us: seen.time_us,
+                        ..page.stats
+                    } == seen
+                });
+            if !idle {
+                if let Err(error) = writer.push(&page) {
+                    break Err(error);
+                }
+                last = Some(page.stats);
             }
             stats.missing = stats.missing.saturating_add(page.missed);
             for event in &page.events {
@@ -108,7 +122,7 @@ impl Job {
             }
             cursor = Some(page.next());
             if !self.update(stats) && !page.more {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(pause));
             }
         };
         writer.finish(result.as_ref().err().map(ToString::to_string).as_deref())?;

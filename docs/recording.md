@@ -52,7 +52,8 @@ The daemon starts at the oldest retained event and follows the observer
 with its own cursor. The job reports one stream. `samples` counts frames.
 `missing` adds lost frames reported by the observer reader and expired host
 events. The file keeps the two kinds of loss separate. Firmware counters
-such as FIFO loss reports stay in the pages.
+such as FIFO loss reports stay in the pages. An idle bus adds nothing to
+the file.
 
 Without `--background`, the CLI writes the returned pages itself.
 Use `--follow` for a foreground capture until Ctrl-C.

@@ -275,7 +275,7 @@ impl Desk {
         self.prefs.skip();
     }
 
-    pub fn set_policy(&mut self, policy: Policy, cx: &mut rxui::Context<'_, Self>) {
+    pub fn set_policy(&mut self, policy: Policy, cx: &mut rxui::Cx<'_, Self>) {
         if self.prefs.policy() == policy {
             return;
         }
@@ -287,7 +287,7 @@ impl Desk {
         self.stage_release(Source::GitHub, cx);
     }
 
-    pub fn startup_check(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn startup_check(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         if !self.prefs.due(now()) {
             self.stage_release(Source::Cache, cx);
             return;
@@ -298,6 +298,7 @@ impl Desk {
             return;
         }
         self.update_check = Some(cx.spawn_blocking(crate::updates::check, |app, result, cx| {
+            cx.notify();
             app.update_check = None;
             if app.prefs.policy() != Policy::Off
                 && let Ok(Ok(version)) = result

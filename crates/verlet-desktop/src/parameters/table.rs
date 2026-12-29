@@ -1,12 +1,12 @@
 //! One-shot field edits. The watch is only a display source.
 use super::*;
 use crate::{Tab, model::Index};
-use rxui::{Context, Task};
+use rxui::{Cx, Task};
 use verlet_core::Selector;
 
 #[derive(Default)]
 pub(crate) struct Sheet {
-    pub focus: [rxui::FocusHandle; crate::model::MAX_ROWS],
+    pub focus: [rxui::ElementRef; crate::model::MAX_ROWS],
     pub query: String,
     pub choices: Vec<crate::hardware::table::Choice>,
     pub draft: Option<(Index, String)>,
@@ -126,7 +126,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn submit_cell(&mut self, i: Index, undo: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn submit_cell(&mut self, i: Index, undo: bool, cx: &mut Cx<'_, Self>) {
         let tab = &self.tabs[self.current];
         let Some(permit) = self.editing.get(&tab.work.id).map(Arc::downgrade) else {
             return;
@@ -166,7 +166,7 @@ impl Desk {
         text: String,
         expected: Option<Value>,
         permit: Weak<()>,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) -> Result<(), String> {
         let tab = &self.tabs[tab_index];
         permit.upgrade().ok_or("Editing disabled")?;

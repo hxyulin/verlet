@@ -26,7 +26,7 @@ pub struct Options {
     pub filter: String,
     pub grouped: bool,
     /// Column widths that the user changed.
-    pub widths: std::collections::HashMap<rxui::Key, f32>,
+    pub widths: std::collections::HashMap<String, f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,7 +346,7 @@ impl Desk {
             tab.can.start(tab.work.session.clone(), None, wake);
         }
     }
-    pub fn record_can(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn record_can(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         let can = &self.active().can;
         let Some(source) = can.sources.get(can.selected) else {
             return;

@@ -4,7 +4,7 @@ use crate::{
     Desk,
     hardware::{ConnectionPage, tools::Tool},
 };
-use rxui::Context;
+use rxui::Cx;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -38,7 +38,7 @@ impl Desk {
         accepts.then_some(Target::Firmware)
     }
 
-    pub(crate) fn file_drop(&mut self, event: &FileDropEvent, cx: &mut Context<'_, Self>) {
+    pub(crate) fn file_drop(&mut self, event: &FileDropEvent, cx: &mut Cx<'_, Self>) {
         self.file_hover = matches!(event, FileDropEvent::Hovered(_));
         // Some platforms send only Dropped. The existing background loaders
         // check the contents, including firmware with no filename extension.

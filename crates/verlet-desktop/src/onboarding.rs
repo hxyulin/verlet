@@ -4,7 +4,7 @@ use crate::{
     Desk,
     model::{Index, Workspace},
 };
-use rxui::{AnchorHandle, AppContext, Context, Element, FocusHandle};
+use rxui::{Cx, ElementRef};
 use std::sync::Arc;
 use web_time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ pub(crate) struct Intro {
     /// The last press or key came from the keyboard.
     pub keyboard: bool,
     /// Every page is inside the element that binds this.
-    pub focus: FocusHandle,
+    pub focus: ElementRef,
     before: Before,
 }
 
@@ -48,7 +48,7 @@ struct Before {
 /// The view below Welcome, which takes its focus back.
 #[derive(Default)]
 pub(crate) struct Below {
-    pub handle: FocusHandle,
+    pub handle: ElementRef,
     pub focused: bool,
 }
 
@@ -86,10 +86,10 @@ pub(crate) struct Peak {
 /// Where the pointer of the guide can go.
 #[derive(Clone, Default)]
 pub(crate) struct Anchors {
-    pub command: AnchorHandle,
-    pub chart: AnchorHandle,
-    pub add: AnchorHandle,
-    pub freeze: AnchorHandle,
+    pub command: ElementRef,
+    pub chart: ElementRef,
+    pub add: ElementRef,
+    pub freeze: ElementRef,
 }
 
 /// The guide's hold on its own workspace. A real workspace never has one.
@@ -100,8 +100,8 @@ pub(crate) struct Lesson {
     pub speed: Index,
     pub command: Index,
     pub anchors: Anchors,
-    pub add: FocusHandle,
-    pub freeze: FocusHandle,
+    pub add: ElementRef,
+    pub freeze: ElementRef,
 }
 
 /// The second click of a double-click on Freeze must not leave the peak unread.
@@ -130,13 +130,10 @@ impl Lesson {
 }
 
 impl Workspace {
-    /// Makes a control inert while a guided task does not use it. Gate
-    /// siblings, because nothing inside an inert parent can stay live.
-    pub fn gate(&self, control: Control, element: Element) -> Element {
-        match &self.lesson {
-            Some(lesson) if !lesson.allows(control) => element.inert(true).opacity(0.42),
-            _ => element,
-        }
+    pub fn allows(&self, control: Control) -> bool {
+        self.lesson
+            .as_ref()
+            .is_none_or(|lesson| lesson.allows(control))
     }
 }
 
@@ -147,7 +144,7 @@ impl Desk {
             reopened,
             focused: reopened && self.below.focused,
             keyboard: false,
-            focus: FocusHandle::new(),
+            focus: ElementRef::new(),
             before: Before {
                 live: self
                     .tabs
@@ -171,27 +168,27 @@ impl Desk {
 
     /// Opens Welcome again. The preference, the resume choice and the view
     /// below stay as they are.
-    pub(crate) fn open_welcome(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_welcome(&mut self, cx: &mut Cx<'_, Self>) {
         if self.intro.is_none() {
             let intro = self.cover(true);
-            let _ = intro.focus.focus(cx);
+            let _ = cx.focus(&intro.focus);
             self.menu = None;
             self.intro = Some(intro);
         }
     }
 
     /// Returns to the view below, which is Home after a first launch.
-    pub(crate) fn close_intro(&mut self, cx: &mut AppContext<'_>) {
+    pub(crate) fn close_intro(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(intro) = self.intro.take() {
             self.prefs.skip();
             if intro.focused {
-                let _ = self.below.handle.focus(cx);
+                let _ = cx.focus(&self.below.handle);
             }
         }
     }
 
     /// Escape leaves, unless something in front of the page takes it first.
-    pub(crate) fn escape_intro(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    pub(crate) fn escape_intro(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let taken = match &self.intro {
             None => true,
             #[cfg(any(feature = "mock", test))]
@@ -208,15 +205,14 @@ impl Desk {
     }
 
     /// Notes an input to the page. The demonstration gives way to it.
-    pub(crate) fn intro_input(&mut self, keyboard: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn intro_input(&mut self, keyboard: bool, cx: &mut Cx<'_, Self>) {
         let Some(intro) = &mut self.intro else {
-            cx.unchanged();
             return;
         };
         intro.keyboard = keyboard;
         #[cfg(any(feature = "mock", test))]
         if let Page::Guide(guide) = &intro.page {
-            guide.pointer.update(cx, |pointer, _| pointer.cancel());
+            guide.pointer.update(|pointer, _| pointer.cancel());
         }
     }
 

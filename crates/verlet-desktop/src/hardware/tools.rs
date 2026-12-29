@@ -3,7 +3,7 @@
 use super::{ConnectionPage, Image, Setup};
 use crate::shell::CloseResponse;
 use crate::{Desk, Session};
-use rxui::Context;
+use rxui::Cx;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 #[cfg(all(feature = "native", any(feature = "mock", test)))]
@@ -153,7 +153,7 @@ impl Desk {
     // The mock gets a fresh dialog. It never inherits a USB selection or
     // copies a demonstration image into a hardware request.
     #[cfg(all(feature = "native", any(feature = "mock", test)))]
-    pub fn open_mock_board(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn open_mock_board(&mut self, cx: &mut Cx<'_, Self>) {
         let mut setup = Setup {
             page: ConnectionPage::Tools,
             chip: MockBoard::CHIP.into(),
@@ -162,7 +162,8 @@ impl Desk {
         setup.tools.tool = Tool::Backtrace;
         setup.tools.address = "0x24000FC8".into();
         setup.tools.register = "USART1.CR1".into();
-        setup.busy = Some(cx.spawn_blocking(MockBoard::new, |app, result, _| {
+        setup.busy = Some(cx.spawn_blocking(MockBoard::new, |app, result, cx| {
+            cx.notify();
             let Some(s) = app.setup.as_mut() else { return };
             s.busy = None;
             match result
@@ -203,17 +204,17 @@ impl Desk {
         }
     }
 
-    pub fn review_board(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn review_board(&mut self, cx: &mut Cx<'_, Self>) {
         self.prepare_board(false, cx);
     }
 
-    pub fn repeat_flash(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn repeat_flash(&mut self, cx: &mut Cx<'_, Self>) {
         if self.offers_flash_shortcut() {
             self.prepare_board(true, cx);
         }
     }
 
-    fn prepare_board(&mut self, repeat: bool, cx: &mut Context<'_, Self>) {
+    fn prepare_board(&mut self, repeat: bool, cx: &mut Cx<'_, Self>) {
         if let Err(e) = self.validate_live_action() {
             if let Some(s) = &mut self.setup {
                 s.error = Some(e);
@@ -269,7 +270,7 @@ impl Desk {
         ));
     }
 
-    pub fn execute_board(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn execute_board(&mut self, cx: &mut Cx<'_, Self>) {
         if self.board_operation_running() {
             return;
         }

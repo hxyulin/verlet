@@ -1,7 +1,7 @@
 //! Build only by explicit user action. Reusing a selection never runs a command.
 use super::{Desk, Image};
 use crate::shell::{self, FileDialog};
-use rxui::Context;
+use rxui::Cx;
 use std::{
     path::PathBuf,
     sync::{
@@ -60,10 +60,10 @@ impl Desk {
             s.error = None;
         }
     }
-    pub fn choose_project(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn choose_project(&mut self, cx: &mut Cx<'_, Self>) {
         let mut dialog = FileDialog::new().title("Choose a trusted firmware project folder");
         if let Some(last) = shell::last_project() {
-            dialog = dialog.directory(last);
+            dialog = dialog.folder(last);
         }
         let task = shell::pick_folder(cx, dialog, |app, result, cx| {
             let Some(s) = &mut app.setup else { return };
@@ -81,12 +81,12 @@ impl Desk {
         }
     }
 
-    pub fn choose_output(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn choose_output(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(s) = &mut self.setup else { return };
         let Some(form) = s.build.as_ref() else { return };
         let dialog = FileDialog::new()
             .title("Choose expected output ELF")
-            .directory(&form.recipe.dir);
+            .folder(&form.recipe.dir);
         let task = shell::pick_file(cx, dialog, |app, result, _| {
             let Some(s) = &mut app.setup else { return };
             s.picker = None;
@@ -107,15 +107,10 @@ impl Desk {
         }
     }
 
-    pub fn discover_project(&mut self, dir: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn discover_project(&mut self, dir: PathBuf, cx: &mut Cx<'_, Self>) {
         self.read_project(dir, None, cx)
     }
-    pub fn read_project(
-        &mut self,
-        dir: PathBuf,
-        builder: Option<Builder>,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub fn read_project(&mut self, dir: PathBuf, builder: Option<Builder>, cx: &mut Cx<'_, Self>) {
         let Some(s) = &mut self.setup else { return };
         let Some(form) = &mut s.build else { return };
         let cancel = form.start();
@@ -156,7 +151,7 @@ impl Desk {
         Some(s)
     }
 
-    pub fn build_firmware(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn build_firmware(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(s) = &mut self.setup else { return };
         let Some(form) = &mut s.build else { return };
         if s.busy.is_some() || s.picker.is_some() {

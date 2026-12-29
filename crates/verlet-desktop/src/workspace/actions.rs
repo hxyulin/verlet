@@ -1,6 +1,6 @@
 use super::*;
 use crate::shell::{self, FileDialog};
-use rxui::{Context, Task};
+use rxui::{Cx, Task};
 
 /// What the workspace window shows. Files, the app and sharing stay apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl Format {
 
 enum Input {
     Workspace(Box<Loaded>, Option<PathBuf>),
-    Recording(Box<Playback>),
+    Recording(Box<crate::media::Decoded>),
     Parameters(Box<crate::parameters::sets::Document>),
     Experiment(PathBuf),
 }
@@ -129,7 +129,7 @@ impl Desk {
         self.error = None;
     }
 
-    pub fn review_workspace(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn review_workspace(&mut self, cx: &mut Cx<'_, Self>) {
         if self.opening.is_some() {
             return;
         }
@@ -161,7 +161,7 @@ impl Desk {
         &mut self,
         loaded: Loaded,
         probe: Option<verlet_core::probe::ProbeSelector>,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) {
         let mut tab = bench::Bench::loading(loaded.clone());
         tab.probe = probe;
@@ -205,7 +205,7 @@ impl Desk {
         ));
     }
 
-    pub fn locate_image(&mut self, key: String, cx: &mut Context<'_, Self>) {
+    pub fn locate_image(&mut self, key: String, cx: &mut Cx<'_, Self>) {
         let Some(token) = self.bench().map(|b| b.token.clone()) else {
             return;
         };
@@ -225,7 +225,8 @@ impl Desk {
                 Ok(Some(path)) => {
                     app.opening = Some(cx.spawn_blocking(
                         move || crate::hardware::Image::indexed(path),
-                        move |app, result, _| {
+                        move |app, result, cx| {
+                            cx.notify();
                             app.opening = None;
                             let Some(b) = app
                                 .dashboard
@@ -350,7 +351,7 @@ impl Desk {
         self.error = None;
     }
 
-    pub fn pick_file(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn pick_file(&mut self, cx: &mut Cx<'_, Self>) {
         self.error = None;
         // An extension filter would hide extensionless firmware from Rust builds.
         let dialog = FileDialog::new().title("Open a Verlet file, MCAP recording or ELF");
@@ -365,7 +366,7 @@ impl Desk {
     }
 
     /// Launch arguments and the Open action have the same semantics.
-    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         self.error = None;
         // The page has not read a file that the service wrote.
         #[cfg(target_family = "wasm")]
@@ -393,7 +394,7 @@ impl Desk {
         }
     }
 
-    pub fn locate_recording(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn locate_recording(&mut self, cx: &mut Cx<'_, Self>) {
         let token = self.document_token().cloned();
         let dialog = FileDialog::new()
             .title("Locate recording")
@@ -410,7 +411,7 @@ impl Desk {
         }
     }
 
-    pub fn load_dashboard(&mut self, path: PathBuf, recording: bool, cx: &mut Context<'_, Self>) {
+    pub fn load_dashboard(&mut self, path: PathBuf, recording: bool, cx: &mut Cx<'_, Self>) {
         self.load_saved_layout(path, None, recording, cx)
     }
 
@@ -419,7 +420,7 @@ impl Desk {
         path: PathBuf,
         layout: Option<Layout>,
         recording: bool,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) {
         if self.opening.is_some() {
             return;
@@ -430,7 +431,7 @@ impl Desk {
         self.opening = Some(cx.spawn_blocking(
             move || {
                 if recording {
-                    Playback::open(&path).map(Box::new).map(Input::Recording)
+                    Playback::decode(&path).map(Box::new).map(Input::Recording)
                 } else {
                     let mut input = Input::document(path)?;
                     if let (Some(layout), Input::Workspace(loaded, suggested)) =
@@ -443,6 +444,7 @@ impl Desk {
                 }
             },
             move |app, outcome, cx| {
+                cx.notify();
                 app.opening = None;
                 let active = app.document_token();
                 if !app.dashboard.open || !same_tab(token.as_ref(), active) {
@@ -462,7 +464,9 @@ impl Desk {
                         let probe = app.remembered_probe(&l);
                         app.index_bench(*l, probe, cx)
                     }
-                    Ok(Input::Recording(p)) => app.preview_source(Ok(Destination::Replay(*p))),
+                    Ok(Input::Recording(p)) => {
+                        app.preview_source(p.finish().map(Destination::Replay))
+                    }
                     Ok(Input::Workspace(loaded, suggested)) => {
                         app.dashboard.suggested = suggested;
                         app.dashboard.loaded = Some(*loaded);
@@ -474,11 +478,11 @@ impl Desk {
         ));
     }
 
-    pub fn save_dashboard_as(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn save_dashboard_as(&mut self, cx: &mut Cx<'_, Self>) {
         self.suggest_dashboard_name("dashboard.verlet.toml", cx);
     }
 
-    pub fn suggest_dashboard_name(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+    pub fn suggest_dashboard_name(&mut self, name: &str, cx: &mut Cx<'_, Self>) {
         let Some(token) = self.document_token().cloned() else {
             return;
         };
@@ -504,7 +508,7 @@ impl Desk {
         }
     }
 
-    pub fn save_dashboard(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn save_dashboard(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         if self.dashboard.saving.is_some() {
             return;
         }
@@ -539,7 +543,8 @@ impl Desk {
         self.dashboard.message = None;
         self.dashboard.saving = Some(cx.spawn_blocking(
             move || snapshot.save(path, previous),
-            move |app, outcome, _| {
+            move |app, outcome, cx| {
+                cx.notify();
                 app.dashboard.saving = None;
                 if !same_tab(Some(&token), app.document_token()) {
                     return;

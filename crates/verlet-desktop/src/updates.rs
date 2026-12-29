@@ -36,7 +36,7 @@ impl Download {
 }
 
 impl Desk {
-    pub fn checked_release(&mut self, version: Option<&Version>, cx: &mut rxui::Context<'_, Self>) {
+    pub fn checked_release(&mut self, version: Option<&Version>, cx: &mut rxui::Cx<'_, Self>) {
         let unchanged = self
             .prefs
             .update()
@@ -50,7 +50,7 @@ impl Desk {
         self.stage_release(Source::GitHub, cx);
     }
 
-    pub fn stage_release(&mut self, source: Source, cx: &mut rxui::Context<'_, Self>) {
+    pub fn stage_release(&mut self, source: Source, cx: &mut rxui::Cx<'_, Self>) {
         self.download.cancel();
         if self.prefs.policy() != Policy::AutoDownload {
             return;
@@ -66,7 +66,8 @@ impl Desk {
         let worker = progress.clone();
         let task = cx.spawn_blocking(
             move || download::download(&folder, package, &version, source, &worker),
-            |app, result, _| {
+            |app, result, cx| {
+                cx.notify();
                 app.download = match result.map_err(|e| e.to_string()).flatten() {
                     Ok(file) => Download::Ready(file),
                     Err(message) => Download::Failed(message),

@@ -13,7 +13,7 @@ use crate::{
     parameters::sets::{Compare, Decision, Document, Observations},
     plot::Window,
 };
-use rxui::Context;
+use rxui::Cx;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -673,7 +673,7 @@ impl Experiment {
 impl Desk {
     /// Shows the comparison. From a replay tab it also offers that recording
     /// and, with `response`, maps the track the operator chose.
-    pub fn compare_runs(&mut self, response: Option<usize>, cx: &mut Context<'_, Self>) {
+    pub fn compare_runs(&mut self, response: Option<usize>, cx: &mut Cx<'_, Self>) {
         self.experiment.show = true;
         self.experiment.message = None;
         let Some(file) = self.media.selected.map(|i| &self.media.files[i]) else {
@@ -710,7 +710,7 @@ impl Desk {
     }
 
     /// Finds the steps of every recording again and revalidates both runs.
-    pub fn rescan(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn rescan(&mut self, cx: &mut Cx<'_, Self>) {
         let e = &mut self.experiment;
         e.generation = Arc::new(());
         e.task = None;
@@ -728,7 +728,8 @@ impl Desk {
         let generation = e.generation.clone();
         e.task = Some(cx.spawn_blocking(
             move || work(sources, roles, draft),
-            move |app, result, _| {
+            move |app, result, cx| {
+                cx.notify();
                 let e = &mut app.experiment;
                 if !Arc::ptr_eq(&generation, &e.generation) {
                     return;
@@ -744,7 +745,7 @@ impl Desk {
 
     /// Picks another completed recording. With `locate`, the file replaces
     /// that slot's missing recording if its bytes match the saved digest.
-    pub fn add_recording(&mut self, locate: Option<usize>, cx: &mut Context<'_, Self>) {
+    pub fn add_recording(&mut self, locate: Option<usize>, cx: &mut Cx<'_, Self>) {
         let title = match locate.and_then(|slot| self.experiment.slots[slot].as_ref()) {
             Some(Slot {
                 place: Place::Missing { saved, .. },
@@ -755,7 +756,7 @@ impl Desk {
         let dialog = FileDialog::new().title(title).filter("MCAP", ["mcap"]);
         let reply = move |app: &mut Desk,
                           result: Result<Option<PathBuf>, DialogError>,
-                          cx: &mut Context<'_, Self>| {
+                          cx: &mut Cx<'_, Self>| {
             let path = match result {
                 Ok(Some(path)) => path,
                 Ok(None) => return,
@@ -768,6 +769,7 @@ impl Desk {
             app.experiment.loading = Some(cx.spawn_blocking(
                 move || Source::open(&path),
                 move |app, result, cx| {
+                    cx.notify();
                     app.experiment.loading = None;
                     match result.map_err(|e| e.to_string()).and_then(|r| r) {
                         Ok(source) => {
@@ -786,13 +788,13 @@ impl Desk {
     }
 
     /// Associates a parameter set file with a run as a provided set.
-    pub fn attach_set(&mut self, slot: usize, cx: &mut Context<'_, Self>) {
+    pub fn attach_set(&mut self, slot: usize, cx: &mut Cx<'_, Self>) {
         let dialog = FileDialog::new()
             .title("Provide a parameter set for this run")
             .filter("Verlet parameters", ["toml"]);
         let reply = move |app: &mut Desk,
                           result: Result<Option<PathBuf>, DialogError>,
-                          _: &mut Context<'_, Self>| {
+                          _: &mut Cx<'_, Self>| {
             match result {
                 Ok(Some(path)) => app.experiment.provide(slot, path),
                 Ok(None) => {}
@@ -805,13 +807,13 @@ impl Desk {
         }
     }
 
-    pub fn pick_experiment(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn pick_experiment(&mut self, cx: &mut Cx<'_, Self>) {
         let dialog = FileDialog::new()
             .title("Open experiment")
             .filter("Verlet experiment", ["toml"]);
         let reply = |app: &mut Desk,
                      result: Result<Option<PathBuf>, DialogError>,
-                     cx: &mut Context<'_, Self>| match result {
+                     cx: &mut Cx<'_, Self>| match result {
             Ok(Some(path)) => app.open_experiment(path, cx),
             Ok(None) => {}
             Err(error) => app.experiment.message = Some(error.to_string()),
@@ -823,12 +825,13 @@ impl Desk {
     }
 
     /// Reads a manifest and the recordings and sets it names.
-    pub fn open_experiment(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn open_experiment(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         self.experiment.show = true;
         self.experiment.message = None;
         self.experiment.loading = Some(cx.spawn_blocking(
             move || open(&path),
             |app, result, cx| {
+                cx.notify();
                 app.experiment.loading = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(opened) => {
@@ -854,7 +857,7 @@ impl Desk {
     }
 
     /// Saves to the open manifest, or asks for a new path.
-    pub fn save_experiment(&mut self, new: bool, cx: &mut Context<'_, Self>) {
+    pub fn save_experiment(&mut self, new: bool, cx: &mut Cx<'_, Self>) {
         let e = &mut self.experiment;
         if let (false, Some(saved)) = (new, &e.saved) {
             let path = saved.path.clone();
@@ -871,7 +874,7 @@ impl Desk {
             .file_name(format!("{stem}.{}", manifest::EXTENSION));
         let reply = |app: &mut Desk,
                      result: Result<Option<PathBuf>, DialogError>,
-                     _: &mut Context<'_, Self>| match result {
+                     _: &mut Cx<'_, Self>| match result {
             Ok(Some(path)) => app.write_experiment(path),
             Ok(None) => {}
             Err(error) => app.experiment.message = Some(error.to_string()),

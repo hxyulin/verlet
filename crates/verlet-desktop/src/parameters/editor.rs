@@ -1,5 +1,5 @@
 use super::*;
-use rxui::{Context, FocusHandle, FocusPlacement, ScrollHandle, Task};
+use rxui::{Cx, ElementRef, ScrollHandle, Task};
 
 pub struct Panel {
     pub sets: sets::Sets,
@@ -7,16 +7,16 @@ pub struct Panel {
     pub search: String,
     pub scroll: ScrollHandle,
     /// Keeps focus in the panel while a request disables its buttons.
-    pub focus: FocusHandle,
+    pub focus: ElementRef,
     /// The set filter. The Browser has its own search beside this panel.
-    pub filter_focus: FocusHandle,
+    pub filter_focus: ElementRef,
     /// The filter of the review, which opens over this panel.
-    pub review_focus: FocusHandle,
+    pub review_focus: ElementRef,
     pub rows: Vec<Row>,
     /// One background read of several rows.
     reading: Option<Task>,
     /// The first draft of the open editor, or the place it will take.
-    pub draft_focus: FocusHandle,
+    pub draft_focus: ElementRef,
     pub(super) lifetime: Arc<()>,
 }
 
@@ -26,11 +26,11 @@ impl Panel {
             sets: Default::default(),
             search: String::new(),
             scroll: ScrollHandle::new(),
-            focus: FocusHandle::new(),
-            filter_focus: FocusHandle::new(),
-            review_focus: FocusHandle::new(),
+            focus: ElementRef::new(),
+            filter_focus: ElementRef::new(),
+            review_focus: ElementRef::new(),
             reading: None,
-            draft_focus: FocusHandle::new(),
+            draft_focus: ElementRef::new(),
             lifetime: Arc::new(()),
             rows: vec![],
         };
@@ -119,7 +119,7 @@ pub struct Row {
     pub open: bool,
     /// Where Edit put focus. The first draft takes it once the read arrives,
     /// unless the user has moved on.
-    pub awaiting: Option<FocusPlacement>,
+    pub awaiting: Option<ElementRef>,
     /// Drafts from before a reconnect. The next read turns them into edits.
     kept: Option<Vec<(usize, String)>>,
     /// The first value read in this session.
@@ -347,12 +347,12 @@ impl Desk {
         }
     }
 
-    pub fn read_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+    pub fn read_parameter(&mut self, index: usize, cx: &mut Cx<'_, Self>) {
         self.run_parameter(index, false, cx);
     }
 
     /// Opens the editor on an existing draft, or on a baseline read now.
-    pub fn edit_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+    pub fn edit_parameter(&mut self, index: usize, cx: &mut Cx<'_, Self>) {
         self.change_panels(|dock| dock.show(crate::docking::Panel::Tuning));
         let tab = self.active();
         tab.parameters.sets.show = false;
@@ -367,7 +367,7 @@ impl Desk {
         {
             tab.parameters.search.clear();
         }
-        let place = tab.parameters.draft_focus.placement(cx).ok();
+        let place = Some(tab.parameters.draft_focus.clone());
         tab.parameters.open(Some(index));
         let row = &mut tab.parameters.rows[index];
         let read = row.edits() == 0 && tab.connected && !row.spec.info.fields.is_empty();
@@ -375,8 +375,8 @@ impl Desk {
             row.awaiting.clone_from(&place);
         }
         let _ = match place {
-            Some(place) => place.focus(cx),
-            None => self.landing.clone().focus(cx),
+            Some(place) => cx.focus(&place),
+            None => cx.focus(&self.landing),
         };
         if read {
             self.read_parameter(index, cx);
@@ -384,19 +384,17 @@ impl Desk {
     }
 
     /// The panel is on screen now. Moves focus from the landing to its field.
-    pub fn land(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn land(&mut self, cx: &mut Cx<'_, Self>) {
         let parameters = &mut self.active().parameters;
-        let Ok(place) = parameters.draft_focus.placement(cx) else {
-            return;
-        };
+        let place = parameters.draft_focus.clone();
         if let Some(row) = parameters.rows.iter_mut().find(|r| r.open && r.busy()) {
             row.awaiting = Some(place.clone());
         }
-        let _ = place.focus(cx);
+        let _ = cx.focus(&place);
     }
 
     /// Reads several rows in one task, in order. A draft keeps its baseline.
-    pub fn read_parameters(&mut self, rows: &[usize], cx: &mut Context<'_, Self>) {
+    pub fn read_parameters(&mut self, rows: &[usize], cx: &mut Cx<'_, Self>) {
         let tuning = self.tuning.clone();
         let wake = self.inspect_wake.clone();
         let tab = self.active();
@@ -488,11 +486,11 @@ impl Desk {
         }
     }
 
-    pub fn apply_parameter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+    pub fn apply_parameter(&mut self, index: usize, cx: &mut Cx<'_, Self>) {
         self.run_parameter(index, true, cx)
     }
 
-    fn run_parameter(&mut self, index: usize, apply: bool, cx: &mut Context<'_, Self>) {
+    fn run_parameter(&mut self, index: usize, apply: bool, cx: &mut Cx<'_, Self>) {
         let tuning = self.tuning.clone();
         let wake = self.inspect_wake.clone();
         let tab = self.active();
@@ -543,7 +541,7 @@ impl Desk {
                     if let Some(place) = row.awaiting.take()
                         && !row.draft.is_empty()
                     {
-                        let _ = place.focus(cx);
+                        let _ = cx.focus(&place);
                     }
                     match result {
                         Ok(Ok(true)) => row.discard(),

@@ -13,8 +13,38 @@ pub use native::*;
 
 #[cfg(not(target_family = "wasm"))]
 mod native {
-    use rxui::{ApplicationError, Context, DesktopResult, DialogResult, Task};
-    pub use rxui::{CloseResponse, DialogError, DialogTask, FileDialog, FileDropEvent};
+    use rxui::{Cx, Task};
+    use std::{cell::Cell, rc::Rc};
+    pub type DialogError = String;
+    type ApplicationError = String;
+    type DialogResult<T> = Result<T, DialogError>;
+    type DesktopResult = DialogResult<()>;
+    // Dropping an in-flight request invalidates its eventual OS reply.
+    pub struct DialogTask(Option<Rc<Cell<bool>>>);
+    impl DialogTask {
+        pub fn detach(mut self) {
+            self.0.take();
+        }
+    }
+    impl Drop for DialogTask {
+        fn drop(&mut self) {
+            if let Some(flag) = &self.0 {
+                flag.set(true);
+            }
+        }
+    }
+    pub enum CloseResponse {
+        Close,
+        KeepOpen,
+    }
+
+    pub enum FileDropEvent {
+        Hovered(PathBuf),
+        Cancelled,
+        Dropped(PathBuf),
+    }
+
+    pub use rxui::FileDialog;
     use std::{
         path::PathBuf,
         sync::{Arc, atomic::AtomicBool},
@@ -68,15 +98,18 @@ mod native {
     /// Run the tools of a project. `finish` works on the result off the UI
     /// thread.
     pub fn run_build<T: 'static, R: Send + 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         job: Job,
         cancel: Arc<AtomicBool>,
         finish: impl FnOnce(Done) -> R + Send + 'static,
-        done: impl FnOnce(&mut T, Result<R, String>, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, Result<R, String>, &mut Cx<'_, T>) + 'static,
     ) -> Task {
         cx.spawn_blocking(
             move || finish(job.run(builds_file().as_deref(), &cancel)),
-            |app, result, cx| done(app, result.map_err(|e| e.to_string()), cx),
+            |app, result, cx| {
+                cx.notify();
+                done(app, result.map_err(|e| e.to_string()), cx)
+            },
         )
     }
 
@@ -84,46 +117,81 @@ mod native {
     pub fn stop_build() {}
 
     pub fn pick_file<T: 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         dialog: FileDialog,
-        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        cx.pick_file(dialog, done)
+        let cancelled = Rc::new(Cell::new(false));
+        let task = DialogTask(Some(cancelled.clone()));
+        cx.pick_file(dialog, move |app, path, cx| {
+            if !cancelled.get() {
+                done(app, Ok(path), cx);
+                cx.notify();
+            }
+        });
+        Ok(task)
     }
 
     pub fn pick_folder<T: 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         dialog: FileDialog,
-        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        cx.pick_folder(dialog, done)
+        let cancelled = Rc::new(Cell::new(false));
+        let task = DialogTask(Some(cancelled.clone()));
+        cx.pick_folder(dialog, move |app, path, cx| {
+            if !cancelled.get() {
+                done(app, Ok(path), cx);
+                cx.notify();
+            }
+        });
+        Ok(task)
     }
 
     pub fn save_file<T: 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         dialog: FileDialog,
-        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        cx.save_file(dialog, done)
+        let cancelled = Rc::new(Cell::new(false));
+        let task = DialogTask(Some(cancelled.clone()));
+        cx.save_file(dialog, move |app, path, cx| {
+            if !cancelled.get() {
+                done(app, Ok(path), cx);
+                cx.notify();
+            }
+        });
+        Ok(task)
     }
 
     pub fn open_url<T: 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         url: String,
-        done: impl FnOnce(&mut T, DesktopResult, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, DesktopResult, &mut Cx<'_, T>) + 'static,
     ) -> Result<Task, ApplicationError> {
-        cx.open_url(url, done)
+        cx.open_url(&url);
+        // rc.1 reports dispatch only. No OS completion follows.
+        Ok(cx.spawn_local(async {}, |app, _, cx| {
+            done(app, Ok(()), cx);
+            cx.notify();
+        }))
     }
 
     pub fn reveal_file<T: 'static>(
-        cx: &mut Context<'_, T>,
+        cx: &mut Cx<'_, T>,
         path: PathBuf,
-        done: impl FnOnce(&mut T, DesktopResult, &mut Context<'_, T>) + 'static,
+        done: impl FnOnce(&mut T, DesktopResult, &mut Cx<'_, T>) + 'static,
     ) -> Result<Task, ApplicationError> {
-        cx.reveal_file(path, done)
+        cx.reveal_file(path);
+        // rc.1 reports dispatch only. No OS completion follows.
+        Ok(cx.spawn_local(async {}, |app, _, cx| {
+            done(app, Ok(()), cx);
+            cx.notify();
+        }))
     }
 
-    pub fn request_quit<T: 'static>(cx: &mut Context<'_, T>) -> Result<(), ApplicationError> {
-        cx.request_quit()
+    pub fn request_quit<T: 'static>(cx: &mut Cx<'_, T>) -> Result<(), ApplicationError> {
+        cx.request_quit();
+        Ok(())
     }
 }

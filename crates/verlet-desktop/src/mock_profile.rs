@@ -3,13 +3,13 @@
 use crate::shell::{self, FileDialog};
 use std::path::{Path, PathBuf};
 
-use rxui::Context;
+use rxui::Cx;
 use verlet_core::{Runtime, Session, mock_profile};
 
 use crate::{Desk, Tab, model::Workspace};
 
 impl Desk {
-    pub(crate) fn pick_profile(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pick_profile(&mut self, cx: &mut Cx<'_, Self>) {
         self.error = None;
         let dialog = FileDialog::new()
             .title("Open a mock profile")
@@ -24,7 +24,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn open_profile(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_profile(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         if self.opening.is_some() {
             return;
         }
@@ -32,7 +32,8 @@ impl Desk {
         self.error = None;
         self.opening = Some(cx.spawn_blocking(
             move || open(&runtime, &path),
-            |app, outcome, _| {
+            |app, outcome, cx| {
+                cx.notify();
                 app.opening = None;
                 let work = outcome
                     .map_err(|e| e.to_string())

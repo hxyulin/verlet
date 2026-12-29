@@ -350,7 +350,7 @@ impl Desk {
         }
     }
 
-    pub fn pick_console_elf(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn pick_console_elf(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         let tab = self.active();
         let view = tab.work.charts.document.view_id;
         let Some(console) = &mut tab.console else {
@@ -391,7 +391,8 @@ impl Desk {
                         let table = image.defmt?.ok_or("No defmt table in this ELF")?;
                         Ok((name, table))
                     },
-                    move |app, result, _| {
+                    move |app, result, cx| {
+                        cx.notify();
                         let Some(console) = app
                             .tabs
                             .iter_mut()

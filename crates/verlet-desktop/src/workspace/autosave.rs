@@ -2,7 +2,7 @@
 //! session has an ID that can be used across desktop launches.
 use super::*;
 use crate::{Session, preferences::Kind};
-use rxui::Context;
+use rxui::Cx;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use verlet_core::probe::ProbeSelector;
@@ -219,7 +219,7 @@ impl Desk {
 
     /// Join the gateway's session again after its link broke.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn rejoin_served(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn rejoin_served(&mut self, cx: &mut Cx<'_, Self>) {
         let sid = self.active().work.id;
         self.opening = Some(crate::job::request(
             cx,
@@ -236,18 +236,14 @@ impl Desk {
         ));
     }
 
-    pub(crate) fn schedule_layout_save(&mut self, cx: &mut Context<'_, Self>) {
-        self.layout_timer = Some(cx.spawn(
-            rxui::sleep(web_time::Duration::from_secs(10)),
-            |app, _, cx| {
-                app.remember_layout();
-                app.schedule_layout_save(cx);
-                cx.unchanged();
-            },
-        ));
+    pub(crate) fn schedule_layout_save(&mut self, cx: &mut Cx<'_, Self>) {
+        self.layout_timer = Some(cx.after(web_time::Duration::from_secs(10), |app, cx| {
+            app.remember_layout();
+            app.schedule_layout_save(cx);
+        }));
     }
 
-    pub(crate) fn resume_last(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn resume_last(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(layout) = self.prefs.layouts.first() else {
             return;
         };
@@ -288,7 +284,7 @@ impl Desk {
         ));
     }
 
-    pub(crate) fn open_recent(&mut self, path: PathBuf, kind: Kind, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_recent(&mut self, path: PathBuf, kind: Kind, cx: &mut Cx<'_, Self>) {
         let layout = self
             .prefs
             .layouts
@@ -304,7 +300,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn open_last_layout(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_last_layout(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(layout) = self.prefs.layouts.iter().find(|l| l.path.is_none()) else {
             return;
         };

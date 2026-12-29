@@ -1,7 +1,7 @@
 //! Transient, image-local browsing. Only checked physical leaves survive filtering.
 use super::{Image, Setup};
 use crate::{Desk, charts::ChartId, model::MAX_ROWS};
-use rxui::{Context, Task};
+use rxui::{Cx, Task};
 use std::sync::Arc;
 use verlet_core::{
     MemoryRead, Selector,
@@ -462,7 +462,7 @@ impl Desk {
         start: usize,
         members: bool,
         scope: Option<SymbolId>,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) {
         let Some(s) = self.picker_mut() else { return };
         let Some(image) = s.image.clone() else { return };
@@ -482,7 +482,8 @@ impl Desk {
                     image.roots(&query, start)
                 }
             },
-            move |app, result, _| {
+            move |app, result, cx| {
+                cx.notify();
                 let Some(generation) = generation.upgrade() else {
                     return;
                 };

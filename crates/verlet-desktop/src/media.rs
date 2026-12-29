@@ -12,7 +12,7 @@ use crate::{
     session::Remote,
     states::Timeline,
 };
-use rxui::{Context, Task};
+use rxui::{Cx, Task};
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -420,7 +420,7 @@ impl Media {
 
 impl Desk {
     /// Asks where to record the running watches of this tab.
-    pub fn record(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn record(&mut self, cx: &mut Cx<'_, Self>) {
         let name = self.suggest_recording(None);
         self.save_dialog(&name, None, cx);
     }
@@ -443,7 +443,7 @@ impl Desk {
 
     /// A recording never replaces a file. Offers a free name in the same
     /// folder instead.
-    fn retry_recording(&mut self, token: &Arc<()>, path: &Path, cx: &mut Context<'_, Self>) {
+    fn retry_recording(&mut self, token: &Arc<()>, path: &Path, cx: &mut Cx<'_, Self>) {
         let here = |t: &Tab| Arc::ptr_eq(&t.work.charts.document.token, token);
         if self.board_is_live() && self.tabs.get(self.current).is_some_and(here) {
             let name = self.suggest_recording(path.parent());
@@ -457,7 +457,7 @@ impl Desk {
         matches!(self.board(), Some(crate::workspace::Active::Live(_)))
     }
 
-    pub fn save_dialog(&mut self, name: &str, folder: Option<&Path>, cx: &mut Context<'_, Self>) {
+    pub fn save_dialog(&mut self, name: &str, folder: Option<&Path>, cx: &mut Cx<'_, Self>) {
         let token = self.active().work.charts.document.token.clone();
         self.error = None;
         let mut dialog = FileDialog::new()
@@ -465,7 +465,7 @@ impl Desk {
             .filter("MCAP", ["mcap"])
             .file_name(name.to_owned());
         if let Some(folder) = folder {
-            dialog = dialog.directory(folder);
+            dialog = dialog.folder(folder);
         }
         // Keep shared commands from changing the recording inputs while the
         // user is choosing the destination.
@@ -482,7 +482,7 @@ impl Desk {
         }
     }
 
-    pub fn start_capture(&mut self, token: Arc<()>, mut path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn start_capture(&mut self, token: Arc<()>, mut path: PathBuf, cx: &mut Cx<'_, Self>) {
         if self.media.job.is_some() {
             return;
         }
@@ -511,7 +511,7 @@ impl Desk {
     }
 
     /// Show the recordings that still run in the session of this tab.
-    pub(crate) fn follow_recording(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn follow_recording(&mut self, cx: &mut Cx<'_, Self>) {
         let work = &self.active().work;
         let (Session::Service(remote), sid) = (work.session.clone(), work.id) else {
             return;
@@ -565,58 +565,55 @@ impl Desk {
         true
     }
 
-    fn monitor(&mut self, cx: &mut Context<'_, Self>) {
-        self.media.monitor = Some(cx.spawn(
-            rxui::sleep(Duration::from_millis(100)),
-            |app, _, cx| {
-                if app.media.job.as_ref().is_some_and(Job::finished) {
-                    let mut job = app.media.job.take().expect("completed job");
-                    let quit = std::mem::take(&mut app.media.quit_after_save);
-                    match job.join() {
-                        Ok(s) => {
-                            app.prefs
-                                .record(&job.path, crate::preferences::Kind::Recording);
-                            app.media.recorded = Some(job.path.clone());
-                            app.media.saved = Some(format!(
-                                "Saved {}   ·   {} samples   ·   {} missing",
-                                job.path.display(),
-                                s.samples,
-                                s.missing
-                            ));
-                            if quit && let Err(e) = shell::request_quit(cx) {
-                                app.error =
-                                    Some(format!("Recording saved. Quit again to exit. {e}"));
-                            }
-                        }
-                        Err(Failure::Taken) => app.retry_recording(&job.token, &job.path, cx),
-                        Err(Failure::Partial(e)) if job.started.get().is_some() => {
-                            app.prefs
-                                .record(&job.path, crate::preferences::Kind::Recording);
-                            app.media.saved =
-                                Some(format!("Partial recording · {}", job.path.display()));
-                            app.media.recorded = Some(job.path.clone());
-                            app.error = Some(format!(
-                                "Recording stopped. {e}. Dismiss to open the saved portion."
-                            ));
-                        }
-                        Err(e) => {
-                            let path = job.path.display();
-                            app.error = Some(if job.started.get().is_some() {
-                                format!("Recording stopped. {e}. Check {path} before using it.")
-                            } else {
-                                format!("Could not start recording to {path}. {e}")
-                            });
+    fn monitor(&mut self, cx: &mut Cx<'_, Self>) {
+        self.media.monitor = Some(cx.after(Duration::from_millis(100), |app, cx| {
+            cx.notify();
+            if app.media.job.as_ref().is_some_and(Job::finished) {
+                let mut job = app.media.job.take().expect("completed job");
+                let quit = std::mem::take(&mut app.media.quit_after_save);
+                match job.join() {
+                    Ok(s) => {
+                        app.prefs
+                            .record(&job.path, crate::preferences::Kind::Recording);
+                        app.media.recorded = Some(job.path.clone());
+                        app.media.saved = Some(format!(
+                            "Saved {}   ·   {} samples   ·   {} missing",
+                            job.path.display(),
+                            s.samples,
+                            s.missing
+                        ));
+                        if quit && let Err(e) = shell::request_quit(cx) {
+                            app.error = Some(format!("Recording saved. Quit again to exit. {e}"));
                         }
                     }
-                    app.media.monitor = None;
-                } else if app.media.job.is_some() {
-                    app.monitor(cx);
+                    Err(Failure::Taken) => app.retry_recording(&job.token, &job.path, cx),
+                    Err(Failure::Partial(e)) if job.started.get().is_some() => {
+                        app.prefs
+                            .record(&job.path, crate::preferences::Kind::Recording);
+                        app.media.saved =
+                            Some(format!("Partial recording · {}", job.path.display()));
+                        app.media.recorded = Some(job.path.clone());
+                        app.error = Some(format!(
+                            "Recording stopped. {e}. Dismiss to open the saved portion."
+                        ));
+                    }
+                    Err(e) => {
+                        let path = job.path.display();
+                        app.error = Some(if job.started.get().is_some() {
+                            format!("Recording stopped. {e}. Check {path} before using it.")
+                        } else {
+                            format!("Could not start recording to {path}. {e}")
+                        });
+                    }
                 }
-            },
-        ));
+                app.media.monitor = None;
+            } else if app.media.job.is_some() {
+                app.monitor(cx);
+            }
+        }));
     }
 
-    pub fn load_recording(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn load_recording(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         self.load_replay_layout(path, None, cx)
     }
 
@@ -624,7 +621,7 @@ impl Desk {
         &mut self,
         path: PathBuf,
         layout: Option<crate::workspace::Layout>,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) {
         if self.opening.is_some() {
             return;
@@ -632,12 +629,13 @@ impl Desk {
         self.error = None;
         self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
-            move || Playback::open(&path).map_err(|e| {
+            move || Playback::decode(&path).map_err(|e| {
                 (e, disk::open(&path).is_ok_and(has_checkpoint).then_some(path))
             }),
-            move |app, result, _| {
+            move |app, result, cx| {
+ cx.notify();
                 app.opening = None;
-                match result.map_err(|e| (e.to_string(), None)).and_then(|r| r) {
+                match result.map_err(|e| (e.to_string(), None)).and_then(|r| r).and_then(|d|d.finish().map_err(|e|(e,None))) {
                     Ok(mut file) => {
                         if let Some(layout) = layout && let Err(e) = layout.apply_replay(&mut file,app) {
                             app.error = Some(format!("Opened the recording without its previous layout. {e}"));
@@ -661,7 +659,7 @@ impl Desk {
         ));
     }
 
-    pub fn recover_recording(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn recover_recording(&mut self, cx: &mut Cx<'_, Self>) {
         let Some((_, source)) = self.media.interrupted.clone() else {
             return;
         };
@@ -695,6 +693,7 @@ impl Desk {
                         .map_err(|e| e.to_string())
                 },
                 |desk, result, cx| {
+                    cx.notify();
                     desk.opening = None;
                     match result.map_err(|e| e.to_string()).and_then(|r| r) {
                         Ok(path) => desk.load_recording(path, cx),
@@ -825,14 +824,36 @@ impl std::ops::DerefMut for Playback {
     }
 }
 
+/// Worker output excludes reactive controls, which belong to the UI thread.
+pub(crate) struct Decoded {
+    path: PathBuf,
+    run: Run,
+    index: Tracks,
+    sha256: String,
+    lanes: Option<Arc<Lanes>>,
+}
+impl Decoded {
+    pub(crate) fn finish(self) -> Result<Playback, String> {
+        Playback::from_tracks(&self.path, self.run, self.index, self.sha256, self.lanes)
+    }
+}
 impl Playback {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::decode(path)?.finish()
+    }
+    pub(crate) fn decode(path: &Path) -> Result<Decoded, String> {
         let (recording, sha256) = decode(path)?;
         static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
         let run = Run::Recording(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
         // Reduce the trace here, off the window's thread.
         let lanes = recording.trace().map(|trace| Arc::new(Lanes::of(trace)));
-        Self::from_tracks(path, run, Tracks::new(Arc::new(recording))?, sha256, lanes)
+        Ok(Decoded {
+            path: path.to_owned(),
+            run,
+            index: Tracks::new(Arc::new(recording))?,
+            sha256,
+            lanes,
+        })
     }
 
     pub fn another_view(&self) -> Result<Self, String> {

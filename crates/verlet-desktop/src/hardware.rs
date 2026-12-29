@@ -2,7 +2,7 @@
 use crate::job;
 use crate::shell::{self, FileDialog};
 use crate::{Desk, Session, SessionId, Tab, Workspace, model};
-use rxui::{Context, Task};
+use rxui::{Cx, Task};
 use verlet_inspect::snapshot::ViewId;
 mod declaration;
 pub use declaration::{Declaration, Memory};
@@ -878,7 +878,7 @@ async fn service_client() -> Result<verlet_client::Client, String> {
 }
 
 impl Desk {
-    pub fn list_sessions(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn list_sessions(&mut self, cx: &mut Cx<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
         setup.busy = Some(job::request(cx, Session::list(), |app, result, _| {
@@ -893,12 +893,12 @@ impl Desk {
         }));
     }
 
-    pub fn join_service(&mut self, id: verlet_client::SessionId, cx: &mut Context<'_, Self>) {
+    pub fn join_service(&mut self, id: verlet_client::SessionId, cx: &mut Cx<'_, Self>) {
         self.open_service(Session::join(id), cx);
     }
 
     /// Ask the browser for a port. It answers only right after a click.
-    pub fn choose_port(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn choose_port(&mut self, cx: &mut Cx<'_, Self>) {
         #[cfg(target_family = "wasm")]
         {
             let asked = shell::choose_port(cx, |app, chosen, _| {
@@ -921,7 +921,7 @@ impl Desk {
         let _ = cx;
     }
 
-    pub fn connect_serial(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn connect_serial(&mut self, cx: &mut Cx<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         let target = match setup.serial_target() {
             Ok(target) => target,
@@ -946,7 +946,7 @@ impl Desk {
     fn open_service(
         &mut self,
         open: impl Future<Output = Result<Session, String>> + Send + 'static,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
@@ -991,7 +991,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn scan_probes(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn scan_probes(&mut self, cx: &mut Cx<'_, Self>) {
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
         setup.busy = Some(job::request(cx, probes(), |app, result, _| {
@@ -1071,7 +1071,7 @@ impl Desk {
         }
     }
 
-    pub fn choose_elf(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn choose_elf(&mut self, cx: &mut Cx<'_, Self>) {
         let dialog = FileDialog::new().title("Open firmware ELF");
         let task = shell::pick_file(cx, dialog, |app, result, cx| {
             let Some(setup) = &mut app.setup else { return };
@@ -1089,7 +1089,7 @@ impl Desk {
         }
     }
 
-    pub fn load_elf(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub fn load_elf(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
         let setup = self
             .setup
             .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
@@ -1112,7 +1112,7 @@ impl Desk {
     }
 
     /// Apply the sidebar selection without opening the optional settings dialog.
-    pub fn apply_symbols(&mut self, action: Action, cx: &mut Context<'_, Self>) {
+    pub fn apply_symbols(&mut self, action: Action, cx: &mut Cx<'_, Self>) {
         let tab = self.active();
         let sid = tab.work.id;
         let Some(setup) = &tab.symbols else { return };
@@ -1158,7 +1158,7 @@ impl Desk {
         }
     }
 
-    pub fn submit_probe(&mut self, action: Action, cx: &mut Context<'_, Self>) {
+    pub fn submit_probe(&mut self, action: Action, cx: &mut Cx<'_, Self>) {
         let result = self.start_probe(action, cx);
         if let Err(error) = result
             && let Some(s) = &mut self.setup
@@ -1167,7 +1167,7 @@ impl Desk {
         }
     }
 
-    fn start_probe(&mut self, action: Action, cx: &mut Context<'_, Self>) -> Result<(), String> {
+    fn start_probe(&mut self, action: Action, cx: &mut Cx<'_, Self>) -> Result<(), String> {
         if let Some(i) = self.setup.as_ref().and_then(|s| s.rebind) {
             let s = self.setup.as_ref().expect("rebind dialog");
             let image = s.image.clone().ok_or("Missing ELF")?;
@@ -1262,8 +1262,8 @@ impl Desk {
         &mut self,
         sid: SessionId,
         request: Request,
-        cx: &mut Context<'_, Self>,
-        done: impl FnOnce(&mut Self, ViewId, Result<(), String>, &mut Context<'_, Self>) + 'static,
+        cx: &mut Cx<'_, Self>,
+        done: impl FnOnce(&mut Self, ViewId, Result<(), String>, &mut Cx<'_, Self>) + 'static,
     ) -> Result<Task, String> {
         self.check_extension(self.current, sid, &request)?;
         let tab = &self.tabs[self.current];

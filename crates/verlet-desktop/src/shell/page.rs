@@ -2,7 +2,7 @@
 //! files, on a website in the browser and in an editor through its extension.
 use crate::disk;
 use js_sys::{Array, Promise, Uint8Array};
-use rxui::{Context, Task, ThemeMode};
+use rxui::{Cx, Task, ThemeMode};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -385,7 +385,7 @@ impl From<JsValue> for DialogError {
     }
 }
 
-pub type DialogTask = rxui::LocalTask;
+pub type DialogTask = rxui::Task;
 type Picks = Result<Option<PathBuf>, DialogError>;
 
 pub enum CloseResponse {
@@ -418,7 +418,7 @@ impl FileDialog {
     }
 
     /// The page decides where to start.
-    pub fn directory(self, _: impl Into<PathBuf>) -> Self {
+    pub fn folder(self, _: impl Into<PathBuf>) -> Self {
         self
     }
 
@@ -443,11 +443,12 @@ impl FileDialog {
 }
 
 fn deliver<T: 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     work: impl Future<Output = Picks> + 'static,
-    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> DialogTask {
     cx.spawn_local(work, move |view, result, cx| {
+        cx.notify();
         let result = result.unwrap_or_else(|e| Err(DialogError(e.to_string())));
         done(view, result, cx);
     })
@@ -456,9 +457,9 @@ fn deliver<T: 'static>(
 // A browser opens a chooser only right after a click, so each call reaches the
 // page before it returns.
 pub fn pick_file<T: 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     dialog: FileDialog,
-    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
     let asked = host()?.pick(&dialog.title, dialog.allowed());
     let work = async move {
@@ -482,8 +483,8 @@ pub fn opens_ports() -> bool {
 
 /// Ask for a serial port. The result is its name.
 pub fn choose_port<T: 'static>(
-    cx: &mut Context<'_, T>,
-    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    cx: &mut Cx<'_, T>,
+    done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
     let asked = host()?.choose_port();
     let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
@@ -491,9 +492,9 @@ pub fn choose_port<T: 'static>(
 }
 
 pub fn pick_folder<T: 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     dialog: FileDialog,
-    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
     let asked = host()?.pick_folder(&dialog.title);
     let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
@@ -582,17 +583,18 @@ pub fn last_project() -> Option<PathBuf> {
 
 /// Run the tools of a project through the page.
 pub fn run_build<T: 'static, R: Send + 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     job: Job,
     _: Arc<AtomicBool>,
     finish: impl FnOnce(Done) -> R + Send + 'static,
-    done: impl FnOnce(&mut T, Result<R, String>, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Result<R, String>, &mut Cx<'_, T>) + 'static,
 ) -> Task {
     let (answer, built) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
         let _ = answer.send(build(job).await.unwrap_or_else(Done::Failed));
     });
     cx.spawn(async { built.await.map(finish) }, |app, result, cx| {
+        cx.notify();
         let result = result.map_err(|e| e.to_string());
         done(app, result.and_then(|r| r.map_err(|e| e.to_string())), cx);
     })
@@ -622,9 +624,9 @@ pub fn stop_build() {
 }
 
 pub fn save_file<T: 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     dialog: FileDialog,
-    done: impl FnOnce(&mut T, Picks, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
     let asked = host()?.pick_save(&dialog.title, &dialog.name, dialog.allowed());
     let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
@@ -632,22 +634,25 @@ pub fn save_file<T: 'static>(
 }
 
 pub fn open_url<T: 'static>(
-    cx: &mut Context<'_, T>,
+    cx: &mut Cx<'_, T>,
     url: String,
-    done: impl FnOnce(&mut T, Result<(), DialogError>, &mut Context<'_, T>) + 'static,
+    done: impl FnOnce(&mut T, Result<(), DialogError>, &mut Cx<'_, T>) + 'static,
 ) -> Result<Task, DialogError> {
     host()?.open_url(&url)?;
-    Ok(cx.spawn(async {}, |view, _, cx| done(view, Ok(()), cx)))
+    Ok(cx.spawn(async {}, |view, _, cx| {
+        cx.notify();
+        done(view, Ok(()), cx)
+    }))
 }
 
 pub fn reveal_file<T: 'static>(
-    _: &mut Context<'_, T>,
+    _: &mut Cx<'_, T>,
     _: PathBuf,
-    _: impl FnOnce(&mut T, Result<(), DialogError>, &mut Context<'_, T>) + 'static,
+    _: impl FnOnce(&mut T, Result<(), DialogError>, &mut Cx<'_, T>) + 'static,
 ) -> Result<Task, DialogError> {
     Err(DialogError("The page cannot show files".into()))
 }
 
-pub fn request_quit<T: 'static>(_: &mut Context<'_, T>) -> Result<(), DialogError> {
+pub fn request_quit<T: 'static>(_: &mut Cx<'_, T>) -> Result<(), DialogError> {
     Err(DialogError("Close this page to leave".into()))
 }

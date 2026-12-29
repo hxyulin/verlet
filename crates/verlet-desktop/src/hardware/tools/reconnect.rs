@@ -270,7 +270,7 @@ impl Desk {
         Ok((old, plan))
     }
 
-    pub fn reconnect_rtt(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn reconnect_rtt(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         let (old, plan) = match self.rtt_plan() {
             Ok(plan) => plan,
             Err(error) => {
@@ -314,7 +314,7 @@ impl Desk {
     /// Opens the same probe again for the current tab and every tab that
     /// shared its session. A failure leaves them as they are. A saved
     /// workspace goes to its review when the ELF on disk is another build.
-    pub fn reconnect(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub fn reconnect(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         if self.opening.is_some() {
             return;
         }
@@ -356,7 +356,7 @@ impl Desk {
         ));
     }
 
-    fn review_changed_image(&mut self, old: SessionId, cx: &mut rxui::Context<'_, Self>) {
+    fn review_changed_image(&mut self, old: SessionId, cx: &mut rxui::Cx<'_, Self>) {
         let front = self.board_is_live()
             && !self.on_home()
             && self

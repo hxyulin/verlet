@@ -9,7 +9,7 @@ use crate::{
     reader::Pump,
     view::Pointer,
 };
-use rxui::{Context, Entity, FocusHandle, Subscription};
+use rxui::{Cx, ElementRef, Entity};
 use std::sync::Arc;
 use verlet_core::Runtime;
 use web_time::{Duration, Instant};
@@ -26,18 +26,18 @@ pub(crate) struct Guide {
     samples_at_entry: u64,
     pub peak: Option<Peak>,
     /// The text of the task.
-    pub text: FocusHandle,
+    pub text: ElementRef,
     /// A drag or the picker is in front of the task.
     pub busy: bool,
     /// Samples so far, and when the count last grew.
     pub heard: (u64, Instant),
     running: bool,
     pub anchors: Anchors,
-    add: FocusHandle,
-    freeze: FocusHandle,
+    add: ElementRef,
+    freeze: ElementRef,
     misses: u8,
     runtime: Arc<Runtime>,
-    _changes: Subscription,
+    _changes: rxui::Task,
 }
 
 impl Drop for Guide {
@@ -99,7 +99,7 @@ impl Seen {
 impl Guide {
     fn new(
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
-        cx: &mut Context<'_, Desk>,
+        cx: &mut Cx<'_, Desk>,
     ) -> Result<Self, String> {
         let runtime = Arc::new(Runtime::new());
         let session = crate::open_tuning(&runtime)?;
@@ -133,8 +133,8 @@ impl Guide {
             speed,
             command,
             anchors: Anchors::default(),
-            add: FocusHandle::new(),
-            freeze: FocusHandle::new(),
+            add: ElementRef::new(),
+            freeze: ElementRef::new(),
         };
         let anchors = lesson.anchors.clone();
         let (add, freeze) = (lesson.add.clone(), lesson.freeze.clone());
@@ -145,21 +145,21 @@ impl Guide {
         dock.toggle(Panel::Watches);
         let mut desk = Desk::new(runtime.clone(), pump, None)?;
         desk.tabs.push(tab);
-        let desk = cx.new(|_| desk);
         let changes = cx
-            .observe(&desk, |app, _, cx| {
-                if !app.tend_guide(cx) {
-                    cx.unchanged();
+            .on_change(&desk.guide_progress, |app, _, cx| {
+                if app.tend_guide(cx) {
+                    cx.notify();
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .into_task();
+        let desk = Entity::new(desk);
         Ok(Self {
-            pointer: cx.new(|_| Pointer::new(anchors.clone())),
+            pointer: Entity::new(Pointer::new(anchors.clone())),
             desk,
             task: Task::Compare,
             samples_at_entry: 0,
             peak: None,
-            text: FocusHandle::new(),
+            text: ElementRef::new(),
             busy: false,
             heard: (0, Instant::now()),
             running: true,
@@ -183,7 +183,7 @@ impl Guide {
             || self.task == Task::Read && self.peak.is_none()
     }
 
-    fn target(&self, keyboard: bool) -> &FocusHandle {
+    fn target(&self, keyboard: bool) -> &ElementRef {
         match self.task {
             Task::Compare if keyboard => &self.add,
             Task::Freeze | Task::Read if keyboard => &self.freeze,
@@ -191,18 +191,18 @@ impl Guide {
         }
     }
 
-    fn enter(&mut self, task: Task, peak: Option<Peak>, cx: &mut Context<'_, Desk>) {
+    fn enter(&mut self, task: Task, peak: Option<Peak>, cx: &mut Cx<'_, Desk>) {
         self.task = task;
         self.samples_at_entry = self.heard.0;
         self.peak = peak;
         self.misses = 0;
         let began = Instant::now();
-        self.desk.update(cx, |desk, _| {
+        self.desk.update(|desk, _| {
             if let Some(lesson) = &mut desk.active().work.lesson {
                 (lesson.task, lesson.began, lesson.peak) = (task, began, peak);
             }
         });
-        self.pointer.update(cx, |pointer, _| pointer.enter(task));
+        self.pointer.update(|pointer, _| pointer.enter(task));
     }
 }
 
@@ -215,7 +215,7 @@ impl Desk {
     }
 
     /// Starts the guide, or starts it again with a new simulation.
-    pub(crate) fn start_guide(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn start_guide(&mut self, cx: &mut Cx<'_, Self>) {
         if self.opening.is_some() || self.intro.is_none() {
             return;
         }
@@ -227,20 +227,20 @@ impl Desk {
             }
         };
         let intro = self.intro.as_mut().expect("checked above");
-        let _ = guide.target(intro.keyboard).focus(cx);
+        let _ = cx.focus(guide.target(intro.keyboard));
         intro.page = Page::Guide(Box::new(guide));
     }
 
     /// Takes new samples of the simulation. Real tabs refresh on their own.
-    pub(crate) fn refresh_guide(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh_guide(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(desk) = self.guide_mut().map(|g| g.desk.clone()) else {
             return;
         };
-        desk.update(cx, |desk, cx| {
+        desk.update(|desk, cx| {
             if desk.pump.pending() {
                 desk.refresh();
+                cx.notify();
             } else {
-                cx.unchanged();
             }
         });
         self.tend_guide(cx);
@@ -248,11 +248,11 @@ impl Desk {
 
     /// Moves on once the workspace shows what the task asked for, however the
     /// user got there. Returns whether the page changed.
-    pub(crate) fn tend_guide(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    pub(crate) fn tend_guide(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let Some(guide) = self.guide_mut() else {
             return false;
         };
-        let seen = Seen::new(&guide.desk.read(cx));
+        let seen = guide.desk.read(Seen::new);
         let stalled = guide.stalled();
         if seen.samples != guide.heard.0 {
             guide.heard = (seen.samples, Instant::now());
@@ -277,30 +277,30 @@ impl Desk {
         }
         let busy = seen.dragging || seen.picking;
         let hide = busy || guide.stalled();
-        if guide.pointer.read(cx).hidden != hide {
-            guide.pointer.update(cx, |pointer, _| pointer.hide(hide));
+        if guide.pointer.read(|p| p.hidden) != hide {
+            guide.pointer.update(|pointer, _| pointer.hide(hide));
         }
         let changed = entered || busy != guide.busy || stalled != guide.stalled();
         guide.busy = busy;
         if entered {
             let intro = self.intro.as_ref().expect("a guide is open");
             if let Page::Guide(guide) = &intro.page {
-                guide.target(intro.keyboard).focus_bound(cx);
+                cx.focus(guide.target(intro.keyboard));
             }
         }
         changed
     }
 
-    fn finish_guide(&mut self, peak: Peak, cx: &mut Context<'_, Self>) {
+    fn finish_guide(&mut self, peak: Peak, cx: &mut Cx<'_, Self>) {
         self.prefs.skip();
         if let Some(intro) = &mut self.intro {
             intro.page = Page::Done(peak);
-            intro.focus.focus_bound(cx);
+            cx.focus(&intro.focus);
         }
     }
 
     /// A press that no live control took points at the task again.
-    pub(crate) fn miss_guide(&mut self, position: [f32; 2], cx: &mut Context<'_, Self>) {
+    pub(crate) fn miss_guide(&mut self, position: [f32; 2], cx: &mut Cx<'_, Self>) {
         let Some(guide) = self.guide_mut() else {
             return;
         };
@@ -310,10 +310,11 @@ impl Desk {
             Task::Wait => return,
             Task::Freeze | Task::Read => vec![&guide.anchors.freeze],
         };
-        if live
-            .iter()
-            .any(|a| a.bounds(cx).is_some_and(|b| b.visible.contains(position)))
-        {
+        if live.iter().any(|a| {
+            a.rect().is_some_and(|[x, y, w, h]| {
+                (x..x + w).contains(&position[0]) && (y..y + h).contains(&position[1])
+            })
+        }) {
             return;
         }
         guide.misses += 1;
@@ -321,7 +322,7 @@ impl Desk {
         if replay {
             guide.misses = 0;
         }
-        guide.pointer.update(cx, |pointer, _| {
+        guide.pointer.update(|pointer, _| {
             pointer.nudge();
             if replay {
                 pointer.play();
@@ -329,9 +330,9 @@ impl Desk {
         });
     }
 
-    pub(crate) fn show_guide(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn show_guide(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(guide) = self.guide_mut() {
-            guide.pointer.update(cx, |pointer, _| pointer.play());
+            guide.pointer.update(|pointer, _| pointer.play());
         }
     }
 }

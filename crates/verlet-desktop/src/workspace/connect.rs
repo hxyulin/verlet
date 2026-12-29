@@ -6,7 +6,7 @@ use super::{
 use crate::hardware::{Board, Pending, ProbeLayout, Restore, Setup, extend_catalog};
 use crate::job;
 use crate::{Session, SessionId};
-use rxui::Context;
+use rxui::Cx;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
     MAX_RATE_HZ, Runtime,
@@ -169,7 +169,7 @@ impl Desk {
         self.dashboard.benches.get_mut(self.dashboard.offline?)
     }
 
-    pub fn choose_bench_probe(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn choose_bench_probe(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(bench) = self.bench() else { return };
         self.setup = Some(Setup {
             // Multiple images may describe different RTT control blocks.
@@ -191,7 +191,7 @@ impl Desk {
         self.scan_probes(cx);
     }
 
-    pub fn submit_bench(&mut self, cx: &mut Context<'_, Self>) -> Result<(), String> {
+    pub fn submit_bench(&mut self, cx: &mut Cx<'_, Self>) -> Result<(), String> {
         let setup = self.setup.as_ref().ok_or("Select a probe")?;
         let bench = self
             .bench()
@@ -248,11 +248,7 @@ impl Desk {
         Ok(())
     }
 
-    pub fn reuse_bench(
-        &mut self,
-        sid: SessionId,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), String> {
+    pub fn reuse_bench(&mut self, sid: SessionId, cx: &mut Cx<'_, Self>) -> Result<(), String> {
         let (batch, session) = self.shared_batch(sid)?;
         let runtime = self.runtime.clone();
         let extend = extend_catalog(runtime, session, batch.signals.clone());

@@ -134,7 +134,7 @@ impl Desk {
     }
 
     /// Starts a timer for each session whose link broke since the last call.
-    pub(crate) fn follow_links(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    pub(crate) fn follow_links(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         // A reset or a flash ends the session on purpose and reconnects itself.
         if self.board_operation_running() {
             return;
@@ -157,15 +157,18 @@ impl Desk {
         }
     }
 
-    fn schedule_link(&mut self, sid: SessionId, cx: &mut rxui::Context<'_, Self>) {
+    fn schedule_link(&mut self, sid: SessionId, cx: &mut rxui::Cx<'_, Self>) {
         let tries = self.relink.0.get(&sid).map_or(0, |l| l.tries);
         if let Some(delay) = DELAYS.get(tries) {
             self.wait_link(sid, *delay, cx);
         }
     }
 
-    fn wait_link(&mut self, sid: SessionId, delay: Duration, cx: &mut rxui::Context<'_, Self>) {
-        let timer = cx.spawn(rxui::sleep(delay), move |app, _, cx| app.try_link(sid, cx));
+    fn wait_link(&mut self, sid: SessionId, delay: Duration, cx: &mut rxui::Cx<'_, Self>) {
+        let timer = cx.after(delay, move |app, cx| {
+            cx.notify();
+            app.try_link(sid, cx)
+        });
         if let Some(link) = self.relink.0.get_mut(&sid) {
             link.phase = Phase::Waiting {
                 _timer: Some(timer),
@@ -173,7 +176,7 @@ impl Desk {
         }
     }
 
-    fn try_link(&mut self, sid: SessionId, cx: &mut rxui::Context<'_, Self>) {
+    fn try_link(&mut self, sid: SessionId, cx: &mut rxui::Cx<'_, Self>) {
         if !matches!(self.relink.0.get(&sid), Some(l) if matches!(l.phase, Phase::Waiting { .. })) {
             return;
         }

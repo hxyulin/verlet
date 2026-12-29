@@ -192,7 +192,7 @@ fn leaves(d: &Descriptor, at: NodeRef, out: &mut Vec<NodeRef>) -> Result<(), Str
 }
 
 impl Desk {
-    pub(crate) fn table_add(&mut self, n: usize, cx: &mut Context<'_, Self>) {
+    pub(crate) fn table_add(&mut self, n: usize, cx: &mut Cx<'_, Self>) {
         let tab = self.active();
         if !tab.connected || tab.sheet.pending.is_some() {
             return;
@@ -236,7 +236,7 @@ impl Desk {
         Ok(())
     }
 
-    fn add_elf(&mut self, node: browser::Node, cx: &mut Context<'_, Self>) -> Result<(), String> {
+    fn add_elf(&mut self, node: browser::Node, cx: &mut Cx<'_, Self>) -> Result<(), String> {
         let tab = self.active();
         let board = tab.work.board.as_deref().ok_or("No board")?;
         let image = tab
@@ -310,7 +310,7 @@ impl Desk {
         i: usize,
         text: String,
         permit: Weak<()>,
-        cx: &mut Context<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) -> Result<(), String> {
         let tab = self.active();
         let board = tab.work.board.as_deref().ok_or("No board")?;

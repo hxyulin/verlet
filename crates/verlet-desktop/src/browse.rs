@@ -11,7 +11,15 @@ use crate::{
     model::Workspace,
     peripherals::{Found, Peripherals, Resource},
 };
-use rxui::{Key, SelectionMode, TreeData, TreeNode, TreeState, VirtualRows};
+use rxui::{ListValue, controls::TreeState};
+pub type Key = String;
+#[derive(Clone, PartialEq)]
+pub struct TreeNode {
+    pub key: Key,
+    pub parent: Option<Key>,
+    pub label: String,
+    pub branch: bool,
+}
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -138,9 +146,11 @@ impl Folds {
 }
 
 pub struct Browse {
-    pub state: TreeState,
+    pub state: TreeState<TreeNode, Key>,
+    nodes: ListValue<TreeNode>,
+    pub selection: Option<Key>,
     /// Height of every visible row.
-    pub rows: VirtualRows,
+    pub rows: Vec<(Key, f32)>,
     headings: HashMap<Key, Heading>,
     items: HashMap<Key, Item>,
     /// The branches whose rows the last build loaded.
@@ -412,12 +422,17 @@ impl Build<'_> {
 
 impl Browse {
     pub fn new(work: &Workspace) -> Self {
+        let nodes = ListValue::<TreeNode>::new();
         let mut browse = Self {
-            state: TreeState::new(
-                TreeData::new(Vec::new()).expect("empty tree"),
-                SelectionMode::Single,
+            state: TreeState::with_branches(
+                &nodes,
+                |n| n.key.clone(),
+                |n| n.parent.clone(),
+                |n| n.branch,
             ),
-            rows: VirtualRows::new(),
+            nodes,
+            selection: None,
+            rows: Vec::new(),
             headings: HashMap::new(),
             items: HashMap::new(),
             opened: HashSet::new(),
@@ -444,8 +459,7 @@ impl Browse {
 
     /// The row the user selected, if it is a catalog row.
     pub fn selected(&self) -> Option<&NodeRef> {
-        self.state
-            .selected()
+        self.selection
             .iter()
             .find_map(|key| match self.items.get(key)? {
                 Item::Node { at, .. } => Some(at),
@@ -455,8 +469,7 @@ impl Browse {
 
     /// The selected row of the Peripherals branch.
     pub fn resource(&self) -> Option<&Resource> {
-        self.state
-            .selected()
+        self.selection
             .iter()
             .find_map(|key| match self.items.get(key)? {
                 Item::Resource { at, .. } => Some(at),
@@ -482,7 +495,7 @@ impl Browse {
     fn first(&self, work: &Workspace) -> Option<At> {
         let mut fallback = None;
         for i in 0..self.state.rows().len() {
-            let node = self.state.node(i);
+            let node = self.state.rows().get_at(i).unwrap();
             match self.items.get(&node.key) {
                 Some(Item::Node { at, .. }) => {
                     let at_node = At::Node(at.clone());
@@ -523,7 +536,7 @@ impl Browse {
     /// Moves the selection without making it the user's choice.
     fn mark(&mut self, at: Option<&At>) {
         let key = at.map(At::key);
-        self.state.set_selection(key.clone(), key.clone(), key);
+        self.selection = key;
     }
 
     fn lists(&self, at: &At) -> bool {
@@ -678,7 +691,7 @@ impl Browse {
                 if matches!(item, Item::More { .. } | Item::MoreResources) {
                     return None;
                 }
-                let open = self.state.expanded(key);
+                let open = self.state.is_open(key);
                 (open != self.opened.contains(key)).then(|| (key.clone(), open))
             })
             .collect();
@@ -687,16 +700,14 @@ impl Browse {
             self.folds().set(at, open);
         }
         let more = self
-            .state
-            .selected()
+            .selection
             .iter()
             .find_map(|key| match self.items.get(key)? {
                 Item::More { parent, from } => Some((parent.clone(), *from)),
                 _ => None,
             });
         let resources = self
-            .state
-            .selected()
+            .selection
             .iter()
             .any(|key| self.items.get(key) == Some(&Item::MoreResources));
         if resources {
@@ -741,7 +752,7 @@ impl Browse {
         if resources {
             // New results sort into their branches. Move to the first one.
             let next = (0..self.state.rows().len()).find_map(|i| {
-                let key = &self.state.node(i).key;
+                let key = &self.state.rows().get_at(i).unwrap().key;
                 match self.items.get(key)? {
                     Item::Resource {
                         at, found: true, ..
@@ -819,13 +830,12 @@ impl Browse {
         }
         self.headings = headings;
         self.items = items;
-        self.state
-            .set_data(TreeData::new(nodes).expect("parents precede unique rows"));
-        self.state.set_expanded(opened.iter().cloned());
+        self.nodes.replace(nodes, |n| n.key.clone());
+        self.state.replace_open(opened.iter().cloned());
         self.opened = opened;
         self.rows = (0..self.state.rows().len())
             .map(|i| {
-                let key = &self.state.node(i).key;
+                let key = &self.state.rows().get_at(i).unwrap().key;
                 let height = match (self.headings.contains_key(key), i) {
                     (false, _) => ROW,
                     (true, 0) => HEADING,

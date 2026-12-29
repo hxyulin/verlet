@@ -5,16 +5,20 @@
 //! so there it may only await. Work that has started runs to its end in both.
 //! Dropping its [`Task`] discards the answer.
 use crate::Desk;
-use rxui::{Context, Task, TaskResult};
+use rxui::{Cx, Task, TaskResult};
 use std::future::Future;
 use web_time::Duration;
 
 /// Waits for one answer. `done` receives it on the UI thread.
 pub fn request<T: Send + 'static>(
-    cx: &mut Context<'_, Desk>,
+    cx: &mut Cx<'_, Desk>,
     work: impl Future<Output = T> + Send + 'static,
-    done: impl FnOnce(&mut Desk, TaskResult<T>, &mut Context<'_, Desk>) + 'static,
+    done: impl FnOnce(&mut Desk, TaskResult<T>, &mut Cx<'_, Desk>) + 'static,
 ) -> Task {
+    let done = move |app: &mut Desk, result, cx: &mut Cx<'_, Desk>| {
+        done(app, result, cx);
+        cx.notify();
+    };
     #[cfg(not(target_family = "wasm"))]
     return cx.spawn_blocking(move || verlet_client::wait(work), done);
     #[cfg(target_family = "wasm")]
@@ -88,5 +92,19 @@ pub async fn sleep(time: Duration) {
     #[cfg(not(target_family = "wasm"))]
     std::thread::sleep(time);
     #[cfg(target_family = "wasm")]
-    rxui::sleep(time).await;
+    {
+        use wasm_bindgen::prelude::*;
+        #[wasm_bindgen(
+            inline_js = "export function pause(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }"
+        )]
+        extern "C" {
+            fn pause(ms: f64) -> js_sys::Promise;
+        }
+        let (send, recv) = tokio::sync::oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(pause(time.as_secs_f64() * 1000.)).await;
+            let _ = send.send(());
+        });
+        let _ = recv.await;
+    }
 }

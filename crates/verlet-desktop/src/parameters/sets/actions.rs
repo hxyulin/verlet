@@ -1,6 +1,6 @@
 use super::*;
 use crate::shell::{self, FileDialog};
-use rxui::Context;
+use rxui::Cx;
 use std::path::PathBuf;
 use verlet_core::tree::NodeRef;
 
@@ -37,13 +37,7 @@ impl Destination {
         }
     }
 
-    fn file(
-        &self,
-        app: &mut Desk,
-        action: FileAction,
-        mut path: PathBuf,
-        cx: &mut Context<'_, Desk>,
-    ) {
+    fn file(&self, app: &mut Desk, action: FileAction, mut path: PathBuf, cx: &mut Cx<'_, Desk>) {
         let Some(sets) = self.sets(app) else { return };
         let save = if action.is_save() {
             if path.extension().is_none() {
@@ -72,7 +66,8 @@ impl Destination {
                 Some(doc) => save_as(&doc, &path).map(|()| None),
                 None => Document::open(&path).map(Some),
             },
-            move |app, result, _| {
+            move |app, result, cx| {
+                cx.notify();
                 let Some(sets) = destination.sets(app) else {
                     return;
                 };
@@ -126,7 +121,7 @@ impl Desk {
         }
     }
 
-    pub fn pick_set(&mut self, offline: bool, action: FileAction, cx: &mut Context<'_, Self>) {
+    pub fn pick_set(&mut self, offline: bool, action: FileAction, cx: &mut Cx<'_, Self>) {
         let destination = if offline {
             Destination::Offline
         } else {
@@ -139,7 +134,7 @@ impl Desk {
         let dialog = FileDialog::new().filter("Verlet parameters", ["toml"]);
         let reply = move |app: &mut Desk,
                           result: Result<Option<PathBuf>, shell::DialogError>,
-                          cx: &mut Context<'_, Self>| {
+                          cx: &mut Cx<'_, Self>| {
             let Some(sets) = destination.sets(app) else {
                 return;
             };
@@ -167,7 +162,7 @@ impl Desk {
         }
     }
 
-    pub fn read_set(&mut self, purpose: Purpose, cx: &mut Context<'_, Self>) {
+    pub fn read_set(&mut self, purpose: Purpose, cx: &mut Cx<'_, Self>) {
         let tab = self.active();
         let token = Arc::downgrade(&tab.parameters.lifetime);
         let drafts = (purpose == Purpose::Drafts).then(|| tab.drafts_set());
@@ -271,7 +266,7 @@ impl Desk {
         ));
     }
 
-    pub fn apply_set(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn apply_set(&mut self, cx: &mut Cx<'_, Self>) {
         let tuning = self.tuning.clone();
         let wake = self.inspect_wake.clone();
         let tab = self.active();

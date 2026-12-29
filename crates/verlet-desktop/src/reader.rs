@@ -253,7 +253,7 @@ impl Pump {
                     return;
                 }
                 let idle = turns.idle();
-                rxui::sleep(if idle { IDLE } else { POLL }).await;
+                crate::job::sleep(if idle { IDLE } else { POLL }).await;
             }
         });
         Ok(Self {

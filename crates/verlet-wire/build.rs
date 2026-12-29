@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(out.join("recording.bin"), recording.encode_to_vec())?;
     prost_build::Config::new()
         .boxed(".verlet.v1.Frame.body.start")
+        .boxed(".verlet.v1.Event.body.trigger")
         .boxed(".verlet.v1.Event.body.write")
         .boxed(".verlet.v1.Event.body.diagnostic")
         .compile_fds(recording)?;

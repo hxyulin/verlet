@@ -2,7 +2,7 @@
 use crate::Snapshot;
 use crate::derived::{AlignedSeries, Break, End, Match, Miss, Number, Observation};
 use std::{fmt, sync::Arc};
-use verlet_core::{GapReason, Value, WatchEvent};
+use verlet_core::{GapReason, WatchEvent};
 #[cfg(feature = "inspect")]
 use verlet_inspect::snapshot as api;
 
@@ -114,73 +114,7 @@ impl History {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Scalar {
-    Integer(i128),
-    Float(f64),
-    Single(f32),
-    Bool(bool),
-}
-
-impl Scalar {
-    /// Display an integer tag from live or replay history without a float conversion.
-    pub fn variant(self, descriptor: &verlet_core::Descriptor) -> Option<String> {
-        let Self::Integer(n) = self else { return None };
-        Some(
-            descriptor
-                .variants
-                .as_ref()?
-                .display(i64::try_from(n).ok()?),
-        )
-    }
-
-    pub fn integer(self) -> Option<i128> {
-        match self {
-            Self::Integer(n) => Some(n),
-            Self::Bool(b) => Some(i128::from(b)),
-            _ => None,
-        }
-    }
-    pub fn origin(self) -> i128 {
-        match self {
-            Self::Integer(n) if n.unsigned_abs() >= 1 << 53 => n,
-            _ => 0,
-        }
-    }
-    pub fn number(self, base: i128) -> Option<f64> {
-        let n = match self {
-            Self::Integer(n) => {
-                return Some(if n >= base {
-                    n.abs_diff(base) as f64
-                } else {
-                    -(base.abs_diff(n) as f64)
-                });
-            }
-            Self::Float(n) => n,
-            Self::Single(n) => f64::from(n),
-            Self::Bool(b) => f64::from(b),
-        };
-        n.is_finite().then_some(n - base as f64)
-    }
-}
-
-impl fmt::Display for Scalar {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Integer(n) => n.fmt(f),
-            Self::Float(n) => n.fmt(f),
-            Self::Single(n) => n.fmt(f),
-            Self::Bool(b) => b.fmt(f),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
-    pub time_us: u64,
-    pub sequence: u64,
-    pub value: Scalar,
-}
+pub use verlet_recording::trigger::{Sample, Scalar};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gap<'a> {
@@ -258,22 +192,11 @@ impl<'a> From<&'a WatchEvent> for Event<'a> {
                 reason: Gap::Live(reason),
             },
             WatchEvent::Sample(s) => {
-                let value = match s.value {
-                    Value::F32(n) => Scalar::Single(n),
-                    Value::Bool(b) => Scalar::Bool(b),
-                    Value::I8(n) => Scalar::Integer(n.into()),
-                    Value::I16(n) => Scalar::Integer(n.into()),
-                    Value::I32(n) => Scalar::Integer(n.into()),
-                    Value::U8(n) => Scalar::Integer(n.into()),
-                    Value::U16(n) => Scalar::Integer(n.into()),
-                    Value::U32(n) => Scalar::Integer(n.into()),
-                    Value::U64(n) => Scalar::Integer(n.into()),
-                    _ => {
-                        return Self::Invalid {
-                            time_us: s.time_us,
-                            reason: "Expected a scalar",
-                        };
-                    }
+                let Some(value) = Scalar::from_value(&s.value) else {
+                    return Self::Invalid {
+                        time_us: s.time_us,
+                        reason: "Expected a scalar",
+                    };
                 };
                 Self::Sample(Sample {
                     time_us: s.time_us,
@@ -307,6 +230,10 @@ impl<'a> From<&'a Observation> for Event<'a> {
                 reason: miss_reason(reason),
             },
             Err(Break::WarmingUp) => Self::WarmingUp { time_us },
+            Err(Break::NonPositiveInterval) => Self::Invalid {
+                time_us,
+                reason: "Source time did not advance",
+            },
             Err(Break::NonFinite) => Self::Invalid {
                 time_us,
                 reason: "Non-finite result",

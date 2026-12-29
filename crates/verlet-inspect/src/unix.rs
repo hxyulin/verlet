@@ -7,7 +7,7 @@ use std::{
 use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
-fn directory() -> io::Result<PathBuf> {
+pub(crate) fn directory() -> io::Result<PathBuf> {
     let uid = geteuid().as_raw();
     // Short, stable path even when the GUI and shell have different TMPDIRs.
     let path = PathBuf::from(format!("/tmp/verlet-{uid}"));
@@ -73,7 +73,7 @@ impl Drop for Listener {
     }
 }
 
-fn named(name: &str) -> io::Result<PathBuf> {
+pub(crate) fn named(name: &str) -> io::Result<PathBuf> {
     // A UUID would be listed as a desktop. Anything else stays out of discovery.
     let plain = !name.is_empty()
         && name.len() <= 48

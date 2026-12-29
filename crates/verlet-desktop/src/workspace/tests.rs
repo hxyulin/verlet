@@ -525,6 +525,26 @@ fn analysis() -> Loaded {
 }
 
 #[test]
+fn derived_rms_and_derivative_round_trip_in_both_formula_versions() {
+    for (example, input) in [(ANALYSIS, "speed"), (TRACKING, "error")] {
+        let text = format!(
+            r#"{example}
+
+[derived.level]
+expression = "rms({input}, 250ms)"
+
+[derived.rate]
+expression = "derivative(level)"
+"#
+        );
+        let file = File::parse(&text).unwrap();
+        assert_eq!(File::parse(&toml::to_string(&file).unwrap()).unwrap(), file);
+        let error = File::parse(&text.replace("derivative(level)", "unknown(level)")).unwrap_err();
+        assert!(error.contains("unknown function"), "{error}");
+    }
+}
+
+#[test]
 fn version_two_validates_graph_and_axes_before_binding() {
     assert!(File::parse(&EXAMPLE.replace("version = 1", "version = 2")).is_ok());
     for (from, to) in [

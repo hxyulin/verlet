@@ -132,6 +132,23 @@ Bound each client queue. Keep control replies and cancellation independent
 of stream backpressure. Measure scheduler jitter and gaps before increasing
 buffer sizes.
 
+### Check the previous daemon
+
+Run `verlet doctor --json` after a connection closes.
+When available, `previous_daemon` gives the last instance UUID, build version,
+last request name and exit reason.
+Compare the UUID with the prefix of the lost session ID.
+The last request may belong to another client.
+It does not establish what caused the exit.
+
+The daemon records `idle` when the idle timer expires.
+It records `requested` when it receives a shutdown request.
+An abrupt exit leaves `unknown`.
+The daemon keeps only the current and previous records beside the local
+inspection registry.
+It omits request arguments.
+A missing or unwritable log does not prevent the daemon from running.
+
 ## Protocol and transport
 
 - **Local transport.** A Unix socket named `daemon` in `/tmp/verlet-<uid>`,
@@ -276,11 +293,19 @@ observation outside the limits can still be used as a baseline.
 
 A recording belongs to its attachment. The CLI uses persistent sessions,
 so a capture continues after the command exits. A second authorized client
-can list, inspect or stop the job. The daemon opens a new file, subscribes
-through the same core as live readers and writes the MCAP on a dedicated
+can list, inspect or stop the job. The daemon opens a new file.
+Each writer reads through the same core as live readers on a dedicated
 thread. Explicit stop, detach and orderly shutdown wait for finalization.
 An administrator disconnect on a nonpersistent attachment requests a stop
 and leaves the writer to finish. Jobs never keep an attachment alive.
+
+Signal and [CAN observer jobs](recording.md#record-a-can-observer) share
+the same limits and job list. Use `Session::start_can_recording` for a job
+that survives its client. Use `Session::record_can_connected` to stop it
+when the connection closes. Both have `_async` forms. The separate
+`StartCanRecording` request lets older daemons reply `unsupported_request`.
+The stdio helper forwards it. The browser gateway rejects it.
+
 See [job states and limits](recording.md#record-a-shared-session).
 
 ## What stays in the desktop

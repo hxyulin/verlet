@@ -88,6 +88,23 @@ verlet watch motor.state --select speed --session "$session" --rate 100 --count 
    `--count`, because `watch` otherwise runs until interrupted.
 4. Report the value with its unit, rate, sample count and any gaps.
 
+Use the complete session ID from successful attach stdout or its JSON `session` field.
+Keep stderr separate. Catalog rows use `id`. Read results use `capability`.
+
+```sh
+# On unknown_capability, search before retrying. An empty array means no match.
+verlet capabilities --session "$session" --search motor --json
+verlet read motor.state --session "$session" --json                 # one object
+verlet read motor.state --session "$session" --json --array         # one row
+verlet read motor.state motor.config --session "$session" --json --array  # two rows
+verlet sample motor.state motor.config --session "$session" --rate 10 --count 5
+```
+
+A multi-read reports all unknown IDs before reading. Parse stdout only on success.
+Use `sample` for one JSON line per event. Choose `--count` per stream or `--duration-ms`.
+Report gap counts. Compare `time_us` only on the same source clock.
+Values from different signals are not a simultaneous snapshot.
+
 The session MCP equivalents are `session_list_signals` with `search`,
 `session_read` and `session_sample`. A sample is whole only when `complete`
 is true. Otherwise report `ended`. It holds at most 512 events and 10 seconds.
@@ -100,6 +117,9 @@ verlet recordings --session "$session" --json    # wait for "state":"complete"
 
 A session recording returns immediately with a job ID and runs in the
 service. Do not analyze the file while its state is `running`.
+Once complete, use `verlet replay run.mcap --summary --json`.
+Report each stream’s measured rate, samples, missing count and gaps by reason.
+Field statistics exclude non-finite values.
 
 On a shared desktop, call `desktop_get_snapshot`, then again with a
 `chart_id` from it. The second reply has a `capture_id` for
@@ -193,7 +213,7 @@ attach a replacement by yourself: the board or firmware may have changed. Use `s
 ## 6. Finish
 
 - Detach only a session you created, and only if the user does not want to
-  keep it: `verlet detach "$session"`. Detaching disconnects every client.
+  keep it. Use `verlet detach --session "$session"`. Detaching disconnects every client.
 - Stop recordings you started. Leave other sessions, watches and jobs alone.
 - Report the session or tab, the firmware identity status, what you measured,
   what you changed with its result, and what is still running.

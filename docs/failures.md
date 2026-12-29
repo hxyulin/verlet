@@ -75,8 +75,17 @@ fixed array violates the schema. A short bounded array can be valid.
 | Driver missed deadlines | Does not apply | Report the skipped range to every watch due for those slots. |
 | Reader fell behind retained history | Does not apply | Report an overrun only to that reader. |
 | Observation violates the schema | `invalid_result` | Report the error once and stop the affected watch. |
-| Source failed | `source_failed` | Report the error once and stop the affected watch. |
+| Source failed permanently or reached its retry limit | `source_failed` | Report the error once and stop the affected watch. |
 | Target disconnected | `disconnected` | Stop sampling immediately. Each watch drains earlier events, then reports the disconnect once. |
+
+A RAM watch reports a transfer failure as
+`GapReason::Source` with the diagnostic `probe read failed: …`.
+Each later poll uses its normal deadline.
+At least three consecutive failures spanning one second or more end that
+subscription with `source_failed`.
+A successful transfer starts the count again.
+Permanent errors such as an unsupported width or invalid address end it immediately.
+One-shot reads and explicit stream failures still return the first error.
 
 For example, `motors` has room for four elements. Its length changes from two
 to one and back to two. A watch on `motors[1]` delivers sample 0, a gap at 1
@@ -107,8 +116,11 @@ gap due to [buffer eviction](subscriptions.md#bounded-delivery) sees
 A competing attachment to an interface already reserved in this process
 fails with `probe_busy`. A full read queue returns `queue_full` without
 issuing a transfer. A caller can submit a fresh read later. Closing a
-connection returns `disconnected` to blocked readers. A reconnect creates
-a new attachment. The runtime never retries through a different mode.
+connection returns `disconnected` to blocked readers.
+[Link recovery](runtime.md#recovering-a-managed-probe)
+keeps the same attachment when the worker confirms the same boot.
+Reconnecting after a terminal disconnect creates a new attachment.
+The runtime never retries through a different mode.
 
 ## CLI and scripts
 

@@ -5421,6 +5421,7 @@ dependencies = [
  "rmcp",
  "serde_json",
  "serialport",
+ "strsim",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

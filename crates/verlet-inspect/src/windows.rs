@@ -17,7 +17,7 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
-fn directory() -> io::Result<PathBuf> {
+pub(crate) fn directory() -> io::Result<PathBuf> {
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
         .join("Verlet")
         .join("inspect");
@@ -193,7 +193,7 @@ impl Drop for Listener {
     }
 }
 
-fn named(text: &str) -> io::Result<String> {
+pub(crate) fn named(text: &str) -> io::Result<String> {
     // A UUID would collide with a desktop pipe.
     let plain = !text.is_empty()
         && text.len() <= 48

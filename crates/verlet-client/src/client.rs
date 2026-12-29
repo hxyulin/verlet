@@ -211,6 +211,7 @@ impl Inner {
                 | request::Body::Write(_)
                 | request::Body::Replace(_)
                 | request::Body::StartRecording(_)
+                | request::Body::StartCanRecording(_)
                 | request::Body::LinkedRecording(_)
                 | request::Body::StopRecording(_)
                 | request::Body::ControlBoard(_)

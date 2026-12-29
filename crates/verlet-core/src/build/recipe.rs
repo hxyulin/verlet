@@ -314,7 +314,7 @@ env.TOKEN = "for {mode}"
         let mut recipe = discover();
         assert_eq!(recipe.builder, Some(Builder::Custom));
         recipe.vars.insert("mode".into(), "release".into());
-        recipe.vars.insert("note".into(), "private".into());
+        recipe.vars.insert("note".into(), "hush-hush".into());
         let sent = serde_json::to_string(&recipe).unwrap();
         let back: Recipe = serde_json::from_str(&sent).unwrap();
         let (plan, same) = (recipe.plan().unwrap(), back.plan().unwrap());
@@ -329,7 +329,7 @@ env.TOKEN = "for {mode}"
         assert_eq!(next.vars["mode"], "release");
         assert_eq!(next.vars["note"], "none");
         let kept = std::fs::read_to_string(&file).unwrap();
-        assert!(!kept.contains("private") && !kept.contains("TOKEN"));
+        assert!(!kept.contains("hush-hush") && !kept.contains("TOKEN"));
 
         std::fs::write(dir.path().join("verlet-build.toml"), "presets = 1").unwrap();
         let (recipe, problem) = Recipe::discover(dir.path().into(), None, None, &cancel);

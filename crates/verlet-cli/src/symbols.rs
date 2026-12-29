@@ -338,6 +338,7 @@ impl ElfArgs {
             Command::Read { id, additional, .. } => (id, additional.as_slice(), Operation::Read),
             Command::Write { id, .. } => (id, &[][..], Operation::Write),
             Command::Watch { id, .. } => (id, &[][..], Operation::Subscribe),
+            Command::Sample(args) => (&args.id, args.additional.as_slice(), Operation::Subscribe),
             Command::Record(args) => (&args.id, args.additional.as_slice(), Operation::Subscribe),
             _ => unreachable!("validated hardware command"),
         };
@@ -349,6 +350,14 @@ impl ElfArgs {
             ));
         }
         let mut entries = Vec::new();
+        super::usage::validate(
+            first,
+            rest,
+            catalog
+                .iter()
+                .map(|item| &item.declaration().id)
+                .chain(origins.keys()),
+        )?;
         for id in std::iter::once(first).chain(rest) {
             if origins.contains_key(id) {
                 continue;
@@ -399,6 +408,7 @@ impl ElfArgs {
         let (id, rate) = match command {
             Command::Read { id, .. } | Command::WriteRam { id, .. } => (id, None),
             Command::Watch { id, options, .. }
+            | Command::Sample(super::sample::Sample { id, options, .. })
             | Command::Record(super::capture::Record { id, options, .. }) => {
                 (id, Some(options.rate))
             }

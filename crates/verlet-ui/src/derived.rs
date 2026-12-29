@@ -118,8 +118,10 @@ pub enum Break {
         /// Why the match failed. Secondary losses are distinct from driver gaps.
         reason: Arc<Miss>,
     },
-    /// A delta or window needs more contiguous history.
+    /// A difference or window needs more contiguous history.
     WarmingUp,
+    /// Successive source timestamps did not advance.
+    NonPositiveInterval,
     /// The source or a calculation produced a non-finite number.
     NonFinite,
     /// Checked integer arithmetic exceeded the host representation.
@@ -210,8 +212,31 @@ enum Op {
     Unary(Unary, usize),
     Binary(Binary, usize, usize),
     Align { arg: usize, join: usize },
-    Delta(usize),
-    Mean(usize, u64),
+    Difference(usize, Difference),
+    Window(usize, u64, Window),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Difference {
+    Delta,
+    Derivative,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Window {
+    Mean,
+    Rms,
+}
+
+/// Unit of a derivative with respect to source seconds.
+pub fn derivative_unit(unit: &Unit) -> Unit {
+    let symbol = match unit {
+        Unit::RadiansPerSecond => "rad/s²".to_owned(),
+        _ => format!("{unit}/s"),
+    };
+    symbol
+        .parse()
+        .expect("appending a suffix preserves a valid unit")
 }
 
 #[derive(Debug, Clone, Copy)]

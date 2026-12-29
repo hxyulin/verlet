@@ -90,7 +90,24 @@ message Event {
     MissedWrites missed = 2;
     DiagnosticEntry diagnostic = 3;
     MissedDiagnostics missed_diagnostics = 4;
+    Trigger trigger = 5;
   }
+}
+
+message Trigger {
+  string cause = 1;            // level, level_after_gap or stream_lost
+  uint32 stream = 2;           // declaration order, from zero
+  repeated Selector selection = 3;
+  string slope = 4;
+  string level = 5;            // text as entered, parsed exactly
+  string hysteresis = 6;
+  optional uint64 sequence = 7;     // of the sample that fired, in this file
+  optional uint64 time_us = 8;      // source clock of that stream
+  optional uint64 previous_us = 9;
+  uint64 before_us = 10;       // requested
+  uint64 after_us = 11;
+  uint64 history_us = 12;      // held when it fired
+  bool history_limited = 13;
 }
 
 // One write that reached a target handler during the capture. Both times are

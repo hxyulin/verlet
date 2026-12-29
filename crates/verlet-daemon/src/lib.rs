@@ -13,6 +13,7 @@ mod convert;
 mod frame;
 mod jobs;
 mod launch;
+mod lifecycle;
 /// Raw protocol connections for a gateway.
 pub mod relay;
 mod server;
@@ -21,6 +22,7 @@ pub use verlet_wire::session::{PROTOCOL, pb};
 
 pub use client::{connect, connect_or_start, connect_over};
 pub use launch::launch_current;
+pub use lifecycle::PreviousDaemon;
 pub use server::{Limits, Server, Stop, serve};
 pub use verlet_client::{
     Access, Attach, Attached, CheckedWrite, Client, Error, JournalEntry, LiveBoard, Observation,

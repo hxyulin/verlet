@@ -149,6 +149,7 @@ fn open_tuning(runtime: &Runtime) -> Result<verlet_core::Session, String> {
 }
 
 struct Tab {
+    sheet: parameters::table::Sheet,
     parameters: parameters::Panel,
     symbols: Option<hardware::Setup>,
     show_symbols: bool,
@@ -218,6 +219,7 @@ impl Tab {
             .dock
             .set_tuning(!parameters.rows.is_empty());
         let mut tab = Self {
+            sheet: Default::default(),
             can,
             parameters,
             symbols: None,
@@ -380,6 +382,7 @@ impl Tab {
 }
 
 struct Desk {
+    editing: HashMap<SessionId, Arc<()>>,
     file_hover: bool,
     /// Holds focus until the panel that takes it is on screen.
     landing: FocusHandle,
@@ -441,6 +444,7 @@ impl Desk {
             home: false,
             intro: None,
             below: Default::default(),
+            editing: Default::default(),
             prefs: Default::default(),
             layout_timer: None,
             relink: Default::default(),
@@ -495,6 +499,7 @@ impl Desk {
             tab.work.settle_trigger();
             if tab.connected && tab.work.session.closed() {
                 tab.connected = false;
+                self.editing.remove(&tab.work.id);
                 tab.can.stop();
                 tab.read_task = None;
                 tab.error = Some("Service session closed".into());
@@ -505,6 +510,7 @@ impl Desk {
                 use verlet_core::probe::Health;
                 if !matches!(status.health, Health::Matched | Health::Unavailable) {
                     tab.connected = false;
+                    self.editing.remove(&tab.work.id);
                     tab.can.stop();
                     tab.read_task = None;
                 }
@@ -526,6 +532,7 @@ impl Desk {
                 && self.runtime.client().open(id).is_err()
             {
                 let id = tab.work.id;
+                self.editing.remove(&id);
                 for t in self.tabs.iter_mut().filter(|t| t.work.id == id) {
                     t.connected = false;
                     t.read_task = None;
@@ -664,9 +671,11 @@ impl Desk {
         ));
     }
 
-    /// Shows a mock in a new tab.
-    #[cfg(any(feature = "mock", test))]
-    fn add_tab(&mut self, tab: Tab) {
+    /// Apply the default only to new sessions. Restored workspaces keep their dock.
+    fn add_tab(&mut self, mut tab: Tab) {
+        if self.prefs.table_first {
+            tab.work.charts.document.dock.table_only();
+        }
         self.enter_tab();
         self.analysis = None;
         self.dashboard.offline = None;
@@ -718,6 +727,7 @@ impl Desk {
     }
 
     fn retire_tabs(&mut self, sid: SessionId, result: Result<(), String>) {
+        self.editing.remove(&sid);
         self.forget_parameters(sid);
         self.relink.end(sid);
         for tab in self.tabs.iter_mut().filter(|t| t.work.id == sid) {
@@ -753,6 +763,7 @@ impl Desk {
         let sid = self.active().work.id;
         if self.tabs.iter().filter(|t| t.work.id == sid).count() == 1 {
             self.disconnect(sid);
+            self.editing.remove(&sid);
             self.forget_parameters(sid);
         }
         self.tabs.remove(self.current);

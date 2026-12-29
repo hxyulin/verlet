@@ -2264,3 +2264,70 @@ fn sdk_enum_labels_reach_the_probe_watch_and_desktop_slot() {
     assert!(crate::states::is_state(&signal.descriptor));
     assert!(verlet_ui::chart::step(&signal.descriptor));
 }
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_table_direct_ram_uses_checked_extension() {
+    use crate::tests::{finish, key, panel};
+    use rxui::{KeyboardKey, TestUi, TextInputEvent::Insert, drawing::GraphicsContext};
+    let mut s = setup();
+    s.install(fixture());
+    let desk = attached(s, Action::Connect, "table-ram");
+    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    let mut ui = TestUi::new(&graphics, [1000, 660], desk).unwrap();
+    ui.runtime()
+        .configure_tasks(
+            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
+            || {},
+        )
+        .unwrap();
+    ui.painter_mut().fonts_mut().load_system_fonts();
+    panel(&mut ui, crate::docking::Panel::Table);
+    assert!(ui.click("table-add").unwrap());
+    ui.text_input(Insert("GIMBAL.motors[1].current".into()))
+        .unwrap();
+    key(&mut ui, KeyboardKey::Enter);
+    finish(&mut ui);
+    ui.read(|d| assert_eq!(d.tabs[0].work.rows.len(), 1, "{:?}", d.tabs[0].sheet.error));
+    assert!(ui.click("table-allow").unwrap());
+    let i = ui.read(|d| d.tabs[0].work.rows[0].node);
+    assert!(ui.click(format!("table-value-{i}")).unwrap());
+    ui.text_input(Insert("1.75".into())).unwrap();
+    key(&mut ui, KeyboardKey::Enter);
+    finish(&mut ui);
+    ui.read(|d| {
+        let t = &d.tabs[0];
+        assert_eq!(t.sheet.results[&i].message, "Verified");
+        let id = &t.work.nodes[i].signal.as_ref().unwrap().id;
+        assert_eq!(
+            t.work.session.local().read_fresh(id).unwrap().value,
+            Value::F32(1.75)
+        );
+    });
+}
+
+#[test]
+fn table_completes_elf_members_and_checks_sdk_choices() {
+    let mut desk = attached(currents(), Action::Watch, "table-completion");
+    let tab = desk.active();
+    tab.complete_table("GIMBAL.motors".into());
+    assert!(matches!(tab.sheet.choices.first(),Some(table::Choice::Elf(n)) if n.branch));
+    tab.complete_table("GIMBAL.motors[1].current".into());
+    assert!(!tab.sheet.choices.is_empty());
+    let mut s = setup();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
+    s.install(Arc::new(Image::indexed(path).unwrap()));
+    let mut desk = attached(s, Action::Connect, "table-sdk");
+    let tab = desk.active();
+    tab.complete_table("motor.gain".into());
+    assert_eq!(tab.sheet.choices[0].name(), "motor.gain");
+    for (row, invalid) in tab.parameters.rows.iter().zip(["2.1", "0"]) {
+        let at = NodeRef::capability(row.spec.id.clone());
+        let i = tab.work.ensure_signal(&at).unwrap();
+        let spec = tab.destination(i).unwrap().unwrap();
+        assert_eq!(spec.info.write_binding.as_deref(), Some("swd-parameter"));
+        assert!(spec.table_input(None, invalid).is_err());
+        assert_eq!(spec.table_input(None, "1"), Ok(Value::F32(1.)));
+    }
+}

@@ -132,6 +132,35 @@ fn an_attached_image_brings_its_can_observers() {
             "sample_gap",
         );
         mcp.close();
+
+        let background = dir.path().join(format!("background-{signals}.mcap"));
+        let job: Value = serde_json::from_str(&service.success(&[
+            "can",
+            "chassis.can",
+            "--session",
+            &id.to_string(),
+            "--background",
+            "-o",
+            background.to_str().unwrap(),
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(job["state"], "running");
+        let done: Value = serde_json::from_str(&service.success(&[
+            "recordings",
+            "--session",
+            &id.to_string(),
+            "--stop",
+            job["job"].as_str().unwrap(),
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(done["state"], "complete");
+        assert_eq!(done["samples"], "3");
+        let recording =
+            verlet_recording::Recording::any_from_reader(std::fs::File::open(background).unwrap())
+                .unwrap();
+        assert_eq!(recording.observer().unwrap().pages()[0].1.events.len(), 3);
         // The other observers have not initialized their RAM.
         let error = session.read_can_stats(&can.observers()[0].id).unwrap_err();
         assert_eq!(error.code(), "sample_gap");

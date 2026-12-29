@@ -1,6 +1,8 @@
 # Triggered recording
 
-**Design proposal.** The commands and APIs below are drafts.
+**Slice 1 ships in the foreground.** See [Record on a trigger](recording.md#record-on-a-trigger).
+The daemon, desktop, context, agent and task extensions in slices 2 to 6 are proposals.
+The job examples below describe those proposals unless marked as foreground.
 
 A triggered recording waits for a fault, then saves the seconds before and
 after it to one MCAP file. It runs in the process that owns the recording, so
@@ -10,6 +12,7 @@ the desktop can be closed.
 
 | Feature | Today | Missing for fault capture |
 | --- | --- | --- |
+| [Foreground recorder](recording.md#record-on-a-trigger) | One edge saves a bounded MCAP window | Shared sessions and background jobs |
 | [Chart trigger](charts.md#capture-on-a-trigger) | One threshold edge per live tab. Freezes up to 10 s of display history. | Writes no file, needs the desktop, covers one clock |
 | [Recording job](recording.md#record-a-shared-session) | The daemon writes an MCAP and outlives the client | Keeps everything from the start, or nothing |
 | [Recorded writes](recording.md#recorded-writes) | Every write during the recording, with outcome and readback | Values set before the recording |
@@ -21,7 +24,7 @@ the desktop can be closed.
 The core keeps 64 events per subscription, about 64 ms at 1 kHz. The history
 before the trigger therefore needs its own buffer.
 
-## Motor overcurrent example
+## Proposed shared-session example
 
 The firmware samples phase current at 20 kHz and latches
 `motor.state.overcurrent` when it trips. Verlet records `motor.state`, which
@@ -114,7 +117,7 @@ A reader never needs to guess whether missing data means "quiet" or "lost".
   only. It must not draw the write at a target time.
 - Verlet never estimates an offset between the clocks.
 
-### Parameters
+### Parameters (proposal)
 
 Writes inside the window need no new mechanism. The open question after a fault
 is usually which gains were active, and those may be hours old.
@@ -128,7 +131,7 @@ origin, `read` or `write`. A write with an unknown outcome marks the value
 These are the **last values Verlet knew**. Firmware that changes its own
 parameters needs a watch on them instead.
 
-### Faults
+### Faults (proposal)
 
 A motor fault and a CPU fault are separate events. The flag above covers the
 first. Investigate the second with a separate read.
@@ -142,7 +145,7 @@ first. Investigate the second with a separate read.
   stay explicit commands.
 - Fault status bits can persist. Label them "read after the trigger".
 
-### Task events
+### Task events (proposal)
 
 `--tasks` adds the task trace of a serial runtime session. The job holds the
 session's single trace reader from arming to the end, so the desktop **Tasks**
@@ -150,7 +153,7 @@ panel reports `trace_busy`. Arming fails if another reader holds it or the
 firmware has no profiler. The history keeps the label of each live task even
 after its label record leaves the window.
 
-### Reset, disconnect and stop
+### Reset, disconnect and stop for daemon jobs (proposal)
 
 | Event | While armed | After the trigger |
 | --- | --- | --- |
@@ -174,8 +177,11 @@ streams already delivered without waiting for another sample.
 
 ### CLI
 
-`verlet record` gains these options. They work with `--session` and in the
-foreground.
+Foreground `verlet record` accepts the first four rows.
+It rejects `--trigger` with `--session` or `--count`.
+Foreground serial triggers use a local runtime.
+`verlet replay --jsonl` prints one `trigger` line before the first event.
+Shared sessions and the last two rows are proposals.
 
 | Option | Meaning |
 | --- | --- |
@@ -183,8 +189,10 @@ foreground.
 | `--level N`, `--hysteresis N` | Omit both for a bool |
 | `--falling` | Rising is the default |
 | `--before-ms N`, `--after-ms N` | Default 1,000 each |
-| `--param ID` | Repeatable. See [Parameters](#parameters). |
-| `--read-faults`, `--tasks` | See [Faults](#faults) and [Task events](#task-events) |
+| `--param ID` | Repeatable. See [Parameters](#parameters-proposal). |
+| `--read-faults`, `--tasks` | See [Faults](#faults-proposal) and [Task events](#task-events-proposal) |
+
+### Daemon status (proposal)
 
 `verlet recordings` lists armed jobs beside running ones. `--stop` disarms.
 `state` keeps its three values, so existing scripts still wait for `complete`.
@@ -199,9 +207,7 @@ A new `trigger` object carries the detail.
 tries to replay a missing file. After `stream_lost` the state is `failed` with
 the stream's code, the phase is `fired` and the file replays.
 
-`verlet replay --jsonl` prints one `trigger` line before the first event.
-
-### Desktop
+### Desktop (proposal)
 
 Extend the existing **Trigger…** popover with one checkbox, **Save to file**.
 
@@ -222,7 +228,7 @@ The existing trigger strip shows the progress.
 vertical marker shows the trigger, and a band shows the interval since the
 previous sample if it was a gap. **Core** and **Tasks** keep their panels.
 
-### Agents
+### Agents (proposal)
 
 | Path | Proposed change |
 | --- | --- |
@@ -234,7 +240,7 @@ files only in that directory and never replaces one. The grant includes no
 parameter writes, halts, `--read-faults` or `--tasks`. Without the option the
 tools keep returning `permission_denied`.
 
-## Privacy and authority
+## Privacy and authority for shared sessions (proposal)
 
 - Anyone who may record a session today may arm a job on it. A private session
   still needs its token.
@@ -254,7 +260,7 @@ tools keep returning `permission_denied`.
 ### One queue inside the recorder
 
 `Capture` in `verlet-recording` already drains watches, writes and core
-captures in one loop. Add a queue between that loop and the file.
+captures in one loop. The queue sits between that loop and the file.
 
 ```text
 watches ─┐
@@ -268,10 +274,9 @@ captures ┘                         │
    Receipt order is file order.
 2. While armed, the loop drops entries older than **Before** plus 500 ms, or
    the oldest entries beyond the memory limit.
-3. After firing, the loop checks elapsed time after each write and yields to
-   the watches every 5 ms. A single blocking write can exceed that budget.
-   Writing the whole history at once could
-   exceed the 64 ms core history and cause a gap right after the fault.
+3. On firing the reader hands the queue to the existing writer thread.
+   The reader continues polling while the writer rebases sequences and writes history.
+   The two threads share one 32 MiB allowance.
 4. If the disk stalls and the queue fills, the loop stops draining. The core
    then reports a `buffer_overrun` gap, as it does today.
 5. After the history is written, the writer flushes a checkpoint. A daemon
@@ -292,14 +297,14 @@ retained event. Otherwise replay would begin with hours of waiting.
 | One condition, one shot | Expressions, repeat, rotation | The example needs neither. Re-arming is one command. |
 | No halt on trigger | Automatic backtrace | A halt with the motor powered is a safety decision |
 
-Move `Edge`, `Bound`, `Detector` and `Scalar` into `verlet-recording`. The
+`verlet-recording` owns `Edge`, `Bound`, `Detector` and `Scalar`. The
 desktop trigger and [tuning experiments](tuning-experiments.md) already use the
 detector and keep its behavior. `verlet-ui` re-exports `Scalar`. The rule for
 gaps is one constructor argument.
 
 ### File format
 
-The profile stays `verlet.v1`. Add one body to the existing events channel.
+The profile stays `verlet.v1`. The events channel accepts this additional body.
 
 ```proto
 message Trigger {
@@ -316,12 +321,11 @@ message Trigger {
   uint64 after_us = 11;
   uint64 history_us = 12;      // held when it fired
   bool history_limited = 13;
-  repeated KnownValue known = 14;
 }
 ```
 
-A `stream_lost` record omits fields 7 to 9. `KnownValue` holds a capability,
-its descriptor and value, a session time, the origin and `uncertain`.
+A `stream_lost` record omits fields 7 to 9.
+Slice 4 proposes a repeated `KnownValue` at field 14.
 
 - Current readers skip and count an unknown event body. A triggered file
   without tasks therefore opens in `0.1.0-alpha.2` as an ordinary recording.
@@ -335,10 +339,10 @@ its descriptor and value, a session time, the origin and `uncertain`.
 ### API
 
 ```rust
-pub struct Trigger {
+pub struct Trigger<'a> {
     pub stream: usize,
     pub selection: Vec<Selector>,
-    pub edge: Edge,
+    pub edge: Edge<'a>,
     pub before: Duration,
     pub after: Duration,
 }
@@ -347,7 +351,7 @@ impl Capture {
     pub fn write_triggered(
         self,
         path: impl AsRef<Path>,
-        trigger: Trigger,
+        trigger: Trigger<'_>,
         progress: impl FnMut(Progress) -> Control,
     ) -> Result<Stats, Error>;
 }
@@ -356,6 +360,8 @@ impl Recording {
     pub fn trigger(&self) -> Option<&RecordedTrigger>;
 }
 ```
+
+### Daemon API (proposal)
 
 The daemon gains one request, `StartTriggeredRecording`, which holds a
 `StartRecording`, the trigger and whether the job is linked to the connection.
@@ -403,11 +409,11 @@ covers 5.5 s of history.
 
 ## Implementation slices
 
-Slices 1 to 3 form the beta feature. Each one ships alone.
+Slice 1 ships today. Slices 2 to 6 are proposals.
 
 | Slice | Contents |
 | --- | --- |
-| 1. Recorder | Shared detector, queue, `write_triggered`, trigger record, `Recording::trigger`, foreground `verlet record --trigger`, `replay` output |
+| 1. Recorder (shipped) | Shared detector, queue, `write_triggered`, trigger record, `Recording::trigger`, foreground `verlet record --trigger`, `replay` output |
 | 2. Daemon | Separate request, job phases, file reservation, `--session`, disarm on stop and detach |
 | 3. Desktop | **Save to file**, strip states, replay marker, `save_as` for prepared triggers |
 | 4. Context | `--param` and `--read-faults` |

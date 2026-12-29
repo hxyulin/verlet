@@ -282,9 +282,7 @@ impl Session {
             .expect("scheduled health check");
         let result = monitor.expected.read(memory);
         let health = monitor.update(result.as_ref().ok().copied(), Instant::now());
-        if matches!(health, Health::WrongFirmware | Health::Restarted)
-            || matches!(result, Err(SourceError::Disconnected))
-        {
+        if matches!(health, Health::WrongFirmware | Health::Restarted) {
             self.shared.disconnect();
             return Err(SourceError::Disconnected);
         }

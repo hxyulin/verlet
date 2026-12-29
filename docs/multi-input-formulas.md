@@ -1,7 +1,7 @@
 # Multi-input formulas
 
 Use the [desktop editor](desktop.md#write-and-edit-a-formula) or the
-[Rust evaluator](../crates/verlet-desktop/src/derived.rs) to combine
+[Rust evaluator](../crates/verlet-ui/src/derived.rs) to combine
 watches from one clock in a live, frozen or replay view. The desktop
 stores the driver and matching policies in [workspace version 3](#workspace-version-3).
 Alignment runs on the host and needs no extra probe reads or MCAP fields.
@@ -11,7 +11,7 @@ Alignment runs on the host and needs no extra probe reads or MCAP fields.
 Use `Program::compile_aligned` with a descriptor and `Domain` for each
 raw key. Pass `Formula::new("error", "command - measured").on("measured", &policies)`
 to choose the measurement timeline. Omit the overrides with `&[]` for
-exact matches. The [Rust example](../crates/verlet-desktop/src/derived.rs)
+exact matches. The [Rust example](../crates/verlet-ui/src/derived.rs)
 uses a 15 ms hold limit. A named output exposes its driver, direct
 references and full set of raw inputs separately.
 
@@ -136,7 +136,7 @@ gap can invalidate many driver samples. Record its input key and reason
 on affected positions, and count the original loss once on that input.
 Keep no match, stale, ambiguous, incomplete history, warm-up and arithmetic
 errors separate from dropped observations. Break the line at unavailable
-positions. Reset dependent windows and deltas across a discontinuity,
+positions. Reset dependent windows, deltas and derivatives across a discontinuity,
 including a secondary gap between two otherwise valid driver matches.
 In that case keep the new point and mark the break before it.
 
@@ -209,6 +209,8 @@ keeps extracting a subexpression into a named formula predictable.
   measurement times. A held command can contribute to several errors.
 - `delta(command) - delta(measured)` computes each difference on its own
   timeline. `delta(command - measured)` differences consecutive errors.
+- `derivative(command - measured)` uses elapsed measurement time.
+  `rms(command - measured, 250ms)` gives each measured error equal weight.
 
 A named mixed result keeps its driver and its own match decisions.
 `abs(error)` and `error - moving_mean(error, 100ms)` inherit measurement
@@ -262,9 +264,9 @@ or silently drop an override during edits.
 
 ## Implementation and checks
 
-1. **Typed evaluator.** The [compiler](../crates/verlet-desktop/src/derived/compile.rs)
+1. **Typed evaluator.** The [compiler](../crates/verlet-ui/src/derived/compile.rs)
    inserts alignment at the first operation combining timelines.
-   The [matcher](../crates/verlet-desktop/src/derived/alignment.rs) walks
+   The [matcher](../crates/verlet-ui/src/derived/alignment.rs) walks
    both histories in source order and shares one position map per driver,
    secondary and policy. The single-input API remains available.
 2. **Snapshots and charts.** The [reader](../crates/verlet-desktop/src/reader.rs)
@@ -278,8 +280,8 @@ or silently drop an override during edits.
 
 Keep the [current bounds](derived-signals.md#shared-chart-model).
 Charge trailing windows and maximum hold ages along each dependency path
-against ten seconds. Include warm-up and preceding delta samples in the
-10,000 observations per raw input. Use boundary timestamps to prove group
+against ten seconds. The 10,000 observations per raw input include
+warm-up and the preceding samples for delta and derivative. Use boundary timestamps to prove group
 completeness without reading an unbounded run of duplicates. When history
 is insufficient to establish a match, report incomplete history. Never
 guess that the first retained value is unique.

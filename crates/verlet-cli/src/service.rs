@@ -66,6 +66,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         | Command::Trace(_)
         | Command::Read { session: None, .. }
+        | Command::Sample(super::sample::Sample { session: None, .. })
         | Command::Watch { session: None, .. } => {}
         Command::Record(args) if args.session.is_none() => {
             if args.output.try_exists()? {
@@ -78,9 +79,19 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         _ => {
             return Err(CliError::Arguments(
-                "use --serial with console, attach, capabilities, read, watch, record, trace or serve, without --session or --catalog",
+                "use --serial with console, attach, capabilities, read, watch, sample, record, trace or serve, without --session or --catalog",
             ));
         }
+    }
+    // A triggered foreground capture needs local watches and their receipt clock.
+    if let Command::Record(args) = &cli.command
+        && args.trigger.is_some()
+        && let Attach::Serial { target, path, baud } = &target
+    {
+        super::install_interrupt_handler()?;
+        let runtime = verlet_core::Runtime::new();
+        runtime.attach_serial(target.clone(), path, *baud)?;
+        return super::run_managed(cli, &runtime, out, &symbols::Origins::new());
     }
     let client = connect_or_start()?;
     let attached = client.attach(target, Access::Private, false)?;
@@ -175,12 +186,16 @@ pub(super) fn detach(id: SessionId, json: bool, out: &mut impl Write) -> Result<
 }
 
 pub(super) fn capabilities(
+    command: &Command,
     session: &verlet_daemon::Session,
     check: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let entries: Vec<_> = session.discovery().collect();
+    let entries: Vec<_> = session
+        .discovery()
+        .filter(|(c, _)| command.matches_search(c))
+        .collect();
     super::capabilities(out, &session.target().id, &entries, json)?;
     if check {
         let (_, stm32) =
@@ -193,6 +208,7 @@ pub(super) fn capabilities(
 /// The catalog with the session's actions. One status request reaches the
 /// service. Nothing reaches the target and no reader starts.
 pub(super) fn map(
+    command: &Command,
     session: &verlet_daemon::Session,
     json: bool,
     out: &mut impl Write,
@@ -200,7 +216,10 @@ pub(super) fn map(
     let status = session.status()?;
     let target = session.target();
     let actions = session.actions(&status);
-    let entries: Vec<_> = session.discovery().collect();
+    let entries: Vec<_> = session
+        .discovery()
+        .filter(|(c, _)| command.matches_search(c))
+        .collect();
     if json {
         let map = output::map_json(&session.id().to_string(), target, &entries, &actions);
         writeln!(out, "{map}")?;
@@ -491,6 +510,15 @@ pub(super) fn doctor(json: bool, out: &mut impl Write) -> Result<(), CliError> {
             }
         }
     };
+    let previous = Endpoint::from_env().previous_daemon();
+    if let Some(old) = &previous {
+        report["previous_daemon"] = json!({
+            "instance": old.instance.to_string(),
+            "version": old.version,
+            "last_operation": old.last_operation,
+            "exit_reason": old.exit_reason,
+        });
+    }
     report["version"] = json!(env!("CARGO_PKG_VERSION"));
     report["driver"] = driver_json(&driver);
     report["embedded_viewer"] = json!(viewer);
@@ -515,6 +543,13 @@ pub(super) fn doctor(json: bool, out: &mut impl Write) -> Result<(), CliError> {
             "requires --assets"
         }
     )?;
+    if let Some(old) = previous {
+        writeln!(
+            out,
+            "Previous daemon {} · version {} · last operation {} · exit {}",
+            old.instance, old.version, old.last_operation, old.exit_reason
+        )?;
+    }
     for key in ["daemon_error", "desktop_error"] {
         if let Some(e) = report[key].as_str() {
             writeln!(out, "{key}  {e}")?;
@@ -594,6 +629,7 @@ pub(super) fn read(
     batch: bool,
     select: &[Selector],
     json: bool,
+    array: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     // Finish all reads before writing any output.
@@ -609,7 +645,7 @@ pub(super) fn read(
         out,
         &session.target().id,
         &readings,
-        ids.len() > 1,
+        array || ids.len() > 1,
         json,
         &symbols::Origins::new(),
     )

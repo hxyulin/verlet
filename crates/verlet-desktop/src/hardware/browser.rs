@@ -54,7 +54,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn member(m: Member<'_>, label: String, depth: usize) -> Self {
+    pub(super) fn member(m: Member<'_>, label: String, depth: usize) -> Self {
         let full = m.root.full_path(&m.path);
         let info = m.info;
         let ty = info.ty.as_ref();
@@ -178,7 +178,11 @@ impl Image {
         })
     }
 
-    fn children(&self, parent: &Node, start: usize) -> Result<(Vec<Node>, usize), String> {
+    pub(super) fn children(
+        &self,
+        parent: &Node,
+        start: usize,
+    ) -> Result<(Vec<Node>, usize), String> {
         let root = self
             .index
             .resolve(SymbolQuery::Id(parent.id))

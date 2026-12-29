@@ -158,7 +158,11 @@ pub fn salvage(mut input: impl Read + Seek) -> Result<(Vec<u8>, usize), Error> {
     let bytes = writer.into_inner().into_inner();
     let recording = Recording::from_reader(bytes.as_slice())?;
     let events = recording.seek(0).len();
-    if events == 0 && recording.changes().is_empty() && recording.diagnostics().is_empty() {
+    if events == 0
+        && recording.trigger().is_none()
+        && recording.changes().is_empty()
+        && recording.diagnostics().is_empty()
+    {
         return Err(Error::Invalid("no events in complete checkpoints"));
     }
     Ok((bytes, events))
@@ -167,7 +171,7 @@ pub fn salvage(mut input: impl Read + Seek) -> Result<(Vec<u8>, usize), Error> {
 #[test]
 fn recover_a_process_interruption_without_replacing_either_file() {
     use crate::{Capture, Request};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live.mcap");
     let interrupted = dir.path().join("interrupted.mcap");

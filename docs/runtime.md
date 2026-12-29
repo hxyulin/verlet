@@ -246,16 +246,48 @@ the transfer, so the values can belong to different target ticks.
 Late polls report [skipped slots](subscriptions.md#joining-a-running-schedule).
 
 If a multiword poll fails without losing the connection, the worker
-reopens the port and retries each distinct word separately. A failing word
-then stops only its own watches. A decode error such as an invalid boolean
+reopens the port and retries each distinct word separately.
+Only watches on a failing word count that poll toward the
+[read failure limit](failures.md#reads-and-watches). A decode error such as an invalid boolean
 affects only that value. A CMSIS-DAP packet error during a batch can leave
-USB replies out of sync. The worker disconnects that session without retries.
+USB replies out of sync. The worker discards that handle before any further transfers.
 
 Closing releases waiting readers, including the caller of an in-flight read.
 The worker discards late results. A synchronous USB call must return before
 the worker can finish teardown and `shutdown()` can finish joining it.
-Transport loss closes the whole session. Reconnect explicitly with a fresh
-layout and session ID.
+
+### Recovering a managed probe
+
+A lost link pauses acquisition for up to one second.
+Recovery requires MEM-AP, a probe serial number and a previously verified
+[build and nonzero boot ID](firmware-identity.md).
+Other attachments close on transport loss.
+
+The worker keeps the lease and its cross-process lock.
+It waits 25 ms before reopening the same selector.
+Later waits double up to 200 ms.
+The worker uses the same chip sequence, access port and driver-reported clock.
+It never enters Debug mode or requests a halt or reset.
+Two new identity reads must show the original build and boot with a changing heartbeat.
+The worker checks the heartbeat every 5 ms on the reopened link.
+A different build or boot closes the session immediately.
+The deadline includes identity checks.
+A synchronous driver call can delay cancellation or teardown.
+
+During recovery, firmware health shows `Unavailable`.
+One-shot reads report a source gap.
+The worker cancels pending edits and refuses new ones.
+A dispatched store with a lost reply reports `outcome_unknown`.
+Recovery never replays a write.
+Read a fresh baseline before editing again.
+Closing the owner or requesting board control or flash during recovery ends the session.
+
+On confirmation each affected subscription publishes one `sample_gap`
+with reason `probe link lost`.
+The gap covers every unpublished slot through confirmation.
+The next poll keeps its original deadline.
+Watches and recordings keep their cursors.
+If confirmation times out, readers drain earlier events and receive `disconnected` once.
 
 ## Verification and remaining work
 

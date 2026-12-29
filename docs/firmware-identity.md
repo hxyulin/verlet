@@ -106,9 +106,11 @@ needs a fresh attachment to start using an identity-enabled ELF.
 
 One shared check runs every 500 ms while attached, even when idle.
 A missed check suspends transfers and reports gaps. The owner checks again
-every 100 ms until the heartbeat advances. End the session on disconnect. On
-recovery with the same identity, report a gap and require a fresh parameter
-review. Avoid a probe round trip per signal or per sample. A periodic check
+every 100 ms until the heartbeat advances.
+On transport loss the [managed worker](runtime.md#recovering-a-managed-probe)
+requires two fresh readings with the original build and nonzero boot ID.
+A successful recovery reports a gap and requires a fresh parameter review.
+Avoid a probe round trip per signal or per sample. A periodic check
 leaves a detection window. Record the last confirmed time and mark the
 interval since it as uncertain on loss. Do not claim a precise reset time.
 

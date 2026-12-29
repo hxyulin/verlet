@@ -30,6 +30,7 @@ pub struct Recording {
     buses: Vec<Bus>,
     trace: Option<Trace>,
     observer: Option<crate::ObserverLog>,
+    trigger: Option<crate::RecordedTrigger>,
     unrecognized: u64,
     start_ns: u64,
     duration_us: u64,
@@ -131,6 +132,23 @@ impl Recording {
     }
 
     fn read(source: impl std::io::Read, need: Need) -> Result<Self, Error> {
+        Self::decode(source, need, None)
+    }
+
+    pub(crate) fn summarize(
+        source: impl std::io::Read,
+        stats: &mut Vec<crate::summary::Stats>,
+    ) -> Result<Vec<Stream>, Error> {
+        Ok(Self::decode(source, Need::Streams, Some(stats))?.streams)
+    }
+
+    fn decode(
+        source: impl std::io::Read,
+        need: Need,
+        mut summary: Option<&mut Vec<crate::summary::Stats>>,
+    ) -> Result<Self, Error> {
+        let mut event_count = 0;
+        let mut summary_budget = MAX_BYTES;
         let opts = mcap::sans_io::LinearReaderOptions::default()
             .with_record_length_limit(8 * 1024 * 1024)
             .with_validate_chunk_crcs(true)
@@ -142,6 +160,7 @@ impl Recording {
         let mut events = Vec::new();
         let mut changes = Vec::new();
         let mut diagnostics = Vec::new();
+        let mut trigger = None;
         let mut unrecognized = 0u64;
         // Entries of every kind on the events channel.
         let mut notes = 0usize;
@@ -166,8 +185,7 @@ impl Recording {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
             if crate::observer::claims(&m) {
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += m.data.len();
                 if bytes > MAX_BYTES {
                     return Err(Error::Limit);
@@ -177,8 +195,7 @@ impl Recording {
             }
             if can::claims(&m) {
                 // Every bus event counts against the shared event limit.
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += buses.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -187,8 +204,7 @@ impl Recording {
             }
             if trace::claims(&m) {
                 // Every trace record counts against the shared event limit.
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += tasks.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -207,7 +223,7 @@ impl Recording {
                 }
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || events.len() + notes + buses.events() + tasks.records() + observer.events
+                    || event_count + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -223,8 +239,38 @@ impl Recording {
                     unrecognized += 1;
                     continue;
                 };
-                let position = events.len();
+                let position = event_count;
                 match body {
+                    Note::Trigger(t) => {
+                        if notes != 1 || position != 0 || t.stream as usize >= streams.len() {
+                            return Err(Error::Invalid("invalid trigger placement"));
+                        }
+                        let stream: &Stream = &streams[t.stream as usize];
+                        let selection = wire::selection(t.selection.clone())?;
+                        let crossing =
+                            match (t.cause.as_str(), t.sequence, t.time_us, t.previous_us) {
+                                ("stream_lost", None, None, None) => true,
+                                ("level" | "level_after_gap", Some(_), Some(time), Some(prev)) => {
+                                    prev <= time
+                                }
+                                _ => false,
+                            };
+                        let slope = match t.slope.as_str() {
+                            "rising" => crate::Slope::Rising,
+                            "falling" => crate::Slope::Falling,
+                            _ => return Err(Error::Invalid("invalid trigger slope")),
+                        };
+                        if !crossing
+                            || !matches!(
+                                stream.descriptor.select(&selection).map(|d| &d.ty),
+                                Ok(verlet_core::Type::Scalar(_))
+                            )
+                            || crate::Edge::parse(slope, &t.level, &t.hysteresis).is_err()
+                        {
+                            return Err(Error::Invalid("invalid trigger condition"));
+                        }
+                        trigger = Some(*t);
+                    }
                     Note::Diagnostic(entry) => {
                         let sequence = entry.sequence;
                         advance(&mut next_diagnostic, sequence, 1)?;
@@ -276,7 +322,7 @@ impl Recording {
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len() + notes + buses.events() + tasks.records() + observer.events
+                    || (event_count + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
@@ -307,7 +353,14 @@ impl Recording {
                 {
                     return Err(Error::Invalid("invalid channel declaration"));
                 }
-                streams.push(wire::stream(*d)?);
+                let stream = wire::stream(*d)?;
+                if let Some(stats) = summary.as_deref_mut() {
+                    stats.push(crate::summary::Stats::new(
+                        &stream.descriptor,
+                        &mut summary_budget,
+                    )?);
+                }
+                streams.push(stream);
                 continue;
             }
             let ch = channels
@@ -335,6 +388,11 @@ impl Recording {
                 .next
                 .checked_add(count)
                 .ok_or(Error::Invalid("sequence overflow"))?;
+            event_count += 1;
+            if let Some(stats) = summary.as_deref_mut() {
+                stats[ch.stream].observe(&stream.descriptor, &observation, &mut summary_budget)?;
+                continue;
+            }
             events.push(Event {
                 stream: ch.stream,
                 elapsed_us,
@@ -373,6 +431,7 @@ impl Recording {
             buses,
             observer,
             trace,
+            trigger,
             unrecognized,
             start_ns,
             duration_us: (last - start_ns) / 1000,
@@ -382,6 +441,11 @@ impl Recording {
     /// Firmware CAN history, including counter snapshots and partial frames.
     pub fn observer(&self) -> Option<&crate::ObserverLog> {
         self.observer.as_ref()
+    }
+
+    /// The condition and crossing that saved this window.
+    pub fn trigger(&self) -> Option<&crate::RecordedTrigger> {
+        self.trigger.as_ref()
     }
 
     /// All captured declarations, in stream index order.
@@ -543,6 +607,51 @@ mod tests {
             Some(Note::Write(w)) => w,
             _ => panic!("expected a write"),
         }
+    }
+
+    #[test]
+    fn a_trigger_is_unique_and_requires_consistent_crossing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mcap");
+        let target = verlet_core::demo::target().unwrap();
+        let capture = Capture::subscribe(
+            &target.open().unwrap(),
+            [Request {
+                id: "sim.speed".parse().unwrap(),
+                selection: vec![],
+                options: WatchOptions::new(100),
+                origin_json: None,
+            }],
+        )
+        .unwrap();
+        target.disconnect();
+        let condition = crate::Trigger {
+            stream: 0,
+            selection: vec![],
+            edge: crate::Edge::parse(crate::Slope::Falling, "3", "0").unwrap(),
+            before: web_time::Duration::from_secs(1),
+            after: web_time::Duration::ZERO,
+        };
+        assert!(matches!(
+            capture.write_triggered(&path, condition, |_| crate::Control::Continue),
+            Err(Error::Live(_))
+        ));
+        let mut trigger = Recording::open(&path).unwrap().trigger().unwrap().clone();
+        let insert = |t: &crate::RecordedTrigger, count| {
+            rewrite(&path, |_, _| {
+                let marker = wire::Event {
+                    body: Some(Note::Trigger(Box::new(t.clone()))),
+                }
+                .encode_to_vec();
+                vec![marker; count]
+            })
+        };
+        assert_eq!(insert(&trigger, 1).unwrap().trigger(), Some(&trigger));
+        assert!(insert(&trigger, 2).is_err());
+        trigger.time_us = Some(1);
+        assert!(insert(&trigger, 1).is_err());
+        trigger.cause = "level".into();
+        assert!(insert(&trigger, 1).is_err());
     }
 
     #[test]

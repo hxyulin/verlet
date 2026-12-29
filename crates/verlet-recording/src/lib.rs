@@ -11,12 +11,17 @@
 //! returns it.
 mod can;
 mod capture;
+pub mod trigger;
+pub use trigger::{Bound, Control, Edge, Progress, Slope, Trigger};
+pub use wire::pb::Trigger as RecordedTrigger;
 mod change;
 mod diagnostic;
 mod observer;
 pub use observer::{ObserverLog, ObserverWriter};
 mod playback;
 mod recovery;
+/// Streaming statistics for recorded signals.
+pub mod summary;
 #[cfg(not(target_arch = "wasm32"))]
 pub use recovery::recover;
 pub use recovery::{has_checkpoint, salvage};
@@ -58,6 +63,9 @@ pub enum Error {
     /// The writer finalized all events that fit the playback budget.
     #[error("recording limit reached, saved the playable prefix")]
     Limit,
+    /// Stopped while armed.
+    #[error("recording stopped before the trigger")]
+    NotTriggered,
     /// Invalid recording or unsupported declaration.
     #[error("{0}")]
     Invalid(&'static str),

@@ -1,6 +1,6 @@
 use super::{
-    Alignment, Binary, Domain, Error, Formula, Join, Kind, MAX_DEPTH, Node, Number, Numeric, Op,
-    Output, Program, Unary,
+    Alignment, Binary, Difference, Domain, Error, Formula, Join, Kind, MAX_DEPTH, Node, Number,
+    Numeric, Op, Output, Program, Unary,
     parser::{Token, parse},
 };
 use crate::HISTORY_US;
@@ -363,13 +363,19 @@ impl Program {
                     arg.numeric
                 },
             ),
-            Token::Delta => (
-                Op::Delta(id),
-                arg.numeric.combine(Binary::Subtract, arg.numeric)?,
-            ),
-            Token::Mean(width) => {
+            Token::Difference(kind) => {
+                let numeric = match kind {
+                    Difference::Delta => arg.numeric.combine(Binary::Subtract, arg.numeric)?,
+                    Difference::Derivative => {
+                        unit = unit.as_ref().map(super::derivative_unit);
+                        Numeric::Float
+                    }
+                };
+                (Op::Difference(id, *kind), numeric)
+            }
+            Token::Window(width, kind) => {
                 lookback_us += width;
-                (Op::Mean(id, *width), arg.numeric.implicit_float()?)
+                (Op::Window(id, *width, *kind), arg.numeric.implicit_float()?)
             }
             Token::Convert(to) => {
                 let from = unit

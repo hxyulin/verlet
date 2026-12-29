@@ -67,6 +67,8 @@ fn tracking() -> Program {
         Formula::new("held", "cmd - m").on("m", HOLD),
         Formula::new("negative", "m - cmd").on("m", HOLD),
         Formula::new("change", "delta(held)"),
+        Formula::new("rate", "derivative(held)"),
+        Formula::new("level", "rms(held,1ms)"),
         Formula::new("own", "m"),
     ])
     .unwrap()
@@ -265,6 +267,9 @@ fn native_windows_precede_resampling_and_driver_windows_follow_it() {
         Formula::new("native", "delta(cmd)-delta(m)").on("m", HOLD),
         Formula::new("mixed", "delta(cmd-m)").on("m", HOLD),
         Formula::new("alias", "before"),
+        Formula::new("level", "rms(cmd - m,10ms)").on("m", HOLD),
+        Formula::new("rate", "derivative(cmd - m)").on("m", HOLD),
+        Formula::new("rates", "derivative(cmd) - derivative(m)").on("m", HOLD),
     ])
     .unwrap();
     assert_eq!(p.output("after").unwrap().lookback_us, 20_000);
@@ -277,10 +282,22 @@ fn native_windows_precede_resampling_and_driver_windows_follow_it() {
         .evaluate_batch(
             &[("m", driver), ("cmd", secondary)],
             &[
-                "before", "after", "split", "native", "mixed", "alias", "smooth",
+                "before", "after", "split", "native", "mixed", "alias", "smooth", "level", "rate",
+                "rates",
             ],
         )
         .unwrap();
+    assert_eq!(out["level"].observations[0].value, Ok(Float(24_f64.sqrt())));
+    assert_eq!(out["rate"].observations[0].value, Ok(Float(1000.)));
+    assert_eq!(
+        out["rate"].observations[1].value,
+        Err(Break::NonPositiveInterval)
+    );
+    assert_eq!(out["rates"].observations[0].value, Ok(Float(600.)));
+    assert_eq!(
+        p.output("rate").unwrap().unit,
+        Some("rad/s²".parse().unwrap())
+    );
     assert_eq!(out["before"], out["split"]);
     assert!(Arc::ptr_eq(
         &out["before"].observations,
@@ -312,12 +329,26 @@ fn a_secondary_gap_between_matches_resets_mixed_state_without_losing_the_new_poi
         reason: GapReason::BufferOverrun,
     };
     let p = tracking();
-    let out = p
-        .evaluate_batch(
-            &[("m", closed(&m)), ("cmd", closed(&cmd))],
-            &["held", "change", "own"],
+    let evaluate = |end: End| {
+        p.evaluate_batch(
+            &[
+                ("m", Snapshot::new(DOMAIN, &m, end.clone())),
+                ("cmd", Snapshot::new(DOMAIN, &cmd, end)),
+            ],
+            &["held", "change", "own", "level", "rate"],
         )
-        .unwrap();
+        .unwrap()
+    };
+    let out = evaluate(End::Drained);
+    for end in [End::Live, End::Frozen] {
+        let batch = evaluate(end);
+        for key in ["rate", "level"] {
+            assert_eq!(batch[key], out[key]);
+            assert_eq!(batch[key].observations[1].value, Err(Break::WarmingUp));
+        }
+    }
+    assert_eq!(out["rate"].observations[2].value, Ok(Float(0.)));
+    assert_eq!(out["level"].observations[2].value, Ok(Float(5.)));
     assert_eq!(&*out["held"].break_before, &[false, true, false]);
     assert_eq!(&*out["own"].break_before, &[false, false, false]);
     assert_eq!(out["held"].observations[1].value, Ok(Float(5.)));
@@ -553,6 +584,18 @@ fn invalid_configurations_fail_before_evaluation() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn standalone_derivative_reports_a_clock_reset_in_a_batch() {
+    let p = compile(&[Formula::new("rate", "derivative(m)")]).unwrap();
+    let m = samples(&[(2, 1.), (1, 2.), (3, 4.)], 0);
+    let out = p.evaluate_batch(&[("m", closed(&m))], &["rate"]).unwrap();
+    assert_eq!(
+        out["rate"].observations[1].value,
+        Err(Break::NonPositiveInterval)
+    );
+    assert_eq!(out["rate"].observations[2].value, Ok(Float(1000.)));
 }
 
 #[test]

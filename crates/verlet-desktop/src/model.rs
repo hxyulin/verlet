@@ -182,7 +182,7 @@ impl Summary {
 }
 
 /// The selectors that a display path spells below a declaration.
-fn selectors(mut rest: &str) -> Option<Vec<Selector>> {
+pub(crate) fn selectors(mut rest: &str) -> Option<Vec<Selector>> {
     let mut select = Vec::new();
     while !rest.is_empty() {
         if let Some(index) = rest.strip_prefix('[') {
@@ -205,6 +205,7 @@ pub struct Row {
     pub binding: BindingId,
     pub clock: ClockSource,
     pub acquisition: Acquisition,
+    pub updated: Option<web_time::Instant>,
     pub live: Snapshot,
     pub frozen: Option<Snapshot>,
     pub failure: Option<String>,
@@ -227,7 +228,15 @@ impl Row {
     pub fn refresh(&mut self) {
         let Some(buffer) = &self.buffer else { return };
         let history = buffer.lock().expect("desktop history poisoned");
+        let sequence = |s: &Snapshot| match s.events.last() {
+            Some(verlet_core::WatchEvent::Sample(sample)) => Some(sample.sequence),
+            _ => None,
+        };
+        let before = sequence(&self.live);
         history.publish(&mut self.live);
+        if sequence(&self.live) != before {
+            self.updated = Some(web_time::Instant::now());
+        }
         self.missing = history.missing;
         if let Some(end) = &history.end {
             self.failure = end.as_ref().err().map(ToString::to_string);
@@ -636,6 +645,7 @@ impl Workspace {
             binding: watch.binding().id.clone(),
             clock,
             acquisition: watch.acquisition(),
+            updated: None,
             live: Snapshot::new(Arc::default()),
             frozen: None,
             failure: None,

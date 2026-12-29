@@ -2086,3 +2086,46 @@ fn discovery_requires_an_explicit_session_and_survives_reattach() {
         next
     );
 }
+
+#[test]
+fn doctor_reports_the_previous_daemon_after_a_forced_restart() {
+    let mut service = Service::idle();
+    service.endpoint = format!("test-{}", verlet_daemon::Uuid::new_v4());
+    service.launch(&[]);
+    let endpoint = verlet_daemon::Endpoint::named(&service.endpoint);
+    let old: verlet_daemon::SessionId = service.attach_mock().parse().unwrap();
+    let client = verlet_daemon::connect(&endpoint).unwrap().unwrap();
+    assert_eq!(client.instance(), old.instance);
+    service.restart();
+    assert_eq!(client.sessions().unwrap_err().code(), "disconnected");
+    let new = service
+        .attach_mock()
+        .parse::<verlet_daemon::SessionId>()
+        .unwrap();
+    assert_ne!(old.instance, new.instance);
+    let report: Value = serde_json::from_str(&service.success(&["doctor", "--json"])).unwrap();
+    assert_eq!(
+        report["previous_daemon"],
+        json!({
+            "instance": old.instance.to_string(),
+            "version": verlet_daemon::BUILD,
+            "last_operation": "attach",
+            "exit_reason": "unknown"
+        })
+    );
+    assert!(
+        service
+            .success(&["doctor"])
+            .contains(&old.instance.to_string())
+    );
+    let path = verlet_inspect::endpoint::log_path(&service.endpoint).unwrap();
+    drop(service);
+    let last = endpoint.previous_daemon().unwrap();
+    assert_eq!(last.instance, new.instance);
+    assert_eq!(last.exit_reason, "idle");
+    std::fs::remove_file(path.with_extension("previous")).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[path = "service/usage.rs"]
+mod usage;

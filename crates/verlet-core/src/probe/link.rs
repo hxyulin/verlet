@@ -164,9 +164,12 @@ enum Backend {
     Debug(Box<Session>),
 }
 
+type Reconnect = Box<dyn Fn(&ProbeSelector) -> Result<Probe, Error> + Send>;
+
 /// One open attachment and the lease that covers it.
 pub(crate) struct Link {
     backend: Option<Backend>,
+    reconnect: Option<Reconnect>,
     port: FullyQualifiedApAddress,
     pub(super) scatter: bool,
     pub(super) reads: Arc<Mutex<Reads>>,
@@ -209,6 +212,7 @@ impl Link {
         };
         Ok(Self {
             backend: Some(backend),
+            reconnect: None,
             port: FullyQualifiedApAddress::v1_with_default_dp(ap),
             scatter,
             reads: Arc::default(),
@@ -218,6 +222,32 @@ impl Link {
             #[cfg(feature = "mock")]
             simulated,
         })
+    }
+
+    /// Retain the original opener only for an unambiguous managed MEM-AP.
+    pub(super) fn allow_reopen(
+        &mut self,
+        khz: u32,
+        open: impl Fn(&ProbeSelector) -> Result<Probe, Error> + Send + 'static,
+    ) {
+        if matches!(self.backend, Some(Backend::MemAp(_)))
+            && self
+                .lease
+                .as_ref()
+                .and_then(|lease| lease.selector().serial_number())
+                .is_some()
+        {
+            self.reconnect = Some(Box::new(move |selector| {
+                let mut probe = open(selector)?;
+                probe
+                    .select_protocol(probe_rs::probe::WireProtocol::Swd)
+                    .map_err(failed)?;
+                if probe.set_speed(khz).map_err(failed)? != khz {
+                    return Err(failed("probe clock changed"));
+                }
+                Ok(probe)
+            }));
+        }
     }
 
     /// Close the interface and keep the probe reserved for its next use.
@@ -232,6 +262,19 @@ impl Link {
 }
 
 impl MemoryDevice for Link {
+    fn can_reopen(&self) -> bool {
+        self.reconnect.is_some()
+    }
+
+    fn reopen(&mut self) -> Result<(), Error> {
+        // Keep the lease, chip sequence, AP address and read counters in place.
+        self.close_backend();
+        let open = self.reconnect.as_ref().expect("managed MEM-AP");
+        let probe = open(self.lease.as_ref().expect("live lease").selector())?;
+        self.backend = Some(Backend::MemAp(mem_ap(probe, Arc::clone(&self.sequence))?));
+        Ok(())
+    }
+
     fn open(&mut self) -> Result<Box<dyn Memory + '_>, SourceError> {
         let memory = match self.backend.as_mut().ok_or(SourceError::Disconnected)? {
             Backend::MemAp(interface) => interface.memory_interface(&self.port),
@@ -414,6 +457,21 @@ fn transfer_error(error: impl std::error::Error + 'static, cmsis_batch: bool) ->
         ) {
             return SourceError::Disconnected;
         }
+        if matches!(
+            err.downcast_ref::<ArmError>(),
+            Some(
+                ArmError::OutOfBounds
+                    | ArmError::AddressOutOf32BitAddressSpace
+                    | ArmError::MemoryNotAligned(_)
+                    | ArmError::UnsupportedTransferWidth(_)
+                    | ArmError::MissingPermissions(_)
+                    | ArmError::ApDoesNotExist(_)
+                    | ArmError::WrongApVersion
+                    | ArmError::WrongApType
+            )
+        ) {
+            return SourceError::Permanent(error.to_string());
+        }
         cause = err.source();
     }
     SourceError::Failed(error.to_string())
@@ -421,6 +479,12 @@ fn transfer_error(error: impl std::error::Error + 'static, cmsis_batch: bool) ->
 
 impl Drop for Link {
     fn drop(&mut self) {
+        self.close_backend();
+    }
+}
+
+impl Link {
+    fn close_backend(&mut self) {
         // A full Session owns its own shutdown sequence.
         if let Some(Backend::MemAp(interface)) = self.backend.take() {
             let _ = interface.close().detach();
@@ -511,7 +575,7 @@ mod tests {
         assert!(matches!(read_error(failure()), SourceError::Failed(_)));
         assert!(matches!(
             transfer_error(ArmError::OutOfBounds, true),
-            SourceError::Failed(_)
+            SourceError::Permanent(_)
         ));
     }
 
@@ -525,7 +589,7 @@ mod tests {
         );
         assert!(matches!(
             read_error(ArmError::OutOfBounds),
-            SourceError::Failed(_)
+            SourceError::Permanent(_)
         ));
     }
 }

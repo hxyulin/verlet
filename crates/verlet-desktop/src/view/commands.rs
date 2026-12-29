@@ -30,6 +30,8 @@ struct ShowAnalysis;
 impl Command for ShowAnalysis {}
 struct ShowWatches;
 impl Command for ShowWatches {}
+struct ShowTable;
+impl Command for ShowTable {}
 struct ShowTuning;
 impl Command for ShowTuning {}
 struct ShowConsole;
@@ -92,6 +94,7 @@ pub(crate) fn native_menu() -> rxui::MenuBar {
         .command::<ShowBrowser>("Browser")
         .command::<ShowAnalysis>("Analysis")
         .command::<ShowWatches>("Watches")
+        .command::<ShowTable>("Table")
         .command::<ShowTuning>("Tuning")
         .command::<ShowConsole>("Console")
         .command::<ShowCan>("CAN")
@@ -266,13 +269,14 @@ impl Desk {
                     app.change_panels(|dock| dock.show(panel))
                 })
                 .label(panel.title())
-                .enabled(available.is_some_and(|dock| dock.has(panel))),
+                .enabled(available.is_some_and(|dock| dock.available(panel))),
             )
         }
         let dock = board.filter(|_| tab).map(|b| &b.charts().document.dock);
         let root = panel(root, cx, dock, ShowBrowser, Panel::Browser);
         let root = panel(root, cx, dock, ShowAnalysis, Panel::Analysis);
         let root = panel(root, cx, dock, ShowWatches, Panel::Watches);
+        let root = panel(root, cx, dock, ShowTable, Panel::Table);
         let root = panel(root, cx, dock, ShowTuning, Panel::Tuning);
         let root = panel(root, cx, dock, ShowConsole, Panel::Console);
         panel(root, cx, dock, ShowCan, Panel::Can)
@@ -316,7 +320,7 @@ mod tests {
         assert!(ui.click("start-guide").unwrap());
         check!(
             Disabled: Home Open Connect Save CloseTab Settings Updates Guide Docs Reset ShowBrowser
-                ShowAnalysis ShowWatches ShowTuning ShowConsole ShowCan
+                ShowAnalysis ShowWatches ShowTable ShowTuning ShowConsole ShowCan
         );
         let root = ui.entity().clone();
         ui.runtime().update(|cx| {

@@ -49,25 +49,37 @@ impl Desk {
         };
         let rows: Vec<_> = t.work.rows.iter().map(|r| r.node).collect();
         let list = ui.keep(("watches", id, &rows), || ListValue::from(rows.clone()));
-        t.work.charts.trace_drag.watches(panel(ui).background(C::SURFACE).key("watch-drop")).show(|ui|{
-            if rows.is_empty(){small(ui,"Drag a signal here or choose Watch in the Browser.").padding_x(10.).padding_y(8.);}
-            else{
-                line(ui).gap(6.).fill_width().height(26.).padding_left(10.).padding_right(22.).show(|ui|{
-                    small(ui,"Signal");
-                    small(ui,rows.len().to_string()).padding_x(5.).background(C::ROW_SELECTED_INACTIVE).radius(4.);
+        t.work.charts.trace_drag.watches(panel(ui).background(C::SURFACE).key("watch-drop")).show(|ui| {
+            if rows.is_empty() {
+                small(ui, "Drag a signal here or choose Watch in the Browser.").padding_x(10.).padding_y(8.);
+            } else {
+                line(ui).gap(6.).fill_width().height(26.).padding_left(10.).padding_right(22.).show(|ui| {
+                    small(ui, "Signal");
+                    small(ui, rows.len().to_string()).padding_x(5.).background(C::ROW_SELECTED_INACTIVE).radius(4.);
                     ui.spacer();
-                    if narrow.is_some(){small(ui,"Latest");}else{
-                        small(ui,"Trend").width(trend).tooltip("Latest samples over the plot time span. Each watch has its own scale.");
-                        small(ui,"Latest").width(132.).padding_right(8.).text_align(Align::End);
-                        small(ui,"State").width(76.);ui.block().width(74.);
+                    if narrow.is_some() {
+                        small(ui, "Latest");
+                    } else {
+                        small(ui, "Trend")
+                            .width(trend)
+                            .tooltip("Latest samples over the plot time span. Each watch has its own scale.");
+                        small(ui, "Latest").width(132.).padding_right(8.).text_align(Align::End);
+                        small(ui, "State").width(76.);
+                        ui.block().width(74.);
                     }
                 });
             }
-            ui.list(&list,if narrow.is_some(){50.}else{26.},move|ui|{
-                ui.part(move|d,index,ui|if let Some(t)=d.live_panel(id)&&let Some(r)=t.work.row(**index){
-                    t.watch_row(ui,r,narrow,trend,d.media.job.as_ref().is_some_and(|j|j.holds(&t.work,r)));
+            ui.list(&list, if narrow.is_some() { 50. } else { 26. }, move |ui| {
+                ui.part(move |d, index, ui| {
+                    if let Some(t) = d.live_panel(id)
+                        && let Some(r) = t.work.row(**index)
+                    {
+                        t.watch_row(ui, r, narrow, trend, d.media.job.as_ref().is_some_and(|j| j.holds(&t.work, r)));
+                    }
                 });
-            }).fill().scroll_handle(&t.table);
+            })
+            .fill()
+            .scroll_handle(&t.table);
         });
     }
 }

@@ -14,33 +14,74 @@ const HEIGHT: f32 = 26.;
 
 impl Setup {
     pub(super) fn symbol_panel(&self, ui: &mut Ui<'_, Desk>, tab: &Tab, focus: &ElementRef) {
-        ui.column().fill().padding(super::browser::EDGE).gap(6.).background(C::SURFACE).show(|ui|{
-            quiet(ui,"Back to signals").leading_icon(Icon::ARROW_LEFT).key("show-capabilities")
-                .on_click(|d,cx|{d.active().show_symbols=false;cx.notify();});
-            line(ui).fill_width().gap(4.).show(|ui|{
-                if let Some(image)=&self.image{small(ui,image.label()).fill_width().ellipsis(rxui::Ellipsis::End).tooltip(image.path.display().to_string());}else{ui.spacer();}
-                quiet(ui,"Raw address…").key("raw-address").padding_x(3.).on_click(|d,cx|{
-                    d.add_signal();if let Some(s)=&mut d.setup{s.manual=true;}cx.notify();
+        ui.column().fill().padding(super::browser::EDGE).gap(6.).background(C::SURFACE).show(|ui| {
+            quiet(ui, "Back to signals").leading_icon(Icon::ARROW_LEFT).key("show-capabilities").on_click(|d, cx| {
+                d.active().show_symbols = false;
+                cx.notify();
+            });
+            line(ui).fill_width().gap(4.).show(|ui| {
+                if let Some(image) = &self.image {
+                    small(ui, image.label())
+                        .fill_width()
+                        .ellipsis(rxui::Ellipsis::End)
+                        .tooltip(image.path.display().to_string());
+                } else {
+                    ui.spacer();
+                }
+                quiet(ui, "Raw address…").key("raw-address").padding_x(3.).on_click(|d, cx| {
+                    d.add_signal();
+                    if let Some(s) = &mut d.setup {
+                        s.manual = true;
+                    }
+                    cx.notify();
                 });
             });
-            self.symbol_tree(ui,Some(focus));
-            if let Some(e)=&self.error{small(ui,e.clone()).color(C::DANGER);}
-            let n=self.browser.picks.len();
-            ui.wrap().fill_width().gap(1.).key("symbol-actions").accessibility_label("Checked symbols").show(|ui|{
-                for (label,key,action) in [("Watch","symbols-watch",Action::Watch),("Plot","symbols-plot",Action::Plot(None))]{
-                    ui.button(format!("{label} {n}")).key(key).disabled(n==0).on_click(move|d,cx|{d.apply_symbols(action,cx);cx.notify();});
-                }
-                tab.plot_menu(ui,Picker::Symbols,n==0,false);
-                quiet(ui,"Options…").key("review-symbols").padding_x(6.).disabled(n==0)
-                    .tooltip("Edit names, units, rates and chart placement, or enable a RAM edit.")
-                    .on_click(|d,cx|{
-                        let t=d.active();
-                        if let Some(mut s)=t.symbols.take(){
-                            s.browser.charts=t.work.charts.list().iter().map(|c|(c.id,c.name())).collect();
-                            d.setup=Some(s);cx.notify();
+            self.symbol_tree(ui, Some(focus));
+            if let Some(e) = &self.error {
+                small(ui, e.clone()).color(C::DANGER);
+            }
+            let n = self.browser.picks.len();
+            let id = tab.panel_id();
+            let bar = rxui::controls::toolbar(|bar| {
+                bar.content(ui.content(move |d, ui| {
+                    let Some(tab) = d.live_panel(id) else { return };
+                    line(ui).gap(1.).show(|ui| {
+                        for (label, key, action) in [("Watch", "symbols-watch", Action::Watch), ("Plot", "symbols-plot", Action::Plot(None))] {
+                            ui.button(format!("{label} {n}")).key(key).disabled(n == 0).on_click(move |d, cx| {
+                                if d.live_panel(id).is_some() {
+                                    d.apply_symbols(action, cx);
+                                    d.watch_changed();
+                                    cx.notify();
+                                }
+                            });
                         }
+                        tab.plot_menu(ui, Picker::Symbols, n == 0, false);
                     });
+                }));
+                let review = move |d: &mut Desk, cx: &mut rxui::Cx<'_, Desk>| {
+                    if d.live_panel(id).is_none() {
+                        return;
+                    }
+                    let t = d.active();
+                    if let Some(mut s) = t.symbols.take() {
+                        s.browser.charts = t.work.charts.list().iter().map(|c| (c.id, c.name())).collect();
+                        d.setup = Some(s);
+                        cx.notify();
+                    }
+                };
+                bar.content_or(
+                    ui.content(move |_, ui| {
+                        quiet(ui, "Options…")
+                            .key("review-symbols")
+                            .padding_x(6.)
+                            .disabled(n == 0)
+                            .tooltip("Edit names, units, rates and chart placement, or enable a RAM edit.")
+                            .on_click(review);
+                    }),
+                    rxui::MenuItem::new("Options…").disabled(n == 0).on_click(ui, review),
+                );
             });
+            ui.add(bar).fill_width().key("symbol-actions").accessibility_label("Checked symbols");
         });
     }
 
@@ -50,106 +91,186 @@ impl Setup {
         let panel = focus.is_some();
         let body = ui.column().fill_width().gap(4.);
         let body = if panel { body.fill_height() } else { body };
-        body.show(|ui|{
-            let query=ui.keep("find-field",||Value::new(self.query.clone()));
+        body.show(|ui| {
+            let query = ui.keep("find-field", || Value::new(self.query.clone()));
             query.set(self.query.clone());
-            let input=ui.text_input(&query).placeholder("Find symbol or field").accessibility_label("Find symbol or field")
-                .on_submit(|d,cx|{let scope=d.picker_mut().and_then(|s|s.browser.page.scope);d.search_symbols(0,true,scope,cx);cx.notify();})
-                .on_propose(move|d,v,cx|if let Some(s)=d.picker_mut(){
-                    if s.query==v{return}
-                    query.set(v.clone());s.query=v;
-                    let (members,scope)=(s.browser.page.members,s.browser.page.scope);
-                    d.search_symbols(0,members,scope,cx);cx.notify();
-                }).key("find-field").fill_width();
-            if let Some(focus)=focus{input.reference(focus);}
-            line(ui).fill_width().gap(3.).show(|ui|{
-                toggle(ui,"Roots",!page.members).key("roots").tooltip("Search top-level variables. Expand one to see its fields.")
-                    .on_click(|d,cx|{d.search_symbols(0,false,None,cx);cx.notify();});
-                toggle(ui,"Fields",page.members&&page.scope.is_none()).key("members").tooltip("Search fields across the ELF. Press Enter in the search box to switch here.")
-                    .on_click(|d,cx|{d.search_symbols(0,true,None,cx);cx.notify();});
-                if let Some(id)=b.focused().map(|n|n.id).or(page.scope){
-                    toggle(ui,"Branch",page.scope.is_some()).key("branch").tooltip("Search only within the focused branch.")
-                        .on_click(move|d,cx|{d.search_symbols(0,true,Some(id),cx);cx.notify();});
+            let input = ui
+                .text_input(&query)
+                .placeholder("Find symbol or field")
+                .accessibility_label("Find symbol or field")
+                .on_submit(|d, cx| {
+                    let scope = d.picker_mut().and_then(|s| s.browser.page.scope);
+                    d.search_symbols(0, true, scope, cx);
+                    cx.notify();
+                })
+                .on_propose(move |d, v, cx| {
+                    if let Some(s) = d.picker_mut() {
+                        if s.query == v {
+                            return;
+                        }
+                        query.set(v.clone());
+                        s.query = v;
+                        let (members, scope) = (s.browser.page.members, s.browser.page.scope);
+                        d.search_symbols(0, members, scope, cx);
+                        cx.notify();
+                    }
+                })
+                .key("find-field")
+                .fill_width();
+            if let Some(focus) = focus {
+                input.reference(focus);
+            }
+            line(ui).fill_width().gap(3.).show(|ui| {
+                toggle(ui, "Roots", !page.members)
+                    .key("roots")
+                    .tooltip("Search top-level variables. Expand one to see its fields.")
+                    .on_click(|d, cx| {
+                        d.search_symbols(0, false, None, cx);
+                        cx.notify();
+                    });
+                toggle(ui, "Fields", page.members && page.scope.is_none())
+                    .key("members")
+                    .tooltip("Search fields across the ELF. Press Enter in the search box to switch here.")
+                    .on_click(|d, cx| {
+                        d.search_symbols(0, true, None, cx);
+                        cx.notify();
+                    });
+                if let Some(id) = b.focused().map(|n| n.id).or(page.scope) {
+                    toggle(ui, "Branch", page.scope.is_some())
+                        .key("branch")
+                        .tooltip("Search only within the focused branch.")
+                        .on_click(move |d, cx| {
+                            d.search_symbols(0, true, Some(id), cx);
+                            cx.notify();
+                        });
                 }
             });
-            let start=page.start;
-            if !page.members&&(start>0||page.more){
-                line(ui).fill_width().show(|ui|{
-                    quiet(ui,"‹").accessibility_label("Previous roots").disabled(start==0).on_click(move|d,cx|{d.search_symbols(start.saturating_sub(PAGE),false,None,cx);cx.notify();});
-                    small(ui,format!("{} – {}",start+1,start+page.rows.iter().filter(|r|r.depth==0).count()));
-                    quiet(ui,"›").accessibility_label("Next roots").disabled(!page.more).on_click(move|d,cx|{d.search_symbols(start+PAGE,false,None,cx);cx.notify();});
+            let start = page.start;
+            if !page.members && (start > 0 || page.more) {
+                line(ui).fill_width().show(|ui| {
+                    quiet(ui, "‹").accessibility_label("Previous roots").disabled(start == 0).on_click(move |d, cx| {
+                        d.search_symbols(start.saturating_sub(PAGE), false, None, cx);
+                        cx.notify();
+                    });
+                    small(ui, format!("{} – {}", start + 1, start + page.rows.iter().filter(|r| r.depth == 0).count()));
+                    quiet(ui, "›").accessibility_label("Next roots").disabled(!page.more).on_click(move |d, cx| {
+                        d.search_symbols(start + PAGE, false, None, cx);
+                        cx.notify();
+                    });
                 });
             }
-            let area=ui.column().fill_width();
-            let area=if panel{area.fill_height()}else{area.height(166.)};
-            area.show(|ui|{
-                if b.search.is_some(){small(ui,"Searching…");return}
-                if page.rows.is_empty(){small(ui,if page.members{"No matching fields"}else{"No matching roots. Press Enter to search fields."});return}
-                let len=page.rows.len();
-                let rows=ui.keep(("symbol-tree",len),||ListValue::from((0..len).collect::<Vec<_>>()));
-                ui.list(&rows,HEIGHT,move|ui|{
-                    ui.part(move|d,row,ui|{
-                        let s=if panel{d.tabs.get(d.current).and_then(|t|t.symbols.as_ref())}else{d.setup.as_ref()};
-                        if let Some(s)=s{s.symbol_row(ui,**row,panel);}
-                    });
-                }).fill().scroll_handle(&self.scroll).focusable(true).key("symbol-tree")
-                    .accessibility_role(Role::Tree).accessibility_label("ELF symbols")
-                    .accessibility_description(if self.rebind.is_some(){"Use arrow keys to navigate and Space to choose a field."}else{"Use arrow keys to navigate, Space to check a field and Shift-Space to select a range."})
-                    .on_key_capture(|app,e,cx|{
-            let Some(s) = app.picker_mut() else { return };
-            let b = &mut s.browser;
-            let len = b.page.rows.len();
-            if len == 0 {
-                return;
-            }
-            let i = b.focus.unwrap_or(0).min(len - 1);
-            match e.key {
-                Key::Down => {
-                    b.focus = Some(if b.focus.is_none() {
-                        0
-                    } else {
-                        (i + 1).min(len - 1)
-                    })
+            let area = ui.column().fill_width();
+            let area = if panel { area.fill_height() } else { area.height(166.) };
+            area.show(|ui| {
+                if b.search.is_some() {
+                    small(ui, "Searching…");
+                    return;
                 }
-                Key::Up => b.focus = Some(i.saturating_sub(1)),
-                Key::Left if !b.page.rows[i].expanded => {
-                    let depth = b.page.rows[i].depth;
-                    b.focus = Some(
-                        (0..i)
-                            .rev()
-                            .find(|&j| b.page.rows[j].depth < depth)
-                            .unwrap_or(i),
+                if page.rows.is_empty() {
+                    small(
+                        ui,
+                        if page.members {
+                            "No matching fields"
+                        } else {
+                            "No matching roots. Press Enter to search fields."
+                        },
                     );
+                    return;
                 }
-                Key::Right if b.page.rows[i].expanded => {
-                    b.focus = Some((i + 1).min(len - 1))
-                }
-                Key::Left | Key::Right if b.page.rows[i].branch => {
-                    s.click_symbol(i, false)
-                }
-                Key::Enter => b.focus = Some(i),
-                Key::Char(' ') if !e.is_repeat => s.click_symbol(i, e.modifiers.shift),
-                _ => return,
-            }
-                        s.reveal_symbol(s.browser.focus.unwrap_or(0),1);
-                        cx.prevent_default();cx.stop_propagation();cx.notify();
-                    });
-            });
-            if let Some(n)=b.focused(){
-                small(ui,n.detail.clone()).selectable().ellipsis(rxui::Ellipsis::End).tooltip(n.detail.clone());
-                if let Some((start,count))=n.range && count>PAGE{
-                    line(ui).fill_width().gap(4.).show(|ui|{
-                        for (label,action,pos) in [("‹","Previous elements",start.saturating_sub(PAGE)),("›","Next elements",start.saturating_add(PAGE))]{
-                            quiet(ui,label).accessibility_label(action).disabled(pos==start||pos>=count).on_click(move|d,cx|{d.jump_symbol(Some(pos));cx.notify();});
+                let len = page.rows.len();
+                let rows = ui.keep(("symbol-tree", len), || ListValue::from((0..len).collect::<Vec<_>>()));
+                ui.list(&rows, HEIGHT, move |ui| {
+                    ui.part(move |d, row, ui| {
+                        let s = if panel {
+                            d.tabs.get(d.current).and_then(|t| t.symbols.as_ref())
+                        } else {
+                            d.setup.as_ref()
+                        };
+                        if let Some(s) = s {
+                            s.symbol_row(ui, **row, panel);
                         }
-                        let jump=ui.keep("jump-index",||Value::new(b.jump.clone()));jump.set(b.jump.clone());
-                        ui.text_input(&jump).fill_width().placeholder(&format!("0…{}",count-1)).accessibility_label("Jump to index")
-                            .on_propose(move|d,v,_|if let Some(s)=d.picker_mut(){jump.set(v.clone());s.browser.jump=v;})
-                            .on_submit(|d,cx|{d.jump_symbol(None);cx.notify();}).key("jump-index");
+                    });
+                })
+                .fill()
+                .scroll_handle(&self.scroll)
+                .focusable(true)
+                .key("symbol-tree")
+                .accessibility_role(Role::Tree)
+                .accessibility_label("ELF symbols")
+                .accessibility_description(if self.rebind.is_some() {
+                    "Use arrow keys to navigate and Space to choose a field."
+                } else {
+                    "Use arrow keys to navigate, Space to check a field and Shift-Space to select a range."
+                })
+                .on_key_capture(|app, e, cx| {
+                    let Some(s) = app.picker_mut() else { return };
+                    let b = &mut s.browser;
+                    let len = b.page.rows.len();
+                    if len == 0 {
+                        return;
+                    }
+                    let i = b.focus.unwrap_or(0).min(len - 1);
+                    match e.key {
+                        Key::Down => b.focus = Some(if b.focus.is_none() { 0 } else { (i + 1).min(len - 1) }),
+                        Key::Up => b.focus = Some(i.saturating_sub(1)),
+                        Key::Left if !b.page.rows[i].expanded => {
+                            let depth = b.page.rows[i].depth;
+                            b.focus = Some((0..i).rev().find(|&j| b.page.rows[j].depth < depth).unwrap_or(i));
+                        }
+                        Key::Right if b.page.rows[i].expanded => b.focus = Some((i + 1).min(len - 1)),
+                        Key::Left | Key::Right if b.page.rows[i].branch => s.click_symbol(i, false),
+                        Key::Enter => b.focus = Some(i),
+                        Key::Char(' ') if !e.is_repeat => s.click_symbol(i, e.modifiers.shift),
+                        _ => return,
+                    }
+                    s.reveal_symbol(s.browser.focus.unwrap_or(0), 1);
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                });
+            });
+            if let Some(n) = b.focused() {
+                small(ui, n.detail.clone()).selectable().ellipsis(rxui::Ellipsis::End).tooltip(n.detail.clone());
+                if let Some((start, count)) = n.range
+                    && count > PAGE
+                {
+                    line(ui).fill_width().gap(4.).show(|ui| {
+                        for (label, action, pos) in [("‹", "Previous elements", start.saturating_sub(PAGE)), ("›", "Next elements", start.saturating_add(PAGE))] {
+                            quiet(ui, label).accessibility_label(action).disabled(pos == start || pos >= count).on_click(move |d, cx| {
+                                d.jump_symbol(Some(pos));
+                                cx.notify();
+                            });
+                        }
+                        let jump = ui.keep("jump-index", || Value::new(b.jump.clone()));
+                        jump.set(b.jump.clone());
+                        ui.text_input(&jump)
+                            .fill_width()
+                            .placeholder(&format!("0…{}", count - 1))
+                            .accessibility_label("Jump to index")
+                            .on_propose(move |d, v, _| {
+                                if let Some(s) = d.picker_mut() {
+                                    jump.set(v.clone());
+                                    s.browser.jump = v;
+                                }
+                            })
+                            .on_submit(|d, cx| {
+                                d.jump_symbol(None);
+                                cx.notify();
+                            })
+                            .key("jump-index");
                     });
                 }
             }
-            if page.members{small(ui,if page.scope.is_some(){"Root only · Arrays over 64 skipped"}else{"All roots · Arrays over 64 skipped"});}
+            if page.members {
+                small(
+                    ui,
+                    if page.scope.is_some() {
+                        "Root only · Arrays over 64 skipped"
+                    } else {
+                        "All roots · Arrays over 64 skipped"
+                    },
+                );
+            }
         });
     }
 

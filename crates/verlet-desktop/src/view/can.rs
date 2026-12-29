@@ -330,79 +330,149 @@ fn frames(
     error: Option<&str>,
     bar: impl FnOnce(&mut Ui<'_, Desk>),
 ) {
-    ui.column().fill().show(|ui|{
-        ui.scroll().axes(ScrollAxes::Horizontal).fill_width().height(34.).show(|ui|{
-            line(ui).fill_height().padding_x(8.).gap(6.).show(|ui|{
+    ui.column().fill().show(|ui| {
+        ui.scroll().axes(ScrollAxes::Horizontal).fill_width().height(34.).show(|ui| {
+            line(ui).fill_height().padding_x(8.).gap(6.).show(|ui| {
                 bar(ui);
-                let filter=ui.keep("can-filter",||Value::new(opt.filter.clone()));filter.set(opt.filter.clone());
-                ui.text_input(&filter).key("can-filter").width(97.).placeholder("Filter ID").accessibility_label("Filter hexadecimal CAN IDs")
-                    .on_propose(move|d,v,cx|{filter.set(v.clone());options(d,replay).filter=v;cx.notify();});
-                toggle(ui,"By ID",opt.grouped).key("can-group").on_click(move|d,cx|{let o=options(d,replay);o.grouped=!o.grouped;cx.notify();});
-            });
-        });
-        if let Some(e)=error{small(ui,e.to_owned()).color(C::DANGER).padding_x(9.);}
-    if let Some(s) = w.stats {
-        let counts = format!(
-            "{}{} frames   {} B   {} errors   {} FIFO losses   {} queue drops   {} overwrites   {} restarts",
-            if s.coherent { "" } else { "≈ " },
-            s.frames,
-            s.bytes,
-            s.errors,
-            s.fifo_losses,
-            s.queue_drops,
-            s.overwrites,
-            s.restarts
-        );
-        small(ui,counts).padding_x(9.);
-    }
-        let cache=ui.keep("frames",||std::rc::Rc::new(std::cell::RefCell::new(None::<(std::collections::VecDeque<Item>,String,bool,ListValue<Row>)>)));
-        let mut cached=cache.borrow_mut();
-        if cached.as_ref().is_none_or(|(items,filter,grouped,_)|*items!=w.items||filter!=&opt.filter||*grouped!=opt.grouped){
-            *cached=Some((w.items.clone(),opt.filter.clone(),opt.grouped,ListValue::from(rows(w,opt))));
-        }
-        let list=&cached.as_ref().unwrap().3;
-        if list.is_empty(){small(ui,if opt.filter.is_empty(){"No frames in this view"}else{"No matching IDs"}).padding(9.);return}
-        let widths=COLUMNS.map(|(key,_,initial)|ui.keep(key,||Value::new(opt.widths.get(key).copied().unwrap_or(initial))));
-        let horizontal=ui.keep("can-x",ScrollHandle::new);
-        let area=horizontal.clone();
-        let sizes=widths.clone();
-        let width=rxui::derive(move||area.area_size()[0].max(PAYLOAD+sizes.iter().map(Value::get).sum::<f32>()));
-        ui.scroll().axes(ScrollAxes::Horizontal).scroll_handle(&horizontal).key("can-frames").fill().accessibility_label("CAN frames").show(|ui|{
-            line(ui).width(&width).gap(0.).height(26.).show(|ui|{
-                for ((key,title,_),size) in COLUMNS.into_iter().zip(&widths){
-                    let change=size.clone();
-                    let resize=move|d:&mut Desk,n:f32|{
-                        let n=n.max(32.);
-                        change.set(n);options(d,replay).widths.insert(key.into(),n);
-                    };
-                    let keyboard=resize.clone();
-                    let current=size.clone();
-                    let held=ui.keep(("resize",key),||Value::new(None::<f32>));
-                    ui.stack().key(key).width(size).fill_height().focusable(true).accessibility_role(Role::ColumnHeader).accessibility_label(title)
-                        .on_key(move|d,e,cx|if e.modifiers.shift&&matches!(e.key,Key::Left|Key::Right){
-                            keyboard(d,current.get()+if e.key==Key::Left{-8.}else{8.});cx.prevent_default();cx.stop_propagation();
-                        }).show(|ui|{
-                            small(ui,title).padding_x(8.).align_self(Align::Start,Align::Center);
-                            let start=held.clone();let drag=held.clone();let before=size.clone();let update=resize.clone();
-                            ui.block().fill_height().width(8.).align_self(Align::End,Align::Start).cursor(Cursor::ColumnResize).hover_background(C::ACCENT_SUBTLE)
-                                .accessibility_role(Role::Splitter).accessibility_label(title)
-                                .on_pointer_down(move|_,e,cx|if e.button==Some(PointerButton::Primary){start.set(Some(before.get()));cx.capture_pointer();})
-                                .on_pointer_move(move|d,e,_|if let (Some(initial),Some([x,_]))=(drag.get(),e.drag){update(d,initial+x);})
-                                .on_pointer_up(move|d,e,_|if let Some(initial)=held.take() && e.is_cancelled{resize(d,initial);});
-                        });
-                }
-                small(ui,"Payload").padding_x(8.).fill_width().accessibility_role(Role::ColumnHeader);
-            });
-            ui.list(list,22.,move|ui|{
-                ui.row().fill().align(Align::Center).accessibility_role(Role::TableRow).show(|ui|{
-                    for col in 0..6 {
-                        let slot=ui.row().fill_height().align(Align::Center).padding_x(8.).clip().accessibility_role(Role::TableCell);
-                        let slot=if let Some(size)=widths.get(col){slot.width(size)}else{slot.fill_width()};
-                        slot.show(|ui|{ui.part(move|_,row,ui|cell(row,col,ui));});
-                    }
+                let filter = ui.keep("can-filter", || Value::new(opt.filter.clone()));
+                filter.set(opt.filter.clone());
+                ui.text_input(&filter)
+                    .key("can-filter")
+                    .width(97.)
+                    .placeholder("Filter ID")
+                    .accessibility_label("Filter hexadecimal CAN IDs")
+                    .on_propose(move |d, v, cx| {
+                        filter.set(v.clone());
+                        options(d, replay).filter = v;
+                        cx.notify();
+                    });
+                toggle(ui, "By ID", opt.grouped).key("can-group").on_click(move |d, cx| {
+                    let o = options(d, replay);
+                    o.grouped = !o.grouped;
+                    cx.notify();
                 });
-            }).scroll_handle(scroll).width(&width).fill_height();
+            });
         });
+        if let Some(e) = error {
+            small(ui, e.to_owned()).color(C::DANGER).padding_x(9.);
+        }
+        if let Some(s) = w.stats {
+            let counts = format!(
+                "{}{} frames   {} B   {} errors   {} FIFO losses   {} queue drops   {} overwrites   {} restarts",
+                if s.coherent { "" } else { "≈ " },
+                s.frames,
+                s.bytes,
+                s.errors,
+                s.fifo_losses,
+                s.queue_drops,
+                s.overwrites,
+                s.restarts
+            );
+            small(ui, counts).padding_x(9.);
+        }
+        let cache = ui.keep("frames", || {
+            std::rc::Rc::new(std::cell::RefCell::new(None::<(std::collections::VecDeque<Item>, String, bool, ListValue<Row>)>))
+        });
+        let mut cached = cache.borrow_mut();
+        if cached
+            .as_ref()
+            .is_none_or(|(items, filter, grouped, _)| *items != w.items || filter != &opt.filter || *grouped != opt.grouped)
+        {
+            *cached = Some((w.items.clone(), opt.filter.clone(), opt.grouped, ListValue::from(rows(w, opt))));
+        }
+        let list = &cached.as_ref().unwrap().3;
+        if list.is_empty() {
+            small(ui, if opt.filter.is_empty() { "No frames in this view" } else { "No matching IDs" }).padding(9.);
+            return;
+        }
+        let widths = COLUMNS.map(|(key, _, initial)| ui.keep(key, || Value::new(opt.widths.get(key).copied().unwrap_or(initial))));
+        let horizontal = ui.keep("can-x", ScrollHandle::new);
+        let area = horizontal.clone();
+        let sizes = widths.clone();
+        let width = rxui::derive(move || area.area_size()[0].max(PAYLOAD + sizes.iter().map(Value::get).sum::<f32>()));
+        ui.scroll()
+            .axes(ScrollAxes::Horizontal)
+            .scroll_handle(&horizontal)
+            .key("can-frames")
+            .fill()
+            .accessibility_label("CAN frames")
+            .show(|ui| {
+                line(ui).width(&width).gap(0.).height(26.).show(|ui| {
+                    for ((key, title, _), size) in COLUMNS.into_iter().zip(&widths) {
+                        let change = size.clone();
+                        let resize = move |d: &mut Desk, n: f32| {
+                            let n = n.max(32.);
+                            change.set(n);
+                            options(d, replay).widths.insert(key.into(), n);
+                        };
+                        let keyboard = resize.clone();
+                        let current = size.clone();
+                        let held = ui.keep(("resize", key), || Value::new(None::<f32>));
+                        ui.stack()
+                            .key(key)
+                            .width(size)
+                            .fill_height()
+                            .focusable(true)
+                            .accessibility_role(Role::ColumnHeader)
+                            .accessibility_label(title)
+                            .on_key(move |d, e, cx| {
+                                if e.modifiers.shift && matches!(e.key, Key::Left | Key::Right) {
+                                    keyboard(d, current.get() + if e.key == Key::Left { -8. } else { 8. });
+                                    cx.prevent_default();
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .show(|ui| {
+                                small(ui, title).padding_x(8.).align_self(Align::Start, Align::Center);
+                                let start = held.clone();
+                                let drag = held.clone();
+                                let before = size.clone();
+                                let update = resize.clone();
+                                ui.block()
+                                    .fill_height()
+                                    .width(8.)
+                                    .align_self(Align::End, Align::Start)
+                                    .cursor(Cursor::ColumnResize)
+                                    .hover_background(C::ACCENT_SUBTLE)
+                                    .accessibility_role(Role::Splitter)
+                                    .accessibility_label(title)
+                                    .on_pointer_down(move |_, e, cx| {
+                                        if e.button == Some(PointerButton::Primary) {
+                                            start.set(Some(before.get()));
+                                            cx.capture_pointer();
+                                        }
+                                    })
+                                    .on_pointer_move(move |d, e, _| {
+                                        if let (Some(initial), Some([x, _])) = (drag.get(), e.drag) {
+                                            update(d, initial + x);
+                                        }
+                                    })
+                                    .on_pointer_up(move |d, e, _| {
+                                        if let Some(initial) = held.take()
+                                            && e.is_cancelled
+                                        {
+                                            resize(d, initial);
+                                        }
+                                    });
+                            });
+                    }
+                    small(ui, "Payload").padding_x(8.).fill_width().accessibility_role(Role::ColumnHeader);
+                });
+                ui.list(list, 22., move |ui| {
+                    ui.row().fill().align(Align::Center).accessibility_role(Role::TableRow).show(|ui| {
+                        for col in 0..6 {
+                            let slot = ui.row().fill_height().align(Align::Center).padding_x(8.).clip().accessibility_role(Role::TableCell);
+                            let slot = if let Some(size) = widths.get(col) { slot.width(size) } else { slot.fill_width() };
+                            slot.show(|ui| {
+                                ui.part(move |_, row, ui| cell(row, col, ui));
+                            });
+                        }
+                    });
+                })
+                .scroll_handle(scroll)
+                .width(&width)
+                .fill_height();
+            });
     });
 }
 

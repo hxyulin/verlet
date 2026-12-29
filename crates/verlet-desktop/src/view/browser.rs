@@ -363,6 +363,7 @@ impl Tab {
                         ui.column().raised().padding(4.).width(210.).show(|ui| {
                             for f in Filter::EACH {
                                 toggle(ui, f.title(), t.browse.filter() == f)
+                                    .accessibility_role(Role::MenuItem)
                                     .key(format!("filter-{}", f.title().to_lowercase()))
                                     .fill_width()
                                     .text_align(Align::Start)
@@ -376,6 +377,7 @@ impl Tab {
                                 ui.divider();
                                 quiet(ui, "Symbols from ELF…")
                                     .key("show-symbols")
+                                    .accessibility_role(Role::MenuItem)
                                     .disabled(!t.connected)
                                     .on_click(|d, cx| {
                                         d.menu = None;
@@ -505,6 +507,7 @@ impl Tab {
                         {
                             let i = t.selected.unwrap();
                             d.toggle_plot(i);
+                            d.watch_changed();
                         }
                         key if !e.modifiers.command() && !e.modifiers.alt => {
                             if !t.tree_key(key) {
@@ -966,6 +969,7 @@ impl Tab {
                 cx.stop_propagation();
                 if let Some(i) = d.active().work.ensure_signal(&at) {
                     d.toggle_plot(i);
+                    d.watch_changed();
                     cx.notify();
                 }
             });
@@ -1742,6 +1746,7 @@ impl Tab {
                 .disabled(disabled)
                 .on_click(move |d, cx| {
                     d.watch(index, false);
+                    d.watch_changed();
                     cx.notify();
                 });
             if self.work.nodes[index]
@@ -1765,6 +1770,7 @@ impl Tab {
                     .disabled(disabled)
                     .on_click(move |d, cx| {
                         d.watch(index, true);
+                        d.watch_changed();
                         if d.active().error.is_none() {
                             d.show_chart_page();
                         }

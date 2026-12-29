@@ -4,7 +4,7 @@ use super::browse::open;
 use super::*;
 use crate::browse::Filter;
 use crate::docking::Panel;
-use rxui::{KeyboardKey, SemanticRole, TestUi, TextInputEvent};
+use rxui::{Key as KeyboardKey, Role as SemanticRole, TestUi};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verlet_core::{
     Availability, Capability, Descriptor, Field, Limits, MockHandlers, MockSignal, MockTarget,
@@ -117,7 +117,7 @@ pub(super) fn board(calls: &Calls) -> MockTarget {
 
 fn listed(tab: &Tab) -> Vec<String> {
     (0..tab.browse.state.rows().len())
-        .map(|i| tab.browse.state.node(i).label.clone())
+        .map(|i| tab.browse.state.rows().get_at(i).unwrap().label.clone())
         .collect()
 }
 
@@ -180,61 +180,37 @@ fn a_hidden_choice_returns_unless_the_user_makes_another() {
 }
 
 pub(super) fn window(desk: Desk) -> TestUi<Desk> {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
+    let mut ui = TestUi::new(desk, [1180., 780.]);
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.settle();
     ui
 }
 
 fn press(ui: &mut TestUi<Desk>, name: KeyboardKey) {
     key(ui, name);
-    ui.render().unwrap();
+    ui.settle();
 }
 
 /// Cmd+F on macOS and Ctrl+F elsewhere.
 fn find(ui: &mut TestUi<Desk>) {
-    ui.key(rxui::KeyEvent {
-        key: KeyboardKey::Character("f".into()),
-        physical_key: Default::default(),
-        pressed: true,
-        repeat: false,
-        modifiers: rxui::Modifiers {
-            meta: cfg!(target_os = "macos"),
-            control: !cfg!(target_os = "macos"),
-            ..Default::default()
-        },
-    })
-    .unwrap();
-    ui.render().unwrap();
+    ui.key(rxui::Key::Char('f').with_command());
 }
 
 fn retype(ui: &mut TestUi<Desk>, text: &str) {
-    ui.text_input(TextInputEvent::SelectAll).unwrap();
-    ui.text_input(TextInputEvent::Insert(text.into())).unwrap();
-    ui.render().unwrap();
+    ui.key(rxui::Key::Char('a').with_command());
+    ui.write(text);
+    ui.settle();
 }
 
 /// Whether focus is on an element or inside it.
 pub(super) fn focused_in(ui: &mut TestUi<Desk>, name: &'static str) -> bool {
-    let Some(area) = ui.element(name).unwrap().map(|e| e.id) else {
-        return false;
-    };
-    let mut at = ui.ui().focused_element();
-    while let Some(id) = at {
-        if id == area {
-            return true;
-        }
-        at = ui.ui().semantic_node(id).and_then(|n| n.parent);
-    }
-    false
+    ui.find_all(Find::key(name)).iter().any(|n| n.has_focus)
+        || ui
+            .find_all(Find::default().inside(Find::key(name)))
+            .iter()
+            .any(|n| n.has_focus)
 }
 
 fn selected(ui: &mut TestUi<Desk>) -> Option<NodeRef> {
@@ -242,8 +218,8 @@ fn selected(ui: &mut TestUi<Desk>) -> Option<NodeRef> {
 }
 
 fn pick(ui: &mut TestUi<Desk>, row: &NodeRef) {
-    assert!(ui.click(crate::browse::key(row)).unwrap());
-    ui.render().unwrap();
+    ui.click(Find::key(crate::browse::key(row)));
+    ui.settle();
 }
 
 #[test]
@@ -258,23 +234,11 @@ fn native_browser_requests_only_what_a_control_asks_for() {
     let mut ui = window(desk);
 
     let motor = crate::browse::key(&NodeRef::Group("motor".into()));
-    assert!(
-        ui.element(crate::browse::key(&at("motor.kp")))
-            .unwrap()
-            .is_some()
-    );
-    assert!(ui.click(motor.clone()).unwrap());
-    assert!(
-        ui.element(crate::browse::key(&at("motor.kp")))
-            .unwrap()
-            .is_none()
-    );
-    assert!(ui.click(motor).unwrap());
-    assert!(
-        ui.element(crate::browse::key(&at("motor.kp")))
-            .unwrap()
-            .is_some()
-    );
+    assert!(ui.has(Find::key(crate::browse::key(&at("motor.kp")))));
+    ui.click(Find::key(motor.clone()));
+    assert!(!ui.has(Find::key(crate::browse::key(&at("motor.kp")))));
+    ui.click(Find::key(motor));
+    assert!(ui.has(Find::key(crate::browse::key(&at("motor.kp")))));
     // Every row, by pointer and then by arrow key and type-ahead.
     for id in [
         "motor.kp",
@@ -286,14 +250,14 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         pick(&mut ui, &at(id));
         assert_eq!(selected(&mut ui), Some(at(id)));
         // A lone parameter waits for Edit, like any other.
-        assert!(ui.element("param-0-0").unwrap().is_none());
+        assert!(!ui.has(Find::key("param-0-0")));
     }
     press(&mut ui, KeyboardKey::Home);
     for _ in 0..20 {
-        press(&mut ui, KeyboardKey::ArrowDown);
+        press(&mut ui, KeyboardKey::Down);
     }
     press(&mut ui, KeyboardKey::Home);
-    press(&mut ui, KeyboardKey::Character("k".into()));
+    press(&mut ui, KeyboardKey::Char('k'));
     assert_eq!(selected(&mut ui), Some(at("motor.kp")));
     press(&mut ui, KeyboardKey::Enter);
     assert!(focused_in(&mut ui, "details"));
@@ -302,10 +266,9 @@ fn native_browser_requests_only_what_a_control_asks_for() {
 
     // A reference names each of two rows that share a path.
     let names: Vec<_> = ui
-        .ui()
-        .semantics()
-        .filter(|n| n.role == SemanticRole::TreeItem)
-        .filter_map(|n| n.label.map(str::to_owned))
+        .find_all(SemanticRole::TreeItem)
+        .into_iter()
+        .map(|n| n.name)
         .collect();
     for label in ["voltage · adc.voltage", "voltage · est.voltage"] {
         assert!(names.iter().any(|n| n == label), "{label} in {names:?}");
@@ -318,54 +281,57 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         let limit = rows.iter().find(|r| r.spec.info.id == "motor.limit");
         limit.unwrap().spec.info.read_only.is_some()
     });
-    assert!(read_only && ui.element("param-edit").unwrap().is_some());
-    assert!(!ui.semantics("read").unwrap().unwrap().disabled);
+    assert!(read_only && ui.has(Find::key("param-edit")));
+    assert!(!ui.find(Find::key("read")).is_disabled);
     // Ordinary actions stay quiet. The information icon explains the routes.
     for (key, show) in [("param-edit", false), ("signal-info", true)] {
-        let b = ui.element(key).unwrap().unwrap().bounds;
-        ui.pointer(rxui::PointerEvent::Moved([b.x + 10., b.y + 10.]))
-            .unwrap();
+        let b = ui.find(Find::key(key)).rect;
+        ui.window().pointer_moved([b[0] + 10., b[1] + 10.]);
+        ui.settle();
         for ms in [5, 30, 750] {
-            ui.runtime()
-                .begin_frame(web_time::Duration::from_millis(ms));
-            ui.render().unwrap();
+            ui.advance(web_time::Duration::from_millis(ms));
+            ui.settle();
         }
-        assert_eq!(ui.element("tooltip").unwrap().is_some(), show, "{key}");
+        assert_eq!(
+            ui.has("Show how Verlet reads this value, available rates and memory address."),
+            show,
+            "{key}"
+        );
     }
-    assert!(ui.click("signal-info").unwrap());
-    assert!(ui.element("signal-routes").unwrap().is_some());
+    ui.click(Find::key("signal-info"));
+    assert!(ui.has(Find::key("signal-routes")));
     press(&mut ui, KeyboardKey::Escape);
     assert!(ui.read(|d| d.tabs[0].routes_for.is_none()));
     // RXUI may still draw the exit animation after releasing the controls.
-    assert!(ui.semantics("close-routes").unwrap().is_none());
+    assert!(!ui.has(Find::key("close-routes")));
     // A procedure and a blocked signal offer nothing to start.
     pick(&mut ui, &at("motor.home"));
     for control in ["read", "watch", "param-edit"] {
-        assert!(ui.element(control).unwrap().is_none(), "{control}");
+        assert!(!ui.has(Find::key(control)), "{control}");
     }
-    let details = ui.element("details").unwrap().unwrap().id;
+    let details = Find::key("details");
     let text = row_texts(&mut ui, details).join("\n");
     assert!(text.contains("HomeRequest { offset: f32 }"), "{text}");
     pick(&mut ui, &at("imu.temp"));
     for control in ["read", "watch", "plot"] {
-        let node = ui.semantics(control).unwrap();
-        assert!(node.is_none_or(|n| n.disabled), "{control}");
+        let node = ui.find_all(Find::key(control)).into_iter().next();
+        assert!(node.is_none_or(|n| n.is_disabled), "{control}");
     }
-    let details = ui.element("details").unwrap().unwrap().id;
+    let details = Find::key("details");
     let text = row_texts(&mut ui, details).join("\n");
     assert!(text.contains("Calibrating"), "{text}");
     assert_eq!(calls.all(), [0; 3]);
 
     // Edit reads one baseline. Reopening a draft reads nothing.
     pick(&mut ui, &at("motor.kp"));
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(Find::key("param-edit"));
     finish(&mut ui);
     assert_eq!(calls.all(), [1, 0, 0]);
-    assert!(ui.click("param-0-0").unwrap());
+    ui.click(Find::key("param-0-0"));
     retype(&mut ui, "9");
-    assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
+    assert!(ui.find(Find::key("param-apply")).is_disabled);
     retype(&mut ui, "1.5");
-    assert!(!ui.semantics("param-apply").unwrap().unwrap().disabled);
+    assert!(!ui.find(Find::key("param-apply")).is_disabled);
     // Another selection in the Browser keeps the draft and its card.
     panel(&mut ui, Panel::Browser);
     pick(&mut ui, &at("motor.home"));
@@ -375,40 +341,36 @@ fn native_browser_requests_only_what_a_control_asks_for() {
         "1.5"
     );
     // Closing the card keeps the draft. Only Discard clears it.
-    assert!(ui.click("param-close").unwrap());
-    assert!(ui.element("param-card").unwrap().is_none());
-    assert!(ui.click("tune-0").unwrap());
+    ui.click(Find::key("param-close"));
+    assert!(!ui.has(Find::key("param-card")));
+    ui.click(Find::key("tune-0"));
     assert!(ui.read(|d| d.tabs[0].parameters.rows[0].open));
     assert!(ui.read(|d| d.tabs[0].parameters.rows[0].draft[0] == "1.5"));
-    assert!(ui.click("param-discard").unwrap());
+    ui.click(Find::key("param-discard"));
     assert!(focused_in(&mut ui, "param-card"));
-    assert!(ui.element("param-discard").unwrap().is_none());
-    assert!(ui.click("param-close").unwrap());
-    assert!(ui.element("param-0-0").unwrap().is_none());
+    assert!(!ui.has(Find::key("param-discard")));
+    ui.click(Find::key("param-close"));
+    assert!(!ui.has(Find::key("param-0-0")));
     panel(&mut ui, Panel::Browser);
     assert_eq!(calls.all(), [1, 0, 0]);
 
     // A disconnected tab stays readable and starts nothing.
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            let id = desk.active().work.id;
-            desk.disconnect(id);
-        })
+    ui.update(|desk, cx| {
+        cx.notify();
+        let id = desk.active().work.id;
+        desk.disconnect(id);
     });
-    ui.render().unwrap();
+    ui.settle();
     pick(&mut ui, &at("motor.speed"));
     for control in ["read", "watch", "plot"] {
-        assert!(
-            ui.semantics(control).unwrap().unwrap().disabled,
-            "{control}"
-        );
+        assert!(ui.find(Find::key(control)).is_disabled, "{control}");
     }
     for (theme, name) in [
-        (crate::view::themes().dark, "browser-dark"),
-        (crate::view::themes().light, "browser-light"),
+        (crate::view::themes().dark().clone(), "browser-dark"),
+        (crate::view::themes().light().clone(), "browser-light"),
     ] {
-        ui.parts().1.set_theme(theme).unwrap();
+        ui.window().set_theme(theme);
+        ui.settle();
         frame(&mut ui, name, [1180, 780]);
     }
 }
@@ -417,10 +379,10 @@ fn native_browser_requests_only_what_a_control_asks_for() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     let mut ui = window(demo_desk());
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("new-tuning").unwrap());
+    ui.click(Find::key("open-menu"));
+    ui.click(Find::key("new-tuning"));
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     let config = at("motor.config");
     assert_eq!(selected(&mut ui), Some(config.clone()));
     let gains = |ui: &mut TestUi<Desk>| {
@@ -438,7 +400,7 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     find(&mut ui);
     assert!(focused_in(&mut ui, "search"));
     retype(&mut ui, "config kp");
-    press(&mut ui, KeyboardKey::ArrowDown);
+    press(&mut ui, KeyboardKey::Down);
     let kp = selected(&mut ui).unwrap();
     assert_eq!(
         kp,
@@ -451,13 +413,13 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     press(&mut ui, KeyboardKey::Enter);
     assert!(focused_in(&mut ui, "details"));
     // The field offers its whole record.
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(Find::key("param-edit"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("param-0-0").unwrap());
+    ui.settle();
+    ui.click(Find::key("param-0-0"));
     for invalid in ["fast", "-1"] {
         retype(&mut ui, invalid);
-        assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
+        assert!(ui.find(Find::key("param-apply")).is_disabled);
     }
     retype(&mut ui, "1.8");
     frame(&mut ui, "browser-edit", [1180, 780]);
@@ -467,9 +429,9 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     assert!(focused_in(&mut ui, "tuning-search"));
     // Find brings the Browser back in front of Tuning.
     find(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     assert!(focused_in(&mut ui, "search"));
-    press(&mut ui, KeyboardKey::ArrowDown);
+    press(&mut ui, KeyboardKey::Down);
     press(&mut ui, KeyboardKey::Escape);
     assert!(ui.read(|d| d.tabs[d.current].search.is_empty()));
     assert_eq!(selected(&mut ui), Some(kp));
@@ -480,7 +442,7 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     assert_eq!(watches(&mut ui), watched);
 
     panel(&mut ui, Panel::Tuning);
-    assert!(ui.click("param-apply").unwrap());
+    ui.click(Find::key("param-apply"));
     finish(&mut ui);
     assert_ne!(gains(&mut ui), before);
     assert_eq!(watches(&mut ui), watched);

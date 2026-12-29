@@ -1,16 +1,17 @@
 //! The Peripherals branch over a simulated probe that has no firmware. The
 //! image is the motor example with `TIM1` and `ADC1` declared.
+use super::browse::TreeCommand;
 use super::*;
 use super::{
     browser::{Calls, board, window},
     service::with_service,
 };
+use crate::browse::Key;
 use crate::{
     browse::{At, Filter, Item},
     peripherals::{Peripherals, Resource, Section},
     session::Remote,
 };
-use rxui::{Key, TreeCommand};
 use verlet_core::{
     probe::{AttachMode, ProbeMemory, SwdSpeed},
     stm32::{Associations, ProblemKind},
@@ -83,10 +84,10 @@ fn rows(tab: &Tab) -> Vec<String> {
     let state = &tab.browse.state;
     let all: Vec<_> = (0..state.rows().len())
         .map(|i| {
-            let node = state.node(i);
+            let node = state.rows().get_at(i).unwrap();
             let depth = std::iter::successors(node.parent.clone(), |key| {
                 (0..state.rows().len())
-                    .map(|i| state.node(i))
+                    .map(|i| state.rows().get_at(i).unwrap())
                     .find(|n| n.key == *key)?
                     .parent
                     .clone()
@@ -101,7 +102,7 @@ fn rows(tab: &Tab) -> Vec<String> {
 
 fn key(tab: &Tab, at: &Resource) -> Key {
     (0..tab.browse.state.rows().len())
-        .map(|i| tab.browse.state.node(i).key.clone())
+        .map(|i| tab.browse.state.rows().get_at(i).unwrap().key.clone())
         .find(|key| matches!(tab.browse.item(key), Some(Item::Resource { at: found, .. }) if found == at))
         .unwrap_or_else(|| panic!("no row {at:?}"))
 }
@@ -298,7 +299,7 @@ fn search_puts_catalog_results_first_and_pages_the_chip() {
     let results = |tab: &Tab| {
         (0..tab.browse.state.rows().len())
             .filter(|&i| {
-                let key = &tab.browse.state.node(i).key;
+                let key = &tab.browse.state.rows().get_at(i).unwrap().key;
                 matches!(
                     tab.browse.item(key),
                     Some(Item::Resource { found: true, .. })
@@ -309,7 +310,7 @@ fn search_puts_catalog_results_first_and_pages_the_chip() {
     tab.narrow("gpio".into(), Filter::All);
     let first = results(&tab);
     let more = (0..tab.browse.state.rows().len())
-        .map(|i| tab.browse.state.node(i).key.clone())
+        .map(|i| tab.browse.state.rows().get_at(i).unwrap().key.clone())
         .find(|key| tab.browse.item(key) == Some(&Item::MoreResources))
         .unwrap();
     super::browse::command(&mut tab, TreeCommand::Select(more));
@@ -396,26 +397,26 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     let metric = Resource::Metric("USART1".into(), "rx_noise".into());
     let click = |ui: &mut TestUi<Desk>, at: Resource| {
         let key = ui.read(|d| key(&d.tabs[0], &at));
-        assert!(ui.click(key).unwrap(), "{at:?}");
-        ui.render().unwrap();
-        let details = ui.element("details").unwrap().unwrap().id;
+        ui.click(Find::key(key));
+        ui.settle();
+        let details = Find::key("details");
         row_texts(ui, details).join("\n")
     };
     let open = |ui: &mut TestUi<Desk>, at: Resource| {
-        let root = ui.entity().clone();
-        ui.runtime()
-            .update(|cx| root.update(cx, |desk, _| fold(desk.active(), &at, true)));
-        ui.render().unwrap();
+        ui.update(|desk, cx| {
+            let result = fold(desk.active(), &at, true);
+            cx.notify();
+            result
+        });
+        ui.settle();
     };
 
     let search = |ui: &mut TestUi<Desk>, text: &str| {
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |desk, _| {
-                desk.active().narrow(text.into(), Filter::All);
-            })
+        ui.update(|desk, cx| {
+            cx.notify();
+            desk.active().narrow(text.into(), Filter::All);
         });
-        ui.render().unwrap();
+        ui.settle();
     };
 
     frame(&mut ui, "peripherals", [1180, 780]);
@@ -424,7 +425,7 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     assert!(click(&mut ui, Resource::Root).contains("stm32-metapac"));
     // A search opens the matching branches. Clicking their names folds them.
     let root_key = ui.read(|d| key(&d.tabs[0], &Resource::Root));
-    assert!(!ui.read(|d| d.tabs[0].browse.state.expanded(&root_key)));
+    assert!(!ui.read(|d| d.tabs[0].browse.state.is_open(&root_key)));
     click(&mut ui, Resource::Root);
     let instance = Resource::Instance("USART1".into());
     assert!(click(&mut ui, instance.clone()).contains("0x40011000"));
@@ -435,7 +436,7 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     let text = click(&mut ui, Resource::Pin("USART1".into(), 0));
     assert!(text.contains("Possible route"), "{text}");
     for control in ["read", "watch", "plot"] {
-        assert!(ui.element(control).unwrap().is_none(), "{control}");
+        assert!(!ui.has(Find::key(control)), "{control}");
     }
     frame(&mut ui, "peripherals-route", [1180, 780]);
     let text = click(&mut ui, metric.clone());
@@ -444,8 +445,8 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     frame(&mut ui, "peripherals-metric", [1180, 780]);
 
     // Watching from here is the ordinary watch of the signal.
-    assert!(ui.click("watch").unwrap());
-    ui.render().unwrap();
+    ui.click(Find::key("watch"));
+    ui.settle();
     let slot = ui.read(|d| d.tabs[0].selected);
     assert_eq!(
         ui.read(|d| d.tabs[0]
@@ -467,6 +468,6 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
         text.contains("Layout only") && text.contains("RXNEIE"),
         "{text}"
     );
-    assert!(ui.element("read").unwrap().is_none());
+    assert!(!ui.has(Find::key("read")));
     frame(&mut ui, "peripherals-register", [1180, 780]);
 }

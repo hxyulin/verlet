@@ -6,8 +6,8 @@ use verlet_core::tree::NodeRef;
 
 pub(crate) fn open(desk: Desk, size: [u32; 2]) -> TestUi<Desk> {
     let mut ui = super::browser::window(desk);
-    ui.resize(size);
-    ui.render().unwrap();
+    ui.resize(size.map(|v| v as f32));
+    ui.settle();
     ui
 }
 
@@ -67,15 +67,16 @@ fn a_refused_destination_starts_no_watch() {
 }
 
 fn option(ui: &mut TestUi<Desk>, key: &'static str) -> (String, bool) {
-    let node = ui.semantics(key).unwrap().unwrap();
-    (node.label.unwrap().to_owned(), node.disabled)
+    let node = ui.find(Find::key(key));
+    (node.name, node.is_disabled)
 }
 
 fn show(ui: &mut TestUi<Desk>, id: &str) {
-    let root = ui.entity().clone();
     let at = NodeRef::capability(id.parse().unwrap());
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, _| d.active().show(&at)));
+    ui.update(move |d, cx| {
+        d.active().show(&at);
+        cx.notify();
+    });
     panel(ui, Panel::Browser);
 }
 
@@ -85,8 +86,8 @@ fn native_plot_menu_names_scales_and_refusals() {
     for size in [[1440, 900], [960, 660], [760, 560]] {
         let mut ui = open(chassis(), size);
         show(&mut ui, "drive.rr.target");
-        assert!(ui.element("plot").unwrap().is_some());
-        let expanded = |ui: &mut TestUi<Desk>| ui.semantics("plot-to").unwrap().unwrap().expanded;
+        assert!(ui.has(Find::key("plot")));
+        let expanded = |ui: &mut TestUi<Desk>| ui.find(Find::key("plot-to")).expanded;
         assert_eq!(expanded(&mut ui), Some(false));
         frame(&mut ui, "picker-closed", size);
         click(&mut ui, "plot-to");
@@ -97,22 +98,22 @@ fn native_plot_menu_names_scales_and_refusals() {
         let right = ("Chart 2, Right scale".into(), false);
         assert_eq!(option(&mut ui, "plot-on-2"), right);
         frame(&mut ui, "picker-browser", size);
-        let b = ui.element("plot-destinations").unwrap().unwrap().bounds;
-        assert!(b.x >= 0. && b.x + b.width <= size[0] as f32, "{b:?}");
+        let b = ui.find(Find::key("plot-destinations")).rect;
+        assert!(b[0] >= 0. && b[0] + b[2] <= size[0] as f32, "{b:?}");
         click(&mut ui, "plot-on-1");
-        assert!(ui.element("plot-destinations").unwrap().is_none());
+        assert!(!ui.has(Find::key("plot-destinations")));
         // A signal on a chart keeps the other destinations.
         panel(&mut ui, Panel::Browser);
-        assert!(ui.element("plot").unwrap().is_none());
+        assert!(!ui.has(Find::key("plot")));
         frame(&mut ui, "picker-shown", size);
         click(&mut ui, "plot-to");
         let here = ("Chart 1, Already here".into(), true);
         assert_eq!(option(&mut ui, "plot-on-1"), here);
-        let _ = ui.click("plot-on-1").unwrap();
+        ui.click(Find::key("plot-on-1"));
         assert_eq!(ui.read(|d| d.tabs[0].work.charts.list()[0].traces.len()), 2);
-        key(&mut ui, rxui::KeyboardKey::Escape);
-        ui.render().unwrap();
-        assert!(ui.element("plot-destinations").unwrap().is_none());
+        key(&mut ui, rxui::Key::Escape);
+        ui.settle();
+        assert!(!ui.has(Find::key("plot-destinations")));
 
         // Tuning reaches the other charts for a parameter that has one.
         panel(&mut ui, Panel::Tuning);
@@ -122,7 +123,7 @@ fn native_plot_menu_names_scales_and_refusals() {
                 .position(|r| r.spec.info.id == "tuning.drive.kp")
         });
         click(&mut ui, format!("tune-{}", i.unwrap()));
-        assert!(ui.element("param-plotted").unwrap().is_some());
+        assert!(ui.has(Find::key("param-plotted")));
         click(&mut ui, "param-plot-to");
         frame(&mut ui, "picker-tuning", size);
         let here = ("Chart 3, Already here".into(), true);
@@ -203,22 +204,22 @@ fn native_plot_destinations_keep_long_titles_distinct_and_scroll_to_the_last_cha
     let mut ui = open(desk, [960, 660]);
     show(&mut ui, "drive.rr.target");
     click(&mut ui, "plot-to");
-    let first = ui.element("plot-on-4").unwrap().unwrap();
-    assert!(first.clip_bounds.height <= 300.);
-    let first_id = first.id;
+    let first = ui.find(Find::key("plot-on-4"));
+    assert!(first.visible[3] <= 300.);
+    let first_id = Find::key("plot-on-4");
     let labels = row_texts(&mut ui, first_id);
     assert!(
         labels.iter().any(|label| label.ends_with(" 0")),
         "{labels:?}"
     );
-    key(&mut ui, rxui::KeyboardKey::End);
-    ui.render().unwrap();
-    let last = ui.element("plot-on-29").unwrap().unwrap();
-    assert!(last.bounds.y >= last.clip_bounds.y);
-    assert!(last.bounds.y + last.bounds.height <= last.clip_bounds.y + last.clip_bounds.height);
-    key(&mut ui, rxui::KeyboardKey::Escape);
-    ui.render().unwrap();
-    assert!(ui.element("plot-destinations").unwrap().is_none());
+    key(&mut ui, rxui::Key::End);
+    ui.settle();
+    let last = ui.find(Find::key("plot-on-29"));
+    assert!(last.rect[1] >= last.visible[1]);
+    assert!(last.rect[1] + last.rect[3] <= last.visible[1] + last.visible[3]);
+    key(&mut ui, rxui::Key::Escape);
+    ui.settle();
+    assert!(!ui.has(Find::key("plot-destinations")));
     click(&mut ui, format!("trace-1-{signal}"));
     click(&mut ui, "trace-destinations");
 }

@@ -23,6 +23,7 @@ mod serve_assets;
 mod service;
 mod symbols;
 mod terminal;
+mod usage;
 mod window;
 
 use std::{
@@ -202,7 +203,15 @@ enum Command {
     /// Close a session of the shared service for every client
     Detach {
         /// Session ID from `verlet attach` or `verlet sessions`
-        session: SessionId,
+        #[arg(
+            required_unless_present = "session",
+            conflicts_with = "session",
+            value_name = "SESSION"
+        )]
+        id: Option<SessionId>,
+        /// Session ID as a named option
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
         /// Print a JSON object
         #[arg(long)]
         json: bool,
@@ -616,7 +625,7 @@ pub fn run_cli() -> ExitCode {
         Err(error) => return finish(Err(error), structured, &mut io::stderr().lock()),
     }
 
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse().map_err(usage::suggest) {
         Ok(cli) => cli,
         Err(error) if structured && error.use_stderr() => {
             // Keep the message, without the usage and help hints that follow a blank line.
@@ -946,7 +955,11 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
         Command::Doctor { json } => service::doctor(*json, out),
         Command::Sessions { json } => service::sessions(*json, out),
-        Command::Detach { session, json } => service::detach(*session, *json, out),
+        Command::Detach { id, session, json } => service::detach(
+            id.or(*session).expect("clap requires one session"),
+            *json,
+            out,
+        ),
         Command::Serve(args) => args.run(None, out),
         _ => unreachable!("checked above"),
     };

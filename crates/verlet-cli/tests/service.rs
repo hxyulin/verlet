@@ -2086,3 +2086,6 @@ fn discovery_requires_an_explicit_session_and_survives_reattach() {
         next
     );
 }
+
+#[path = "service/usage.rs"]
+mod usage;

@@ -324,6 +324,7 @@ impl Tab {
             );
         }
         self.narrow(text, filter);
+        self.browse.watch_selection.set(self.selected);
         let (offset, chosen) = self
             .places
             .get(&filter)
@@ -881,13 +882,31 @@ impl Tab {
         } else {
             13. + (level as f32 - 2.) * 14.
         };
-        if let (Some(value), Some(w)) = (&mut look.value, width) {
-            // A counter can have 20 digits. Leave half of the row to its name.
-            let half = (((w - left - GUTTER) / 2. - unit).max(0.) / DIGIT) as usize;
-            let most = half.max(VALUE);
-            if value.chars().count() > most {
-                *value = value.chars().take(most - 1).chain(['…']).collect();
-            }
+        // A counter can have 20 digits. Leave half of the row to its name.
+        let most = width.map_or(usize::MAX, |w| {
+            ((((w - left - GUTTER) / 2. - unit).max(0.) / DIGIT) as usize).max(VALUE)
+        });
+        // The text follows each sample. The rest of the row only needs a new
+        // layout when the note, state icon or space reserved for digits changes.
+        if let Some(row) = watched {
+            let index = row.node;
+            let id = self.panel_id();
+            let owner = ui.entity().downgrade();
+            let layout = ui.keep(("reading-layout", id, index, most), || {
+                rxui::derive(move || {
+                    owner.upgrade()?.read(|d| {
+                        let t = d.live_panel(id)?;
+                        let r = t.work.row(index)?;
+                        r.revision.get();
+                        let digits = t
+                            .reading_of(&t.work.nodes[index].at, VALUE)
+                            .map(|s| s.chars().count().min(most));
+                        let gap = matches!(r.live.events.last(), Some(WatchEvent::Gap { .. }));
+                        Some((digits, gap, r.running(), r.failure.is_some()))
+                    })
+                })
+            });
+            layout.get();
         }
         let live = look.value.is_some();
         // The unit never changes, so a narrow search result drops it first.
@@ -907,7 +926,7 @@ impl Tab {
         let value_width = look
             .value
             .as_ref()
-            .map_or(0., |v| v.chars().count() as f32 * DIGIT + GAP);
+            .map_or(0., |v| v.chars().count().min(most) as f32 * DIGIT + GAP);
         let used = left + GUTTER + GAP + value_width + note_width + GAP + END;
         let room = width.map(|w| (w - used).max(0.));
         let fits = room.map_or(usize::MAX, |r| (r / CHAR) as usize);
@@ -979,7 +998,7 @@ impl Tab {
             } else if short {
                 ui.spacer();
             }
-            if watched.is_some() || look.value.is_some() {
+            if live {
                 let at = signal.cloned();
                 let id = self.panel_id();
                 ui.text(move |d, out| {
@@ -992,10 +1011,6 @@ impl Tab {
                     if let (Some(t), Some(at)) = (d.live_panel(id), at.as_ref())
                         && let Some(value) = t.reading_of(at, VALUE)
                     {
-                        let most = width.map_or(usize::MAX, |w| {
-                            ((((w - left - GUTTER) / 2. - unit).max(0.) / DIGIT) as usize)
-                                .max(VALUE)
-                        });
                         if value.chars().count() > most {
                             return out.push(
                                 &value
@@ -1009,6 +1024,7 @@ impl Tab {
                     }
                     Ok(())
                 })
+                .key("browser-reading")
                 .font_family(MONO)
                 .font_size(12.)
                 .text_align(Align::End);
@@ -1985,6 +2001,42 @@ fn find_read<'a>(
 mod tests {
     use super::*;
     use verlet_core::{Capability, ClockSource, ScalarType, tree::Tree};
+
+    #[test]
+    fn a_watch_only_rebuilds_the_browser_row_when_its_layout_changes() {
+        use rxui::{Find, TestUi};
+        let mut desk = crate::tests::demo_desk();
+        // Only the browser row observes this watch. RXUI debug checks also
+        // evaluate views, so count actual frame work instead of function calls.
+        desk.change_panels(|dock| dock.toggle(crate::docking::Panel::Watches));
+        desk.active().show(&NodeRef::Group("motor".into()));
+        let node = desk.tabs[0].work.rows[0].node;
+        let key = crate::browse::key(&desk.tabs[0].work.nodes[node].at);
+        let mut ui = TestUi::new(desk, [1180., 780.]);
+        ui.settle();
+        let reading = Find::key("browser-reading").inside(Find::key(key));
+        let mut deliver = |n: u64, value: f32| {
+            ui.view().update(|d, _| {
+                let r = &mut d.active().work.rows[0];
+                r.live.events = std::sync::Arc::from([WatchEvent::Sample(verlet_core::Sample {
+                    sequence: n,
+                    time_us: n,
+                    value: verlet_core::Value::F32(value),
+                })]);
+                r.live.total = n;
+                r.revision.set(n);
+            });
+            let parts = ui.frame().parts;
+            ui.settle();
+            assert_eq!(ui.find(reading.clone()).text, value.to_string());
+            parts
+        };
+        assert_eq!(deliver(1, 1.), 1);
+        assert_eq!(deliver(2, 2.), 0);
+        assert_eq!(deliver(3, 12000.), 1);
+        assert_eq!(deliver(4, 12001.), 0);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
 
     #[test]
     fn sibling_names_keep_the_part_that_differs() {

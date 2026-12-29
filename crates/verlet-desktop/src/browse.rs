@@ -152,6 +152,7 @@ pub struct Browse {
     nodes: ListValue<TreeNode>,
     pub selection: Option<Key>,
     pub last_focus: Option<rxui::ElementRef>,
+    pub watch_selection: rxui::Value<Option<crate::model::Index>>,
     pub typeahead: Option<(web_time::Instant, String)>,
     /// Height of every visible row.
     pub rows: Vec<(Key, f32)>,
@@ -443,6 +444,7 @@ impl Browse {
             nodes,
             selection: None,
             last_focus: None,
+            watch_selection: rxui::Value::new(None),
             typeahead: None,
             rows: Vec::new(),
             headings: HashMap::new(),

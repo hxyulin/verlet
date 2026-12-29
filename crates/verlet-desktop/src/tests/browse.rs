@@ -747,6 +747,18 @@ fn native_controls_for_paged_signals() {
     assert_eq!(top(&mut ui), 0.);
     key(&mut ui, KeyboardKey::Escape);
     assert_eq!(top(&mut ui), before);
+    for offset in [before / 2., before] {
+        ui.read(|d| d.tabs[0].scroll.set_offset([0., offset]));
+        ui.settle();
+        let saved = top(&mut ui);
+        ui.update(|d, cx| {
+            d.change_panels(|dock| dock.toggle(crate::docking::Panel::Browser));
+            cx.notify();
+        });
+        panel(&mut ui, crate::docking::Panel::Browser);
+        assert_eq!(top(&mut ui), saved);
+        assert!(item(&mut ui, "[64]").is_some() || offset < before);
+    }
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }
 

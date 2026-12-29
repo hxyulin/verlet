@@ -574,3 +574,38 @@ fn repeated_dialogs_leave_the_live_browser_unchanged() {
     }
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
+
+#[test]
+fn search_focus_and_selection_return_with_the_browser() {
+    let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+    ui.click(Find::key("search"));
+    ui.write("speed");
+    let before = ui.read(|d| d.tabs[d.current].browse.selection.clone());
+    assert!(before.is_some());
+    ui.update(|d, cx| {
+        d.change_panels(|dock| dock.toggle(Panel::Browser));
+        cx.notify();
+    });
+    assert!(!ui.has(Find::key("search")));
+    panel(&mut ui, Panel::Browser);
+    assert!(focused_in(&mut ui, "search"));
+    assert_eq!(
+        ui.read(|d| d.tabs[d.current].browse.selection.clone()),
+        before
+    );
+    ui.write("x");
+    assert_eq!(ui.read(|d| d.tabs[d.current].search.clone()), "speedx");
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn browser_details_follow_the_default_and_compact_window_sizes() {
+    let mut ui = TestUi::new(demo_desk(), [1280., 820.]);
+    ui.settle();
+    assert!(ui.has(Find::key("copy-reference")));
+    ui.resize([760., 560.]);
+    panel(&mut ui, Panel::Browser);
+    assert!(!ui.has(Find::key("copy-reference")));
+    ui.click(Find::key("details-toggle"));
+    assert!(ui.has(Find::key("copy-reference")));
+}

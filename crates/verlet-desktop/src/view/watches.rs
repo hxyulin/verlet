@@ -40,6 +40,7 @@ impl Desk {
             return;
         };
         let id = t.panel_id();
+        t.browse.watch_selection.set(t.selected);
         let scroll = t.panel_scroll(ui, "watch-list", &t.table, |t, h| t.table = h);
         let w = scroll.area_size()[0];
         let narrow = (w > 0. && w < WATCH_LINE).then_some(w);
@@ -216,6 +217,9 @@ impl Tab {
                     });
             });
         };
+        let selected = ui.keep(("watch-selection", id, idx), || {
+            self.browse.watch_selection.derive(move |s| *s == Some(idx))
+        });
         let item = ui
             .column()
             .fill()
@@ -223,7 +227,7 @@ impl Tab {
             .justify(rxui::Justify::Center)
             .accessibility_role(Role::Group)
             .accessibility_label(format!("Watch {}", node.path));
-        let item = if self.selected == Some(idx) {
+        let item = if selected.get() {
             item.background(C::ROW_SELECTED_INACTIVE).radius(4.)
         } else {
             item

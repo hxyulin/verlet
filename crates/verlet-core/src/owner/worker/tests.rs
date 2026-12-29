@@ -991,31 +991,36 @@ fn a_tag_in_a_payload_lane_must_also_match_during_the_transfer() {
 }
 
 #[test]
-fn successful_poll_resets_the_three_failure_limit() {
-    let mut bench = Bench::new(&[("a", u32_at(0))]);
-    bench.clock_ms(10010);
-    let mut watch = bench.watch("a", 4);
-    for i in 0..5 {
-        bench.clock_ms(10010 + i * 250);
-        bench.board.edit(|bus| {
+fn a_watch_ends_after_three_failures_that_span_a_second() {
+    // Deadlines are 1 s apart, then 250 ms apart. Slot 1 succeeds in both.
+    for (rate, step_ms, last) in [(1, 1000, 4), (4, 250, 6)] {
+        let mut bench = Bench::new(&[("a", u32_at(0))]);
+        bench.clock_ms(10010);
+        let mut watch = bench.watch("a", rate);
+        for i in 0..=last {
+            bench.clock_ms(10010 + i * step_ms);
+            bench.board.edit(|bus| {
+                if i == 1 {
+                    bus.faults.remove(&RAM)
+                } else {
+                    bus.faults.insert(RAM)
+                }
+            });
+            assert_eq!(bench.drain(), [Read(RAM, 1)]);
             if i == 1 {
-                bus.faults.remove(&RAM)
+                assert_eq!(sample(&mut watch).0, 1);
+            } else if i == last {
+                assert_eq!(
+                    watch.poll(),
+                    Err(Error::Source(SourceError::Failed("fault".into())))
+                );
             } else {
-                bus.faults.insert(RAM)
+                assert_eq!(gap(&mut watch), "probe read failed: fault");
             }
-        });
-        assert_eq!(bench.drain(), [Read(RAM, 1)]);
-        match i {
-            1 => assert_eq!(sample(&mut watch).0, 1),
-            4 => assert_eq!(
-                watch.poll(),
-                Err(Error::Source(SourceError::Failed("fault".into())))
-            ),
-            _ => assert_eq!(gap(&mut watch), "probe read failed: fault"),
         }
+        assert_eq!(watch.poll(), Ok(None));
+        assert_eq!(bench.owner.next_due_us(), None);
     }
-    assert_eq!(watch.poll(), Ok(None));
-    assert_eq!(bench.owner.next_due_us(), None);
 }
 
 #[test]

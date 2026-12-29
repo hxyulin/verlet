@@ -78,11 +78,12 @@ fixed array violates the schema. A short bounded array can be valid.
 | Source failed permanently or reached its retry limit | `source_failed` | Report the error once and stop the affected watch. |
 | Target disconnected | `disconnected` | Stop sampling immediately. Each watch drains earlier events, then reports the disconnect once. |
 
-A RAM watch reports the first two consecutive transfer failures as
+A RAM watch reports a transfer failure as
 `GapReason::Source` with the diagnostic `probe read failed: …`.
 Each later poll uses its normal deadline.
-The third consecutive failure ends that subscription with `source_failed`.
-A successful transfer clears the count.
+At least three consecutive failures spanning one second or more end that
+subscription with `source_failed`.
+A successful transfer starts the count again.
 Permanent errors such as an unsupported width or invalid address end it immediately.
 One-shot reads and explicit stream failures still return the first error.
 

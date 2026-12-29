@@ -89,8 +89,9 @@ pub(crate) struct HistoryEntry {
 
 #[derive(Debug)]
 pub(crate) struct Subscription {
+    /// Length of the current run of failed probe reads, and its first deadline.
     #[cfg(feature = "probe-rs")]
-    failures: u8,
+    failures: Option<(u32, u64)>,
     #[cfg(feature = "probe-rs")]
     first_slot: u64,
     #[cfg(feature = "probe-rs")]
@@ -122,7 +123,7 @@ impl Subscription {
         let spec = binding.subscription.expect("validated subscribe binding");
         Self {
             #[cfg(feature = "probe-rs")]
-            failures: 0,
+            failures: None,
             #[cfg(feature = "probe-rs")]
             first_slot,
             #[cfg(feature = "probe-rs")]
@@ -219,10 +220,16 @@ impl Subscription {
         }
         #[cfg(feature = "probe-rs")]
         if self.samples.is_some() {
-            const FAILURE_LIMIT: u8 = 3;
+            // Both must be reached. A count alone would end a fast watch within
+            // milliseconds, and a duration alone would end a slow one at once.
+            const FAILURE_LIMIT: u32 = 3;
+            const FAILURE_SPAN_US: u64 = 1_000_000;
             if let Err(Error::Source(crate::SourceError::Failed(reason))) = &outcome {
-                self.failures += 1;
-                if self.failures < FAILURE_LIMIT {
+                let due = self.timing.deadline(slot).unwrap_or(u64::MAX);
+                let (count, first) = self.failures.unwrap_or((0, due));
+                let count = count.saturating_add(1);
+                self.failures = Some((count, first));
+                if count < FAILURE_LIMIT || due - first < FAILURE_SPAN_US {
                     self.push(
                         slot..slot + 1,
                         Record::Gap(GapReason::Source(format!("probe read failed: {reason}"))),
@@ -230,7 +237,7 @@ impl Subscription {
                     return;
                 }
             } else {
-                self.failures = 0;
+                self.failures = None;
             }
         }
         match outcome {

@@ -676,33 +676,72 @@ impl Setup {
         });
     }
     fn reconnect_dialog(&self, ui: &mut FormUi<'_>, manual_rtt: bool) {
-        ui.column().raised().padding(14.).gap(10.).width(434.).key("reconnect-rtt-dialog").accessibility_label("Reconnect with RTT").show(|ui|{
-heading(ui,"Reconnect with RTT");
-small(ui,RECONNECT_HINT);
-small(ui,"Reading the console advances the RTT cursor in target RAM.");
-if self.mode==AttachMode::Debug{small(ui,"Debug mode can halt the CPU during reconnect.").color(C::WARNING);}
-match self.rtt_symbol(){
-Ok(Some(address))=>{mono(ui,format!("_SEGGER_RTT   {address:#010x}"));}
-Ok(None) if !manual_rtt=>{small(ui,MISSING_RTT);}
-Ok(None)=>{
-small(ui,"No _SEGGER_RTT symbol found. Connect with the ELF for the running firmware.");
-quiet(ui,"Advanced · Manual address").key("rtt-advanced").leading_icon(disclosure(self.advanced)).accessibility_expanded(self.advanced).on_click(change(Setup::toggle_options));
-if self.advanced{self.rtt_input(ui);}
-}
-Err(e)=>{small(ui,e).color(C::DANGER);}
-}
-ui.part(|d,ui|{
-let Some(s)=&d.setup else{return};
-s.edits.get();
-if s.advanced && !s.rtt_address.trim().is_empty() && let Err(e)=s.console_address(){small(ui,e).color(C::DANGER);}
-s.error_label(ui);
-line(ui).fill_width().show(|ui|{
-ui.spacer();
-quiet(ui,"Cancel").key("cancel-rtt").on_click(dismiss);
-ui.button("Reconnect").key("confirm-rtt").disabled(!matches!(s.console_address(),Ok(Some(_)))).on_click(|d,cx|{d.reconnect_rtt(cx);cx.notify();});
-});
-});
-});
+        ui.column()
+            .raised()
+            .padding(14.)
+            .gap(10.)
+            .width(434.)
+            .key("reconnect-rtt-dialog")
+            .accessibility_label("Reconnect with RTT")
+            .show(|ui| self.reconnect_body(ui, manual_rtt));
+    }
+    fn reconnect_body(&self, ui: &mut FormUi<'_>, manual_rtt: bool) {
+        heading(ui, "Reconnect with RTT");
+        small(ui, RECONNECT_HINT);
+        small(
+            ui,
+            "Reading the console advances the RTT cursor in target RAM.",
+        );
+        if self.mode == AttachMode::Debug {
+            let warning = "Debug mode can halt the CPU during reconnect.";
+            small(ui, warning).color(C::WARNING);
+        }
+        match self.rtt_symbol() {
+            Ok(Some(address)) => {
+                mono(ui, format!("_SEGGER_RTT   {address:#010x}"));
+            }
+            Ok(None) if !manual_rtt => {
+                small(ui, MISSING_RTT);
+            }
+            Ok(None) => {
+                let hint =
+                    "No _SEGGER_RTT symbol found. Connect with the ELF for the running firmware.";
+                small(ui, hint);
+                quiet(ui, "Advanced · Manual address")
+                    .key("rtt-advanced")
+                    .leading_icon(disclosure(self.advanced))
+                    .accessibility_expanded(self.advanced)
+                    .on_click(change(Setup::toggle_options));
+                if self.advanced {
+                    self.rtt_input(ui);
+                }
+            }
+            Err(e) => {
+                small(ui, e).color(C::DANGER);
+            }
+        }
+        ui.part(|d, ui| {
+            let Some(s) = &d.setup else { return };
+            s.edits.get();
+            if s.advanced
+                && !s.rtt_address.trim().is_empty()
+                && let Err(e) = s.console_address()
+            {
+                small(ui, e).color(C::DANGER);
+            }
+            s.error_label(ui);
+            line(ui).fill_width().show(|ui| {
+                ui.spacer();
+                quiet(ui, "Cancel").key("cancel-rtt").on_click(dismiss);
+                ui.button("Reconnect")
+                    .key("confirm-rtt")
+                    .disabled(!matches!(s.console_address(), Ok(Some(_))))
+                    .on_click(|d, cx| {
+                        d.reconnect_rtt(cx);
+                        cx.notify();
+                    });
+            });
+        });
     }
     fn footer(&self, ui: &mut FormUi<'_>) {
         let adding = self.session.is_some();

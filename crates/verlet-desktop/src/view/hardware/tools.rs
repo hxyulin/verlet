@@ -129,7 +129,6 @@ fn back(ui: &mut FormUi<'_>) {
         .margin_left(-13.)
         .key("board-back")
         .on_click(change(|s| {
-            s.tools.review = None;
             s.tools.phase = Phase::Edit;
         }));
 }
@@ -157,7 +156,7 @@ impl Desk {
                 });
                 match &s.tools.phase {
                     Phase::Edit => {}
-                    Phase::Review(plan) => {
+                    Phase::Review(plan, review) => {
                         if let Some(flash) = &plan.flash {
                             flash_review(ui, flash, plan);
                         } else {
@@ -176,14 +175,13 @@ impl Desk {
                                 back(ui);
                             }
                             ui.spacer();
-                            if let Some(review) = s.tools.review.clone() {
-                                ui.button(label)
-                                    .key("board-confirm")
-                                    .on_click(move |d, cx| {
-                                        d.execute_board(&review, cx);
-                                        cx.notify();
-                                    });
-                            }
+                            let review = review.clone();
+                            ui.button(label)
+                                .key("board-confirm")
+                                .on_click(move |d, cx| {
+                                    d.execute_board(&review, cx);
+                                    cx.notify();
+                                });
                         });
                     }
                     Phase::Running(progress) => {
@@ -244,7 +242,7 @@ fn report(ui: &mut FormUi<'_>, text: &str) {
         .axes(rxui::ScrollAxes::Both)
         .fill_width()
         .max_height(320.)
-        .show(|ui| report_text(ui, text));
+        .show(|ui| super::report_text(ui, text));
 }
 pub(in crate::view) fn report_text(ui: &mut FormUi<'_>, text: &str) {
     if !shell::shows_source() {
@@ -374,7 +372,7 @@ fn flash_review(
     }
 }
 fn flash_mut(app: &mut Desk) -> Option<&mut crate::hardware::tools::FlashReview> {
-    let Phase::Review(plan) = &mut app.setup.as_mut()?.tools.phase else {
+    let Phase::Review(plan, _) = &mut app.setup.as_mut()?.tools.phase else {
         return None;
     };
     plan.flash.as_deref_mut()

@@ -68,7 +68,6 @@ pub struct Tools {
     pub phase: Phase,
     pub live: Option<Session>,
     pub ended: bool,
-    pub(crate) review: Option<Arc<Review>>,
     #[cfg(all(feature = "native", any(feature = "mock", test)))]
     mock: Option<MockBoard>,
 }
@@ -83,7 +82,6 @@ impl Default for Tools {
             phase: Phase::Edit,
             live: None,
             ended: false,
-            review: None,
             #[cfg(all(feature = "native", any(feature = "mock", test)))]
             mock: None,
         }
@@ -92,7 +90,7 @@ impl Default for Tools {
 
 pub enum Phase {
     Edit,
-    Review(Plan),
+    Review(Plan, Arc<Review>),
     Running(Arc<Mutex<String>>),
     Finished(Result<String, String>),
 }
@@ -188,16 +186,15 @@ impl Setup {
             || self.busy.is_some()
             || self.picker.is_some()
             || self.build.is_some()
-            || !matches!(self.tools.phase, Phase::Review(_))
+            || !matches!(self.tools.phase, Phase::Review(..))
         {
             return None;
         }
-        let Phase::Review(plan) =
+        let Phase::Review(plan, _) =
             std::mem::replace(&mut self.tools.phase, Phase::Running(progress))
         else {
             unreachable!()
         };
-        self.tools.review = None;
         Some(plan)
     }
 }
@@ -271,6 +268,9 @@ impl Desk {
     }
 
     fn prepare_board(&mut self, repeat: bool, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         if let Err(e) = self.validate_live_action() {
             if let Some(s) = &mut self.setup {
                 s.error = Some(e);
@@ -320,8 +320,7 @@ impl Desk {
                             flash.changed = repeat && !flash.remember;
                             flash.remember
                         });
-                        s.tools.review = Some(review.clone());
-                        s.tools.phase = Phase::Review(plan);
+                        s.tools.phase = Phase::Review(plan, review.clone());
                         if repeat && matched {
                             app.execute_board(&review, cx);
                         }
@@ -334,12 +333,10 @@ impl Desk {
 
     pub(crate) fn execute_board(&mut self, review: &Arc<Review>, cx: &mut Cx<'_, Self>) {
         let Some(s) = &mut self.setup else { return };
-        if !s
-            .tools
-            .review
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, review))
-            || !matches!(s.tools.phase, Phase::Review(_))
+        let Phase::Review(_, current) = &s.tools.phase else {
+            return;
+        };
+        if !Arc::ptr_eq(current, review)
             || s.busy.is_some()
             || s.picker.is_some()
             || s.build.is_some()
@@ -347,7 +344,6 @@ impl Desk {
             return;
         }
         if !review.matches(s) {
-            s.tools.review = None;
             s.tools.phase = Phase::Finished(Err("Board request changed. Review it again.".into()));
             return;
         }

@@ -63,12 +63,15 @@ impl Desk {
             s.error = None;
         }
     }
+    fn editable_build(&mut self) -> Option<&mut super::Setup> {
+        self.setup
+            .as_mut()
+            .filter(|s| s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none()))
+    }
     pub fn choose_project(&mut self, cx: &mut Cx<'_, Self>) {
-        if !self.setup.as_ref().is_some_and(|s| {
-            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
-        }) {
+        let Some(s) = self.editable_build() else {
             return;
-        }
+        };
         let mut dialog = FileDialog::new().title("Choose a trusted firmware project folder");
         if let Some(last) = shell::last_project() {
             dialog = dialog.folder(last);
@@ -82,7 +85,6 @@ impl Desk {
                 Err(e) => s.error = Some(e.to_string()),
             }
         });
-        let s = self.setup.as_mut().unwrap();
         match task {
             Ok(task) => s.picker = Some(task),
             Err(e) => s.error = Some(e.to_string()),
@@ -90,12 +92,9 @@ impl Desk {
     }
 
     pub fn choose_output(&mut self, cx: &mut Cx<'_, Self>) {
-        if !self.setup.as_ref().is_some_and(|s| {
-            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
-        }) {
+        let Some(s) = self.editable_build() else {
             return;
-        }
-        let Some(s) = &mut self.setup else { return };
+        };
         let Some(form) = s.build.as_ref() else { return };
         let dialog = FileDialog::new()
             .title("Choose expected output ELF")
@@ -124,12 +123,9 @@ impl Desk {
         self.read_project(dir, None, cx)
     }
     pub fn read_project(&mut self, dir: PathBuf, builder: Option<Builder>, cx: &mut Cx<'_, Self>) {
-        if !self.setup.as_ref().is_some_and(|s| {
-            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
-        }) {
+        let Some(s) = self.editable_build() else {
             return;
-        }
-        let Some(s) = &mut self.setup else { return };
+        };
         let Some(form) = &mut s.build else { return };
         let cancel = form.start();
         form.recipe = Recipe {
@@ -170,22 +166,19 @@ impl Desk {
     }
 
     pub fn build_firmware(&mut self, cx: &mut Cx<'_, Self>) {
-        if !self.setup.as_ref().is_some_and(|s| {
-            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
-        }) {
+        let Some(s) = self.editable_build() else {
             return;
-        }
-        let Some(s) = &mut self.setup else { return };
+        };
         let Some(form) = &mut s.build else { return };
 
         if let Err(e) = form.recipe.plan() {
             s.error = Some(e);
             return;
         }
-        self.last_build = Some(form.recipe.clone());
+        let recipe = form.recipe.clone();
         s.error = None;
         let cancel = form.start();
-        let job = Job::Build(Box::new(form.recipe.clone()));
+        let job = Job::Build(Box::new(recipe.clone()));
         s.busy = Some(shell::run_build(
             cx,
             job,
@@ -222,5 +215,6 @@ impl Desk {
                 }
             },
         ));
+        self.last_build = Some(recipe);
     }
 }

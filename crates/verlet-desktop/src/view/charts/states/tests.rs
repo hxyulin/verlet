@@ -249,6 +249,7 @@ fn native_controls_for_states() {
     ui.click(Find::key("page-states"));
     assert!(ui.read(|d| d.tabs[0].work.charts.page == charts::Page::States));
     ui.frame();
+    crate::tests::frame(&mut ui, "states", [1180, 780]);
     assert!(ui.find_all(Find::key("chart-stack")).is_empty());
     let pinned = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
         ui.read(|d| d.board().unwrap().charts().pinned)

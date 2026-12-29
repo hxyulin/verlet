@@ -34,8 +34,8 @@ impl Desk {
                     line(ui)
                         .height(36.)
                         .min_width(width)
-                        .padding_x(10.)
-                        .gap(3.)
+                        .padding_x(if width < 570. { 4. } else { 10. })
+                        .gap(if width < 570. { 2. } else { 3. })
                         .show(|ui| {
                             for (name, page) in [
                                 ("Charts", Page::Charts),
@@ -220,13 +220,18 @@ impl Desk {
         }
         if matches!(board, Board::Live(w) if w.trigger.status().is_some()) {
             ui.part(|app, ui| {
-                if app.board().is_some() {
-                    app.display_board().trigger_strip(ui);
+                if let Some(crate::workspace::Active::Live(w)) = app.board() {
+                    // The acquisition thread can change status between drawing and
+                    // hit testing. Keep it consistent with the published sample batch.
+                    let status = ui.keep((w.charts.document.view_id, app.readings.get()), || {
+                        w.trigger.status().map(std::rc::Rc::new)
+                    });
+                    Board::Live(w).trigger_strip(ui, status.as_deref());
                 }
             })
             .fill_width();
         } else {
-            board.trigger_strip(ui);
+            board.trigger_strip(ui, None);
         }
         if let Some(selection) = &book.selection {
             board.strip(selection, ui);
@@ -447,6 +452,9 @@ mod tests {
             counts
         };
         let wait = |ui: &TestUi<Desk>| {
+            // A control wake may already be pending. Give both 100 Hz rows
+            // a sample period before measuring the next batch.
+            std::thread::sleep(std::time::Duration::from_millis(20));
             let start = Instant::now();
             while !ui.read(|app| app.pump.pending()) {
                 assert!(

@@ -403,9 +403,7 @@ impl View for Desk {
             .column()
             .fill()
             .on_drag_over::<Files>(|d, e, cx| {
-                if let Some(p) = e.payload.paths.first()
-                    && d.drop_target().is_some()
-                {
+                if !e.payload.paths.is_empty() && d.drop_target().is_some() {
                     if !d.file_hover {
                         d.file_drop(&FileDropEvent::Hovered, cx);
                         cx.notify();

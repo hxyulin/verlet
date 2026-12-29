@@ -115,101 +115,6 @@ pub(super) fn summary(
         format!("{}  ·  {exact} exact  ·  {held} held{age}  ·  {missed} missed  ·  {pending} pending", m.input)
     }).collect()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::derived::{Domain, Run};
-    use crate::{
-        charts::{Definition, Frame, Input, Inputs, Plan, SignalId},
-        model::Snapshot,
-        plot::Window,
-    };
-    use std::sync::Arc;
-    use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
-
-    #[test]
-    fn preview_counts_only_visible_positions_and_keeps_pending_samples() {
-        let domain = Domain {
-            run: Run::Recording(1),
-            clock: ClockSource::Target,
-        };
-        let inputs: Inputs = ["command", "measured"]
-            .into_iter()
-            .enumerate()
-            .map(|(i, key)| {
-                (
-                    key.into(),
-                    Input {
-                        id: SignalId::Raw(i),
-                        run: domain.run,
-                        clock: domain.clock,
-                        descriptor: Descriptor::scalar(ScalarType::U64).with_unit(Unit::Count),
-                    },
-                )
-            })
-            .collect();
-        let mut controls = Controls {
-            timelines: inputs.keys().cloned().collect(),
-            ..Controls::default()
-        };
-        assert!(controls.sampling().is_err());
-        controls.driver = Some("measured".into());
-        assert!(controls.sampling().unwrap().unwrap().align.is_empty());
-        for age in ["", "0", "10.1s", "15.0001ms", "1ms+1"] {
-            controls
-                .modes
-                .insert("command".into(), Mode::Previous(age.into()));
-            assert!(controls.sampling().is_err(), "{age}");
-        }
-        controls
-            .modes
-            .insert("command".into(), Mode::Previous("15".into()));
-        let plan = Plan::compile(
-            &inputs,
-            vec![Definition {
-                key: "error".into(),
-                id: SignalId::Derived(0),
-                expression: "command - measured".into(),
-                sampling: controls.sampling().unwrap(),
-            }],
-        )
-        .unwrap();
-        let frame = |i| {
-            let times: &[u64] = if i == 0 {
-                &[0, 10, 30]
-            } else {
-                &[0, 10, 17, 26, 30, 40]
-            };
-            let events: Arc<[_]> = times
-                .iter()
-                .enumerate()
-                .map(|(j, t)| {
-                    WatchEvent::Sample(Sample {
-                        sequence: j as u64,
-                        time_us: t * 1000,
-                        value: Value::U64(*t),
-                    })
-                })
-                .collect();
-            Frame::Live(domain, Snapshot::new(events))
-        };
-        let batch = plan.preview_batch("error", frame).unwrap();
-        let (driver, range, history) = batch.preview(&plan.program, "measured").unwrap();
-        let window = Window {
-            start: 10_000,
-            span: 20_000,
-        };
-        assert_eq!(
-            summary(&history, &driver.events[range], window),
-            ["command  ·  1 exact  ·  1 held (oldest 7000 µs)  ·  1 missed  ·  1 pending"]
-        );
-        assert_eq!(
-            history.matched_inputs(17_000),
-            ["command  10 @ 10000 µs  ·  age 7000 µs"]
-        );
-    }
-}
-
 impl Controls {
     pub fn view(&self, ui: &mut Ui<'_, Desk>, choices: &[(String, String)]) {
         if self.timelines.len() < 2 && self.driver.is_none() {
@@ -338,5 +243,100 @@ impl Controls {
                     });
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::derived::{Domain, Run};
+    use crate::{
+        charts::{Definition, Frame, Input, Inputs, Plan, SignalId},
+        model::Snapshot,
+        plot::Window,
+    };
+    use std::sync::Arc;
+    use verlet_core::{ClockSource, Descriptor, Sample, ScalarType, Unit, Value, WatchEvent};
+
+    #[test]
+    fn preview_counts_only_visible_positions_and_keeps_pending_samples() {
+        let domain = Domain {
+            run: Run::Recording(1),
+            clock: ClockSource::Target,
+        };
+        let inputs: Inputs = ["command", "measured"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| {
+                (
+                    key.into(),
+                    Input {
+                        id: SignalId::Raw(i),
+                        run: domain.run,
+                        clock: domain.clock,
+                        descriptor: Descriptor::scalar(ScalarType::U64).with_unit(Unit::Count),
+                    },
+                )
+            })
+            .collect();
+        let mut controls = Controls {
+            timelines: inputs.keys().cloned().collect(),
+            ..Controls::default()
+        };
+        assert!(controls.sampling().is_err());
+        controls.driver = Some("measured".into());
+        assert!(controls.sampling().unwrap().unwrap().align.is_empty());
+        for age in ["", "0", "10.1s", "15.0001ms", "1ms+1"] {
+            controls
+                .modes
+                .insert("command".into(), Mode::Previous(age.into()));
+            assert!(controls.sampling().is_err(), "{age}");
+        }
+        controls
+            .modes
+            .insert("command".into(), Mode::Previous("15".into()));
+        let plan = Plan::compile(
+            &inputs,
+            vec![Definition {
+                key: "error".into(),
+                id: SignalId::Derived(0),
+                expression: "command - measured".into(),
+                sampling: controls.sampling().unwrap(),
+            }],
+        )
+        .unwrap();
+        let frame = |i| {
+            let times: &[u64] = if i == 0 {
+                &[0, 10, 30]
+            } else {
+                &[0, 10, 17, 26, 30, 40]
+            };
+            let events: Arc<[_]> = times
+                .iter()
+                .enumerate()
+                .map(|(j, t)| {
+                    WatchEvent::Sample(Sample {
+                        sequence: j as u64,
+                        time_us: t * 1000,
+                        value: Value::U64(*t),
+                    })
+                })
+                .collect();
+            Frame::Live(domain, Snapshot::new(events))
+        };
+        let batch = plan.preview_batch("error", frame).unwrap();
+        let (driver, range, history) = batch.preview(&plan.program, "measured").unwrap();
+        let window = Window {
+            start: 10_000,
+            span: 20_000,
+        };
+        assert_eq!(
+            summary(&history, &driver.events[range], window),
+            ["command  ·  1 exact  ·  1 held (oldest 7000 µs)  ·  1 missed  ·  1 pending"]
+        );
+        assert_eq!(
+            history.matched_inputs(17_000),
+            ["command  10 @ 10000 µs  ·  age 7000 µs"]
+        );
     }
 }

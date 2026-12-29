@@ -48,93 +48,12 @@ fn summary(w: &Workspace, draft: &Draft) -> String {
     }
     text
 }
-#[cfg(test)]
-mod tests {
-    use crate::{
-        Desk,
-        acquire::Status,
-        tests::{demo_desk, until},
-    };
-    use rxui::{Find, TestUi};
-    use web_time::{Duration, Instant};
-
-    fn refresh(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) {
-        ui.update(Desk::woken);
-    }
-
-    #[test]
-    #[ignore = "requires a GPU adapter and system fonts"]
-    fn native_controls_for_triggers() {
-        let mut desk = demo_desk();
-        until(&mut desk, |w| {
-            w.rows.iter().all(|r| r.live.latest().is_some())
-        });
-        let node = desk.tabs[0].work.rows[0].node;
-        let mut ui = crate::tests::rendered(desk, [1180., 780.]);
-
-        ui.frame();
-        assert!(ui.find_all(Find::key("trigger-strip")).is_empty());
-        ui.click(Find::key(format!("trace-1-{node}")));
-        ui.click(Find::key("trigger-trace"));
-        assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
-
-        // A blank level stays in the form with its reason.
-        ui.click(Find::key("arm-trigger"));
-        assert!(!ui.find_all(Find::key("trigger-error")).is_empty());
-        assert!(ui.read(|d| d.tabs[0].work.trigger.status().is_none()));
-        ui.click(Find::key("trigger-falling"));
-        ui.click(Find::key("trigger-rising"));
-        ui.click(Find::key("trigger-field-0"));
-        ui.write("10");
-        ui.click(Find::key("trigger-field-1"));
-        ui.write("0.5");
-        ui.click(Find::key("arm-trigger"));
-        assert!(ui.read(|d| matches!(d.tabs[0].work.trigger.status(), Some(Status::Armed))));
-        assert!(!ui.find_all(Find::key("stop-trigger")).is_empty());
-        assert!(ui.read(|d| !d.tabs[0].work.frozen));
-
-        let start = Instant::now();
-        while ui.read(|d| d.tabs[0].work.trigger.capture.is_none()) {
-            refresh(&mut ui);
-            assert!(start.elapsed() < Duration::from_secs(6), "trigger timeout");
-            std::thread::sleep(Duration::from_millis(4));
-        }
-        ui.frame();
-        assert!(ui.read(|d| d.tabs[0].work.frozen && d.tabs[0].work.charts.pinned.is_some()));
-        assert!(ui.find_all(Find::key("show-capture")).is_empty());
-
-        // The toolbar resumes live data. The strip keeps the capture.
-        ui.click(Find::key("freeze"));
-        refresh(&mut ui);
-        assert!(ui.read(|d| !d.tabs[0].work.frozen && d.tabs[0].work.span == 5_000_000));
-        ui.click(Find::key("show-capture"));
-        assert!(ui.read(|d| d.tabs[0].work.frozen && d.tabs[0].work.trigger.shown));
-
-        ui.click(Find::key("edit-trigger"));
-        assert_eq!(
-            ui.read(|d| d.tabs[0].work.trigger.draft.clone().unwrap().fields[0].clone()),
-            "10"
-        );
-        ui.click(Find::key("cancel-trigger"));
-        ui.click(Find::key("rearm-trigger"));
-        assert!(ui.read(|d| {
-            let w = &d.tabs[0].work;
-            !w.frozen && w.trigger.capture.is_none() && w.trigger.status().is_some()
-        }));
-        ui.click(Find::key("stop-trigger"));
-        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
-        ui.frame();
-        assert!(ui.find_all(Find::key("trigger-strip")).is_empty());
-    }
-}
-
 impl Board<'_> {
-    pub(super) fn trigger_strip(self, ui: &mut Ui<'_, Desk>) {
+    pub(super) fn trigger_strip(self, ui: &mut Ui<'_, Desk>, status: Option<&Status>) {
         let Self::Live(w) = self else {
             return;
         };
         let scope = &w.trigger;
-        let status = scope.status();
         if scope.draft.is_none()
             && status.is_none()
             && scope.capture.is_none()
@@ -285,5 +204,86 @@ impl Board<'_> {
                 .padding_x(12.)
                 .color(C::DANGER);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Desk,
+        acquire::Status,
+        tests::{demo_desk, until},
+    };
+    use rxui::{Find, TestUi};
+    use web_time::{Duration, Instant};
+
+    fn refresh(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) {
+        ui.update(Desk::woken);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter and system fonts"]
+    fn native_controls_for_triggers() {
+        let mut desk = demo_desk();
+        until(&mut desk, |w| {
+            w.rows.iter().all(|r| r.live.latest().is_some())
+        });
+        let node = desk.tabs[0].work.rows[0].node;
+        let mut ui = crate::tests::rendered(desk, [1180., 780.]);
+
+        ui.frame();
+        assert!(ui.find_all(Find::key("trigger-strip")).is_empty());
+        ui.click(Find::key(format!("trace-1-{node}")));
+        ui.click(Find::key("trigger-trace"));
+        assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
+
+        crate::tests::frame(&mut ui, "trigger", [1180, 780]);
+        // A blank level stays in the form with its reason.
+        ui.click(Find::key("arm-trigger"));
+        assert!(!ui.find_all(Find::key("trigger-error")).is_empty());
+        assert!(ui.read(|d| d.tabs[0].work.trigger.status().is_none()));
+        ui.click(Find::key("trigger-falling"));
+        ui.click(Find::key("trigger-rising"));
+        ui.click(Find::key("trigger-field-0"));
+        ui.write("10");
+        ui.click(Find::key("trigger-field-1"));
+        ui.write("0.5");
+        ui.click(Find::key("arm-trigger"));
+        assert!(ui.read(|d| matches!(d.tabs[0].work.trigger.status(), Some(Status::Armed))));
+        assert!(!ui.find_all(Find::key("stop-trigger")).is_empty());
+        assert!(ui.read(|d| !d.tabs[0].work.frozen));
+
+        let start = Instant::now();
+        while ui.read(|d| d.tabs[0].work.trigger.capture.is_none()) {
+            refresh(&mut ui);
+            assert!(start.elapsed() < Duration::from_secs(6), "trigger timeout");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        ui.frame();
+        assert!(ui.read(|d| d.tabs[0].work.frozen && d.tabs[0].work.charts.pinned.is_some()));
+        assert!(ui.find_all(Find::key("show-capture")).is_empty());
+
+        // The toolbar resumes live data. The strip keeps the capture.
+        ui.click(Find::key("freeze"));
+        refresh(&mut ui);
+        assert!(ui.read(|d| !d.tabs[0].work.frozen && d.tabs[0].work.span == 5_000_000));
+        ui.click(Find::key("show-capture"));
+        assert!(ui.read(|d| d.tabs[0].work.frozen && d.tabs[0].work.trigger.shown));
+
+        ui.click(Find::key("edit-trigger"));
+        assert_eq!(
+            ui.read(|d| d.tabs[0].work.trigger.draft.clone().unwrap().fields[0].clone()),
+            "10"
+        );
+        ui.click(Find::key("cancel-trigger"));
+        ui.click(Find::key("rearm-trigger"));
+        assert!(ui.read(|d| {
+            let w = &d.tabs[0].work;
+            !w.frozen && w.trigger.capture.is_none() && w.trigger.status().is_some()
+        }));
+        ui.click(Find::key("stop-trigger"));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+        ui.frame();
+        assert!(ui.find_all(Find::key("trigger-strip")).is_empty());
     }
 }

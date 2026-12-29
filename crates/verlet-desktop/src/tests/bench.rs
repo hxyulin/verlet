@@ -707,7 +707,7 @@ fn native_file_drop_routes_to_the_open_screen() {
         finish(ui);
         ui.settle();
     };
-    send(&mut ui, Hovered(capture.clone()));
+    send(&mut ui, Hovered);
     assert!(ui.has(Find::key("file-drop-hint")));
     send(&mut ui, Cancelled);
     assert!(!ui.has(Find::key("file-drop-hint")));
@@ -718,7 +718,7 @@ fn native_file_drop_routes_to_the_open_screen() {
     update(&mut ui, |d| {
         d.setup = Some(Setup::for_connection(ConnectionPage::Swd))
     });
-    send(&mut ui, Hovered(elf.clone()));
+    send(&mut ui, Hovered);
     assert!(ui.has(Find::key("file-drop-hint")));
     send(&mut ui, Dropped(elf.clone()));
     assert!(!ui.has(Find::key("file-drop-hint")));

@@ -111,6 +111,28 @@ pub(crate) fn frame(
 }
 
 #[test]
+fn the_close_key_closes_a_tab_and_never_the_window() {
+    let mut ui = TestUi::new(demo_desk(), [1280., 820.]);
+    ui.update(|_, cx| Desk::guard_close(cx));
+    let close = rxui::Key::Char('w').with_command();
+    ui.key(rxui::Key::Char(',').with_command());
+    assert!(ui.read(|d| d.dashboard.open));
+    ui.key(close);
+    assert!(!ui.has_quit());
+    assert!(ui.read(|d| d.dashboard.open && d.tabs.len() == 1));
+    ui.key(rxui::Key::Escape);
+    ui.click(rxui::Find::key("open-menu"));
+    ui.key(close);
+    assert!(!ui.has_quit() && ui.read(|d| d.tabs.len() == 1));
+    ui.key(rxui::Key::Escape);
+    // Without a dialog it closes the tab. Home has none, so the key does nothing there.
+    ui.key(close);
+    assert!(ui.read(|d| d.tabs.is_empty()));
+    ui.key(close);
+    assert!(!ui.has_quit());
+}
+
+#[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
     let mut desk = demo_desk();
@@ -359,8 +381,13 @@ fn native_controls_and_charts() {
     ui.picture(1.);
     std::thread::sleep(Duration::from_millis(60));
     ui.click(Find::key("stop-record"));
-    finish(&mut ui);
-    assert!(ui.read(|d| d.media.saved.is_some()));
+    // The recorder thread finishes on its own time. A timer asks for its result.
+    let start = Instant::now();
+    while ui.read(|d| d.media.saved.is_none()) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+        ui.advance(Duration::from_millis(100));
+    }
     ui.update(|desk, cx| {
         cx.notify();
         desk.open_path(path, cx)

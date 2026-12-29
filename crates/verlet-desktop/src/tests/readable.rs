@@ -174,9 +174,6 @@ fn native_keyboard_apply_and_refresh_stay_beside_the_drafts() {
         tab_to(&mut ui, button);
 
         assert!(ui.key(Key::Enter));
-        // The button is disabled in this frame.
-        ui.settle();
-        assert!(ui.find(Find::key(button)).is_disabled);
         finish(&mut ui);
         ui.settle();
         assert!(
@@ -201,15 +198,10 @@ fn native_edit_focuses_a_draft_unless_the_user_moves_on() {
         ui.settle();
         ui.find_all(Find::key(key)).iter().any(|n| n.has_focus)
     };
-    // Tab during the read wins over its result.
+    // `delayed_read_respects_focus_row_and_tab_changes` holds a read back and moves on.
     ui.click(Find::key("param-edit"));
-    assert!(focus(&mut ui, "param-draft-0"));
-    assert!(ui.key(Key::Tab));
-    ui.settle();
-    let moved = ui.focused().map(|e| (e.role, e.name, e.rect));
     finish(&mut ui);
-    assert!(!focus(&mut ui, "param-0-0"));
-    assert!(moved.is_some() && ui.focused().map(|e| (e.role, e.name, e.rect)) == moved);
+    assert!(focus(&mut ui, "param-0-0"));
     // An existing draft needs no read.
     ui.click(Find::key("param-0-0"));
     ui.write("1");

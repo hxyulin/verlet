@@ -1191,6 +1191,9 @@ fn delayed_read_respects_focus_row_and_tab_changes() {
         panel(&mut ui, Panel::Tuning);
         ui.click(Find::key("tune-0"));
         assert!(ui.read(|d| d.tabs[0].parameters.rows[0].busy()));
+        for button in ["param-apply", "param-refresh"] {
+            assert!(ui.find(Find::key(button)).is_disabled, "{button}");
+        }
         match action {
             "search" => ui.click(Find::key("tuning-search")),
             "row" => ui.click(Find::key("tune-1")),

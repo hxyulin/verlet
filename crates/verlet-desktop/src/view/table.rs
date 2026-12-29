@@ -333,6 +333,7 @@ impl Desk {
             })
         };
         let accept = valid.clone();
+        let ready = valid.clone();
         let pos = t.work.rows.iter().position(|r| r.node == i).unwrap();
         let text = ui.keep((id, i), || Value::new(String::new()));
         text.set(
@@ -364,6 +365,13 @@ impl Desk {
                     cx.notify();
                 }
             })
+            // Enter that confirms an input method's text never writes.
+            .on_submit(move |d, cx| {
+                if ready(d) {
+                    d.submit_cell(i, false, cx);
+                    cx.notify();
+                }
+            })
             .on_key_capture(move |d, e, cx| {
                 if !valid(d) {
                     return;
@@ -390,7 +398,6 @@ impl Desk {
                         };
                         cx.focus(&t.sheet.focus[n]);
                     }
-                    Key::Enter if !e.is_repeat => d.submit_cell(i, false, cx),
                     _ => return,
                 }
                 cx.prevent_default();
@@ -481,6 +488,11 @@ mod tests {
         let mut repeat = rxui::KeyEvent::from(Key::Enter);
         repeat.is_repeat = true;
         ui.key(repeat);
+        ui.compose("9");
+        ui.key(Key::Enter);
+        finish(&mut ui);
+        assert_eq!(ui.read(gain), Value::F32(0.5));
+        ui.compose("");
         assert!(ui.read(|d| d.tabs[0].sheet.pending.is_none()));
         key(&mut ui, Key::Enter);
         finish(&mut ui);

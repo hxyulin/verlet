@@ -79,12 +79,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             desk.inspect_wake = Some(desk.pump.worker_wake(move || {
                 let _ = wake.send(());
             }));
-            cx.on_close_request(|d, _, cx| {
-                if matches!(d.prepare_close(), shell::CloseResponse::KeepOpen) {
-                    cx.prevent_default();
-                    cx.notify();
-                }
-            });
+            Desk::guard_close(cx);
             #[cfg(any(target_os = "macos", windows))]
             cx.set_menus(desk.commands.menus());
             desk.schedule_layout_save(cx);

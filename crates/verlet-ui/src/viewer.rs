@@ -579,7 +579,7 @@ impl Viewer {
         line(ui).height(36.).gap(7.).show(|ui| {
             heading(ui, group.unit.clone()).font_size(17.);
             small(ui, format!("{clock} clock"));
-            chart::legend(ui, |ui| {
+            chart::legend(ui, false, |ui| {
                 for (trace, probe) in group.traces.iter().zip(probes) {
                     let color = probe.ink;
                     line(ui).gap(5.).height(24.).show(|ui| {

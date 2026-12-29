@@ -40,8 +40,17 @@ pub fn header<V: 'static>(
         line(ui).gap(4.).height(36.).show(actions);
     });
 }
-pub fn legend<V: 'static>(ui: &mut Ui<'_, V>, items: impl FnOnce(&mut Ui<'_, V>)) {
+/// A `lone` name takes the free width and shortens. Several names scroll.
+pub fn legend<V: 'static>(ui: &mut Ui<'_, V>, lone: bool, items: impl FnOnce(&mut Ui<'_, V>)) {
     crate::style::rule(ui);
+    if lone {
+        line(ui)
+            .min_width(LEGEND)
+            .fill_width()
+            .height(28.)
+            .show(items);
+        return;
+    }
     ui.scroll()
         .axes(rxui::ScrollAxes::Horizontal)
         .min_width(LEGEND)

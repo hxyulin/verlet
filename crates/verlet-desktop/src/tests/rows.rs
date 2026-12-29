@@ -201,7 +201,7 @@ fn native_drag_scrolls_to_an_offscreen_chart_and_escape_cancels() {
     let stack = bounds(&mut ui, "chart-stack");
     let bottom = stack[1] + stack[3];
     let chart = format!("chart-{last}");
-    assert!(bounds(&mut ui, &chart)[1] > bottom);
+    assert!(!ui.has(Find::key(chart.as_str())));
     ui.window().pointer_moved(from);
     ui.settle();
     ui.window().pointer_pressed(rxui::PointerButton::Primary);
@@ -213,9 +213,11 @@ fn native_drag_scrolls_to_an_offscreen_chart_and_escape_cancels() {
     for _ in 1..=120 {
         ui.advance(Duration::from_millis(16));
         ui.settle();
-        let plot = bounds(&mut ui, &chart);
-        if plot[1] + plot[3] <= bottom {
-            break;
+        if ui.has(Find::key(chart.as_str())) {
+            let plot = bounds(&mut ui, &chart);
+            if plot[1] + plot[3] <= bottom {
+                break;
+            }
         }
     }
     let to = at(bounds(&mut ui, &chart), 0.5, 0.5);

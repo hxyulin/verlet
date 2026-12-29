@@ -785,6 +785,16 @@ impl Desk {
         }
     }
 
+    /// Asks before the window closes or the application quits.
+    fn guard_close(cx: &mut Cx<'_, Self>) {
+        cx.on_close_request(|d, _, cx| {
+            if matches!(d.prepare_close(), shell::CloseResponse::KeepOpen) {
+                cx.prevent_default();
+                cx.notify();
+            }
+        });
+    }
+
     fn prepare_close(&mut self) -> shell::CloseResponse {
         self.remember_layout();
         if self.media.job.is_some() {

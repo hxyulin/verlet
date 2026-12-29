@@ -588,7 +588,8 @@ impl<'a> Board<'a> {
                         if tag {
                             clock_tag(ui, clock);
                         }
-                        chart::legend(ui, |ui| {
+                        let lone = c.traces.len() == 1;
+                        chart::legend(ui, lone, |ui| {
                             for t in &c.traces {
                                 let signal = t.signal;
                                 if let Some((driver, reason)) = board.charts().missing(signal) {
@@ -632,7 +633,7 @@ impl<'a> Board<'a> {
                                         let button = verlet_ui::drag::legend(
                                             style::name_button(ui, name.to_owned())
                                                 .key(format!("trace-{}-{signal}", id.0))
-                                                .max_width(196.)
+                                                .max_width(if lone { f32::MAX } else { 196. })
                                                 .color(if shown {
                                                     C::TEXT
                                                 } else {

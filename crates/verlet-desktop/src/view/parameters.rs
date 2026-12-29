@@ -460,13 +460,18 @@ impl Tab {
         let blocked = !self.connected || r.busy();
         let place = self.parameters.draft_focus.clone();
         let view = self.work.charts.document.view_id;
-        ui.column()
+        let card = ui
+            .column()
             .key("param-card")
             .accessibility_role(Role::Group)
-            .accessibility_label(format!("Tuning {}", info.id))
-            .reference(&self.parameters.focus)
-            .focusable(true)
-            .fill_width()
+            .accessibility_label(format!("Tuning {}", info.id));
+        // The fields take the focus once they exist, so the next Tab reaches a draft.
+        let card = if r.draft.is_empty() {
+            card.reference(&self.parameters.focus).focusable(true)
+        } else {
+            card
+        };
+        card.fill_width()
             .max_height(height)
             .background(C::RAISED)
             .on_focus(move |app, focused, _| {
@@ -563,7 +568,18 @@ impl Tab {
                             .key(format!("param-draft-{index}"))
                             .accessibility_label(format!("Reading {}", info.id));
                         } else if !r.draft.is_empty() {
-                            self.parameter_fields(ui, index, scalar, editable, blocked);
+                            ui.column()
+                                .key("param-fields")
+                                .accessibility_role(Role::Group)
+                                .accessibility_label("Values")
+                                .reference(&self.parameters.focus)
+                                .focusable(true)
+                                .tab_stop(false)
+                                .fill_width()
+                                .gap(8.)
+                                .show(|ui| {
+                                    self.parameter_fields(ui, index, scalar, editable, blocked);
+                                });
                         }
                         for (i, field) in info.fields.iter().take(r.draft.len()).enumerate() {
                             let name = field.field.as_deref().unwrap_or("The value");

@@ -645,7 +645,7 @@ impl Board {
                     if tag {
                         clock_tag(ui, clock);
                     }
-                    chart::legend(ui, |ui| {
+                    chart::legend(ui, false, |ui| {
                         for (t, name, shown, color, detail, note) in entries {
                             let signal = t.signal;
                             line(ui).gap(2.).height(24.).show(|ui| {

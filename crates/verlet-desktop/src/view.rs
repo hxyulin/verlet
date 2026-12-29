@@ -368,6 +368,12 @@ impl Desk {
         } else {
             rxui::Color::rgb(0, 0, 0).with_alpha(0.786)
         })
+        // Commands do not reach a dialog. RXUI would close the window for the key of Close tab.
+        .on_key(|_, e, cx| {
+            if e.key == rxui::Key::Char('w') && e.modifiers.command() {
+                cx.prevent_default();
+            }
+        })
         .on_close_request(|d, cx| {
             cx.prevent_default();
             d.cancel_dialog(cx);

@@ -26,6 +26,7 @@ mod status;
 mod summary;
 mod symbols;
 mod terminal;
+mod transfer;
 mod usage;
 mod window;
 
@@ -328,6 +329,12 @@ enum Command {
     Record(capture::Record),
     /// Capture task scheduling events from a serial session to MCAP
     Trace(capture::Trace),
+    /// Copy firmware to a probe host and recordings back over SSH
+    #[command(subcommand)]
+    Remote(transfer::Remote),
+    /// The probe host's side of `verlet remote`
+    #[command(subcommand, hide = true)]
+    RemoteHost(transfer::Host),
     /// Show shared sessions and whether their recordings advance
     Status(status::Status),
     /// List, inspect or stop MCAP writers on a shared session
@@ -690,6 +697,24 @@ fn dispatch(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
     #[cfg(any(feature = "mock", test))]
     if cli.mock && cli.mock_profile.is_some() {
         return Err(CliError::Arguments("choose --mock or --mock-profile"));
+    }
+    if let Command::Remote(_) | Command::RemoteHost(_) = &cli.command {
+        #[cfg(any(feature = "mock", test))]
+        if cli.mocked() {
+            return Err(CliError::Arguments(transfer::OPTIONS));
+        }
+        if !cli.hardware.is_empty()
+            || cli.target.is_some()
+            || cli.serial.is_some()
+            || cli.baud.is_some()
+        {
+            return Err(CliError::Arguments(transfer::OPTIONS));
+        }
+        return match &cli.command {
+            Command::Remote(args) => args.run(out),
+            Command::RemoteHost(args) => args.run(out),
+            _ => unreachable!("checked above"),
+        };
     }
     if let Command::Console(args) = &cli.command {
         return console::serial(cli, args, out);
@@ -1266,6 +1291,8 @@ fn run_live(
         | Command::Journal { .. }
         | Command::Recordings(_)
         | Command::Status(_)
+        | Command::Remote(_)
+        | Command::RemoteHost(_)
         | Command::Can(_)
         | Command::Trace(_)
         | Command::Serve(_)

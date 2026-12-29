@@ -711,6 +711,8 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Detach { .. }
         | Command::Recordings(_)
         | Command::Status(_)
+        | Command::Remote(_)
+        | Command::RemoteHost(_)
         | Command::Invoke { .. }
         | Command::Journal { .. }
         | Command::Diagnostics { .. }

@@ -78,14 +78,7 @@ impl Status {
     }
 
     fn query(&self, client: &Client) -> Result<Overview, CliError> {
-        let mut all = client.overview().map_err(|e| match e.code() {
-            "unsupported_request" => CliError::Edit(
-                "unsupported_request",
-                "the running service predates this command. Use 'verlet recordings --session ID'"
-                    .into(),
-            ),
-            _ => e.into(),
-        })?;
+        let mut all = overview(client)?;
         if let Some(id) = self.session {
             all.sessions.retain(|s| s.id == id);
             all.recordings.retain(|r| r.session == id);
@@ -129,10 +122,7 @@ impl Status {
     }
 
     fn print(&self, all: &Overview, out: &mut impl Write) -> Result<(), CliError> {
-        let state = |r: &RecordingStatus| {
-            let session = all.sessions.iter().find(|s| s.id == r.session);
-            session.map_or_else(|| "ended".into(), |s| s.state.to_string())
-        };
+        let state = |r: &RecordingStatus| session_state(all, r);
         if self.json {
             let recordings: Vec<_> = all
                 .recordings
@@ -170,7 +160,32 @@ impl Status {
     }
 }
 
-fn unknown(job: Uuid) -> CliError {
+/// One recording and the state of its session.
+pub(super) fn find(client: &Client, job: Uuid) -> Result<(RecordingStatus, Json), CliError> {
+    let all = overview(client)?;
+    let recording = all.recordings.iter().find(|r| r.job.id == job);
+    let recording = recording.ok_or_else(|| unknown(job))?;
+    let row = recording_json(recording, &session_state(&all, recording));
+    Ok((recording.clone(), row))
+}
+
+fn session_state(all: &Overview, r: &RecordingStatus) -> String {
+    let session = all.sessions.iter().find(|s| s.id == r.session);
+    session.map_or_else(|| "ended".into(), |s| s.state.to_string())
+}
+
+fn overview(client: &Client) -> Result<Overview, CliError> {
+    client.overview().map_err(|e| match e.code() {
+        "unsupported_request" => CliError::Edit(
+            "unsupported_request",
+            "the running service predates this command. Use 'verlet recordings --session ID'"
+                .into(),
+        ),
+        _ => e.into(),
+    })
+}
+
+pub(super) fn unknown(job: Uuid) -> CliError {
     CliError::Edit(
         "unknown_recording",
         format!(

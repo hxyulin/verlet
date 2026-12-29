@@ -87,6 +87,7 @@ impl Conn {
                         size: r.end - r.start,
                     })
                     .collect(),
+                probe: b.probe().map(ToString::to_string),
                 ending_actions: ACTIONS
                     .into_iter()
                     .filter(|&action| b.ends_session(action))

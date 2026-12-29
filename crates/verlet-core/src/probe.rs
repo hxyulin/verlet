@@ -895,6 +895,7 @@ impl ProbeLayout {
         }
         Arc::make_mut(self.owner.session.probe.as_mut().expect("probe layout")).connection =
             Some(diagnostics::ConnectionStats {
+                selector: selector.clone(),
                 backend,
                 mode,
                 requested,

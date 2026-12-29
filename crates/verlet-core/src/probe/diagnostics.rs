@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 use web_time::{Duration, Instant};
 
-use super::{AttachMode, ProbeDiagnostics, ProbeDriver, ReadStats, SampleStats, SwdSpeed};
+use super::{
+    AttachMode, ProbeDiagnostics, ProbeDriver, ProbeSelector, ReadStats, SampleStats, SwdSpeed,
+};
 use crate::{CapabilityId, Session};
 
 impl ProbeDriver {
@@ -114,6 +116,7 @@ impl Reads {
 
 #[derive(Clone, Debug)]
 pub(super) struct ConnectionStats {
+    pub selector: ProbeSelector,
     pub backend: String,
     pub mode: AttachMode,
     pub requested: SwdSpeed,

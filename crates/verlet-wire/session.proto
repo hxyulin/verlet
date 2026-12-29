@@ -453,6 +453,9 @@ message BoardInfo {
   // The chip's readable flash, to compare a debug image with. Absent from a
   // daemon that predates it.
   repeated FlashSector flash = 5;
+  // The selector of the probe that the session holds. Absent for a mock and
+  // from a daemon that predates it.
+  optional string probe = 6;
 }
 
 // 1 to 65536 bytes inside one RAM or flash region.

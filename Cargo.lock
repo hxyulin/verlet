@@ -5421,6 +5421,7 @@ dependencies = [
  "rmcp",
  "serde_json",
  "serialport",
+ "sha2",
  "strsim",
  "tempfile",
  "tokio",

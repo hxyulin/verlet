@@ -176,6 +176,12 @@ impl LiveBoard {
         self.simulated
     }
 
+    /// The probe that this session holds. A mock session has none.
+    pub fn probe(&self) -> Option<&ProbeSelector> {
+        let probe = self.session.probe.as_ref()?;
+        Some(&probe.connection.as_ref()?.selector)
+    }
+
     /// Whether the session has closed.
     pub fn ended(&self) -> bool {
         self.session.shared.check_open().is_err()

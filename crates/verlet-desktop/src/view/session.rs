@@ -1505,7 +1505,7 @@ mod tests {
                     action: WatchAction::Stop(node),
                     affected: vec!["derived".into()],
                 });
-                cx.notify();
+                deliver_worker(d, cx);
             });
             assert!(ui.has(Find::key("watch-warning")));
             ui.click(Find::key(key));
@@ -1541,11 +1541,25 @@ mod tests {
             assert!(ui.find(Find::key("disconnect")).is_disabled);
             ui.key(Key::Escape);
         }
+        let count = |ui: &TestUi<Desk, rxui::render::engine::Engine>| {
+            ui.find(Find::key("stop-record"))
+                .description
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let before = count(&ui);
+        ui.read(|d| d.media.job.as_ref().unwrap().wait_for_samples(before + 1));
         ui.advance(web_time::Duration::from_secs(1));
+        assert!(count(&ui) > before);
         ui.click(Find::key("stop-record"));
+        assert_eq!(ui.find(Find::key("stop-record")).text, "Saving…");
         let mut job = ui.update(|d, cx| {
-            cx.notify();
-            d.media.job.take().unwrap()
+            let job = d.media.job.take().unwrap();
+            deliver_worker(d, cx);
+            job
         });
         job.join().unwrap();
         assert!(!ui.find(Find::key("close")).is_disabled);
@@ -1571,6 +1585,107 @@ mod tests {
         assert!(!ui.has(Find::key("record")));
         ui.click(Find::key("close"));
         assert_eq!(ui.read(|d| d.tabs.len()), 1);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn samples_in_a_background_tab_leave_the_session_bar_intact() {
+        let mut desk = demo_desk();
+        crate::tests::until(&mut desk, |w| {
+            w.rows.iter().all(|r| !r.live.events.is_empty())
+        });
+        desk.home = true;
+        let entity = rxui::Entity::new(desk);
+        let mut ui = TestUi::of(&entity, [960., 660.]);
+        ui.settle();
+        assert!(ui.has(Find::key("session-bar")));
+        assert!(ui.has(Find::key("live-0")));
+        let start = web_time::Instant::now();
+        while !entity.read(|d| d.pump.pending()) {
+            assert!(
+                start.elapsed() < web_time::Duration::from_secs(3),
+                "reader timeout"
+            );
+            std::thread::sleep(web_time::Duration::from_millis(2));
+        }
+        entity.update(Desk::woken);
+        assert_eq!(ui.frame().parts, 0);
+        assert_eq!(entity.read(|d| d.readings.get()), 1);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    // A worker has published its result. Deliver exactly one queued wake.
+    fn deliver_worker(d: &mut Desk, cx: &mut Cx<'_, Desk>) {
+        let wake = d.pump.worker_wake(|| {});
+        wake();
+        d.woken(cx);
+    }
+
+    #[test]
+    fn worker_results_update_errors_permissions_and_session_state_immediately() {
+        let mut ui = TestUi::new(demo_desk(), [960., 660.]);
+        ui.update(|d, cx| {
+            d.departures
+                .lock()
+                .unwrap()
+                .push((d.tabs[0].work.id, "failed to disconnect".into()));
+            deliver_worker(d, cx);
+        });
+        assert_eq!(ui.find(Find::key("error")).text, "failed to disconnect");
+        ui.update(|d, cx| {
+            d.active().error = None;
+            d.active().connected = false;
+            d.active().stopped = false;
+            deliver_worker(d, cx);
+        });
+        assert!(!ui.has(Find::key("error")));
+        assert!(!ui.has(Find::key("record")));
+        assert_eq!(ui.find(Find::key("session-state")).text, "Link lost");
+        ui.click(Find::key("board-menu"));
+        assert!(ui.find(Find::key("disconnect")).is_disabled);
+        ui.key(Key::Escape);
+        ui.update(|d, cx| {
+            d.active().connected = true;
+            deliver_worker(d, cx);
+        });
+        assert_eq!(ui.find(Find::key("session-state")).text, "Live");
+        assert!(ui.has(Find::key("record")));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn a_gap_then_terminal_readers_update_the_strip_without_another_event() {
+        let mut ui = TestUi::new(demo_desk(), [960., 660.]);
+        let deliver = |ui: &mut TestUi<Desk>| {
+            let start = web_time::Instant::now();
+            while !ui.read(|d| d.pump.pending()) {
+                assert!(
+                    start.elapsed() < web_time::Duration::from_secs(3),
+                    "reader timeout"
+                );
+                std::thread::sleep(web_time::Duration::from_millis(2));
+            }
+            ui.update(Desk::woken);
+        };
+        ui.read(|d| {
+            d.tabs[0].work.rows[0]
+                .buffer()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .missing = 17
+        });
+        deliver(&mut ui);
+        assert!(ui.has("17 missed"));
+        ui.read(|d| {
+            for row in &d.tabs[0].work.rows {
+                row.buffer().unwrap().lock().unwrap().end =
+                    Some(Err(verlet_core::Error::InvalidMetadata("reader failed")));
+            }
+        });
+        deliver(&mut ui);
+        assert!(ui.has("2 failed"));
+        assert!(ui.find(Find::key("record")).is_disabled);
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }

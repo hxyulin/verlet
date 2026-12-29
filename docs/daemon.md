@@ -132,6 +132,23 @@ Bound each client queue. Keep control replies and cancellation independent
 of stream backpressure. Measure scheduler jitter and gaps before increasing
 buffer sizes.
 
+### Check the previous daemon
+
+Run `verlet doctor --json` after a connection closes.
+When available, `previous_daemon` gives the last instance UUID, build version,
+last request name and exit reason.
+Compare the UUID with the prefix of the lost session ID.
+The last request may belong to another client.
+It does not establish what caused the exit.
+
+The daemon records `idle` when the idle timer expires.
+It records `requested` when it receives a shutdown request.
+An abrupt exit leaves `unknown`.
+The daemon keeps only the current and previous records beside the local
+inspection registry.
+It omits request arguments.
+A missing or unwritable log does not prevent the daemon from running.
+
 ## Protocol and transport
 
 - **Local transport.** A Unix socket named `daemon` in `/tmp/verlet-<uid>`,

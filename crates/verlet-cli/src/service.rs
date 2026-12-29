@@ -491,6 +491,15 @@ pub(super) fn doctor(json: bool, out: &mut impl Write) -> Result<(), CliError> {
             }
         }
     };
+    let previous = Endpoint::from_env().previous_daemon();
+    if let Some(old) = &previous {
+        report["previous_daemon"] = json!({
+            "instance": old.instance.to_string(),
+            "version": old.version,
+            "last_operation": old.last_operation,
+            "exit_reason": old.exit_reason,
+        });
+    }
     report["version"] = json!(env!("CARGO_PKG_VERSION"));
     report["driver"] = driver_json(&driver);
     report["embedded_viewer"] = json!(viewer);
@@ -515,6 +524,13 @@ pub(super) fn doctor(json: bool, out: &mut impl Write) -> Result<(), CliError> {
             "requires --assets"
         }
     )?;
+    if let Some(old) = previous {
+        writeln!(
+            out,
+            "Previous daemon {} · version {} · last operation {} · exit {}",
+            old.instance, old.version, old.last_operation, old.exit_reason
+        )?;
+    }
     for key in ["daemon_error", "desktop_error"] {
         if let Some(e) = report[key].as_str() {
             writeln!(out, "{key}  {e}")?;

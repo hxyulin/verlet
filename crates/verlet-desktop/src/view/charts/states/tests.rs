@@ -8,7 +8,7 @@ use crate::{
     plot,
     tests::{demo_desk, key, until},
 };
-use rxui::{TestUi, drawing::GraphicsContext};
+use rxui::{Find, TestUi};
 use verlet_core::{GapReason, Sample, Value, WatchEvent, WatchOptions};
 use verlet_recording::{Capture, Request};
 
@@ -204,28 +204,29 @@ fn replay_finds_changes_beyond_the_window_and_keeps_gaps_separate() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_states_can_start_watching_without_the_browser() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let desk = demo_desk();
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    assert!(ui.click("page-states").unwrap());
+    let mut ui = TestUi::new(desk, size.map(|v| v as f32));
+    ui.update(|_, cx| {
+        cx.set_themes(crate::view::themes());
+        cx.set_theme_mode(rxui::ThemeMode::Dark);
+    });
+    ui.click(Find::key("page-states"));
     crate::tests::frame(&mut ui, "state-picker", size);
     let count = ui.read(|d| d.tabs[0].work.rows.len());
-    assert!(ui.click("watch-state-0").unwrap());
+    ui.click(Find::key("watch-state-0"));
     assert!(ui.read(|d| d.tabs[0].work.rows.len() == count + 1));
-    assert!(ui.element("state-rows").unwrap().is_some());
-    assert!(ui.click("add-state").unwrap());
-    assert!(ui.semantics("watch-state-0").unwrap().unwrap().disabled);
-    assert!(ui.click("watch-state-1").unwrap());
+    assert!(!ui.find_all(Find::key("state-rows")).is_empty());
+    ui.click(Find::key("add-state"));
+    assert!(ui.find(Find::key("watch-state-0")).is_disabled);
+    ui.click(Find::key("watch-state-1"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert!(ui.read(|d| d.tabs[0].work.rows.len() == count + 2));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_states() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     let mode = watch(&mut desk, "drive.status.mode");
     let enabled = watch(&mut desk, "drive.status.enabled");
@@ -240,92 +241,77 @@ fn native_controls_for_states() {
     for row in &mut w.rows {
         row.live = history.clone();
     }
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    assert!(ui.click("page-states").unwrap());
+    let mut ui = TestUi::new(desk, [1180., 780.]);
+    ui.update(|_, cx| {
+        cx.set_themes(crate::view::themes());
+        cx.set_theme_mode(rxui::ThemeMode::Dark);
+    });
+    ui.click(Find::key("page-states"));
     assert!(ui.read(|d| d.tabs[0].work.charts.page == charts::Page::States));
-    ui.render().unwrap();
-    assert!(ui.element("chart-stack").unwrap().is_none());
+    ui.frame();
+    assert!(ui.find_all(Find::key("chart-stack")).is_empty());
     let pinned = |ui: &mut TestUi<Desk>| ui.read(|d| d.board().unwrap().charts().pinned);
 
     // The first step freezes live data and pans back to a known boundary.
-    assert!(ui.click("previous-change").unwrap());
+    ui.click(Find::key("previous-change"));
     assert_eq!(pinned(&mut ui), Some((TARGET, 8_500_000)));
     assert!(ui.read(|d| d.tabs[0].work.frozen));
     for at in [7_500_000, 5_000_000, 4_500_000, 3_500_000, 1_000_000] {
-        assert!(ui.click("previous-change").unwrap());
+        ui.click(Find::key("previous-change"));
         assert_eq!(pinned(&mut ui), Some((TARGET, at)));
     }
-    ui.render().unwrap();
-    assert!(ui.element("mark-1000000").unwrap().is_some());
-    assert!(ui.click("next-change").unwrap());
+    ui.frame();
+    assert!(!ui.find_all(Find::key("mark-1000000")).is_empty());
+    ui.click(Find::key("next-change"));
     assert_eq!(pinned(&mut ui), Some((TARGET, 3_500_000)));
-    assert!(ui.element("state-gaps").unwrap().is_some());
+    assert!(!ui.find_all(Find::key("state-gaps")).is_empty());
 
     // A click selects the time under the pointer. Arrows leave from there.
-    let b = ui
-        .element(format!("state-ribbon-{mode}"))
-        .unwrap()
-        .unwrap()
-        .bounds;
-    let position = [b.x + b.width * 0.7, b.y + b.height / 2.];
-    let (button, modifiers) = (rxui::PointerButton::Primary, Default::default());
-    for event in [
-        rxui::PointerEvent::Down {
-            position,
-            button,
-            modifiers,
-        },
-        rxui::PointerEvent::Up {
-            position,
-            button,
-            modifiers,
-        },
-    ] {
-        ui.pointer(event).unwrap();
-    }
+    let [x, y, w, h] = ui.find(Find::key(format!("state-ribbon-{mode}"))).rect;
+    ui.click_at([x + w * 0.7, y + h / 2.]);
     let (_, at) = pinned(&mut ui).unwrap();
     assert!(at > 3_500_000 && at < 6_000_000);
-    key(&mut ui, rxui::KeyboardKey::ArrowLeft);
+    key(&mut ui, rxui::Key::Left);
     let (_, change) = pinned(&mut ui).unwrap();
     assert_eq!(change, if at > 4_500_000 { 4_500_000 } else { 3_500_000 });
 
     // The charts show the same instant until the tab follows live data.
-    assert!(ui.click("page-charts").unwrap());
-    ui.render().unwrap();
-    assert!(ui.element("chart-stack").unwrap().is_some());
+    ui.click(Find::key("page-charts"));
+    ui.frame();
+    assert!(!ui.find_all(Find::key("chart-stack")).is_empty());
     assert_eq!(pinned(&mut ui), Some((TARGET, change)));
-    assert!(ui.click("measure").unwrap());
+    ui.click(Find::key("measure"));
     assert_eq!(pinned(&mut ui), None);
-    assert!(ui.click("measure").unwrap());
-    assert!(ui.click("page-states").unwrap());
-    assert!(ui.click("freeze").unwrap());
+    ui.click(Find::key("measure"));
+    ui.click(Find::key("page-states"));
+    ui.click(Find::key("freeze"));
     assert!(ui.read(|d| !d.tabs[0].work.frozen));
-    ui.resize([960, 660]);
-    ui.parts().1.set_theme(crate::view::themes().light).unwrap();
-    ui.render().unwrap();
-    assert!(ui.element("next-change").unwrap().is_some());
+    ui.resize([960., 660.]);
+    ui.update(|_, cx| {
+        cx.set_themes(crate::view::themes());
+        cx.set_theme_mode(rxui::ThemeMode::Light);
+    });
+    ui.frame();
+    assert!(!ui.find_all(Find::key("next-change")).is_empty());
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("status.mcap");
     status_file(&path, 6_000_000);
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            d.media.files.push(Playback::open(&path).unwrap());
-            d.media.selected = Some(0);
-            d.playback().span = 400_000;
-        })
+    ui.update(|d, cx| {
+        d.media.files.push(Playback::open(&path).unwrap());
+        d.media.selected = Some(0);
+        d.playback().span = 400_000;
+        cx.notify();
     });
-    assert!(ui.click("page-states").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("next-change").unwrap());
+    ui.click(Find::key("page-states"));
+    ui.frame();
+    ui.click(Find::key("next-change"));
     assert_eq!(pinned(&mut ui), Some((TARGET, 500_000)));
     assert!(ui.read(|d| d.media.files[0].position(Instant::now()) > 0));
-    ui.render().unwrap();
-    assert!(ui.click("mark-500000").unwrap());
-    assert!(ui.click("play").unwrap());
+    ui.frame();
+    ui.click(Find::key("mark-500000"));
+    ui.click(Find::key("play"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert_eq!(pinned(&mut ui), None);
 }
 

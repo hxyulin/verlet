@@ -178,9 +178,337 @@ impl Desk {
 #[cfg(test)]
 mod tests;
 
-// RXUI03-STUB A page_rig
-impl crate::Desk {
-    pub(crate) fn page_rig(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Rig · unavailable during migration");
+use rxui::{
+    Color, ListValue,
+    controls::{combobox, segmented},
+};
+impl Desk {
+    pub(crate) fn page_rig(&self, ui: &mut Ui<'_, Desk>) {
+        if self.board().is_none() {
+            return;
+        }
+        let board = self.display_board();
+        let rig = &board.charts().rig;
+        let pose = board.pose();
+        line(ui).fill_width().height(38.).padding_x(12.).show(|ui| {
+            heading(ui, "Example arm").font_size(17.);
+            if let (Some(clock), Some(at)) = (pose.clock, pose.at) {
+                mono(ui, format!("{at} µs")).color(C::TEXT_MUTED);
+                small(ui, format!("{clock} clock"));
+            }
+            ui.spacer();
+            #[cfg(any(feature = "mock", test))]
+            if board.demo_available() {
+                quiet(ui, "Demo signals")
+                    .key("rig-demo")
+                    .on_click(|app, cx| {
+                        app.bind_demo_arm();
+                        cx.notify();
+                    });
+            }
+        });
+        if let Some(error) = &rig.error {
+            small(ui, error.clone()).padding_x(12.).color(C::DANGER);
+        }
+        ui.row().fill().show(|ui| {
+            ui.column().fill().show(|ui| board.rig_canvas(ui, &pose));
+            ui.scroll().width(298.).fill_height().show(|ui| {
+                ui.column().gap(6.).padding(8.).fill_width().show(|ui| {
+                    let theme = ui.theme();
+                    for (i, (joint, readings)) in ARM.iter().zip(&pose.readings).enumerate() {
+                        let selected = i == rig.joint;
+                        let card = style::row_button(ui, 72.)
+                            .key(format!("joint-{i}"))
+                            .fill_width()
+                            .padding_x(8.)
+                            .on_click(on(move |b| {
+                                b.rig.joint = i;
+                                b.rig.query = Default::default();
+                                b.rig.error = None;
+                            }));
+                        let card = if selected {
+                            card.background(C::ROW_SELECTED_INACTIVE)
+                        } else {
+                            card
+                        };
+                        card.show(|ui| {
+                            ui.column().fill_width().gap(3.).show(|ui| {
+                                line(ui).fill_width().show(|ui| {
+                                    style::dot(ui, style::ink([0, 1, 4][i], &theme));
+                                    heading(ui, joint.name).font_size(13.);
+                                    ui.spacer();
+                                    small(ui, format!("{} axis", joint.axis_name));
+                                });
+                                for role in Role::ALL {
+                                    let r = &readings[role as usize];
+                                    line(ui).fill_width().show(|ui| {
+                                        small(ui, role.name());
+                                        ui.spacer();
+                                        if let Some(note) = r.evidence.note() {
+                                            small(ui, note).color(
+                                                if matches!(r.evidence, Evidence::Unbound) {
+                                                    C::TEXT_MUTED
+                                                } else {
+                                                    C::WARNING
+                                                },
+                                            );
+                                        }
+                                        if let Some(angle) = degrees(r) {
+                                            mono(ui, angle).width(66.).color(
+                                                if r.evidence.trust() == Trust::Held {
+                                                    C::WARNING
+                                                } else {
+                                                    C::TEXT
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                        if selected {
+                            ui.column().gap(8.).padding_x(8.).fill_width().show(|ui| {
+                                small(ui, format!("Positive {}", joint.positive));
+                                for role in Role::ALL {
+                                    board.rig_channel(ui, i, role, readings);
+                                }
+                            });
+                        }
+                    }
+                })
+            });
+        });
+    }
+}
+impl Board<'_> {
+    fn rig_canvas(self, ui: &mut Ui<'_, Desk>, pose: &Pose) {
+        let rig = &self.charts().rig;
+        let theme = ui.theme();
+        let dark = theme.is_dark();
+        let palette = Palette {
+            body: if dark {
+                Color::rgb(164, 170, 180)
+            } else {
+                Color::rgb(214, 218, 225)
+            },
+            edge: if dark {
+                Color::rgb(28, 30, 34)
+            } else {
+                Color::rgb(82, 86, 94)
+            },
+            held: C::WARNING,
+            unknown: C::TEXT_MUTED,
+            command: C::FOCUS,
+            grid: C::DIVIDER,
+            joints: std::array::from_fn(|i| style::ink([0, 1, 4][i], &theme)),
+        };
+        let body = palette.body;
+        let links = |role: Role| rig::chain(pose.readings.each_ref().map(|r| &r[role as usize]));
+        let scene = Scene {
+            camera: rig.camera,
+            measured: links(Role::Measured),
+            commanded: links(Role::Commanded),
+            selected: rig.joint,
+            palette,
+        };
+        let summary: Vec<_> = ARM
+            .iter()
+            .zip(&pose.readings)
+            .map(|(joint, r)| format!("{} {}", joint.name, describe(&r[0])))
+            .collect();
+
+        ui.canvas(move |_, c| scene.paint(c))
+            .fill()
+            .focusable(true)
+            .key("rig-canvas")
+            .accessibility_label(format!("Example arm. {}", summary.join(", ")))
+            .on_pointer_down(|app, e, cx| {
+                if e.button == Some(PointerButton::Primary) {
+                    cx.capture_pointer();
+                    let rig = &mut app.charts().rig;
+                    rig.drag = Some(rig.camera);
+                }
+            })
+            .on_pointer_move(|app, e, cx| {
+                let rig = &mut app.charts().rig;
+                if let (Some(start), Some(delta)) = (rig.drag, e.drag) {
+                    rig.camera = Camera {
+                        zoom: rig.camera.zoom,
+                        ..start.orbit(delta)
+                    };
+                    cx.notify();
+                }
+            })
+            .on_pointer_up(|app, _, _| app.charts().rig.drag = None)
+            .on_wheel(|app, e, cx| {
+                if e.delta[1] != 0. {
+                    let rig = &mut app.charts().rig;
+                    rig.camera = rig.camera.magnify((-f64::from(e.delta[1]) * 0.005).exp());
+                    cx.prevent_default();
+                    cx.notify();
+                }
+            })
+            .on_key(|app, e, cx| {
+                let step = match e.key {
+                    Key::Left => [-10., 0.],
+                    Key::Right => [10., 0.],
+                    Key::Up => [0., -10.],
+                    Key::Down => [0., 10.],
+                    Key::Char(' ') if !e.is_repeat => {
+                        if app.media.selected.is_some() {
+                            app.playback().toggle(Instant::now());
+                        } else {
+                            app.toggle_freeze();
+                        }
+                        cx.prevent_default();
+                        cx.notify();
+                        return;
+                    }
+                    _ => return,
+                };
+                let rig = &mut app.charts().rig;
+                rig.camera = rig.camera.orbit(step);
+                cx.prevent_default();
+                cx.notify();
+            });
+        line(ui)
+            .fill_width()
+            .height(30.)
+            .padding_x(12.)
+            .gap(8.)
+            .show(|ui| {
+                for (color, solid, text) in [
+                    (body, true, "Measured"),
+                    (C::FOCUS, false, "Commanded"),
+                    (C::WARNING, true, "Stale"),
+                    (C::TEXT_MUTED, false, "Unknown"),
+                ] {
+                    let swatch = ui.row().width(12.).height(8.).radius(1.);
+                    if solid {
+                        swatch.background(color);
+                    } else {
+                        swatch.border(1.5).border_color(color);
+                    }
+                    small(ui, text);
+                }
+                ui.spacer();
+                ui.icon_button(Icon::ROTATE_CCW, "Reset camera")
+                    .key("rig-reset")
+                    .disabled(rig.camera == Camera::default())
+                    .on_click(on(|b| b.rig.camera = Camera::default()));
+            });
+    }
+    fn rig_channel(self, ui: &mut Ui<'_, Desk>, joint: usize, role: Role, readings: &[Reading; 2]) {
+        let channel = &self.charts().rig.channels[joint][role as usize];
+        let id = format!("{joint}-{}", role.name());
+        let Some(raw) = channel.signal else {
+            let candidates = self
+                .rig_candidates()
+                .into_iter()
+                .map(|raw| {
+                    let unit = self
+                        .rig_descriptor(raw)
+                        .unit
+                        .as_ref()
+                        .map_or_else(|| "no unit".into(), ToString::to_string);
+                    (
+                        raw,
+                        self.name(SignalId::Raw(raw)).to_owned(),
+                        format!("{unit} · {}", self.rig_clock(raw).unwrap()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let items: ListValue<_> = candidates.into_iter().collect();
+            let label = format!("{} signal", role.name());
+            let picker = combobox(&items, |item| item.1.clone())
+                .detail(|item| item.2.clone())
+                .placeholder(&label)
+                .empty_text(match self {
+                    Self::Live(_) => "No watched angle matches",
+                    Self::Replay(..) => "No recorded angle matches",
+                })
+                .on_query(ui, move |app, text, _| {
+                    app.charts().rig.query[role as usize] = text
+                })
+                .on_choose(ui, move |app, row, cx| {
+                    app.bind_joint(joint, role, row.0);
+                    cx.notify();
+                });
+            ui.add(picker)
+                .key(format!("rig-signal-{id}"))
+                .fill_width()
+                .accessibility_label(label);
+            return;
+        };
+        let signal = super::SignalId::Raw(raw);
+        let mut detail = self.detail(signal);
+        let reading = &readings[role as usize];
+        if let Some(sample) = reading.sample {
+            let unit = self.rig_descriptor(raw).unit.as_ref();
+            detail.push_str(&format!(
+                "\n{} {} @ {} µs",
+                sample.value,
+                unit.map_or_else(String::new, ToString::to_string),
+                sample.time_us
+            ));
+        }
+        if let Evidence::Gap { reason, .. } = &reading.evidence {
+            detail.push_str(&format!("\n{reason}"));
+        }
+
+        line(ui).fill_width().show(|ui| {
+            small(ui, role.name());
+            small(ui, self.label(signal).to_owned())
+                .color(C::TEXT)
+                .key(format!("rig-name-{id}"))
+                .tooltip(detail)
+                .fill_width();
+            ui.icon_button(Icon::X, format!("Clear {} signal", role.name()))
+                .key(format!("rig-clear-{id}"))
+                .on_click(on(move |b| {
+                    *b.rig.channel(joint, role) = Channel::default();
+                    b.rig.error = None;
+                }));
+        });
+        let declared = self
+            .rig_descriptor(raw)
+            .unit
+            .as_ref()
+            .is_some_and(|u| AngleUnit::declared(u).is_some());
+        line(ui).fill_width().gap(5.).show(|ui| {
+            let sign = segmented(Value::new(channel.reversed))
+                .option(false, "+")
+                .option(true, "−")
+                .on_propose(ui, move |app, v, cx| {
+                    app.charts().rig.channel(joint, role).reversed = v;
+                    cx.notify();
+                });
+            ui.add(sign)
+                .key(format!("rig-sign-{id}"))
+                .accessibility_label(format!("{} sign", role.name()));
+            let unit = segmented(Value::new(channel.unit))
+                .option(Some(AngleUnit::Radians), "rad")
+                .option(Some(AngleUnit::Degrees), "deg")
+                .on_propose(ui, move |app, v, cx| {
+                    app.charts().rig.channel(joint, role).unit = v;
+                    cx.notify();
+                });
+            ui.add(unit)
+                .key(format!("rig-unit-{id}"))
+                .accessibility_label(format!("{} signal unit", role.name()))
+                .disabled(declared);
+            small(ui, "+");
+            ui.column().width(62.).show(|ui| {
+                input(
+                    ui,
+                    &format!("rig-offset-{id}"),
+                    &format!("{} offset in degrees", role.name()),
+                    "0",
+                    &channel.offset,
+                    move |b, v| b.rig.channel(joint, role).offset = v,
+                )
+            });
+            small(ui, "°");
+        });
     }
 }

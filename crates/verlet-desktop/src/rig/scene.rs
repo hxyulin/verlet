@@ -1,5 +1,4 @@
-//! Flat-shaded drawing with an orthographic camera. Every face is an affine
-//! copy of a unit square or octagon, so two retained paths draw the whole arm.
+//! Flat-shaded drawing with an orthographic camera. Faces are projected into canvas coordinates.
 use super::{JOINTS, Link, Trust};
 use crate::plot::Color;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -250,12 +249,6 @@ impl Face {
             Outline::Octagon => octagon().map(|[a, b]| at(a, b)).collect(),
         }
     }
-    fn transform(&self, view: &Projection) -> [f32; 6] {
-        let [ux, uy] = view.direction(self.u);
-        let [vx, vy] = view.direction(self.v);
-        let [x, y] = view.point(self.center);
-        [ux, uy, vx, vy, x, y]
-    }
 }
 
 fn octagon() -> impl Iterator<Item = [f64; 2]> {
@@ -416,6 +409,170 @@ fn edges(solid: &Solid, view: &Projection, mut emit: impl FnMut(Point, Point)) {
     }
 }
 
+use rxui::{Canvas, Stroke};
+type LineDraw = (Point, Point, Stroke);
+fn line(a: Point, b: Point, color: Color, width: f32) -> LineDraw {
+    (a, b, Stroke::new(width, color))
+}
+
+fn dashes(out: &mut Vec<LineDraw>, a: Point, b: Point, color: Color, width: f32) {
+    let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+    // An even count of 5 px steps leaves a gap at both corners.
+    let steps = ((length / 5.).ceil() as usize).max(1);
+    let at = |i: usize| {
+        let f = i as f32 / steps as f32;
+        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+    };
+    for i in (0..steps).step_by(2) {
+        out.push((at(i), at(i + 1), Stroke::new(width, color).flat()));
+    }
+}
+
+fn arrow(out: &mut Vec<LineDraw>, from: Point, tip: Point, color: Color, width: f32) {
+    let [dx, dy] = [tip[0] - from[0], tip[1] - from[1]];
+    let length = dx.hypot(dy);
+    // The axis points at the viewer. A head would have no direction.
+    if length < 1. {
+        return;
+    }
+    let [x, y] = [dx / length * 8., dy / length * 8.];
+    for side in [-0.5, 0.5] {
+        let end = [tip[0] - x - y * side, tip[1] - y + x * side];
+        out.push(line(tip, end, color, width));
+    }
+}
+
+impl Scene {
+    fn ground(&self, view: &Projection) -> Vec<LineDraw> {
+        let mut lines = Vec::new();
+        for i in -3..=3 {
+            let t = f64::from(i) * 0.5;
+            for (a, b) in [([-1.5, t, 0.], [1.5, t, 0.]), ([t, -1.5, 0.], [t, 1.5, 0.])] {
+                lines.push(line(view.point(a), view.point(b), self.palette.grid, 1.));
+            }
+        }
+        // Mark the forward direction, which is also zero yaw.
+        let tip = view.point([1.75, 0., 0.]);
+        let start = view.point([1.5, 0., 0.]);
+        lines.push(line(start, tip, self.palette.unknown, 1.5));
+        arrow(&mut lines, start, tip, self.palette.unknown, 1.5);
+        lines
+    }
+
+    fn draw_solid(&self, solid: &Solid, view: &Projection, paint: &mut Canvas) {
+        let base = if solid.trust == Trust::Held {
+            self.palette.held
+        } else {
+            self.palette.body
+        };
+        for face in solid.faces.iter().filter(|f| dot(f.normal, view.eye) > EPS) {
+            let light = (0.42 + 0.58 * dot(face.normal, LIGHT).max(0.)) as f32;
+            let [r, g, b, _] = paint.theme().color(base);
+            let [r, g, b] = [r, g, b].map(|v| (v * light * 255.).round() as u8);
+            let points: Vec<_> = face.corners().iter().map(|&p| view.point(p)).collect();
+            paint.fill_polygon(&points, Color::rgb(r, g, b));
+        }
+        let mut lines = Vec::new();
+        edges(solid, view, |a, b| {
+            lines.push(line(a, b, self.palette.edge, 1.));
+        });
+        for (a, b, stroke) in lines.drain(..) {
+            paint.line(a, b, stroke);
+        }
+    }
+
+    /// Axes and the selected sweep stay visible through the bodies.
+    fn draw_axes(&self, view: &Projection, paint: &mut Canvas) {
+        let mut lines = Vec::new();
+        let mut parent = Frame::WORLD;
+        for (i, joint) in ARM.iter().enumerate() {
+            let link = self.measured[i];
+            let color = self.palette.joints[i];
+            let selected = i == self.selected;
+            let width = if selected { 2.5 } else { 1.5 };
+            let origin = parent.point(joint.origin);
+            let axis = parent.direction(joint.axis);
+            let tail = view.point(add(origin, scale(axis, -0.42)));
+            let tip = view.point(add(origin, scale(axis, 0.62)));
+            if link.trust == Trust::Unknown {
+                dashes(&mut lines, tail, tip, color, width);
+            } else {
+                lines.push(line(tail, tip, color, width));
+            }
+            arrow(&mut lines, tail, tip, color, width);
+            if selected && link.trust != Trust::Unknown {
+                let zero = parent.direction(scale(X, 0.5));
+                let center = view.point(origin);
+                dashes(
+                    &mut lines,
+                    center,
+                    view.point(add(origin, zero)),
+                    color,
+                    1.5,
+                );
+                let sweep = link.angle.clamp(-TAU, TAU);
+                let steps = ((sweep.abs() / 0.1).ceil() as usize).max(1);
+                let at = |n: usize| {
+                    let turn = sweep * n as f64 / steps as f64;
+                    view.point(add(origin, rotate(zero, axis, turn)))
+                };
+                for n in 0..steps {
+                    lines.push(line(at(n), at(n + 1), color, 2.));
+                }
+                if sweep.abs() > 0.08 {
+                    arrow(&mut lines, at(steps - 1), at(steps), color, 2.);
+                }
+            }
+            for (a, b, stroke) in lines.drain(..) {
+                paint.line(a, b, stroke);
+            }
+
+            let [x, y] = view.point(origin);
+            let r = if selected { 4.5 } else { 3. };
+            paint.fill_circle([x, y], r, color);
+            parent = parent.child(joint, link.angle);
+        }
+    }
+}
+
+impl Scene {
+    pub fn paint(&self, paint: &mut Canvas) {
+        let [w, h] = paint.size();
+        if w.min(h) <= 1. {
+            return;
+        }
+        let view = Projection::new(self.camera, [0., 0., w, h]);
+        for (a, b, stroke) in self.ground(&view) {
+            paint.line(a, b, stroke);
+        }
+        let measured = solids(&self.measured, view.eye);
+        let mut outlines = Vec::new();
+        for i in paint_order(&measured, view.eye) {
+            let solid = &measured[i];
+            if solid.trust == Trust::Unknown {
+                edges(solid, &view, |a, b| {
+                    dashes(&mut outlines, a, b, self.palette.unknown, 1.);
+                });
+            } else {
+                self.draw_solid(solid, &view, paint);
+            }
+        }
+        // The base never moves. A command with an unknown joint has no pose
+        // from that joint outwards, so nothing stands in for it.
+        for solid in solids(&self.commanded, view.eye).iter().skip(BASE.len()) {
+            edges(solid, &view, |a, b| match solid.trust {
+                Trust::Known => outlines.push(line(a, b, self.palette.command, 1.4)),
+                Trust::Held => dashes(&mut outlines, a, b, self.palette.held, 1.4),
+                Trust::Unknown => {}
+            });
+        }
+        for (a, b, stroke) in outlines {
+            paint.line(a, b, stroke);
+        }
+        self.draw_axes(&view, paint)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,4 +619,3 @@ mod tests {
         assert_eq!(paint_order(&solids, behind), [1, 0]);
     }
 }
-// RXUI03-STUB A Scene::paint

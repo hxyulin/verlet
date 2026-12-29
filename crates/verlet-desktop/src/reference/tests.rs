@@ -281,8 +281,7 @@ fn the_tune_tab_pins_from_its_watch_rows() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_pin_and_unpin_a_trial() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use rxui::{Find, TestUi};
     let runtime = std::sync::Arc::new(Runtime::new());
     let sid = runtime.attach_mock(tuning_target().unwrap()).unwrap();
     let session = runtime.client().open(sid).unwrap();
@@ -293,19 +292,20 @@ fn native_controls_pin_and_unpin_a_trial() {
         let work = &desk.active().work;
         work.compare.found(work).unwrap().latest.clone()
     };
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = TestUi::new(desk, [1180., 780.]);
+    ui.frame();
     // Nothing is complete in the first three seconds.
-    assert!(ui.semantics("pin-trial").unwrap().is_some());
-    assert!(ui.semantics("unpin-trial").unwrap().is_none());
-    ui.click("pin-trial").unwrap();
+    assert!(!ui.find_all(Find::key("pin-trial")).is_empty());
+    assert!(ui.find_all(Find::key("unpin-trial")).is_empty());
+    ui.click(Find::key("pin-trial"));
     assert!(ui.read(|d| d.tabs[0].work.compare.pinned().is_none()));
-    let root = ui.entity().clone();
     let start = Instant::now();
     while ui
-        .runtime()
-        .update(|cx| root.update(cx, |desk, _| latest(desk)))
+        .update(|desk, cx| {
+            let value = latest(desk);
+            cx.notify();
+            value
+        })
         .is_none()
     {
         assert!(
@@ -314,28 +314,28 @@ fn native_controls_pin_and_unpin_a_trial() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    ui.render().unwrap();
-    assert!(ui.click("pin-trial").unwrap());
+    ui.frame();
+    ui.click(Find::key("pin-trial"));
     let pinned = ui
         .read(|d| d.tabs[0].work.compare.pinned().cloned())
         .unwrap();
     assert_eq!(pinned.state, State::Complete);
-    ui.render().unwrap();
+    ui.frame();
     // Every column fits the narrowest window.
-    ui.resize([960, 660]);
+    ui.resize([960., 660.]);
     crate::tests::frame(&mut ui, "trials", [960, 660]);
-    let strip = ui.element("trial-strip").unwrap().unwrap().bounds;
-    let table = ui.element("trial-table").unwrap().unwrap().bounds;
+    let strip = ui.find(Find::key("trial-strip")).rect;
+    let table = ui.find(Find::key("trial-table")).rect;
     assert!(
-        table.x + table.width <= strip.x + strip.width
-            && table.y + table.height <= strip.y + strip.height,
+        table[0] + table[2] <= strip[0] + strip[2] && table[1] + table[3] <= strip[1] + strip[3],
         "{table:?} in {strip:?}"
     );
-    ui.resize([1180, 780]);
-    ui.render().unwrap();
-    assert!(ui.semantics("pin-trial").unwrap().is_none());
-    assert!(ui.click("unpin-trial").unwrap());
+    ui.resize([1180., 780.]);
+    ui.frame();
+    assert!(ui.find_all(Find::key("pin-trial")).is_empty());
+    ui.click(Find::key("unpin-trial"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert!(ui.read(|d| d.tabs[0].work.compare.pinned().is_none()));
-    ui.render().unwrap();
-    assert!(ui.semantics("pin-trial").unwrap().is_some());
+    ui.frame();
+    assert!(!ui.find_all(Find::key("pin-trial")).is_empty());
 }

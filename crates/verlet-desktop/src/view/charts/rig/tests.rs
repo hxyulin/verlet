@@ -1,6 +1,6 @@
 use super::*;
 use crate::{media::Playback, rig::demo::command, tests::demo_desk};
-use rxui::{TestUi, drawing::GraphicsContext};
+use rxui::{Find, TestUi};
 use std::{path::Path, time::Duration};
 use verlet_core::{WatchEvent, WatchOptions};
 use verlet_recording::{Capture, Request};
@@ -156,26 +156,27 @@ fn replay_reads_the_index_at_the_source_time_in_both_directions() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_the_model_view() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    let themes = crate::view::themes();
-    ui.parts().1.set_theme(themes.dark).unwrap();
+    let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+    ui.update(|_, cx| {
+        cx.set_themes(crate::view::themes());
+        cx.set_theme_mode(rxui::ThemeMode::Dark);
+    });
     if !cfg!(feature = "experimental-model") {
-        assert!(ui.element("page-model").unwrap().is_none());
+        assert!(ui.find_all(Find::key("page-model")).is_empty());
         return;
     }
-    assert!(ui.click("page-model").unwrap());
-    let empty = ui.render().unwrap();
-    assert!(ui.click("rig-demo").unwrap());
-    let entity = ui.entity().clone();
+    ui.click(Find::key("page-model"));
+    let empty = ui.picture(1.).pixels;
+    ui.click(Find::key("rig-demo"));
     let refresh = |ui: &mut TestUi<Desk>, ready: &dyn Fn(&Desk) -> bool| {
         let start = Instant::now();
         while !ui.read(ready) {
             assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
             std::thread::sleep(Duration::from_millis(5));
-            ui.runtime()
-                .update(|cx| entity.update(cx, |d, _| d.refresh()));
+            ui.update(|d, cx| {
+                d.refresh();
+                cx.notify();
+            });
         }
     };
     refresh(&mut ui, &|d| {
@@ -183,88 +184,61 @@ fn native_controls_for_the_model_view() {
         pose.readings.iter().flatten().all(|r| r.angle.is_some())
             && pose.at.is_some_and(|t| t > 400_000)
     });
-    assert!(ui.click("freeze").unwrap());
-    let dark = ui.render().unwrap();
+    ui.click(Find::key("freeze"));
+    let dark = ui.picture(1.).pixels;
     assert_ne!(dark, empty);
 
     // A drag orbits the camera without touching the pose.
     let pose = ui.read(|d| d.chart_board().pose().readings);
-    let b = ui.element("rig-canvas").unwrap().unwrap().bounds;
-    let center = [b.x + b.width / 2., b.y + b.height / 2.];
-    let modifiers = rxui::Modifiers::default();
-    let button = PointerButton::Primary;
-    ui.pointer(rxui::PointerEvent::Down {
-        position: center,
-        button,
-        modifiers,
-    })
-    .unwrap();
-    let position = [center[0] + 40., center[1] + 10.];
-    ui.pointer(rxui::PointerEvent::Motion {
-        position,
-        modifiers,
-    })
-    .unwrap();
-    ui.pointer(rxui::PointerEvent::Up {
-        position,
-        button,
-        modifiers,
-    })
-    .unwrap();
-    ui.wheel(center, [0., -40.]).unwrap();
+    ui.drag(Find::key("rig-canvas"), [40., 10.]);
+    ui.scroll(Find::key("rig-canvas"), [0., -40.]);
     assert!(ui.read(|d| {
         let camera = d.tabs[0].work.charts.rig.camera;
         camera.yaw != Camera::default().yaw && camera.zoom > 1.
     }));
     assert_eq!(ui.read(|d| d.chart_board().pose().readings), pose);
-    assert!(ui.click("rig-reset").unwrap());
+    ui.click(Find::key("rig-reset"));
 
-    ui.parts().1.set_theme(themes.light).unwrap();
-    ui.resize([960, 660]);
-    assert!(ui.click("joint-1").unwrap());
-    let light = ui.render().unwrap();
+    ui.update(|_, cx| {
+        cx.set_themes(crate::view::themes());
+        cx.set_theme_mode(rxui::ThemeMode::Light);
+    });
+    ui.resize([960., 660.]);
+    ui.click(Find::key("joint-1"));
+    let light = ui.picture(1.).pixels;
     assert_eq!(light.len(), 960 * 660 * 4);
 
     // Rebind through the picker, then edit the offset.
-    assert!(ui.click("rig-clear-1-Measured").unwrap());
+    ui.click(Find::key("rig-clear-1-Measured"));
     assert!(ui.read(|d| d.chart_board().pose().readings[1][0].evidence == Evidence::Unbound));
-    ui.render().unwrap();
-    assert!(ui.click("rig-signal-1-Measured").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("state.shoulder".into()))
-        .unwrap();
-    ui.key(rxui::KeyEvent {
-        key: KeyboardKey::Enter,
-        physical_key: Default::default(),
-        pressed: true,
-        repeat: false,
-        modifiers,
-    })
-    .unwrap();
+    ui.frame();
+    ui.click(Find::key("rig-signal-1-Measured"));
+    ui.write("state.shoulder");
+    ui.key(rxui::Key::Enter);
     let raw = ui.read(|d| d.chart_board().pose().readings[1][0].angle.unwrap());
-    assert!(ui.click("rig-offset-1-Measured").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("-35".into()))
-        .unwrap();
+    ui.click(Find::key("rig-offset-1-Measured"));
+    ui.write("-35");
     let shoulder = |d: &Desk| d.chart_board().pose().readings[1][0].angle.unwrap();
     assert!((ui.read(shoulder) - raw + 35f64.to_radians()).abs() < 1e-9);
 
     // Held and unknown links use their own drawing paths.
     let elbow = ui.read(|d| d.tabs[0].work.charts.rig.channels[2][0].signal.unwrap());
-    ui.runtime().update(|cx| {
-        entity.update(cx, |d, _| {
-            let work = &mut d.active().work;
-            work.follow();
-            let shoulder = work.charts.rig.channels[1][0].signal;
-            let row = work.rows.iter_mut().find(|r| Some(r.node) == shoulder);
-            row.unwrap().stop();
-            work.remove(elbow);
-        })
+    ui.update(|d, cx| {
+        let work = &mut d.active().work;
+        work.follow();
+        let shoulder = work.charts.rig.channels[1][0].signal;
+        let row = work.rows.iter_mut().find(|r| Some(r.node) == shoulder);
+        row.unwrap().stop();
+        work.remove(elbow);
+        cx.notify();
     });
-    let degraded = ui.render().unwrap();
+    let degraded = ui.picture(1.).pixels;
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert_ne!(degraded, light);
 
     // The charts keep their own state across a round trip.
     let charts = ui.read(|d| d.tabs[0].work.charts.list().len());
-    assert!(ui.click("page-charts").unwrap());
-    assert!(ui.element("chart-1").unwrap().is_some());
+    ui.click(Find::key("page-charts"));
+    assert!(!ui.find_all(Find::key("chart-1")).is_empty());
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), charts);
 }

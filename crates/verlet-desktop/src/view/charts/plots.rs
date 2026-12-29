@@ -1,6 +1,379 @@
-// RXUI03-STUB A page_plots
-impl crate::Desk {
-    pub(crate) fn page_plots(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Analysis · unavailable during migration");
+use super::*;
+use rxui::{ScrollAxes, ScrollHandle, controls::select};
+impl Desk {
+    pub(super) fn display_board(&self) -> Board<'_> {
+        match self.chart_board() {
+            Board::Live(w) => {
+                if !w.frozen {
+                    self.readings.get();
+                }
+                Board::Live(w)
+            }
+            Board::Replay(p, _) => Board::Replay(p, p.playhead()),
+        }
+    }
+    pub(crate) fn page_plots(&self, ui: &mut Ui<'_, Self>) {
+        if self.board().is_none() {
+            return;
+        }
+        let board = self.chart_board();
+        let book = board.charts();
+        let guided = board.lesson().is_some();
+        let toolbar = ui.keep("chart-tools", ScrollHandle::new);
+        let width = toolbar.area_size()[0];
+        panel(ui).background(C::BACKGROUND).show(|ui| {
+            ui.scroll()
+                .axes(ScrollAxes::Horizontal)
+                .height(36.)
+                .key("chart-toolbar")
+                .scroll_handle(&toolbar)
+                .show(|ui| {
+                    line(ui)
+                        .height(36.)
+                        .min_width(width)
+                        .padding_x(10.)
+                        .gap(3.)
+                        .show(|ui| {
+                            for (name, page) in [
+                                ("Charts", Page::Charts),
+                                ("States", Page::States),
+                                ("Model", Page::Model),
+                            ] {
+                                if page != Page::Model || cfg!(feature = "experimental-model") {
+                                    toggle(ui, name, book.page == page)
+                                        .inert(guided)
+                                        .key(format!("page-{}", name.to_lowercase()))
+                                        .on_click(move |app, cx| {
+                                            app.turn_page(page);
+                                            cx.notify();
+                                        });
+                                }
+                            }
+                            ui.spacer();
+                            let icons = width < 570.;
+                            if book.page == Page::Charts
+                                && let Some(clock) = board.shared_clock()
+                            {
+                                if icons {
+                                    let text = format!("{clock} clock");
+                                    ui.icon(*style::CLOCK)
+                                        .width(13.)
+                                        .height(13.)
+                                        .accessibility_label(text.clone())
+                                        .tooltip(text);
+                                } else {
+                                    clock_tag(ui, clock);
+                                }
+                            }
+                            if let Board::Live(w) = board {
+                                let spans = [1000000, 2000000, 5000000, 10000000];
+                                let mut range = select(Value::new(w.span))
+                                    .options(spans.map(|span| (span, span_label(span))));
+                                if !spans.contains(&w.span) {
+                                    range = range.option(w.span, span_label(w.span));
+                                }
+                                let range = range.on_propose(ui, |app: &mut Desk, span, cx| {
+                                    let w = &mut app.active().work;
+                                    w.span = span;
+                                    w.host_offset = 0;
+                                    w.target_offset = 0;
+                                    cx.notify();
+                                });
+                                ui.add(range)
+                                    .width(76.)
+                                    .key("time-window")
+                                    .accessibility_label("Time window")
+                                    .inert(guided);
+                                let (name, icon) = if w.frozen {
+                                    ("Live", Icon::PLAY)
+                                } else {
+                                    ("Freeze", Icon::PAUSE)
+                                };
+                                let row = ui.row().inert(!w.allows(Control::Freeze));
+                                let row = if let Some(l) = board.lesson() {
+                                    row.reference(&l.anchors.freeze)
+                                } else {
+                                    row
+                                };
+                                row.show(|ui| {
+                                    let button = if width < 440. {
+                                        ui.icon_button(icon, name).tooltip(name)
+                                    } else {
+                                        quiet(ui, name).leading_icon(icon)
+                                    };
+                                    let button = button.key("freeze").on_click(|app, cx| {
+                                        app.toggle_freeze();
+                                        app.guide_progress
+                                            .set(app.guide_progress.get().wrapping_add(1));
+                                        cx.notify();
+                                    });
+                                    if let Some(l) = board.lesson() {
+                                        button.reference(&l.freeze);
+                                    }
+                                });
+                            }
+                            if book.page == Page::Charts {
+                                let measuring = book.selection.is_some();
+                                let button = if icons && !measuring {
+                                    ui.icon_button(*style::MEASURE, "Measure")
+                                        .tooltip("Measure")
+                                } else {
+                                    quiet(ui, if measuring { "Done" } else { "Measure" })
+                                        .leading_icon(*style::MEASURE)
+                                        .padding_x(5.)
+                                };
+                                button
+                                    .inert(guided)
+                                    .key("measure")
+                                    .disabled(!measuring && book.list().is_empty())
+                                    .on_click(move |app, cx| {
+                                        if measuring {
+                                            app.charts().selection = None;
+                                        } else {
+                                            app.start_measure(None, None);
+                                        }
+                                        cx.notify();
+                                    });
+                                ui.icon_button(Icon::ROTATE_CCW, "Undo chart edit")
+                                    .inert(guided)
+                                    .key("undo-chart")
+                                    .disabled(!book.can_undo())
+                                    .on_click(|app, cx| {
+                                        app.charts().undo();
+                                        if app.media.selected.is_some() {
+                                            app.playback().release_hidden();
+                                        }
+                                        cx.notify();
+                                    });
+                                book.trace_drag
+                                    .add_button(
+                                        quiet(ui, "+ Chart")
+                                            .padding_x(5.)
+                                            .key("add-chart")
+                                            .inert(guided),
+                                    )
+                                    .on_click(on(|b| b.open_menu(Menu::Add(None))));
+                                board.popup(ui, Menu::Add(None));
+                            }
+                        });
+                });
+            match book.page {
+                Page::States => ui.part(Desk::page_states),
+                Page::Model => ui.part(Desk::page_rig),
+                Page::Charts => ui.part(Desk::chart_stack),
+            };
+        });
+    }
+    fn chart_stack(&self, ui: &mut Ui<'_, Desk>) {
+        if self.board().is_none() {
+            return;
+        }
+        let board = self.display_board();
+        let book = board.charts();
+        if book.page != Page::Charts {
+            return;
+        }
+
+        if board.prepare() {
+            let wake = ui.keep("formula-ready", || Value::new(0u64));
+            let generation = wake.get();
+
+            ui.on_mount(move |_, cx| {
+                let wake = wake.clone();
+                cx.after(std::time::Duration::from_millis(16), move |_, _| {
+                    wake.set(generation.wrapping_add(1))
+                })
+                .detach();
+            });
+        }
+        if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
+            small(ui, error.clone())
+                .key("chart-error")
+                .padding_x(16.)
+                .color(C::DANGER);
+        }
+        board.trigger_strip(ui);
+        if let Some(selection) = &book.selection {
+            board.strip(selection, ui);
+            if selection.more {
+                let backdrop = style::dialog(&ui.theme());
+                ui.dialog(&Value::new(Some(())), |host, _, ui| {
+                    if host.board().is_some() {
+                        let b = host.chart_board();
+                        if let Some(s) = &b.charts().selection {
+                            b.details(s, ui);
+                        }
+                    }
+                })
+                .backdrop(backdrop)
+                .on_close_request(on(|b| {
+                    if let Some(s) = &mut b.selection {
+                        s.more = false;
+                    }
+                }));
+            }
+        }
+        let scroll = ui.keep("chart-stack", ScrollHandle::new);
+        let [w, h] = scroll.area_size();
+        let space = [(w - 24.).max(0.), (h - 8.).max(0.)];
+        let stack = ui
+            .scroll()
+            .key("chart-stack")
+            .fill()
+            .scroll_handle(&scroll)
+            .padding_x(12.)
+            .padding_y(4.);
+        if book.list().is_empty() {
+            book.trace_drag.new_chart(stack).show(|ui| {
+                ui.column()
+                    .height(space[1])
+                    .justify(rxui::Justify::Center)
+                    .align(rxui::Align::Center)
+                    .show(|ui| {
+                        if let Board::Live(w) = board
+                            && !w.has_signals()
+                            && let Some(device) = &w.board
+                        {
+                            let (title, hint, action) = if device.image.is_some() {
+                                (
+                                    "No signals declared by the firmware",
+                                    "Choose a variable in Symbols, then select Watch or Plot.",
+                                    "Browse symbols",
+                                )
+                            } else {
+                                (
+                                    "No signals yet",
+                                    "Open a firmware ELF or enter a RAM address.",
+                                    "Add a signal…",
+                                )
+                            };
+                            heading(ui, title);
+                            small(ui, hint);
+                            quiet(ui, action).key("charts-symbols").on_click(|app, cx| {
+                                app.browse_symbols();
+                                cx.notify();
+                            });
+                        } else {
+                            heading(ui, "No charts");
+                            small(ui, "Drag a signal here or choose + Chart.");
+                        }
+                    });
+            });
+        } else {
+            stack.show(|ui| board.stack(ui, space));
+        }
+    }
+}
+impl Board<'_> {
+    fn shared_clock(self) -> Option<ClockSource> {
+        let mut clocks = self.shown().map(|c| c.clock);
+        clocks.next().filter(|first| clocks.all(|c| c == *first))
+    }
+    fn stack(self, ui: &mut Ui<'_, Desk>, size: [f32; 2]) {
+        let book = self.charts();
+        let shared = self.shared_clock();
+        let space = Some(size);
+        let theme = ui.theme();
+        let pointer = ui.keep(
+            ("chart-pointer", book.document.view_id),
+            chart::Pointer::default,
+        );
+        let right = self.shown().any(|c| c.axis(Side::Right).is_some());
+        let mut host = None;
+        let mut target = None;
+        let views: Vec<_> = self.shown().collect();
+        let shown: Vec<_> = match book.maximized() {
+            Some(_) => views.iter().map(|c| std::slice::from_ref(*c)).collect(),
+            None => book.layout().rows(),
+        };
+        let stacked = space.is_some_and(|[width, _]| rows::narrow(width));
+        let mut pieces = vec![];
+        for (row, charts) in shown.iter().enumerate() {
+            let full = |row: usize| stacked || shown.get(row).is_none_or(|r| r.len() == 1);
+            for (i, c) in charts.iter().enumerate() {
+                let group = match c.clock {
+                    ClockSource::Host => &mut host,
+                    ClockSource::Target => &mut target,
+                };
+                let view = self.chart_view(c, *group.get_or_insert_with(|| self.viewport(c.clock)));
+                // Neighbours on the same time window share the axis below
+                // them. Charts of different widths do not line up.
+                let next = views.get(pieces.len() + 1);
+                let axis = view.isolated.is_some()
+                    || !full(row)
+                    || !full(row + 1)
+                    || next.is_none_or(|next| {
+                        next.clock != c.clock || self.chart_view(next, view).isolated.is_some()
+                    });
+                let layout = Layout {
+                    width: space.map(|[width, _]| rows::chart_width(charts, i, width)),
+                    right,
+                    tag: shared.is_none(),
+                    axis,
+                    floor: if views.len() > 3 { 128. } else { 100. },
+                };
+
+                let pointer = if view.isolated.is_some() {
+                    ui.keep(("isolated", c.id.0), chart::Pointer::default)
+                } else {
+                    pointer.clone()
+                };
+                pointer.set(
+                    book.cursor
+                        .filter(|(_, _, isolated)| *isolated == view.isolated)
+                        .map(|(clock, x, _)| (clock, x)),
+                );
+                pieces.push(self.chart(c, view, layout, pointer, &theme));
+            }
+        }
+        rows::arrange(ui, &shown, pieces, size);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{demo_desk, until};
+    use rxui::{Find, TestUi};
+
+    #[test]
+    fn two_chart_update_boundaries() {
+        let mut desk = demo_desk();
+        until(&mut desk, |w| {
+            w.rows.iter().all(|r| r.live.events.len() > 30)
+        });
+        let mut ui = TestUi::new(desk, [1180., 780.]);
+        assert_eq!(ui.read(|d| d.chart_board().shown().count()), 2);
+        let [x, y] = ui.find(Find::key("chart-1")).center();
+        let sample = |ui: &mut TestUi<Desk>| {
+            ui.view().update(|app, _| {
+                app.refresh();
+                app.readings.set(app.readings.get().wrapping_add(1));
+            });
+            let counts = ui.frame();
+            ui.settle();
+            counts
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let live = sample(&mut ui);
+        ui.window().pointer_moved([x, y]);
+        ui.settle();
+        ui.window().pointer_moved([x + 12., y]);
+        let pointer = ui.frame();
+        ui.settle();
+        ui.click(Find::key("freeze"));
+        let frozen = sample(&mut ui);
+        ui.click(Find::key("freeze"));
+        ui.update(|app, cx| {
+            app.change_panels(|p| p.toggle(crate::docking::Panel::Analysis));
+            cx.notify();
+        });
+        assert!(!ui.has(Find::key("chart-stack")));
+        let hidden = sample(&mut ui);
+        eprintln!("counts live={live:?} pointer={pointer:?} frozen={frozen:?} hidden={hidden:?}");
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+        assert_eq!(pointer.canvases, 2);
+        assert_eq!(hidden.canvases, 0);
+        assert_eq!(frozen.canvases, 0);
     }
 }

@@ -33,7 +33,7 @@ pub(crate) struct Intro {
     focused: bool,
     /// The last press or key came from the keyboard.
     pub keyboard: bool,
-    /// Every page is inside the element that binds this.
+    /// The Connect button on Welcome and on the completion page.
     pub focus: ElementRef,
     before: Before,
 }
@@ -171,7 +171,7 @@ impl Desk {
     pub(crate) fn open_welcome(&mut self, cx: &mut Cx<'_, Self>) {
         if self.intro.is_none() {
             let intro = self.cover(true);
-            cx.focus(&intro.focus);
+            cx.borrow_focus(&intro.focus);
             self.menu = None;
             self.intro = Some(intro);
             cx.notify();
@@ -184,7 +184,7 @@ impl Desk {
             self.prefs.skip();
             cx.notify();
             if intro.focused {
-                cx.focus(&self.below.handle);
+                cx.return_focus();
             }
         }
     }

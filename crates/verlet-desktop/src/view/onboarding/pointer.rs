@@ -165,31 +165,6 @@ impl Pointer {
         self.began.set(None);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_showing_follows_controls_that_move() {
-        let at = |x, y| [x, y, 100., 20.];
-        let chart = at(400., 200.);
-        let pressed = Pose::at(ms(1300), at(0., 0.), Some(chart));
-        assert_eq!(pressed.at, center(at(0., 0.)));
-        assert!(pressed.down && !pressed.carrying);
-        // The window changed its size between two frames.
-        let moved = Pose::at(ms(1300), at(50., 90.), Some(chart));
-        assert_eq!(moved.at, center(at(50., 90.)));
-        let dropped = Pose::at(ms(2900), at(0., 0.), Some(chart));
-        assert_eq!(dropped.at, center(chart));
-        assert!(dropped.down && dropped.carrying && dropped.dropping);
-        assert!(!Pose::at(ms(3100), at(0., 0.), Some(chart)).down);
-        assert_eq!(Pose::at(DRAG, at(0., 0.), Some(chart)).opacity, 0.);
-        let click = Pose::at(ms(1400), chart, None);
-        assert!(click.down && !click.carrying && !click.dropping);
-        assert_eq!(click.at, center(chart));
-    }
-}
-
 use super::super::style;
 use rxui::{Align, Cx, Justify, Ui, View, theme as C};
 
@@ -316,8 +291,8 @@ impl Pointer {
         let halo = if pose.down { 34. } else { 16. };
         ui.stack()
             .key("guide-hand")
-            .width(0.)
-            .height(0.)
+            .width(25.)
+            .height(29.)
             .translate(pose.at)
             .opacity(pose.opacity)
             .show(|ui| {
@@ -404,5 +379,67 @@ impl View for Pointer {
             .show(|ui| {
                 ui.part(Self::draw);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_uses_the_original_ease_in_out_curve() {
+        for (at, expected) in [
+            (0, 0.),
+            (250, 0.129162),
+            (500, 0.5),
+            (750, 0.870838),
+            (1000, 1.),
+        ] {
+            assert!((part(ms(at), ms(0), ms(1000)) - expected).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn hidden_and_reduced_motion_cancel_the_timer() {
+        let mut ui = rxui::TestUi::new(Pointer::new(Anchors::default()), [640., 480.]);
+        assert!(ui.read(|p| p.timer.is_some()));
+        ui.update(|p, cx| {
+            p.hide(true);
+            p.restart(cx);
+        });
+        assert!(ui.read(|p| p.timer.is_none()));
+        ui.update(|p, cx| {
+            p.hide(false);
+            p.play();
+            p.restart(cx);
+        });
+        assert!(ui.read(|p| p.timer.is_some()));
+        ui.set_system(rxui::SystemState {
+            reduce_motion: true,
+            ..Default::default()
+        });
+        ui.advance(ms(1000));
+        assert!(ui.read(|p| p.timer.is_none()));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn a_showing_follows_controls_that_move() {
+        let at = |x, y| [x, y, 100., 20.];
+        let chart = at(400., 200.);
+        let pressed = Pose::at(ms(1300), at(0., 0.), Some(chart));
+        assert_eq!(pressed.at, center(at(0., 0.)));
+        assert!(pressed.down && !pressed.carrying);
+        // The window changed its size between two frames.
+        let moved = Pose::at(ms(1300), at(50., 90.), Some(chart));
+        assert_eq!(moved.at, center(at(50., 90.)));
+        let dropped = Pose::at(ms(2900), at(0., 0.), Some(chart));
+        assert_eq!(dropped.at, center(chart));
+        assert!(dropped.down && dropped.carrying && dropped.dropping);
+        assert!(!Pose::at(ms(3100), at(0., 0.), Some(chart)).down);
+        assert_eq!(Pose::at(DRAG, at(0., 0.), Some(chart)).opacity, 0.);
+        let click = Pose::at(ms(1400), chart, None);
+        assert!(click.down && !click.carrying && !click.dropping);
+        assert_eq!(click.at, center(chart));
     }
 }

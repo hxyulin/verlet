@@ -33,7 +33,7 @@ pub(crate) struct Guide {
     pub heard: (u64, Instant),
     running: bool,
     pub anchors: Anchors,
-    add: ElementRef,
+    pub(crate) add: ElementRef,
     freeze: ElementRef,
     misses: u8,
     runtime: Arc<Runtime>,
@@ -145,14 +145,31 @@ impl Guide {
         dock.toggle(Panel::Watches);
         let mut desk = Desk::new(runtime.clone(), pump, None)?;
         desk.tabs.push(tab);
+        let desk = Entity::new(desk);
+        // Drag cancellation and opening or dismissing the picker do not edit a
+        // chart. Follow those transitions as well as completed guide actions.
+        let progress = rxui::derive({
+            let desk = desk.clone();
+            move || {
+                desk.read(|d| {
+                    let work = &d.tabs[0].work;
+                    (
+                        d.guide_progress.get(),
+                        work.charts.trace_drag.active(),
+                        work.charts.menu.is_some(),
+                        work.charts.list()[0].traces.len(),
+                        work.frozen,
+                    )
+                })
+            }
+        });
         let changes = cx
-            .on_change(&desk.guide_progress, |app, _, cx| {
+            .on_change(&progress, |app, _, cx| {
                 if app.tend_guide(cx) {
                     cx.notify();
                 }
             })
             .into_task();
-        let desk = Entity::new(desk);
         Ok(Self {
             pointer: Entity::new(Pointer::new(anchors.clone())),
             desk,
@@ -231,7 +248,9 @@ impl Desk {
             }
         };
         let intro = self.intro.as_mut().expect("checked above");
-        cx.focus(guide.target(intro.keyboard));
+        if !intro.keyboard {
+            cx.focus(&guide.text);
+        }
         intro.page = Page::Guide(Box::new(guide));
         cx.notify();
     }
@@ -245,7 +264,6 @@ impl Desk {
             if desk.pump.pending() {
                 desk.refresh();
                 desk.readings.update(|n| *n += 1);
-                desk.guide_progress.update(|n| *n += 1);
             }
         });
         if self.tend_guide(cx) {

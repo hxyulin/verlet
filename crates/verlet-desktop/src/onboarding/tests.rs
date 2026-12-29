@@ -72,7 +72,11 @@ const CHART: &str = "chart-1";
 const ADD: &str = "add-trace-1";
 
 fn place(ui: &mut Window, key: &str) -> [f32; 2] {
-    let e = ui.find(Find::key(key));
+    let e = ui.find(if key == CHART {
+        Find::key(key).inside(Find::key("guide-desk"))
+    } else {
+        Find::key(key)
+    });
     assert!(
         e.visible[2] > 0. && e.visible[3] > 0.,
         "{key} is not visible"
@@ -90,25 +94,37 @@ fn drag(ui: &mut Window, to: [f32; 2]) {
 fn drop_command(ui: &mut Window) {
     let to = place(ui, CHART);
     drag(ui, to);
-    ui.release();
+    assert!(ui.release());
 }
-fn exposed(ui: &mut Window, key: &str) -> bool {
+// Inert elements have no accessible node in RXUI 0.3. Exercise both
+// actions on any node exposed at the requested control's bounds.
+fn accessible_nodes(ui: &mut Window, key: &str) -> Vec<accesskit::NodeId> {
     let Some(e) = ui.find_all(Find::key(key)).into_iter().next() else {
-        return false;
+        return vec![];
     };
     let tree = ui.window().start_accessibility("Guide");
-    ui.window().stop_accessibility();
-    tree.nodes.iter().any(|(_, n)| {
-        n.bounds().is_some_and(|r| {
-            [
+    tree.nodes
+        .iter()
+        .filter_map(|(id, n)| {
+            let r = n.bounds()?;
+            let bounds = [
                 r.x0 as f32,
                 r.y0 as f32,
                 r.width() as f32,
                 r.height() as f32,
-            ] == e.rect
-        }) && (n.label() == Some(&e.name) || n.value() == Some(&e.name))
-            && !e.name.is_empty()
-    })
+            ];
+            (bounds == e.rect
+                && (n.supports_action(accesskit::Action::Click)
+                    || n.supports_action(accesskit::Action::Focus)
+                    || (!e.name.is_empty()
+                        && (n.label() == Some(e.name.as_str())
+                            || n.value() == Some(e.name.as_str())))))
+            .then_some(*id)
+        })
+        .collect()
+}
+fn exposed(ui: &mut Window, key: &str) -> bool {
+    !accessible_nodes(ui, key).is_empty()
 }
 
 /// How many signals the only chart of the guide shows.
@@ -180,6 +196,27 @@ fn enter(ui: &mut Window) {
 fn key_to(ui: &mut Window, key: Key) {
     ui.key(key);
 }
+#[test]
+fn worker_wakes_deliver_guide_samples_without_input() {
+    let mut desk = empty_desk();
+    let (send, receive) = std::sync::mpsc::channel();
+    desk.inspect_wake = Some(desk.pump.worker_wake(move || {
+        let _ = send.send(());
+    }));
+    desk.greet();
+    let mut ui = window(desk);
+    ui.click(Find::key("start-guide"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.read(|d| guide(d).unwrap().heard.0) <= 10 {
+        receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("guide worker stopped waking the desk");
+        ui.update(Desk::woken);
+    }
+    assert_eq!(task(&mut ui), Some(Task::Compare));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
 #[test]
 fn a_drag_finishes_every_task_and_the_peak_is_measured() {
     let mut ui = guided();
@@ -307,7 +344,7 @@ fn the_demonstration_only_paints() {
         (focus, page, work)
     };
     let before = state(&mut ui);
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0_u64);
     let mut seen = [false; 3];
     for ms in (0..5000).step_by(50) {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
@@ -356,7 +393,7 @@ fn the_demonstration_only_paints() {
 #[test]
 fn a_second_misplaced_press_plays_the_task_again() {
     let mut ui = guided();
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0_u64);
     let at = |ui: &mut Window, ms| {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
         ui.settle();
@@ -382,7 +419,7 @@ fn reduced_motion_marks_the_controls_without_a_pointer() {
         ..Default::default()
     });
     ui.click(Find::key("start-guide"));
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0_u64);
     for ms in (0..5000).step_by(250) {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
         ui.settle();
@@ -406,7 +443,7 @@ fn a_task_ignores_every_other_input() {
         "search".to_owned(),
         "browser-filter".into(),
         // The time window.
-        "button".into(),
+        "time-window".into(),
         "freeze".into(),
         "measure".into(),
         "undo-chart".into(),
@@ -418,6 +455,20 @@ fn a_task_ignores_every_other_input() {
     for key in &keys {
         let at = place(&mut ui, key);
         press(&mut ui, at);
+        for target_node in accessible_nodes(&mut ui, key) {
+            for action in [accesskit::Action::Click, accesskit::Action::Focus] {
+                assert!(
+                    !ui.window().accessibility_action(&accesskit::ActionRequest {
+                        action,
+                        target_tree: accesskit::TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    }),
+                    "{action:?} on {key}"
+                );
+                ui.settle();
+            }
+        }
         if !key.starts_with("chart-") {
             assert!(!exposed(&mut ui, key.as_str()), "{key}");
         }
@@ -629,7 +680,11 @@ fn a_lost_real_session_shows_without_stopping_the_guide() {
     ui.settle();
     assert!(!ui.has(Find::key("guide-news")));
     let sid = ui.read(|d| d.tabs[0].work.id);
-    on_desk(&mut ui, |d, _| d.disconnect(sid));
+    on_desk(&mut ui, |d, cx| {
+        d.disconnect(sid);
+        d.pump.worker_wake(|| {})();
+        d.woken(cx);
+    });
     let news = ui.read(|d| d.interruption()).unwrap();
     assert!(news.ends_with("lost its connection."), "{news}");
     assert!(ui.has(Find::key("guide-news")));
@@ -659,6 +714,11 @@ fn a_recording_that_finishes_behind_the_guide_reports_its_file() {
     }
     assert!(!ui.has(Find::key("guide-news")));
     ui.read(|d| d.media.job.as_ref().unwrap().stop());
+    while ui.read(|d| d.media.job.is_some()) {
+        assert!(Instant::now() < deadline);
+        ui.advance(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(2));
+    }
     finish_tasks(&mut ui);
     assert!(ui.has(Find::key("guide-news")));
     assert!(ui.read(|d| d.interruption().unwrap().contains("motor.mcap")));
@@ -692,7 +752,7 @@ fn native_guide_from_welcome_to_the_end() {
         ("dark", themes.dark().clone()),
     ];
     // Every page fits the smallest window in every theme.
-    let clock = std::cell::Cell::new(0);
+    let clock = std::cell::Cell::new(0_u64);
     let at = |ui: &mut Window, ms| {
         ui.advance(Duration::from_millis(ms - clock.replace(ms)));
         ui.settle();
@@ -721,8 +781,8 @@ fn native_guide_from_welcome_to_the_end() {
         at(&mut ui, clock.get() + 1000);
         ui.click(Find::key("show-guide"));
         let start = clock.get() + 1;
+        at(&mut ui, start);
         for (name, ms) in [("2-press", 1400), ("3-carry", 2500)] {
-            at(&mut ui, start);
             at(&mut ui, start + ms);
             frame(&mut ui, &format!("{name}-{look}"), SIZE);
         }
@@ -766,9 +826,11 @@ fn native_guide_from_welcome_to_the_end() {
     show(&mut ui, "9-reopened");
     ui.click(Find::key("start-guide"));
     wait(&mut ui, |g| g.heard.0 > 170);
-    on_desk(&mut ui, |d, _| {
+    on_desk(&mut ui, |d, cx| {
         let sid = d.tabs[0].work.id;
         d.disconnect(sid);
+        d.pump.worker_wake(|| {})();
+        d.woken(cx);
     });
     show(&mut ui, "10-reduced-motion");
     inner(&mut ui, |d| d.runtime.clone()).shutdown().unwrap();

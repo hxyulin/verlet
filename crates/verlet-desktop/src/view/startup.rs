@@ -32,6 +32,7 @@ impl Desk {
         line(ui).fill_width().key("open-error").show(|ui| {
             small(ui, error.to_owned())
                 .color(C::DANGER)
+                .wrap()
                 .fill_width()
                 .selectable();
             if self
@@ -66,6 +67,9 @@ impl Desk {
         });
     }
     pub(crate) fn page_startup(&self, ui: &mut Ui<'_, Self>) {
+        if self.intro.as_ref().is_some_and(|intro| !intro.reopened) {
+            return;
+        }
         let busy = self.opening.is_some();
         ui.scroll().fill().key("home-page").show(|ui| {
             ui.column().fill_width().align(Align::Center).show(|ui| {

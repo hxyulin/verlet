@@ -233,7 +233,11 @@ fn kept_recording_outlives_its_client_and_stop_seals_every_frame() {
     let reader = host.client().open(attached.id).unwrap();
     let expected = reader.read_can(&ring, None, 256).unwrap();
     assert_eq!(sequences(&expected), (2..10).collect::<Vec<_>>());
-    assert_eq!(reader.recordings().unwrap()[0].id, job.id);
+    let listed = reader.recordings().unwrap();
+    assert_eq!(
+        (listed[0].id, &listed[0].observer),
+        (job.id, &Some(ring.clone()))
+    );
     assert_eq!(
         reader.recording(job.id).unwrap().state,
         RecordingState::Running

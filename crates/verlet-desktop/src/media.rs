@@ -427,11 +427,16 @@ impl Desk {
 
     pub fn suggest_recording(&mut self, folder: Option<&Path>) -> String {
         let target = self.active().work.session.target().id.to_string();
+        self.suggest_file(&target, folder)
+    }
+
+    /// A new file name that starts with `subject`.
+    pub(crate) fn suggest_file(&mut self, subject: &str, folder: Option<&Path>) -> String {
         let now = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.media.suggest(&target, now, |name| {
+        self.media.suggest(subject, now, |name| {
             folder.is_some_and(|folder| crate::disk::exists(&folder.join(name)))
         })
     }
@@ -505,7 +510,7 @@ impl Desk {
         }
     }
 
-    /// Show the recording that still runs in the session of this tab.
+    /// Show the recordings that still run in the session of this tab.
     pub(crate) fn follow_recording(&mut self, cx: &mut Context<'_, Self>) {
         let work = &self.active().work;
         let (Session::Service(remote), sid) = (work.session.clone(), work.id) else {
@@ -518,24 +523,46 @@ impl Desk {
             move |app, result, cx| {
                 // An older service has no recordings to show.
                 let jobs = result.ok().and_then(Result::ok).unwrap_or_default();
-                let running = |j: &RecordingJob| j.state == RecordingState::Running;
-                let (None, Some(job), Some(tab)) = (
-                    &app.media.job,
-                    jobs.into_iter().find(running),
-                    app.tabs.iter().find(|t| t.work.id == sid && t.connected),
-                ) else {
-                    return;
-                };
-                match Job::adopt(tab, remote, job) {
-                    Ok(job) => {
-                        app.media.job = Some(job);
-                        app.monitor(cx);
-                    }
-                    Err(e) => app.error = Some(e),
+                if app.adopt_recordings(sid, remote, jobs) {
+                    app.monitor(cx);
                 }
             },
         )
         .detach();
+    }
+
+    /// Continue one signal recording and one CAN recording. Returns whether
+    /// the signal recording needs a monitor.
+    pub(crate) fn adopt_recordings(
+        &mut self,
+        sid: SessionId,
+        remote: Arc<Remote>,
+        jobs: Vec<RecordingJob>,
+    ) -> bool {
+        let wake = self.inspect_wake.clone();
+        let live = |t: &&mut Tab| t.work.id == sid && t.connected;
+        let Some(tab) = self.tabs.iter_mut().find(live) else {
+            return false;
+        };
+        let running = |j: &RecordingJob| j.state == RecordingState::Running;
+        let (can, signals): (Vec<_>, Vec<_>) = jobs
+            .into_iter()
+            .filter(running)
+            .partition(|j| j.observer.is_some());
+        if let Some(job) = can.into_iter().next() {
+            tab.can.adopt(Session::Service(remote.clone()), job, wake);
+        }
+        let (None, Some(job)) = (&self.media.job, signals.into_iter().next()) else {
+            return false;
+        };
+        match Job::adopt(tab, remote, job) {
+            Ok(job) => self.media.job = Some(job),
+            Err(e) => {
+                self.error = Some(e);
+                return false;
+            }
+        }
+        true
     }
 
     fn monitor(&mut self, cx: &mut Context<'_, Self>) {

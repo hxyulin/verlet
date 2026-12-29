@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use verlet_client::{RecordingJob, RecordingState};
 use verlet_core::can::{Batch, Event, Observer, Stats};
 use verlet_recording::{ObserverLog, ObserverWriter};
 use web_time::{Duration, Instant};
@@ -67,6 +68,41 @@ impl Window {
     }
 }
 
+/// What a reader keeps beside its window.
+pub(crate) enum Record {
+    /// A new file. The service writes the file of its own session.
+    New(PathBuf),
+    /// A recording of the service that an earlier view started.
+    Running(RecordingJob),
+}
+
+/// Check a recording of the service, or stop it and wait for its file.
+/// `None` once it is complete.
+async fn update(
+    session: &Session,
+    job: RecordingJob,
+    stop: bool,
+) -> Result<Option<RecordingJob>, String> {
+    let handle = &session.remote().expect("the service records").handle;
+    let job = loop {
+        let result = if stop {
+            handle.stop_recording_async(job.id).await
+        } else {
+            handle.recording_async(job.id).await
+        };
+        match result {
+            // A full request queue leaves the writer running.
+            Err(e) if e.code() == "busy" => job::sleep(Duration::from_millis(100)).await,
+            result => break result.map_err(|e| e.to_string())?,
+        }
+    };
+    match job.state {
+        RecordingState::Running => Ok(Some(job)),
+        RecordingState::Complete => Ok(None),
+        RecordingState::Failed(e) => Err(e.to_string()),
+    }
+}
+
 #[derive(Default)]
 struct Reader {
     stop: AtomicBool,
@@ -77,17 +113,32 @@ impl Reader {
         &self,
         session: Session,
         source: Observer,
-        path: Option<PathBuf>,
+        record: Option<Record>,
         wake: &(impl Fn() + Sync),
     ) -> Result<(), String> {
         let create = |p: PathBuf| {
             let writer = ObserverWriter::new(disk::create(&p)?, &source)?;
             Ok((writer, p))
         };
-        let mut writer = path
-            .map(create)
-            .transpose()
-            .map_err(|e: verlet_recording::Error| e.to_string())?;
+        let (mut writer, mut job) = (None, None);
+        match (record, &session) {
+            (Some(Record::New(path)), Session::Local(_)) => {
+                let file = create(path).map_err(|e: verlet_recording::Error| e.to_string())?;
+                writer = Some(file);
+            }
+            (Some(Record::New(path)), Session::Service(s)) => {
+                // In an editor the file goes on without its view.
+                let started = if cfg!(target_family = "wasm") {
+                    s.handle.start_can_recording_async(path, &source.id).await
+                } else {
+                    s.handle.record_can_connected_async(path, &source.id).await
+                };
+                job = Some(started.map_err(|e| e.to_string())?);
+            }
+            (Some(Record::Running(running)), _) => job = Some(running),
+            (None, _) => {}
+        }
+        let mut checked = Instant::now();
         let mut cursor = None;
         let mut last = None::<Instant>;
         let result = async {
@@ -96,11 +147,16 @@ impl Reader {
                     Session::Local(s) => s
                         .read_can(&source.id, cursor, 256)
                         .map_err(|e| e.to_string())?,
-                    Session::Service(s) => s
-                        .handle
-                        .read_can_async(&source.id, cursor, 256)
-                        .await
-                        .map_err(|e| e.to_string())?,
+                    Session::Service(s) => {
+                        match s.handle.read_can_async(&source.id, cursor, 256).await {
+                            Ok(page) => page,
+                            Err(e) if e.code() == "busy" => {
+                                job::sleep(Duration::from_millis(100)).await;
+                                continue;
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
                 };
                 if let Some((w, _)) = &mut writer {
                     w.push(&page).map_err(|e| e.to_string())?;
@@ -110,6 +166,16 @@ impl Reader {
                 if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(40)) {
                     wake();
                     last = Some(Instant::now());
+                }
+                if checked.elapsed() >= Duration::from_millis(250)
+                    && let Some(running) = job.take()
+                {
+                    job = update(&session, running, false).await?;
+                    if job.is_none() {
+                        // Another client stopped it.
+                        break;
+                    }
+                    checked = Instant::now();
                 }
                 if !page.more {
                     let pause = if source.stores_frames() { 10 } else { 100 };
@@ -124,6 +190,10 @@ impl Reader {
                 .finish(result.as_ref().err().map(String::as_str))
                 .map_err(|e| e.to_string())?;
             disk::close(output, &path).map_err(|e| e.to_string())?;
+        }
+        if let Some(running) = job {
+            let stopped = update(&session, running, true).await;
+            return result.and(stopped.map(drop));
         }
         result
     }
@@ -184,7 +254,7 @@ impl Inspector {
     pub(crate) fn start(
         &mut self,
         session: Session,
-        path: Option<PathBuf>,
+        record: Option<Record>,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
         if self.running() {
@@ -195,14 +265,14 @@ impl Inspector {
         };
         let reader = Arc::new(Reader::default());
         let worker = reader.clone();
-        let recording = path.is_some();
+        let recording = record.is_some();
         let started = Worker::start("verlet-can", async move {
             let notify = || {
                 if let Some(f) = &wake {
                     f()
                 }
             };
-            let result = worker.run(session, o, path, &notify).await;
+            let result = worker.run(session, o, record, &notify).await;
             notify();
             result
         });
@@ -217,6 +287,24 @@ impl Inspector {
                 });
             }
             Err(e) => self.error = Some(e),
+        }
+    }
+    /// Show a recording that still runs in the service.
+    pub(crate) fn adopt(
+        &mut self,
+        session: Session,
+        job: RecordingJob,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        let source = self
+            .sources
+            .iter()
+            .position(|o| Some(&o.id) == job.observer.as_ref());
+        if let Some(source) = source
+            && !self.running()
+        {
+            self.select(source);
+            self.start(session, Some(Record::Running(job)), wake);
         }
     }
     pub fn sync(&mut self, connected: bool) {
@@ -259,12 +347,18 @@ impl Desk {
         }
     }
     pub fn record_can(&mut self, cx: &mut rxui::Context<'_, Self>) {
+        let can = &self.active().can;
+        let Some(source) = can.sources.get(can.selected) else {
+            return;
+        };
+        let id = source.id.to_string();
+        let name = self.suggest_file(&id, None);
         let tab = self.active();
         let view = tab.work.charts.document.view_id;
         let dialog = shell::FileDialog::new()
             .title("Record CAN history")
             .filter("MCAP", ["mcap"])
-            .file_name("can.mcap");
+            .file_name(name);
         match shell::save_file(cx, dialog, move |app, result, _| {
             let Some(tab) = app
                 .tabs
@@ -277,7 +371,7 @@ impl Desk {
             match result {
                 Ok(Some(path)) if tab.connected => tab.can.start(
                     tab.work.session.clone(),
-                    Some(path),
+                    Some(Record::New(path)),
                     app.inspect_wake.clone(),
                 ),
                 Err(e) => tab.can.error = Some(e.to_string()),

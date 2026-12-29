@@ -36,6 +36,7 @@ pub(crate) struct Job {
     session: SessionId,
     owner: Option<u64>,
     file: String,
+    observer: Option<CapabilityId>,
     stop: AtomicBool,
     progress: Mutex<Progress>,
     changed: Condvar,
@@ -159,6 +160,11 @@ impl Job {
             samples: p.stats.samples,
             missing: p.stats.missing,
             state: Some(state),
+            observer: self
+                .observer
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
         })
     }
 
@@ -234,6 +240,10 @@ impl Jobs {
             id: Uuid::new_v4(),
             session: session.id().expect("managed session"),
             file,
+            observer: match &source {
+                Source::Signals(..) => None,
+                Source::Can(id) => Some(id.clone()),
+            },
             owner,
             stop: AtomicBool::new(false),
             progress: Mutex::default(),
@@ -316,6 +326,7 @@ mod tests {
             session: runtime.attach_mock(session).unwrap(),
             owner: None,
             file: "/captures/run.mcap".into(),
+            observer: None,
             stop: AtomicBool::new(false),
             progress: Mutex::new(Progress {
                 stats: Stats {

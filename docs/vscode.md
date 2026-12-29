@@ -42,9 +42,9 @@ messages on without filtering them, so a view can do what the daemon allows a
 local client. The daemon checks every write against the value that the view
 last read.
 
-Firmware builds and **Share** also need a trusted workspace. The view writes
-a CAN recording when you stop it, so closing the tab before that loses the
-file. The daemon writes the other recordings.
+Firmware builds and **Share** also need a trusted workspace. The daemon writes
+every recording, so a recording goes on while its view is closed. A view that
+resumes the session shows it again.
 
 ## One workbench, two hosts
 

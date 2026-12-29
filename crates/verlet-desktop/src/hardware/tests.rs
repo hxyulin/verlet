@@ -14,6 +14,7 @@ impl Desk {
 use crate::{
     actions::Entry,
     browse::Filter,
+    can::Record,
     media::{Job, Playback},
     reader::Pump,
     tests::until,
@@ -2063,7 +2064,8 @@ fn rtt_private_service_keeps_a_ram_plot_running_as_it_advances_the_cursor() {
     });
 }
 
-fn can_desk() -> Desk {
+/// A board whose RAM holds 32 recorded frames.
+fn can_board() -> (Setup, Vec<(u64, u32)>) {
     use verlet_firmware::can::{CanObserver, Fd, Frame, Id};
     let mut s = setup();
     s.probes[0] = format!("1234:5678:can-{}", verlet_daemon::Uuid::new_v4())
@@ -2113,6 +2115,11 @@ fn can_desk() -> Desk {
         })
         .collect();
     s.install(image);
+    (s, words)
+}
+
+fn can_desk() -> Desk {
+    let (s, words) = can_board();
     let req = s.request(Action::Connect).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let id = desk
@@ -2156,8 +2163,11 @@ fn can_inspection_keeps_the_recording_independent_of_filters() {
     let path = dir.path().join("can.mcap");
     let tab = desk.active();
     tab.can.options.filter = "201".into();
-    tab.can
-        .start(tab.work.session.clone(), Some(path.clone()), None);
+    tab.can.start(
+        tab.work.session.clone(),
+        Some(Record::New(path.clone())),
+        None,
+    );
     sync_can(&mut desk, true);
     desk.toggle_can();
     sync_can(&mut desk, false);
@@ -2167,6 +2177,85 @@ fn can_inspection_keeps_the_recording_independent_of_filters() {
     let w = crate::can::Window::at(log, playback.end);
     assert_eq!(w.items.len(), 32);
     assert_eq!(w.stats.unwrap().frames, 32);
+}
+
+#[test]
+fn the_service_writes_can_recordings_and_a_later_view_continues_them() {
+    use verlet_client::RecordingState;
+
+    let (mut s, words) = can_board();
+    s.service = true;
+    crate::tests::service::with_probe_ram(words, |_, desktop| {
+        let admin = desktop.clone();
+        let req = s.request(Action::Connect).unwrap();
+        let pending = wait(
+            req.board
+                .attach_with(desktop, req.signals().iter().collect(), true),
+        )
+        .unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, req).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let session = desk.active().work.session.clone();
+        let crate::Session::Service(remote) = session.clone() else {
+            panic!()
+        };
+        let service = admin.open(remote.handle.id()).unwrap();
+        let can: verlet_core::CapabilityId = "chassis.can".parse().unwrap();
+        desk.active().can.select(1);
+
+        let path = dir.path().join("own.mcap");
+        let record = Some(Record::New(path.clone()));
+        desk.active().can.start(session.clone(), record, None);
+        sync_can(&mut desk, true);
+        let jobs = service.recordings().unwrap();
+        assert_eq!(jobs[0].observer.as_ref(), Some(&can));
+        assert_eq!(jobs[0].state, RecordingState::Running);
+        desk.toggle_can();
+        sync_can(&mut desk, false);
+        let job = service.recording(jobs[0].id).unwrap();
+        assert_eq!(
+            (job.state, job.stats.samples),
+            (RecordingState::Complete, 32)
+        );
+        assert!(
+            Playback::open(&path)
+                .unwrap()
+                .recording
+                .observer()
+                .is_some()
+        );
+
+        // An existing file is refused and stays as it was.
+        let before = std::fs::read(&path).unwrap();
+        let record = Some(Record::New(path.clone()));
+        desk.active().can.start(session.clone(), record, None);
+        let start = web_time::Instant::now();
+        while desk.active().can.running() {
+            desk.active().can.sync(true);
+            assert!(start.elapsed() < Duration::from_secs(4));
+        }
+        assert!(desk.active().can.error.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // A later view shows the CAN recording on its page and not as signals.
+        let path = dir.path().join("kept.mcap");
+        let kept = service.start_can_recording(&path, &can).unwrap();
+        desk.active().can.select(0);
+        let sid = desk.active().work.id;
+        let jobs = service.recordings().unwrap();
+        assert!(!desk.adopt_recordings(sid, remote, jobs));
+        assert!(desk.media.job.is_none());
+        assert_eq!(desk.active().can.selected, 1);
+        assert!(desk.active().can.recording());
+        sync_can(&mut desk, true);
+
+        // Another client can stop it. The page then stops too.
+        service.stop_recording(kept.id).unwrap();
+        sync_can(&mut desk, false);
+        assert!(Playback::open(&path).is_ok());
+    });
 }
 
 #[test]
@@ -2193,8 +2282,11 @@ fn native_can_inspector() {
         root.update(cx, |desk, _| {
             sync_can(desk, false);
             let t = desk.active();
-            t.can
-                .start(t.work.session.clone(), Some(path.clone()), None);
+            t.can.start(
+                t.work.session.clone(),
+                Some(Record::New(path.clone())),
+                None,
+            );
             sync_can(desk, true);
             desk.toggle_can();
             sync_can(desk, false);

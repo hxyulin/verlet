@@ -344,7 +344,8 @@ Load the SDK catalog from an [instrumented ELF](can-observer.md) or join
 its daemon session. Choose **Session → CAN** in the browser. The CAN panel
 docks beside Analysis. Select an observer and choose **Start** to read it
 or **Record…** to start a reader that saves a new MCAP. **Stop** affects
-only this reader. Closing the tab ends its capture.
+only this reader. Closing the tab ends its capture. In a service session the
+service writes the file.
 
 The inspector keeps the latest 1,024 events. Filter by hexadecimal ID or
 choose **By ID** for the latest frame per identifier. Standard and extended

@@ -813,6 +813,8 @@ message RecordingJob {
     Done complete = 7;
     verlet.v1.Failure failed = 8;
   }
+  // The CAN observer that it records. Empty for signals.
+  string observer = 9;
 }
 
 // Arguments and results always use the operation's schema on this handle.

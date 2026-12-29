@@ -106,6 +106,9 @@ events. The file keeps the two kinds of loss separate. Firmware counters
 such as FIFO loss reports stay in the pages. An idle bus adds nothing to
 the file.
 
+The CAN page of a service session also records through such a job. In VS Code
+the job goes on while the view is closed. On the desktop it ends with the app.
+
 Without `--background`, the CLI writes the returned pages itself.
 Use `--follow` for a foreground capture until Ctrl-C.
 

@@ -1,5 +1,5 @@
 use uuid::Uuid;
-use verlet_core::Value;
+use verlet_core::{CapabilityId, Value};
 use verlet_recording::{ChangeKind, Stats};
 use verlet_wire::session::pb;
 
@@ -48,6 +48,8 @@ pub struct RecordingJob {
     pub id: Uuid,
     /// Absolute path on the daemon host.
     pub file: String,
+    /// The CAN observer that it records. `None` for signals.
+    pub observer: Option<CapabilityId>,
     /// Live counters, or final counts once completed.
     pub stats: Stats,
     /// Files are ready for playback once the writer succeeds.
@@ -72,6 +74,10 @@ impl TryFrom<pb::RecordingJob> for RecordingJob {
         Ok(Self {
             id: job.job.parse().map_err(|_| Error::malformed())?,
             file: job.file,
+            observer: match job.observer.as_str() {
+                "" => None,
+                id => Some(id.parse().map_err(|_| Error::malformed())?),
+            },
             stats: Stats {
                 streams: job.streams as usize,
                 samples: job.samples,

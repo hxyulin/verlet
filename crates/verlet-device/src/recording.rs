@@ -31,6 +31,7 @@ impl Job {
             samples: self.stats.samples,
             missing: self.stats.missing,
             state: Some(state),
+            observer: String::new(),
         }
     }
 

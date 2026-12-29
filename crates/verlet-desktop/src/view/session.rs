@@ -274,17 +274,34 @@ impl Desk {
             });
         }
         ui.divider().margin_y(4.);
-        rows.row(ui, self.commands.get(commands::Action::Open).hint(), ready)
-            .accessibility_label("Open file…")
-            .accessibility_description(
-                "Open a recording, workspace, experiment, parameter set or firmware ELF",
-            )
-            .key("open-file")
-            .on_click(|d, cx| {
-                d.menu = None;
-                d.pick_file(cx);
-                cx.notify();
-            });
+        let open = self.commands.get(commands::Action::Open);
+        ui.stack().fill_width().show(|ui| {
+            rows.row(ui, open.name().to_owned(), ready)
+                .accessibility_label("Open file…")
+                .accessibility_description(
+                    "Open a recording, workspace, experiment, parameter set or firmware ELF",
+                )
+                .key("open-file")
+                .on_click(|d, cx| {
+                    d.menu = None;
+                    d.pick_file(cx);
+                    cx.notify();
+                });
+
+            if let Some(key) = open.shortcut() {
+                small(ui, key.to_string())
+                    .font_size(11.)
+                    .padding_x(5.)
+                    .padding_y(2.)
+                    .margin_right(10.)
+                    .border(1.)
+                    .border_color(C::BORDER)
+                    .radius(4.)
+                    .accessibility_hidden(true)
+                    .pointer_events(false)
+                    .align_self(Align::End, Align::Center);
+            }
+        });
         rows.item(
             ui,
             "compare-runs",
@@ -552,7 +569,7 @@ impl<'a> Strip<'a> {
     }
 }
 /// The timer belongs to the mounted control. A hidden pane stops ticking.
-fn second_clock(ui: &mut Ui<'_, Desk>) {
+fn second_clock(ui: &mut Ui<'_, Desk>) -> u64 {
     fn tick(_clock: &mut Value<u64>, cx: &mut Cx<'_, Value<u64>>) {
         cx.after(web_time::Duration::from_secs(1), |clock, cx| {
             clock.set(clock.get().wrapping_add(1));
@@ -562,55 +579,76 @@ fn second_clock(ui: &mut Ui<'_, Desk>) {
     }
     let clock = ui.keep("clock", || Value::new(0_u64));
     ui.control(clock.clone(), |_, ui| ui.on_mount(tick));
-    clock.get();
+    clock.get()
 }
 impl Desk {
     fn capture_status(&self, ui: &mut Ui<'_, Desk>) {
         let Some(job) = &self.media.job else {
             return;
         };
-        second_clock(ui);
-        let missing = job
-            .progress
-            .missing
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let samples = job
-            .progress
-            .samples
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let detail = format!(
-            "{samples} samples, {missing} missed\n{}\n{}",
-            job.path.display(),
-            listed("Records", job.paths())
+        let second = second_clock(ui);
+        // The recording worker keeps counting while RXUI verifies a retained
+        // part. Use one coherent snapshot for this tick and its checks.
+        let (title, detail) = ui.keep(
+            (
+                second,
+                std::sync::Arc::as_ptr(&job.progress),
+                job.stopping(),
+            ),
+            || {
+                let missing = job
+                    .progress
+                    .missing
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let samples = job
+                    .progress
+                    .samples
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let detail = format!(
+                    "{samples} samples, {missing} missed\n{}\n{}",
+                    job.path.display(),
+                    listed("Records", job.paths())
+                );
+                let title = if job.stopping() {
+                    "Saving…".into()
+                } else if job.adopted() {
+                    "Stop recording".into()
+                } else if let Some(start) = job.started.get() {
+                    let seconds = start.elapsed().as_secs();
+                    if missing > 0 {
+                        "Gaps · Stop".into()
+                    } else {
+                        format!("{}:{:02}   Stop", seconds / 60, seconds % 60)
+                    }
+                } else {
+                    "Starting…".into()
+                };
+                (title, detail)
+            },
         );
-        let title = if job.stopping() {
-            "Saving…".into()
-        } else if job.adopted() {
-            "Stop recording".into()
-        } else if let Some(start) = job.started.get() {
-            let seconds = start.elapsed().as_secs();
-            if missing > 0 {
-                "Gaps · Stop".into()
-            } else {
-                format!("{}:{:02}   Stop", seconds / 60, seconds % 60)
-            }
-        } else {
-            "Starting…".into()
-        };
-        compact_button(ui, title)
-            .key("stop-record")
-            .border(1.)
-            .border_color(C::DANGER)
-            .accessibility_label("Stop recording")
-            .accessibility_description(detail.clone())
-            .tooltip(detail)
-            .disabled(job.stopping())
-            .on_click(|d, cx| {
-                if let Some(job) = &d.media.job {
-                    job.stop();
-                    cx.notify();
-                }
-            });
+        ui.stack().show(|ui| {
+            compact_button(ui, title)
+                .padding_left(27.)
+                .font_family(verlet_ui::style::MONO)
+                .key("stop-record")
+                .border(1.)
+                .border_color(C::DANGER)
+                .accessibility_label("Stop recording")
+                .accessibility_description(detail.clone())
+                .tooltip(detail)
+                .disabled(job.stopping())
+                .on_click(|d, cx| {
+                    if let Some(job) = &d.media.job {
+                        job.stop();
+                        cx.notify();
+                    }
+                });
+            dot(ui, C::DANGER)
+                .align_self(Align::Start, Align::Center)
+                .margin_left(12.)
+                .pointer_events(false)
+                .accessibility_hidden(true);
+        });
     }
     fn capture(&self) -> Option<(f32, Paint<'_>)> {
         if self.media.job.is_some() {
@@ -850,6 +888,8 @@ impl Desk {
         let session = &work.session;
         let actions = &session.actions();
         let mut strip = Strip::default();
+        // The revision follows gap counts without refreshing every dock panel.
+        self.missed.get();
         let missing = work
             .rows
             .iter()
@@ -1101,7 +1141,12 @@ impl Desk {
             .padding_x(10.)
             .background(C::SURFACE)
             .show(|ui| {
-                ui.icon(style::MARK.clone()).width(22.).height(22.);
+                ui.label("")
+                    .leading_icon(style::MARK.clone())
+                    .icon_size(22.)
+                    .width(22.)
+                    .height(22.)
+                    .accessibility_hidden(true);
                 if home {
                     ui.label("Verlet")
                         .font_size(15.)
@@ -1286,8 +1331,10 @@ impl Desk {
         {
             return;
         }
-        second_clock(ui);
-        let Some(stats) = tab.work.session.probe_diagnostics() else {
+        let second = second_clock(ui);
+        let Some(stats) = ui.keep((second, tab.work.id), || {
+            tab.work.session.probe_diagnostics()
+        }) else {
             return;
         };
         use verlet_core::probe::SwdSpeed;
@@ -1475,7 +1522,8 @@ mod tests {
     fn a_capture_guards_close_and_disconnect_until_the_job_ends() {
         let dir = tempfile::tempdir().unwrap();
         let mut desk = demo_desk();
-        let job = crate::media::Job::start(desk.active(), dir.path().join("run.mcap")).unwrap();
+        let job = crate::media::Job::start(desk.active(), dir.path().join("set.mcap")).unwrap();
+        job.wait_for_samples(4);
         desk.media.job = Some(job);
         desk.tabs[0].work.rows[1].options.rate_hz += 1;
         let mut ui = crate::tests::rendered(desk, [960., 660.]);

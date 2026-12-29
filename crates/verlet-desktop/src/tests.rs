@@ -116,7 +116,7 @@ fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
     });
     let node = desk.active().work.rows[0].node;
     let size = [760, 560];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -154,7 +154,7 @@ fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_parameter_edits_are_local_until_apply() {
-    let mut ui = TestUi::new(demo_desk(), [1180, 780].map(|n| n as f32));
+    let mut ui = rendered(demo_desk(), [1180, 780].map(|n| n as f32));
 
     ui.picture(1.);
     ui.click(rxui::Find::key("open-menu"));
@@ -213,7 +213,7 @@ fn native_controls_and_charts() {
     });
     let node = desk.active().work.rows[0].node;
     let current = desk.active().work.rows[1].node;
-    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+    let mut ui = rendered(desk, [1180, 780].map(|n| n as f32));
 
     let themes = crate::view::themes();
     ui.window().set_theme(themes.dark().clone());
@@ -729,7 +729,7 @@ fn native_the_bar_and_the_rows_show_what_a_capture_holds() {
     desk.media.job = Some(job);
     let kept = desk.tabs[0].work.rows[1].node;
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -781,7 +781,7 @@ fn native_controls_for_offline_replay() {
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     desk.media.files.push(media::Playback::open(&path).unwrap());
     desk.media.selected = Some(0);
-    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+    let mut ui = rendered(desk, [1180, 780].map(|n| n as f32));
 
     let themes = crate::view::themes();
     ui.window().set_theme(themes.dark().clone());
@@ -884,7 +884,7 @@ fn native_controls_for_analysis() {
             })
             .collect(),
     );
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.click(rxui::Find::key(format!("trace-1-{node}")));
     ui.click(rxui::Find::key("analyze-trace"));
@@ -1100,14 +1100,14 @@ fn native_controls_for_shared_transforms() {
     let mut desk = demo_desk();
     until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
     let raw = desk.active().work.rows[0].node;
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.set_system(rxui::SystemState {
         reduce_motion: true,
         ..Default::default()
     });
     let origin = Instant::now();
-    let wait_for = |ui: &mut TestUi<Desk>, id| {
+    let wait_for = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, id| {
         let start = Instant::now();
         loop {
             ui.advance(origin.elapsed());
@@ -1206,7 +1206,7 @@ fn native_controls_for_shared_transforms() {
 fn native_controls_for_formula_edits() {
     let mut desk = demo_desk();
     until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.set_system(rxui::SystemState {
         reduce_motion: true,
@@ -1306,7 +1306,7 @@ fn native_controls_for_alignment() {
     w.watch(raw, WatchOptions::new(50), false, &desk.pump)
         .unwrap();
     until(&mut desk, |w| w.row(raw).unwrap().live.total >= 8);
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.set_system(rxui::SystemState {
         reduce_motion: true,
@@ -1337,7 +1337,7 @@ fn native_controls_for_alignment() {
     ui.advance(Duration::from_millis(150));
     assert!(ui.has(rxui::Find::key("formula-preview")));
     ui.click(rxui::Find::key("apply-formula"));
-    let check = |ui: &mut TestUi<Desk>, count| {
+    let check = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, count| {
         ui.read(|d| {
             let charts = d.board().unwrap().charts();
             assert_eq!(charts.definitions().count(), count);
@@ -1434,7 +1434,7 @@ fn native_open_and_compare_recorded_trials_offline() {
         .join("../../docs/examples/pi-gain-step.verlet-experiment.toml");
     let desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = rendered(desk, size.map(|n| n as f32));
 
     ui.update(|app, cx| {
         cx.notify();
@@ -1504,14 +1504,15 @@ fn native_trace_color_editor_validates_previews_and_applies() {
 
     let desk = demo_desk();
     let raw = desk.tabs[0].work.rows[0].node;
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
     ui.picture(1.);
     let color = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].color;
-    let checked =
-        |ui: &mut TestUi<Desk>, name: &str| ui.find(Find::key(format!("color-{name}"))).checked;
+    let checked = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, name: &str| {
+        ui.find(Find::key(format!("color-{name}"))).checked
+    };
     let before = ui.read(color);
     ui.click(rxui::Find::key(format!("trace-1-{raw}")));
     assert!(!ui.has(rxui::Find::key("trace-color")));
@@ -1525,7 +1526,7 @@ fn native_trace_color_editor_validates_previews_and_applies() {
         checked(&mut ui, &before.to_string()),
         Some(rxui::Checked::Yes)
     );
-    let note = |ui: &mut TestUi<Desk>| {
+    let note = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
         let note = ui.find(rxui::Find::key("trace-color-note"));
         note.text
     };
@@ -1582,4 +1583,48 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     ui.click(rxui::Find::key("color-pink"));
     assert_eq!(ui.read(color), TraceColor::palette(4));
     ui.picture(1.);
+}
+
+#[test]
+fn sample_wake_updates_values_and_coalesced_worker_wake_refreshes_plain_controls() {
+    // Observe the same Desk through independent retained parts. The first part
+    // subscribes only to notify, the other follows only the sample revision.
+    struct Observer(rxui::Entity<Desk>, rxui::Value<u64>);
+    impl rxui::View for Observer {
+        fn build(&self, ui: &mut rxui::Ui<'_, Self>) {
+            ui.part(|observer, ui| {
+                let name = observer.0.read(|d| d.tabs[d.current].connected.to_string());
+                ui.label(name);
+            });
+            ui.part(|observer, ui| {
+                ui.label(format!("Revision {}", observer.1.get()));
+            });
+        }
+    }
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| !r.live.events.is_empty())
+    });
+    let readings = desk.readings.clone();
+    let wake = desk.pump.worker_wake(|| {});
+    let entity = rxui::Entity::new(desk);
+    let mut ui = TestUi::new(Observer(entity.clone(), readings), [400., 300.]);
+    ui.settle();
+    let wait = || {
+        let start = Instant::now();
+        while !entity.read(|d| d.pump.pending()) {
+            assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait();
+    entity.update(Desk::woken);
+    assert_eq!(ui.frame().parts, 1);
+    assert!(ui.has("Revision 1"));
+    wait();
+    wake();
+    entity.update(Desk::woken);
+    assert_eq!(ui.frame().parts, 2);
+    assert!(ui.has("Revision 2"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

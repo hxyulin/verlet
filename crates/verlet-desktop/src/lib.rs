@@ -384,6 +384,7 @@ impl Tab {
 struct Desk {
     commands: view::Commands,
     readings: rxui::Value<u64>,
+    missed: rxui::Value<u64>,
     guide_progress: rxui::Value<u64>,
     editing: HashMap<SessionId, Arc<()>>,
     file_hover: bool,
@@ -440,6 +441,7 @@ impl Desk {
         Ok(Self {
             commands: view::Commands::new(),
             readings: rxui::Value::new(0),
+            missed: rxui::Value::new(0),
             guide_progress: rxui::Value::new(0),
             file_hover: false,
             landing: ElementRef::new(),
@@ -482,8 +484,21 @@ impl Desk {
 
     /// Take what the workers have published since the last call.
     fn woken(&mut self, cx: &mut Cx<'_, Self>) {
-        if self.pump.pending() {
-            self.refresh();
+        // Release the pending slot first. Anything published after this
+        // point can post another wake, even during the snapshot below.
+        let samples = self.pump.acknowledge();
+        let controls = self.pump.take_control_change();
+        if !samples && !controls {
+            return;
+        }
+        let changed = self.refresh_batch();
+        if samples {
+            self.readings.set(self.readings.get().wrapping_add(1));
+        }
+        // Inspection, departures, Console, CAN, Tasks, parameters and guide
+        // can all change plain state. Their producers mark worker_wake.
+        if !controls && !changed {
+            return;
         }
         self.report_departures();
         self.follow_links(cx);
@@ -496,16 +511,22 @@ impl Desk {
         }
         #[cfg(any(feature = "mock", test))]
         self.refresh_guide(cx);
-        self.readings.set(self.readings.get().wrapping_add(1));
         cx.notify();
     }
 
     fn refresh(&mut self) {
         self.pump.acknowledge();
+        self.refresh_batch();
+    }
+
+    /// True when plain controls change in addition to the live histories.
+    fn refresh_batch(&mut self) -> bool {
+        let mut changed = false;
         // A background tab captures too. Its own rows refresh when selected.
         for tab in &mut self.tabs {
             tab.work.settle_trigger();
             if tab.connected && tab.work.session.closed() {
+                changed = true;
                 tab.connected = false;
                 self.editing.remove(&tab.work.id);
                 tab.can.stop();
@@ -517,6 +538,7 @@ impl Desk {
             {
                 use verlet_core::probe::Health;
                 if !matches!(status.health, Health::Matched | Health::Unavailable) {
+                    changed = true;
                     tab.connected = false;
                     self.editing.remove(&tab.work.id);
                     tab.can.stop();
@@ -525,10 +547,18 @@ impl Desk {
             }
         }
         if let Some(tab) = self.tabs.get_mut(self.current) {
+            let mut gaps_changed = false;
             for row in &mut tab.work.rows {
+                let before = (row.running(), row.missing);
                 row.refresh();
+                changed |= before.0 != row.running();
+                gaps_changed |= before.1 != row.missing;
+            }
+            if gaps_changed {
+                self.missed.set(self.missed.get().wrapping_add(1));
             }
             if tab.work.sync_actions() {
+                changed = true;
                 let lineage = tab.browse.lineage(&tab.work);
                 tab.browse.refresh(&tab.work, &lineage);
                 tab.follow_selection();
@@ -542,11 +572,13 @@ impl Desk {
                 let id = tab.work.id;
                 self.editing.remove(&id);
                 for t in self.tabs.iter_mut().filter(|t| t.work.id == id) {
+                    changed = true;
                     t.connected = false;
                     t.read_task = None;
                 }
             }
         }
+        changed
     }
 
     fn active(&mut self) -> &mut Tab {

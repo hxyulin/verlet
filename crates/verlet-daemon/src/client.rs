@@ -170,3 +170,37 @@ async fn drive(stream: impl AsyncRead + AsyncWrite, link: Link) {
         () = writes => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Limits, Server, Stop, Uuid};
+
+    #[tokio::test]
+    async fn a_close_during_hello_starts_a_new_instance() {
+        let endpoint = Endpoint::named(format!("test-{}", Uuid::new_v4()));
+        let mut old = endpoint::Endpoint::bind(endpoint.name()).unwrap();
+        let server = Server::new(Limits::default());
+        let instance = server.instance();
+        let stop = Stop::default();
+        let shutdown = stop.clone();
+        let starter = tokio::task::spawn_blocking(move || {
+            let mut worker = None;
+            let client = connect_or_start(&endpoint, || {
+                let address = endpoint.clone();
+                worker = Some(thread::spawn(move || server.run(&address, &shutdown)));
+                Ok(())
+            })
+            .unwrap();
+            (client, worker.unwrap())
+        });
+        let mut peer = old.accept().await.unwrap();
+        drop(old);
+        assert!(frame::read_bytes(&mut peer, 1024).await.unwrap().is_some());
+        drop(peer);
+        let (client, worker) = starter.await.unwrap();
+        assert_eq!(client.instance(), instance);
+        stop.request();
+        worker.join().unwrap().unwrap();
+    }
+}

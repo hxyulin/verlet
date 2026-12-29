@@ -136,3 +136,139 @@ fn a_write_outlives_the_client_that_sent_it_and_happens_once() {
     assert_eq!(again, verlet_daemon::CheckedWrite::Conflict(Value::U64(2)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn another_recording_survives_repeated_detach_and_device_loss() {
+    use verlet_daemon::RecordingState;
+    let endpoint = endpoint();
+    let stop = Stop::default();
+    let server = Server::new(Limits {
+        idle: Duration::from_millis(100),
+        ..Limits::default()
+    });
+    let (listener, address, shutdown) = (server.clone(), endpoint.clone(), stop.clone());
+    let worker = thread::spawn(move || listener.run(&address, &shutdown));
+    let client = connect(&endpoint);
+    assert_eq!(client.instance(), server.instance());
+    let kept = client.attach(Attach::Demo, Access::User, true).unwrap().id;
+    let file = recording_path();
+    let job = client
+        .open(kept)
+        .unwrap()
+        .start_recording(&file, [record_stream("sim.counter")], None)
+        .unwrap();
+    drop(client);
+
+    let attach = |loss: bool| {
+        if !loss {
+            return connect(&endpoint)
+                .attach(Attach::Demo, Access::User, true)
+                .unwrap()
+                .id;
+        }
+        let mut target = verlet_core::demo::target().unwrap();
+        target
+            .add_signal(MockSignal::try_u64(id("unplug"), Unit::Count, |_| {
+                Err(verlet_core::SourceError::Disconnected)
+            }))
+            .unwrap();
+        server.attach_mock(target, Access::User).unwrap().0
+    };
+    for (loss, stop_first) in [(false, false), (false, true), (true, false)] {
+        let mut current = attach(loss);
+        for _ in 0..24 {
+            let path = recording_path();
+            let session = connect(&endpoint).open(current).unwrap();
+            let other = session
+                .start_recording(&path, [record_stream("sim.counter")], None)
+                .unwrap();
+            assert_eq!(other.state, RecordingState::Running);
+            let before = connect(&endpoint)
+                .open(kept)
+                .unwrap()
+                .recording(job.id)
+                .unwrap();
+            if loss {
+                assert_eq!(code(session.read(&id("unplug"))), "disconnected");
+                let deadline = Instant::now() + WAIT;
+                while connect(&endpoint)
+                    .sessions()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.id == current)
+                {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                if stop_first {
+                    assert_eq!(
+                        session.stop_recording(other.id).unwrap().state,
+                        RecordingState::Complete
+                    );
+                }
+                connect(&endpoint).detach(current).unwrap();
+            }
+            let next = attach(loss);
+            assert_ne!(current, next);
+            current = next;
+            let observer = connect(&endpoint);
+            assert_eq!(observer.instance(), server.instance());
+            let survivor = observer.open(kept).unwrap();
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let after = survivor.recording(job.id).unwrap();
+                assert_eq!(after.id, job.id);
+                assert_eq!(after.state, RecordingState::Running);
+                assert!(after.stats.samples >= before.stats.samples);
+                if after.stats.samples > before.stats.samples {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+            if loss {
+                while session.recording(other.id).unwrap().state == RecordingState::Running {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                assert!(matches!(
+                    session.recording(other.id).unwrap().state,
+                    RecordingState::Failed(_)
+                ));
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+        connect(&endpoint).detach(current).unwrap();
+    }
+    let client = connect(&endpoint);
+    client.open(kept).unwrap().stop_recording(job.id).unwrap();
+    client.detach(kept).unwrap();
+    stop.request();
+    worker.join().unwrap().unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn a_panicking_sampler_retires_only_its_session() {
+    let host = Host::new(Limits::default());
+    let client = host.client();
+    let kept = client.attach(Attach::Demo, Access::User, true).unwrap().id;
+    let mut bad = MockTarget::new("broken".parse().unwrap());
+    bad.add_signal(MockSignal::u64(id("ticks"), Unit::Count, |_| {
+        panic!("sampler failed")
+    }))
+    .unwrap();
+    let lost = host.server.attach_mock(bad, Access::User).unwrap().0;
+    let _watch = client
+        .open(lost)
+        .unwrap()
+        .watch_with(&id("ticks"), &[], WatchOptions::new(100))
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while client.sessions().unwrap().iter().any(|s| s.id == lost) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    client.open(kept).unwrap().read(&id("sim.counter")).unwrap();
+}

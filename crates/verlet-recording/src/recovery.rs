@@ -155,7 +155,7 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
 #[test]
 fn recover_a_process_interruption_without_replacing_either_file() {
     use crate::{Capture, Request};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live.mcap");
     let interrupted = dir.path().join("interrupted.mcap");

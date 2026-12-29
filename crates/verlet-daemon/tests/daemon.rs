@@ -1555,3 +1555,58 @@ fn losing_the_desktop_finalizes_only_its_linked_recording() {
         std::fs::remove_file(file).unwrap();
     }
 }
+
+#[test]
+fn an_overview_keeps_the_recordings_of_ended_sessions_and_hides_private_ones() {
+    let host = Host::new(Limits::default());
+    let (owner, other) = (host.client(), host.client());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let count = std::num::NonZeroU64::new(3);
+    let files = [recording_path(), recording_path()];
+    let mut ids = Vec::new();
+    for (file, access) in files.iter().zip([Access::User, Access::Private]) {
+        let id = owner.attach(Attach::Demo, access, false).unwrap().id;
+        let session = owner.open(id).unwrap();
+        let limit = if access == Access::User { None } else { count };
+        let job = session
+            .start_recording(file, [record_stream("motor.state")], limit)
+            .unwrap();
+        ids.push((id, job.id));
+    }
+    let find = |client: &Client, job| {
+        let all = client.overview().unwrap();
+        all.recordings.into_iter().find(|r| r.job.id == job)
+    };
+    let wait = |client: &Client, job, done: fn(&verlet_daemon::RecordingStatus) -> bool| loop {
+        let status = find(client, job).unwrap();
+        if done(&status) {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{status:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let [(shared, watched), (_, hidden)] = ids[..] else {
+        unreachable!()
+    };
+    let running = wait(&other, watched, |r| r.job.stats.samples > 0);
+    assert_eq!(running.session, shared);
+    assert!(
+        running
+            .last_sample_age
+            .is_some_and(|age| age <= running.elapsed)
+    );
+    assert_eq!((running.ended_age, running.stop_reason), (None, None));
+    assert_eq!(find(&other, hidden), None);
+    let counted = wait(&owner, hidden, |r| r.ended_age.is_some());
+    assert_eq!(counted.stop_reason.as_deref(), Some("count"));
+
+    owner.detach(shared).unwrap();
+    let ended = find(&other, watched).unwrap();
+    assert_eq!(ended.job.state, verlet_daemon::RecordingState::Complete);
+    assert_eq!(ended.stop_reason.as_deref(), Some("detached"));
+    assert!(ended.ended_age.is_some());
+    assert_eq!(other.overview().unwrap().sessions, []);
+    for file in files {
+        std::fs::remove_file(file).unwrap();
+    }
+}

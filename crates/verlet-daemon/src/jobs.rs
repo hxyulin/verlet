@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use verlet_core::can::{Event, MAX_BATCH_EVENTS, Stats as CanStats};
 use verlet_core::{CapabilityId, Session, SessionId};
@@ -14,15 +14,31 @@ use crate::{Error, RecordingState, Uuid, convert, pb};
 
 const MAX_WRITERS: usize = 8;
 const MAX_JOBS: usize = 64;
+/// How long an unexpected end keeps an idle daemon alive to report it.
+const KEEP_RESULT: Duration = Duration::from_secs(600);
+
+const REQUESTED: &str = "requested";
+pub(crate) const DETACHED: &str = "detached";
+pub(crate) const CLIENT_GONE: &str = "client_gone";
+pub(crate) const SHUTDOWN: &str = "shutdown";
 
 #[derive(Default)]
 struct Progress {
     stats: Stats,
     // None until the declarations have been written or setup failed.
     state: Option<RecordingState>,
+    last_sample: Option<Instant>,
+    ended: Option<Instant>,
 }
 
 impl Progress {
+    fn count(&mut self, stats: Stats) {
+        if stats.samples > self.stats.samples {
+            self.last_sample = Some(Instant::now());
+        }
+        self.stats = stats;
+    }
+
     fn finished(&self) -> bool {
         matches!(
             self.state,
@@ -31,13 +47,23 @@ impl Progress {
     }
 }
 
+/// The daemon's own number for a session, and whether every client may list it.
+#[derive(Clone, Copy)]
+pub(crate) struct Origin {
+    pub(crate) number: u64,
+    pub(crate) shared: bool,
+}
+
 pub(crate) struct Job {
     id: Uuid,
     session: SessionId,
+    origin: Origin,
+    started: Instant,
     owner: Option<u64>,
     file: String,
     observer: Option<CapabilityId>,
-    stop: AtomicBool,
+    /// The first reason to stop.
+    stop: OnceLock<&'static str>,
     progress: Mutex<Progress>,
     changed: Condvar,
 }
@@ -45,12 +71,12 @@ pub(crate) struct Job {
 impl Job {
     fn update(&self, stats: Stats) -> bool {
         let mut p = self.progress.lock().expect("writer progress poisoned");
-        p.stats = stats;
+        p.count(stats);
         if p.state.is_none() {
             p.state = Some(RecordingState::Running);
             self.changed.notify_all();
         }
-        self.stop.load(Ordering::Acquire)
+        self.stop.get().is_some()
     }
 
     fn record_can(
@@ -73,7 +99,7 @@ impl Job {
         let mut last = None;
         let result = loop {
             // Always take the first page, even if Stop raced the start reply.
-            if cursor.is_some() && self.stop.load(Ordering::Acquire) {
+            if cursor.is_some() && self.stop.get().is_some() {
                 break Ok(stats);
             }
             let page = match session.read_can(id, cursor, MAX_BATCH_EVENTS) {
@@ -125,11 +151,12 @@ impl Job {
         let mut p = self.progress.lock().expect("writer progress poisoned");
         p.state = Some(match result {
             Ok(stats) => {
-                p.stats = stats;
+                p.count(stats);
                 RecordingState::Complete
             }
             Err(error) => RecordingState::Failed(error),
         });
+        p.ended = Some(Instant::now());
         self.changed.notify_all();
     }
 
@@ -138,7 +165,7 @@ impl Job {
     pub(crate) fn status(&self, stop: bool) -> Result<pb::RecordingJob, Error> {
         use pb::recording_job::State;
         if stop {
-            self.stop.store(true, Ordering::Release);
+            let _ = self.stop.set(REQUESTED);
         }
         let p = self
             .changed
@@ -183,6 +210,43 @@ impl Job {
         }
     }
 
+    fn overview(&self, instance: Uuid) -> Option<pb::RecordingStatus> {
+        let millis = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let (last_sample, ended, complete) = {
+            let p = self.progress.lock().expect("writer progress poisoned");
+            if p.stats.streams == 0 {
+                return None;
+            }
+            let complete = matches!(p.state, Some(RecordingState::Complete));
+            (p.last_sample, p.ended, complete)
+        };
+        let reason = self.stop.get().copied().unwrap_or("count");
+        Some(pb::RecordingStatus {
+            session: Some(convert::session_ref(crate::SessionId {
+                instance,
+                number: self.origin.number,
+            })),
+            job: Some(self.status(false).ok()?),
+            elapsed_ms: millis(ended.unwrap_or_else(Instant::now) - self.started),
+            last_sample_age_ms: last_sample.map(|at| millis(at.elapsed())),
+            ended_age_ms: ended.map(|at| millis(at.elapsed())),
+            stop_reason: if complete { reason } else { "" }.into(),
+        })
+    }
+
+    /// Whether a shared recording ended a short time ago without a client
+    /// that waited for its result.
+    fn unreported(&self) -> bool {
+        let ended = self
+            .progress
+            .lock()
+            .expect("writer progress poisoned")
+            .ended;
+        self.origin.shared
+            && self.stop.get() != Some(&REQUESTED)
+            && ended.is_some_and(|at| at.elapsed() < KEEP_RESULT)
+    }
+
     fn finished(&self) -> bool {
         self.progress
             .lock()
@@ -210,8 +274,9 @@ impl Source {
 pub(crate) struct Jobs(VecDeque<Arc<Job>>);
 
 impl Jobs {
+    /// Whether an idle daemon still has a file to write or a result to report.
     pub(crate) fn active(&self) -> bool {
-        self.0.iter().any(|job| !job.finished())
+        self.0.iter().any(|job| !job.finished() || job.unreported())
     }
 
     /// Whether a recording of this session is still being written.
@@ -227,6 +292,7 @@ impl Jobs {
         file: String,
         source: Source,
         owner: Option<u64>,
+        origin: Origin,
     ) -> Result<Arc<Job>, Error> {
         if file.len() > 4096 || !Path::new(&file).is_absolute() {
             return Err(Error::invalid(
@@ -245,7 +311,9 @@ impl Jobs {
                 Source::Can(id) => Some(id.clone()),
             },
             owner,
-            stop: AtomicBool::new(false),
+            origin,
+            started: Instant::now(),
+            stop: OnceLock::new(),
             progress: Mutex::default(),
             changed: Condvar::new(),
         });
@@ -283,6 +351,19 @@ impl Jobs {
             .collect()
     }
 
+    /// Every recording of the sessions that a client may list.
+    pub(crate) fn overview(
+        &self,
+        instance: Uuid,
+        granted: impl Fn(u64) -> bool,
+    ) -> Vec<pb::RecordingStatus> {
+        self.0
+            .iter()
+            .filter(|job| job.origin.shared || granted(job.origin.number))
+            .filter_map(|job| job.overview(instance))
+            .collect()
+    }
+
     pub(crate) fn find(&self, session: SessionId, id: &str) -> Result<Arc<Job>, Error> {
         let id = id
             .parse::<Uuid>()
@@ -297,17 +378,21 @@ impl Jobs {
     pub(crate) fn disconnected(&self, connection: u64) {
         for job in &self.0 {
             if job.owner == Some(connection) {
-                job.stop.store(true, Ordering::Release);
+                let _ = job.stop.set(CLIENT_GONE);
             }
         }
     }
 
-    pub(crate) fn stopping(&self, session: Option<SessionId>) -> Vec<Arc<Job>> {
+    pub(crate) fn stopping(
+        &self,
+        session: Option<SessionId>,
+        reason: &'static str,
+    ) -> Vec<Arc<Job>> {
         self.0
             .iter()
             .filter(|job| session.is_none_or(|id| id == job.session) && !job.finished())
             .map(|job| {
-                job.stop.store(true, Ordering::Release);
+                let _ = job.stop.set(reason);
                 job.clone()
             })
             .collect()
@@ -324,16 +409,22 @@ mod tests {
         Job {
             id: Uuid::new_v4(),
             session: runtime.attach_mock(session).unwrap(),
+            origin: Origin {
+                number: 1,
+                shared: true,
+            },
+            started: Instant::now(),
             owner: None,
             file: "/captures/run.mcap".into(),
             observer: None,
-            stop: AtomicBool::new(false),
+            stop: OnceLock::new(),
             progress: Mutex::new(Progress {
                 stats: Stats {
                     streams: 1,
                     ..Stats::default()
                 },
                 state: Some(state),
+                ..Progress::default()
             }),
             changed: Condvar::new(),
         }
@@ -341,7 +432,7 @@ mod tests {
 
     #[test]
     fn losing_the_board_fails_the_can_job_and_seals_the_file() {
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::Ordering;
         use verlet_core::can::{Observer, Observers};
         use verlet_core::probe::{AttachMode, ProbeMemory, SwdSpeed};
         use verlet_firmware::can::{CanObserver, Frame, Id};
@@ -389,6 +480,10 @@ mod tests {
                 file.display().to_string(),
                 Source::Can(id),
                 None,
+                Origin {
+                    number: 1,
+                    shared: true,
+                },
             )
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -413,6 +508,28 @@ mod tests {
         let log = recording.observer().unwrap();
         assert_eq!(log.pages()[0].1.events.len(), 1);
         assert_eq!(log.failure.as_deref(), Some(error.message.as_str()));
+    }
+
+    #[test]
+    fn an_end_that_no_client_asked_for_keeps_the_daemon_until_it_is_old() {
+        let active = |state, stop: Option<&'static str>, ended: Option<Duration>, shared| {
+            let mut job = job(state);
+            job.origin.shared = shared;
+            job.progress.get_mut().unwrap().ended = ended.map(|age| Instant::now() - age);
+            if let Some(reason) = stop {
+                job.stop.set(reason).unwrap();
+            }
+            Jobs([Arc::new(job)].into()).active()
+        };
+        let complete = RecordingState::Complete;
+        let lost = RecordingState::Failed(Error::new("disconnected", "gone"));
+        let now = Some(Duration::ZERO);
+        assert!(active(RecordingState::Running, None, None, false));
+        assert!(active(complete.clone(), Some(DETACHED), now, true));
+        assert!(active(lost.clone(), None, now, true));
+        assert!(!active(complete, Some(REQUESTED), now, true));
+        assert!(!active(lost.clone(), None, now, false));
+        assert!(!active(lost, None, Some(KEEP_RESULT), true));
     }
 
     #[test]

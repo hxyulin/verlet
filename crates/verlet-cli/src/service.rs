@@ -110,7 +110,7 @@ pub(super) fn connect_or_start() -> Result<Client, CliError> {
     )?)
 }
 
-fn running() -> Result<Option<Client>, CliError> {
+pub(super) fn running() -> Result<Option<Client>, CliError> {
     Ok(verlet_daemon::connect(&Endpoint::from_env())?)
 }
 
@@ -121,7 +121,7 @@ pub(super) fn open(id: SessionId) -> Result<verlet_daemon::Session, CliError> {
     }
 }
 
-fn running_without(id: SessionId) -> CliError {
+pub(super) fn running_without(id: SessionId) -> CliError {
     CliError::Stopped(format!("unknown session {id}"))
 }
 
@@ -460,7 +460,7 @@ pub(super) fn diagnostics(
     Ok(())
 }
 
-fn rows(sessions: &[verlet_daemon::SessionSummary]) -> Vec<serde_json::Value> {
+pub(super) fn rows(sessions: &[verlet_daemon::SessionSummary]) -> Vec<serde_json::Value> {
     sessions
         .iter()
         .map(|s| {

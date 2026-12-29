@@ -152,9 +152,40 @@ access as its attachment. A private session requires its
 token on another connection. The daemon stops jobs when the administrator
 of a nonpersistent attachment disconnects.
 
-Stop a recording and check its status before disconnecting if you need the
-job result. After the session ends, status requests return `unknown_session`.
-Open the MCAP to check for a terminal error. A forced daemon exit can leave
+### Check that a recording advances
+
+```sh
+verlet status --job "$job" --wait data --json   # until the first sample
+verlet status --job "$job" --wait end --timeout-ms 60000 --json
+verlet status --json                            # all shared sessions and recordings
+```
+
+`verlet status` only reads. It returns an object with `daemon_running`,
+`sessions` and `recordings`. Each recording has the fields of
+`recordings --json` and these:
+
+| Field | Meaning |
+| --- | --- |
+| `session_state` | `running`, `closing`, or `ended` for a session that is gone. The other fields then hold the last known result. |
+| `last_sample_age_ms` | Time since the sample count last grew. Absent samples give `null`. |
+| `elapsed_ms` | Time from the start to now, or to the end |
+| `ended_age_ms` | Time since the writer ended, or `null` |
+| `stop_reason` | Why a complete recording ended: `requested`, `count`, `detached`, `client_gone` or `shutdown`. A failed one has `error` instead. |
+
+A `running` state alone does not show progress. Compare `last_sample_age_ms`
+with the sample period. It covers all streams together, so one silent stream
+beside an active one does not show. A CAN recording on an idle bus has an old
+last sample too.
+
+A wait gives up after 10 seconds unless you pass `--timeout-ms`. It still prints
+the status, then fails with `timeout`. It fails with `no_data` if the recording
+ends without a sample, and with the recording's own error if it fails.
+
+The service keeps a result after the session ends. An idle service stays up for
+ten minutes if a recording ended without a `--stop`. After a restart the result is
+gone and `--job` returns `unknown_recording`. Open the MCAP then to check for a
+terminal error. Recordings of a private session show only to clients that hold
+its token. A forced daemon exit can leave
 the file without a footer. Use [Recover copy](#recover-an-interrupted-recording)
 or `verlet recover` to save its complete checkpoints to a new file.
 
@@ -249,7 +280,7 @@ recorder received it.
 ## Summarize signal streams
 
 Wait for the writer to finish the MCAP footer.
-Check your job with `verlet recordings --session "$session" --status "$job" --json`.
+Check your job with `verlet status --job "$job" --wait end --json`.
 To finish your own job early, run `verlet recordings --session "$session" --stop "$job"`.
 Only [recover a copy](#recover-an-interrupted-recording) after an interrupted writer exits.
 

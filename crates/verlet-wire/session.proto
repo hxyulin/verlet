@@ -90,10 +90,15 @@ message Request {
     // As flash_board, for the board in board_id only. Separate, so that an
     // older daemon cannot ignore the ID.
     FlashBoard flash_identified = 62;
+    GetOverview overview = 63;
   }
 }
 
 message Sessions {}
+
+// Sessions as in Sessions, with the recordings of every session that this
+// client could list, including those that have ended.
+message GetOverview {}
 
 message ListProbes {}
 
@@ -411,6 +416,7 @@ message Reply {
     FlashPlan flash_plan = 56;
     // The chip's factory ID, as FlashBoard.board_id.
     string board_identity = 57;
+    Overview overview = 58;
   }
 }
 
@@ -687,6 +693,27 @@ message SessionInfo {
 }
 
 message SessionList { repeated SessionInfo sessions = 1; }
+
+message Overview {
+  repeated SessionInfo sessions = 1;
+  repeated RecordingStatus recordings = 2;
+}
+
+// Times are relative, because the client can run on another machine.
+message RecordingStatus {
+  // Absent from Overview.sessions once it has ended.
+  SessionRef session = 1;
+  RecordingJob job = 2;
+  // From the start to now, or to the end.
+  uint64 elapsed_ms = 3;
+  // Since the count of samples last grew. Absent before the first one.
+  optional uint64 last_sample_age_ms = 4;
+  // Since the writer ended. Absent while it runs.
+  optional uint64 ended_age_ms = 5;
+  // Why a complete recording ended: requested, count, detached, client_gone
+  // or shutdown. A failed one has its error in job.
+  string stop_reason = 6;
+}
 
 message Attached {
   SessionRef session = 1;

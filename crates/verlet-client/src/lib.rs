@@ -26,7 +26,9 @@ pub use client::{
     Outgoing, Session, Watch, connect, hello,
 };
 pub use error::Error;
-pub use outcome::{CheckedWrite, JournalEntry, RecordingJob, RecordingState};
+pub use outcome::{
+    CheckedWrite, JournalEntry, Overview, RecordingJob, RecordingState, RecordingStatus,
+};
 pub use session::{Attach, Attached, Observations, SessionStatus, SessionSummary, Swd};
 pub use uuid::Uuid;
 #[cfg(not(target_family = "wasm"))]

@@ -21,7 +21,8 @@ use verlet_wire::session::{
 use web_time::{Duration, Instant};
 
 use crate::{
-    Access, Attach, Attached, Error, SessionId, SessionStatus, SessionSummary, Token, Uuid, convert,
+    Access, Attach, Attached, Error, Overview, SessionId, SessionStatus, SessionSummary, Token,
+    Uuid, convert,
 };
 #[cfg(not(target_family = "wasm"))]
 use verlet_core::wait;
@@ -461,6 +462,20 @@ impl std::fmt::Debug for Client {
     }
 }
 
+fn summaries(rows: Vec<pb::SessionInfo>) -> Result<Vec<SessionSummary>, Error> {
+    rows.into_iter()
+        .map(|s| {
+            Ok(SessionSummary {
+                id: convert::session_id(s.session).map_err(|_| Error::malformed())?,
+                target: convert::parse_target(s.target)?,
+                state: s.state.parse().map_err(|_| Error::malformed())?,
+                access: s.access.parse().map_err(|_| Error::malformed())?,
+                keep: s.keep,
+            })
+        })
+        .collect()
+}
+
 impl Client {
     /// Close this connection even if views retain handles or parameter snapshots.
     /// This interrupts all clones and releases non-kept attachments on the server.
@@ -520,18 +535,36 @@ impl Client {
         else {
             return Err(Error::malformed());
         };
-        list.sessions
-            .into_iter()
-            .map(|s| {
-                Ok(SessionSummary {
-                    id: convert::session_id(s.session).map_err(|_| Error::malformed())?,
-                    target: convert::parse_target(s.target)?,
-                    state: s.state.parse().map_err(|_| Error::malformed())?,
-                    access: s.access.parse().map_err(|_| Error::malformed())?,
-                    keep: s.keep,
-                })
-            })
-            .collect()
+        summaries(list.sessions)
+    }
+
+    /// The sessions of [`Self::sessions`] and their recordings, including the
+    /// retained recordings of sessions that have ended.
+    ///
+    /// # Errors
+    /// Reports a closed connection. An older service answers `unsupported_request`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn overview(&self) -> Result<Overview, Error> {
+        wait(self.overview_async())
+    }
+
+    /// As [`Self::overview`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn overview_async(&self) -> Result<Overview, Error> {
+        let request = request::Body::Overview(pb::GetOverview {});
+        let reply::Body::Overview(all) = self.inner.call_async(request).await? else {
+            return Err(Error::malformed());
+        };
+        Ok(Overview {
+            sessions: summaries(all.sessions)?,
+            recordings: all
+                .recordings
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// The debug probes connected to the service's host. Opens none of them, so

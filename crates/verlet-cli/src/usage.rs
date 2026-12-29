@@ -12,7 +12,7 @@ pub(super) fn suggest(error: clap::Error) -> clap::Error {
     let replacement = match name.as_str() {
         "list" => "doctor --json",
         "signals" => "capabilities --session ID",
-        "jobs" => "recordings --session ID",
+        "jobs" => "status",
         "flash" => "board flash",
         "stop"
             if error

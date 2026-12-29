@@ -26,8 +26,9 @@ pub use lifecycle::PreviousDaemon;
 pub use server::{Limits, Server, Stop, serve};
 pub use verlet_client::{
     Access, Attach, Attached, CheckedWrite, Client, Error, JournalEntry, LiveBoard, Observation,
-    Observations, ParameterSnapshot, RecordingJob, RecordingState, Session, SessionId,
-    SessionStatus, SessionSummary, Swd, Token, Trace, Uuid, Watch, WriteJournal, WritePermit,
+    Observations, Overview, ParameterSnapshot, RecordingJob, RecordingState, RecordingStatus,
+    Session, SessionId, SessionStatus, SessionSummary, Swd, Token, Trace, Uuid, Watch,
+    WriteJournal, WritePermit,
 };
 
 /// Version of this build, reported in the handshake.

@@ -118,7 +118,7 @@ impl Record {
         let session = super::service::open(id)?;
         let job =
             session.start_recording(&self.output, self.requests(&Origins::new()), self.count)?;
-        print_job(id, &job, self.json, out)
+        print_started(id, &job, self.json, out)
     }
 
     pub(super) fn run(
@@ -230,7 +230,7 @@ impl Recordings {
     }
 }
 
-fn state_name(job: &RecordingJob) -> &'static str {
+pub(super) fn state_name(job: &RecordingJob) -> &'static str {
     match job.state {
         RecordingState::Running => "running",
         RecordingState::Complete => "complete",
@@ -238,7 +238,7 @@ fn state_name(job: &RecordingJob) -> &'static str {
     }
 }
 
-fn job_json(id: SessionId, job: &RecordingJob) -> serde_json::Value {
+pub(super) fn job_json(id: SessionId, job: &RecordingJob) -> serde_json::Value {
     let mut row = json!({
         "session": id.to_string(), "job": job.id.to_string(), "file": job.file,
         "state": state_name(job), "streams": job.stats.streams,
@@ -273,6 +273,25 @@ pub(super) fn print_job(
             write!(out, " · {} ({})", e, e.code())?;
         }
         writeln!(out)?;
+    }
+    Ok(())
+}
+
+/// A new background job, with the commands that follow it up.
+pub(super) fn print_started(
+    id: SessionId,
+    job: &RecordingJob,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    print_job(id, job, json, out)?;
+    if !json {
+        writeln!(out, "Check: verlet status --job {}", job.id)?;
+        writeln!(
+            out,
+            "Stop:  verlet recordings --session {id} --stop {}",
+            job.id
+        )?;
     }
     Ok(())
 }

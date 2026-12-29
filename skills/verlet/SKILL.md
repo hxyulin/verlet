@@ -119,11 +119,15 @@ For longer evidence, record to a new file:
 
 ```sh
 verlet record motor.state --session "$session" --rate 100 --count 1000 -o run.mcap --json
-verlet recordings --session "$session" --json    # wait for "state":"complete"
+verlet status --job "$job" --wait data --json   # it advances
+verlet status --job "$job" --wait end --json    # "state":"complete"
 ```
 
 A session recording returns immediately with a job ID and runs in the
 service. Do not analyze the file while its state is `running`.
+Asked whether it is recording, run `verlet status --json` and report `state`,
+`last_sample_age_ms`, `samples` and `missing`. File size is not evidence.
+A `session_state` of `ended` means the row is the last known result.
 Once complete, use `verlet replay run.mcap --summary`. Never print the whole file
 with `--jsonl`.
 Report each stream’s measured rate, samples, missing count and gaps by reason.

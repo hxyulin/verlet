@@ -68,6 +68,7 @@ pub struct Tools {
     pub phase: Phase,
     pub live: Option<Session>,
     pub ended: bool,
+    pub(crate) review: Option<Arc<Review>>,
     #[cfg(all(feature = "native", any(feature = "mock", test)))]
     mock: Option<MockBoard>,
 }
@@ -82,6 +83,7 @@ impl Default for Tools {
             phase: Phase::Edit,
             live: None,
             ended: false,
+            review: None,
             #[cfg(all(feature = "native", any(feature = "mock", test)))]
             mock: None,
         }
@@ -132,10 +134,60 @@ pub struct Plan {
     execute: Execute,
 }
 
+/// One immutable identity per request, even when two reviews have identical labels.
+pub(crate) struct Review {
+    tool: Tool,
+    chip: String,
+    probe: Option<verlet_core::probe::ProbeSelector>,
+    speed: verlet_core::probe::SwdSpeed,
+    session: Option<crate::SessionId>,
+    simulated: bool,
+    image: Option<Arc<Image>>,
+    address: String,
+    length: String,
+    register: String,
+}
+
+impl Review {
+    fn capture(s: &Setup) -> Self {
+        Self {
+            tool: s.tools.tool,
+            chip: s.chip.clone(),
+            probe: s.selected.and_then(|i| s.probes.get(i)).cloned(),
+            speed: s.speed,
+            session: s.tools.live.as_ref().and_then(Session::id),
+            simulated: s.tools.simulated(),
+            image: s.image.clone(),
+            address: s.tools.address.clone(),
+            length: s.tools.length.clone(),
+            register: s.tools.register.clone(),
+        }
+    }
+
+    fn matches(&self, s: &Setup) -> bool {
+        self.tool == s.tools.tool
+            && self.chip == s.chip
+            && self.probe.as_ref() == s.selected.and_then(|i| s.probes.get(i))
+            && self.speed == s.speed
+            && self.session == s.tools.live.as_ref().and_then(Session::id)
+            && self.simulated == s.tools.simulated()
+            && self.address == s.tools.address
+            && self.length == s.tools.length
+            && self.register == s.tools.register
+            && match (&self.image, &s.image) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 impl Setup {
     fn take_plan(&mut self, progress: Arc<Mutex<String>>) -> Option<Plan> {
         if self.page != ConnectionPage::Tools
             || self.busy.is_some()
+            || self.picker.is_some()
+            || self.build.is_some()
             || !matches!(self.tools.phase, Phase::Review(_))
         {
             return None;
@@ -145,6 +197,7 @@ impl Setup {
         else {
             unreachable!()
         };
+        self.tools.review = None;
         Some(plan)
     }
 }
@@ -154,6 +207,9 @@ impl Desk {
     // copies a demonstration image into a hardware request.
     #[cfg(all(feature = "native", any(feature = "mock", test)))]
     pub fn open_mock_board(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.setup.as_ref().is_some_and(|s| !s.editable()) {
+            return;
+        }
         let mut setup = Setup {
             page: ConnectionPage::Tools,
             chip: MockBoard::CHIP.into(),
@@ -230,6 +286,7 @@ impl Desk {
                 return;
             }
         };
+        let review = Arc::new(Review::capture(s));
         s.error = None;
         s.busy = Some(crate::job::request(
             cx,
@@ -240,6 +297,10 @@ impl Desk {
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(mut plan) => {
+                        if !review.matches(s) || !s.tools.editing() {
+                            s.error = Some("Board request changed. Review it again.".into());
+                            return;
+                        }
                         if let Some(id) = s.tools.live.as_ref().and_then(Session::id)
                             && let Some(board) = app
                                 .tabs
@@ -259,9 +320,10 @@ impl Desk {
                             flash.changed = repeat && !flash.remember;
                             flash.remember
                         });
+                        s.tools.review = Some(review.clone());
                         s.tools.phase = Phase::Review(plan);
                         if repeat && matched {
-                            app.execute_board(cx);
+                            app.execute_board(&review, cx);
                         }
                     }
                     Err(e) => s.error = Some(e),
@@ -270,8 +332,23 @@ impl Desk {
         ));
     }
 
-    pub fn execute_board(&mut self, cx: &mut Cx<'_, Self>) {
-        if self.board_operation_running() {
+    pub(crate) fn execute_board(&mut self, review: &Arc<Review>, cx: &mut Cx<'_, Self>) {
+        let Some(s) = &mut self.setup else { return };
+        if !s
+            .tools
+            .review
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, review))
+            || !matches!(s.tools.phase, Phase::Review(_))
+            || s.busy.is_some()
+            || s.picker.is_some()
+            || s.build.is_some()
+        {
+            return;
+        }
+        if !review.matches(s) {
+            s.tools.review = None;
+            s.tools.phase = Phase::Finished(Err("Board request changed. Review it again.".into()));
             return;
         }
         if let Err(e) = self.validate_live_action() {
@@ -286,6 +363,10 @@ impl Desk {
         let Some(plan) = s.take_plan(progress.clone()) else {
             return;
         };
+        let image = match review.tool {
+            Tool::Flash | Tool::Verify | Tool::Backtrace => review.image.clone(),
+            _ => None,
+        };
         let flash = plan.flash;
         let sid = s.tools.live.as_ref().and_then(Session::id);
         let reset_halt = s.tools.tool == Tool::ResetHalt;
@@ -294,6 +375,13 @@ impl Desk {
         s.busy = Some(crate::job::request(
             cx,
             async move {
+                // Recheck on the worker before opening the endpoint. The plan still
+                // executes only its own immutable bytes.
+                if let Some(image) = image
+                    && let Err(e) = image.reviewed_bytes()
+                {
+                    return (Err(e), false, None);
+                }
                 let update = move |line| {
                     *progress.lock().unwrap() = line;
                     if let Some(wake) = &wake {

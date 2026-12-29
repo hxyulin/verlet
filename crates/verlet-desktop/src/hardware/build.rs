@@ -43,6 +43,9 @@ impl Drop for Form {
 impl Desk {
     pub fn open_build(&mut self) {
         let Some(s) = &mut self.setup else { return };
+        if !s.editable() {
+            return;
+        }
         s.error = None;
         let form = Form {
             recipe: self.last_build.clone().unwrap_or_default(),
@@ -61,6 +64,11 @@ impl Desk {
         }
     }
     pub fn choose_project(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(|s| {
+            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
+        }) {
+            return;
+        }
         let mut dialog = FileDialog::new().title("Choose a trusted firmware project folder");
         if let Some(last) = shell::last_project() {
             dialog = dialog.folder(last);
@@ -82,6 +90,11 @@ impl Desk {
     }
 
     pub fn choose_output(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(|s| {
+            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
+        }) {
+            return;
+        }
         let Some(s) = &mut self.setup else { return };
         let Some(form) = s.build.as_ref() else { return };
         let dialog = FileDialog::new()
@@ -111,6 +124,11 @@ impl Desk {
         self.read_project(dir, None, cx)
     }
     pub fn read_project(&mut self, dir: PathBuf, builder: Option<Builder>, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(|s| {
+            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
+        }) {
+            return;
+        }
         let Some(s) = &mut self.setup else { return };
         let Some(form) = &mut s.build else { return };
         let cancel = form.start();
@@ -152,11 +170,14 @@ impl Desk {
     }
 
     pub fn build_firmware(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(s) = &mut self.setup else { return };
-        let Some(form) = &mut s.build else { return };
-        if s.busy.is_some() || s.picker.is_some() {
+        if !self.setup.as_ref().is_some_and(|s| {
+            s.idle() && s.build.as_ref().is_some_and(|form| form.running.is_none())
+        }) {
             return;
         }
+        let Some(s) = &mut self.setup else { return };
+        let Some(form) = &mut s.build else { return };
+
         if let Err(e) = form.recipe.plan() {
             s.error = Some(e);
             return;

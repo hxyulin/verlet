@@ -60,7 +60,7 @@ rxui = { workspace = true, features = ["native"] }
 tempfile.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-rxui = { workspace = true, features = ["web"] }
+rxui = { workspace = true, features = ["web", "wgpu"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

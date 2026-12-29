@@ -4,16 +4,19 @@ use rxui::{Find, Key, Role, TestUi};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 use web_time::{Duration, Instant};
 
-pub(crate) fn key(ui: &mut TestUi<Desk>, key: Key) {
+pub(crate) fn key(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, key: Key) {
     ui.key(key);
 }
-pub(crate) fn open_more(ui: &mut TestUi<Desk>, page: &'static str) {
+pub(crate) fn open_more(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    page: &'static str,
+) {
     ui.click(Find::key("more-menu"));
     ui.click(Find::key(page));
 }
 
 pub(crate) fn tool(
-    ui: &mut TestUi<Desk>,
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
     key: &'static str,
     name: &str,
 ) -> Option<rxui::TestElement> {
@@ -21,19 +24,25 @@ pub(crate) fn tool(
         .into_iter()
         .find(|e| e.visible[2] > 0.)
 }
-pub(crate) fn press_tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) {
+pub(crate) fn press_tool(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    key: &'static str,
+    name: &str,
+) {
     let at = tool(ui, key, name)
         .unwrap_or_else(|| panic!("no {name}"))
         .center();
     ui.click_at(at);
 }
-pub(crate) fn menu_items(ui: &mut TestUi<Desk>) -> Vec<(String, Option<rxui::Checked>)> {
+pub(crate) fn menu_items(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+) -> Vec<(String, Option<rxui::Checked>)> {
     ui.find_all(Role::MenuItem)
         .into_iter()
         .map(|e| (e.name, e.checked))
         .collect()
 }
-pub(crate) fn press_item(ui: &mut TestUi<Desk>, name: &str) {
+pub(crate) fn press_item(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, name: &str) {
     ui.click((Role::MenuItem, name));
 }
 
@@ -56,19 +65,25 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
-pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: Find) -> Vec<String> {
+pub(crate) fn row_texts(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    root: Find,
+) -> Vec<String> {
     ui.find_all(Find::role(Role::Label).inside(root))
         .into_iter()
         .map(|e| e.text)
         .collect()
 }
-pub(crate) fn panel(ui: &mut TestUi<Desk>, panel: crate::docking::Panel) {
+pub(crate) fn panel(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    panel: crate::docking::Panel,
+) {
     ui.update(|d, cx| {
         d.change_panels(|dock| dock.show(panel));
         cx.notify();
     });
 }
-pub(crate) fn finish(ui: &mut TestUi<Desk>) {
+pub(crate) fn finish(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>) {
     ui.finish_tasks();
 }
 pub(crate) fn rendered(desk: Desk, size: [f32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {

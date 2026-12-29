@@ -78,7 +78,8 @@ access level on each attachment.
 - A client that attaches a probe declares its memory reads. Writes go only
   through a declared write handler.
 - A `RamEdit` attachment declares scalars that its clients write straight to
-  RAM. It must be private. No request adds such a write to an open session. An
+  RAM. It must be private. A connection that opened
+  the session can add more. A `user` session refuses them. An
   older daemon refuses this target.
 
 On Unix, both ends reuse the inspection checks for directory ownership,

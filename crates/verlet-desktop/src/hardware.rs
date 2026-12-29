@@ -390,9 +390,6 @@ impl Setup {
     }
 
     fn request(&self, mut action: Action) -> Result<Request, String> {
-        if self.service && self.session.is_some() && matches!(action, Action::EditRam) {
-            return Err("A service session takes RAM edits only when it connects".into());
-        }
         let rtt = self.console_address()?;
         let mut items = Vec::new();
         if matches!(action, Action::Connect | Action::Firmware) {
@@ -596,11 +593,11 @@ impl Pending {
 type Signals = (Vec<MemorySignal>, Option<verlet_core::Identity>);
 
 fn memory<'a>(entries: impl IntoIterator<Item = &'a ProbeEntry>) -> Result<Signals, String> {
-    one_build(entries.into_iter().map(|entry| {
-        entry
-            .memory_signal()
-            .ok_or("A service session takes RAM edits only when it connects")
-    }))
+    one_build(
+        entries
+            .into_iter()
+            .map(|entry| entry.memory_signal().ok_or("Expected a plain memory read")),
+    )
 }
 
 /// `None` unless every entry is a RAM edit.
@@ -1417,7 +1414,7 @@ impl Desk {
     }
 }
 
-/// Declares more memory reads in a live session, and opens the new catalog.
+/// Declares more reads or RAM edits in a live session, and opens the new catalog.
 pub async fn extend_catalog(
     runtime: Arc<Runtime>,
     session: Session,
@@ -1429,8 +1426,13 @@ pub async fn extend_catalog(
             .map(Session::Local)
             .map_err(|e| e.to_string()),
         Session::Service(remote) => {
-            let (signals, identity) = memory(&entries)?;
-            remote.extend(&signals, identity).await
+            let edits = ram_edits(&entries.iter().collect::<Vec<_>>())?;
+            let edit = edits.is_some();
+            let (signals, identity) = match edits {
+                Some(edits) => edits,
+                None => memory(&entries)?,
+            };
+            remote.extend(&signals, identity, edit).await
         }
     }
 }

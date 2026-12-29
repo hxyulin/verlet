@@ -109,8 +109,7 @@ Write access lasts for that session. Saving a hardware workspace does not
 save it. With [desktop sharing](desktop-ipc.md) on, local clients can also
 apply these parameters. The parameter descriptor reports
 `"write_binding":"debug-ram"`. Clients cannot enable new RAM edits over IPC. A
-[service session](daemon.md) gets them only when it is attached, and only with
-private access.
+[service session](daemon.md) can gain them only with private access.
 
 For a standalone command, use a single named scalar or a single
 `--memory` declaration. Read it first. The example assumes an initialized

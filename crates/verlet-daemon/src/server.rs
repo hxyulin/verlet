@@ -875,6 +875,23 @@ impl Conn {
                 self.shared.runtime.add_probe_entries(id, entries)?;
                 Ok(reply::Body::Done(pb::Done {}))
             }),
+            B::AddRamEdits(a) => self.session(a.handle).and_then(|session| {
+                let id = session
+                    .id()
+                    .ok_or_else(|| Error::invalid("expected a managed session"))?;
+                // A handle of a private session needed its token. A user
+                // session would hand these writes to every process of the user.
+                let private = |a: &Attachment| a.core == id && a.access == Access::Private;
+                if !self.shared.lock().sessions.values().any(private) {
+                    return Err(Error::new(
+                        "permission_denied",
+                        "RAM edits require private access",
+                    ));
+                }
+                let entries = convert::entries(a.signals, a.identified, true)?;
+                self.shared.runtime.add_probe_entries(id, entries)?;
+                Ok(reply::Body::Done(pb::Done {}))
+            }),
             B::Diagnostics(c) => self.session(c.handle).and_then(|session| {
                 let stats = session
                     .probe_diagnostics()

@@ -1193,7 +1193,7 @@ fn only_a_private_attachment_can_edit_declared_ram() {
     let value = |s: &verlet_daemon::Session, id| s.read(id).unwrap().reading().value.clone();
     assert_eq!(value(&session, &gain.id), Value::F32(1.5));
 
-    // A handle can add reads, never another edit.
+    // Added signals stay read only.
     let trusted = host.client();
     let other = trusted.open_with(attached.id, attached.token).unwrap();
     let extra = MemorySignal {
@@ -1208,6 +1208,48 @@ fn only_a_private_attachment_can_edit_declared_ram() {
     let write = latest.write_checked(&extra.id, &Value::F32(0.), Value::F32(2.));
     assert_eq!(code(write), "unsupported_operation");
     assert_eq!(value(&latest, &extra.id), Value::F32(0.));
+
+    // A handle of the private session can add an edit, but no second route.
+    let limit = MemorySignal {
+        id: id("edit.limit"),
+        ..extra.clone()
+    };
+    let mut again = limit.clone();
+    again.id = id("edit.again");
+    let mut flash = limit.clone();
+    flash.read = MemoryRead::at(0x0800_0000, MemoryType::F32);
+    for bad in [&extra, &flash] {
+        assert!(
+            latest
+                .add_ram_edits(std::slice::from_ref(bad), None)
+                .is_err()
+        );
+    }
+    latest
+        .add_ram_edits(std::slice::from_ref(&limit), None)
+        .unwrap();
+    assert!(latest.add_ram_edits(&[again], None).is_err());
+    let latest = trusted.open(attached.id).unwrap();
+    let written = latest.write_checked(&limit.id, &Value::F32(0.), Value::F32(2.));
+    assert!(matches!(written.unwrap(), CheckedWrite::Applied { .. }));
+    // Both names read the same storage.
+    assert_eq!(value(&latest, &extra.id), Value::F32(2.));
+
+    // Every process of the user reaches a user session, kept or not.
+    for keep in [false, true] {
+        let Attach::Swd(mut shared) = swd("1209:4853:daemon-shared", "STM32H723VG") else {
+            unreachable!()
+        };
+        shared.signals = vec![extra.clone()];
+        let shared = client
+            .attach(Attach::Swd(shared), Access::User, keep)
+            .unwrap();
+        let session = client.open(shared.id).unwrap();
+        let refused = session.add_ram_edits(std::slice::from_ref(&limit), None);
+        assert_eq!(code(refused), "permission_denied");
+        assert_eq!(client.open(shared.id).unwrap().discovery().count(), 1);
+        client.detach(shared.id).unwrap();
+    }
 }
 
 #[test]

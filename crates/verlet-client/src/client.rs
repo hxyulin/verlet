@@ -1113,6 +1113,44 @@ impl Session {
         signals: &[MemorySignal],
         identity: Option<verlet_core::Identity>,
     ) -> Result<(), Error> {
+        self.declare(signals, identity, request::Body::AddProbeSignals)
+            .await
+    }
+
+    /// Add scalars that clients write straight to RAM, as [`Attach::RamEdit`]
+    /// does. The firmware does not check these writes.
+    ///
+    /// # Errors
+    /// Requires a private session. Rejects storage that already has a write
+    /// route, a mismatched identity and an invalid memory layout.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn add_ram_edits(
+        &self,
+        signals: &[MemorySignal],
+        identity: Option<verlet_core::Identity>,
+    ) -> Result<(), Error> {
+        wait(self.add_ram_edits_async(signals, identity))
+    }
+
+    /// As [`Self::add_ram_edits`].
+    ///
+    /// # Errors
+    /// As the blocking call.
+    pub async fn add_ram_edits_async(
+        &self,
+        signals: &[MemorySignal],
+        identity: Option<verlet_core::Identity>,
+    ) -> Result<(), Error> {
+        self.declare(signals, identity, request::Body::AddRamEdits)
+            .await
+    }
+
+    async fn declare(
+        &self,
+        signals: &[MemorySignal],
+        identity: Option<verlet_core::Identity>,
+        wrap: fn(pb::AddProbeSignals) -> request::Body,
+    ) -> Result<(), Error> {
         let req = pb::AddProbeSignals {
             handle: self.handle,
             signals: if identity.is_some() {
@@ -1122,11 +1160,7 @@ impl Session {
             },
             identified: identity.map(|id| convert::identified(signals, id)),
         };
-        let reply::Body::Done(_) = self
-            .inner
-            .call_async(request::Body::AddProbeSignals(req))
-            .await?
-        else {
+        let reply::Body::Done(_) = self.inner.call_async(wrap(req)).await? else {
             return Err(Error::malformed());
         };
         Ok(())

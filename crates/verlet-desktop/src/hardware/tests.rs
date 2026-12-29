@@ -1328,13 +1328,25 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         extra.manual = true;
         extra.name = "bench.current".into();
         extra.address = "0x24000100".into();
-        assert!(extra.request(Action::EditRam).is_err());
         desk.extend_now(
             SessionId::Service(id),
             extra.request(Action::Plot(None)).unwrap(),
         )
         .unwrap();
         until(&mut desk, |w| w.rows[0].live.total > 1);
+        // The owner can also enable an edit after it connected.
+        extra.name = "bench.gain".into();
+        extra.address = "0x24000200".into();
+        desk.extend_now(
+            SessionId::Service(id),
+            extra.request(Action::EditRam).unwrap(),
+        )
+        .unwrap();
+        let gain = "bench.gain".parse().unwrap();
+        let rows = &desk.active().parameters.rows;
+        let gain = rows.iter().find(|r| r.spec.id == gain).unwrap();
+        assert_eq!(gain.spec.info.write_binding.as_deref(), Some("debug-ram"));
+        assert!(gain.spec.info.read_only.is_none());
         assert!(
             admin
                 .open(id)
@@ -2371,11 +2383,35 @@ fn sdk_enum_labels_reach_the_probe_watch_and_desktop_slot() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_table_direct_ram_uses_checked_extension() {
-    use crate::tests::{finish, key, panel};
-    use rxui::{KeyboardKey, TestUi, TextInputEvent::Insert, drawing::GraphicsContext};
     let mut s = setup();
     s.install(fixture());
-    let desk = attached(s, Action::Connect, "table-ram");
+    edit_table_ram(attached(s, Action::Connect, "table-ram"));
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_table_edits_the_ram_of_its_own_service_session() {
+    crate::tests::service::with_service(|_, desktop| {
+        let mut s = setup();
+        s.install(fixture());
+        s.service = true;
+        s.probes[0] = "1234:5678:table-service".parse().unwrap();
+        let req = s.request(Action::Connect).unwrap();
+        let entries = req.signals();
+        let attach = req
+            .board
+            .attach_with(desktop, entries.iter().collect(), false);
+        let pending = wait(attach).unwrap();
+        let mut desk =
+            Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
+        desk.accept_probe(pending, req).unwrap();
+        edit_table_ram(desk);
+    });
+}
+
+fn edit_table_ram(desk: Desk) {
+    use crate::tests::{finish, key, panel};
+    use rxui::{KeyboardKey, TestUi, TextInputEvent::Insert, drawing::GraphicsContext};
     let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut ui = TestUi::new(&graphics, [1000, 660], desk).unwrap();
     ui.runtime()
@@ -2402,10 +2438,11 @@ fn native_table_direct_ram_uses_checked_extension() {
         let t = &d.tabs[0];
         assert_eq!(t.sheet.results[&i].message, "Verified");
         let id = &t.work.nodes[i].signal.as_ref().unwrap().id;
-        assert_eq!(
-            t.work.session.local().read_fresh(id).unwrap().value,
-            Value::F32(1.75)
-        );
+        let value = match &t.work.session {
+            crate::Session::Local(s) => s.read_fresh(id).unwrap().value,
+            crate::Session::Service(s) => s.handle.read(id).unwrap().reading().value.clone(),
+        };
+        assert_eq!(value, Value::F32(1.75));
     });
 }
 

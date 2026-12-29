@@ -130,11 +130,14 @@ impl Remote {
         &self,
         signals: &[core::probe::MemorySignal],
         identity: Option<core::Identity>,
+        edit: bool,
     ) -> Result<Session, String> {
-        self.handle
-            .add_memory_async(signals, identity)
-            .await
-            .map_err(|e| e.to_string())?;
+        let added = if edit {
+            self.handle.add_ram_edits_async(signals, identity).await
+        } else {
+            self.handle.add_memory_async(signals, identity).await
+        };
+        added.map_err(|e| e.to_string())?;
         let handle = Arc::new(
             self.link
                 .client

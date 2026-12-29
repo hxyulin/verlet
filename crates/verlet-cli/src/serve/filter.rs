@@ -95,6 +95,7 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::ReadCanStats(_)
             | B::ReadCan(_)
             | B::AddProbeSignals(_)
+            | B::AddRamEdits(_)
             | B::Write(_)
             | B::Invoke(_)
             | B::Replace(_)
@@ -289,6 +290,7 @@ mod tests {
             B::ReadCanStats(pb::ReadCanStats::default()),
             B::ReadCan(pb::ReadCan::default()),
             B::AddProbeSignals(pb::AddProbeSignals::default()),
+            B::AddRamEdits(pb::AddProbeSignals::default()),
             B::Write(call.clone()),
             B::Invoke(call.clone()),
             B::Replace(pb::Replace {

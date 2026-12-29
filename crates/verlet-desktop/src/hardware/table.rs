@@ -156,8 +156,8 @@ impl Tab {
                 }
             }
         }
-        if self.work.session.remote().is_some() {
-            return Err("Service sessions require RAM editing at attach".into());
+        if self.work.session.remote().is_some_and(|r| !r.owner()) {
+            return Err("Only the window that connected the board can edit RAM".into());
         }
         Ok(None)
     }
@@ -328,7 +328,7 @@ impl Desk {
             items: vec![item],
             board: board.clone(),
             action: Action::EditRam,
-            service: false,
+            service: tab.work.session.remote().is_some(),
         };
         let sid = tab.work.id;
         let task = self.extend_probe(sid, request, cx, move |desk, view, result, cx| {

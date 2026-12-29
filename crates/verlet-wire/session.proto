@@ -83,6 +83,9 @@ message Request {
     FlashBoard flash_board = 58;
     // A daemon that predates it answers unsupported_request.
     PlanImage plan_image = 59;
+    // As RamEdit, for an open private session. Separate from
+    // add_probe_signals, so that an older daemon cannot add plain reads.
+    AddProbeSignals add_ram_edits = 60;
   }
 }
 
@@ -115,7 +118,7 @@ message Attach {
 
 // Every signal is a parameter that a client writes straight to RAM. The
 // firmware does not check these writes. Only a private attachment can have
-// them, and no later request adds one.
+// them. AddRamEdits adds more later.
 message RamEdit {
   // Declares plain or identified signals. Each is one scalar at a fixed address.
   Swd swd = 1;

@@ -193,7 +193,7 @@ impl Reconnect {
             if !signals.is_empty() {
                 let remote = pending.session.remote();
                 let remote = remote.ok_or("Service session closed")?;
-                pending.session = remote.extend(&signals, identity).await?;
+                pending.session = remote.extend(&signals, identity, false).await?;
             }
         }
         for item in request.items {

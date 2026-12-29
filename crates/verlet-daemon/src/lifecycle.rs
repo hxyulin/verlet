@@ -101,6 +101,7 @@ impl Log {
             Body::Status(_) => "status",
             Body::LinkedRecording(_) => "linked_recording",
             Body::AddProbeSignals(_) => "add_probe_signals",
+            Body::AddRamEdits(_) => "add_ram_edits",
             Body::Write(_) => "write",
             Body::Invoke(_) => "invoke",
             Body::Replace(_) => "replace",

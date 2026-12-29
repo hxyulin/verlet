@@ -491,8 +491,7 @@ impl Setup {
     pub(super) fn ram_edit(&self, cx: Ui<'_, '_>) -> Option<Element> {
         let picks = &self.browser.picks;
         let one = self.manual || (picks.len() == 1 && picks[0].field.read.guards().is_empty());
-        let open = self.service && self.session.is_some();
-        (!open && self.restore.is_none() && self.rebind.is_none() && one).then(|| {
+        (self.restore.is_none() && self.rebind.is_none() && one).then(|| {
             rxui::tooltip(
                 cx,
                 quiet("Enable RAM edit")

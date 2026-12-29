@@ -441,8 +441,7 @@ may lack the session status request.
 **Record** uses a [daemon job](recording.md#record-a-shared-session) on both
 kinds of service tab. It stops if the desktop connection closes. Files
 started with `verlet record --session` can keep recording after the app exits.
-A service tab can edit RAM only if you chose **Enable RAM edit** when you
-connected it. Service tabs also support declared SDK parameters. The [desktop sharing switch](desktop-ipc.md) controls access
+A service tab can edit RAM only in the window that connected the board. Service tabs also support declared SDK parameters. The [desktop sharing switch](desktop-ipc.md) controls access
 to desktop views independently. A CLI-created session stays available to
 other processes running as the same user even with that switch off.
 

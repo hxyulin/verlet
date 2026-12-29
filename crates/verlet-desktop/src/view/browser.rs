@@ -234,16 +234,45 @@ impl Desk {
             .background(C::SURFACE)
             .show(|ui| {
                 ui.column().fill_width().height(h).show(|ui| {
-                    if let Some(s) = symbols {
-                        s.symbol_panel(ui, tab, &self.search_focus);
+                    if symbols.is_some() {
+                        ui.part(move |d, ui| {
+                            if let Some(tab) = d.live_panel(id)
+                                && let Some(s) = &tab.symbols
+                            {
+                                s.symbol_panel(ui, tab, &d.search_focus);
+                            }
+                        });
                         return;
                     }
-                    tab.find_bar(ui, self);
-                    tab.tree(ui);
-                    tab.rtt_off_row(ui);
-                    if tab.work.lesson.is_none() {
-                        tab.details(ui, self);
-                    }
+                    let query = ui.keep(("search", id), || Value::new(tab.search.clone()));
+                    query.set(tab.search.clone());
+                    let text = query.clone();
+                    ui.part(move |d, ui| {
+                        if let Some(tab) = d.live_panel(id) {
+                            tab.find_bar(ui, d, text.clone());
+                        }
+                    });
+                    let results = query.clone();
+                    ui.part(move |d, ui| {
+                        results.with(|_| ());
+                        if let Some(tab) = d.live_panel(id) {
+                            tab.tree(ui);
+                        }
+                    });
+                    let rtt = query.clone();
+                    ui.part(move |d, ui| {
+                        rtt.with(|_| ());
+                        if let Some(tab) = d.live_panel(id) {
+                            tab.rtt_off_row(ui);
+                        }
+                    });
+                    ui.part(move |d, ui| {
+                        query.with(|_| ());
+                        let Some(tab) = d.live_panel(id) else { return };
+                        if tab.work.lesson.is_none() {
+                            tab.details(ui, d);
+                        }
+                    });
                 });
             });
     }
@@ -300,7 +329,7 @@ impl Tab {
         }
     }
 
-    fn find_bar(&self, ui: &mut Ui<'_, Desk>, desk: &Desk) {
+    fn find_bar(&self, ui: &mut Ui<'_, Desk>, desk: &Desk, text: Value<String>) {
         let filter = self.browse.filter();
         let id = self.panel_id();
         line(ui)
@@ -310,8 +339,6 @@ impl Tab {
             .padding_x(EDGE)
             .inert(!self.work.allows(Control::Other))
             .show(|ui| {
-                let text = ui.keep(("search", id), || Value::new(self.search.clone()));
-                text.set(self.search.clone());
                 ui.text_input(&text)
                     .key("search")
                     .placeholder("Search")
@@ -330,8 +357,11 @@ impl Tab {
                         if d.live_panel(id).is_some() {
                             text.set(v.clone());
                             let t = d.active();
+                            let dismissed = t.error.is_some() || t.picker.is_some();
                             t.narrow_view(v, t.browse.filter(), cx);
-                            cx.notify();
+                            if dismissed {
+                                cx.notify();
+                            }
                         }
                     })
                     .on_key_capture(|d, e, cx| {
@@ -644,6 +674,7 @@ impl Tab {
             .accessibility_label(node.label.clone())
             .accessibility_level(node.level as u32)
             .accessibility_selected(selected)
+            .accessibility_active(selected)
             .on_accessibility_expand(move |d, open, cx| {
                 d.active().fold_tree(expand.clone(), open);
                 cx.notify();
@@ -1190,7 +1221,9 @@ impl Tab {
                     let af = pin.af.map_or_else(String::new, |af| format!(" · AF{af}"));
                     heading(ui, format!("{name}.{}", pin.signal));
                     muted(ui, format!("{}{af}", pin.pin));
-                    small(ui, "Possible route. The board decides which pin is wired.");
+                    small(ui, "Possible route. The board decides which pin is wired.")
+                        .fill_width()
+                        .wrap();
                 }
             }
             Resource::Dma(name, i) => {
@@ -1200,7 +1233,9 @@ impl Tab {
                         .map_or_else(String::new, |n| format!(" · request {n}"));
                     heading(ui, format!("{name}.{}", request.signal));
                     muted(ui, format!("{}{number}", dma_route(request)));
-                    small(ui, "Possible route. The firmware picks the channel.");
+                    small(ui, "Possible route. The firmware picks the channel.")
+                        .fill_width()
+                        .wrap();
                 }
             }
             Resource::Interrupt(name, i) => {
@@ -1388,7 +1423,9 @@ impl Tab {
         let stale = slot.and_then(|i| self.work.nodes[i].stale.as_ref());
         let width = self.pane.area_size()[0] - 10. - EDGE;
         let reference = reference(&capability.id, select);
-        let text = if open {
+        let text = if open && path.chars().count() as f32 * 7.4 < width - 52. {
+            path.clone()
+        } else if open {
             path.replace('.', ".\u{200b}").replace('_', "_\u{200b}")
         } else {
             let fits = ((width - 28.).max(0.) / 7.4) as usize;

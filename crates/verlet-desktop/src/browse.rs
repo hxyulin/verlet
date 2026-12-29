@@ -166,6 +166,7 @@ pub struct Browse {
     shown: HashMap<Option<NodeRef>, Vec<Range<usize>>>,
     query: String,
     matches: Option<Page>,
+    chip_matches: Option<Found>,
     filter: Filter,
     hits: usize,
     /// Search results requested from the chip description.
@@ -217,15 +218,15 @@ fn name(at: &NodeRef) -> String {
 }
 
 pub fn key(at: &NodeRef) -> Key {
-    name(at).into()
+    name(at)
 }
 
 fn resource_key(at: &Resource) -> Key {
-    format!("p\x1f{at:?}").into()
+    format!("p\x1f{at:?}")
 }
 
 fn more_key(parent: Option<&NodeRef>, from: usize) -> Key {
-    format!("+{from}\x1f{}", parent.map(name).unwrap_or_default()).into()
+    format!("+{from}\x1f{}", parent.map(name).unwrap_or_default())
 }
 
 /// Groups and records start open. An array, and anything inside one, opens
@@ -452,6 +453,7 @@ impl Browse {
             shown: HashMap::new(),
             query: String::new(),
             matches: None,
+            chip_matches: None,
             filter: Filter::All,
             hits: HITS,
             chip_hits: PAGE,
@@ -588,6 +590,7 @@ impl Browse {
             return;
         }
         self.matches = None;
+        self.chip_matches = None;
         self.query = query;
         self.filter = filter;
         self.found = Folds::default();
@@ -680,6 +683,7 @@ impl Browse {
     /// above it that survived.
     pub fn refresh(&mut self, work: &Workspace, lineage: &[NodeRef]) {
         self.matches = None;
+        self.chip_matches = None;
         self.build(work);
         if self.chosen.as_ref().is_some_and(|at| match at {
             At::Node(at) => work.tree_index().node(at).is_none(),
@@ -701,16 +705,11 @@ impl Browse {
     /// for more rows. `before` is the row that was selected. Moving off it
     /// makes the new row the user's choice.
     pub fn settle(&mut self, work: &Workspace, before: Option<&At>) {
-        let toggled: Vec<_> = self
-            .items
-            .iter()
-            .filter_map(|(key, item)| {
-                if matches!(item, Item::More { .. } | Item::MoreResources) {
-                    return None;
-                }
-                let open = self.state.is_open(key);
-                (open != self.opened.contains(key)).then(|| (key.clone(), open))
-            })
+        let open: HashSet<_> = self.state.open_nodes().into_iter().collect();
+        let toggled: Vec<_> = open
+            .symmetric_difference(&self.opened)
+            .filter(|key| self.items.contains_key(*key))
+            .map(|key| (key.clone(), open.contains(key)))
             .collect();
         let mut changed = !toggled.is_empty();
         for (at, open) in toggled {
@@ -729,6 +728,7 @@ impl Browse {
             .any(|key| self.items.get(key) == Some(&Item::MoreResources));
         if resources {
             self.chip_hits += PAGE;
+            self.chip_matches = None;
             changed = true;
         }
         if let Some((parent, from)) = &more {
@@ -812,16 +812,11 @@ impl Browse {
         if self.filter == Filter::All
             && let Some(peripherals) = &work.peripherals
         {
-            let found = self
-                .searching()
-                .then(|| peripherals.search(&self.query, self.chip_hits));
-            self.resources(
-                &mut build,
-                peripherals,
-                found.as_ref(),
-                None,
-                &[Resource::Root],
-            );
+            if self.searching() && self.chip_matches.is_none() {
+                self.chip_matches = Some(peripherals.search(&self.query, self.chip_hits));
+            }
+            let found = self.chip_matches.as_ref();
+            self.resources(&mut build, peripherals, found, None, &[Resource::Root]);
             if found.is_some_and(|f| f.more) {
                 let key: Key = "+p".into();
                 build.nodes.push(TreeNode {
@@ -872,17 +867,10 @@ impl Browse {
         self.nodes.replace(nodes, |n| n.key.clone());
         self.state.replace_open(opened.iter().cloned());
         self.opened = opened;
-        self.rows = (0..self.state.rows().len())
-            .map(|i| {
-                let key = &self.state.rows().get_at(i).unwrap().key;
-                let height = match (self.headings.contains_key(key), i) {
-                    (false, _) => ROW,
-                    (true, 0) => HEADING,
-                    (true, _) => HEADING + GROUP_GAP,
-                };
-                (key.clone(), height)
-            })
-            .collect();
+        self.rows = self
+            .state
+            .rows()
+            .with(|rows| rows.iter().map(|n| (n.key.clone(), n.height)).collect());
     }
 
     /// The values at one catalog path below its heading, then the same for

@@ -404,9 +404,8 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     };
     let open = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, at: Resource| {
         ui.update(|desk, cx| {
-            let result = fold(desk.active(), &at, true);
+            fold(desk.active(), &at, true);
             cx.notify();
-            result
         });
         ui.settle();
     };

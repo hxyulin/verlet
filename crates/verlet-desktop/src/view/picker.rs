@@ -251,62 +251,94 @@ impl Tab {
                 let sources: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
                 let charts = &self.work.charts;
                 let mut limit = None;
-                ui.scroll().fill_width().max_height(268.).show(|ui| {
-                    let mut item = |key: String, title: &str, to, status: Result<&str, String>| {
-                        let full = status.is_ok()
-                            && match charts.check_plots(sources.clone(), to) {
-                                Ok(()) => false,
-                                Err(e) => {
-                                    limit = Some(e);
-                                    true
-                                }
+                let scroll = ui.keep("destinations", rxui::ScrollHandle::new);
+                let focus = ui.keep("destination-focus", rxui::ElementRef::new);
+                let target = focus.clone();
+                ui.on_mount(move |_, cx| cx.focus(&target));
+                ui.scroll()
+                    .fill_width()
+                    .focusable(true)
+                    .reference(&focus)
+                    .scroll_handle(&scroll)
+                    .max_height(268.)
+                    .on_key_capture(move |d, e, cx| {
+                        match e.key {
+                            rxui::Key::Escape
+                                if d.live_panel(id).is_some_and(|t| t.picker == Some(which)) =>
+                            {
+                                d.active().picker = None;
+                                d.watch_changed();
+                                cx.notify();
+                            }
+                            rxui::Key::End => scroll.scroll_to_end(),
+                            rxui::Key::Home => scroll.set_offset([0.; 2]),
+                            _ => return,
+                        }
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .show(|ui| {
+                        let mut item =
+                            |key: String, title: &str, to, status: Result<&str, String>| {
+                                let full = status.is_ok()
+                                    && match charts.check_plots(sources.clone(), to) {
+                                        Ok(()) => false,
+                                        Err(e) => {
+                                            limit = Some(e);
+                                            true
+                                        }
+                                    };
+                                let enabled = status.is_ok() && !full;
+                                let text = status.map_or_else(|e| e, str::to_owned);
+                                let caption = verlet_ui::layout::trace::destination_label(title);
+                                let spoken = if text.is_empty() {
+                                    title.to_owned()
+                                } else {
+                                    format!("{title}, {text}")
+                                };
+                                row_button(ui, 30.)
+                                    .fill_width()
+                                    .key(key)
+                                    .disabled(!enabled)
+                                    .accessibility_label(spoken)
+                                    .on_click(move |d, cx| {
+                                        if d.live_panel(id).is_some_and(|t| t.picker == Some(which))
+                                        {
+                                            d.choose_chart(which, to, cx);
+                                            d.watch_changed();
+                                            cx.notify();
+                                        }
+                                    })
+                                    .show(|ui| {
+                                        line(ui).fill_width().show(|ui| {
+                                            ui.label(caption)
+                                                .fill_width()
+                                                .ellipsis(rxui::Ellipsis::End);
+                                            small(ui, text)
+                                                .shrink_width()
+                                                .ellipsis(rxui::Ellipsis::End);
+                                        })
+                                    });
                             };
-                        let enabled = status.is_ok() && !full;
-                        let text = status.map_or_else(|e| e, str::to_owned);
-                        let caption = verlet_ui::layout::trace::destination_label(title);
-                        let spoken = if text.is_empty() {
-                            title.to_owned()
-                        } else {
-                            format!("{title}, {text}")
-                        };
-                        row_button(ui, 30.)
-                            .fill_width()
-                            .key(key)
-                            .disabled(!enabled)
-                            .accessibility_label(spoken)
-                            .on_click(move |d, cx| {
-                                if d.live_panel(id).is_some_and(|t| t.picker == Some(which)) {
-                                    d.choose_chart(which, to, cx);
-                                    d.watch_changed();
-                                    cx.notify();
-                                }
-                            })
-                            .show(|ui| {
-                                line(ui).fill_width().show(|ui| {
-                                    ui.label(caption).fill_width().ellipsis(rxui::Ellipsis::End);
-                                    small(ui, text).shrink_width().ellipsis(rxui::Ellipsis::End);
-                                })
-                            });
-                    };
-                    item(
-                        "plot-new".into(),
-                        if sources.len() > 1 {
-                            "New charts"
-                        } else {
-                            "New chart"
-                        },
-                        None,
-                        Ok(""),
-                    );
-                    for chart in charts.list() {
                         item(
-                            format!("plot-on-{}", chart.id.0),
-                            &chart.name(),
-                            Some(chart.id),
-                            scales(chart, &named),
+                            "plot-new".into(),
+                            if sources.len() > 1 {
+                                "New charts"
+                            } else {
+                                "New chart"
+                            },
+                            None,
+                            Ok(""),
                         );
-                    }
-                });
+                        for chart in charts.list() {
+                            item(
+                                format!("plot-on-{}", chart.id.0),
+                                &chart.name(),
+                                Some(chart.id),
+                                scales(chart, &named),
+                            );
+                        }
+                    });
                 if let Some(e) = limit {
                     small(ui, e).color(C::WARNING).padding(6.);
                 }

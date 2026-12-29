@@ -210,6 +210,9 @@ impl Desk {
                                         let Some(t) = d.live_panel(id) else { return };
                                         let Some(row) = t.work.row(i) else { return };
                                         row.revision.get();
+                                        if row.running() && t.connected {
+                                            super::session::second_clock(ui);
+                                        }
                                         let node = &t.work.nodes[i];
                                         let stale = !t.connected
                                             || !row.running()

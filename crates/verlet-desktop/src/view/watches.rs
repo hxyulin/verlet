@@ -79,6 +79,7 @@ impl Desk {
                 });
             })
             .fill()
+            .bars(rxui::ScrollBars::Always)
             .scroll_handle(&t.table);
         });
     }
@@ -156,6 +157,7 @@ impl Tab {
                         node.path
                     ),
                 )
+                .min_width(0.)
                 .width(22.)
                 .height(22.)
                 .key(format!("visible-{idx}"))
@@ -181,6 +183,7 @@ impl Tab {
                         node.path
                     ),
                 )
+                .min_width(0.)
                 .width(22.)
                 .height(22.)
                 .key(format!("stop-{idx}"))
@@ -199,6 +202,7 @@ impl Tab {
                     cx.notify();
                 });
                 ui.icon_button(Icon::X, format!("Remove watch for {}", node.path))
+                    .min_width(0.)
                     .width(22.)
                     .height(22.)
                     .key(format!("remove-{idx}"))

@@ -478,3 +478,99 @@ fn browser_filter_menu_tracks_the_selected_filter() {
     }
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
+
+#[test]
+fn watch_values_advance_without_an_input_event() {
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|row| !row.live.events.is_empty())
+    });
+    desk.change_panels(|dock| dock.show(Panel::Watches));
+    let idx = desk.active().work.rows[0].node;
+    let entity = rxui::Entity::new(desk);
+    let mut ui = TestUi::of(&entity, [1440., 900.]);
+    ui.settle();
+    let latest = Find::key(format!("latest-{idx}"));
+    let before = ui.find(latest.clone()).text;
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "watch never advanced beyond {before}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        entity.update(Desk::woken);
+        ui.settle();
+        if ui.find(latest.clone()).text != before {
+            break;
+        }
+    }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+#[ignore = "requires a GPU adapter and system fonts"]
+fn native_stream_panels_preserve_order_and_clear_the_display() {
+    use crate::can::Item;
+    use crate::console::{Console, Line};
+    use verlet_core::can::{CapturedFrame, Event};
+    let mut desk = demo_desk();
+    let mut console = Console::new(0x20000000, None, None);
+    console.lines.extend((0..1000).map(|i| Line {
+        text: format!("Received frame {i}"),
+        level: None,
+    }));
+    console.partial = "Pending".into();
+    let copy = console.copy_text();
+    desk.active().console = Some(console);
+    desk.change_panels(|dock| dock.set_console(true, true));
+    let mut ui = rendered(desk, [1180., 780.]);
+    frame(&mut ui, "console-stream", [1180, 780]);
+    assert!(
+        ui.warnings().is_empty(),
+        "initial console {:?}",
+        ui.warnings()
+    );
+    assert!(ui.has("Pending") && ui.has("Received frame 999"));
+    assert!(!ui.has("Received frame 0"));
+    ui.click(Find::key("rtt-copy"));
+    assert_eq!(ui.clipboard(), Some(copy));
+    ui.click(Find::key("rtt-clear"));
+    assert!(!ui.has("Pending") && !ui.has("Received frame 999"));
+    ui.update(|d, cx| {
+        d.active().can.window.items.extend((0..1000).map(|i| {
+            let f = CapturedFrame::new(i, 1000 * (i + 1), 0x201, 2, &[1, i as u8]).unwrap();
+            Item::Event(Event::Frame(f))
+        }));
+        d.change_panels(|dock| dock.set_can(true, true));
+        cx.notify();
+    });
+    frame(&mut ui, "can-stream", [1180, 780]);
+    assert!(ui.warnings().is_empty(), "initial CAN {:?}", ui.warnings());
+    assert!(ui.has("1000000"));
+    ui.click(Find::key("can-group"));
+    frame(&mut ui, "can-by-id", [1180, 780]);
+    assert_eq!(ui.find_all(SemanticRole::TableRow).len(), 1);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn repeated_dialogs_leave_the_live_browser_unchanged() {
+    let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+    let selected = ui.read(|d| d.tabs[d.current].browse.selection.clone());
+    for _ in 0..3 {
+        ui.update(|d, cx| {
+            d.show_page(crate::workspace::Page::Settings);
+            cx.notify();
+        });
+        assert!(ui.read(|d| d.dashboard.open));
+        ui.key(KeyboardKey::Escape);
+        assert!(!ui.read(|d| d.dashboard.open));
+        assert!(ui.has(Find::key("search")));
+        assert_eq!(
+            ui.read(|d| d.tabs[d.current].browse.selection.clone()),
+            selected
+        );
+    }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}

@@ -306,6 +306,7 @@ impl Setup {
                     .accessibility_label(n.field.as_ref().map_or(&n.label, |f| &f.full).clone())
                     .accessibility_level((n.depth + 1) as u32)
                     .accessibility_selected(b.focus == Some(i))
+                    .accessibility_active(b.focus == Some(i))
                     .fill_width()
                     .height(HEIGHT - 1.)
                     .padding_x(4.)

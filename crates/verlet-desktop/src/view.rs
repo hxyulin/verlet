@@ -188,19 +188,6 @@ impl Desk {
             Panel::Can => self.page_can(ui),
         }
     }
-    // RXUI03-STUB E lesson_view
-    #[cfg(any(feature = "mock", test))]
-    fn lesson_view(&self, ui: &mut Ui<'_, Self>) {
-        ui.label("Guided workspace");
-    }
-    // RXUI03-STUB E page_replay_browser
-    fn page_replay_browser(&self, ui: &mut Ui<'_, Self>) {
-        ui.label("Recorded signals");
-    }
-    // RXUI03-STUB E page_replay_writes
-    fn page_replay_writes(&self, ui: &mut Ui<'_, Self>) {
-        ui.label("Recorded writes");
-    }
     fn workspace_body(&self, ui: &mut Ui<'_, Self>) {
         if self.on_home() {
             self.page_startup(ui);

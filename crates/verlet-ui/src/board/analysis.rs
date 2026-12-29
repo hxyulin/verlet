@@ -1,6 +1,6 @@
 //! Frequency and spectrum of one trace, over the A/B interval or the
 //! visible window.
-use super::{Board, Host, Ui, unit};
+use super::{Board, Host, Ui, input, on, unit};
 use crate::{
     Side,
     analysis::{Analysis, Spectrum, Timing, analyze},
@@ -10,14 +10,9 @@ use crate::{
     layout::{ChartId, SignalId},
     measure::decimal,
     plot::{Crossings, Plot, Series, SpectrumPlot, Window, visible},
-    style::{grow, heading, ink, line, mono, quiet, small, spacer, toggle},
+    style::{compact_button, heading, ink, line, mono, quiet, small, toggle},
 };
-use rxui::{
-    ButtonVariant, Element, HoverEvent, IntoElement, Overlay, PointerInput, TextAlign,
-    TextChangeEvent, TextOverflow, ThemeColor as C, column, custom, modal,
-    taffy::prelude::JustifyContent, text_input,
-};
-
+use rxui::{Align, Justify, theme as C};
 pub struct Inspection {
     target: (ChartId, SignalId),
     title: String,
@@ -31,7 +26,7 @@ pub struct Inspection {
     applied: [String; 3],
     spectrum: bool,
     fit_peaks: bool,
-    hover: Option<f64>,
+    hover: rxui::Value<Option<f64>>,
     result: Analysis,
 }
 
@@ -74,10 +69,10 @@ impl Board {
             fields,
             spectrum: false,
             fit_peaks: false,
-            hover: None,
+            hover: Default::default(),
         };
         self.menu = None;
-        self.cursor = None;
+        self.cursor.set(None);
         self.analysis = Some(inspection);
     }
 
@@ -102,139 +97,130 @@ impl Inspection {
         );
     }
 
-    pub(super) fn dialog<V: Host>(&self, cx: &Ui<'_, '_, V>) -> Overlay {
-        let theme = cx.theme();
-        let mut header = line().fill_width().child(grow(
-            heading(self.title.clone())
-                .color(self.color.ink(&theme))
-                .text_overflow(TextOverflow::Ellipsis),
-        ));
-        for (spectrum, label) in [(false, "Frequency"), (true, "Spectrum")] {
-            header = header.child(
-                toggle(label, self.spectrum == spectrum)
-                    .key(label)
-                    .on_click(cx.on(move |board, _| {
-                        if let Some(a) = &mut board.analysis {
-                            a.spectrum = spectrum;
-                        }
-                    })),
-            );
-        }
-        header = header.child(
-            quiet("Close")
-                .key("close-analysis")
-                .on_click(cx.on(|board, _| board.analysis = None)),
-        );
-        let range = if self.selected {
-            "A–B"
-        } else {
-            "Visible window"
-        };
-        let mut content = column()
-            .fill_width()
-            .min_height(456.)
-            .gap(12.)
-            .padding(12.)
-            .child(header)
-            .child(small(format!(
-                "{range}    {} – {} µs     ·     {} samples",
-                self.window.start,
-                self.window.at(1.),
-                self.result.count
-            )));
-        content = if self.spectrum {
-            match &self.result.spectrum {
-                Ok(s) => content.child(self.frequency_plot(s, cx)),
-                Err(why) => content.child(self.unavailable(why, cx)),
-            }
-        } else {
-            content = content.child(self.settings(cx));
-            match &self.result.timing {
-                Ok(t) if self.window.span > 0 => content.child(self.waveform(t, cx)),
-                Ok(_) => content.child(self.unavailable("A and B coincide.", cx)),
-                Err(why) => content.child(small(*why).color(C::Danger)),
-            }
-        };
-        modal(content)
+    pub(super) fn dialog<V: Host>(&self, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
+        ui.column()
+            .raised()
             .accessibility_label(format!("Analyze {}", self.title))
             .width(840.)
             .key("analysis")
-            .on_dismiss(cx.on(|board, _| board.analysis = None))
+            .min_height(456.)
+            .gap(12.)
+            .padding(12.)
+            .show(|ui| {
+                line(ui).show(|ui| {
+                    heading(ui, self.title.clone())
+                        .color(self.color.ink(&theme))
+                        .fill_width();
+                    for (spectrum, label) in [(false, "Frequency"), (true, "Spectrum")] {
+                        toggle(ui, label, self.spectrum == spectrum)
+                            .key(label)
+                            .on_click(on(move |b| {
+                                if let Some(a) = &mut b.analysis {
+                                    a.spectrum = spectrum;
+                                }
+                            }));
+                    }
+                    quiet(ui, "Close")
+                        .key("close-analysis")
+                        .on_click(on(|b| b.analysis = None));
+                });
+                let range = if self.selected {
+                    "A–B"
+                } else {
+                    "Visible window"
+                };
+                small(
+                    ui,
+                    format!(
+                        "{range}    {} – {} µs     ·     {} samples",
+                        self.window.start,
+                        self.window.at(1.),
+                        self.result.count
+                    ),
+                );
+                if self.spectrum {
+                    match &self.result.spectrum {
+                        Ok(s) => self.frequency_plot(s, ui),
+                        Err(why) => self.unavailable(why, ui),
+                    }
+                } else {
+                    self.settings(ui);
+                    match &self.result.timing {
+                        Ok(t) if self.window.span > 0 => self.waveform(t, ui),
+                        Ok(_) => self.unavailable("A and B coincide.", ui),
+                        Err(why) => {
+                            small(ui, *why).color(C::DANGER);
+                        }
+                    }
+                }
+            });
     }
-
-    fn unavailable<V: Host>(&self, why: &str, cx: &Ui<'_, '_, V>) -> Element {
-        line()
-            .fill_width()
-            .child(small(why.to_owned()).color(C::Warning))
-            .child(spacer())
-            .child(
-                quiet(if self.selected {
+    fn unavailable<V: Host>(&self, why: &str, ui: &mut Ui<'_, V>) {
+        line(ui).show(|ui| {
+            small(ui, why.to_owned()).color(C::WARNING);
+            ui.spacer();
+            compact_button(
+                ui,
+                if self.selected {
                     "Adjust A–B"
                 } else {
                     "Select interval"
-                })
-                .key("choose-range")
-                .variant(ButtonVariant::Default)
-                .on_click(cx.cx.listener(|host: &mut V, _, _| {
-                    host.pause();
-                    if let Some(board) = host.board()
-                        && let Some(a) = board.analysis.take()
-                        && !a.selected
-                    {
-                        board.start_measure(Some(a.target), None);
-                    }
-                })),
+                },
             )
+            .key("choose-range")
+            .on_click(|host, cx| {
+                host.pause();
+                if let Some(b) = host.board()
+                    && let Some(a) = b.analysis.take()
+                    && !a.selected
+                {
+                    b.start_measure(Some(a.target), None);
+                }
+                cx.notify();
+            });
+        });
     }
-
-    fn settings<V: Host>(&self, cx: &Ui<'_, '_, V>) -> Element {
-        let mut controls = line().fill_width();
-        for (i, name) in ["Level", "Hysteresis ±", "Min. separation (µs)"]
-            .into_iter()
-            .enumerate()
-        {
-            controls = controls.child(grow(
-                column().gap(4.).child(small(name)).child(
-                    text_input(self.fields[i].clone())
-                        .accessibility_label(name)
-                        .key(format!("setting-{i}"))
-                        .fill_width()
-                        .placeholder(if i == 2 { "0" } else { "Auto" })
-                        .on_change(cx.on(move |board, e: &TextChangeEvent| {
-                            if let Some(a) = &mut board.analysis {
-                                a.fields[i] = e.value.clone();
+    fn settings<V: Host>(&self, ui: &mut Ui<'_, V>) {
+        line(ui).show(|ui| {
+            for (i, name) in ["Level", "Hysteresis ±", "Min. separation (µs)"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.column().fill_width().gap(4.).show(|ui| {
+                    small(ui, name);
+                    input(
+                        ui,
+                        &format!("setting-{i}"),
+                        name,
+                        if i == 2 { "0" } else { "Auto" },
+                        &self.fields[i],
+                        move |b, t| {
+                            if let Some(a) = &mut b.analysis {
+                                a.fields[i] = t;
                             }
-                        }))
-                        .into_element(),
-                ),
-            ));
-        }
-        controls
-            .child(
-                quiet("Apply")
-                    .key("apply-settings")
-                    .variant(ButtonVariant::Default)
-                    .disabled(self.fields == self.applied)
-                    .on_click(cx.on(|board, _| {
-                        if let Some(a) = &mut board.analysis {
-                            a.run();
-                        }
-                    })),
-            )
-            .child(
-                quiet("Reset")
-                    .key("reset-settings")
-                    .on_click(cx.on(|board, _| {
-                        if let Some(a) = &mut board.analysis {
-                            a.fields = Default::default();
-                            a.run();
-                        }
-                    })),
-            )
+                        },
+                    );
+                });
+            }
+            compact_button(ui, "Apply")
+                .key("apply-settings")
+                .disabled(self.fields == self.applied)
+                .on_click(on(|b| {
+                    if let Some(a) = &mut b.analysis {
+                        a.run();
+                    }
+                }));
+            quiet(ui, "Reset").key("reset-settings").on_click(on(|b| {
+                if let Some(a) = &mut b.analysis {
+                    a.fields = Default::default();
+                    a.run();
+                }
+            }));
+        });
     }
-
-    fn waveform<V: Host>(&self, t: &Timing, cx: &Ui<'_, '_, V>) -> Element {
-        let theme = cx.theme();
+    fn waveform<V: Host>(&self, t: &Timing, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
         let mut plot = Plot::new(
             vec![Series {
                 data: self.data.clone(),
@@ -243,8 +229,8 @@ impl Inspection {
                 step: t.digital,
             }],
             self.window,
-            theme.color(C::Divider),
-            theme.color(C::Warning),
+            C::DIVIDER,
+            C::WARNING,
             None,
         );
         let axis = plot.left;
@@ -257,72 +243,55 @@ impl Inspection {
             });
         }
         let count = t.crossings.len().saturating_sub(1);
-        let mut summary = line().fill_width();
-        if !applied {
-            summary = summary.child(small("Apply the settings to update the crossings."));
-        } else if let Some(p) = &t.periods {
-            summary = summary
-                .child(if p.stable() {
-                    heading(format!("{} Hz", decimal(1e6 / p.median))).key("estimate")
+
+        ui.column().gap(8.).show(|ui| {
+            line(ui).show(|ui| {
+                if !applied {
+                    small(ui, "Apply the settings to update the crossings.");
+                } else if let Some(p) = &t.periods {
+                    if p.stable() {
+                        heading(ui, format!("{} Hz", decimal(1e6 / p.median))).key("estimate");
+                    } else {
+                        heading(ui, "Unstable timing").color(C::WARNING);
+                    }
+                    ui.spacer();
+                    let median = period(p.median);
+                    let shortest = period(p.shortest);
+                    let longest = period(p.longest);
+                    mono(ui, format!("{count} cycles    Median {median}    Range {shortest} – {longest}"));
                 } else {
-                    heading("Unstable timing").color(C::Warning)
-                })
-                .child(spacer())
-                .child(mono(format!(
-                    "{count} cycles    Median {}    Range {} – {}",
-                    period(p.median),
-                    period(p.shortest),
-                    period(p.longest)
-                )));
-        } else {
-            summary = summary
-                .child(heading(format!("{count} of 3 cycles")))
-                .child(small(
-                    "Four rising crossings are required in one continuous segment.",
-                ));
-        }
-        let base = if axis.base == 0 {
-            String::new()
-        } else {
-            format!("    ·    Y relative to {}", axis.base)
-        };
-        let mut view = column()
-            .gap(8.)
-            .fill_width()
-            .child(summary)
-            .child(
-                line()
-                    .height(188.)
-                    .fill_width()
-                    .child(labels(true, axis, TextAlign::Right))
-                    .child(grow(custom(plot).key("crossings")).fill_height().clip()),
-            )
-            .child(ticks(|f| {
-                format!("{} s", decimal(f * self.window.span as f64 / 1e6))
-            }))
-            .child(small(if applied {
-                format!(
-                    "Rising at {} ± {}    ·    {} crossings    ·    Time from interval start{base}",
-                    t.level_label,
-                    decimal(t.hysteresis),
-                    t.crossings.len()
-                )
+                    heading(ui, format!("{count} of 3 cycles"));
+                    small(ui, "Four rising crossings are required in one continuous segment.");
+                }
+            });
+            let base = if axis.base == 0 {
+                String::new()
             } else {
-                format!("Time from interval start{base}")
-            }));
-        if t.partial && applied {
-            view = view.child(
-                small(
-                    "Interrupted signal. Showing crossings from the segment with the most cycles.",
-                )
-                .color(C::Warning),
-            );
-        }
-        view
+                format!("    ·    Y relative to {}", axis.base)
+            };
+            line(ui).height(188.).show(|ui| {
+                labels(ui, true, axis, Align::End);
+                plot.show(ui, "crossings");
+            });
+            ticks(ui, |f| format!("{} s", decimal(f * self.window.span as f64 / 1e6)));
+            let origin = format!("Time from interval start{base}");
+            if applied {
+                let level = &t.level_label;
+                let hysteresis = decimal(t.hysteresis);
+                let crossings = t.crossings.len();
+                small(ui, format!("Rising at {level} ± {hysteresis}    ·    {crossings} crossings    ·    {origin}"));
+            } else {
+                small(ui, origin);
+            }
+            if t.partial && applied {
+                small(ui, "Interrupted signal. Showing crossings from the segment with the most cycles.")
+                    .color(C::WARNING);
+            }
+        });
     }
 
-    fn frequency_plot<V: Host>(&self, s: &Spectrum, cx: &Ui<'_, '_, V>) -> Element {
-        let theme = cx.theme();
+    fn frequency_plot<V: Host>(&self, s: &Spectrum, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
         let first = s.peaks[0].bin;
         let end = s.density.len() - 1;
         let highest = s.peaks.iter().map(|p| p.bin).max().unwrap_or(first);
@@ -330,116 +299,113 @@ impl Inspection {
         let last = if self.fit_peaks { fit } else { end };
         let cursor = self
             .hover
-            .map_or(first, |f| (f * last as f64).round() as usize);
+            .derive(move |x| x.map_or(first, |f| (f * last as f64).round() as usize));
         let hz = |bin: usize| format!("{} Hz", decimal(bin as f64 * s.spacing));
         let fundamental = s.fundamental.map_or_else(|| "Unconfirmed".into(), hz);
-        let graph = custom(SpectrumPlot {
+
+        let graph = SpectrumPlot {
             power: s.density.clone(),
             peak: first,
-            cursor,
             last,
             ink: self.color.ink(&theme),
-            grid: theme.color(C::Divider),
+            grid: C::DIVIDER,
             marker: ink(2, &theme),
-        })
-        .key("spectrum-plot")
-        .on_pointer_move(cx.on(|board, e: &PointerInput| {
-            if let Some(a) = &mut board.analysis {
-                a.hover = Some(fraction(e));
-            }
-        }))
-        .on_hover(cx.on(|board, e: &HoverEvent| {
-            if !e.hovered
-                && let Some(a) = &mut board.analysis
-            {
-                a.hover = None;
-            }
-        }));
-        let scale = column()
-            .width(68.)
-            .fill_height()
-            .justify_content(JustifyContent::SPACE_BETWEEN)
-            .children([0, -20, -40, -60, -80].map(|d| {
-                mono(format!("{d} dB"))
-                    .color(C::TextMuted)
-                    .text_align(TextAlign::Right)
-            }));
-        let mut view = column()
-            .fill_width()
-            .gap(6.)
-            .child(
-                line()
-                    .fill_width()
-                    .child(heading(format!("Strongest   {}", hz(first))))
-                    .child(spacer())
-                    .child(small(format!("Possible fundamental   {fundamental}")))
-                    .child(
-                        quiet(if self.fit_peaks {
-                            "Full range"
-                        } else {
-                            "Fit peaks"
-                        })
-                        .key("fit-peaks")
-                        .variant(ButtonVariant::Default)
-                        .disabled(fit == end)
-                        .on_click(cx.on(|board, _| {
-                            if let Some(a) = &mut board.analysis {
-                                a.fit_peaks = !a.fit_peaks;
-                                a.hover = None;
-                            }
-                        })),
-                    ),
-            )
-            .child(
-                line()
-                    .height(166.)
-                    .fill_width()
-                    .child(scale)
-                    .child(grow(graph).fill_height().clip()),
-            )
-            .child(ticks(|f| {
-                format!("{} Hz", tick(f * last as f64 * s.spacing))
-            }))
-            .child(
-                line()
-                    .fill_width()
-                    .child(mono(format!(
-                        "{}    {:.4e} ({})²/Hz",
-                        hz(cursor.min(end)),
-                        s.density[cursor.min(end)],
-                        self.unit
-                    )))
-                    .child(spacer())
-                    .child(small(format!(
+        };
+        ui.column().gap(6.).show(|ui| {
+            line(ui).show(|ui| {
+                heading(ui, format!("Strongest   {}", hz(first)));
+                ui.spacer();
+                small(ui, format!("Possible fundamental   {fundamental}"));
+                compact_button(
+                    ui,
+                    if self.fit_peaks {
+                        "Full range"
+                    } else {
+                        "Fit peaks"
+                    },
+                )
+                .key("fit-peaks")
+                .disabled(fit == end)
+                .on_click(on(|b| {
+                    if let Some(a) = &mut b.analysis {
+                        a.fit_peaks = !a.fit_peaks;
+                        a.hover.set(None);
+                    }
+                }));
+            });
+            line(ui).height(166.).show(|ui| {
+                ui.column()
+                    .width(68.)
+                    .fill_height()
+                    .justify(Justify::SpaceBetween)
+                    .show(|ui| {
+                        for d in [0, -20, -40, -60, -80] {
+                            mono(ui, format!("{d} dB"))
+                                .color(C::TEXT_MUTED)
+                                .text_align(Align::End);
+                        }
+                    });
+                graph
+                    .show(ui, cursor.clone())
+                    .clip()
+                    .key("spectrum-plot")
+                    .on_pointer_move(|host, e, cx| {
+                        if let Some(a) = host.board().and_then(|b| b.analysis.as_mut()) {
+                            a.hover.set(Some(fraction(e, cx)));
+                        }
+                    })
+                    .on_hover(|host, hover, _| {
+                        if !hover && let Some(a) = host.board().and_then(|b| b.analysis.as_mut()) {
+                            a.hover.set(None);
+                        }
+                    });
+            });
+            ticks(ui, |f| format!("{} Hz", tick(f * last as f64 * s.spacing)));
+            line(ui).show(|ui| {
+                let density = s.density.clone();
+                let spacing = s.spacing;
+                let unit = self.unit.clone();
+                ui.part(move |_, ui| {
+                    let bin = cursor.get().min(end);
+                    let frequency = decimal(bin as f64 * spacing);
+                    mono(
+                        ui,
+                        format!("{frequency} Hz    {:.4e} ({unit})²/Hz", density[bin]),
+                    );
+                });
+                ui.spacer();
+                small(
+                    ui,
+                    format!(
                         "Hann   ·   dB relative to peak   ·   {} samples/s   ·   {} Hz/bin",
                         decimal(s.rate),
                         decimal(s.spacing)
-                    ))),
-            )
-            .child(
-                line()
-                    .fill_width()
-                    .child(grow(small("Peak")))
-                    .child(grow(small("Power density")))
-                    .child(grow(small("Prominence"))),
-            );
-        for p in &s.peaks {
-            view = view.child(
-                line()
-                    .fill_width()
-                    .child(grow(mono(hz(p.bin))))
-                    .child(grow(mono(format!("{:.4e}", s.density[p.bin]))))
-                    .child(grow(mono(if p.prominence_db >= 120. {
-                        "≥120 dB".into()
-                    } else {
-                        format!("{:.1} dB", p.prominence_db)
-                    }))),
-            );
-        }
-        view
+                    ),
+                );
+            });
+            line(ui).show(|ui| {
+                for label in ["Peak", "Power density", "Prominence"] {
+                    small(ui, label).fill_width();
+                }
+            });
+            for p in &s.peaks {
+                line(ui).show(|ui| {
+                    mono(ui, hz(p.bin)).fill_width();
+                    mono(ui, format!("{:.4e}", s.density[p.bin])).fill_width();
+                    mono(
+                        ui,
+                        if p.prominence_db >= 120. {
+                            "≥120 dB".into()
+                        } else {
+                            format!("{:.1} dB", p.prominence_db)
+                        },
+                    )
+                    .fill_width();
+                });
+            }
+        });
     }
 }
-
 fn period(us: f64) -> String {
     if us >= 1_000_000. {
         format!("{} s", decimal(us / 1e6))
@@ -451,14 +417,15 @@ fn period(us: f64) -> String {
 }
 
 /// Five labels under a plot that starts after a 68 px axis.
-fn ticks(format: impl Fn(f64) -> String) -> Element {
-    line()
-        .fill_width()
+fn ticks<V: 'static>(ui: &mut Ui<'_, V>, format: impl Fn(f64) -> String) {
+    line(ui)
         .padding_left(76.)
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=4).map(|i| {
-            mono(format(i as f64 / 4.))
-                .font_size(11.)
-                .color(C::TextMuted)
-        }))
+        .justify(Justify::SpaceBetween)
+        .show(|ui| {
+            for i in 0..=4 {
+                mono(ui, format(i as f64 / 4.))
+                    .font_size(11.)
+                    .color(C::TEXT_MUTED);
+            }
+        });
 }

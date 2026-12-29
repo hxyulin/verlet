@@ -5,15 +5,11 @@ use crate::{
     Side, Snapshot, chart,
     history::{Event, History},
     measure::{Metric, Stats, snap},
-    plot::{Color, Guides, Plot, Series, Window, held, nearest, visible},
-    style::{grow, heading, ink, line, mono, panel, rule, small, spacer, toggle},
+    plot::{Guides, Plot, Series, Window, held, nearest, visible},
+    style::{heading, ink, line, mono, panel, small, toggle},
     tracks::Tracks,
 };
-use rxui::{
-    Element, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener, PointerButton, PointerInput,
-    TextChangeEvent, TextOverflow, ThemeColor as C, View, ViewContext, WheelInput, column, row,
-    taffy::prelude::JustifyContent, text_input,
-};
+use rxui::{Key, PointerButton, Ui, Value, View, theme as C};
 use std::{cell::Cell, rc::Rc};
 use verlet_core::{ClockSource, Descriptor};
 
@@ -70,7 +66,7 @@ pub struct Viewer {
     stack: rxui::ScrollHandle,
     /// The pointer as a fraction of the plot width. Charts on the same clock
     /// share one window, so they also share this crosshair.
-    hover: Option<(ClockSource, f64)>,
+    hover: chart::Pointer,
     measure: Option<Measure>,
 }
 
@@ -110,7 +106,7 @@ impl Viewer {
     pub fn open(&mut self, tracks: Rc<Tracks>) {
         let span = tracks.recording.duration_us().clamp(100_000, 5_000_000);
         let shown = (0..tracks.tracks.len().min(2)).collect();
-        self.hover = None;
+        self.hover.set(None);
         self.measure = None;
         self.content = Content::Replay(Replay {
             matches: (0..tracks.tracks.len()).collect(),
@@ -189,7 +185,7 @@ impl Viewer {
             if old.clock == feed.clock && old.label == feed.label
             && old.descriptor == feed.descriptor && old.data.latest() <= feed.data.latest())
         {
-            self.hover = None;
+            self.hover.set(None);
             self.measure = None;
         }
         self.content = Content::Live(feed);
@@ -257,6 +253,7 @@ impl Viewer {
     /// then the active measurement cursor. `None` reads at the playhead.
     fn inspected(&self, clock: ClockSource, window: Window) -> Option<u64> {
         self.hover
+            .get()
             .filter(|(c, _)| *c == clock)
             .map(|(_, x)| window.at(x))
             .or_else(|| {
@@ -424,45 +421,22 @@ fn reading<'h>(data: &'h History, group: &Group, at: Option<u64>) -> Option<Even
 /// for a listener that outlives its workspace.
 pub type Get<V> = fn(&mut V) -> Option<&mut Viewer>;
 
-/// The host view while one frame is built.
-struct Host<'a, 'b, V: 'static> {
-    cx: &'a ViewContext<'b, V>,
+fn on<V: 'static>(
     get: Get<V>,
-}
-
-impl<V: 'static> Host<'_, '_, V> {
-    fn on<E: 'static>(&self, act: impl Fn(&mut Viewer, &E) + 'static) -> Listener<E> {
-        let get = self.get;
-        self.cx.listener(move |host: &mut V, event: &E, _| {
-            if let Some(viewer) = get(host) {
-                act(viewer, event);
-            }
-        })
+    act: impl Fn(&mut Viewer) + 'static,
+) -> impl Fn(&mut V, &mut rxui::Cx<'_, V>) {
+    move |host, cx| {
+        if let Some(app) = get(host) {
+            act(app);
+            cx.notify();
+        }
     }
 }
-
-type Ui<'a, 'b, 'c, V> = &'a Host<'b, 'c, V>;
-
 impl Viewer {
-    /// The workspace as an element of the host view `V`, with the playhead
-    /// that [`seek`](Self::seek) set.
-    pub fn view<V: 'static>(&self, cx: &ViewContext<'_, V>, get: Get<V>) -> Element {
-        self.draw(&Host { cx, get })
-    }
-
-    /// The workspace with a playhead that the host computes on each frame,
-    /// such as the position of a recording that is playing. Listeners read
-    /// the recording at this playhead.
-    pub fn view_at<V: 'static>(
-        &self,
-        cx: &ViewContext<'_, V>,
-        get: Get<V>,
-        position: u64,
-    ) -> Element {
+    pub fn view_at<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>, position: u64) {
         self.place(position);
-        self.draw(&Host { cx, get })
+        self.view(ui, get);
     }
-
     fn filter_signals(&mut self, filter: String) {
         if let Content::Replay(r) = &mut self.content {
             let query = filter.trim().to_lowercase();
@@ -484,93 +458,64 @@ impl Viewer {
         }
     }
 
-    fn signals<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, replay: &Replay) -> Element {
-        let theme = cx.cx.theme();
+    fn signals<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>, replay: &Replay) {
+        let theme = ui.theme();
         let tracks = &replay.tracks.tracks;
-        let mut list = line().gap(4.).wrap();
-        if tracks.len() > PAGE_SIZE {
-            list = list.child(
-                text_input(replay.filter.clone())
+        ui.wrap().gap(4.).fill_width().show(|ui| {
+            if tracks.len() > PAGE_SIZE {
+                let value = ui.keep("filter", || Value::new(replay.filter.clone()));
+                ui.text_input(&value)
                     .key("signal-filter")
                     .accessibility_label("Filter signals by name")
                     .placeholder("Filter signals")
                     .width(158.)
-                    .on_change(
-                        cx.on(|app, e: &TextChangeEvent| app.filter_signals(e.value.clone())),
-                    ),
-            );
-            let pages = replay.matches.len().div_ceil(PAGE_SIZE);
-            let page = replay.page;
-            if pages == 0 {
-                list = list.child(small("No matching signals"));
-            } else if pages > 1 {
-                list = list
-                    .child(
-                        toggle("Previous", false)
-                            .key("signals-prev")
-                            .disabled(page == 0)
-                            .on_click(cx.on(move |app, _| app.signal_page(page.saturating_sub(1)))),
-                    )
-                    .child(small(format!("{} / {pages}", page + 1)))
-                    .child(
-                        toggle("Next", false)
-                            .key("signals-next")
-                            .disabled(page + 1 == pages)
-                            .on_click(cx.on(move |app, _| app.signal_page(page + 1))),
-                    );
+                    .on_propose(move |host, text, cx| {
+                        if let Some(app) = get(host) {
+                            value.set(text.clone());
+                            app.filter_signals(text);
+                            cx.notify();
+                        }
+                    });
+                let pages = replay.matches.len().div_ceil(PAGE_SIZE);
+                let page = replay.page;
+                if pages == 0 {
+                    small(ui, "No matching signals");
+                } else if pages > 1 {
+                    toggle(ui, "Previous", false)
+                        .key("signals-prev")
+                        .disabled(page == 0)
+                        .on_click(on(get, move |app| app.signal_page(page.saturating_sub(1))));
+                    small(ui, format!("{} / {pages}", page + 1));
+                    toggle(ui, "Next", false)
+                        .key("signals-next")
+                        .disabled(page + 1 == pages)
+                        .on_click(on(get, move |app| app.signal_page(page + 1)));
+                }
             }
-        }
-        for &i in replay.matches[replay.page * PAGE_SIZE..]
-            .iter()
-            .take(PAGE_SIZE)
-        {
-            let track = &tracks[i];
-            let position = replay.shown.iter().position(|&t| t == i);
-            let mut chip = toggle(track.label.clone(), position.is_some())
-                .key(format!("signal-{i}"))
-                .max_width(220.)
-                .text_overflow(TextOverflow::Ellipsis)
-                .accessibility_label(format!(
-                    "{} {}",
-                    if position.is_some() { "Hide" } else { "Show" },
-                    track.name
-                ))
-                .disabled(position.is_none() && replay.shown.len() >= MAX_SHOWN)
-                .on_click(cx.on(move |app, _| app.toggle(i)));
-            if let Some(position) = position {
-                chip = chip.color(ink(position, &theme));
+            for &i in replay.matches[replay.page * PAGE_SIZE..]
+                .iter()
+                .take(PAGE_SIZE)
+            {
+                let track = &tracks[i];
+                let position = replay.shown.iter().position(|&t| t == i);
+                let chip = toggle(ui, track.label.clone(), position.is_some())
+                    .key(format!("signal-{i}"))
+                    .max_width(220.)
+                    .accessibility_label(format!(
+                        "{} {}",
+                        if position.is_some() { "Hide" } else { "Show" },
+                        track.name
+                    ))
+                    .disabled(position.is_none() && replay.shown.len() >= MAX_SHOWN)
+                    .on_click(on(get, move |app| app.toggle(i)));
+                if let Some(position) = position {
+                    chip.color(ink(position, &theme));
+                }
             }
-            list = list.child(chip);
-        }
-        grow(list)
+        });
     }
-
-    fn toolbar<V: 'static>(&self, cx: Ui<'_, '_, '_, V>) -> Element {
-        let measuring = self.measure.is_some();
-        let mut bar = line()
-            .fill_width()
-            .padding_x(12.)
-            .padding_y(6.)
-            .flex_shrink(0.)
-            .max_height(96.)
-            .scroll_y();
-        bar = match &self.content {
-            Content::Replay(r) => bar.child(self.signals(cx, r)),
-            _ => bar.child(spacer()),
-        };
-        if let Content::Replay(r) = &self.content {
-            bar = bar.child(small(chart::span_label(r.span)).flex_shrink(0.));
-        }
-        bar.child(
-            toggle(if measuring { "Done" } else { "Measure" }, measuring)
-                .key("measure")
-                .flex_shrink(0.)
-                .on_click(cx.on(|app, _| app.toggle_measure())),
-        )
-    }
-
-    fn strip<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, m: Measure) -> Element {
-        let theme = cx.cx.theme();
+    fn strip<V: 'static>(&self, ui: &mut Ui<'_, V>, m: Measure) {
+        let theme = ui.theme();
         let inks: Vec<_> = self
             .groups()
             .into_iter()
@@ -578,113 +523,91 @@ impl Viewer {
             .flat_map(|g| g.traces)
             .map(|t| ink(t.ink, &theme))
             .collect();
-        let mut strip = column()
-            .fill_width()
-            .flex_shrink(0.)
+
+        ui.column()
             .padding_x(12.)
             .padding_y(6.)
             .gap(4.)
             .border_top(1.)
-            .border_color(C::Divider)
-            .child(
-                line()
-                    .gap(12.)
-                    .scroll_x()
-                    .child(mono(format!("A  {}", seconds(m.at[0]))).color(ink(0, &theme)))
-                    .child(mono(format!("B  {}", seconds(m.at[1]))).color(ink(2, &theme)))
-                    .child(mono(format!(
-                        "Δt  {}",
-                        chart::span_label(m.at[0].abs_diff(m.at[1]))
-                    )))
-                    .child(small(format!("{} clock", m.clock))),
-            );
-        for ((label, stats), color) in self.statistics().into_iter().zip(inks) {
-            let mut row = line().gap(10.).scroll_x().child(
-                small(label)
-                    .color(color)
-                    .width(96.)
-                    .flex_shrink(0.)
-                    .text_overflow(TextOverflow::Ellipsis),
-            );
-            row = row
-                .child(small("Δ").flex_shrink(0.))
-                .child(mono(stats.delta()).flex_shrink(0.));
-            for metric in [Metric::Min, Metric::Max, Metric::Mean] {
-                row = row
-                    .child(small(metric.label()).flex_shrink(0.))
-                    .child(mono(stats.read(metric)).flex_shrink(0.));
-            }
-            strip = strip.child(row.child(small(stats.coverage()).flex_shrink(0.)));
-        }
-        strip
+            .border_color(C::DIVIDER)
+            .show(|ui| {
+                crate::board::horizontal(ui, 18., |ui| {
+                    mono(ui, format!("A  {}", seconds(m.at[0]))).color(ink(0, &theme));
+                    mono(ui, format!("B  {}", seconds(m.at[1]))).color(ink(2, &theme));
+                    mono(
+                        ui,
+                        format!("Δt  {}", chart::span_label(m.at[0].abs_diff(m.at[1]))),
+                    );
+                    small(ui, format!("{} clock", m.clock));
+                });
+                for ((label, stats), color) in self.statistics().into_iter().zip(inks) {
+                    crate::board::horizontal(ui, 18., |ui| {
+                        small(ui, label).color(color).width(96.);
+                        small(ui, "Δ");
+                        mono(ui, stats.delta());
+                        for metric in [Metric::Min, Metric::Max, Metric::Mean] {
+                            small(ui, metric.label());
+                            mono(ui, stats.read(metric));
+                        }
+                        small(ui, stats.coverage());
+                    });
+                }
+            });
     }
-
-    fn chart<V: 'static>(&self, cx: Ui<'_, '_, '_, V>, index: usize, group: &Group) -> Element {
-        let theme = cx.cx.theme();
+    fn chart<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>, index: usize, group: &Group) {
+        let theme = ui.theme();
         let (clock, window) = (group.clock, group.window);
         let measuring = self.measures(clock);
-        let hover = self.hover.filter(|(c, _)| *c == clock).map(|(_, x)| x);
-        let inspected = self.inspected(clock, window);
-        let mut legend = grow(line().height(28.).gap(8.).scroll_x());
-        let mut panel = hover
-            .filter(|_| !measuring && group.traces.len() <= 4)
-            .map(|x| chart::readout(window.at(x)));
-        let mut series = Vec::new();
-        let mut names = Vec::new();
-        for trace in &group.traces {
-            let color: Color = ink(trace.ink, &theme);
-            let mut entry = line()
-                .gap(5.)
-                .height(24.)
-                .flex_shrink(0.)
-                .child(row().size(16., 3.).radius(1.5).background(color))
-                .child(
-                    small(trace.label.clone())
-                        .color(C::Text)
-                        .max_width(196.)
-                        .text_overflow(TextOverflow::Ellipsis),
-                );
-            match reading(&trace.data, group, inspected) {
-                Some(Event::Sample(sample)) => {
-                    let value = chart::value(sample.value, color, &trace.descriptor);
-                    match panel.take() {
-                        Some(p) => {
-                            panel = Some(p.child(chart::reading(&trace.label, color, value)));
-                        }
-                        None => entry = entry.child(value),
-                    }
+        let inspected = self
+            .measure
+            .filter(|m| m.clock == clock)
+            .map(|m| m.at[m.active]);
+        let floating = !measuring && group.traces.len() <= 4;
+        let probes: Vec<_> = group
+            .traces
+            .iter()
+            .map(|t| chart::ReadingSource {
+                name: t.label.clone(),
+                ink: ink(t.ink, &theme),
+                data: t.data.clone(),
+                descriptor: t.descriptor.clone(),
+            })
+            .collect();
+        let panel = chart::Hover::linked(&self.hover, clock, window, probes.clone(), floating);
+        let mut names = vec![];
+        let mut series = vec![];
+        line(ui).height(36.).gap(7.).show(|ui| {
+            heading(ui, group.unit.clone()).font_size(17.);
+            small(ui, format!("{clock} clock"));
+            chart::legend(ui, |ui| {
+                for (trace, probe) in group.traces.iter().zip(probes) {
+                    let color = probe.ink;
+                    line(ui).gap(5.).height(24.).show(|ui| {
+                        ui.block()
+                            .width(16.)
+                            .height(3.)
+                            .radius(1.5)
+                            .background(color);
+                        small(ui, trace.label.clone())
+                            .color(C::TEXT)
+                            .max_width(196.);
+                        probe.note(ui, &panel.x, window, floating, inspected, group.playhead);
+                    });
+                    names.push(trace.label.as_str());
+                    series.push(Series {
+                        data: trace.data.clone(),
+                        ink: color,
+                        side: Side::Left,
+                        step: chart::step(&trace.descriptor),
+                    });
                 }
-                Some(Event::Gap { count, .. }) => {
-                    entry = entry.child(small(format!("Gap ×{count}")).color(C::Warning));
-                }
-                Some(Event::WarmingUp { .. }) => entry = entry.child(small("Warming up")),
-                Some(Event::Invalid { .. }) => {
-                    entry = entry.child(small("Invalid").color(C::Warning));
-                }
-                None => entry = entry.child(small("—")),
-            }
-            legend = legend.child(entry);
-            names.push(trace.label.as_str());
-            series.push(Series {
-                data: trace.data.clone(),
-                ink: color,
-                side: Side::Left,
-                step: chart::step(&trace.descriptor),
             });
-        }
-        let cursor = hover.or_else(|| {
-            group
-                .playhead
-                .filter(|_| !measuring && matches!(self.content, Content::Replay(_)))
-                .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64)
         });
-        let mut plot = Plot::new(
-            series,
-            window,
-            theme.color(C::Divider),
-            theme.color(C::Warning),
-            cursor,
-        );
+        let cursor = group
+            .playhead
+            .filter(|_| !measuring && matches!(self.content, Content::Replay(_)))
+            .map(|us| us.saturating_sub(window.start) as f64 / window.span as f64);
+        let mut plot = Plot::new(series, window, C::DIVIDER, C::WARNING, cursor);
         if let Some(m) = self.measure.filter(|m| m.clock == clock) {
             plot.guides = Some(Guides {
                 at: m.at,
@@ -701,134 +624,147 @@ impl Viewer {
             window.span as f64 / 1000.
         );
         let title = group.unit.clone();
-        let body = chart::body(
-            cx.cx,
-            index,
-            plot,
-            [true, false],
-            true,
-            hover.zip(panel),
-            |graph| {
-                graph
-                    .key(format!("chart-{index}"))
-                    .accessibility_role(rxui::SemanticRole::Image)
-                    .accessibility_label(format!("{title} over time"))
-                    .accessibility_description(description)
-                    .on_key_down(cx.on(|app, e: &KeyInput| match e.event.key {
-                        KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight
-                            if app.measure.is_some() =>
-                        {
-                            app.step(e.event.key == KeyboardKey::ArrowRight);
-                            e.prevent_default();
+
+        if let Some(offset) = offset {
+            mono(ui, offset).color(C::TEXT_MUTED);
+        }
+        chart::body(ui, index, plot, [true, false], true, panel, |graph| {
+            graph
+                .key(format!("chart-{index}"))
+                .accessibility_role(rxui::Role::Image)
+                .accessibility_label(format!("{title} over time"))
+                .accessibility_description(description)
+                .on_key(move |host, e, cx| {
+                    if let Some(app) = get(host)
+                        && app.measure.is_some()
+                    {
+                        match e.key {
+                            Key::Left | Key::Right => app.step(e.key == Key::Right),
+                            Key::Escape => app.measure = None,
+                            _ => return,
                         }
-                        KeyboardKey::Escape if app.measure.is_some() => {
-                            app.measure = None;
-                            e.prevent_default();
+                        cx.prevent_default();
+                        cx.notify();
+                    }
+                })
+                .on_pointer_move(move |host, e, cx| {
+                    if let Some(app) = get(host) {
+                        let x = chart::fraction(e, cx);
+                        app.hover.set(Some((clock, x)));
+                        if app.measure.is_some() && e.drag.is_some() {
+                            app.drag_to(clock, window.at(x));
+                            cx.notify();
                         }
-                        _ => {}
-                    }))
-                    .on_pointer_move(cx.on(move |app, e: &PointerInput| {
-                        let x = chart::fraction(e);
-                        app.hover = Some((clock, x));
-                        app.drag_to(clock, window.at(x));
-                    }))
-                    .on_hover(cx.on(|app, e: &HoverEvent| {
-                        if !e.hovered {
-                            app.hover = None;
-                        }
-                    }))
-                    .on_wheel(cx.on(|app, e: &WheelInput| {
-                        if e.delta[1] != 0. && matches!(app.content, Content::Replay(_)) {
-                            app.zoom((f64::from(e.delta[1]) * 0.005).exp());
-                            e.prevent_default();
-                        }
-                    }))
-                    .on_pointer_down(cx.on(move |app, e: &PointerInput| {
-                        if e.button != Some(PointerButton::Primary) {
-                            return;
-                        }
-                        e.capture_pointer();
-                        e.focus();
-                        let us = window.at(chart::fraction(e));
+                    }
+                })
+                .on_hover(move |host, hover, _| {
+                    if !hover && let Some(app) = get(host) {
+                        app.hover.set(None);
+                    }
+                })
+                .on_wheel(move |host, e, cx| {
+                    if e.delta[1] != 0.
+                        && let Some(app) = get(host)
+                        && matches!(app.content, Content::Replay(_))
+                    {
+                        app.zoom((f64::from(e.delta[1]) * 0.005).exp());
+                        cx.prevent_default();
+                        cx.notify();
+                    }
+                })
+                .on_pointer_down(move |host, e, cx| {
+                    if e.button == Some(PointerButton::Primary)
+                        && let Some(app) = get(host)
+                    {
+                        cx.capture_pointer();
+                        let us = window.at(chart::fraction(e, cx));
                         if e.modifiers.shift {
                             app.press_new(clock, us);
                         } else {
                             app.press(clock, us);
                         }
-                    }))
-                    .on_pointer_up(cx.on(|app, _| app.release()))
-                    .on_pointer_cancel(cx.on(|app, _| app.release()))
-            },
-        );
-        let header = line()
-            .fill_width()
-            .height(36.)
-            .gap(7.)
-            .child(heading(group.unit.clone()).font_size(17.).flex_shrink(0.))
-            .child(small(format!("{clock} clock")).flex_shrink(0.))
-            .child(rule())
-            .child(legend);
-        let mut chart = column()
-            .fill_width()
-            .flex_grow(1.)
-            .flex_basis(0.)
-            .min_height(146.)
-            .gap(3.)
-            .key(format!("group-{index}"))
-            .child(header);
-        if let Some(offset) = offset {
-            chart = chart.child(mono(offset).color(C::TextMuted));
-        }
-        let width = self.stack.state(cx.cx).map(|s| s.viewport[0] - 24.);
-        chart.child(body).child(chart::fitted_ticks(window, width))
+                        cx.notify();
+                    }
+                })
+                .on_pointer_up(move |host, _, cx| {
+                    if let Some(app) = get(host) {
+                        app.release();
+                        cx.notify();
+                    }
+                });
+        });
+        chart::fitted_ticks(ui, window, Some(self.stack.area_size()[0] - 24.));
     }
-}
-
-impl View for Viewer {
-    fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
-        Viewer::view(self, &*cx, |viewer| Some(viewer))
-    }
-}
-
-impl Viewer {
-    fn draw<V: 'static>(&self, cx: Ui<'_, '_, '_, V>) -> Element {
+    pub fn view<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>) {
         let groups = self.groups();
-        let mut root = panel().background(C::Background);
-        if !matches!(self.content, Content::Empty) {
-            root = root.child(self.toolbar(cx));
-        }
-        if let Some(m) = self.measure {
-            root = root.child(self.strip(cx, m));
-        }
-        let mut stack = grow(
-            column()
+        panel(ui).background(C::BACKGROUND).show(|ui| {
+            if !matches!(self.content, Content::Empty) {
+                ui.scroll().max_height(96.).show(|ui| {
+                    line(ui).padding_x(12.).padding_y(6.).show(|ui| {
+                        if let Content::Replay(r) = &self.content {
+                            self.signals(ui, get, r);
+                            small(ui, chart::span_label(r.span));
+                        } else {
+                            ui.spacer();
+                        }
+                        let measuring = self.measure.is_some();
+                        toggle(ui, if measuring { "Done" } else { "Measure" }, measuring)
+                            .key("measure")
+                            .on_click(on(get, Viewer::toggle_measure));
+                    });
+                });
+            }
+            if let Some(m) = self.measure {
+                self.strip(ui, m);
+            }
+            let height = self.stack.area_size()[1];
+            ui.scroll()
                 .key("chart-stack")
-                .scroll_handle(self.stack.clone())
-                .fill_width()
-                .scroll_y()
-                .gap(8.)
+                .scroll_handle(&self.stack)
+                .fill()
                 .padding_x(12.)
-                .padding_y(4.),
-        );
-        if groups.is_empty() {
-            stack = stack
-                .justify_content(JustifyContent::CENTER)
-                .child(heading(match self.content {
-                    Content::Empty => "No samples",
-                    _ => "No signals shown",
-                }))
-                .child(small(match self.content {
-                    Content::Empty => "Waiting for a signal.",
-                    _ => "Choose a signal above to plot it.",
-                }));
-        }
-        for (index, group) in groups.iter().enumerate() {
-            stack = stack.child(self.chart(cx, index, group));
-        }
-        root.child(stack)
+                .padding_y(4.)
+                .show(|ui| {
+                    if groups.is_empty() {
+                        ui.column()
+                            .height((height - 8.).max(0.))
+                            .justify(rxui::Justify::Center)
+                            .show(|ui| {
+                                heading(
+                                    ui,
+                                    match self.content {
+                                        Content::Empty => "No samples",
+                                        _ => "No signals shown",
+                                    },
+                                );
+                                small(
+                                    ui,
+                                    match self.content {
+                                        Content::Empty => "Waiting for a signal.",
+                                        _ => "Choose a signal above to plot it.",
+                                    },
+                                );
+                            });
+                    }
+                    for (index, group) in groups.iter().enumerate() {
+                        ui.column()
+                            .height((height / groups.len() as f32 - 8.).max(146.))
+                            .gap(3.)
+                            .key(format!("group-{index}"))
+                            .show(|ui| self.chart(ui, get, index, group));
+                        if index + 1 < groups.len() {
+                            ui.block().height(8.);
+                        }
+                    }
+                });
+        });
     }
 }
-
+impl View for Viewer {
+    fn build(&self, ui: &mut Ui<'_, Self>) {
+        ui.part(|this, ui| this.view(ui, |v| Some(v)));
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,19 +847,19 @@ mod tests {
         viewer.seek(at(&viewer, 7));
         let window = viewer.groups()[0].window;
         assert_eq!((window.start, window.span), (0, 100_000));
-        viewer.hover = Some((TARGET, 0.21));
+        viewer.hover.set(Some((TARGET, 0.21)));
         assert_eq!(viewer.inspected(TARGET, window), Some(21_000));
         assert_eq!(values(&viewer), ["2", "false"]);
         // Just left of the gap the last sample still wins. Past it the gap does.
-        viewer.hover = Some((TARGET, 0.29));
+        viewer.hover.set(Some((TARGET, 0.29)));
         assert_eq!(values(&viewer), ["2", "false"]);
-        viewer.hover = Some((TARGET, 0.31));
+        viewer.hover.set(Some((TARGET, 0.31)));
         assert_eq!(values(&viewer), ["Gap · 1 missing (lost)"; 2]);
         // Beyond the last observation nothing is read.
-        viewer.hover = Some((TARGET, 0.9));
+        viewer.hover.set(Some((TARGET, 0.9)));
         assert_eq!(values(&viewer), ["none"; 2]);
         // A cursor on another clock leaves these charts at the playhead.
-        viewer.hover = Some((ClockSource::Host, 0.21));
+        viewer.hover.set(Some((ClockSource::Host, 0.21)));
         assert_eq!(values(&viewer), ["7", "true"]);
     }
 
@@ -1071,34 +1007,32 @@ mod tests {
         assert_eq!((stats.valid, stats.delta()), (2, "1".into()));
     }
 
-    /// Needs a graphics adapter and system fonts, like the desktop's
-    /// `native_controls` tests.
+    /// Render with system fonts.
     #[test]
     #[ignore]
     fn native_controls_toggle_signals_and_measure_on_the_rendered_workspace() {
-        use rxui::{TestUi, drawing::GraphicsContext};
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+        use crate::test_ui::rendered;
+        use rxui::Find;
         let mut viewer = viewer();
         viewer.seek(at(&viewer, 7));
-        let mut ui = TestUi::new(&graphics, [900, 620], viewer).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.render().unwrap();
+        let mut ui = rendered(viewer, [900., 620.]);
+        ui.picture(1.);
         for key in ["signal-0", "signal-1", "measure", "chart-0", "chart-1"] {
-            assert!(ui.element(key).unwrap().is_some(), "{key}");
+            assert!(ui.has(Find::key(key)), "{key}");
         }
-        assert!(ui.click("measure").unwrap());
+        ui.click(Find::key("measure"));
         assert_eq!(
             ui.read(|v| v.measure().map(|m| m.at)),
             Some([20_000, 70_000])
         );
-        assert!(ui.click("signal-1").unwrap());
+        ui.click(Find::key("signal-1"));
         assert_eq!(ui.read(|v| v.shown().to_vec()), [0]);
-        let pixels = ui.render().unwrap();
-        assert!(ui.element("chart-1").unwrap().is_none());
+        let pixels = ui.picture(1.).pixels;
+        assert!(!ui.has(Find::key("chart-1")));
         assert_eq!(pixels.len(), 900 * 620 * 4);
         if let Some(path) = std::env::var_os("VERLET_UI_DUMP") {
-            ui.click("signal-1").unwrap();
-            std::fs::write(path, ui.render().unwrap()).unwrap();
+            ui.click(Find::key("signal-1"));
+            std::fs::write(path, ui.picture(1.).pixels).unwrap();
         }
     }
 }

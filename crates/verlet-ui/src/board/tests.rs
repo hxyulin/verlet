@@ -1,5 +1,7 @@
 use super::*;
+use crate::test_ui::TestUi;
 use crate::tracks::tests::recording;
+use rxui::Find;
 
 const SPEED: SignalId = SignalId::Raw(0);
 const FLAG: SignalId = SignalId::Raw(1);
@@ -33,6 +35,9 @@ struct Stage {
 }
 
 impl Host for Stage {
+    fn board_ref(&self) -> Option<&Board> {
+        Some(&self.board)
+    }
     fn board(&mut self) -> Option<&mut Board> {
         Some(&mut self.board)
     }
@@ -47,8 +52,8 @@ impl Host for Stage {
 }
 
 impl rxui::View for Stage {
-    fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
-        self.board.view(cx)
+    fn build(&self, ui: &mut Ui<'_, Self>) {
+        ui.part(|this, ui| this.board.view(ui));
     }
 }
 
@@ -150,18 +155,16 @@ fn a_measurement_reads_at_its_cursor_and_ends_with_its_trace() {
 #[test]
 #[ignore]
 fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
-    use rxui::{KeyEvent, Modifiers, TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use crate::test_ui::rendered;
     let stage = Stage {
         board: board(),
         paused: 0,
         toggled: 0,
     };
-    let mut ui = TestUi::new(&graphics, [1000, 700], stage).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = rendered(stage, [1000., 700.]);
+    ui.picture(1.);
     type T = TestUi<Stage>;
-    let has = |ui: &mut T, key: &str| ui.element(key).unwrap().is_some();
+    let has = |ui: &mut T, key: &str| ui.has(Find::key(key));
     for key in [
         "chart-toolbar",
         "measure",
@@ -180,8 +183,8 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     }
 
     // The chart menu maximizes one chart, and undo restores the stack.
-    ui.click("menu-2").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("menu-2"));
+    ui.picture(1.);
     for key in [
         "chart-popup",
         "rename",
@@ -191,17 +194,17 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
-    ui.click("maximize").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("maximize"));
+    ui.picture(1.);
     assert_eq!(ui.read(|s| s.board.maximized()), Some(ChartId(2)));
     assert!(!has(&mut ui, "chart-1") && !has(&mut ui, "chart-popup"));
-    ui.click("undo-chart").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("undo-chart"));
+    ui.picture(1.);
     assert!(has(&mut ui, "chart-1"));
 
     // The trace menu moves the flag onto the right axis of the first chart.
-    ui.click("trace-2-1").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("trace-2-1"));
+    ui.picture(1.);
     for key in [
         "measure-trace",
         "analyze-trace",
@@ -211,9 +214,9 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
-    assert!(ui.click("trace-destinations").unwrap());
-    ui.click("move-1").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("trace-destinations"));
+    ui.click(Find::key("move-1"));
+    ui.picture(1.);
     assert_eq!(
         ui.read(|s| ids(&s.board)),
         [(1, vec![(SPEED, Side::Left), (FLAG, Side::Right)])]
@@ -221,8 +224,8 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     assert!(has(&mut ui, "trace-1-1") && !has(&mut ui, "chart-2"));
 
     // Measure pauses the host and opens the A/B strip.
-    ui.click("measure").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("measure"));
+    ui.picture(1.);
     assert_eq!(ui.read(|s| s.paused), 1);
     assert!(ui.read(|s| s.board.selection().is_some()));
     for key in [
@@ -234,126 +237,88 @@ fn native_controls_edit_measure_and_analyze_on_the_rendered_board() {
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
-    ui.click("measure-more").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("measure-more"));
+    ui.picture(1.);
     assert!(has(&mut ui, "measurements"));
-    ui.click("close-measures").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("close-measures"));
+    ui.picture(1.);
 
     // The measured interval feeds the frequency analysis.
-    ui.click("analyze-range").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("analyze-range"));
+    ui.picture(1.);
     assert!(has(&mut ui, "analysis") && has(&mut ui, "Spectrum"));
-    ui.click("Spectrum").unwrap();
-    ui.render().unwrap();
-    ui.click("close-analysis").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("Spectrum"));
+    ui.picture(1.);
+    ui.click(Find::key("close-analysis"));
+    ui.picture(1.);
     assert!(ui.read(|s| s.board.analysis().is_none()));
 
     // Escape ends the measurement, and Space on the chart plays.
-    let press = |ui: &mut T, key| {
-        ui.key(KeyEvent {
-            key,
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::default(),
-        })
-        .unwrap()
-    };
-    ui.click("chart-1").unwrap();
-    press(&mut ui, KeyboardKey::Escape);
+    ui.click(Find::key("chart-1"));
+    ui.key(Key::Escape);
     assert!(ui.read(|s| s.board.selection().is_none()));
-    press(&mut ui, KeyboardKey::Space);
+    ui.key(Key::Char(' '));
     assert_eq!(ui.read(|s| s.toggled), 1);
-    assert_eq!(ui.render().unwrap().len(), 1000 * 700 * 4);
+    assert_eq!(ui.picture(1.).pixels.len(), 1000 * 700 * 4);
 }
 
 #[test]
-#[ignore = "requires a graphics adapter and system fonts"]
+#[ignore = "requires system fonts"]
 fn native_controls_rearrange_and_drag_recorded_traces() {
-    use rxui::{PointerEvent, TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use crate::test_ui::rendered;
     let stage = Stage {
         board: board(),
         paused: 0,
         toggled: 0,
     };
-    let mut ui = TestUi::new(&graphics, [1100, 700], stage).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
-    assert!(ui.click("menu-2").unwrap());
-    assert!(ui.click("beside").unwrap());
-    ui.render().unwrap();
-    let bounds =
-        |ui: &mut TestUi<Stage>, key: &'static str| ui.element(key).unwrap().unwrap().bounds;
+    let mut ui = rendered(stage, [1100., 700.]);
+    ui.picture(1.);
+    ui.click(Find::key("menu-2"));
+    ui.click(Find::key("beside"));
+    ui.picture(1.);
+    let bounds = |ui: &mut TestUi<Stage>, key: &'static str| ui.find(Find::key(key)).rect;
     let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
-    assert!(a.x + a.width < b.x);
-    assert!(ui.element("column-divider-2").unwrap().is_some());
-    ui.resize([500, 700]);
-    ui.prepare().unwrap();
+    assert!(a[0] + a[2] < b[0]);
+    assert!(ui.has(Find::key("column-divider-2")));
+    ui.resize([500., 700.]);
+    ui.settle();
     let [a, b] = ["chart-1", "chart-2"].map(|key| bounds(&mut ui, key));
-    assert!(a.y + a.height < b.y);
-    ui.resize([1100, 700]);
-    ui.prepare().unwrap();
+    assert!(a[1] + a[3] < b[1]);
+    ui.resize([1100., 700.]);
+    ui.settle();
     let [from, to] = ["trace-2-1", "chart-1"].map(|key| {
         let b = bounds(&mut ui, key);
-        [b.x + b.width * 0.5, b.y + b.height * 0.5]
+        [b[0] + b[2] * 0.5, b[1] + b[3] * 0.5]
     });
-    ui.pointer(PointerEvent::Pressed(from)).unwrap();
-    ui.pointer(PointerEvent::Moved(to)).unwrap();
-    assert!(ui.element("trace-drop-preview").unwrap().is_some());
-    ui.pointer(PointerEvent::Released(to)).unwrap();
+    ui.window().pointer_moved(from);
+    ui.window().pointer_pressed(PointerButton::Primary);
+    ui.window().pointer_moved(to);
+    ui.settle();
+    assert!(ui.has(Find::key("trace-drop-preview")));
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     assert_eq!(
         ui.read(|s| ids(&s.board)),
         [(1, vec![(SPEED, Side::Left), (FLAG, Side::Right)])]
     );
-    assert!(ui.click("undo-chart").unwrap());
-    assert!(ui.element("column-divider-2").unwrap().is_some());
-    assert!(ui.click("undo-chart").unwrap());
-    assert!(ui.element("row-divider-1").unwrap().is_some());
+    ui.click(Find::key("undo-chart"));
+    assert!(ui.has(Find::key("column-divider-2")));
+    ui.click(Find::key("undo-chart"));
+    assert!(ui.has(Find::key("row-divider-1")));
 }
 
 /// Every label and button that shows, cut to its visible part, by chart.
-fn visible_parts(ui: &mut rxui::TestUi<Stage>, chart: usize) -> Vec<(String, rxui::Bounds)> {
-    ui.prepare().unwrap();
-    let group = rxui::Key::from(format!("group-{chart}"));
-    let elements: Vec<_> = ui.ui().elements().collect();
-    let inside = |mut parent: Option<rxui::ElementId>| {
-        while let Some(e) = elements.iter().find(|e| Some(e.id) == parent) {
-            if e.key == Some(&group) {
-                return true;
-            }
-            parent = e.parent;
-        }
-        false
-    };
-    elements
-        .iter()
-        .filter(|e| e.text.is_some() && inside(e.parent))
-        .filter_map(|e| {
-            let (b, clip) = (e.bounds, e.clip_bounds);
-            let (x, y) = (b.x.max(clip.x), b.y.max(clip.y));
-            let width = (b.x + b.width).min(clip.x + clip.width) - x;
-            let height = (b.y + b.height).min(clip.y + clip.height) - y;
-            (width > 0. && height > 0.).then(|| {
-                let part = rxui::Bounds {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                (e.text.unwrap().to_owned(), part)
-            })
-        })
+fn visible_parts(ui: &TestUi<Stage>, chart: usize) -> Vec<(String, [f32; 4])> {
+    ui.find_all(Find::containing("").inside(Find::key(format!("group-{chart}"))))
+        .into_iter()
+        .filter(|e| !e.text.is_empty() && e.visible[2] > 0. && e.visible[3] > 0.)
+        .map(|e| (e.text, e.visible))
         .collect()
 }
-
 #[test]
-#[ignore = "requires a graphics adapter and system fonts"]
+#[ignore = "requires system fonts"]
 fn native_controls_keep_every_chart_part_inside_its_chart() {
-    use rxui::{PointerEvent, TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use crate::test_ui::rendered;
     let mut board = board();
     board
         .edit(Edit::Rename(ChartId(1), None, "Left wheel velocity".into()))
@@ -370,35 +335,31 @@ fn native_controls_keep_every_chart_part_inside_its_chart() {
         paused: 0,
         toggled: 0,
     };
-    let mut ui = TestUi::new(&graphics, [1100, 700], stage).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = rendered(stage, [1100., 700.]);
+    ui.picture(1.);
     // Side by side down to 672 pixels, then on top of each other.
     for width in [1100, 700, 672, 500, 340] {
-        ui.resize([width, 700]);
-        ui.render().unwrap();
+        ui.resize([width as f32, 700.]);
+        ui.picture(1.);
         for chart in [1, 2] {
-            let mut bounds = |key: String| ui.element(key).unwrap().unwrap().bounds;
+            let bounds = |key: String| ui.find(Find::key(key)).rect;
             let group = bounds(format!("group-{chart}"));
             let plot = bounds(format!("chart-{chart}"));
             // The header keeps one line, so the plot keeps its height.
-            assert!((plot.y - group.y - 45.).abs() < 1., "{width}: {plot:?}");
-            assert!(
-                plot.height >= 60. && plot.width >= 100.,
-                "{width}: {plot:?}"
-            );
-            let parts = visible_parts(&mut ui, chart);
+            assert!((plot[1] - group[1] - 45.).abs() < 1., "{width}: {plot:?}");
+            assert!(plot[3] >= 60. && plot[2] >= 100., "{width}: {plot:?}");
+            let parts = visible_parts(&ui, chart);
             assert!(parts.iter().any(|(text, _)| text == "+ Trace"));
             for (i, (text, a)) in parts.iter().enumerate() {
                 assert!(
-                    a.x >= group.x - 1. && a.x + a.width <= group.x + group.width + 1.,
+                    a[0] >= group[0] - 1. && a[0] + a[2] <= group[0] + group[2] + 1.,
                     "{width}: {text} at {a:?} leaves {group:?}"
                 );
                 for (other, b) in &parts[i + 1..] {
-                    let apart = a.x + a.width <= b.x + 1.
-                        || b.x + b.width <= a.x + 1.
-                        || a.y + a.height <= b.y + 1.
-                        || b.y + b.height <= a.y + 1.;
+                    let apart = a[0] + a[2] <= b[0] + 1.
+                        || b[0] + b[2] <= a[0] + 1.
+                        || a[1] + a[3] <= b[1] + 1.
+                        || b[1] + b[3] <= a[1] + 1.;
                     assert!(apart, "{width}: {text} at {a:?} covers {other} at {b:?}");
                 }
             }
@@ -406,65 +367,46 @@ fn native_controls_keep_every_chart_part_inside_its_chart() {
     }
 
     // The readout stays in a plot that is too narrow for it beside the pointer.
-    let plot = ui.element("chart-1").unwrap().unwrap().bounds;
-    let position = [plot.x + plot.width * 0.45, plot.y + plot.height * 0.5];
-    ui.pointer(PointerEvent::Moved(position)).unwrap();
-    ui.prepare().unwrap();
+    let plot = ui.find(Find::key("chart-1")).rect;
+    let position = [plot[0] + plot[2] * 0.45, plot[1] + plot[3] * 0.5];
+    ui.window().pointer_moved(position);
+    ui.settle();
     let time = ui
-        .ui()
-        .elements()
-        .find(|e| e.text.is_some_and(|t| t.ends_with("µs")))
+        .find_all(Find::containing("µs"))
+        .into_iter()
+        .find(|e| e.text.ends_with("µs"))
         .expect("readout");
-    let (b, clip) = (time.bounds, time.clip_bounds);
-    assert!(b.x + b.width <= clip.x + clip.width, "{b:?} in {clip:?}");
+    assert!(time.rect[2] <= time.visible[2] + 0.5, "{time:?}");
 }
-
-type Headless = rxui::TestUi<Stage, rxui::FixedMeasure>;
-
+type Headless = rxui::TestUi<Stage>;
 fn headless(size: [u32; 2], board: Board) -> Headless {
-    let stage = Stage {
-        board,
-        paused: 0,
-        toggled: 0,
-    };
-    let mut ui = Headless::with_measure(size, stage, rxui::FixedMeasure).unwrap();
-    ui.settle().unwrap();
-    ui
+    Headless::new(
+        Stage {
+            board,
+            paused: 0,
+            toggled: 0,
+        },
+        size.map(|n| n as f32),
+    )
 }
-
-fn center(ui: &mut Headless, key: &'static str) -> [f32; 2] {
-    let b = ui.element(key).unwrap().expect(key);
-    let b = b.visible_bounds().expect(key);
-    [b.x + b.width * 0.5, b.y + b.height * 0.5]
+fn center(ui: &mut Headless, key: &str) -> [f32; 2] {
+    ui.find(Find::key(key)).center()
 }
-
 fn hint(ui: &mut Headless) -> Option<String> {
-    let e = ui.element("trace-drop-preview").unwrap()?;
-    e.text.map(str::to_owned)
+    ui.find_all(Find::key("trace-drop-preview"))
+        .first()
+        .map(|e| e.text.clone())
 }
-
-/// Press at `from` and hold over `to`.
 fn hold(ui: &mut Headless, from: [f32; 2], to: [f32; 2]) {
-    use rxui::PointerEvent::{Moved, Pressed};
-    ui.pointer(Pressed(from)).unwrap();
-    ui.pointer(Moved([from[0] + 8., from[1]])).unwrap();
-    ui.pointer(Moved(to)).unwrap();
-    ui.settle().unwrap();
+    ui.window().pointer_moved(from);
+    ui.window().pointer_pressed(PointerButton::Primary);
+    ui.window().pointer_moved([from[0] + 8., from[1]]);
+    ui.settle();
+    ui.window().pointer_moved(to);
+    ui.settle();
 }
-
-fn key_event(key: rxui::KeyboardKey, pressed: bool) -> rxui::KeyEvent {
-    rxui::KeyEvent {
-        key,
-        physical_key: Default::default(),
-        pressed,
-        repeat: false,
-        modifiers: Default::default(),
-    }
-}
-
 #[test]
 fn a_held_trace_follows_the_modifiers_and_every_cancellation_drops_nothing() {
-    use rxui::{Cursor, KeyboardKey, PointerEvent};
     let mut ui = headless([1100, 700], board());
     let before = ui.read(|s| ids(&s.board));
     let [from, to] = ["trace-2-1", "chart-1"].map(|key| center(&mut ui, key));
@@ -472,38 +414,51 @@ fn a_held_trace_follows_the_modifiers_and_every_cancellation_drops_nothing() {
         hold(&mut ui, from, to);
         assert_eq!(hint(&mut ui).unwrap(), "Move to right axis");
         // The keys act without motion.
-        ui.key(key_event(KeyboardKey::Alt, true)).unwrap();
+        ui.window().set_modifiers(rxui::Modifiers {
+            alt: true,
+            ..Default::default()
+        });
+        ui.settle();
         assert_eq!(hint(&mut ui).unwrap(), "Copy to right axis");
-        ui.key(key_event(KeyboardKey::Alt, false)).unwrap();
+        ui.window().set_modifiers(rxui::Modifiers {
+            alt: false,
+            ..Default::default()
+        });
+        ui.settle();
         assert_eq!(hint(&mut ui).unwrap(), "Move to right axis");
-        assert_eq!(ui.ui().cursor(), Cursor::Grabbing);
+        assert_eq!(ui.window().cursor(), rxui::Cursor::Grabbing);
         // Outside the window the drag waits.
-        ui.pointer(PointerEvent::Left).unwrap();
+        ui.drag_outside();
+        ui.settle();
         assert!(hint(&mut ui).is_none());
-        ui.pointer(PointerEvent::Moved(to)).unwrap();
+        ui.window().pointer_moved(to);
+        ui.settle();
         assert!(hint(&mut ui).is_some());
         if escape {
-            ui.key(key_event(KeyboardKey::Escape, true)).unwrap();
+            ui.key(Key::Escape);
         } else {
-            ui.pointer(PointerEvent::Cancelled).unwrap();
+            ui.window().pointer_cancelled(PointerButton::Primary);
+            ui.settle();
         }
-        assert!(ui.element("drag-cursor").unwrap().is_none());
+        assert!(!ui.has(Find::key("drag-cursor")));
         assert!(ui.read(|s| !s.board.trace_drag.active()));
-        ui.pointer(PointerEvent::Released(to)).unwrap();
+        ui.window().pointer_released(PointerButton::Primary);
+        ui.settle();
         assert_eq!(ui.read(|s| ids(&s.board)), before);
     }
     // The legend name still opens its menu on a press that hardly moves.
-    ui.pointer(PointerEvent::Pressed(from)).unwrap();
-    ui.pointer(PointerEvent::Moved([from[0] + 3., from[1]]))
-        .unwrap();
-    ui.pointer(PointerEvent::Released([from[0] + 3., from[1]]))
-        .unwrap();
-    assert!(ui.element("remove-trace").unwrap().is_some());
+    ui.window().pointer_moved(from);
+    ui.window().pointer_pressed(PointerButton::Primary);
+    ui.settle();
+    ui.window().pointer_moved([from[0] + 3., from[1]]);
+    ui.settle();
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
+    assert!(ui.has(Find::key("remove-trace")));
 }
 
 #[test]
 fn a_chart_refuses_a_trace_that_it_shows() {
-    use rxui::{Cursor, PointerEvent};
     let mut board = board();
     board
         .edit(Edit::Copy(ChartId(2), FLAG, Some(ChartId(1))))
@@ -513,38 +468,41 @@ fn a_chart_refuses_a_trace_that_it_shows() {
     let [from, to, own] = ["trace-2-1", "chart-1", "chart-2"].map(|key| center(&mut ui, key));
     hold(&mut ui, from, to);
     assert_eq!(hint(&mut ui).unwrap(), "Already here");
-    assert_eq!(ui.ui().cursor(), Cursor::NoDrop);
-    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert_eq!(ui.window().cursor(), rxui::Cursor::Forbidden);
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     assert_eq!(ui.read(|s| ids(&s.board)), before);
     // Its own chart is no destination, and no error either.
     hold(&mut ui, from, own);
-    assert!(hint(&mut ui).is_none() && ui.element("drag-cursor").unwrap().is_some());
-    ui.pointer(PointerEvent::Released(own)).unwrap();
+    assert!(hint(&mut ui).is_none() && ui.has(Find::key("drag-cursor")));
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     assert_eq!(ui.read(|s| ids(&s.board)), before);
     assert!(ui.read(|s| s.board.error().is_none()));
 }
 
 #[test]
 fn a_held_title_shows_its_edge_and_escape_keeps_the_layout() {
-    use rxui::{KeyboardKey, PointerEvent};
     let mut ui = headless([1100, 700], board());
     let before = ui.read(|s| ids(&s.board));
     let [from, to] = ["title-2", "chart-1"].map(|key| center(&mut ui, key));
     hold(&mut ui, from, to);
-    assert!(ui.element("drag-cursor").unwrap().is_some());
-    assert!(ui.element("drop-preview").unwrap().is_some());
-    ui.key(key_event(KeyboardKey::Escape, true)).unwrap();
-    assert!(ui.element("drop-preview").unwrap().is_none());
-    ui.pointer(PointerEvent::Released(to)).unwrap();
+    assert!(ui.has(Find::key("drag-cursor")));
+    assert!(ui.has(Find::key("drop-preview")));
+    ui.key(Key::Escape);
+    assert!(!ui.has(Find::key("drop-preview")));
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     assert_eq!(ui.read(|s| ids(&s.board)), before);
     assert!(ui.read(|s| s.board.moving.is_none() && !s.board.can_undo()));
     // The same gesture moves the chart above the first one.
     let above = {
-        let b = ui.element("group-1").unwrap().unwrap().bounds;
-        [b.x + b.width * 0.5, b.y + b.height * 0.25]
+        let b = ui.find(Find::key("group-1")).rect;
+        [b[0] + b[2] * 0.5, b[1] + b[3] * 0.25]
     };
     hold(&mut ui, from, above);
-    ui.pointer(PointerEvent::Released(above)).unwrap();
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     assert_eq!(
         ui.read(|s| ids(&s.board).iter().map(|c| c.0).collect::<Vec<_>>()),
         [2, 1]
@@ -553,7 +511,6 @@ fn a_held_title_shows_its_edge_and_escape_keeps_the_layout() {
 
 #[test]
 fn a_drag_held_near_the_edge_scrolls_the_charts() {
-    use rxui::PointerEvent;
     let mut board = board();
     for _ in 0..4 {
         board.edit(Edit::Duplicate(ChartId(2))).unwrap();
@@ -566,23 +523,47 @@ fn a_drag_held_near_the_edge_scrolls_the_charts() {
         });
         let start = center(&mut ui, from);
         let edge = {
-            let b = ui.element("chart-stack").unwrap().unwrap();
-            assert!(b.scroll_range[1] > 100., "{:?}", b.scroll_range);
-            [b.bounds.x + 300., b.bounds.y + b.bounds.height - 3.]
+            let b = ui.find(Find::key("chart-stack")).rect;
+            let range = ui.read(|s| {
+                s.board.stack.content_size()[1] - f64::from(s.board.stack.area_size()[1])
+            });
+            assert!(range > 100., "{range}");
+            [b[0] + 300., b[1] + b[3] - 3.]
         };
         hold(&mut ui, start, edge);
-        for ms in (0..1600).step_by(16) {
-            ui.runtime()
-                .begin_frame(std::time::Duration::from_millis(ms));
-            ui.settle().unwrap();
+        for _ in 0..100 {
+            ui.advance(std::time::Duration::from_millis(16));
         }
-        let stack = ui.element("chart-stack").unwrap().unwrap();
-        assert!(
-            stack.scroll_offset[1] > 100.,
-            "{from}: {:?}",
-            stack.scroll_offset
-        );
-        ui.pointer(PointerEvent::Cancelled).unwrap();
-        assert!(ui.element("drag-cursor").unwrap().is_none());
+        let offset = ui.read(|s| s.board.stack.offset()[1]);
+        assert!(offset > 100., "{from}: {offset}");
+        ui.window().pointer_cancelled(PointerButton::Primary);
+        ui.settle();
+        assert!(!ui.has(Find::key("drag-cursor")));
     }
+}
+
+#[test]
+fn moving_the_cursor_updates_the_readout_without_redrawing_traces() {
+    use crate::plot::TRACE_DRAWS;
+    let mut ui = headless([1100, 700], board());
+    let [x, y, w, h] = ui.find(Find::key("chart-1")).rect;
+    // RXUI's debug verifier runs every canvas a second time offscreen
+    // (rxui-core/src/check.rs). Count only drawings requested by the frame.
+    ui.window().set_checks(false);
+    let before = TRACE_DRAWS.get();
+    assert!(before >= 2);
+    let mut times = vec![];
+    for f in [0.2, 0.35, 0.6] {
+        ui.window().pointer_moved([x + w * f, y + h / 2.]);
+        ui.settle();
+        times.push(
+            ui.find_all(Find::containing("µs"))
+                .into_iter()
+                .find(|e| e.text.ends_with("µs"))
+                .expect("time readout")
+                .text,
+        );
+        assert_eq!(TRACE_DRAWS.get(), before);
+    }
+    assert!(times.windows(2).all(|pair| pair[0] != pair[1]));
 }

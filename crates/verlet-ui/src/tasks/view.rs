@@ -8,15 +8,9 @@ use super::{
 use crate::{
     chart,
     plot::{Color, Window},
-    style::{count, grow, heading, ink, line, mono, panel, row_button, small, spacer, toggle},
+    style::{count, heading, ink, line, mono, panel, row_button, small, toggle},
 };
-use rxui::{
-    Element, FontWeight, HoverEvent, IntoElement, KeyInput, KeyboardKey, Listener, PointerButton,
-    PointerInput, TextAlign, TextChangeEvent, TextOverflow, ThemeColor as C, ViewContext,
-    WheelInput, column, custom, row,
-    taffy::prelude::{AlignItems, JustifyContent},
-    text_input,
-};
+use rxui::{Align, Justify, Key, PointerButton, Ui, Value, theme as C};
 use std::sync::Arc;
 use verlet_recording::verlet_trace::timeline::{SpanKind, Stats};
 
@@ -415,8 +409,7 @@ impl Panel {
 }
 
 /// The host view while one frame is built.
-struct Host<'a, 'b, V: 'static> {
-    cx: &'a ViewContext<'b, V>,
+struct Host<V: 'static> {
     get: Get<V>,
     /// The playhead of this frame, when the host computes it while drawing.
     drawn: Option<Option<u64>>,
@@ -425,23 +418,30 @@ struct Host<'a, 'b, V: 'static> {
     width: f32,
 }
 
-impl<V: 'static> Host<'_, '_, V> {
-    /// A listener on the panel. It first moves the panel to the playhead
-    /// this frame was drawn with, so that positions on screen mean the
-    /// same times to the listener.
-    fn on<E: 'static>(&self, act: impl Fn(&mut Panel, &E) + 'static) -> Listener<E> {
+impl<V: 'static> Host<V> {
+    fn access(&self) -> impl Fn(&mut V) -> Option<&mut Panel> + Copy + use<V> {
         let (get, drawn) = (self.get, self.drawn);
-        self.cx.listener(move |host: &mut V, event: &E, _| {
-            if let Some(panel) = get(host) {
-                if let Some(playhead) = drawn {
-                    panel.seek(playhead);
-                }
-                act(panel, event);
+        move |host| {
+            let p = get(host)?;
+            if let Some(playhead) = drawn {
+                p.seek(playhead);
             }
-        })
+            Some(p)
+        }
+    }
+    fn on(
+        &self,
+        act: impl Fn(&mut Panel) + 'static,
+    ) -> impl Fn(&mut V, &mut rxui::Cx<'_, V>) + 'static {
+        let get = self.access();
+        move |host, cx| {
+            if let Some(p) = get(host) {
+                act(p);
+                cx.notify();
+            }
+        }
     }
 }
-
 fn share(row: &Row, lanes: &Lanes) -> String {
     match lanes.duration_us() {
         0 => "—".into(),
@@ -452,338 +452,318 @@ fn share(row: &Row, lanes: &Lanes) -> String {
 impl Panel {
     /// The timeline as an element of the host view `V`, with the playhead
     /// that [`seek`](Self::seek) set.
-    pub fn view<V: 'static>(&self, cx: &ViewContext<'_, V>, get: Get<V>) -> Element {
-        self.draw(Host {
-            cx,
-            get,
-            drawn: None,
-            playhead: self.playhead,
-            window: self.window,
-            width: f32::INFINITY,
-        })
+    pub fn view<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>) {
+        self.draw(
+            ui,
+            Host {
+                get,
+                drawn: None,
+                playhead: self.playhead,
+                window: self.window,
+                width: f32::INFINITY,
+            },
+        )
     }
 
     /// The timeline with a playhead that the host computes on each frame,
     /// such as the position of a recording that is playing.
-    pub fn view_at<V: 'static>(
-        &self,
-        cx: &ViewContext<'_, V>,
-        get: Get<V>,
-        playhead: Option<u64>,
-    ) -> Element {
-        self.view_at_width(cx, get, playhead, f32::INFINITY)
+    pub fn view_at<V: 'static>(&self, ui: &mut Ui<'_, V>, get: Get<V>, playhead: Option<u64>) {
+        self.view_at_width(ui, get, playhead, f32::INFINITY)
     }
 
     /// Fit the ruler labels to a known panel width in logical pixels.
     pub fn view_at_width<V: 'static>(
         &self,
-        cx: &ViewContext<'_, V>,
+        ui: &mut Ui<'_, V>,
         get: Get<V>,
         playhead: Option<u64>,
         width: f32,
-    ) -> Element {
-        self.draw(Host {
-            cx,
-            get,
-            drawn: Some(playhead),
-            playhead,
-            window: self.clamped(playhead),
-            width,
-        })
+    ) {
+        self.draw(
+            ui,
+            Host {
+                get,
+                drawn: Some(playhead),
+                playhead,
+                window: self.clamped(playhead),
+                width,
+            },
+        )
     }
 
-    fn draw<V: 'static>(&self, host: Host<'_, '_, V>) -> Element {
-        let root = panel().background(C::Background).key("tasks");
-        let Some(lanes) = self.lanes.as_ref().filter(|l| !l.is_empty()) else {
-            return root.child(
-                grow(column().fill_width())
+    fn draw<V: 'static>(&self, ui: &mut Ui<'_, V>, host: Host<V>) {
+        panel(ui).background(C::BACKGROUND).key("tasks").show(|ui| {
+            let Some(lanes) = self.lanes.as_ref().filter(|l| !l.is_empty()) else {
+                ui.column()
+                    .fill()
                     .gap(6.)
-                    .align_items(AlignItems::CENTER)
-                    .justify_content(JustifyContent::CENTER)
-                    .child(heading("No task events"))
-                    .child(small(if self.live {
-                        "Waiting for the target to report scheduler events."
-                    } else {
-                        "This trace holds no scheduler events."
-                    })),
-            );
-        };
-        let theme = host.cx.theme();
-        let rows = self.rows();
-        let mut list = grow(column().fill_width().scroll_y().key("task-rows"));
-        let mut shown = 0;
-        for (index, group) in lanes.groups.iter().enumerate() {
-            let members: Vec<usize> = rows
-                .iter()
-                .copied()
-                .filter(|&i| lanes.rows[i].executor == group.executor)
-                .collect();
-            if members.is_empty() && !self.filter.trim().is_empty() {
-                continue;
-            }
-            let muted = theme.color(C::TextMuted);
-            list = list.child(
-                line()
-                    .fill_width()
-                    .height(HEIGHT + 4.)
-                    .flex_shrink(0.)
-                    .padding_x(12.)
-                    .key(format!("task-group-{index}"))
-                    .child(
-                        small(format!("Executor {}", group.executor))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .width(LABEL)
-                            .flex_shrink(0.),
-                    )
-                    .child(
-                        mono(members.len().to_string())
-                            .color(C::TextMuted)
-                            .text_align(TextAlign::Right)
-                            .width(SHARE)
-                            .flex_shrink(0.),
-                    )
-                    .child(self.strip(
-                        &host,
-                        lanes,
-                        Track::Batches(index),
-                        muted,
-                        format!("Executor {} batches", group.executor),
-                    )),
-            );
-            for i in members {
-                if shown == MAX_ROWS {
-                    break;
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .show(|ui| {
+                        heading(ui, "No task events");
+                        small(
+                            ui,
+                            if self.live {
+                                "Waiting for the target to report scheduler events."
+                            } else {
+                                "This trace holds no scheduler events."
+                            },
+                        );
+                    });
+                return;
+            };
+            let theme = ui.theme();
+            let rows = self.rows();
+            self.toolbar(ui, &host);
+            ruler(ui, lanes, host.window, host.width);
+            ui.scroll().fill().key("task-rows").show(|ui| {
+                let mut shown = 0;
+                for (index, group) in lanes.groups.iter().enumerate() {
+                    let members: Vec<usize> = rows
+                        .iter()
+                        .copied()
+                        .filter(|&i| lanes.rows[i].executor == group.executor)
+                        .collect();
+                    if members.is_empty() && !self.filter.trim().is_empty() {
+                        continue;
+                    }
+
+                    line(ui)
+                        .height(HEIGHT + 4.)
+                        .padding_x(12.)
+                        .key(format!("task-group-{index}"))
+                        .show(|ui| {
+                            small(ui, format!("Executor {}", group.executor))
+                                .font_weight(600)
+                                .width(LABEL);
+                            mono(ui, members.len().to_string())
+                                .color(C::TEXT_MUTED)
+                                .text_align(Align::End)
+                                .width(SHARE);
+                            self.strip(
+                                ui,
+                                &host,
+                                lanes,
+                                Track::Batches(index),
+                                C::TEXT_MUTED,
+                                format!("Executor {} batches", group.executor),
+                            );
+                        });
+                    for i in members {
+                        if shown == MAX_ROWS {
+                            break;
+                        }
+                        shown += 1;
+                        self.row(ui, &host, lanes, i, ink(i, &theme));
+                    }
                 }
-                shown += 1;
-                list = list.child(self.row(&host, lanes, i, ink(i, &theme)));
+                if rows.len() > shown {
+                    small(
+                        ui,
+                        format!(
+                            "{} more tasks. Filter by name to see them.",
+                            rows.len() - shown
+                        ),
+                    )
+                    .padding_x(12.);
+                } else if rows.is_empty() {
+                    small(ui, "No task matches the filter.").padding_x(12.);
+                }
+            });
+            let metrics = self.metrics();
+            if let Some(row) = self.selected().filter(|_| !metrics.is_empty()) {
+                ui.scroll()
+                    .axes(rxui::ScrollAxes::Horizontal)
+                    .height(28.)
+                    .border_top(1.)
+                    .border_color(C::DIVIDER)
+                    .key("task-metrics")
+                    .show(|ui| {
+                        line(ui).gap(10.).padding_x(12.).padding_y(5.).show(|ui| {
+                            small(ui, row.label()).color(C::TEXT).font_weight(600);
+                            if let Some(at) = self.measure {
+                                mono(
+                                    ui,
+                                    format!(
+                                        "{} – {}",
+                                        seconds(at[0].min(at[1])),
+                                        seconds(at[0].max(at[1]))
+                                    ),
+                                )
+                                .color(C::TEXT_MUTED);
+                            }
+                            for (name, value) in metrics {
+                                small(ui, name);
+                                mono(ui, value);
+                            }
+                        });
+                    });
             }
-        }
-        if rows.len() > shown {
-            list = list.child(
-                small(format!(
-                    "{} more tasks. Filter by name to see them.",
-                    rows.len() - shown
-                ))
-                .padding_x(12.),
-            );
-        } else if rows.is_empty() {
-            list = list.child(small("No task matches the filter.").padding_x(12.));
-        }
-        let mut root = root
-            .child(self.toolbar(&host))
-            .child(ruler(lanes, host.window, host.width))
-            .child(list);
-        let metrics = self.metrics();
-        if let Some(row) = self.selected().filter(|_| !metrics.is_empty()) {
-            let mut strip = line()
-                .fill_width()
-                .flex_shrink(0.)
-                .gap(10.)
+            line(ui)
+                .height(24.)
                 .padding_x(12.)
-                .padding_y(5.)
                 .border_top(1.)
-                .border_color(C::Divider)
-                .scroll_x()
-                .key("task-metrics")
-                .child(
-                    small(row.label())
-                        .color(C::Text)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_shrink(0.),
-                );
-            if let Some(at) = self.measure {
-                strip = strip.child(
-                    mono(format!(
-                        "{} – {}",
-                        seconds(at[0].min(at[1])),
-                        seconds(at[0].max(at[1]))
-                    ))
-                    .color(C::TextMuted)
-                    .flex_shrink(0.),
-                );
-            }
-            for (name, value) in metrics {
-                strip = strip
-                    .child(small(name).flex_shrink(0.))
-                    .child(mono(value).flex_shrink(0.));
-            }
-            root = root.child(strip);
-        }
-        root.child(self.footer(lanes, host.window))
-    }
-
-    fn toolbar<V: 'static>(&self, host: &Host<'_, '_, V>) -> Element {
-        line()
-            .fill_width()
-            .flex_shrink(0.)
-            .padding_x(12.)
-            .padding_y(6.)
-            .child(
-                text_input(self.filter.clone())
-                    .key("task-filter")
-                    .accessibility_label("Filter tasks by name")
-                    .placeholder("Filter tasks")
-                    .width(if host.width < 600. {
-                        110.
+                .border_color(C::DIVIDER)
+                .key("task-readout")
+                .show(|ui| {
+                    if let Some(text) = self.readout_in(host.window) {
+                        mono(ui, text).fill_width();
                     } else {
-                        LABEL + SHARE
-                    })
-                    .flex_shrink(0.)
-                    .on_change(host.on(|p, e: &TextChangeEvent| p.set_filter(e.value.clone()))),
-            )
-            .child(self.tools(host))
+                        small(
+                            ui,
+                            "Scroll to zoom   ·   Drag to pan   ·   Shift-drag to measure",
+                        )
+                        .fill_width();
+                    }
+                    if lanes.lost > 0 {
+                        small(ui, format!("{} lost", count(lanes.lost, "event"))).color(C::WARNING);
+                    }
+                    if lanes.malformed > 0 {
+                        small(ui, format!("{} malformed", lanes.malformed)).color(C::WARNING);
+                    }
+                });
+        });
     }
-
-    /// The filter stays outside, because a text input keeps its arrow keys.
-    fn tools<V: 'static>(&self, host: &Host<'_, '_, V>) -> Element {
-        let measuring = self.measure.is_some();
-        rxui::toolbar()
-            .key("task-tools")
-            .accessibility_label("Task timeline")
-            .child(
-                toggle("By poll time", self.by_poll)
-                    .key("task-sort")
-                    .flex_shrink(0.)
-                    .accessibility_label("Sort tasks by total poll time")
-                    .on_click(host.on(|p, _| p.toggle_sort())),
-            )
-            .child(spacer())
-            .child(small(chart::span_label(host.window.span)).flex_shrink(0.))
-            .child(
-                toggle("Fit", false)
+    fn toolbar<V: 'static>(&self, ui: &mut Ui<'_, V>, host: &Host<V>) {
+        let width = host.width.min(ui.window_size()[0]);
+        line(ui).padding_x(12.).padding_y(6.).show(|ui| {
+            let value = ui.keep("task-filter", || Value::new(self.filter.clone()));
+            let get = host.access();
+            ui.text_input(&value)
+                .key("task-filter")
+                .accessibility_label("Filter tasks by name")
+                .placeholder("Filter tasks")
+                .width(if width < 600. { 110. } else { LABEL + SHARE })
+                .on_propose(move |v, text, cx| {
+                    if let Some(p) = get(v) {
+                        value.set(text.clone());
+                        p.set_filter(text);
+                        cx.notify();
+                    }
+                });
+            let (live, follow, measuring) = (self.live, self.follow, self.measure.is_some());
+            let open = ui.keep("tools-open", || Value::new(false));
+            let toggle_state = open.clone();
+            let tools = move |ui: &mut Ui<'_, V>| {
+                let click = |f: fn(&mut Panel)| {
+                    let open = open.clone();
+                    move |v: &mut V, cx: &mut rxui::Cx<'_, V>| {
+                        if let Some(p) = get(v) {
+                            f(p);
+                            open.set(false);
+                            cx.notify();
+                        }
+                    }
+                };
+                toggle(ui, "Fit", false)
                     .key("task-fit")
-                    .flex_shrink(0.)
                     .accessibility_label("Show the whole trace")
-                    .on_click(host.on(|p, _| p.fit())),
-            )
-            .child(
-                toggle(if self.live { "Live" } else { "Follow" }, self.follow)
+                    .on_click(click(Panel::fit));
+                toggle(ui, if live { "Live" } else { "Follow" }, follow)
                     .key("task-follow")
-                    .flex_shrink(0.)
-                    .accessibility_label(if self.live {
+                    .accessibility_label(if live {
                         "Follow the newest event"
                     } else {
                         "Follow the playhead"
                     })
-                    .on_click(host.on(|p, _| p.set_follow(!p.follow))),
-            )
-            .child(
-                toggle(if measuring { "Done" } else { "Measure" }, measuring)
+                    .on_click(click(|p| p.set_follow(!p.follow)));
+                toggle(ui, if measuring { "Done" } else { "Measure" }, measuring)
                     .key("task-measure")
-                    .flex_shrink(0.)
-                    .on_click(host.on(|p, _| p.toggle_measure())),
-            )
-            .overflow_menu(host.cx)
-            .gap(8.)
+                    .on_click(click(Panel::toggle_measure));
+            };
+            line(ui)
+                .fill_width()
+                .key("task-tools")
+                .accessibility_role(rxui::Role::Toolbar)
+                .accessibility_label("Task timeline")
+                .show(|ui| {
+                    toggle(ui, "By poll time", self.by_poll)
+                        .key("task-sort")
+                        .accessibility_label("Sort tasks by total poll time")
+                        .on_click(host.on(Panel::toggle_sort));
+                    ui.spacer();
+                    if width >= 470. {
+                        small(ui, chart::span_label(host.window.span));
+                    }
+                    if width < 470. {
+                        let toggle_open = toggle_state.clone();
+                        ui.icon_button(rxui::Icon::ELLIPSIS, "More")
+                            .on_click(move |_, _| toggle_open.toggle());
+                        ui.popup(&toggle_state, move |_, ui| {
+                            ui.column().raised().padding(6.).show(&tools);
+                        });
+                    } else {
+                        tools(ui);
+                    }
+                });
+        });
     }
-
-    fn footer(&self, lanes: &Lanes, window: Window) -> Element {
-        let mut footer = line()
-            .fill_width()
-            .height(24.)
-            .flex_shrink(0.)
-            .padding_x(12.)
-            .border_top(1.)
-            .border_color(C::Divider)
-            .key("task-readout");
-        footer = match self.readout_in(window) {
-            Some(text) => footer.child(grow(mono(text).text_overflow(TextOverflow::Ellipsis))),
-            None => footer.child(grow(
-                small("Scroll to zoom   ·   Drag to pan   ·   Shift-drag to measure")
-                    .text_overflow(TextOverflow::Ellipsis),
-            )),
-        };
-        if lanes.lost > 0 {
-            footer = footer.child(
-                small(format!("{} lost", count(lanes.lost, "event")))
-                    .color(C::Warning)
-                    .flex_shrink(0.),
-            );
-        }
-        if lanes.malformed > 0 {
-            footer = footer.child(
-                small(format!("{} malformed", lanes.malformed))
-                    .color(C::Warning)
-                    .flex_shrink(0.),
-            );
-        }
-        footer
-    }
-
     fn row<V: 'static>(
         &self,
-        host: &Host<'_, '_, V>,
+        ui: &mut Ui<'_, V>,
+        host: &Host<V>,
         lanes: &Arc<Lanes>,
         index: usize,
         color: Color,
-    ) -> Element {
+    ) {
         let row = &lanes.rows[index];
         let selected = self.selected.as_ref() == Some(&row.key());
         let label = row.label();
-        let mut name = row_button(
-            HEIGHT,
-            small(label.clone())
-                .key(format!("task-name-{index}"))
-                .color(color)
-                .text_overflow(TextOverflow::Ellipsis),
-        )
-        .key(format!("task-row-{index}"))
-        .width(LABEL)
-        .padding_x(4.)
-        .flex_shrink(0.)
-        .accessibility_label(format!("Task {label}"))
-        .accessibility_selected(selected)
-        .on_click(host.on(move |p, _| p.select(index)));
+        let mut entry = line(ui).height(HEIGHT).padding_x(12.);
         if selected {
-            name = name.background(C::RowSelected);
+            entry = entry.background(C::ROW_SELECTED_INACTIVE);
         }
-        let stats = row.stats;
-        let description = format!(
-            "{} polls, {} in total, longest {}. {} deadline misses, {} incomplete spans.",
-            stats.polls,
-            duration(stats.poll_us),
-            duration(stats.poll_max_us),
-            stats.deadline_misses,
-            stats.incomplete
-        );
-        let mut entry = line()
-            .fill_width()
-            .height(HEIGHT)
-            .flex_shrink(0.)
-            .padding_x(12.)
-            .child(name)
-            .child(
-                mono(share(row, lanes))
-                    .color(C::TextMuted)
-                    .text_align(TextAlign::Right)
-                    .width(SHARE)
-                    .flex_shrink(0.),
-            )
-            .child(
-                self.strip(
-                    host,
-                    lanes,
-                    Track::Row(index),
-                    color,
-                    format!("Task {label} over target time"),
-                )
-                .accessibility_description(description),
+        entry.show(|ui| {
+            let mut name = row_button(ui, HEIGHT)
+                .key(format!("task-row-{index}"))
+                .width(LABEL)
+                .padding_x(4.)
+                .accessibility_label(format!("Task {label}"))
+                .accessibility_selected(selected)
+                .on_click(host.on(move |p| p.select(index)));
+            if selected {
+                name = name.background(C::ROW_SELECTED);
+            }
+            name.show(|ui| {
+                small(ui, label.clone())
+                    .key(format!("task-name-{index}"))
+                    .color(color);
+            });
+            let stats = row.stats;
+            let description = format!(
+                "{} polls, {} in total, longest {}. {} deadline misses, {} incomplete spans.",
+                stats.polls,
+                duration(stats.poll_us),
+                duration(stats.poll_max_us),
+                stats.deadline_misses,
+                stats.incomplete
             );
-        if selected {
-            entry = entry.background(C::RowSelectedInactive);
-        }
-        entry
-    }
 
-    fn strip<V: 'static>(
+            mono(ui, share(row, lanes))
+                .color(C::TEXT_MUTED)
+                .text_align(Align::End)
+                .width(SHARE);
+            self.strip(
+                ui,
+                host,
+                lanes,
+                Track::Row(index),
+                color,
+                format!("Task {label} over target time"),
+            )
+            .accessibility_description(description);
+        });
+    }
+    fn strip<'a, 'u, V: 'static>(
         &self,
-        host: &Host<'_, '_, V>,
+        ui: &'a mut Ui<'u, V>,
+        host: &Host<V>,
         lanes: &Arc<Lanes>,
         track: Track,
         color: Color,
         label: String,
-    ) -> Element {
-        let theme = host.cx.theme();
+    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Area> {
+        let get = host.access();
         let (row, key) = match track {
             Track::Row(i) => (Some(i), format!("task-strip-{i}")),
             Track::Batches(i) => (None, format!("task-batches-{i}")),
@@ -794,68 +774,88 @@ impl Panel {
                 track,
                 window: host.window,
                 ink: color,
-                warning: theme.color(C::Warning),
+                warning: C::WARNING,
             },
             cursor: self.hover.map(|h| h.x),
             playhead: host.playhead.filter(|_| !self.live),
             measure: self.measure,
-            marker: theme.color(C::Text),
+            marker: C::TEXT,
         };
-        grow(custom(strip))
+
+        ui.canvas(move |_, c| strip.draw(c))
+            .fill_width()
             .height(HEIGHT)
             .clip()
             .focusable(true)
             .key(key)
-            .accessibility_role(rxui::SemanticRole::Image)
+            .accessibility_role(rxui::Role::Image)
             .accessibility_label(label)
-            .on_pointer_move(host.on(move |p, e: &PointerInput| {
-                p.point(row, chart::fraction(e), e.bounds.width);
-            }))
-            .on_hover(host.on(|p, e: &HoverEvent| {
-                if !e.hovered {
+            .on_pointer_move(move |v, e, cx| {
+                if let Some(p) = get(v) {
+                    p.point(
+                        row,
+                        chart::fraction(e, cx),
+                        cx.element_rect().unwrap_or_default()[2],
+                    );
+                    cx.notify();
+                }
+            })
+            .on_hover(move |v, hover, cx| {
+                if !hover && let Some(p) = get(v) {
                     p.leave();
+                    cx.notify();
                 }
-            }))
-            .on_wheel(host.on(|p, e: &WheelInput| {
-                let Some(hover) = p.hover else { return };
-                let [across, along] = e.delta;
-                if e.modifiers.shift && along != 0. {
-                    p.pan_by(f64::from(along / hover.width.max(1.)));
-                } else if along != 0. {
-                    p.zoom(hover.x, (f64::from(along) * 0.005).exp());
+            })
+            .on_wheel(move |v, e, cx| {
+                if let Some(p) = get(v) {
+                    let Some(hover) = p.hover else { return };
+                    let [across, along] = e.delta;
+                    if e.modifiers.shift && along != 0. {
+                        p.pan_by(f64::from(along / hover.width.max(1.)));
+                    } else if along != 0. {
+                        p.zoom(hover.x, (f64::from(along) * 0.005).exp());
+                    }
+                    if across != 0. {
+                        p.pan_by(f64::from(across / hover.width.max(1.)));
+                    }
+
+                    cx.prevent_default();
+                    cx.notify();
                 }
-                if across != 0. {
-                    p.pan_by(f64::from(across / hover.width.max(1.)));
+            })
+            .on_pointer_down(move |v, e, cx| {
+                if e.button == Some(PointerButton::Primary)
+                    && let Some(p) = get(v)
+                {
+                    cx.capture_pointer();
+                    p.press(row, chart::fraction(e, cx), e.modifiers.shift);
+                    cx.notify();
                 }
-                e.prevent_default();
-            }))
-            .on_pointer_down(host.on(move |p, e: &PointerInput| {
-                if e.button != Some(PointerButton::Primary) {
-                    return;
+            })
+            .on_pointer_up(move |v, _, cx| {
+                if let Some(p) = get(v) {
+                    p.release();
+                    cx.notify();
                 }
-                e.capture_pointer();
-                e.focus();
-                p.press(row, chart::fraction(e), e.modifiers.shift);
-            }))
-            .on_pointer_up(host.on(|p, _| p.release()))
-            .on_pointer_cancel(host.on(|p, _| p.release()))
-            .on_key_down(host.on(|p, e: &KeyInput| {
-                match &e.event.key {
-                    KeyboardKey::ArrowLeft => p.pan_by(-0.1),
-                    KeyboardKey::ArrowRight => p.pan_by(0.1),
-                    KeyboardKey::Home => p.fit(),
-                    KeyboardKey::Escape if p.measure.is_some() => p.measure = None,
-                    KeyboardKey::Character(c) if c == "+" || c == "=" => p.zoom(0.5, 0.5),
-                    KeyboardKey::Character(c) if c == "-" => p.zoom(0.5, 2.),
-                    _ => return,
+            })
+            .on_key(move |v, e, cx| {
+                if let Some(p) = get(v) {
+                    match e.key {
+                        Key::Left => p.pan_by(-0.1),
+                        Key::Right => p.pan_by(0.1),
+                        Key::Home => p.fit(),
+                        Key::Escape if p.measure.is_some() => p.measure = None,
+                        Key::Char('+' | '=') => p.zoom(0.5, 0.5),
+                        Key::Char('-') => p.zoom(0.5, 2.),
+                        _ => return,
+                    }
+                    cx.prevent_default();
+                    cx.notify();
                 }
-                e.prevent_default();
-            }))
+            })
     }
 }
-
-/// Keep the ends visible as the space for intermediate ticks shrinks.
-fn ruler(lanes: &Lanes, window: Window, width: f32) -> Element {
+fn ruler<V: 'static>(ui: &mut Ui<'_, V>, lanes: &Lanes, window: Window, width: f32) {
     let room = width - LABEL - SHARE - 32.;
     let divisions = if room >= 460. {
         4
@@ -864,49 +864,41 @@ fn ruler(lanes: &Lanes, window: Window, width: f32) -> Element {
     } else {
         1
     };
-    let ticks = grow(row().height(16.))
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children((0..=divisions).map(|i| {
-            mono(seconds(window.at(f64::from(i) / f64::from(divisions))))
-                .color(C::TextMuted)
-                .text_overflow(TextOverflow::Ellipsis)
-        }));
-    let end = window.start.saturating_add(window.span);
-    let mut scale = grow(row().height(16.)).child(ticks);
-    for loss in lanes
-        .losses
-        .iter()
-        .filter(|l| l.end_us >= window.start && l.start_us <= end)
-        .take(if room >= 460. { MAX_LOSS_LABELS } else { 0 })
-    {
-        let x = window.x(loss.start_us.max(window.start)).min(1.);
-        scale = scale.child(
-            row()
-                .absolute()
-                .inset(0.)
-                .pointer_events(rxui::PointerEvents::None)
-                .child(row().width_percent(x).flex_shrink(0.))
-                .child(
-                    small(format!("{} lost", loss.count))
-                        .color(C::Warning)
-                        .background(C::Background)
-                        .flex_shrink(0.),
-                ),
-        );
-    }
-    line()
-        .fill_width()
-        .flex_shrink(0.)
-        .padding_x(12.)
-        .child(row().width(LABEL + SHARE + 8.).flex_shrink(0.))
-        .child(scale)
-}
 
+    line(ui).padding_x(12.).show(|ui| {
+        ui.block().width(LABEL + SHARE + 8.);
+        ui.stack().height(16.).fill_width().show(|ui| {
+            ui.row().fill().justify(Justify::SpaceBetween).show(|ui| {
+                for i in 0..=divisions {
+                    mono(ui, seconds(window.at(f64::from(i) / f64::from(divisions))))
+                        .color(C::TEXT_MUTED);
+                }
+            });
+            let end = window.start.saturating_add(window.span);
+            for loss in lanes
+                .losses
+                .iter()
+                .filter(|l| l.end_us >= window.start && l.start_us <= end)
+                .take(if room >= 460. { MAX_LOSS_LABELS } else { 0 })
+            {
+                let x = window.x(loss.start_us.max(window.start)).min(1.);
+
+                ui.row().fill().pointer_events(false).show(|ui| {
+                    ui.block().width_fraction(x);
+                    small(ui, format!("{} lost", loss.count))
+                        .color(C::WARNING)
+                        .background(C::BACKGROUND);
+                });
+            }
+        });
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tasks::tests::lanes;
-    use rxui::View;
+    use crate::test_ui::TestUi;
+    use rxui::{Find, Modifiers, View};
 
     fn opened() -> Panel {
         let mut panel = Panel::default();
@@ -1151,47 +1143,38 @@ mod tests {
     struct Host(Panel);
 
     impl View for Host {
-        fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
-            self.0.view(&*cx, |host| Some(&mut host.0))
+        fn build(&self, ui: &mut Ui<'_, Self>) {
+            ui.part(|this, ui| this.0.view(ui, |host| Some(&mut host.0)));
         }
     }
 
     /// A narrow dock keeps the filter and moves the last tools into a menu.
     #[test]
-    #[ignore = "requires a GPU adapter and system fonts"]
+    #[ignore = "requires system fonts"]
     fn native_narrow_tools_collapse_into_a_menu() {
-        use rxui::{TestUi, drawing::GraphicsContext};
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-        let mut ui = TestUi::new(&graphics, [900, 420], Host(opened())).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
+        use crate::test_ui::rendered;
+        let mut ui = rendered(Host(opened()), [900., 420.]);
         for (width, narrow) in [(900, false), (360, true)] {
-            ui.resize([width, 420]);
-            ui.render().unwrap();
-            let filter = ui.element("task-filter").unwrap().unwrap().bounds;
-            assert!(filter.width >= 110., "{filter:?}");
-            let bar = ui.element("task-tools").unwrap().unwrap().bounds;
-            assert!(bar.x + bar.width <= width as f32, "{bar:?}");
-            let labels: Vec<_> = ui
-                .ui()
-                .semantics()
-                .filter_map(|n| n.label.map(String::from))
-                .collect();
-            let shown = |name: &str| labels.iter().any(|l| l == name);
-            assert_eq!(shown("More"), narrow, "{labels:?}");
-            assert_eq!(shown("Measure"), !narrow, "{labels:?}");
+            ui.resize([width as f32, 420.]);
+            ui.picture(1.);
+            let filter = ui.find(Find::key("task-filter")).rect;
+            assert!(filter[2] >= 110., "{filter:?}");
+            let bar = ui.find(Find::key("task-tools")).rect;
+            assert!(bar[0] + bar[2] <= width as f32, "{bar:?}");
+            let buttons = ui.find_all(rxui::Role::Button);
+            let shown = |name: &str| buttons.iter().any(|b| b.name == name && b.visible[2] > 0.);
+            assert_eq!(shown("More"), narrow, "{buttons:?}");
+            assert_eq!(shown("Measure"), !narrow, "{buttons:?}");
         }
     }
 
-    /// Needs a graphics adapter and system fonts, like the desktop's
-    /// `native_controls` tests.
+    /// Render with system fonts.
     #[test]
     #[ignore]
     fn native_controls_pan_zoom_select_and_measure_on_the_rendered_timeline() {
-        use rxui::{Modifiers, PointerEvent, TestUi, drawing::GraphicsContext};
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-        let mut ui = TestUi::new(&graphics, [900, 420], Host(opened())).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.render().unwrap();
+        use crate::test_ui::rendered;
+        let mut ui = rendered(Host(opened()), [900., 420.]);
+        ui.picture(1.);
         for key in [
             "task-filter",
             "task-sort",
@@ -1207,47 +1190,37 @@ mod tests {
             "task-strip-2",
             "task-readout",
         ] {
-            assert!(ui.element(key).unwrap().is_some(), "{key}");
+            assert!(ui.has(Find::key(key)), "{key}");
         }
-        assert!(ui.element("task-metrics").unwrap().is_none());
-        let strip = ui.element("task-strip-0").unwrap().unwrap().bounds;
-        assert_eq!(strip.height, HEIGHT);
-        let name = ui.element("task-name-0").unwrap().unwrap().bounds;
-        let button_bounds = ui.element("task-row-0").unwrap().unwrap().bounds;
-        assert!(name.x - button_bounds.x <= 6.);
-        assert!((name.y + name.height / 2. - (strip.y + strip.height / 2.)).abs() <= 0.5);
-        let at = |x: f32| [strip.x + strip.width * x, strip.y + strip.height / 2.];
+        assert!(!ui.has(Find::key("task-metrics")));
+        let strip = ui.find(Find::key("task-strip-0")).rect;
+        assert_eq!(strip[3], HEIGHT);
+        let name = ui.find(Find::key("task-name-0")).rect;
+        let button_bounds = ui.find(Find::key("task-row-0")).rect;
+        assert!(name[0] - button_bounds[0] <= 6.);
+        assert!((name[1] + name[3] / 2. - (strip[1] + strip[3] / 2.)).abs() <= 0.5);
+        let at = |x: f32| [strip[0] + strip[2] * x, strip[1] + strip[3] / 2.];
         let none = Modifiers::default();
         let moved = |ui: &mut TestUi<Host>, x: f32, modifiers| {
-            ui.pointer(PointerEvent::Motion {
-                position: at(x),
-                modifiers,
-            })
-            .unwrap();
+            ui.window().set_modifiers(modifiers);
+            ui.window().pointer_moved(at(x));
+            ui.settle();
         };
         let button = |ui: &mut TestUi<Host>, x: f32, modifiers, down: bool| {
-            let (position, button) = (at(x), PointerButton::Primary);
-            ui.pointer(if down {
-                PointerEvent::Down {
-                    position,
-                    button,
-                    modifiers,
-                }
+            moved(ui, x, modifiers);
+            if down {
+                ui.window().pointer_pressed(PointerButton::Primary);
             } else {
-                PointerEvent::Up {
-                    position,
-                    button,
-                    modifiers,
-                }
-            })
-            .unwrap();
+                ui.window().pointer_released(PointerButton::Primary);
+            }
+            ui.settle();
         };
-
         // The wheel zooms in around the pointer.
         moved(&mut ui, 0.5, none);
         assert!(ui.read(|h| h.0.readout().is_some()));
         let pivot = ui.read(|h| h.0.window().at(0.5));
-        ui.wheel(at(0.5), [0., -200.]).unwrap();
+        ui.window().wheel([0., -200.]);
+        ui.settle();
         let (span, kept) = ui.read(|h| (h.0.window().span, h.0.window().at(0.5)));
         assert!(span < 9_370 / 2, "{span}");
         assert!(kept.abs_diff(pivot) <= 1, "{kept} {pivot}");
@@ -1265,8 +1238,8 @@ mod tests {
             ui.read(|h| h.0.selected().map(Row::label)).unwrap(),
             "control"
         );
-        ui.render().unwrap();
-        assert!(ui.element("task-metrics").unwrap().is_some());
+        ui.picture(1.);
+        assert!(ui.has(Find::key("task-metrics")));
 
         // Shift-drag measures. Escape removes the range.
         let shifted = Modifiers {
@@ -1284,32 +1257,25 @@ mod tests {
                 .iter()
                 .any(|(name, _)| *name == "Utilization")
         );
-        ui.key(rxui::KeyEvent {
-            key: KeyboardKey::Escape,
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: none,
-        })
-        .unwrap();
+        ui.key(Key::Escape);
         assert_eq!(ui.read(|h| h.0.measure()), None);
 
         // The toolbar fits the trace, measures and sorts. A click on the
         // selected name deselects.
-        assert!(ui.click("task-fit").unwrap());
+        ui.click(Find::key("task-fit"));
         assert_eq!(ui.read(|h| window_of(&h.0)), (0, 9_370));
-        assert!(ui.click("task-measure").unwrap());
+        ui.click(Find::key("task-measure"));
         assert!(ui.read(|h| h.0.measure()).is_some());
-        assert!(ui.click("task-sort").unwrap());
+        ui.click(Find::key("task-sort"));
         assert!(ui.read(|h| h.0.by_poll));
-        assert!(ui.click("task-row-0").unwrap());
+        ui.click(Find::key("task-row-0"));
         assert!(ui.read(|h| h.0.selected().is_none()));
-        assert!(ui.click("task-row-2").unwrap());
+        ui.click(Find::key("task-row-2"));
         assert_eq!(
             ui.read(|h| h.0.selected().map(Row::label)).unwrap(),
             "0x00000007"
         );
-        let pixels = ui.render().unwrap();
+        let pixels = ui.picture(1.).pixels;
         assert_eq!(pixels.len(), 900 * 420 * 4);
         // The strips are drawn: the frame is not one flat color.
         assert!(pixels.chunks(4).any(|p| p != &pixels[..4]));

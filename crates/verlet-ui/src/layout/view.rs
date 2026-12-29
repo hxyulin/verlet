@@ -28,13 +28,15 @@ pub trait Host: Sized + 'static {
     fn trace_inputs(&mut self) -> Option<(&mut String, &mut String)>;
 }
 
+type Section<'a, V> = Box<dyn FnOnce(&mut Ui<'_, V>) + 'a>;
+
 /// A chart ready to be placed in its row.
 pub struct Piece<'a, V: 'static> {
-    pub header: Box<dyn FnOnce(&mut Ui<'_, V>) + 'a>,
-    pub body: Box<dyn FnOnce(&mut Ui<'_, V>) + 'a>,
+    pub header: Section<'a, V>,
+    pub body: Section<'a, V>,
+    pub overlay: Section<'a, V>,
+    pub drag: &'a crate::drag::TraceDrag,
     pub offsets: Vec<String>,
-    /// Plot, time labels, optional controls and drop zones in paint order.
-
     /// Extra height below the plot for pins or trial controls.
     pub below: f32,
     /// Height that does not scale, such as a time axis.
@@ -64,7 +66,7 @@ pub fn chart_width(row: &[Chart], i: usize, width: f32) -> f32 {
 /// Lay out `pieces`, one for each chart of `rows` in order, with a divider
 /// between neighbours. The parent is a column without a gap. `space` is its
 /// inner size, once it is known.
-pub fn arrange<V: Host>(
+pub fn arrange<V: Host + crate::drag::Host>(
     ui: &mut Ui<'_, V>,
     rows: &[&[Chart]],
     pieces: Vec<Piece<'_, V>>,
@@ -143,7 +145,9 @@ pub fn arrange<V: Host>(
                         .fill_height();
                     }
                     let h = if stacked { p.content + extra } else { height };
-                    ui.stack()
+                    p.drag
+                        .chart(charts[i].id, ui.stack())
+                        .key(format!("group-{}", charts[i].id.0))
                         .width(chart_width(charts, i, width))
                         .height(h)
                         .show(|ui| {
@@ -161,6 +165,7 @@ pub fn arrange<V: Host>(
                                         .height((below - p.below - crate::chart::GAP).max(0.));
                                 }
                             });
+                            (p.overlay)(ui);
                         });
                 }
             });

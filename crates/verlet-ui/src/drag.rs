@@ -41,7 +41,6 @@ struct Over {
 }
 
 struct Signal {
-    name: String,
     source: Result<Source, String>,
     from: Origin,
 }
@@ -153,11 +152,7 @@ pub fn draggable<'a, 'u, V: Host, K>(
         .on_drag_start(move |host, _, cx| {
             let source = source(host);
             if let Some(drag) = host.trace_drag() {
-                let signal = Arc::new(Signal {
-                    name: name.clone(),
-                    source,
-                    from,
-                });
+                let signal = Arc::new(Signal { source, from });
                 drag.held = Arc::downgrade(&signal);
                 drag.over.set(None);
                 let over = drag.over.clone();

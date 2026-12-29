@@ -1,10 +1,7 @@
 //! One custom-drawn strip per row: polls, waits, lifetimes and losses.
 use super::{Lanes, bars};
 use crate::plot::{Color, Window};
-use rxui::{
-    CustomElement, CustomPrepare, ElementInfo, UiError,
-    drawing::{LineDraw, PaintSession, Rect, ShapeDraw},
-};
+use rxui::{Canvas, Stroke, theme};
 use std::sync::Arc;
 use verlet_recording::verlet_trace::timeline::SpanKind;
 
@@ -57,14 +54,25 @@ pub(super) struct Strip {
     pub marker: Color,
 }
 
-fn faded(mut color: Color, alpha: f32) -> Color {
-    color[3] *= alpha;
-    color
+struct Band {
+    rect: [f32; 4],
+    color: Color,
+    alpha: f32,
 }
-
+#[derive(Debug)]
+struct Line {
+    start: [f32; 2],
+    end: [f32; 2],
+    color: Color,
+}
+impl Line {
+    fn new(start: [f32; 2], end: [f32; 2], color: Color) -> Self {
+        Self { start, end, color }
+    }
+}
 impl Body {
     /// The draws of this strip inside `[x, y, width, height]`.
-    pub(super) fn geometry(&self, b: [f32; 4]) -> (Vec<ShapeDraw>, Vec<LineDraw>) {
+    fn geometry(&self, b: [f32; 4]) -> (Vec<Band>, Vec<Line>) {
         let [left, top, width, height] = b;
         let window = self.window;
         let end = window.start.saturating_add(window.span);
@@ -81,30 +89,30 @@ impl Body {
             }
             let x0 = x_at(loss.start_us).max(left);
             let x1 = x_at(loss.end_us).min(left + width).max(x0 + 1.);
-            shapes.push(ShapeDraw::rect(
-                Rect::new(x0, top, x1 - x0, height),
-                faded(self.warning, 0.16),
-            ));
+            shapes.push(Band {
+                rect: [x0, top, x1 - x0, height],
+                color: self.warning,
+                alpha: 0.16,
+            });
             // Diagonals that rise to the right, cut at both edges of the band.
             let mut x = x0 - height;
             while x < x1 {
                 let from = ((x0 - x) / height).max(0.);
                 let to = ((x1 - x) / height).min(1.);
                 if from < to {
-                    lines.push(LineDraw::new(
+                    lines.push(Line::new(
                         [x + from * height, top + height - from * height],
                         [x + to * height, top + height - to * height],
-                        faded(self.warning, 0.55),
+                        self.warning.with_alpha(0.55),
                     ));
                 }
                 x += HATCH;
             }
         }
-        let rect = |bar: super::Bar, [y, h]: [f32; 2], alpha: f32| {
-            ShapeDraw::rect(
-                Rect::new(left + bar.x, top + y, bar.width, h),
-                faded(self.ink, alpha),
-            )
+        let rect = |bar: super::Bar, [y, h]: [f32; 2], alpha: f32| Band {
+            rect: [left + bar.x, top + y, bar.width, h],
+            color: self.ink,
+            alpha,
         };
         match self.track {
             Track::Batches(group) => {
@@ -116,7 +124,7 @@ impl Body {
             Track::Row(row) => {
                 let row = &self.lanes.rows[row];
                 let base = top + height - 0.5;
-                let line = faded(self.ink, 0.5);
+                let line = self.ink.with_alpha(0.5);
                 let first = row.lives.partition_point(|l| l.end_us < window.start);
                 let count = row.lives[first..].partition_point(|l| l.start_us <= end);
                 let lives = &row.lives[first..first + count];
@@ -124,12 +132,12 @@ impl Body {
                     // Too dense to tell lifetimes apart: one baseline.
                     let from = x_at(lives[0].start_us).max(left);
                     let to = x_at(lives[lives.len() - 1].end_us).min(left + width);
-                    lines.push(LineDraw::new([from, base], [to, base], line));
+                    lines.push(Line::new([from, base], [to, base], line));
                 } else {
                     for life in lives {
                         let from = x_at(life.start_us);
                         let to = x_at(life.end_us);
-                        lines.push(LineDraw::new(
+                        lines.push(Line::new(
                             [from.max(left), base],
                             [to.min(left + width), base],
                             line,
@@ -138,11 +146,11 @@ impl Body {
                             // The task started at an unknown earlier time.
                             for dash in 0..3 {
                                 let x = from - 3. - 6. * dash as f32;
-                                lines.push(LineDraw::new([x - 3., base], [x, base], line));
+                                lines.push(Line::new([x - 3., base], [x, base], line));
                             }
                         }
                         if life.ended {
-                            lines.push(LineDraw::new([to, base - 6.], [to, base], line));
+                            lines.push(Line::new([to, base - 6.], [to, base], line));
                         }
                     }
                 }
@@ -155,10 +163,11 @@ impl Body {
                 }
                 let first = row.misses.partition_point(|&at| at < window.start);
                 for &at in row.misses[first..].iter().take_while(|&&at| at <= end) {
-                    shapes.push(ShapeDraw::rect(
-                        Rect::new(x_at(at) - 1.5, top, 3., height - 2.),
-                        self.warning,
-                    ));
+                    shapes.push(Band {
+                        rect: [x_at(at) - 1.5, top, 3., height - 2.],
+                        color: self.warning,
+                        alpha: 1.,
+                    });
                 }
             }
         }
@@ -166,77 +175,44 @@ impl Body {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Geometry {
-    prepared: Option<(Body, [f32; 4])>,
-    shapes: Vec<ShapeDraw>,
-    lines: Vec<LineDraw>,
-}
-
-impl CustomElement for Strip {
-    type State = Geometry;
-
-    fn measure_eq(&self, _: &Self) -> bool {
-        true
-    }
-
-    fn prepare(
-        &self,
-        state: &mut Geometry,
-        element: &ElementInfo<'_>,
-        _: &mut CustomPrepare<'_>,
-    ) -> Result<(), UiError> {
-        let b = element.content_bounds;
-        let bounds = [b.x, b.y, b.width, b.height];
-        if let Some((body, previous)) = &state.prepared
-            && *previous == bounds
-            && body == &self.body
-        {
-            return Ok(());
-        }
-        (state.shapes, state.lines) = self.body.geometry(bounds);
-        state.prepared = Some((self.body.clone(), bounds));
-        Ok(())
-    }
-
-    fn paint(
-        &self,
-        state: &Geometry,
-        element: &ElementInfo<'_>,
-        paint: &mut PaintSession<'_, '_>,
-    ) -> Result<(), UiError> {
-        let b = element.content_bounds;
+impl Strip {
+    pub(super) fn draw(&self, c: &mut Canvas<'_>) {
+        let [w, h] = c.size();
         let window = self.body.window;
-        let x_at = |us: u64| b.x + window.x(us).min(1.) * b.width;
+        let x_at = |us: u64| window.x(us).min(1.) * w;
         if let Some(at) = self.measure {
             let [from, to] = at.map(|us| x_at(us.max(window.start)));
             if from != to {
-                paint.draw_shape(ShapeDraw::rect(
-                    Rect::new(from.min(to), b.y, (from - to).abs(), b.height),
-                    faded(self.marker, 0.1),
-                ))?;
+                c.fill_rect(
+                    [from.min(to), 0., (from - to).abs(), h],
+                    0.,
+                    self.marker.with_alpha(0.1),
+                );
             }
         }
-        paint.draw_shapes(&state.shapes)?;
-        paint.draw_lines(&state.lines)?;
-        let vertical = |x: f32, color: Color| LineDraw::new([x, b.y], [x, b.y + b.height], color);
+        let (shapes, lines) = self.body.geometry([0., 0., w, h]);
+        for shape in shapes {
+            c.fill_rect(shape.rect, 0., shape.color.with_alpha(shape.alpha));
+        }
+        for l in lines {
+            c.line(l.start, l.end, Stroke::new(1., l.color).flat());
+        }
+        let mut vertical = |x, color, width| c.line([x, 0.], [x, h], Stroke::new(width, color));
         if let Some(at) = self.measure {
             for us in at {
                 if window.contains(us) {
-                    paint.draw_line(vertical(x_at(us), faded(self.marker, 0.8)))?;
+                    vertical(x_at(us), self.marker.with_alpha(0.8), 1.);
                 }
             }
         }
         if let Some(us) = self.playhead.filter(|&us| window.contains(us)) {
-            paint.draw_line(vertical(x_at(us), self.marker).width(1.5))?;
+            vertical(x_at(us), self.marker, 1.5);
         }
-        if let Some(fraction) = self.cursor {
-            paint.draw_line(vertical(b.x + fraction as f32 * b.width, element.color))?;
+        if let Some(f) = self.cursor {
+            vertical(f as f32 * w, theme::TEXT, 1.);
         }
-        Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,8 +223,8 @@ mod tests {
             lanes: Arc::new(lanes()),
             track,
             window: Window { start, span },
-            ink: [1.; 4],
-            warning: [1., 0.5, 0., 1.],
+            ink: Color::hex(0xffffff),
+            warning: Color::rgb(255, 128, 0),
         }
     }
 
@@ -258,12 +234,7 @@ mod tests {
         let (shapes, lines) = body(Track::Row(0), 4_900, 1_000).geometry([10., 20., 100., 18.]);
         let rects: Vec<_> = shapes
             .iter()
-            .map(|s| {
-                (
-                    [s.rect.x, s.rect.y, s.rect.width, s.rect.height],
-                    s.color[3],
-                )
-            })
+            .map(|s| ([s.rect[0], s.rect[1], s.rect[2], s.rect[3]], s.alpha))
             .collect();
         // The poll from 5.1 ms to 5.5 ms covers columns 20 to 59.
         assert_eq!(rects[0], ([30., 22., 40., 11.], 1.));
@@ -271,7 +242,7 @@ mod tests {
         assert_eq!(rects[1], ([20., 31., 10., 6.], 0.3));
         // The marker sits on the end of the poll, in the warning color.
         assert_eq!(rects[2].0, [68.5, 20., 3., 16.]);
-        assert_eq!(shapes[2].color, [1., 0.5, 0., 1.]);
+        assert_eq!(shapes[2].color, Color::rgb(255, 128, 0));
         assert_eq!(rects.len(), 3);
         // The lifetime runs through the whole window.
         assert_eq!(lines.len(), 1);
@@ -284,14 +255,10 @@ mod tests {
             let (shapes, lines) = body(track, 7_000, 1_000).geometry([0., 0., 100., 18.]);
             // The band from 7.37 ms to 7.6 ms.
             assert_eq!(
-                [
-                    shapes[0].rect.x,
-                    shapes[0].rect.width,
-                    shapes[0].rect.height
-                ],
+                [shapes[0].rect[0], shapes[0].rect[2], shapes[0].rect[3]],
                 [37., 23., 18.]
             );
-            assert!((shapes[0].color[3] - 0.16).abs() < 1e-6);
+            assert!((shapes[0].alpha - 0.16).abs() < 1e-6);
             let band: Vec<_> = lines
                 .iter()
                 .filter(|l| l.start[1] != l.end[1] && l.start[0] != l.end[0])
@@ -320,10 +287,10 @@ mod tests {
         // Poll start at 0.1 ms, idle at 0.37 ms.
         assert_eq!(
             [
-                shapes[0].rect.x,
-                shapes[0].rect.y,
-                shapes[0].rect.width,
-                shapes[0].rect.height
+                shapes[0].rect[0],
+                shapes[0].rect[1],
+                shapes[0].rect[2],
+                shapes[0].rect[3]
             ],
             [10., 7., 27., 4.]
         );

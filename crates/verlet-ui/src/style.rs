@@ -269,42 +269,59 @@ pub fn ink(i: usize, theme: &Theme) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rxui::{ElementId, Runtime, TextMeasure, TextRequest, Ui, UiError, View, ViewContext};
-
+    use rxui::{
+        Entity, TestUi, Ui, View,
+        render::text::{Fit, FontStyle, Glyph, TextEngine},
+    };
+    use std::collections::HashMap;
     struct Samples;
     impl View for Samples {
-        fn view(&self, _: &mut ViewContext<'_, Self>) -> impl IntoElement {
-            column()
-                .child(heading("Chart").key("heading"))
-                .child(toggle("On", true).key("on"))
-                .child(toggle("Off", false).key("off"))
-                .child(small("rad/s").key("small"))
+        fn build(&self, ui: &mut Ui<'_, Self>) {
+            ui.column().show(|ui| {
+                heading(ui, "Chart");
+                toggle(ui, "On", true);
+                toggle(ui, "Off", false);
+                small(ui, "rad/s");
+            });
         }
     }
+    #[derive(Default)]
+    struct Measure(std::rc::Rc<std::cell::RefCell<HashMap<String, u16>>>);
+    impl TextEngine for Measure {
+        fn texture_size(&self) -> u32 {
+            1
+        }
+        fn take_uploads(&mut self) -> Vec<rxui::render::scene::GlyphUpload> {
+            vec![]
+        }
+        fn upload_again(&mut self) {}
+        fn generation(&self) -> u32 {
+            0
+        }
 
-    struct Measure;
-    impl TextMeasure for Measure {
-        fn measure(&mut self, _: ElementId, r: TextRequest<'_>) -> Result<[f32; 2], UiError> {
-            Ok([r.text.len() as f32 * 8., 20.])
+        fn measure(&mut self, text: &str, style: &FontStyle, _: Fit) -> [f32; 2] {
+            self.0.borrow_mut().insert(text.to_owned(), style.weight);
+            [text.len() as f32 * 8., 20.]
+        }
+        fn glyphs(
+            &mut self,
+            text: &str,
+            style: &FontStyle,
+            fit: Fit,
+            _: f32,
+            _: &mut Vec<Glyph>,
+        ) -> [f32; 2] {
+            self.measure(text, style, fit)
         }
     }
-
     #[test]
     fn captions_step_down_from_heading_to_selection_to_plain() {
-        let mut runtime = Runtime::new();
-        let root = runtime.update(|cx| cx.new(|_| Samples));
-        let mut ui = Ui::new(&mut runtime, root).unwrap();
-        ui.prepare(&mut runtime, [400., 300.], &mut Measure)
-            .unwrap();
-        let weight = |key: &'static str| {
-            ui.elements()
-                .find(|e| e.key == Some(&key.into()))
-                .unwrap_or_else(|| panic!("{key}"))
-                .text_style
-                .weight
-        };
-        assert!(weight("heading") > weight("on"));
-        assert!(weight("on") > weight("off"));
-        assert_eq!(weight("off"), weight("small"));
+        let m = Measure::default();
+        let weights = m.0.clone();
+        let _ui = TestUi::with_engine(&Entity::new(Samples), [400., 300.], m);
+        let weights = weights.borrow();
+        assert!(weights["Chart"] > weights["On"]);
+        assert!(weights["On"] > weights["Off"]);
+        assert_eq!(weights["Off"], weights["rad/s"]);
     }
 }

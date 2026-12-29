@@ -122,7 +122,6 @@ fn cancelling_a_review_discards_the_operation() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_board_review_runs_only_the_confirmed_action() {
-    use rxui::TestUi;
     let mut desk = Desk::new(
         Arc::new(verlet_core::Runtime::new()),
         crate::reader::Pump::new(|| true).unwrap(),
@@ -136,7 +135,7 @@ fn native_board_review_runs_only_the_confirmed_action() {
     s.page = ConnectionPage::Swd;
     desk.setup = Some(s);
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -144,9 +143,7 @@ fn native_board_review_runs_only_the_confirmed_action() {
     crate::tests::frame(&mut ui, "board-tools", size);
     assert!(!ui.has(rxui::Find::key("board-confirm")));
     ui.click(rxui::Find::key("board-review"));
-    fn finish(ui: &mut TestUi<Desk>) {
-        ui.finish_tasks();
-    }
+    use crate::tests::finish;
     finish(&mut ui);
     crate::tests::frame(&mut ui, "board-review", size);
 
@@ -251,13 +248,12 @@ fn resolve_register_and_review_side_effects_before_opening_the_probe() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_mock_board_reviews_and_executes_without_a_probe() {
     use crate::tests::{finish, frame};
-    use rxui::TestUi;
     let mut desk = crate::tests::demo_desk();
     crate::tests::until(&mut desk, |w| {
         w.rows.iter().all(|r| r.live.events.len() > 100)
     });
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -381,7 +377,6 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     use crate::tests::{finish, frame};
-    use rxui::TestUi;
     let mut desk = Desk::new(
         Arc::new(verlet_core::Runtime::new()),
         crate::reader::Pump::new(|| true).unwrap(),
@@ -393,7 +388,7 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     let id = work.id;
     desk.add_tab(crate::Tab::from_workspace(work));
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -436,8 +431,7 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
 #[test]
 #[ignore = "builds the H723 example with the installed Arm toolchain and requires a GPU"]
 fn native_build_review_and_flash_on_the_mock_board() {
-    use rxui::TestUi;
-    fn settle(ui: &mut TestUi<Desk>) {
+    fn settle(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>) {
         ui.finish_tasks();
         ui.settle();
     }
@@ -451,7 +445,7 @@ fn native_build_review_and_flash_on_the_mock_board() {
     setup.tools.tool = Tool::Flash;
     desk.setup = Some(setup);
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();

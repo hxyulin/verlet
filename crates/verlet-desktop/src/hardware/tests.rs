@@ -138,10 +138,9 @@ fn preflight_rejects_invalid_requests_offline() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_serial_connection_validates_before_starting_a_service() {
-    use rxui::TestUi;
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     desk.setup = Some(Setup::default());
-    let mut ui = TestUi::new(desk, [840, 600].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [840, 600].map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -176,7 +175,8 @@ fn native_serial_connection_validates_before_starting_a_service() {
 
     // A browser asks for the port itself and reaches nothing else.
 
-    let change = |ui: &mut TestUi<Desk>, change: fn(&mut Desk)| {
+    let change = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>,
+                  change: fn(&mut Desk)| {
         ui.update(|d, cx| {
             cx.notify();
             change(d)
@@ -204,13 +204,12 @@ fn native_serial_connection_validates_before_starting_a_service() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_probe_preflight() {
-    use rxui::TestUi;
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let mut s = setup();
     s.install(fixture());
     desk.setup = Some(s);
     desk.prefs.manual_rtt = true;
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -245,7 +244,6 @@ fn native_controls_for_probe_preflight() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_connect_loads_sdk_without_a_variable_picker() {
-    use rxui::TestUi;
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
@@ -253,7 +251,7 @@ fn native_connect_loads_sdk_without_a_variable_picker() {
     s.install(Arc::new(Image::indexed(path).unwrap()));
     desk.setup = Some(s);
     let size = [960, 660];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -636,10 +634,9 @@ pub(super) fn currents() -> Setup {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn probe_diagnostics_toggle_keeps_the_watches_running() {
-    use rxui::TestUi;
     let mut desk = attached(currents(), Action::Plot(None), "diagnostics");
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -746,7 +743,7 @@ fn native_a_lost_probe_tab_offers_to_reconnect() {
     let size = [960, 660];
     let mut desk = attached(currents(), Action::Plot(None), "lost");
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
-    let mut ui = rxui::TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -773,7 +770,7 @@ fn native_a_lost_probe_tab_offers_to_reconnect() {
 
 // Exercise AccessKit's actual action translation, including Click on tree items.
 fn access_action(
-    ui: &mut rxui::TestUi<Desk>,
+    ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>,
     label: &str,
     action: accesskit::Action,
     data: Option<accesskit::ActionData>,
@@ -803,9 +800,9 @@ fn access_action(
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_symbol_sidebar_and_bulk_review() {
-    use rxui::{Checked, Key, TestUi};
+    use rxui::{Checked, Key};
     let desk = attached(currents(), super::Action::Plot(None), "sidebar");
-    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -834,7 +831,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         .unwrap();
     assert_eq!(gimbal.is_expanded(), Some(false));
     let root = *root;
-    let send = |ui: &mut TestUi<Desk>, target_node, action| {
+    let send = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, target_node, action| {
         let done = ui.window().accessibility_action(&accesskit::ActionRequest {
             action,
             target_tree: accesskit::TreeId::ROOT,
@@ -1033,13 +1030,12 @@ fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
     use crate::tests::finish;
-    use rxui::TestUi;
     let mut s = setup();
     s.install(fixture());
     select(&mut s, "GIMBAL.motors[1].current");
     s.browser.picks[0].name = "bench.gain".into();
     let desk = attached(s, Action::EditRam, "edit-ui");
-    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
 
     ui.settle();
     let read = |d: &Desk| {
@@ -1104,7 +1100,7 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
 }
 
 /// Selects a parameter's row, then asks for its editor.
-fn edit_parameter(ui: &mut rxui::TestUi<Desk>, index: usize) {
+fn edit_parameter(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>, index: usize) {
     ui.update(|desk, cx| {
         cx.notify();
         let tab = desk.active();
@@ -1119,13 +1115,12 @@ fn edit_parameter(ui: &mut rxui::TestUi<Desk>, index: usize) {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_sdk_limits_constrain_drafts_before_apply() {
     use crate::tests::finish;
-    use rxui::TestUi;
     let mut s = setup();
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
     let desk = attached(s, Action::Connect, "sdk-limits");
-    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
 
     ui.settle();
     edit_parameter(&mut ui, 0);
@@ -1165,7 +1160,6 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_legacy_sdk_set_only_stages_a_draft() {
     use crate::{parameters::sets::Document, tests::finish};
-    use rxui::TestUi;
 
     let mut s = setup();
     let path =
@@ -1184,7 +1178,7 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
         .parameters
         .sets
         .choose(Some(Document::open(&path).unwrap()));
-    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
 
     ui.settle();
     crate::tests::panel(&mut ui, crate::docking::Panel::Tuning);
@@ -1565,11 +1559,10 @@ fn serial_console_joins_a_running_capture_and_stop_only_stops_the_view() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_raw_serial_console() {
-    use rxui::TestUi;
     use std::io::Write as _;
     with_serial_console(|desk, _, cable| {
         let size = [1180, 780];
-        let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+        let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
         ui.window().set_theme(crate::view::themes().dark().clone());
         ui.settle();
@@ -1777,12 +1770,11 @@ fn native_rtt_without_a_symbol_requires_explicit_advanced_options() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_rtt_off_and_states_guide_the_first_connection() {
-    use rxui::TestUi;
     let mut s = rtt_setup("rtt-off-ui");
     s.rtt = false;
     let desk = attached(s, Action::Connect, "rtt-off-ui");
     let size = [1040, 680];
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -1809,13 +1801,12 @@ fn native_rtt_off_and_states_guide_the_first_connection() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_rtt_console() {
-    use rxui::TestUi;
     let size = [1180, 780];
     let mut desk = rtt_desk("rtt-render");
     let mut setup = rtt_setup("rtt-controls");
     setup.rtt = false;
     desk.setup = Some(setup);
-    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -1924,16 +1915,15 @@ fn native_symbol_actions_stay_inside_their_pane() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_session_map() {
     use crate::docking::Panel;
-    use rxui::TestUi;
     let size = [1180, 780];
-    let mut ui = TestUi::new(rtt_desk("rtt-map-render"), size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(rtt_desk("rtt-map-render"), size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
     let console = crate::browse::key(&CONSOLE);
     let probe = crate::browse::key(&NodeRef::Action(ActionKey::Probe));
     // What a screen reader finds inside a row: its title, then its state.
-    let texts = |ui: &mut TestUi<Desk>, key: &str| {
+    let texts = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &str| {
         let row = rxui::Find::key(key);
         crate::tests::row_texts(ui, row)
     };
@@ -2260,9 +2250,8 @@ fn the_service_writes_can_recordings_and_a_later_view_continues_them() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_can_inspector() {
-    use rxui::TestUi;
     let size = [1180, 780];
-    let mut ui = TestUi::new(can_desk(), size.map(|n| n as f32));
+    let mut ui = crate::tests::rendered(can_desk(), size.map(|n| n as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -2310,7 +2299,7 @@ fn native_symbols_choose_one_chart_for_every_checked_field() {
     select(setup, "motors[0].flags");
     select(setup, "motors[1].flags");
     let mut ui = crate::tests::picker::open(desk, [760, 560]);
-    let state = |ui: &mut rxui::TestUi<Desk>, key: &'static str| {
+    let state = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
         let node = ui.find(rxui::Find::key(key));
         (node.name, node.is_disabled)
     };
@@ -2397,8 +2386,8 @@ fn native_table_edits_the_ram_of_its_own_service_session() {
 
 fn edit_table_ram(desk: Desk) {
     use crate::tests::{finish, key, panel};
-    use rxui::{Key, TestUi};
-    let mut ui = TestUi::new(desk, [1000, 660].map(|n| n as f32));
+    use rxui::Key;
+    let mut ui = crate::tests::rendered(desk, [1000, 660].map(|n| n as f32));
 
     panel(&mut ui, crate::docking::Panel::Table);
     ui.click(rxui::Find::key("table-add"));

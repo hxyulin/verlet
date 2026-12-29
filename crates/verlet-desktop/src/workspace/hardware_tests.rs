@@ -505,17 +505,14 @@ fn hints_outside_the_workspace_require_locate() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_hardware_workspaces() {
-    use rxui::TestUi;
     let dir = tempfile::tempdir().unwrap();
     let path = fixture(dir.path()).path;
     let mut bytes = ELF.to_vec();
     bytes.push(0);
     fs::write(dir.path().join("app.elf"), bytes).unwrap();
-    let mut ui = TestUi::new(desk(), [960, 660].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(desk(), [960, 660].map(|n| n as f32));
 
-    let finish = |ui: &mut TestUi<Desk>| {
-        ui.finish_tasks();
-    };
+    use crate::tests::finish;
     let mut invalid = Loaded::open(path.clone()).unwrap();
     invalid.file.sources[0].hardware.as_mut().unwrap().chip = "unknown-chip".into();
     ui.update(|app, cx| {

@@ -473,16 +473,12 @@ pub(super) fn open_release(ui: &mut Ui<'_, Desk>, label: &str, url: String) {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_command_line_dialog() {
-    use rxui::TestUi;
-
     let temp = tempfile::tempdir().unwrap();
     let plan = install::test_plan(temp.path());
     let dest = plan.destination().to_owned();
-    let mut ui = TestUi::new(crate::tests::demo_desk(), [960, 660].map(|n| n as f32));
+    let mut ui = crate::tests::rendered(crate::tests::demo_desk(), [960, 660].map(|n| n as f32));
 
-    let finish = |ui: &mut TestUi<Desk>| {
-        ui.finish_tasks();
-    };
+    use crate::tests::finish;
     crate::tests::open_more(&mut ui, "settings");
     assert!(ui.has(rxui::Find::key("check-updates")));
     ui.click(rxui::Find::key("command-line"));

@@ -433,7 +433,7 @@ mod tests {
         for size in [[960, 660], [1440, 900]] {
             let mut desk = attached(currents(), Action::Plot(None), "relink");
             waiting(&mut desk);
-            let mut ui = rxui::TestUi::new(desk, size.map(|n| n as f32));
+            let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
             ui.window().set_theme(crate::view::themes().dark().clone());
             ui.settle();

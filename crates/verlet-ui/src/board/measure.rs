@@ -1,18 +1,15 @@
 //! The A/B interval on the board: where it starts, its guides on each
 //! chart, the strip above the charts and the table with every metric.
-use super::{Board, Host, Ui, Viewport, unit};
+use super::{Board, Host, Ui, Viewport, edit, horizontal, input, on, unit};
 use crate::{
     Side,
     history::{History, Sample},
     layout::{Chart, ChartId, Edit, SignalId, Trace},
     measure::{Annotation, Focus, Marker, Metric, Selection, Stats, compact, decimal},
     plot::{Guides, Plot, Window, visible},
-    style::{cursor_button, grow, heading, ink, line, mono, quiet, row_button, small, spacer},
+    style::{compact_button, cursor_button, heading, ink, line, mono, quiet, row_button, small},
 };
-use rxui::{
-    ButtonVariant, Element, IntoElement, KeyInput, KeyboardKey, Overlay, TextChangeEvent,
-    TextOverflow, Theme, ThemeColor as C, column, modal, text_input,
-};
+use rxui::{Key, Theme, theme as C};
 use std::collections::HashMap;
 
 fn reading(sample: Option<&Sample>) -> String {
@@ -22,29 +19,20 @@ fn reading(sample: Option<&Sample>) -> String {
     )
 }
 
-fn marker_button<V: Host>(
-    cx: &Ui<'_, '_, V>,
-    m: Marker,
-    text: String,
-    key: &str,
-    selected: bool,
-) -> Element {
-    quiet(text)
-        .key(key.to_owned())
+fn marker_button<V: Host>(ui: &mut Ui<'_, V>, m: Marker, text: String, key: &str, selected: bool) {
+    let b = compact_button(ui, text)
+        .key(key)
         .height(24.)
         .padding_x(5.)
-        .variant(if selected {
-            ButtonVariant::Default
-        } else {
-            ButtonVariant::Quiet
-        })
-        .on_click(cx.on(move |board, _| {
-            if let Some(s) = &mut board.selection {
+        .on_click(on(move |b| {
+            if let Some(s) = &mut b.selection {
                 s.marker = (!selected).then_some(m);
             }
-        }))
+        }));
+    if !selected {
+        b.quiet();
+    }
 }
-
 impl Board {
     fn traces<'a>(&self, c: &'a Chart) -> impl Iterator<Item = &'a Trace> {
         c.traces.iter().filter(move |t| c.visible(t))
@@ -54,7 +42,7 @@ impl Board {
     /// `target` trace. `press` puts both cursors at one source time and
     /// drags the second. The host pauses first.
     pub fn start_measure(&mut self, target: Option<(ChartId, SignalId)>, press: Option<u64>) {
-        self.cursor = None;
+        self.cursor.set(None);
         self.menu = None;
         match self.start(target, press) {
             Some(selection) => {
@@ -167,7 +155,7 @@ impl Board {
                 Marker::Midrange => {
                     let axis = axis(t);
                     if let Some(v) = stats.midrange(axis.base) {
-                        guides.levels.push((level(axis, v), theme.color(C::Text)));
+                        guides.levels.push((level(axis, v), C::TEXT));
                     }
                     None
                 }
@@ -181,80 +169,72 @@ impl Board {
 
     /// Pinned metrics and marks below a chart. Without a measurement the
     /// metrics cover the visible window.
-    pub(super) fn pins<V: Host>(
-        &self,
-        c: &Chart,
-        view: Viewport,
-        cx: &Ui<'_, '_, V>,
-    ) -> Option<Element> {
-        let theme = cx.theme();
+    pub(super) fn has_pins(&self, c: &Chart) -> bool {
+        self.traces(c).any(|t| {
+            !t.pins.is_empty()
+                || self
+                    .linked(c)
+                    .is_some_and(|s| s.notes.iter().any(|n| n.signal == t.signal))
+        })
+    }
+    pub(super) fn pins<V: Host>(&self, c: &Chart, view: Viewport, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
         let window = view.window;
-        let mut bar = line().scroll_x().height(24.).fill_width().flex_shrink(0.);
-        let mut any = false;
-        for t in self.traces(c).filter(|t| !t.pins.is_empty()) {
-            let stats = self
-                .linked(c)
-                .and_then(|s| s.stats(t.signal))
-                .unwrap_or_else(|| {
-                    Stats::calculate(&self.data(t.signal, window), [window.start, window.at(1.)])
-                });
-            bar = bar.child(
-                small(self.trace_label(t))
-                    .color(t.color.ink(&theme))
-                    .flex_shrink(0.),
-            );
-            for &metric in &t.pins {
-                bar = bar.child(
-                    quiet(format!("{} {}", metric.label(), stats.read(metric)))
+        line(ui).height(24.).show(|ui| {
+            for t in self.traces(c).filter(|t| !t.pins.is_empty()) {
+                let stats = self
+                    .linked(c)
+                    .and_then(|s| s.stats(t.signal))
+                    .unwrap_or_else(|| {
+                        Stats::calculate(
+                            &self.data(t.signal, window),
+                            [window.start, window.at(1.)],
+                        )
+                    });
+
+                small(ui, self.trace_label(t).to_owned()).color(t.color.ink(&theme));
+                for &metric in &t.pins {
+                    quiet(ui, format!("{} {}", metric.label(), stats.read(metric)))
                         .key(format!("pinned-{}-{}-{metric:?}", c.id.0, t.signal))
                         .padding_x(3.)
                         .height(23.)
-                        .flex_shrink(0.)
                         .accessibility_label(format!("Unpin {}", metric.label()))
-                        .on_click(cx.edit(Edit::Pin(c.id, t.signal, metric))),
-                );
+                        .on_click(edit(Edit::Pin(c.id, t.signal, metric)));
+                }
+                if stats.partial {
+                    ui.icon(rxui::Icon::TRIANGLE_ALERT)
+                        .width(14.)
+                        .height(14.)
+                        .color(C::WARNING);
+                    small(ui, "Partial").color(C::WARNING);
+                }
             }
-            if stats.partial {
-                bar = bar
-                    .child(
-                        rxui::icon(rxui::Icon::TRIANGLE_ALERT)
-                            .size(14., 14.)
-                            .color(C::Warning),
-                    )
-                    .child(small("Partial").color(C::Warning));
-            }
-            any = true;
-        }
-        if let Some(s) = self.linked(c) {
-            for (index, note) in s.notes.iter().enumerate() {
-                let Some(t) = self.traces(c).find(|t| t.signal == note.signal) else {
-                    continue;
-                };
-                let value = match &note.kind {
-                    Annotation::Point(p) => reading(Some(p)),
-                    Annotation::Reference(v) => format!("{v} {}", unit(t)),
-                };
-                bar = bar.child(
-                    quiet(format!("{}  {value}  ×", note.name))
+            if let Some(s) = self.linked(c) {
+                for (index, note) in s.notes.iter().enumerate() {
+                    let Some(t) = self.traces(c).find(|t| t.signal == note.signal) else {
+                        continue;
+                    };
+                    let value = match &note.kind {
+                        Annotation::Point(p) => reading(Some(p)),
+                        Annotation::Reference(v) => format!("{v} {}", unit(t)),
+                    };
+
+                    quiet(ui, format!("{}  {value}  ×", note.name))
                         .color(t.color.ink(&theme))
                         .height(23.)
-                        .flex_shrink(0.)
                         .key(format!("note-{}-{index}", c.id.0))
                         .accessibility_label(format!("Remove {}", note.name))
-                        .on_click(cx.on(move |board, _| {
-                            if let Some(s) = &mut board.selection
+                        .on_click(on(move |b| {
+                            if let Some(s) = &mut b.selection
                                 && index < s.notes.len()
                             {
                                 s.notes.remove(index);
                             }
-                        })),
-                );
-                any = true;
+                        }));
+                }
             }
-        }
-        any.then_some(bar)
+        });
     }
-
     fn title(&self, t: &Trace) -> String {
         format!("{}   {}", self.trace_label(t), unit(t))
     }
@@ -269,124 +249,100 @@ impl Board {
             .find(|t| t.signal == s.focus.signal)
     }
 
-    pub(super) fn strip<V: Host>(&self, s: &Selection, cx: &Ui<'_, '_, V>) -> Element {
-        let theme = cx.theme();
+    pub(super) fn strip<V: Host>(&self, s: &Selection, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
         let (Some(t), Some(stats)) = (self.focused(s), s.stats(s.focus.signal)) else {
-            return column();
+            return;
         };
         let [a, b] = s.at;
         let dt = i128::from(b) - i128::from(a);
-        let mut controls = line().gap(5.).fill_width().child(grow(
-            small(self.title(t))
-                .color(t.color.ink(&theme))
-                .text_overflow(TextOverflow::Ellipsis),
-        ));
-        for (i, label) in ["A", "B"].into_iter().enumerate() {
-            controls = controls
-                .child(
-                    cursor_button(label, ink(i * 2, &theme), s.active == i)
-                        .on_key_down(cx.on(move |board, e: &KeyInput| {
-                            if let Some(s) = &mut board.selection
-                                && matches!(
-                                    e.event.key,
-                                    KeyboardKey::ArrowLeft | KeyboardKey::ArrowRight
-                                )
-                            {
-                                s.active = i;
-                                s.step(e.event.key == KeyboardKey::ArrowRight);
-                                e.prevent_default();
-                            }
-                        }))
-                        .on_click(cx.on(move |board, _| {
-                            if let Some(s) = &mut board.selection {
-                                s.active = i;
-                            }
-                        })),
-                )
-                .child(mono(format!("{} µs", s.at[i])).flex_shrink(0.));
-        }
-        controls = controls
-            .child(
-                quiet("Frequency…")
-                    .accessibility_label("Frequency and spectrum between A and B")
-                    .key("analyze-range")
-                    .height(24.)
-                    .flex_shrink(0.)
-                    .on_click(cx.on(|board, _| board.analyze(None))),
-            )
-            .child(
-                quiet("More…")
-                    .key("measure-more")
-                    .height(24.)
-                    .flex_shrink(0.)
-                    .on_click(cx.on(|board, _| {
-                        if let Some(s) = &mut board.selection {
-                            s.more = true;
-                        }
-                    })),
-            );
-        let mut metrics = line()
-            .height(27.)
-            .gap(7.)
-            .fill_width()
-            .scroll_x()
-            .child(mono(format!("Δt {dt} µs   Δy {}", stats.delta())).flex_shrink(0.));
-        for (metric, m, key) in [
-            (Metric::Min, Marker::Min, "minimum"),
-            (Metric::Max, Marker::Max, "maximum"),
-        ] {
-            metrics = metrics.child(
-                marker_button(
-                    cx,
-                    m,
-                    format!("{} {}", metric.label(), stats.read(metric)),
-                    key,
-                    s.marker == Some(m),
-                )
-                .flex_shrink(0.),
-            );
-        }
-        metrics = metrics.child(mono(format!("Mean {}", stats.read(Metric::Mean))).flex_shrink(0.));
-        let status = match s.marker {
-            Some(Marker::Min) => format!("Min   {}", reading(stats.min.as_ref())),
-            Some(Marker::Max) => format!("Max   {}", reading(stats.max.as_ref())),
-            Some(Marker::Middle) => format!("Midpoint   {}", reading(stats.middle.as_ref())),
-            Some(Marker::Midrange) => format!("Midrange   {}", stats.read(Metric::Midrange)),
-            None => format!(
-                "A   {}     B   {}",
-                reading(stats.ends[0].as_ref()),
-                reading(stats.ends[1].as_ref())
-            ),
-        };
-        column()
-            .fill_width()
+        ui.column()
             .padding_x(16.)
             .padding_y(4.)
-            .background(C::Surface)
-            .flex_shrink(0.)
+            .background(C::SURFACE)
             .key("measure-strip")
-            .child(controls.scroll_x())
-            .child(metrics)
-            .child(
-                line()
-                    .height(20.)
-                    .fill_width()
-                    .scroll_x()
-                    .child(
-                        small(stats.coverage())
-                            .flex_shrink(0.)
-                            .color(if stats.partial {
-                                C::Warning
-                            } else {
-                                C::TextMuted
-                            }),
-                    )
-                    .child(small(status).flex_shrink(0.)),
-            )
-    }
+            .show(|ui| {
+                horizontal(ui, 24., |ui| {
+                    small(ui, self.title(t))
+                        .color(t.color.ink(&theme))
+                        .fill_width();
+                    for (i, label) in ["A", "B"].into_iter().enumerate() {
+                        cursor_button(ui, label, ink(i * 2, &theme), s.active == i)
+                            .on_key(move |host, e, cx| {
+                                if let Some(s) = host.board().and_then(|b| b.selection.as_mut())
+                                    && matches!(e.key, Key::Left | Key::Right)
+                                {
+                                    s.active = i;
+                                    s.step(e.key == Key::Right);
+                                    cx.prevent_default();
+                                    cx.notify();
+                                }
+                            })
+                            .on_click(on(move |b| {
+                                if let Some(s) = &mut b.selection {
+                                    s.active = i;
+                                }
+                            }));
+                        mono(ui, format!("{} µs", s.at[i]));
+                    }
+                    quiet(ui, "Frequency…")
+                        .accessibility_label("Frequency and spectrum between A and B")
+                        .key("analyze-range")
+                        .height(24.)
+                        .on_click(on(|b| b.analyze(None)));
+                    quiet(ui, "More…")
+                        .key("measure-more")
+                        .height(24.)
+                        .on_click(on(|b| {
+                            if let Some(s) = &mut b.selection {
+                                s.more = true;
+                            }
+                        }));
+                });
+                horizontal(ui, 27., |ui| {
+                    mono(ui, format!("Δt {dt} µs   Δy {}", stats.delta()));
+                    for (metric, m, key) in [
+                        (Metric::Min, Marker::Min, "minimum"),
+                        (Metric::Max, Marker::Max, "maximum"),
+                    ] {
+                        marker_button(
+                            ui,
+                            m,
+                            format!("{} {}", metric.label(), stats.read(metric)),
+                            key,
+                            s.marker == Some(m),
+                        );
+                    }
+                    mono(ui, format!("Mean {}", stats.read(Metric::Mean)));
+                });
+                let status = match s.marker {
+                    Some(Marker::Min) => format!("Min   {}", reading(stats.min.as_ref())),
+                    Some(Marker::Max) => format!("Max   {}", reading(stats.max.as_ref())),
+                    Some(Marker::Middle) => {
+                        format!("Midpoint   {}", reading(stats.middle.as_ref()))
+                    }
+                    Some(Marker::Midrange) => {
+                        format!("Midrange   {}", stats.read(Metric::Midrange))
+                    }
+                    None => format!(
+                        "A   {}     B   {}",
+                        reading(stats.ends[0].as_ref()),
+                        reading(stats.ends[1].as_ref())
+                    ),
+                };
 
-    pub(super) fn details<V: Host>(&self, s: &Selection, cx: &Ui<'_, '_, V>) -> Overlay {
-        let theme = cx.theme();
+                horizontal(ui, 20., |ui| {
+                    small(ui, stats.coverage()).color(if stats.partial {
+                        C::WARNING
+                    } else {
+                        C::TEXT_MUTED
+                    });
+                    small(ui, status);
+                });
+            });
+    }
+    pub(super) fn details<V: Host>(&self, s: &Selection, ui: &mut Ui<'_, V>) {
+        let theme = ui.theme();
         fn close(board: &mut Board) {
             if let Some(s) = &mut board.selection {
                 s.more = false;
@@ -398,185 +354,164 @@ impl Board {
         } else {
             format!("{} Hz", decimal(1e6 / a.abs_diff(b) as f64))
         };
-        let mut content = column().gap(8.).fill_width().padding(10.).child(
-            line()
-                .fill_width()
-                .child(heading("Measurements").font_size(16.))
-                .child(spacer())
-                .child(small(format!("Cursor reciprocal   {reciprocal}")))
-                .child(
-                    quiet("Close")
-                        .key("close-measures")
-                        .on_click(cx.on(|board, _| close(board))),
-                ),
-        );
-        let stats = s.stats(s.focus.signal).unwrap_or_default();
-        content = content.child(
-            line()
-                .fill_width()
-                .child(marker_button(
-                    cx,
-                    Marker::Middle,
-                    format!("Midpoint   {}", reading(stats.middle.as_ref())),
-                    "midpoint",
-                    s.marker == Some(Marker::Middle),
-                ))
-                .child(marker_button(
-                    cx,
-                    Marker::Midrange,
-                    format!("Midrange   {}", stats.read(Metric::Midrange)),
-                    "midrange",
-                    s.marker == Some(Marker::Midrange),
-                )),
-        );
-        let mut table = column().gap(6.).fill_width().max_height(320.).scroll_y();
-        for c in self.shown().filter(|c| c.clock == s.focus.clock) {
-            for t in self.traces(c) {
-                let (id, signal) = (c.id, t.signal);
-                let Some(summary) = s.stats(signal) else {
-                    continue;
-                };
-                let mut metrics = line().gap(3.).height(52.).fill_width().scroll_x();
-                for metric in Metric::ALL {
-                    let pinned = t.pins.contains(&metric);
-                    let value = summary.read(metric);
-                    let label = metric.label();
-                    let cell = row_button(
-                        45.,
-                        column()
-                            .fill_width()
-                            .gap(3.)
-                            .child(small(label).color(if pinned { C::Focus } else { C::TextMuted }))
-                            .child(mono(&value).color(C::Text)),
-                    )
-                    .key(format!("pin-{}-{signal}-{metric:?}", id.0))
-                    .accessibility_label(format!(
-                        "{} {label} {value}",
-                        if pinned { "Unpin" } else { "Pin" }
-                    ))
-                    .background(if pinned { C::RowSelected } else { C::Surface })
-                    .radius(4.)
-                    .padding_x(6.)
-                    .min_width(93.)
-                    .flex_grow(1.)
-                    .flex_shrink(0.)
-                    // Pinning keeps the table open to pin another metric.
-                    .on_click(cx.on(move |board, _| {
-                        let _ = board.edit(Edit::Pin(id, signal, metric));
-                    }));
-                    let extreme = match metric {
-                        Metric::Min => summary.min,
-                        Metric::Max => summary.max,
-                        _ => None,
-                    };
-                    metrics = metrics.child(match extreme {
-                        Some(sample) => rxui::tooltip(
-                            cx.cx,
-                            cell,
-                            format!("{} @ {} µs", sample.value, sample.time_us),
-                        ),
-                        None => cell,
-                    });
-                }
-                table = table.child(
-                    column()
-                        .fill_width()
-                        .flex_shrink(0.)
-                        .border_top(1.)
-                        .border_color(C::Border)
-                        .padding_y(4.)
-                        .child(
-                            line()
-                                .height(22.)
-                                .fill_width()
-                                .child(
-                                    heading(self.title(t))
-                                        .color(t.color.ink(&theme))
-                                        .max_width(360.)
-                                        .text_overflow(TextOverflow::Ellipsis),
-                                )
-                                .child(
-                                    small(c.name())
-                                        .max_width(200.)
-                                        .text_overflow(TextOverflow::Ellipsis),
-                                )
-                                .child(spacer())
-                                .child(small(summary.coverage())),
-                        )
-                        .child(metrics)
-                        .child(
-                            mono(format!(
-                                "A   {}     B   {}     Δy   {}",
-                                reading(summary.ends[0].as_ref()),
-                                reading(summary.ends[1].as_ref()),
-                                summary.delta()
-                            ))
-                            .color(C::TextMuted)
-                            .selectable(true),
-                        ),
-                );
-            }
-        }
-        let point = stats.ends[s.active];
-        let level = s.reference();
-        let annotations = line()
-            .fill_width()
-            .child(grow(
-                text_input(s.name.clone())
-                    .accessibility_label("Marker name")
-                    .key("marker-name")
-                    .placeholder("Marker name")
-                    .on_change(cx.on(|board, e: &TextChangeEvent| {
-                        if let Some(s) = &mut board.selection {
-                            s.name = e.value.clone();
-                        }
-                    }))
-                    .into_element(),
-            ))
-            .child(
-                quiet(if s.active == 0 { "Mark A" } else { "Mark B" })
-                    .key("mark-point")
-                    .disabled(point.is_none() || s.notes.len() >= 8)
-                    .on_click(cx.on(move |board, _| {
-                        if let (Some(s), Some(p)) = (&mut board.selection, &point) {
-                            s.annotate(Annotation::Point(*p));
-                        }
-                    })),
-            )
-            .child(grow(
-                text_input(s.level.clone())
-                    .accessibility_label("Reference value")
-                    .key("reference-value")
-                    .placeholder("Reference value")
-                    .on_change(cx.on(|board, e: &TextChangeEvent| {
-                        if let Some(s) = &mut board.selection {
-                            s.level = e.value.clone();
-                        }
-                    }))
-                    .into_element(),
-            ))
-            .child(
-                quiet("Add line")
-                    .key("add-reference")
-                    .disabled(level.is_none() || s.notes.len() >= 8)
-                    .on_click(cx.on(move |board, _| {
-                        if let (Some(s), Some(v)) = (&mut board.selection, &level) {
-                            s.annotate(Annotation::Reference(*v));
-                        }
-                    })),
-            );
-        modal(
-            content
-                .child(table)
-                .child(small("Select a metric to pin it below its chart."))
-                .child(annotations),
-        )
-        .width(840.)
-        .accessibility_label("Measurements")
-        .key("measurements")
-        .on_dismiss(cx.on(|board, _| close(board)))
-    }
 
+        ui.column()
+            .raised()
+            .key("measurements")
+            .accessibility_label("Measurements")
+            .width(840.)
+            .gap(8.)
+            .padding(10.)
+            .show(|ui| {
+                line(ui).show(|ui| {
+                    heading(ui, "Measurements").font_size(16.);
+                    ui.spacer();
+                    small(ui, format!("Cursor reciprocal   {reciprocal}"));
+                    quiet(ui, "Close").key("close-measures").on_click(on(close));
+                });
+                let stats = s.stats(s.focus.signal).unwrap_or_default();
+                line(ui).show(|ui| {
+                    marker_button(
+                        ui,
+                        Marker::Middle,
+                        format!("Midpoint   {}", reading(stats.middle.as_ref())),
+                        "midpoint",
+                        s.marker == Some(Marker::Middle),
+                    );
+                    marker_button(
+                        ui,
+                        Marker::Midrange,
+                        format!("Midrange   {}", stats.read(Metric::Midrange)),
+                        "midrange",
+                        s.marker == Some(Marker::Midrange),
+                    );
+                });
+                ui.scroll().max_height(320.).show(|ui| {
+                    for c in self.shown().filter(|c| c.clock == s.focus.clock) {
+                        for t in self.traces(c) {
+                            let (id, signal) = (c.id, t.signal);
+                            let Some(summary) = s.stats(signal) else {
+                                continue;
+                            };
+
+                            ui.column()
+                                .border_top(1.)
+                                .border_color(C::BORDER)
+                                .padding_y(4.)
+                                .show(|ui| {
+                                    line(ui).height(22.).show(|ui| {
+                                        heading(ui, self.title(t))
+                                            .color(t.color.ink(&theme))
+                                            .max_width(360.);
+                                        small(ui, c.name()).max_width(200.);
+                                        ui.spacer();
+                                        small(ui, summary.coverage());
+                                    });
+                                    horizontal(ui, 52., |ui| {
+                                        for metric in Metric::ALL {
+                                            let pinned = t.pins.contains(&metric);
+                                            let value = summary.read(metric);
+                                            let label = metric.label();
+                                            let cell = row_button(ui, 45.)
+                                                .key(format!("pin-{}-{signal}-{metric:?}", id.0))
+                                                .accessibility_label(format!(
+                                                    "{} {label} {value}",
+                                                    if pinned { "Unpin" } else { "Pin" }
+                                                ))
+                                                .background(if pinned {
+                                                    C::ROW_SELECTED
+                                                } else {
+                                                    C::SURFACE
+                                                })
+                                                .radius(4.)
+                                                .padding_x(6.)
+                                                .min_width(93.)
+                                                .on_click(edit(Edit::Pin(id, signal, metric)));
+                                            let extreme = match metric {
+                                                Metric::Min => summary.min,
+                                                Metric::Max => summary.max,
+                                                _ => None,
+                                            };
+                                            let cell = if let Some(p) = extreme {
+                                                cell.tooltip(format!(
+                                                    "{} @ {} µs",
+                                                    p.value, p.time_us
+                                                ))
+                                            } else {
+                                                cell
+                                            };
+                                            cell.gap(3.).show(|ui| {
+                                                small(ui, label).color(if pinned {
+                                                    C::FOCUS
+                                                } else {
+                                                    C::TEXT_MUTED
+                                                });
+                                                mono(ui, value).color(C::TEXT);
+                                            });
+                                        }
+                                    });
+                                    mono(
+                                        ui,
+                                        format!(
+                                            "A   {}     B   {}     Δy   {}",
+                                            reading(summary.ends[0].as_ref()),
+                                            reading(summary.ends[1].as_ref()),
+                                            summary.delta()
+                                        ),
+                                    )
+                                    .color(C::TEXT_MUTED)
+                                    .selectable();
+                                });
+                        }
+                    }
+                });
+                small(ui, "Select a metric to pin it below its chart.");
+                let point = stats.ends[s.active];
+                let level = s.reference();
+                line(ui).show(|ui| {
+                    input(
+                        ui,
+                        "marker-name",
+                        "Marker name",
+                        "Marker name",
+                        &s.name,
+                        |b, t| {
+                            if let Some(s) = &mut b.selection {
+                                s.name = t;
+                            }
+                        },
+                    );
+                    quiet(ui, if s.active == 0 { "Mark A" } else { "Mark B" })
+                        .key("mark-point")
+                        .disabled(point.is_none() || s.notes.len() >= 8)
+                        .on_click(on(move |b| {
+                            if let (Some(s), Some(p)) = (&mut b.selection, point) {
+                                s.annotate(Annotation::Point(p));
+                            }
+                        }));
+                    input(
+                        ui,
+                        "reference-value",
+                        "Reference value",
+                        "Reference value",
+                        &s.level,
+                        |b, t| {
+                            if let Some(s) = &mut b.selection {
+                                s.level = t;
+                            }
+                        },
+                    );
+                    quiet(ui, "Add line")
+                        .key("add-reference")
+                        .disabled(level.is_none() || s.notes.len() >= 8)
+                        .on_click(on(move |b| {
+                            if let (Some(s), Some(v)) = (&mut b.selection, level) {
+                                s.annotate(Annotation::Reference(v));
+                            }
+                        }));
+                });
+            });
+    }
     /// The window of an interval, for the analysis of what it holds.
     pub(super) fn interval(s: &Selection) -> Window {
         let [a, b] = s.at;

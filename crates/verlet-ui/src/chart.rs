@@ -55,7 +55,7 @@ pub fn footer<V: 'static>(
     ui: &mut Ui<'_, V>,
     pins: bool,
     compact: bool,
-    time: Option<u64>,
+    time: rxui::Derived<Option<u64>>,
     items: impl FnOnce(&mut Ui<'_, V>),
 ) {
     if !pins && compact {
@@ -67,7 +67,7 @@ pub fn footer<V: 'static>(
         .border_color(C::DIVIDER)
         .show(|ui| {
             if pins {
-                ui.icon(crate::style::PIN.clone())
+                ui.icon(*crate::style::PIN)
                     .width(14.)
                     .height(14.)
                     .color(C::TEXT_MUTED);
@@ -79,8 +79,12 @@ pub fn footer<V: 'static>(
             } else {
                 ui.spacer();
             }
-            if !compact && let Some(us) = time {
-                mono(ui, format!("{us} µs"));
+            if !compact {
+                ui.part(move |_, ui| {
+                    if let Some(us) = time.get() {
+                        mono(ui, format!("{us} µs"));
+                    }
+                });
             }
         });
 }
@@ -106,10 +110,102 @@ pub struct Readout {
     pub time: u64,
     pub rows: Vec<Reading>,
 }
-/// Keep readout updates local to the overlay.
-fn readout<V: 'static>(ui: &mut Ui<'_, V>, key: usize, hover: Option<Readout>) {
-    let state = ui.keep(("readout", key), Value::default);
-    state.set(hover);
+
+/// The crosshair and the floating readings follow the same clock.
+pub struct Hover {
+    pub x: rxui::Derived<Option<f64>>,
+    pub panel: rxui::Derived<Option<Readout>>,
+}
+impl From<Option<Readout>> for Hover {
+    fn from(panel: Option<Readout>) -> Self {
+        let panel = rxui::derive(move || panel.clone());
+        Self {
+            x: panel.derive(|p| p.as_ref().map(|r| r.x)),
+            panel,
+        }
+    }
+}
+pub type Pointer = Value<Option<(verlet_core::ClockSource, f64)>>;
+#[derive(Clone)]
+pub struct ReadingSource {
+    pub name: String,
+    pub ink: Color,
+    pub descriptor: verlet_core::Descriptor,
+    pub data: crate::history::History,
+}
+impl Hover {
+    pub fn linked(
+        pointer: &Pointer,
+        clock: verlet_core::ClockSource,
+        window: Window,
+        traces: Vec<ReadingSource>,
+        floating: bool,
+    ) -> Self {
+        let x = pointer.derive(move |p| p.filter(|(c, _)| *c == clock).map(|(_, x)| x));
+        let panel = x.derive(move |x| {
+            let x = x.filter(|_| floating)?;
+            let time = window.at(x);
+            let rows = traces
+                .iter()
+                .filter_map(|t| {
+                    let sample = crate::plot::nearest(t.data.events(), time)?.sample()?;
+                    Some(Reading {
+                        name: t.name.clone(),
+                        ink: t.ink,
+                        value: value(sample.value, &t.descriptor),
+                    })
+                })
+                .collect();
+            Some(Readout { x, time, rows })
+        });
+        Self { x, panel }
+    }
+}
+impl ReadingSource {
+    pub fn note<V: 'static>(
+        &self,
+        ui: &mut Ui<'_, V>,
+        hover: &rxui::Derived<Option<f64>>,
+        window: Window,
+        floating: bool,
+        fallback: Option<u64>,
+        playhead: Option<u64>,
+    ) {
+        let t = self.clone();
+        let hover = hover.clone();
+        ui.part(move |_, ui| {
+            let x = hover.get();
+            let event = match x.map(|x| window.at(x)).or(fallback) {
+                Some(at) => crate::plot::nearest(t.data.events(), at),
+                None => playhead
+                    .and_then(|us| crate::plot::held(crate::plot::visible(&t.data, window), us)),
+            };
+            use crate::history::Event;
+            match event {
+                Some(Event::Sample(s)) => {
+                    if !floating || x.is_none() {
+                        mono(ui, value(s.value, &t.descriptor))
+                            .color(t.ink)
+                            .max_width(140.);
+                    }
+                }
+                Some(Event::Gap { count, .. }) => {
+                    small(ui, format!("Gap ×{count}")).color(C::WARNING);
+                }
+                Some(Event::WarmingUp { .. }) => {
+                    small(ui, "Warming up");
+                }
+                Some(Event::Invalid { .. }) => {
+                    small(ui, "Invalid").color(C::WARNING);
+                }
+                None => {
+                    small(ui, "—");
+                }
+            }
+        });
+    }
+}
+fn readout<V: 'static>(ui: &mut Ui<'_, V>, state: rxui::Derived<Option<Readout>>) {
     ui.part(move |_, ui| {
         if let Some(reading) = state.get() {
             let left = reading.x < 0.5;
@@ -153,16 +249,18 @@ pub fn body<V: 'static>(
     plot: Plot,
     active: [bool; 2],
     endpoints: bool,
-    hover: Option<Readout>,
-    graph: impl FnOnce(rxui::Element<'_, Ui<'_, V>, rxui::kinds::Group>),
+    hover: impl Into<Hover>,
+    graph: impl FnOnce(rxui::Element<'_, Ui<'_, V>, rxui::kinds::Block>),
 ) {
+    let hover = hover.into();
     let (left, right) = (plot.left, plot.right);
     let values = endpoints.then(|| plot.endpoints().collect::<Vec<_>>());
     line(ui).fill().show(|ui| {
         labels(ui, active[0], left, Align::End);
-        ui.stack().fill().clip().show(|ui| {
-            graph(plot.show(ui, chart).focusable(true));
-            readout(ui, chart, hover);
+        ui.stack().key(("plot", chart)).fill().clip().show(|ui| {
+            plot.show_following(ui, hover.x);
+            graph(ui.block().fill().focusable(true));
+            readout(ui, hover.panel);
         });
         if let Some(values) = values {
             ui.sized(move |_, [_, height], ui| {

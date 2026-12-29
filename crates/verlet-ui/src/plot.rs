@@ -4,7 +4,7 @@ use crate::{
     history::{Event, Events, History, Sample, Scalar},
 };
 pub use rxui::Color;
-use rxui::{Canvas, Entity, Stroke, Ui, Value, View, theme};
+use rxui::{Canvas, Stroke, Ui, theme};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -303,49 +303,9 @@ impl Plot {
     }
 }
 
-/// Stable across rebuilds of the surrounding toolbar. Only the last layer
-/// depends on the pointer. Values compare the immutable history snapshots.
-struct Layers {
-    data: Value<Plot>,
-    cursor: Value<Option<f64>>,
-    guides: Value<Option<Guides>>,
-    crossings: Value<Option<Crossings>>,
-}
-impl View for Layers {
-    fn build(&self, ui: &mut Ui<'_, Self>) {
-        ui.canvas_layers()
-            .fill()
-            .layer(|s, c| {
-                s.guides.with(|g| {
-                    if let Some(g) = g {
-                        s.data.with(|p| {
-                            let window = p.paths.window;
-                            let [w, h] = c.size();
-                            let [a, b] =
-                                g.at.map(|t| window.x(t.clamp(window.start, window.at(1.))) * w);
-                            let alpha = if c.theme().is_dark() { 0.035 } else { 0.085 };
-                            if a != b {
-                                c.fill_rect(
-                                    [a.min(b), 0., (a - b).abs(), h],
-                                    0.,
-                                    theme::TEXT.with_alpha(alpha),
-                                );
-                            }
-                        })
-                    }
-                })
-            })
-            .layer(|s, c| s.data.with(|p| p.grid(c)))
-            .layer(|s, c| s.data.with(|p| p.traces(c)))
-            .layer(|s, c| {
-                s.data.with(|p| {
-                    s.guides.with(|g| {
-                        s.crossings
-                            .with(|m| p.overlay(c, g.as_ref(), m.as_ref(), s.cursor.get()))
-                    })
-                })
-            });
-    }
+#[cfg(test)]
+thread_local! {
+pub(crate) static TRACE_DRAWS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
 }
 fn grid(c: &mut Canvas<'_>, ink: Color) {
     let [w, h] = c.size();
@@ -356,29 +316,54 @@ fn grid(c: &mut Canvas<'_>, ink: Color) {
     }
 }
 impl Plot {
+    /// The layers share immutable samples, but only the overlay reads the cursor.
     pub fn show<'a, 'u, V: 'static>(
-        mut self,
+        self,
         ui: &'a mut Ui<'u, V>,
         key: impl std::hash::Hash,
-    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Group> {
-        let cursor = self.cursor.take();
-        let guides = self.guides.take();
-        let crossings = self.crossings.take();
-        let layers = ui.keep(key, || {
-            Entity::new(Layers {
-                data: Value::new(self.clone()),
-                cursor: Value::new(None),
-                guides: Value::new(None),
-                crossings: Value::new(None),
+    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::CanvasLayers> {
+        self.show_following(ui, rxui::derive(|| None)).key(key)
+    }
+    pub fn show_following<'a, 'u, V: 'static>(
+        self,
+        ui: &'a mut Ui<'u, V>,
+        hover: rxui::Derived<Option<f64>>,
+    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::CanvasLayers> {
+        let plot = std::rc::Rc::new(self);
+        let fill = plot.clone();
+        let grid = plot.clone();
+        let traces = plot.clone();
+        ui.canvas_layers()
+            .fill()
+            .layer(move |_, c| {
+                if let Some(g) = &fill.guides {
+                    fill.range(c, g);
+                }
             })
-        });
-        layers.read(|s| {
-            s.data.set(self);
-            s.cursor.set(cursor);
-            s.guides.set(guides);
-            s.crossings.set(crossings);
-        });
-        ui.view(&layers).fill().clip()
+            .layer(move |_, c| grid.grid(c))
+            .layer(move |_, c| traces.traces(c))
+            .layer(move |_, c| {
+                plot.overlay(
+                    c,
+                    plot.guides.as_ref(),
+                    plot.crossings.as_ref(),
+                    hover.get().or(plot.cursor),
+                )
+            })
+    }
+    fn range(&self, c: &mut Canvas<'_>, g: &Guides) {
+        let window = self.paths.window;
+        let [w, h] = c.size();
+        let [a, b] =
+            g.at.map(|t| window.x(t.clamp(window.start, window.at(1.))) * w);
+        let alpha = if c.theme().is_dark() { 0.035 } else { 0.085 };
+        if a != b {
+            c.fill_rect(
+                [a.min(b), 0., (a - b).abs(), h],
+                0.,
+                theme::TEXT.with_alpha(alpha),
+            );
+        }
     }
     fn grid(&self, c: &mut Canvas<'_>) {
         if let Some(ink) = self.paths.grid {
@@ -397,6 +382,8 @@ impl Plot {
     }
     fn traces(&self, c: &mut Canvas<'_>) {
         let [w, h] = c.size();
+        #[cfg(test)]
+        TRACE_DRAWS.set(TRACE_DRAWS.get() + 1);
         let pixels = w * c.scale_factor();
         let width = if self.paths.grid.is_some() { 1.8 } else { 1.2 };
         let window = self.paths.window;
@@ -567,30 +554,47 @@ pub struct SpectrumPlot {
     pub power: Arc<[f64]>,
     pub peak: usize,
     pub last: usize,
-    pub cursor: usize,
     pub ink: Color,
     pub grid: Color,
     pub marker: Color,
 }
 
 impl SpectrumPlot {
-    pub fn draw(&self, c: &mut Canvas<'_>) {
+    pub fn show<'a, 'u, V: 'static>(
+        self,
+        ui: &'a mut Ui<'u, V>,
+        cursor: rxui::Derived<usize>,
+    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::CanvasLayers> {
+        let color = self.grid;
+        let trace = self.clone();
+        ui.canvas_layers()
+            .fill()
+            .layer(move |_, c| grid(c, color))
+            .layer(move |_, c| trace.trace(c))
+            .layer(move |_, c| self.marker(c, cursor.get()))
+    }
+
+    fn point(&self, i: usize) -> Point {
+        let relative = self.power[i] / self.power[self.peak];
+        Point {
+            x: i as f32 / self.last as f32,
+            y: (relative.log10() / -8.).clamp(0., 1.) as f32,
+        }
+    }
+
+    fn trace(&self, c: &mut Canvas<'_>) {
         let [w, h] = c.size();
-        grid(c, self.grid);
-        let top = self.power[self.peak];
-        let points: Vec<_> = self.power[..=self.last]
-            .iter()
-            .enumerate()
-            .map(|(i, p)| Point {
-                x: i as f32 / self.last as f32,
-                y: ((p / top).log10() / -8.).clamp(0., 1.) as f32,
-            })
-            .collect();
+        let points: Vec<_> = (0..=self.last).map(|i| self.point(i)).collect();
         let position = |p: Point| [p.x * w, p.y * h];
         let mut path = Vec::new();
         reduce(&points, w, |p| path.push(position(p)));
         c.polyline(&path, Stroke::new(1.6, self.ink).preserve_points());
-        let [x, y] = position(points[self.cursor]);
+    }
+
+    fn marker(&self, c: &mut Canvas<'_>, cursor: usize) {
+        let [w, h] = c.size();
+        let point = self.point(cursor.min(self.last));
+        let [x, y] = [point.x * w, point.y * h];
         c.line([x, 0.], [x, h], Stroke::new(1., self.marker));
         c.fill_circle([x, y], 4., self.marker);
     }

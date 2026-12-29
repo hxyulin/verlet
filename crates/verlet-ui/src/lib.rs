@@ -31,3 +31,14 @@ pub enum Side {
     Left,
     Right,
 }
+
+#[cfg(test)]
+mod test_ui {
+    use rxui::{Entity, View, render::engine::Engine};
+    pub type TestUi<V> = rxui::TestUi<V, Engine>;
+    pub fn rendered<V: View>(view: V, size: [f32; 2]) -> TestUi<V> {
+        let mut engine = Engine::new();
+        engine.load_system_fonts();
+        TestUi::with_engine(&Entity::new(view), size, engine)
+    }
+}

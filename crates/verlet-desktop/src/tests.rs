@@ -71,8 +71,17 @@ pub(crate) fn panel(ui: &mut TestUi<Desk>, panel: crate::docking::Panel) {
 pub(crate) fn finish(ui: &mut TestUi<Desk>) {
     ui.finish_tasks();
 }
+pub(crate) fn rendered(desk: Desk, size: [f32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
+    let mut engine = rxui::render::engine::Engine::new();
+    engine.load_system_fonts();
+    TestUi::with_engine(&rxui::Entity::new(desk), size, engine)
+}
 /// Capture RGBA pixels at one physical pixel per logical pixel.
-pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
+pub(crate) fn frame(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    name: &str,
+    size: [u32; 2],
+) {
     let picture = ui.picture(1.);
     assert_eq!(picture.size, size);
     let pixels = picture.pixels;

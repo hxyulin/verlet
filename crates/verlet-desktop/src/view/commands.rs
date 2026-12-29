@@ -54,19 +54,38 @@ impl Commands {
                 menu.item(MenuItem::command(self.get(*a)))
             })
         };
-        let mut panels = Panel::EACH.map(Show).to_vec();
-        panels.push(Reset);
-        MenuBar::new()
-            .app_item(MenuItem::command(self.get(Settings)))
-            .menu(menu("File", &[Home, Open, Connect, Save, Close]))
-            .menu(
-                Menu::edit()
-                    .separator()
-                    .item(MenuItem::command(self.get(Find))),
-            )
-            .menu(menu("View", &panels))
-            .menu(Menu::window())
-            .menu(menu("Help", &[Guide, Docs, Updates]))
+        let file = menu("File", &[Home, Open, Connect])
+            .separator()
+            .item(MenuItem::command(self.get(Save)))
+            .item(MenuItem::command(self.get(Close)));
+        let edit = Menu::edit()
+            .separator()
+            .item(MenuItem::command(self.get(Find)));
+        let view = menu(
+            "View",
+            &[
+                Show(Panel::Browser),
+                Show(Panel::Analysis),
+                Show(Panel::Watches),
+                Show(Panel::Table),
+                Show(Panel::Tuning),
+                Show(Panel::Console),
+                Show(Panel::Can),
+            ],
+        )
+        .separator()
+        .item(MenuItem::command(self.get(Reset)));
+        let help = menu("Help", &[Guide, Docs]);
+        let bar = MenuBar::new();
+        #[cfg(target_os = "macos")]
+        let bar = bar
+            .app_item(MenuItem::command(self.get(Updates)))
+            .app_item(MenuItem::command(self.get(Settings)));
+        #[cfg(windows)]
+        let edit = edit.separator().item(MenuItem::command(self.get(Settings)));
+        #[cfg(windows)]
+        let help = help.separator().item(MenuItem::command(self.get(Updates)));
+        bar.menu(file).menu(edit).menu(view).menu(help)
     }
 }
 impl Desk {

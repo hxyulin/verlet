@@ -118,6 +118,14 @@ impl Panels {
         }
     }
 
+    pub(super) fn layout(&self) -> DockLayout {
+        let mut layout = DockLayout::from(self.tree().clone());
+        if self.collapsed && !self.compact {
+            layout.closed.push(Panel::Browser.key());
+        }
+        layout
+    }
+
     pub fn displayed(&self) -> DockNode {
         let mut tree = self.tree().clone();
         if self.collapsed && !self.compact {

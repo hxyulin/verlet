@@ -35,6 +35,7 @@ verlet-device.workspace = true
 web-time.workspace = true
 
 [dev-dependencies]
+rxui = { workspace = true, features = ["accessibility"] }
 pollster = "1.0"
 prost.workspace = true
 

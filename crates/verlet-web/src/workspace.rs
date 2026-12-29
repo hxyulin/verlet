@@ -112,6 +112,7 @@ impl Transport {
 
 /// One open recording with its own layout, charts and playhead.
 struct Session {
+    id: usize,
     name: String,
     /// The bundled example that this tab shows, to open it only once.
     example: Option<&'static str>,
@@ -122,9 +123,11 @@ struct Session {
     tasks: tasks::Panel,
     panels: Panels,
     transport: Transport,
+    position: Value<u64>,
 }
 
 pub struct Workspace {
+    next: usize,
     sessions: Vec<Session>,
     active: usize,
     /// The file that the page is reading.
@@ -147,6 +150,7 @@ impl Workspace {
     pub fn new(now: impl Fn() -> f64 + 'static, ask: impl Fn(Request) + 'static) -> Self {
         Self {
             sessions: Vec::new(),
+            next: 0,
             active: 0,
             opening: None,
             error: None,
@@ -231,6 +235,9 @@ impl Workspace {
         };
         let signals = !replay.tracks.tracks.is_empty();
         let board = signals.then(|| Board::open(replay.tracks.clone()));
+        if let Some(b) = &board {
+            b.seek(at);
+        }
         let mut timeline = tasks::Panel::default();
         if let Some(lanes) = replay.lanes() {
             timeline.open(lanes.clone());
@@ -239,7 +246,9 @@ impl Workspace {
         let mut panels = Panels::new(signals, replay.has_tasks());
         panels.set_compact(self.compact());
         self.error = None;
+        self.next += 1;
         self.sessions.push(Session {
+            id: self.next,
             name,
             example,
             browser: Browser::new(&replay.tracks),
@@ -247,6 +256,7 @@ impl Workspace {
             board,
             tasks: timeline,
             panels,
+            position: Value::new(at.min(duration)),
             transport: Transport {
                 duration,
                 base: at.min(duration),
@@ -389,10 +399,10 @@ impl Workspace {
     }
 
     /// Show a recorded signal in the browser and its inspector.
-    fn inspect(&mut self, track: usize, cx: &mut rxui::Cx<'_, Self>) {
+    fn inspect(&mut self, track: usize) {
         if let Some(s) = self.session_mut() {
             s.panels.show(Panel::Browser);
-            s.browser.reveal(&s.replay.tracks, track, cx);
+            s.browser.reveal(&s.replay.tracks, track);
         }
     }
 }
@@ -449,23 +459,476 @@ fn diagnostic(replay: &Replay) -> Option<String> {
         })
 }
 
-// RXUI03-STUB E Workspace::build
-impl rxui::View for Workspace {
-    fn build(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.part(|w, ui| {
-            ui.column().fill().show(|ui| {
-                ui.label("Recording viewer · unavailable during migration");
-                for (i, s) in w.sessions.iter().enumerate() {
-                    ui.button(s.name.clone()).on_click(move |w, cx| {
-                        w.select(i);
+use rxui::{
+    Align, Entity, Icon, Justify, Key, Ui, Value, View,
+    controls::{DockPanel, DockState, dock, segmented, select, slider},
+    theme as C,
+};
+use std::{cell::RefCell, time::Duration};
+use verlet_ui::style::{compact_button, line, mono, panel, quiet, small};
+
+struct Slot(rxui::Content);
+impl View for Slot {
+    fn build(&self, ui: &mut Ui<'_, Self>) {
+        ui.insert(&self.0);
+    }
+}
+
+// This clock lives only while the active recording plays. Only the transport,
+// chart and task timeline subscribe to its ticks.
+struct Clock(Value<u64>, rxui::Task);
+impl Clock {
+    fn tick(&mut self, cx: &mut rxui::Cx<'_, Self>) {
+        self.0.update(|n| *n += 1);
+        self.1 = cx.after(Duration::from_millis(16), Self::tick);
+    }
+}
+
+impl View for Workspace {
+    fn build(&self, ui: &mut Ui<'_, Self>) {
+        panel(ui)
+            .background(C::BACKGROUND)
+            .key("replay")
+            .on_key(|w, e, cx| {
+                if !w.is_open() {
+                    return;
+                }
+                match e.key {
+                    Key::Char(' ') => w.toggle_play(),
+                    Key::Left => w.nudge(-0.01),
+                    Key::Right => w.nudge(0.01),
+                    Key::Home => w.seek(0),
+                    Key::End => w.seek(u64::MAX),
+                    _ => return,
+                }
+                cx.prevent_default();
+                cx.notify();
+            })
+            .show(|ui| {
+                // A key from any focused descendant stops here before reaching the background.
+                ui.column()
+                    .fill()
+                    .on_key(|_, _, cx| cx.stop_propagation())
+                    .show(|ui| {
+                        if !self.embedded {
+                            ui.part(Self::header);
+                        }
+                        ui.part(|w, ui| {
+                            let Some(s) = w.session() else {
+                                w.start(ui);
+                                return;
+                            };
+                            w.docked(ui, s);
+                            ui.part(|w, ui| {
+                                let Some(s) = w.session() else { return };
+                                let now = (w.now)();
+                                let pos = s.transport.position(now);
+                                let playing = s.transport.playing(now);
+                                if playing {
+                                    let clock = ui.keep(("playback", s.id), || {
+                                        Entity::new_with(|cx| {
+                                            Clock(
+                                                Value::new(0),
+                                                cx.after(Duration::from_millis(16), Clock::tick),
+                                            )
+                                        })
+                                    });
+                                    clock.read(|c| c.0.get());
+                                }
+                                s.position.set(pos);
+                                if let Some(b) = &s.board {
+                                    b.seek(pos);
+                                }
+                                w.transport(ui, s, pos, playing);
+                            });
+                            if w.size[1] >= STATUS_HEIGHT {
+                                w.status(ui, s);
+                            }
+                        });
+                    });
+            });
+    }
+}
+impl Workspace {
+    fn browser_toggle(&self, ui: &mut Ui<'_, Self>) {
+        if self.panels().is_some_and(|p| p.has(Panel::Browser)) {
+            ui.icon_button(Icon::PANEL_LEFT, "Toggle browser")
+                .key("toggle-browser")
+                .accessibility_label("Toggle browser")
+                .on_click(|w, cx| {
+                    w.change_panels(Panels::toggle_browser);
+                    cx.notify();
+                });
+        }
+    }
+    fn header(&self, ui: &mut Ui<'_, Self>) {
+        line(ui)
+            .fill_width()
+            .height(HEADER)
+            .gap(5.)
+            .padding_x(10.)
+            .background(C::SURFACE)
+            .border_bottom(1.)
+            .border_color(C::DIVIDER)
+            .key("header")
+            .show(|ui| {
+                quiet(ui, "Verlet")
+                    .key("home")
+                    .font_size(15.)
+                    .font_weight(700)
+                    .color(C::TEXT)
+                    .padding_x(4.)
+                    .accessibility_label("Verlet homepage")
+                    .on_click(|w, _| (w.ask)(Request::Home));
+                ui.label("/").color(C::BORDER).font_size(17.);
+                self.browser_toggle(ui);
+                ui.scroll()
+                    .axes(rxui::ScrollAxes::Horizontal)
+                    .fill_width()
+                    .fill_height()
+                    .key("session-tabs")
+                    .show(|ui| {
+                        line(ui).gap(2.).fill_height().show(|ui| {
+                            for (i, s) in self.sessions.iter().enumerate() {
+                                let active = i == self.active;
+                                let tab = quiet(ui, format!("▷  {}", s.name))
+                                    .key(format!("file-{i}"))
+                                    .max_width(220.)
+                                    .accessibility_label(format!("Recording {}", s.name))
+                                    .accessibility_checked(active)
+                                    .on_click(move |w, cx| {
+                                        w.select(i);
+                                        cx.notify();
+                                    });
+                                if active {
+                                    tab.background(C::ROW_SELECTED_INACTIVE).color(C::TEXT);
+                                }
+                                if active {
+                                    ui.icon_button(Icon::X, format!("Close {}", s.name))
+                                        .key("close")
+                                        .accessibility_label(format!("Close {}", s.name))
+                                        .on_click(move |w, cx| {
+                                            w.close(i);
+                                            cx.notify();
+                                        });
+                                }
+                            }
+                        });
+                    });
+                if let Some(name) = &self.opening {
+                    small(ui, format!("Opening {name}…"))
+                        .key("opening")
+                        .max_width(240.)
+                        .ellipsis(rxui::Ellipsis::End);
+                } else if let Some(error) = self.error.as_ref().filter(|_| self.is_open()) {
+                    small(ui, error.clone())
+                        .key("error")
+                        .color(C::DANGER)
+                        .max_width(self.size[0] * 0.4)
+                        .ellipsis(rxui::Ellipsis::End);
+                }
+                compact_button(ui, "Open MCAP")
+                    .key("open")
+                    .disabled(self.opening.is_some())
+                    .on_click(|w, _| (w.ask)(Request::Pick));
+            });
+    }
+    fn start(&self, ui: &mut Ui<'_, Self>) {
+        if self.embedded {
+            let (text, color) = match (&self.error, &self.opening) {
+                (Some(error), _) => (error.clone(), C::DANGER),
+                (None, Some(name)) => (format!("Opening {name}…"), C::TEXT_MUTED),
+                _ => (String::new(), C::TEXT_MUTED),
+            };
+            ui.column()
+                .fill()
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .padding(16.)
+                .key("waiting")
+                .show(|ui| {
+                    ui.label(text)
+                        .font_size(13.)
+                        .color(color)
+                        .text_align(Align::Center)
+                        .selectable();
+                });
+            return;
+        }
+        let busy = self.opening.is_some();
+        let scroll = ui.keep("start-scroll", rxui::ScrollHandle::new);
+        ui.scroll()
+            .fill()
+            .scroll_handle(&scroll)
+            .key("start")
+            .show(|ui| {
+                ui.column()
+                    .fill_width()
+                    .min_height(scroll.area_size()[1])
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .padding(16.)
+                    .show(|ui| {
+                        ui.column()
+                            .width(440.)
+                            .max_width((self.size[0] - 32.).max(0.))
+                            .gap(10.)
+                            .align(Align::Center)
+                            .show(|ui| {
+                                ui.label("Replay a recording")
+                                    .font_size(20.)
+                                    .font_weight(600);
+                                ui.column().align(Align::Center).gap(3.).show(|ui| {
+                                    for text in [
+                                        "Open a Verlet MCAP file or drop one on this window.",
+                                        "The file stays in this browser.",
+                                    ] {
+                                        ui.label(text)
+                                            .font_size(13.)
+                                            .color(C::TEXT_MUTED)
+                                            .text_align(Align::Center);
+                                    }
+                                });
+                                compact_button(ui, "Open MCAP")
+                                    .key("open-start")
+                                    .primary()
+                                    .width(108.)
+                                    .margin_y(6.)
+                                    .disabled(busy)
+                                    .on_click(|w, _| (w.ask)(Request::Pick));
+                                ui.wrap()
+                                    .gap(6.)
+                                    .align(Align::Center)
+                                    .justify(Justify::Center)
+                                    .show(|ui| {
+                                        small(ui, "Examples");
+                                        compact_button(ui, "PI gain step")
+                                            .key("example-signals")
+                                            .disabled(busy)
+                                            .on_click(|w, _| (w.ask)(Request::Example));
+                                        for (name, label) in [
+                                            ("tasks", "Task trace"),
+                                            ("mixed", "Tasks and signals"),
+                                        ] {
+                                            compact_button(ui, label)
+                                                .key(format!("example-{name}"))
+                                                .disabled(busy)
+                                                .on_click(move |w, cx| {
+                                                    w.example(name);
+                                                    cx.notify();
+                                                });
+                                        }
+                                    });
+                                if let Some(error) = &self.error {
+                                    ui.label(error.clone())
+                                        .key("error")
+                                        .font_size(13.)
+                                        .color(C::DANGER)
+                                        .text_align(Align::Center)
+                                        .selectable();
+                                }
+                            });
+                    });
+            });
+    }
+    fn docked(&self, ui: &mut Ui<'_, Self>, s: &Session) {
+        let id = s.id;
+        let layout = s.panels.layout();
+        let (state, last) = ui.keep(("dock", id), || {
+            let state = DockState::new(layout.clone());
+            for p in Panel::ALL
+                .into_iter()
+                .filter(|p| layout.panels().contains(&p.title()))
+            {
+                let body = ui.content(move |w, ui| {
+                    if let Some(s) = w.session().filter(|s| s.id == id) {
+                        w.pane(ui, p, s);
+                    }
+                });
+                state.add(
+                    p.key(),
+                    DockPanel::new(p.title(), &Entity::new(Slot(body)))
+                        .closable(false)
+                        .detachable(false)
+                        .keep_hidden(false),
+                );
+            }
+            (state, Rc::new(RefCell::new(layout.clone())))
+        });
+        if *last.borrow() != layout {
+            state.set_layout(&layout);
+            *last.borrow_mut() = layout;
+        }
+        ui.add(
+            dock(&state)
+                .min_size([180., 110.])
+                .on_commit(ui, move |w, layout, cx| {
+                    if let Some(s) = w.session_mut().filter(|s| s.id == id) {
+                        s.panels.apply(&layout);
+                        *last.borrow_mut() = layout;
+                        cx.notify();
+                    }
+                }),
+        )
+        .key("workspace-dock")
+        .fill();
+    }
+    fn pane(&self, ui: &mut Ui<'_, Self>, p: Panel, s: &Session) {
+        match (p, &s.board) {
+            (Panel::Browser, Some(b)) => s.browser.view(ui, s, b),
+            (Panel::Analysis, Some(_)) => {
+                ui.sized(|_, size, ui| {
+                    ui.scroll().fill().show(|ui| {
+                        ui.column()
+                            .fill_width()
+                            .height(size[1].max(236.))
+                            .show(|ui| {
+                                ui.part(|w, ui| {
+                                    if let Some(b) = w.charts() {
+                                        b.view(ui);
+                                    }
+                                });
+                            });
+                    });
+                })
+                .fill();
+            }
+            (Panel::Watches, Some(b)) => panes::watches(ui, s, b),
+            (Panel::Tasks, _) => {
+                let chrome = if self.embedded { 0. } else { HEADER }
+                    + TRANSPORT
+                    + if self.size[1] >= STATUS_HEIGHT {
+                        STATUS
+                    } else {
+                        0.
+                    };
+                let room = [self.size[0], (self.size[1] - chrome).max(0.)];
+                ui.column().fill().key("replay-tasks").show(|ui| {
+                    s.tasks.view_at_width(
+                        ui,
+                        Self::task_panel,
+                        s.replay.task_time(s.position.get()),
+                        s.panels.extent(Panel::Tasks, room)[0],
+                    );
+                });
+            }
+            _ => {}
+        }
+    }
+    fn transport(&self, ui: &mut Ui<'_, Self>, s: &Session, pos: u64, playing: bool) {
+        let duration = s.transport.duration;
+        let wide = self.size[0] >= if self.embedded { WIDE_EMBEDDED } else { WIDE };
+        line(ui)
+            .fill_width()
+            .height(TRANSPORT)
+            .padding_x(12.)
+            .border_top(1.)
+            .border_color(C::DIVIDER)
+            .key("transport")
+            .show(|ui| {
+                if self.embedded {
+                    self.browser_toggle(ui);
+                }
+                if wide {
+                    quiet(ui, "Previous")
+                        .key("previous")
+                        .disabled(duration == 0)
+                        .on_click(|w, cx| {
+                            w.step(false);
+                            cx.notify();
+                        });
+                }
+                compact_button(ui, if playing { "Pause" } else { "Play" })
+                    .key("play")
+                    .primary()
+                    .width(66.)
+                    .disabled(duration == 0)
+                    .on_click(|w, cx| {
+                        w.toggle_play();
                         cx.notify();
                     });
+                if wide {
+                    quiet(ui, "Next")
+                        .key("next")
+                        .disabled(duration == 0)
+                        .on_click(|w, cx| {
+                            w.step(true);
+                            cx.notify();
+                        });
                 }
-                if let Some(msg) = w.error() {
-                    ui.label(msg.to_owned());
+                mono(ui, seconds(pos))
+                    .width(92.)
+                    .key("time")
+                    .text_align(Align::End);
+                let fraction = Value::new(pos as f64 / duration.max(1) as f64);
+                ui.add(
+                    slider(&fraction)
+                        .range(0., 1.)
+                        .on_propose(ui, move |w, x, cx| {
+                            w.seek((x * duration as f64).round() as u64);
+                            cx.notify();
+                        }),
+                )
+                .key("seek")
+                .disabled(duration == 0)
+                .accessibility_label("Recorder time")
+                .fill_width()
+                .min_width(60.);
+                if wide {
+                    mono(ui, seconds(duration)).width(92.).color(C::TEXT_MUTED);
+                }
+                let options = SPEEDS.map(|v| (v, format!("{}×", v as f64 / 100.)));
+                let selected = Value::new((s.transport.speed * 100.).round() as u64);
+                let change = |w: &mut Self, v: u64, cx: &mut rxui::Cx<'_, Self>| {
+                    let now = (w.now)();
+                    if let Some(s) = w.session_mut() {
+                        s.transport.set_speed(v as f64 / 100., now);
+                        cx.notify();
+                    }
+                };
+                if wide {
+                    ui.add(segmented(&selected).options(options).on_propose(ui, change))
+                        .accessibility_label("Playback speed")
+                        .key("speed");
+                } else {
+                    ui.add(select(&selected).options(options).on_propose(ui, change))
+                        .accessibility_label("Playback speed")
+                        .key("speed")
+                        .width(76.);
                 }
             });
-        });
+    }
+    fn status(&self, ui: &mut Ui<'_, Self>, s: &Session) {
+        let wide = self.size[0] >= WIDE;
+        line(ui)
+            .fill_width()
+            .height(STATUS)
+            .padding_x(12.)
+            .background(C::SURFACE)
+            .border_top(1.)
+            .border_color(C::DIVIDER)
+            .key("status")
+            .show(|ui| {
+                small(ui, "Replay   ·   Read only");
+                if wide {
+                    small(ui, format!("·   {}", counts(&s.replay))).key("counts");
+                }
+                if let Some(text) = diagnostic(&s.replay) {
+                    small(ui, text)
+                        .color(C::DANGER)
+                        .fill_width()
+                        .key("diagnostic")
+                        .ellipsis(rxui::Ellipsis::End);
+                } else {
+                    ui.spacer();
+                    if wide && s.board.is_some() {
+                        small(
+                            ui,
+                            "Scroll to zoom   ·   Shift-drag to measure   ·   Space to play",
+                        );
+                    }
+                }
+            });
     }
 }
 #[cfg(test)]

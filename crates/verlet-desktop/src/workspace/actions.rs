@@ -367,6 +367,7 @@ impl Desk {
 
     /// Launch arguments and the Open action have the same semantics.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Cx<'_, Self>) {
+        cx.notify();
         self.error = None;
         // The page has not read a file that the service wrote.
         #[cfg(target_family = "wasm")]

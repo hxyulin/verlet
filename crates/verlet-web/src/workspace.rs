@@ -10,6 +10,7 @@ use crate::Replay;
 pub use dock::{Panel, Panels};
 use panes::Browser;
 use std::rc::Rc;
+use verlet_ui::style::count;
 use verlet_ui::{
     board::{Board, Host},
     tasks,

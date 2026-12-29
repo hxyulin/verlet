@@ -1,3 +1,64 @@
+const PAYLOAD: f32 = 176.;
+// The same bounded view for a live reader and the replay playhead.
+use crate::{
+    Desk,
+    actions::{Actions, Entry},
+    can::{Item, Options, Window},
+};
+use std::collections::BTreeMap;
+use verlet_core::can::{CapturedFrame, CapturedKind, Event};
+
+#[derive(Clone, Copy)]
+struct Row {
+    item: Item,
+    previous: Option<CapturedFrame>,
+}
+
+fn rows(window: &Window, options: &Options) -> Vec<Row> {
+    let filter = options
+        .filter
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .to_ascii_uppercase();
+    let mut rows = Vec::new();
+    let mut last = BTreeMap::new();
+    let mut grouped = BTreeMap::new();
+    for &item in &window.items {
+        let Item::Event(Event::Frame(frame)) = item else {
+            last.clear();
+            if matches!(item, Item::Event(Event::Restarted)) {
+                grouped.clear();
+            }
+            rows.push(Row {
+                item,
+                previous: None,
+            });
+            continue;
+        };
+        if !filter.is_empty() && !frame.id().to_string()[2..].contains(&filter) {
+            continue;
+        }
+        let previous = last.insert(frame.id(), frame);
+        let row = Row { item, previous };
+        if options.grouped {
+            grouped.insert(frame.id(), row);
+        } else {
+            rows.push(row);
+        }
+    }
+    rows.reverse();
+    if options.grouped {
+        // Keep the newest discontinuity visible with the current ID summary.
+        rows.truncate(1);
+        rows.extend(grouped.into_values());
+    }
+    rows
+}
+fn rate(f: CapturedFrame, prev: Option<CapturedFrame>) -> Option<f64> {
+    let us = f.time_us().checked_sub(prev?.time_us())?;
+    (us > 0).then(|| 1e6 / us as f64)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,7 +181,7 @@ mod tests {
         assert_eq!(body[6 + 4].0, "2/8");
         // The keys that resize go to the focused header.
         ui.click("id").unwrap();
-        ui.key(StringEvent {
+        ui.key(rxui::KeyEvent {
             modifiers: Modifiers {
                 shift: true,
                 ..Modifiers::default()

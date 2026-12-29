@@ -1008,30 +1008,17 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU adapter and system fonts"]
     fn native_controls_for_docking() {
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-        let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.runtime().set_reduce_motion(true);
-        ui.render().unwrap();
-        let header = |ui: &TestUi<crate::Desk>, title: &str| {
-            let id = ui
-                .ui()
-                .semantics()
-                .find(|n| n.role == SemanticRole::Tab && n.label == Some(title))
-                .unwrap()
-                .id;
-            let b = ui.ui().element(id).unwrap().bounds;
-            [b.x + b.width / 2., b.y + b.height / 2.]
-        };
-        let from = header(&ui, "Watches");
-        let chart = ui.element("chart-stack").unwrap().unwrap().bounds;
-        let to = [chart.x + chart.width / 2., chart.y + chart.height / 2.];
-        ui.pointer(PointerEvent::Pressed(from)).unwrap();
-        ui.pointer(PointerEvent::Moved(to)).unwrap();
-        assert!(ui.ui().dock_drag().is_some());
-        ui.pointer(PointerEvent::Released(to)).unwrap();
-        ui.render().unwrap();
-        assert!(ui.element("chart-stack").unwrap().is_none());
+        use rxui::{Find, Role};
+        let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+        ui.set_system(rxui::SystemState {
+            reduce_motion: true,
+            ..Default::default()
+        });
+        let chart = Find::key("chart-stack");
+        ui.grab((Role::Tab, "Watches"));
+        ui.drag_over(chart.clone());
+        assert!(ui.release());
+        assert!(!ui.has(chart.clone()));
         assert!(ui.read(|d| {
             d.desktop_snapshot(d.selected_view_id().unwrap())
                 .unwrap()
@@ -1039,41 +1026,31 @@ mod tests {
                 .iter()
                 .all(|c| !c.visible)
         }));
-        let analysis = header(&ui, "Analysis");
-        ui.pointer(PointerEvent::Pressed(analysis)).unwrap();
-        ui.pointer(PointerEvent::Released(analysis)).unwrap();
-        assert!(ui.element("chart-stack").unwrap().is_some());
-        // Split the grouped tab back out along the top, then resize the new divider.
-        let watches = header(&ui, "Watches");
-        let chart = ui.element("chart-stack").unwrap().unwrap().bounds;
-        let top = [chart.x + chart.width * 0.5, chart.y + 2.];
-        ui.pointer(PointerEvent::Pressed(watches)).unwrap();
-        ui.pointer(PointerEvent::Moved(top)).unwrap();
-        ui.pointer(PointerEvent::Released(top)).unwrap();
-        ui.prepare().unwrap();
-        assert!(header(&ui, "Watches")[1] < header(&ui, "Analysis")[1]);
-        let divider = ui
-            .ui()
-            .elements()
-            .find(|e| e.kind == rxui::ElementType::Splitter && e.bounds.width > e.bounds.height)
-            .unwrap()
-            .bounds;
-        let start = [
-            divider.x + divider.width / 2.,
-            divider.y + divider.height / 2.,
-        ];
-        let end = [start[0], start[1] - 80.];
-        ui.pointer(PointerEvent::Pressed(start)).unwrap();
-        ui.pointer(PointerEvent::Moved(end)).unwrap();
-        ui.pointer(PointerEvent::Released(end)).unwrap();
-        ui.prepare().unwrap();
-        assert!(header(&ui, "Analysis")[1] < start[1] - 40.);
-        assert!(ui.click("panels-menu").unwrap());
-        assert!(ui.click("panel-browser").unwrap());
-        assert!(ui.element("search").unwrap().is_none());
-        assert!(ui.click("panels-menu").unwrap());
-        assert!(ui.click("reset-panels").unwrap());
-        assert!(ui.element("search").unwrap().is_some());
+        ui.click((Role::Tab, "Analysis"));
+        assert!(ui.has(chart.clone()));
+        let [x, y, w, _] = ui.find(chart).rect;
+        ui.grab((Role::Tab, "Watches"));
+        ui.drag_to((ui.current(), [x + w * 0.5, y + 2.]));
+        assert!(ui.release());
+        assert!(
+            ui.find((Role::Tab, "Watches")).center()[1]
+                < ui.find((Role::Tab, "Analysis")).center()[1]
+        );
+        let (index, divider) = ui
+            .find_all(Role::Splitter)
+            .into_iter()
+            .enumerate()
+            .find(|(_, e)| e.rect[2] > e.rect[3])
+            .unwrap();
+        let start = divider.center();
+        ui.drag(Find::role(Role::Splitter).nth(index), [0., -80.]);
+        assert!(ui.find((Role::Tab, "Analysis")).center()[1] < start[1] - 40.);
+        ui.click(Find::key("panels-menu"));
+        ui.click(Find::key("panel-browser"));
+        assert!(!ui.has(Find::key("search")));
+        ui.click(Find::key("panels-menu"));
+        ui.click(Find::key("reset-panels"));
+        assert!(ui.has(Find::key("search")));
         assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
         assert!(ui.read(|d| d.tabs[0].work.charts.document.dock.visible(Panel::Watches)));
     }

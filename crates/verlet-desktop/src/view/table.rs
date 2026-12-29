@@ -1,4 +1,10 @@
 #[cfg(test)]
+use crate::{Desk, docking::Panel};
+#[cfg(test)]
+use rxui::Key as KeyboardKey;
+#[cfg(test)]
+use verlet_core::WatchEvent;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{finish, frame, key, panel};
@@ -84,7 +90,7 @@ mod tests {
         });
         assert!(ui.click(cell).unwrap());
         ui.text_input(Insert("1.8".into())).unwrap();
-        ui.key(StringEvent {
+        ui.key(rxui::KeyEvent {
             key: KeyboardKey::Enter,
             physical_key: Default::default(),
             pressed: true,

@@ -210,25 +210,33 @@ mod tests {
         preferences::Kind,
         tests::{finish, frame},
     };
-    use rxui::{CommandStatus, TestUi, drawing::GraphicsContext};
+    use rxui::TestUi;
     use std::{path::Path, sync::Arc};
-
-    fn dispatch<C: Command, M: rxui::TextMeasure>(ui: &mut TestUi<Desk, M>) -> CommandStatus {
-        ui.prepare().unwrap();
-        let (runtime, view, _) = ui.parts();
-        view.dispatch_command::<C>(runtime).unwrap()
+    #[derive(Debug, PartialEq)]
+    enum CommandStatus {
+        Disabled,
+        Handled,
     }
-
+    fn dispatch(ui: &mut TestUi<Desk>, action: Action) -> CommandStatus {
+        let command = ui.read(|d| d.commands.get(action).clone());
+        let ran = ui.window().run_command(&command);
+        ui.settle();
+        if ran {
+            CommandStatus::Handled
+        } else {
+            CommandStatus::Disabled
+        }
+    }
     #[test]
     fn welcome_and_the_guide_limit_the_commands() {
         let mut desk = crate::tests::demo_desk();
         desk.prefs.guided = true;
         let view = desk.selected_view_id().unwrap();
-        let mut ui = TestUi::with_measure([960, 660], desk, rxui::FixedMeasure).unwrap();
+        let mut ui = TestUi::new(desk, [960., 660.]);
         macro_rules! check {
-            ($status:ident: $($command:ident)*) => {
+            ($status:ident: $(  $command:expr),*) => {
                 $(assert_eq!(
-                    dispatch::<$command, _>(&mut ui),
+                    dispatch(&mut ui,$command),
                     CommandStatus::$status,
                     stringify!($command)
                 );)*
@@ -236,31 +244,26 @@ mod tests {
         }
         check!(Handled: Guide);
         // Welcome covers the tab, so nothing may act on it. Home stays in reach.
-        check!(Disabled: Save CloseTab Reset ShowBrowser ShowWatches);
-        assert!(ui.click("start-guide").unwrap());
-        check!(
-            Disabled: Home Open Connect Save CloseTab Settings Updates Guide Docs Reset ShowBrowser
-                ShowAnalysis ShowWatches ShowTable ShowTuning ShowConsole ShowCan
-        );
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                let share = "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap();
-                let command = verlet_inspect::Command::Select {};
-                let refused = d.control(view, share, command).unwrap_err();
-                assert_eq!(refused.code, verlet_inspect::Code::Busy);
-                assert!(d.drop_target().is_none());
-            })
+        check!(Disabled: Save, Close, Reset, Show(Panel::Browser), Show(Panel::Watches));
+        ui.click(rxui::Find::key("start-guide"));
+        check!(Disabled: Home, Open, Connect, Save, Close, Settings, Updates, Guide, Docs, Reset, Show(Panel::Browser), Show(Panel::Analysis), Show(Panel::Watches), Show(Panel::Table), Show(Panel::Tuning), Show(Panel::Console), Show(Panel::Can));
+
+        ui.update(|d, cx| {
+            cx.notify();
+            let share = "f09179fd-3d9d-44fb-86aa-957f89e30c7a".parse().unwrap();
+            let command = verlet_inspect::Command::Select {};
+            let refused = d.control(view, share, command).unwrap_err();
+            assert_eq!(refused.code, verlet_inspect::Code::Busy);
+            assert!(d.drop_target().is_none());
         });
-        assert!(ui.click("end-guide").unwrap());
-        check!(Handled: Guide Home);
+        ui.click(rxui::Find::key("end-guide"));
+        check!(Handled: Guide, Home);
         assert!(ui.read(|d| d.intro.is_none() && d.on_home() && d.tabs[0].connected));
     }
 
     #[test]
     #[ignore = "requires a GPU adapter and system fonts"]
     fn native_home_settings_and_scoped_menu_actions() {
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
         let mut desk = Desk::new(
             Arc::new(crate::Runtime::new()),
             crate::Pump::new(|| true).unwrap(),
@@ -277,118 +280,105 @@ mod tests {
         let missing = tempfile::tempdir().unwrap();
 
         let size = [960, 660];
-        let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-        ui.runtime().update(|cx| cx.set_keymap(keymap()));
-        ui.runtime()
-            .configure_tasks(
-                Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-                || {},
-            )
-            .unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+        let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+
+        ui.window().set_theme(crate::view::themes().dark().clone());
+        ui.settle();
         frame(&mut ui, "home", size);
-        assert!(ui.click("open-welcome").unwrap());
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                d.prefs.recent.clear();
-                d.prefs.record(&example, Kind::Recording);
-                d.prefs
-                    .record(&missing.path().join("chassis.verlet.toml"), Kind::Workspace);
-            })
+        ui.click(rxui::Find::key("open-welcome"));
+
+        ui.update(|d, cx| {
+            cx.notify();
+            d.prefs.recent.clear();
+            d.prefs.record(&example, Kind::Recording);
+            d.prefs
+                .record(&missing.path().join("chassis.verlet.toml"), Kind::Workspace);
         });
-        assert!(ui.click("intro-command").unwrap());
+        ui.click(rxui::Find::key("intro-command"));
         finish(&mut ui);
-        assert!(ui.element("desktop-tools").unwrap().is_some());
-        assert!(ui.click("tools-back").unwrap());
-        assert!(ui.click("cancel-workspace").unwrap());
-        assert_eq!(dispatch::<Save, _>(&mut ui), CommandStatus::Disabled);
-        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Disabled);
-        crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
+        assert!(ui.has(rxui::Find::key("desktop-tools")));
+        ui.click(rxui::Find::key("tools-back"));
+        ui.click(rxui::Find::key("cancel-workspace"));
+        assert_eq!(dispatch(&mut ui, Save), CommandStatus::Disabled);
+        assert_eq!(dispatch(&mut ui, Close), CommandStatus::Disabled);
+        crate::tests::key(&mut ui, Key::Escape);
         assert!(ui.read(|d| d.intro.is_none()));
-        assert!(ui.click("recent-0").unwrap());
+        ui.click(rxui::Find::key("recent-0"));
         assert!(ui.read(|d| d.error.is_some()));
-        assert!(ui.click("remove-recent-0").unwrap());
-        assert!(ui.click("recent-0").unwrap());
+        ui.click(rxui::Find::key("remove-recent-0"));
+        ui.click(rxui::Find::key("recent-0"));
         finish(&mut ui);
         assert!(ui.read(|d| !d.on_home() && d.prefs.guided && d.media.selected == Some(0)));
-        assert_eq!(dispatch::<Home, _>(&mut ui), CommandStatus::Handled);
-        assert!(ui.click("file-0").unwrap());
-        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Handled);
+        assert_eq!(dispatch(&mut ui, Home), CommandStatus::Handled);
+        ui.click(rxui::Find::key("file-0"));
+        assert_eq!(dispatch(&mut ui, Close), CommandStatus::Handled);
         assert!(ui.read(|d| d.on_home()));
-        assert_eq!(dispatch::<Guide, _>(&mut ui), CommandStatus::Handled);
-        assert!(ui.click("intro-skip").unwrap());
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                d.prefs.recent.clear();
-                d.prefs
-                    .record(&sample.join("Gimbal step response.mcap"), Kind::Recording);
-                d.prefs
-                    .record(&sample.join("Chassis.verlet.toml"), Kind::Workspace);
-            })
+        assert_eq!(dispatch(&mut ui, Guide), CommandStatus::Handled);
+        ui.click(rxui::Find::key("intro-skip"));
+        ui.update(|d, cx| {
+            cx.notify();
+            d.prefs.recent.clear();
+            d.prefs
+                .record(&sample.join("Gimbal step response.mcap"), Kind::Recording);
+            d.prefs
+                .record(&sample.join("Chassis.verlet.toml"), Kind::Workspace);
         });
         frame(&mut ui, "returning", size);
-        ui.key(rxui::KeyEvent {
-            key: rxui::KeyboardKey::Character(",".into()),
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: Shortcut::primary(",").chords()[0].modifiers,
-        })
-        .unwrap();
+        ui.key(Key::Char(',').with_command());
         frame(&mut ui, "settings", size);
-        assert!(ui.click("remember-files").unwrap());
+        ui.click(rxui::Find::key("remember-files"));
         assert!(ui.read(|d| d.prefs.recent.is_empty()));
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                d.prefs.checked(Some(&semver::Version::new(1, 2, 3)))
-            })
+        ui.update(|d, cx| {
+            cx.notify();
+            d.prefs.checked(Some(&semver::Version::new(1, 2, 3)))
         });
-        assert!(ui.element("open-releases").unwrap().is_some());
+        assert!(ui.has(rxui::Find::key("open-releases")));
         if crate::updates::Package::current().is_some() {
             // Test preferences have no backing path, so no network job can start.
-            assert!(ui.click("update-Auto download").unwrap());
+            ui.click(rxui::Find::key("update-Auto download"));
             assert_eq!(
                 ui.read(|d| d.prefs.policy()),
                 crate::preferences::Policy::AutoDownload
             );
-            ui.runtime().update(|cx| {
-                root.update(cx, |app, _| {
-                    app.download = crate::updates::Download::Failed(
-                        "The release signature is invalid.".into(),
-                    );
-                })
+            ui.update(|app, cx| {
+                cx.notify();
+                app.download =
+                    crate::updates::Download::Failed("The release signature is invalid.".into());
             });
             frame(&mut ui, "download-error", size);
-            assert!(ui.element("retry-update").unwrap().is_some());
-            ui.runtime().update(|cx| {
-                root.update(cx, |app, _| {
-                    app.download = crate::updates::Download::Ready("Verlet.dmg".into());
-                })
+            assert!(ui.has(rxui::Find::key("retry-update")));
+            ui.update(|app, cx| {
+                cx.notify();
+                app.download = crate::updates::Download::Ready("Verlet.dmg".into());
             });
             frame(&mut ui, "download-ready", size);
-            assert!(ui.element("reveal-update").unwrap().is_some());
+            assert!(ui.has(rxui::Find::key("reveal-update")));
         }
-        assert!(ui.click("update-Off").unwrap());
-        assert!(ui.element("reveal-update").unwrap().is_none());
-        assert!(ui.element("open-releases").unwrap().is_none());
-        assert!(ui.click("manual-rtt").unwrap());
+        ui.click(rxui::Find::key("update-Off"));
+        assert!(!ui.has(rxui::Find::key("reveal-update")));
+        assert!(!ui.has(rxui::Find::key("open-releases")));
+        ui.click(rxui::Find::key("manual-rtt"));
         assert!(
             ui.read(|d| d.prefs.manual_rtt && d.prefs.policy() == crate::preferences::Policy::Off)
         );
-        crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
-        assert!(ui.element("dashboard").unwrap().is_none());
-        assert!(ui.click("welcome-demo").unwrap());
+        crate::tests::key(&mut ui, Key::Escape);
+        assert!(!ui.has(rxui::Find::key("dashboard")));
+        ui.click(rxui::Find::key("welcome-demo"));
         finish(&mut ui);
-        assert_eq!(dispatch::<ShowBrowser, _>(&mut ui), CommandStatus::Handled);
-        assert_eq!(dispatch::<Home, _>(&mut ui), CommandStatus::Handled);
-        assert_eq!(dispatch::<ShowBrowser, _>(&mut ui), CommandStatus::Disabled);
+        assert_eq!(
+            dispatch(&mut ui, Show(Panel::Browser)),
+            CommandStatus::Handled
+        );
+        assert_eq!(dispatch(&mut ui, Home), CommandStatus::Handled);
+        assert_eq!(
+            dispatch(&mut ui, Show(Panel::Browser)),
+            CommandStatus::Disabled
+        );
         assert!(ui.read(|d| d.tabs.len() == 1 && d.tabs[0].connected));
-        assert!(ui.click("live-0").unwrap());
-        assert_eq!(dispatch::<Settings, _>(&mut ui), CommandStatus::Handled);
-        assert!(ui.click("cancel-workspace").unwrap());
-        assert_eq!(dispatch::<CloseTab, _>(&mut ui), CommandStatus::Handled);
+        ui.click(rxui::Find::key("live-0"));
+        assert_eq!(dispatch(&mut ui, Settings), CommandStatus::Handled);
+        ui.click(rxui::Find::key("cancel-workspace"));
+        assert_eq!(dispatch(&mut ui, Close), CommandStatus::Handled);
         assert!(ui.read(|d| d.on_home()));
     }
 }

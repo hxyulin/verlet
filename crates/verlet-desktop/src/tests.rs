@@ -1,77 +1,40 @@
 use super::*;
 use crate::shell;
-use rxui::{TestUi, drawing::GraphicsContext};
+use rxui::{Find, Key, Role, TestUi};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 use web_time::{Duration, Instant};
 
-pub(crate) fn key(ui: &mut TestUi<Desk>, key: rxui::KeyboardKey) {
-    ui.key(rxui::KeyEvent {
-        key,
-        physical_key: Default::default(),
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    })
-    .unwrap();
+pub(crate) fn key(ui: &mut TestUi<Desk>, key: Key) {
+    ui.key(key);
 }
-
-/// Opens a page from the menu that holds it in a compact window.
 pub(crate) fn open_more(ui: &mut TestUi<Desk>, page: &'static str) {
-    assert!(ui.click("more-menu").unwrap());
-    assert!(ui.click(page).unwrap(), "{page}");
+    ui.click(Find::key("more-menu"));
+    ui.click(Find::key(page));
 }
 
-/// The control with this name inside the toolbar `key`.
-pub(crate) fn tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) -> Option<rxui::Bounds> {
-    ui.render().unwrap();
-    let bar = ui.element(key).unwrap()?.bounds;
-    let found = ui
-        .ui()
-        .semantics()
-        .filter(|n| n.role == rxui::SemanticRole::Button && n.label == Some(name))
-        .map(|n| n.id)
-        .collect::<Vec<_>>();
-    found
+pub(crate) fn tool(
+    ui: &mut TestUi<Desk>,
+    key: &'static str,
+    name: &str,
+) -> Option<rxui::TestElement> {
+    ui.find_all(Find::from((Role::Button, name)).inside(Find::key(key)))
         .into_iter()
-        .filter_map(|id| ui.ui().element(id).map(|e| e.bounds))
-        .find(|b| b.width > 0. && b.x >= bar.x && b.y >= bar.y && b.y < bar.y + bar.height)
+        .find(|e| e.visible[2] > 0.)
 }
-
-/// Clicks a control in the toolbar `key`.
 pub(crate) fn press_tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) {
-    let b = tool(ui, key, name).unwrap_or_else(|| panic!("no {name}"));
-    press(ui, b);
+    let at = tool(ui, key, name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .center();
+    ui.click_at(at);
 }
-
-fn press(ui: &mut TestUi<Desk>, b: rxui::Bounds) {
-    let at = [b.x + b.width / 2., b.y + b.height / 2.];
-    ui.pointer(rxui::PointerEvent::Moved(at)).unwrap();
-    ui.pointer(rxui::PointerEvent::Pressed(at)).unwrap();
-    ui.pointer(rxui::PointerEvent::Released(at)).unwrap();
-    ui.render().unwrap();
-}
-
-/// The name and check state of each item in the open menu.
 pub(crate) fn menu_items(ui: &mut TestUi<Desk>) -> Vec<(String, Option<rxui::Checked>)> {
-    use rxui::SemanticRole::{MenuItem, MenuItemCheckBox};
-    ui.render().unwrap();
-    let nodes = ui.ui().semantics();
-    nodes
-        .filter(|n| matches!(n.role, MenuItem | MenuItemCheckBox))
-        .map(|n| (n.label.unwrap_or_default().to_owned(), n.checked))
+    ui.find_all(Role::MenuItem)
+        .into_iter()
+        .map(|e| (e.name, e.checked))
         .collect()
 }
-
 pub(crate) fn press_item(ui: &mut TestUi<Desk>, name: &str) {
-    use rxui::SemanticRole::{MenuItem, MenuItemCheckBox};
-    let id = ui
-        .ui()
-        .semantics()
-        .find(|n| matches!(n.role, MenuItem | MenuItemCheckBox) && n.label == Some(name))
-        .unwrap_or_else(|| panic!("no {name}"))
-        .id;
-    let b = ui.ui().element(id).unwrap().bounds;
-    press(ui, b);
+    ui.click((Role::MenuItem, name));
 }
 
 pub(crate) fn demo_desk() -> Desk {
@@ -93,58 +56,26 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
-/// What a screen reader finds inside an element, in order.
-pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: rxui::ElementId) -> Vec<String> {
-    let nodes: Vec<_> = ui
-        .ui()
-        .semantics()
-        .map(|n| {
-            (
-                n.id,
-                n.parent,
-                n.role,
-                n.label.or(n.value).map(str::to_owned),
-            )
-        })
-        .collect();
-    let below = |mut id| {
-        while let Some((_, parent, ..)) = nodes.iter().find(|n| n.0 == id) {
-            match *parent {
-                Some(p) if p == root => return true,
-                Some(p) => id = p,
-                None => return false,
-            }
-        }
-        false
-    };
-    nodes
-        .iter()
-        .filter(|n| n.2 == rxui::SemanticRole::Label && below(n.0))
-        .filter_map(|n| n.3.clone())
+pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: Find) -> Vec<String> {
+    ui.find_all(Find::role(Role::Label).inside(root))
+        .into_iter()
+        .map(|e| e.text)
         .collect()
 }
-
-/// Brings a panel to the front, as its tab does.
 pub(crate) fn panel(ui: &mut TestUi<Desk>, panel: crate::docking::Panel) {
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, _| d.change_panels(|dock| dock.show(panel))));
-    ui.render().unwrap();
+    ui.update(|d, cx| {
+        d.change_panels(|dock| dock.show(panel));
+        cx.notify();
+    });
 }
-
 pub(crate) fn finish(ui: &mut TestUi<Desk>) {
-    let start = Instant::now();
-    while ui.runtime().pending_tasks() > 0 {
-        ui.runtime().poll_tasks();
-        assert!(start.elapsed() < Duration::from_secs(2));
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    ui.finish_tasks();
 }
-
-/// Renders a frame. VERLET_UI_FRAMES names a directory that keeps it as raw
-/// linear RGBA8. Convert RGB to sRGB for visual review.
+/// Capture RGBA pixels at one physical pixel per logical pixel.
 pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
-    let pixels = ui.render().unwrap();
+    let picture = ui.picture(1.);
+    assert_eq!(picture.size, size);
+    let pixels = picture.pixels;
     assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
     if let Some(dir) = std::env::var_os("VERLET_UI_FRAMES") {
         let file = format!("{name}-{}x{}.rgba", size[0], size[1]);
@@ -155,53 +86,43 @@ pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     until(&mut desk, |w| {
         w.rows.iter().all(|r| r.live.events.len() > 100)
     });
     let node = desk.active().work.rows[0].node;
     let size = [760, 560];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     frame(&mut ui, "live", size);
-    let strip = ui.element("session-tabs").unwrap().unwrap().bounds;
-    let tab = ui.element("live-0").unwrap().unwrap().bounds;
+    let strip = ui.find(rxui::Find::key("session-tabs")).rect;
+    let tab = ui.find(rxui::Find::key("live-0")).rect;
     assert!(
-        tab.x + tab.width <= strip.x + strip.width,
+        tab[0] + tab[2] <= strip[0] + strip[2],
         "{tab:?} in {strip:?}"
     );
     // Every watch action stays inside the window without horizontal scrolling.
     for key in ["inspect", "state", "visible", "stop", "remove"] {
-        let b = ui
-            .element(format!("{key}-{node}"))
-            .unwrap()
-            .unwrap_or_else(|| panic!("{key}"))
-            .bounds;
-        assert!(b.x >= 0. && b.x + b.width <= 760., "{key}: {b:?}");
+        let b = ui.find(Find::key(format!("{key}-{node}"))).rect;
+        assert!(b[0] >= 0. && b[0] + b[2] <= 760., "{key}: {b:?}");
     }
     // An open session keeps the demos in a menu.
-    assert!(ui.element("new").unwrap().is_none());
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.semantics("open-menu").unwrap().unwrap().expanded == Some(true));
+    assert!(!ui.has(rxui::Find::key("new")));
+    ui.click(rxui::Find::key("open-menu"));
+    assert!(ui.find(rxui::Find::key("open-menu")).expanded == Some(true));
     frame(&mut ui, "demo-menu", size);
-    assert!(ui.click("new-tuning").unwrap());
+    ui.click(rxui::Find::key("new-tuning"));
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs.len() == 2 && d.current == 1));
     frame(&mut ui, "tuning", size);
     // Closing every session returns to Home.
-    assert!(ui.click("close").unwrap());
-    assert!(ui.click("close").unwrap());
+    ui.click(rxui::Find::key("close"));
+    ui.click(rxui::Find::key("close"));
     assert!(ui.read(|d| d.tabs.is_empty()));
     frame(&mut ui, "empty", size);
-    assert!(ui.click("welcome-demo").unwrap());
+    ui.click(rxui::Find::key("welcome-demo"));
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.tabs.len()), 1);
 }
@@ -209,21 +130,13 @@ fn native_narrow_window_keeps_watch_actions_and_demos_reachable() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_parameter_edits_are_local_until_apply() {
-    use rxui::TextInputEvent::{Insert, SelectAll, Undo};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("new-tuning").unwrap());
+    let mut ui = TestUi::new(demo_desk(), [1180, 780].map(|n| n as f32));
+
+    ui.picture(1.);
+    ui.click(rxui::Find::key("open-menu"));
+    ui.click(rxui::Find::key("new-tuning"));
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.picture(1.);
     let gains = |d: &Desk| {
         d.tabs[d.current]
             .work
@@ -235,145 +148,123 @@ fn native_parameter_edits_are_local_until_apply() {
     };
     let before = ui.read(gains);
     // The demo opens on the record. Only Edit reads its baseline.
-    assert!(ui.element("param-0-0").unwrap().is_none());
-    assert!(ui.click("param-edit").unwrap());
+    assert!(!ui.has(rxui::Find::key("param-0-0")));
+    ui.click(rxui::Find::key("param-edit"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("param-0-0").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("1.8".into())).unwrap();
-    ui.text_input(Undo).unwrap();
+    ui.picture(1.);
+    ui.click(rxui::Find::key("param-0-0"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("1.8");
+    ui.key(Key::Char('z').with_command());
     assert_eq!(ui.read(gains), before);
     assert_eq!(
         ui.read(|d| d.tabs[d.current].parameters.rows[0].draft[0].clone()),
         "0.5"
     );
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("1.8".into())).unwrap();
+    ui.key(Key::Char('a').with_command());
+    ui.write("1.8");
     assert_eq!(ui.read(gains), before);
-    assert!(ui.click("param-apply").unwrap());
+    ui.click(rxui::Find::key("param-apply"));
     finish(&mut ui);
     let after = ui.read(gains);
     assert_ne!(after, before);
-    assert!(ui.click("param-restore").unwrap());
+    ui.click(rxui::Find::key("param-restore"));
     assert_eq!(ui.read(gains), after);
-    assert!(ui.click("param-apply").unwrap());
+    ui.click(rxui::Find::key("param-apply"));
     finish(&mut ui);
     assert_eq!(ui.read(gains), before);
-    assert!(ui.element("param-discard").unwrap().is_none());
-    assert!(ui.click("param-close").unwrap());
-    assert!(ui.element("param-0-0").unwrap().is_none());
+    assert!(!ui.has(rxui::Find::key("param-discard")));
+    ui.click(rxui::Find::key("param-close"));
+    assert!(!ui.has(rxui::Find::key("param-0-0")));
     panel(&mut ui, crate::docking::Panel::Browser);
-    assert!(ui.element("param-edit").unwrap().is_some());
+    assert!(ui.has(rxui::Find::key("param-edit")));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_and_charts() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     until(&mut desk, |w| {
         w.rows.iter().all(|r| r.live.events.len() > 100)
     });
     let node = desk.active().work.rows[0].node;
     let current = desk.active().work.rows[1].node;
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
+    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+
     let themes = crate::view::themes();
-    ui.parts().1.set_theme(themes.dark).unwrap();
-    let frame = ui.render().unwrap();
+    ui.window().set_theme(themes.dark().clone());
+    ui.settle();
+    let frame = ui.picture(1.);
     assert_eq!(frame.len(), 1180 * 780 * 4);
-    ui.parts().1.set_theme(themes.light).unwrap();
-    assert!(ui.click("add-trace-1").unwrap());
-    assert!(ui.click("new-formula").unwrap());
-    assert!(ui.click("cancel-formula").unwrap());
-    assert!(ui.click("measure").unwrap());
+    ui.window().set_theme(themes.light().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("add-trace-1"));
+    ui.click(rxui::Find::key("new-formula"));
+    ui.click(rxui::Find::key("cancel-formula"));
+    ui.click(rxui::Find::key("measure"));
     assert!(ui.read(|d| d.tabs[0].work.frozen));
     let snapshot = ui.read(|d| d.desktop_snapshot(d.selected_view_id().unwrap()).unwrap());
     assert_eq!(
         snapshot.selection.unwrap().cursors_us.map(|t| t.0),
         ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at)
     );
-    assert!(ui.click("handle-A").unwrap());
+    ui.click(rxui::Find::key("handle-A"));
     let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
-    key(&mut ui, rxui::KeyboardKey::ArrowRight);
+    key(&mut ui, Key::Right);
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
         [before[0] + 10_000, before[1]]
     );
-    assert!(ui.click("measure").unwrap());
+    ui.click(rxui::Find::key("measure"));
     assert!(ui.read(|d| d.tabs[0].work.frozen));
-    assert!(ui.click("freeze").unwrap());
-    assert!(ui.click("freeze").unwrap());
+    ui.click(rxui::Find::key("freeze"));
+    ui.click(rxui::Find::key("freeze"));
     assert!(ui.read(|d| d.tabs[0].work.frozen));
-    ui.resize([960, 660]);
-    let single = ui.element("chart-1").unwrap().unwrap().content_bounds;
-    assert!(ui.click("add-trace-1").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("current".into()))
-        .unwrap();
+    ui.resize([960, 660].map(|n| n as f32));
+    let single = ui.find(rxui::Find::key("chart-1")).rect;
+    ui.click(rxui::Find::key("add-trace-1"));
+    ui.write("current");
     // The native host handles Tab and Enter after routing key listeners.
-    ui.prepare().unwrap();
-    let (runtime, window, _) = ui.parts();
-    assert!(window.focus_next(false));
-    assert!(window.activate_focused(runtime).unwrap());
+    ui.settle();
+    assert!(ui.key(Key::Tab));
+    assert!(ui.key(Key::Enter));
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list()[0].traces.len()), 2);
-    let rect = ui.element("chart-1").unwrap().unwrap().content_bounds;
-    assert_eq!(
-        rect.height, single.height,
-        "the overlay should share the header"
-    );
-    let pos = |x: f32| [rect.x + rect.width * x, rect.y + rect.height * 0.5];
+    let rect = ui.find(rxui::Find::key("chart-1")).rect;
+    assert_eq!(rect[3], single[3], "the overlay should share the header");
+    let pos = |x: f32| [rect[0] + rect[2] * x, rect[1] + rect[3] * 0.5];
     let modifiers = rxui::Modifiers {
         shift: true,
         ..Default::default()
     };
-    ui.pointer(rxui::PointerEvent::Down {
-        position: pos(0.04),
-        button: rxui::PointerButton::Primary,
-        modifiers,
-    })
-    .unwrap();
-    ui.pointer(rxui::PointerEvent::Motion {
-        position: pos(0.14),
-        modifiers,
-    })
-    .unwrap();
-    ui.pointer(rxui::PointerEvent::Up {
-        position: pos(0.14),
-        button: rxui::PointerButton::Primary,
-        modifiers,
-    })
-    .unwrap();
+    ui.window().set_modifiers(modifiers);
+    ui.window().pointer_moved(pos(0.04));
+    ui.window().pointer_pressed(rxui::PointerButton::Primary);
+    ui.window().pointer_moved(pos(0.14));
+    ui.window().pointer_released(rxui::PointerButton::Primary);
+    ui.window().set_modifiers(Default::default());
+    ui.settle();
     let range = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
     assert!(range[1] > range[0], "{range:?} rect {rect:?}");
-    key(&mut ui, rxui::KeyboardKey::ArrowLeft);
+    key(&mut ui, Key::Left);
     let adjusted = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
     assert_eq!(adjusted, [range[0], range[1] - 10_000]);
-    assert!(ui.click(format!("trace-1-{current}")).unwrap());
+    ui.click(rxui::Find::key(format!("trace-1-{current}")));
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
         adjusted
     );
-    assert!(ui.click("maximum").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("measure-more").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click(format!("pin-1-{current}-Mean")).unwrap());
-    assert!(ui.click("marker-name").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("start".into()))
-        .unwrap();
-    assert!(ui.click("mark-point").unwrap());
-    assert!(ui.click("measure-more").unwrap());
-    assert!(ui.click("reference-value").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("1.6".into()))
-        .unwrap();
-    assert!(ui.click("add-reference").unwrap());
+    ui.click(rxui::Find::key("maximum"));
+    ui.picture(1.);
+    ui.click(rxui::Find::key("measure-more"));
+    ui.picture(1.);
+    ui.click(rxui::Find::key(format!("pin-1-{current}-Mean")));
+    ui.click(rxui::Find::key("marker-name"));
+    ui.write("start");
+    ui.click(rxui::Find::key("mark-point"));
+    ui.click(rxui::Find::key("measure-more"));
+    ui.click(rxui::Find::key("reference-value"));
+    ui.write("1.6");
+    ui.click(rxui::Find::key("add-reference"));
     assert!(ui.read(|d| {
         d.tabs[0]
             .work
@@ -385,77 +276,77 @@ fn native_controls_and_charts() {
             .len()
             == 2
     }));
-    ui.render().unwrap();
-    assert!(ui.click("measure-more").unwrap());
-    assert!(ui.click("close-measures").unwrap());
+    ui.picture(1.);
+    ui.click(rxui::Find::key("measure-more"));
+    ui.click(rxui::Find::key("close-measures"));
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.list()[0].traces[1].pins.clone()),
         [measure::Metric::Mean]
     );
-    assert!(ui.click("measure").unwrap());
-    ui.click("undo-chart").unwrap();
-    assert!(ui.click(format!("trace-1-{current}")).unwrap());
-    assert!(ui.click("trace-destinations").unwrap());
-    assert!(ui.click("move-0").unwrap());
+    ui.click(rxui::Find::key("measure"));
+    ui.click(Find::key("undo-chart"));
+    ui.click(rxui::Find::key(format!("trace-1-{current}")));
+    ui.click(rxui::Find::key("trace-destinations"));
+    ui.click(rxui::Find::key("move-0"));
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
-    ui.click("undo-chart").unwrap();
-    assert!(ui.click("menu-1").unwrap());
-    key(&mut ui, rxui::KeyboardKey::Escape);
+    ui.click(Find::key("undo-chart"));
+    ui.click(rxui::Find::key("menu-1"));
+    key(&mut ui, Key::Escape);
     assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
-    ui.click("undo-chart").unwrap();
-    ui.click(format!("visible-{node}")).unwrap();
+    ui.click(Find::key("undo-chart"));
+    ui.click(Find::key(format!("visible-{node}")));
     assert!(ui.read(|d| !d.tabs[0].work.charts.visible(charts::SignalId::Raw(node))));
-    ui.click(format!("stop-{node}")).unwrap();
+    ui.click(Find::key(format!("stop-{node}")));
     assert!(ui.read(|d| !d.tabs[0].work.rows[0].running()));
-    ui.click(format!("remove-{node}")).unwrap();
+    ui.click(Find::key(format!("remove-{node}")));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 1);
-    ui.resize([960, 660]);
-    let frame = ui.render().unwrap();
+    ui.resize([960, 660].map(|n| n as f32));
+    let frame = ui.picture(1.);
     assert_eq!(frame.len(), 960 * 660 * 4);
-    ui.click("plot").unwrap();
+    ui.click(Find::key("plot"));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
-    ui.click("search").unwrap();
-    ui.text_input(rxui::TextInputEvent::Insert("config.kp".into()))
-        .unwrap();
-    assert!(!ui.semantics("watch").unwrap().unwrap().disabled);
-    assert!(!ui.semantics("plot").unwrap().unwrap().disabled);
-    ui.click("read").unwrap();
+    ui.click(Find::key("search"));
+    ui.write("config.kp");
+    assert!(!ui.find(rxui::Find::key("watch")).disabled);
+    assert!(!ui.find(rxui::Find::key("plot")).disabled);
+    ui.click(Find::key("read"));
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("new").unwrap());
+    ui.click(rxui::Find::key("open-menu"));
+    ui.click(rxui::Find::key("new"));
     finish(&mut ui);
     assert_eq!(ui.read(|d| d.current), 1);
-    ui.click("close").unwrap();
+    ui.click(Find::key("close"));
     assert_eq!(ui.read(|d| d.tabs[0].search.clone()), "config.kp");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("controls.mcap");
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, cx| {
-            desk.start_capture(
-                desk.tabs[0].work.charts.document.token.clone(),
-                path.clone(),
-                cx,
-            )
-        })
+
+    ui.update(|desk, cx| {
+        cx.notify();
+        desk.start_capture(
+            desk.tabs[0].work.charts.document.token.clone(),
+            path.clone(),
+            cx,
+        )
     });
-    ui.render().unwrap();
+    ui.picture(1.);
     std::thread::sleep(Duration::from_millis(60));
-    ui.click("stop-record").unwrap();
+    ui.click(Find::key("stop-record"));
     finish(&mut ui);
     assert!(ui.read(|d| d.media.saved.is_some()));
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, cx| desk.open_path(path, cx)));
+    ui.update(|desk, cx| {
+        cx.notify();
+        desk.open_path(path, cx)
+    });
     finish(&mut ui);
     assert!(ui.read(|d| d.media.selected == Some(0) && d.tabs[0].connected));
-    ui.click("close-file").unwrap();
-    ui.click("board-menu").unwrap();
-    ui.click("disconnect").unwrap();
+    ui.click(Find::key("close-file"));
+    ui.click(Find::key("board-menu"));
+    ui.click(Find::key("disconnect"));
     assert!(ui.read(|d| !d.tabs[0].connected));
-    ui.click("close").unwrap();
+    ui.click(Find::key("close"));
     assert!(ui.read(|d| d.tabs.is_empty()));
-    ui.render().unwrap();
+    ui.picture(1.);
 }
 
 #[test]
@@ -809,33 +700,33 @@ fn a_running_capture_names_the_watches_that_it_misses() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_the_bar_and_the_rows_show_what_a_capture_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     let job = media::Job::start(desk.active(), dir.path().join("set.mcap")).unwrap();
     desk.media.job = Some(job);
     let kept = desk.tabs[0].work.rows[1].node;
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.element("recording-changes").unwrap().is_none());
+    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.picture(1.);
+    assert!(!ui.has(rxui::Find::key("recording-changes")));
     let dot = format!("recorded-{kept}");
-    assert!(ui.element(dot.clone()).unwrap().is_some());
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            d.tabs[0].work.rows[1].options.rate_hz += 1;
-        })
+    assert!(ui.has(rxui::Find::key(dot.clone())));
+
+    ui.update(|d, cx| {
+        cx.notify();
+        d.tabs[0].work.rows[1].options.rate_hz += 1;
     });
-    ui.render().unwrap();
+    ui.picture(1.);
     frame(&mut ui, "capture-changes", size);
-    assert!(ui.element(dot).unwrap().is_none());
-    let bounds = ui.element("recording-changes").unwrap().unwrap().bounds;
-    assert!(bounds.x + bounds.width <= 960.);
-    let mut job = ui
-        .runtime()
-        .update(|cx| root.update(cx, |d, _| d.media.job.take().unwrap()));
+    assert!(!ui.has(rxui::Find::key(dot)));
+    let bounds = ui.find(rxui::Find::key("recording-changes")).rect;
+    assert!(bounds[0] + bounds[2] <= 960.);
+    let mut job = ui.update(|d, cx| {
+        cx.notify();
+        d.media.job.take().unwrap()
+    });
     job.stop();
     job.join().unwrap();
 }
@@ -863,66 +754,60 @@ fn native_controls_for_offline_replay() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("capture.mcap");
     sample_file(&path);
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     desk.media.files.push(media::Playback::open(&path).unwrap());
     desk.media.selected = Some(0);
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
+    let mut ui = TestUi::new(desk, [1180, 780].map(|n| n as f32));
+
     let themes = crate::view::themes();
-    ui.parts().1.set_theme(themes.dark).unwrap();
-    let frame = ui.render().unwrap();
+    ui.window().set_theme(themes.dark().clone());
+    ui.settle();
+    let frame = ui.picture(1.);
     assert_eq!(frame.len(), 1180 * 780 * 4);
-    ui.parts().1.set_theme(themes.light).unwrap();
-    assert!(ui.click("add-trace-1").unwrap());
-    assert!(ui.click("new-formula").unwrap());
-    assert!(ui.click("cancel-formula").unwrap());
-    assert!(ui.element("record").unwrap().is_none());
-    ui.click("next").unwrap();
-    ui.click("loop-in").unwrap();
-    ui.click("loop").unwrap();
+    ui.window().set_theme(themes.light().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("add-trace-1"));
+    ui.click(rxui::Find::key("new-formula"));
+    ui.click(rxui::Find::key("cancel-formula"));
+    assert!(!ui.has(rxui::Find::key("record")));
+    ui.click(Find::key("next"));
+    ui.click(Find::key("loop-in"));
+    ui.click(Find::key("loop"));
     assert!(ui.read(|d| d.media.files[0].looping));
-    ui.click("timeline").unwrap();
-    ui.click("track-2").unwrap();
+    ui.click(Find::key("timeline"));
+    ui.click(Find::key("track-2"));
     assert!(ui.read(|d| d.media.files[0].charts.visible(charts::SignalId::Raw(2))));
-    ui.resize([960, 660]);
-    assert!(ui.click("add-trace-1").unwrap());
-    assert!(ui.click("place-1").unwrap());
-    assert!(ui.click("trace-1-1").unwrap());
-    assert!(ui.click("trace-destinations").unwrap());
-    assert!(ui.click("copy-0").unwrap());
+    ui.resize([960, 660].map(|n| n as f32));
+    ui.click(rxui::Find::key("add-trace-1"));
+    ui.click(rxui::Find::key("place-1"));
+    ui.click(rxui::Find::key("trace-1-1"));
+    ui.click(rxui::Find::key("trace-destinations"));
+    ui.click(rxui::Find::key("copy-0"));
     assert_eq!(ui.read(|d| d.media.files[0].charts.list().len()), 4);
-    ui.click("undo-chart").unwrap();
+    ui.click(Find::key("undo-chart"));
     assert_eq!(ui.read(|d| d.media.files[0].charts.list().len()), 3);
-    assert!(ui.click("menu-1").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("Motor".into()))
-        .unwrap();
-    assert!(ui.click("rename").unwrap());
+    ui.click(rxui::Find::key("menu-1"));
+    ui.write("Motor");
+    ui.click(rxui::Find::key("rename"));
     assert_eq!(
         ui.read(|d| d.media.files[0].charts.list()[0].name()),
         "Motor"
     );
-    ui.click("play").unwrap();
-    assert!(ui.click("measure").unwrap());
+    ui.click(Find::key("play"));
+    ui.click(rxui::Find::key("measure"));
     assert!(ui.read(|d| !d.media.files[0].playing(Instant::now())
         && d.media.files[0].charts.selection.is_some()));
-    ui.render().unwrap();
-    assert!(ui.click("analyze-range").unwrap());
+    ui.picture(1.);
+    ui.click(rxui::Find::key("analyze-range"));
     finish(&mut ui);
-    assert!(ui.click("Spectrum").unwrap());
-    assert!(ui.click("choose-range").unwrap());
+    ui.click(rxui::Find::key("Spectrum"));
+    ui.click(rxui::Find::key("choose-range"));
     assert!(ui.read(|d| d.media.files[0].charts.selection.is_some() && d.analysis.is_none()));
-    ui.click("next").unwrap();
+    ui.click(Find::key("next"));
     assert!(ui.read(|d| d.media.files[0].charts.selection.is_none()));
-    ui.click("close-file").unwrap();
+    ui.click(Find::key("close-file"));
     assert!(ui.read(|d| d.media.files.is_empty() && d.tabs.is_empty()));
-    ui.render().unwrap();
+    ui.picture(1.);
 }
 
 #[test]
@@ -957,7 +842,6 @@ fn changing_clocks_requires_splitting_the_overlay_first() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_analysis() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     let w = &mut desk.active().work;
     w.span = 1_000_000;
@@ -976,42 +860,35 @@ fn native_controls_for_analysis() {
             })
             .collect(),
     );
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    assert!(ui.click(format!("trace-1-{node}")).unwrap());
-    assert!(ui.click("analyze-trace").unwrap());
+    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+
+    ui.click(rxui::Find::key(format!("trace-1-{node}")));
+    ui.click(rxui::Find::key("analyze-trace"));
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].work.frozen));
-    ui.render().unwrap();
-    assert!(ui.element("estimate").unwrap().is_some());
-    assert!(ui.click("Spectrum").unwrap());
-    assert!(ui.click("fit-peaks").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("fit-peaks").unwrap());
-    assert!(ui.element("spectrum-plot").unwrap().is_some());
-    assert!(ui.click("Frequency").unwrap());
-    assert!(ui.click("setting-0").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("15".into()))
-        .unwrap();
-    assert!(ui.click("apply-settings").unwrap());
+    ui.picture(1.);
+    assert!(ui.has(rxui::Find::key("estimate")));
+    ui.click(rxui::Find::key("Spectrum"));
+    ui.click(rxui::Find::key("fit-peaks"));
+    ui.picture(1.);
+    ui.click(rxui::Find::key("fit-peaks"));
+    assert!(ui.has(rxui::Find::key("spectrum-plot")));
+    ui.click(rxui::Find::key("Frequency"));
+    ui.click(rxui::Find::key("setting-0"));
+    ui.write("15");
+    ui.click(rxui::Find::key("apply-settings"));
     finish(&mut ui);
-    assert!(ui.element("estimate").unwrap().is_none());
-    assert!(ui.click("reset-settings").unwrap());
+    assert!(!ui.has(rxui::Find::key("estimate")));
+    ui.click(rxui::Find::key("reset-settings"));
     finish(&mut ui);
-    assert!(ui.element("estimate").unwrap().is_some());
-    assert!(ui.click("close-analysis").unwrap());
-    assert!(ui.click("measure").unwrap());
+    assert!(ui.has(rxui::Find::key("estimate")));
+    ui.click(rxui::Find::key("close-analysis"));
+    ui.click(rxui::Find::key("measure"));
     let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
-    assert!(ui.click("analyze-range").unwrap());
+    ui.click(rxui::Find::key("analyze-range"));
     finish(&mut ui);
-    assert!(ui.element("estimate").unwrap().is_some());
-    assert!(ui.click("close-analysis").unwrap());
+    assert!(ui.has(rxui::Find::key("estimate")));
+    ui.click(rxui::Find::key("close-analysis"));
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at),
         before
@@ -1196,25 +1073,21 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_shared_transforms() {
     use charts::SignalId;
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
     let raw = desk.active().work.rows[0].node;
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.runtime().set_reduce_motion(true);
+    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+
+    ui.set_system(rxui::SystemState {
+        reduce_motion: true,
+        ..Default::default()
+    });
     let origin = Instant::now();
     let wait_for = |ui: &mut TestUi<Desk>, id| {
         let start = Instant::now();
         loop {
-            ui.runtime().begin_frame(origin.elapsed());
-            ui.render().unwrap();
+            ui.advance(origin.elapsed());
+            ui.picture(1.);
             if ui.read(|d| d.board().unwrap().charts().calculated(id).is_some()) {
                 break;
             }
@@ -1225,61 +1098,61 @@ fn native_controls_for_shared_transforms() {
             std::thread::sleep(Duration::from_millis(3));
         }
     };
-    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
-    assert!(ui.click("transform").unwrap());
-    assert!(ui.element("transform-rms").unwrap().is_some());
-    assert!(ui.element("transform-derivative").unwrap().is_some());
-    assert!(ui.click("transform-mean").unwrap());
+    ui.click(rxui::Find::key(format!("trace-1-{raw}")));
+    ui.click(rxui::Find::key("transform"));
+    assert!(ui.has(rxui::Find::key("transform-rms")));
+    assert!(ui.has(rxui::Find::key("transform-derivative")));
+    ui.click(rxui::Find::key("transform-mean"));
     finish(&mut ui);
-    assert!(ui.element("formula-preview").unwrap().is_some());
-    assert!(ui.click("apply-formula").unwrap());
+    assert!(ui.has(rxui::Find::key("formula-preview")));
+    ui.click(rxui::Find::key("apply-formula"));
     let mean = SignalId::Derived(0);
     wait_for(&mut ui, mean);
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
-    assert!(ui.click(format!("swatch-1-{raw}")).unwrap());
-    assert!(ui.click("trace-1-d0").unwrap());
-    assert!(ui.click("measure-trace").unwrap());
+    ui.click(rxui::Find::key(format!("swatch-1-{raw}")));
+    ui.click(rxui::Find::key("trace-1-d0"));
+    ui.click(rxui::Find::key("measure-trace"));
     wait_for(&mut ui, mean);
     assert!(ui.read(|d| {
         let s = d.tabs[0].work.charts.selection.as_ref().unwrap();
         s.focus.signal == mean && s.stats(mean).unwrap().valid > 0
     }));
-    assert!(ui.click("measure-more").unwrap());
-    assert!(ui.click("pin-1-d0-Mean").unwrap());
-    assert!(ui.click("close-measures").unwrap());
-    assert!(ui.click("measure").unwrap());
-    assert!(ui.click("add-chart").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("smooth".into()))
-        .unwrap();
-    assert!(ui.element("place-d0").unwrap().is_some());
-    let (runtime, window, _) = ui.parts();
-    assert!(window.focus_next(false));
-    assert!(window.activate_focused(runtime).unwrap());
+    ui.click(rxui::Find::key("measure-more"));
+    ui.click(rxui::Find::key("pin-1-d0-Mean"));
+    ui.click(rxui::Find::key("close-measures"));
+    ui.click(rxui::Find::key("measure"));
+    ui.click(rxui::Find::key("add-chart"));
+    ui.write("smooth");
+    assert!(ui.has(rxui::Find::key("place-d0")));
+    assert!(ui.key(Key::Tab));
+    assert!(ui.key(Key::Enter));
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.list().len()), 3);
-    assert!(ui.click("trace-1-d0").unwrap());
-    assert!(ui.click("transform").unwrap());
-    assert!(ui.click("transform-invert").unwrap());
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("trace-1-d0"));
+    ui.click(rxui::Find::key("transform"));
+    ui.click(rxui::Find::key("transform-invert"));
+    ui.click(rxui::Find::key("apply-formula"));
     wait_for(&mut ui, SignalId::Derived(1));
-    assert!(ui.click("trace-1-d1").unwrap());
-    assert!(ui.click("analyze-trace").unwrap());
+    ui.click(rxui::Find::key("trace-1-d1"));
+    ui.click(rxui::Find::key("analyze-trace"));
     finish(&mut ui);
-    assert!(ui.element("crossings").unwrap().is_some());
-    assert!(ui.click("close-analysis").unwrap());
-    assert!(ui.click("undo-chart").unwrap());
+    assert!(ui.has(rxui::Find::key("crossings")));
+    ui.click(rxui::Find::key("close-analysis"));
+    ui.click(rxui::Find::key("undo-chart"));
     assert_eq!(ui.read(|d| d.tabs[0].work.charts.derived_ids().count()), 1);
 
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("test.mcap");
     sample_file(&path);
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, cx| d.load_recording(path, cx)));
+
+    ui.update(|d, cx| {
+        cx.notify();
+        d.load_recording(path, cx)
+    });
     finish(&mut ui);
-    assert!(ui.click("trace-1-0").unwrap());
-    assert!(ui.click("transform").unwrap());
-    assert!(ui.click("transform-convert").unwrap());
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("trace-1-0"));
+    ui.click(rxui::Find::key("transform"));
+    ui.click(rxui::Find::key("transform-convert"));
+    ui.click(rxui::Find::key("apply-formula"));
     wait_for(&mut ui, mean);
     assert!(ui.read(|d| {
         let charts = &d.media.files[0].charts;
@@ -1288,10 +1161,10 @@ fn native_controls_for_shared_transforms() {
             && t.unit.as_ref().unwrap().to_string() == "rpm"
             && t.signal == mean
     }));
-    assert!(ui.click("next").unwrap());
+    ui.click(rxui::Find::key("next"));
     wait_for(&mut ui, mean);
-    assert!(ui.click("trace-1-d0").unwrap());
-    assert!(ui.click("measure-trace").unwrap());
+    ui.click(rxui::Find::key("trace-1-d0"));
+    ui.click(rxui::Find::key("measure-trace"));
     assert!(ui.read(|d| {
         d.media.files[0]
             .charts
@@ -1307,46 +1180,41 @@ fn native_controls_for_shared_transforms() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_formula_edits() {
-    use rxui::TextInputEvent::{Insert, SelectAll};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     until(&mut desk, |w| w.rows[0].live.events.len() >= 36);
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.runtime().set_reduce_motion(true);
-    assert!(ui.click("add-trace-1").unwrap());
-    assert!(ui.click("new-formula").unwrap());
-    assert!(ui.click("formula-name").unwrap());
-    ui.text_input(Insert("smooth".into())).unwrap();
-    assert!(ui.click("formula-expression").unwrap());
-    ui.text_input(Insert("moving_mean(".into())).unwrap();
-    assert!(ui.click("insert-speed").unwrap());
-    assert!(ui.element("formula-error").unwrap().is_some());
-    ui.text_input(Insert(", 50ms)".into())).unwrap();
+    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+
+    ui.set_system(rxui::SystemState {
+        reduce_motion: true,
+        ..Default::default()
+    });
+    ui.click(rxui::Find::key("add-trace-1"));
+    ui.click(rxui::Find::key("new-formula"));
+    ui.click(rxui::Find::key("formula-name"));
+    ui.write("smooth");
+    ui.click(rxui::Find::key("formula-expression"));
+    ui.write("moving_mean(");
+    ui.click(rxui::Find::key("insert-speed"));
+    assert!(ui.has(rxui::Find::key("formula-error")));
+    ui.write(", 50ms)");
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.element("formula-preview").unwrap().is_some());
-    assert!(ui.click("apply-formula").unwrap());
-    assert!(ui.click("trace-1-d0").unwrap());
-    assert!(ui.click("edit-formula").unwrap());
+    ui.picture(1.);
+    assert!(ui.has(rxui::Find::key("formula-preview")));
+    ui.click(rxui::Find::key("apply-formula"));
+    ui.click(rxui::Find::key("trace-1-d0"));
+    ui.click(rxui::Find::key("edit-formula"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.element("formula-search").unwrap().is_none());
-    assert!(ui.click("formula-inputs").unwrap());
-    assert!(ui.element("formula-search").unwrap().is_some());
-    assert!(ui.click("formula-inputs").unwrap());
-    assert!(ui.click("formula-expression").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("smooth + speed".into())).unwrap();
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    ui.render().unwrap();
-    assert!(ui.element("formula-error").unwrap().is_some());
+    ui.picture(1.);
+    assert!(!ui.has(rxui::Find::key("formula-search")));
+    ui.click(rxui::Find::key("formula-inputs"));
+    assert!(ui.has(rxui::Find::key("formula-search")));
+    ui.click(rxui::Find::key("formula-inputs"));
+    ui.click(rxui::Find::key("formula-expression"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("smooth + speed");
+    ui.advance(Duration::from_millis(150));
+    ui.picture(1.);
+    assert!(ui.has(rxui::Find::key("formula-error")));
     assert!(ui.read(|d| {
         d.board()
             .unwrap()
@@ -1357,11 +1225,10 @@ fn native_controls_for_formula_edits() {
             .expression
             .contains("50ms")
     }));
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("moving_mean(speed, 75ms)".into()))
-        .unwrap();
+    ui.key(Key::Char('a').with_command());
+    ui.write("moving_mean(speed, 75ms)");
     finish(&mut ui);
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("apply-formula"));
     assert!(ui.read(|d| {
         d.board()
             .unwrap()
@@ -1372,23 +1239,23 @@ fn native_controls_for_formula_edits() {
             .expression
             .contains("75ms")
     }));
-    assert!(ui.click("add-chart").unwrap());
-    assert!(ui.click("edit-d0").unwrap());
-    assert!(ui.click("duplicate-formula").unwrap());
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("add-chart"));
+    ui.click(rxui::Find::key("edit-d0"));
+    ui.click(rxui::Find::key("duplicate-formula"));
+    ui.click(rxui::Find::key("apply-formula"));
     assert!(ui.read(|d| d.board().unwrap().charts().definitions().count() == 2));
-    assert!(ui.click("undo-chart").unwrap());
+    ui.click(rxui::Find::key("undo-chart"));
     assert!(ui.read(|d| d.board().unwrap().charts().definitions().count() == 1));
     let raw = ui.read(|d| d.tabs[0].work.rows[0].node);
-    assert!(ui.click(format!("remove-{raw}")).unwrap());
-    assert!(ui.click("cancel-watch-action").unwrap());
-    assert!(ui.click(format!("stop-{raw}")).unwrap());
-    assert!(ui.click("confirm-watch-action").unwrap());
+    ui.click(rxui::Find::key(format!("remove-{raw}")));
+    ui.click(rxui::Find::key("cancel-watch-action"));
+    ui.click(rxui::Find::key(format!("stop-{raw}")));
+    ui.click(rxui::Find::key("confirm-watch-action"));
     assert!(!ui.read(|d| d.tabs[0].work.rows[0].running()));
-    assert!(ui.click("record").unwrap());
-    assert!(ui.click("cancel-watch-action").unwrap());
-    assert!(ui.click(format!("remove-{raw}")).unwrap());
-    assert!(ui.click("confirm-watch-action").unwrap());
+    ui.click(rxui::Find::key("record"));
+    ui.click(rxui::Find::key("cancel-watch-action"));
+    ui.click(rxui::Find::key(format!("remove-{raw}")));
+    ui.click(rxui::Find::key("confirm-watch-action"));
     assert!(ui.read(|d| d.tabs[0].work.charts.definitions().count() == 0));
 }
 
@@ -1408,48 +1275,44 @@ mod rows;
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_alignment() {
     use crate::derived::Alignment;
-    use rxui::TextInputEvent::{Insert, SelectAll};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+
     let mut desk = demo_desk();
     let w = &mut desk.tabs[0].work;
     let raw = w.slot_by_path("firmware.sim.speed").unwrap();
     w.watch(raw, WatchOptions::new(50), false, &desk.pump)
         .unwrap();
     until(&mut desk, |w| w.row(raw).unwrap().live.total >= 8);
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.runtime().set_reduce_motion(true);
-    assert!(ui.click("add-chart").unwrap());
-    assert!(ui.click("new-formula").unwrap());
-    assert!(ui.click("formula-name").unwrap());
-    ui.text_input(Insert("error".into())).unwrap();
-    assert!(ui.click("formula-expression").unwrap());
-    ui.text_input(Insert("speed_2 - speed".into())).unwrap();
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("formula-error").unwrap().is_some());
-    assert!(ui.click("driver-speed").unwrap());
+    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+
+    ui.set_system(rxui::SystemState {
+        reduce_motion: true,
+        ..Default::default()
+    });
+    ui.click(rxui::Find::key("add-chart"));
+    ui.click(rxui::Find::key("new-formula"));
+    ui.click(rxui::Find::key("formula-name"));
+    ui.write("error");
+    ui.click(rxui::Find::key("formula-expression"));
+    ui.write("speed_2 - speed");
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("formula-error")));
+    ui.click(rxui::Find::key("driver-speed"));
     finish(&mut ui);
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("alignment-summary").unwrap().is_some());
-    assert!(ui.click("previous-speed_2").unwrap());
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("formula-error").unwrap().is_some());
-    assert!(ui.click("age-speed_2").unwrap());
-    ui.text_input(Insert("0".into())).unwrap();
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("formula-error").unwrap().is_some());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("15.001ms".into())).unwrap();
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("alignment-summary")));
+    ui.click(rxui::Find::key("previous-speed_2"));
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("formula-error")));
+    ui.click(rxui::Find::key("age-speed_2"));
+    ui.write("0");
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("formula-error")));
+    ui.key(Key::Char('a').with_command());
+    ui.write("15.001ms");
     finish(&mut ui);
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("formula-preview").unwrap().is_some());
-    assert!(ui.click("apply-formula").unwrap());
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("formula-preview")));
+    ui.click(rxui::Find::key("apply-formula"));
     let check = |ui: &mut TestUi<Desk>, count| {
         ui.read(|d| {
             let charts = d.board().unwrap().charts();
@@ -1465,22 +1328,22 @@ fn native_controls_for_alignment() {
         });
     };
     check(&mut ui, 1);
-    assert!(ui.click("add-chart").unwrap());
-    assert!(ui.click("edit-d0").unwrap());
-    assert!(ui.click("duplicate-formula").unwrap());
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("add-chart"));
+    ui.click(rxui::Find::key("edit-d0"));
+    ui.click(rxui::Find::key("duplicate-formula"));
+    ui.click(rxui::Find::key("apply-formula"));
     check(&mut ui, 2);
-    assert!(ui.click("add-chart").unwrap());
-    assert!(ui.click("edit-d0").unwrap());
-    assert!(ui.click("formula-expression").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("abs(speed)".into())).unwrap();
-    ui.runtime().begin_frame(Duration::from_millis(150));
-    assert!(ui.element("formula-error").unwrap().is_some());
+    ui.click(rxui::Find::key("add-chart"));
+    ui.click(rxui::Find::key("edit-d0"));
+    ui.click(rxui::Find::key("formula-expression"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("abs(speed)");
+    ui.advance(Duration::from_millis(150));
+    assert!(ui.has(rxui::Find::key("formula-error")));
     check(&mut ui, 2);
-    assert!(ui.click("reset-alignment").unwrap());
+    ui.click(rxui::Find::key("reset-alignment"));
     finish(&mut ui);
-    assert!(ui.click("apply-formula").unwrap());
+    ui.click(rxui::Find::key("apply-formula"));
     assert!(ui.read(|d| {
         d.board()
             .unwrap()
@@ -1546,19 +1409,13 @@ fn native_open_and_compare_recorded_trials_offline() {
     let saved = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/examples/pi-gain-step.verlet-experiment.toml");
     let desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |app, cx| app.open_path(saved, cx)));
+    let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+
+    ui.update(|app, cx| {
+        cx.notify();
+        app.open_path(saved, cx)
+    });
     finish(&mut ui);
     frame(&mut ui, "comparison", size);
     ui.read(|d| {
@@ -1567,8 +1424,8 @@ fn native_open_and_compare_recorded_trials_offline() {
         assert_eq!(c.change(Metric::Settling), Some(-690_000.));
         assert!((c.change(Metric::Overshoot).unwrap() + 14.8465).abs() < 0.001);
     });
-    assert!(ui.click("experiment-details").unwrap());
-    assert!(ui.element("experiment-evidence").unwrap().is_some());
+    ui.click(rxui::Find::key("experiment-details"));
+    assert!(ui.has(rxui::Find::key("experiment-evidence")));
 }
 
 #[test]
@@ -1620,92 +1477,85 @@ fn custom_trace_colors_survive_moves_while_palette_colors_step_aside() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_trace_color_editor_validates_previews_and_applies() {
     use charts::TraceColor;
-    use rxui::TextInputEvent::{Insert, SelectAll, Submit};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+
     let desk = demo_desk();
     let raw = desk.tabs[0].work.rows[0].node;
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
+    let mut ui = TestUi::new(desk, [960, 660].map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.picture(1.);
     let color = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].color;
-    let checked = |ui: &mut TestUi<Desk>, name: &str| {
-        ui.semantics(format!("color-{name}"))
-            .unwrap()
-            .unwrap()
-            .checked
-    };
+    let checked =
+        |ui: &mut TestUi<Desk>, name: &str| ui.find(Find::key(format!("color-{name}"))).checked;
     let before = ui.read(color);
-    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
-    assert!(ui.element("trace-color").unwrap().is_none());
+    ui.click(rxui::Find::key(format!("trace-1-{raw}")));
+    assert!(!ui.has(rxui::Find::key("trace-color")));
     frame(&mut ui, "trace-menu", [960, 660]);
-    assert!(ui.click("trace-style").unwrap());
+    ui.click(rxui::Find::key("trace-style"));
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
         before.to_string()
     );
     assert_eq!(
         checked(&mut ui, &before.to_string()),
-        Some(rxui::Checked::True)
+        Some(rxui::Checked::Yes)
     );
     let note = |ui: &mut TestUi<Desk>| {
-        let note = ui.element("trace-color-note").unwrap().unwrap();
-        note.text.unwrap_or_default().to_owned()
+        let note = ui.find(rxui::Find::key("trace-color-note"));
+        note.text
     };
     assert_eq!(note(&mut ui), "");
-    let back_button = ui.element("trace-back").unwrap().unwrap().bounds;
-    assert!(ui.click("trace-color").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("#12".into())).unwrap();
+    let back_button = ui.find(rxui::Find::key("trace-back")).rect;
+    ui.click(rxui::Find::key("trace-color"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("#12");
     assert_eq!(note(&mut ui), "Hex colors need 3 or 6 digits");
-    let field = ui.semantics("trace-color").unwrap().unwrap();
+    let field = ui.find(rxui::Find::key("trace-color"));
     assert_eq!(field.description, Some("Hex colors need 3 or 6 digits"));
-    assert_eq!(
-        ui.element("trace-back").unwrap().unwrap().bounds,
-        back_button
-    );
+    assert_eq!(ui.find(rxui::Find::key("trace-back")).rect, back_button);
     frame(&mut ui, "trace-color-rejected", [960, 660]);
-    ui.text_input(Submit).unwrap();
-    ui.click("set-trace-color").unwrap();
+    ui.key(Key::Enter);
+    ui.click(Find::key("set-trace-color"));
     assert_eq!(ui.read(color), before);
-    assert!(ui.click("trace-color").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("hsl(210, 50%, 40%)".into())).unwrap();
+    ui.click(rxui::Find::key("trace-color"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("hsl(210, 50%, 40%)");
     assert_eq!(note(&mut ui), "#336699");
     frame(&mut ui, "trace-color-custom", [960, 660]);
-    ui.text_input(Submit).unwrap();
+    ui.key(Key::Enter);
     let custom = TraceColor::rgb([0x33, 0x66, 0x99]);
     assert_eq!(ui.read(color), custom);
-    assert!(ui.element("trace-color").unwrap().is_none());
-    ui.render().unwrap();
-    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
-    assert!(ui.element("trace-color").unwrap().is_none());
-    assert!(ui.click("trace-style").unwrap());
+    assert!(!ui.has(rxui::Find::key("trace-color")));
+    ui.picture(1.);
+    ui.click(rxui::Find::key(format!("trace-1-{raw}")));
+    assert!(!ui.has(rxui::Find::key("trace-color")));
+    ui.click(rxui::Find::key("trace-style"));
     assert_eq!(
         ui.read(|d| d.tabs[0].work.charts.color_input.clone()),
         "#336699"
     );
     assert_eq!(
         checked(&mut ui, &before.to_string()),
-        Some(rxui::Checked::False)
+        Some(rxui::Checked::No)
     );
-    assert!(ui.click("trace-color").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("rgb(255 136 0)".into())).unwrap();
+    ui.click(rxui::Find::key("trace-color"));
+    ui.key(Key::Char('a').with_command());
+    ui.write("rgb(255 136 0)");
     assert_eq!(note(&mut ui), "#ff8800");
-    assert!(ui.click("rename-input").unwrap());
-    ui.text_input(Insert("Speed".into())).unwrap();
-    assert!(ui.click("set-trace-color").unwrap());
+    ui.click(rxui::Find::key("rename-input"));
+    ui.write("Speed");
+    ui.click(rxui::Find::key("set-trace-color"));
     assert_eq!(ui.read(color), TraceColor::rgb([255, 136, 0]));
     let title = |d: &Desk| d.tabs[0].work.charts.list()[0].traces[0].label.clone();
     assert_eq!(ui.read(title), "Speed");
-    assert!(ui.click("undo-chart").unwrap());
+    ui.click(rxui::Find::key("undo-chart"));
     assert_eq!(ui.read(color), custom);
     assert!(ui.read(title).is_empty());
-    assert!(ui.click(format!("trace-1-{raw}")).unwrap());
-    assert!(ui.element("trace-color").unwrap().is_none());
-    assert!(ui.click("trace-style").unwrap());
-    assert!(ui.click("color-pink").unwrap());
+    ui.click(rxui::Find::key(format!("trace-1-{raw}")));
+    assert!(!ui.has(rxui::Find::key("trace-color")));
+    ui.click(rxui::Find::key("trace-style"));
+    ui.click(rxui::Find::key("color-pink"));
     assert_eq!(ui.read(color), TraceColor::palette(4));
-    ui.render().unwrap();
+    ui.picture(1.);
 }

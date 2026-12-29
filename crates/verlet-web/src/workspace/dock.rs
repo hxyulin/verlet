@@ -183,4 +183,32 @@ impl Panels {
             self.wide = layout.main.clone();
         }
     }
+    /// The size of a pane inside a dock of `total` logical pixels, from the
+    /// requested split positions.
+    pub fn extent(&self, panel: Panel, total: [f32; 2]) -> [f32; 2] {
+        fn find(node: &DockNode, key: &Key, size: [f32; 2]) -> Option<[f32; 2]> {
+            match node {
+                DockNode::Tabs { panels, .. } => panels.contains(key).then_some(size),
+                DockNode::Split {
+                    is_row,
+                    position,
+                    panes,
+                } => {
+                    let axis = usize::from(!*is_row);
+                    let room = (size[axis] - DIVIDER).max(0.);
+                    let first = match *position {
+                        SplitPosition::Pixels(px) => px.min(room),
+                        SplitPosition::Fraction(f) => room * f,
+                    };
+                    let mut a = size;
+                    a[axis] = first;
+                    let mut b = size;
+                    b[axis] = room - first;
+                    find(&panes[0], key, a).or_else(|| find(&panes[1], key, b))
+                }
+            }
+        }
+        let tree = self.displayed();
+        find(&tree, &panel.key(), total).unwrap_or(total)
+    }
 }

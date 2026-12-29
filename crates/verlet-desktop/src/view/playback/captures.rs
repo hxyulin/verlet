@@ -1,3 +1,18 @@
+use crate::{hardware::tools::diagnostic_report, media::Playback};
+use verlet_core::diagnostic::DiagnosticKind;
+use verlet_recording::DiagnosticRecord;
+use verlet_ui::style::count;
+fn name(kind: &DiagnosticRecord) -> String {
+    match kind {
+        DiagnosticRecord::Missed { count: n } => format!("{} missed", count(*n, "capture")),
+        DiagnosticRecord::Capture(capture) => match &capture.kind {
+            DiagnosticKind::Fault(_) => "Faults",
+            DiagnosticKind::Core(core) if core.trace.is_some() => "Backtrace",
+            _ => "Registers",
+        }
+        .into(),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

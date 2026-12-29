@@ -1,3 +1,39 @@
+use verlet_core::{Binding, Operation};
+fn blocked(op: Operation, binding: Option<&Binding>) -> Option<String> {
+    let Some(binding) = binding else {
+        return Some(format!("No {op} binding"));
+    };
+    match &binding.status {
+        Availability::Available => None,
+        status => Some(
+            status
+                .reason()
+                .map_or_else(|| format!("{op} is {status}"), str::to_owned),
+        ),
+    }
+}
+
+use verlet_core::{Availability, tree::OperationView};
+#[cfg(test)]
+use verlet_core::{
+    Descriptor, Signature,
+    tree::{Content, NodeRef},
+};
+fn unreachable(operations: &[OperationView<'_>]) -> Option<&'static str> {
+    let mut routes = operations.iter().flat_map(|o| &o.bindings).peekable();
+    if routes.peek().is_none() {
+        return Some("unbound");
+    }
+    if routes.any(|b| b.status == Availability::Available) {
+        return None;
+    }
+    let first = operations.iter().find_map(OperationView::route)?;
+    Some(match first.status {
+        Availability::Blocked(_) => "blocked",
+        Availability::Unsupported(_) => "unsupported",
+        Availability::Unknown | Availability::Available => "unknown",
+    })
+}
 fn ending(text: &str, fits: usize) -> String {
     let n = text.chars().count();
     if n <= fits {
@@ -38,8 +74,6 @@ fn squeeze(name: &str, shared: usize, fits: usize) -> Option<String> {
         part(&chars[start..])
     ))
 }
-
-/// A procedure's input or result with the fields of a record.
 
 #[cfg(test)]
 mod tests {

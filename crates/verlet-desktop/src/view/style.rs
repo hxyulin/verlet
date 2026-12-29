@@ -22,43 +22,53 @@ pub(super) static FORMULA: LazyLock<Icon> =
     LazyLock::new(|| glyph("M4 21q4 1 5-8l1-5q1-7 6-5M5 10h9m0 4 7 7m0-7-7 7"));
 
 #[cfg(test)]
-use rxui::{Theme, ThemeColor as C, rgb8};
+use rxui::{Color, Theme, theme as C};
 
 #[test]
 fn system_appearance_keeps_neutral_controls_and_respects_increased_contrast() {
-    use rxui::{ColorScheme, SystemPreferences, ThemeMode};
+    use rxui::{ColorScheme, SystemState, ThemeMode};
     let set = themes();
-    let mut preferences = SystemPreferences {
-        accent_color: Some(rgb8(0, 80, 255)),
+    let mut ui = rxui::TestUi::new(crate::tests::demo_desk(), [960., 660.]);
+    ui.update(|_, cx| {
+        cx.set_themes(themes());
+        cx.set_theme_mode(ThemeMode::System);
+    });
+    let mut preferences = SystemState {
+        accent_color: Some(Color::rgb(0, 80, 255)),
         ..Default::default()
     };
     for (scheme, theme) in [
-        (ColorScheme::Light, &set.light),
-        (ColorScheme::Dark, &set.dark),
+        (ColorScheme::Light, set.light()),
+        (ColorScheme::Dark, set.dark()),
     ] {
         preferences.color_scheme = Some(scheme);
-        let resolved = set.resolve(ThemeMode::System, &preferences);
+        ui.set_system(preferences);
+        let resolved = ui.window().theme();
         assert_eq!(&resolved, theme);
-        for role in [C::Background, C::Surface, C::Accent] {
+        for role in [C::BACKGROUND, C::SURFACE, C::ACCENT] {
             let [r, g, b, _] = resolved.color(role);
             assert_eq!((r, g), (g, b));
         }
     }
     preferences.high_contrast = true;
     assert_eq!(
-        set.resolve(ThemeMode::System, &preferences),
+        {
+            ui.set_system(preferences);
+            ui.window().theme()
+        },
         Theme::high_contrast()
     );
 }
 
 #[test]
 fn contrast_follows_wcag_for_linear_colors() {
-    let (black, white) = (rgb8(0, 0, 0), rgb8(255, 255, 255));
+    let color = |r, g, b| Theme::light().color(Color::rgb(r, g, b));
+    let (black, white) = (color(0, 0, 0), color(255, 255, 255));
     assert!((contrast(black, white) - 21.).abs() < 1e-4);
     assert_eq!(contrast(white, black), contrast(black, white));
     assert_eq!(contrast(white, white), 1.);
     // #777 on white sits just under the 4.5 text threshold.
-    let gray = contrast(rgb8(0x77, 0x77, 0x77), white);
+    let gray = contrast(color(0x77, 0x77, 0x77), white);
     assert!((4.4..4.5).contains(&gray), "{gray}");
 }
 
@@ -66,32 +76,36 @@ fn contrast_follows_wcag_for_linear_colors() {
 #[test]
 fn popups_fields_and_rows_stand_out_from_what_is_behind_them() {
     let set = themes();
-    for (name, theme) in [("dark", &set.dark), ("light", &set.light)] {
+    for (name, theme) in [("dark", set.dark()), ("light", set.light())] {
         let ratio = |a, b| contrast(theme.color(a), theme.color(b));
-        for under in [C::Background, C::Surface, C::Raised] {
+        for under in [C::BACKGROUND, C::SURFACE, C::RAISED] {
             for (role, least) in [
-                (C::InputBorder, 3.),
-                (C::Focus, 4.5),
-                (C::Text, 4.5),
-                (C::TextMuted, 4.5),
-                (C::Danger, 4.5),
-                (C::Warning, 4.5),
-                (C::Success, 4.5),
-                (C::RowHover, 1.1),
-                (C::RowSelectedInactive, 1.25),
-                (C::RowSelected, 1.4),
+                (C::INPUT_BORDER, 3.),
+                (C::FOCUS, 4.5),
+                (C::TEXT, 4.5),
+                (C::TEXT_MUTED, 4.5),
+                (C::DANGER, 4.5),
+                (C::WARNING, 4.5),
+                (C::SUCCESS, 4.5),
+                (C::ROW_HOVER, 1.1),
+                (C::ROW_SELECTED_INACTIVE, 1.25),
+                (C::ROW_SELECTED, 1.4),
             ] {
                 let got = ratio(role, under);
                 assert!(got >= least, "{name}: {role:?} on {under:?} is {got:.2}");
             }
         }
-        for row in [C::RowHover, C::RowSelectedInactive, C::RowSelected] {
-            assert!(ratio(C::TextMuted, row) >= 4.5, "{name}: {row:?}");
+        for row in [C::ROW_HOVER, C::ROW_SELECTED_INACTIVE, C::ROW_SELECTED] {
+            assert!(ratio(C::TEXT_MUTED, row) >= 4.5, "{name}: {row:?}");
         }
-        for level in [rxui::Elevation::Popover, rxui::Elevation::Modal] {
-            let ring = theme.shadow(level).unwrap();
-            assert_eq!(ring.color, C::InputBorder.into());
-            assert_eq!((ring.blur, ring.spread), (0., 1.));
+        for level in [C::POPOVER_SHADOW, C::MODAL_SHADOW] {
+            // RXUI does not expose shadow fields. Reapplying the expected ring must change nothing.
+            assert_eq!(
+                theme
+                    .clone()
+                    .with_shadow(level, rxui::Shadow::new(C::INPUT_BORDER).spread(1.)),
+                *theme
+            );
         }
     }
 }
@@ -101,30 +115,29 @@ fn popups_fields_and_rows_stand_out_from_what_is_behind_them() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_dialog_dims_the_window_and_shows_its_edge() {
     use crate::hardware::{ConnectionPage, Setup};
-    let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
+
     let size = [960, 660];
     let set = themes();
     for (name, theme) in [
-        ("dark", set.dark),
-        ("light", set.light),
+        ("dark", set.dark().clone()),
+        ("light", set.light().clone()),
         ("high-contrast", Theme::high_contrast()),
     ] {
-        let mut ui = rxui::TestUi::new(&graphics, size, crate::tests::demo_desk()).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.parts().1.set_theme(theme).unwrap();
+        let mut ui = rxui::TestUi::new(crate::tests::demo_desk(), [960., 660.]);
+
+        ui.window().set_theme(theme);
+        ui.settle();
         crate::tests::frame(&mut ui, &format!("{name}-window"), size);
-        let clear = ui.render().unwrap();
-        assert!(ui.click("open-menu").unwrap());
+        let clear = ui.picture(1.).pixels;
+        ui.click(rxui::Find::key("open-menu"));
         crate::tests::frame(&mut ui, &format!("{name}-menu"), size);
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                d.menu = None;
-                d.setup = Some(Setup::for_connection(ConnectionPage::Swd));
-            })
+        ui.update(|d, cx| {
+            d.menu = None;
+            d.setup = Some(Setup::for_connection(ConnectionPage::Swd));
+            cx.notify();
         });
         crate::tests::frame(&mut ui, &format!("{name}-dialog"), size);
-        let dimmed = ui.render().unwrap();
+        let dimmed = ui.picture(1.).pixels;
         let sum = |p: &[u8]| {
             p[..size[0] as usize * 40 * 4]
                 .iter()

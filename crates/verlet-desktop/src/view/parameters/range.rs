@@ -1,3 +1,56 @@
+/// One step of a typed number. A step is a tenth of the leading digit of the
+/// active value, or 1 for an integer. `None` leaves the text alone.
+pub(super) fn step(
+    text: &str,
+    active: &str,
+    limits: Option<[f64; 2]>,
+    integer: bool,
+    steps: f64,
+) -> Option<String> {
+    let value: f64 = text.trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let scale = active
+        .parse::<f64>()
+        .ok()
+        .map(f64::abs)
+        .filter(|v| *v > 0. && v.is_finite())
+        .or_else(|| limits.map(|[low, high]| (high - low) / 10.))
+        .filter(|v| *v > 0. && v.is_finite())
+        .unwrap_or(1.);
+    let power = if integer {
+        0
+    } else {
+        (scale.log10().floor() as i32 - 1).clamp(-9, 9)
+    };
+    let mut next = value + steps * 10f64.powi(power);
+    if let Some([low, high]) = limits {
+        // A limit that the step would pass is itself a valid value.
+        if next <= low {
+            return Some(low.to_string());
+        }
+        if next >= high {
+            return Some(high.to_string());
+        }
+    }
+    if integer {
+        next = next.round();
+    }
+    // Keep digits that the user typed beyond the size of a step.
+    let typed = text.trim().split_once('.').map_or(0, |(_, d)| d.len());
+    let decimals = if integer {
+        0
+    } else {
+        typed.max((-power).max(0) as usize).min(12)
+    };
+    let mut out = format!("{next:.decimals$}");
+    if out.contains('.') {
+        out.truncate(out.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    Some(out)
+}
+
 #[test]
 fn a_step_follows_the_size_of_the_active_value_and_stops_at_the_limits() {
     let limits = Some([0., 2.4]);

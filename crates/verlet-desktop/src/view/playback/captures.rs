@@ -17,7 +17,7 @@ fn name(kind: &DiagnosticRecord) -> String {
 mod tests {
     use super::*;
     use crate::{Desk, Pump, tests::demo_desk};
-    use rxui::{TestUi, drawing::GraphicsContext};
+    use rxui::{Find, TestUi};
     use std::{num::NonZeroU64, path::Path, sync::Arc};
     use verlet_core::{
         Runtime, WatchOptions,
@@ -169,29 +169,74 @@ mod tests {
             Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
         desk.media.files.push(replay);
         desk.media.selected = Some(0);
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
         let size = [1180, 780];
-        let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-        ui.render().unwrap();
-        assert!(ui.click("core-capture-1").unwrap());
+        let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+        ui.window().set_theme(crate::view::themes().dark().clone());
+        ui.settle();
+        ui.click(Find::key("core-capture-1"));
         crate::tests::frame(&mut ui, "core-replay", size);
-        assert!(ui.element("core-report-1").unwrap().is_some());
-        assert!(ui.element("track-0").unwrap().is_some());
-        assert!(ui.click("core-capture-0").unwrap());
-        ui.render().unwrap();
-        assert!(ui.element("core-report-0").unwrap().is_some());
-        assert!(ui.click("toggle-replay-core").unwrap());
-        ui.render().unwrap();
-        assert!(ui.element("replay-core").unwrap().is_none());
-        assert!(ui.element("toggle-replay-tasks").unwrap().is_none());
+        assert!(ui.has(Find::key("core-report-1")));
+        assert!(ui.has(Find::key("track-0")));
+        ui.click(Find::key("core-capture-0"));
+        assert!(ui.has(Find::key("core-report-0")));
+        ui.click(Find::key("toggle-replay-core"));
+        assert!(!ui.has(Find::key("replay-core")));
+        assert!(!ui.has(Find::key("toggle-replay-tasks")));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }
 
-// RXUI03-STUB E page_captures
-impl crate::Desk {
-    pub(crate) fn page_captures(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Captures · unavailable during migration");
+use super::{C, Desk, Ui, line, mono, row_button, seconds, small};
+
+impl Playback {
+    pub(super) fn captures_view(&self, ui: &mut Ui<'_, Desk>) {
+        let id = self.charts.document.dock.id();
+        let rows = ui.keep(("captures", id), || {
+            let rows = rxui::ListValue::<usize>::new();
+            rows.extend(0..self.recording.diagnostics().len());
+            rows
+        });
+        let file = self.recording.clone();
+        let selected = self.captures.selected;
+        let current = self.frame.derive(move |pos| {
+            selected.or_else(|| {
+                file.diagnostics()
+                    .partition_point(|d| d.elapsed_us <= *pos)
+                    .checked_sub(1)
+            })
+        });
+        line(ui).fill_width().height(220.).border_top(1.).border_color(C::DIVIDER).key("replay-core").show(|ui|{
+ ui.column().width(200.).padding(8.).fill_height().show(|ui|{
+ let current=current.clone();
+ ui.list(&rows,28.,move|ui|{
+ ui.part(move|d,i,ui|{
+ let i=**i;
+ let Some(entry)=d.replay_file().and_then(|p|p.recording.diagnostics().get(i))else{return};
+ let row=row_button(ui,26.).key(format!("core-capture-{i}")).fill_width().on_click(move|d,cx|{d.playback().select_capture(i);cx.notify();});
+ let row=if current.get()==Some(i){row.background(C::ROW_SELECTED_INACTIVE)}else{row};
+ row.show(|ui|{
+ line(ui).show(|ui|{mono(ui,seconds(entry.elapsed_us));ui.label(name(&entry.kind)).font_size(13.);});
+ });
+ });
+ }).fill();
+ });
+ ui.scroll().fill().axes(rxui::ScrollAxes::Both).show(|ui|{
+ ui.column().padding(10.).show(|ui|{
+ ui.part(move|d,ui|{
+ let Some(p)=d.replay_file()else{return};
+ match current.get().map(|i|(i,&p.recording.diagnostics()[i].kind)){
+ Some((i,DiagnosticRecord::Capture(capture)))=>{
+ ui.column().key(format!("core-report-{i}")).show(|ui|{
+ if capture.simulated{small(ui,"Simulated board");}
+ super::super::hardware::report_text(ui,&diagnostic_report(capture));
+ });
+ }
+ Some((_,DiagnosticRecord::Missed{..}))=>{small(ui,"The recorder fell behind and did not receive these captures");}
+ None=>{small(ui,"No capture yet at this time");}
+ }
+ });
+ });
+ });
+ });
     }
 }

@@ -1,8 +1,10 @@
 //! The one-row bar, the shared chart strip and the flat Browser, in the
 //! windows that the layout has to fit.
-use super::bench::click;
+
 use super::*;
-use rxui::{KeyboardKey, PointerEvent};
+fn click(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: impl std::hash::Hash) {
+    ui.click(Find::key(key));
+}
 
 const SIZES: [[u32; 2]; 3] = [[760, 560], [960, 660], [1440, 900]];
 
@@ -58,19 +60,19 @@ fn wheels() -> Desk {
     desk
 }
 
-fn sized(graphics: &GraphicsContext, desk: Desk, size: [u32; 2]) -> TestUi<Desk> {
-    let mut ui = TestUi::new(graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
+fn sized(desk: Desk, size: [u32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
+    let mut ui = rendered(desk, size.map(|n| n as f32));
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     ui
 }
-
-fn bounds(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) -> Option<rxui::Bounds> {
-    ui.element(key).unwrap().map(|e| e.bounds)
+fn bounds(
+    ui: &TestUi<Desk, rxui::render::engine::Engine>,
+    key: impl std::hash::Hash,
+) -> Option<[f32; 4]> {
+    ui.find_all(Find::key(key)).first().map(|e| e.rect)
 }
-
-fn plotted(ui: &mut TestUi<Desk>, id: &str) -> bool {
+fn plotted(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, id: &str) -> bool {
     ui.read(|d| {
         let work = &d.tabs[0].work;
         let at = NodeRef::capability(id.parse().unwrap());
@@ -80,23 +82,14 @@ fn plotted(ui: &mut TestUi<Desk>, id: &str) -> bool {
 }
 
 /// The middle of a dock tab.
-fn dock_tab(ui: &TestUi<Desk>, title: &str) -> [f32; 2] {
-    let id = ui
-        .ui()
-        .semantics()
-        .find(|n| n.role == rxui::SemanticRole::Tab && n.label == Some(title))
-        .unwrap()
-        .id;
-    let b = ui.ui().element(id).unwrap().bounds;
-    [b.x + b.width / 2., b.y + b.height / 2.]
+fn dock_tab(ui: &TestUi<Desk, rxui::render::engine::Engine>, title: &str) -> [f32; 2] {
+    ui.find((Role::Tab, title)).center()
 }
-
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_one_bar_and_one_strip_sit_above_the_charts() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     for size in SIZES {
-        let mut ui = sized(&graphics, wheels(), size);
+        let mut ui = sized(wheels(), size);
         assert!(!ui.read(|d| {
             d.tabs[0]
                 .work
@@ -107,15 +100,15 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
         }));
         frame(&mut ui, "balanced", size);
         let [w, h] = size.map(|v| v as f32);
-        let bar = bounds(&mut ui, "session-bar").unwrap();
-        assert_eq!([bar.y, bar.height, bar.width], [0., 40., w], "{size:?}");
-        let strip = bounds(&mut ui, "chart-toolbar").unwrap();
-        assert_eq!([strip.y, strip.height], [strip_top(size), 36.], "{size:?}");
-        assert!(bounds(&mut ui, "chart-stack").unwrap().y >= strip.y + 36.);
+        let bar = bounds(&ui, "session-bar").unwrap();
+        assert_eq!([bar[1], bar[3], bar[2]], [0., 40., w], "{size:?}");
+        let strip = bounds(&ui, "chart-toolbar").unwrap();
+        assert_eq!([strip[1], strip[3]], [strip_top(size), 36.], "{size:?}");
+        assert!(bounds(&ui, "chart-stack").unwrap()[1] >= strip[1] + 36.);
 
         // Below 1024 points one menu holds the entries that the bar drops.
         let narrow = size[0] < 1024;
-        assert_eq!(bounds(&mut ui, "more-menu").is_some(), narrow);
+        assert_eq!(bounds(&ui, "more-menu").is_some(), narrow);
         let mut keys = vec![
             "toggle-browser",
             "live-0",
@@ -140,54 +133,55 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
             keys.extend(["workspace", "share", "settings"]);
         }
         for key in keys {
-            let b = bounds(&mut ui, key).unwrap_or_else(|| panic!("no {key} at {size:?}"));
+            let b = bounds(&ui, key).unwrap_or_else(|| panic!("no {key} at {size:?}"));
             assert!(
-                b.x >= 0. && b.y >= 0. && b.x + b.width <= w && b.y + b.height <= h,
+                b[0] >= 0. && b[1] >= 0. && b[0] + b[2] <= w && b[1] + b[3] <= h,
                 "{key} leaves {size:?}: {b:?}"
             );
         }
         if narrow {
             click(&mut ui, "more-menu");
             for key in ["workspace", "share", "settings"] {
-                assert!(bounds(&mut ui, key).is_some(), "{key}");
+                assert!(bounds(&ui, key).is_some(), "{key}");
             }
-            key(&mut ui, KeyboardKey::Escape);
+            key(&mut ui, Key::Escape);
         }
 
         // An error without room in the bar takes its own row and gives it back.
-        let root = ui.entity().clone();
-        ui.runtime()
-            .update(|cx| root.update(cx, |d, _| d.error = Some("Cannot write the file".into())));
+
+        ui.update(|d, cx| {
+            d.error = Some("Cannot write the file".into());
+            cx.notify();
+        });
         frame(&mut ui, "balanced-error", size);
         // The compact bar has room for it at 960 points.
         let row = size[0] < 960;
-        assert_eq!(bounds(&mut ui, "session-row").is_some(), row, "{size:?}");
-        assert_eq!(bounds(&mut ui, "session-bar").unwrap().height, 40.);
-        assert_eq!(bounds(&mut ui, "error").unwrap().y >= 40., row);
-        let top = strip.y + if row { 36. } else { 0. };
-        assert_eq!(bounds(&mut ui, "chart-toolbar").unwrap().y, top);
+        assert_eq!(bounds(&ui, "session-row").is_some(), row, "{size:?}");
+        assert_eq!(bounds(&ui, "session-bar").unwrap()[3], 40.);
+        assert_eq!(bounds(&ui, "error").unwrap()[1] >= 40., row);
+        let top = strip[1] + if row { 36. } else { 0. };
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], top);
         click(&mut ui, "dismiss-error");
-        assert_eq!(bounds(&mut ui, "chart-toolbar").unwrap().y, strip.y);
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], strip[1]);
     }
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_the_least_window_keeps_sharing_recording_and_errors_in_view() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [960, 660];
     let dir = tempfile::tempdir().unwrap();
     let mut desk = wheels();
     desk.inspect_wake = Some(Arc::new(|| {}));
-    let mut ui = sized(&graphics, desk, size);
-    let inside = |ui: &mut TestUi<Desk>, key: &'static str| {
+    let mut ui = sized(desk, size);
+    let inside = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
         let b = bounds(ui, key).unwrap_or_else(|| panic!("no {key}"));
         assert!(
-            b.width > 0. && b.x >= 0. && b.x + b.width <= 960.,
+            b[2] > 0. && b[0] >= 0. && b[0] + b[2] <= 960.,
             "{key}: {b:?}"
         );
     };
-    assert!(bounds(&mut ui, "share").is_none());
+    assert!(bounds(&ui, "share").is_none());
     inside(&mut ui, "record");
     click(&mut ui, "more-menu");
     click(&mut ui, "share");
@@ -195,13 +189,11 @@ fn native_the_least_window_keeps_sharing_recording_and_errors_in_view() {
     click(&mut ui, "cancel-workspace");
     assert!(ui.read(|d| d.inspection.is_some()));
 
-    let root = ui.entity().clone();
     let path = dir.path().join("compact.mcap");
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            d.media.job = Some(crate::media::Job::start(&d.tabs[0], path).unwrap());
-            d.error = Some("Cannot write the file".into());
-        })
+    ui.update(|d, cx| {
+        d.media.job = Some(crate::media::Job::start(&d.tabs[0], path).unwrap());
+        d.error = Some("Cannot write the file".into());
+        cx.notify();
     });
     frame(&mut ui, "balanced-compact", size);
     for key in [
@@ -215,103 +207,94 @@ fn native_the_least_window_keeps_sharing_recording_and_errors_in_view() {
     }
     // The bar shows Sharing, so the menu does not repeat it.
     click(&mut ui, "more-menu");
-    assert!(bounds(&mut ui, "workspace").is_some());
+    assert!(bounds(&ui, "workspace").is_some());
     // The button that holds the menu leaves a wider window, and the menu with it.
-    ui.resize([1440, 900]);
-    ui.render().unwrap();
-    ui.render().unwrap();
-    assert!(bounds(&mut ui, "more-menu").is_none());
+    ui.resize([1440., 900.]);
+    ui.settle();
+    ui.settle();
+    assert!(bounds(&ui, "more-menu").is_none());
     assert!(ui.read(|d| d.menu.is_none()));
     click(&mut ui, "stop-record");
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, _| d.media.job.take().unwrap().join().unwrap()));
+    ui.update(|d, _| d.media.job.take().unwrap().join().unwrap());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_the_analysis_tab_still_drags_beside_its_tools() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     for size in SIZES {
-        let mut ui = sized(&graphics, wheels(), size);
-        ui.runtime().set_reduce_motion(true);
-        let from = dock_tab(&ui, "Analysis");
-        let strip = bounds(&mut ui, "chart-toolbar").unwrap();
-        assert_eq!(strip.y, strip_top(size), "{size:?}");
-        let to = dock_tab(&ui, "Watches");
-        ui.pointer(PointerEvent::Pressed(from)).unwrap();
-        ui.pointer(PointerEvent::Moved([from[0], from[1] + 40.]))
-            .unwrap();
-        assert!(ui.ui().dock_drag().is_some(), "{size:?}");
-        ui.pointer(PointerEvent::Moved(to)).unwrap();
-        ui.pointer(PointerEvent::Released(to)).unwrap();
-        ui.render().unwrap();
-
+        let mut ui = sized(wheels(), size);
+        ui.set_system(rxui::SystemState {
+            reduce_motion: true,
+            ..Default::default()
+        });
+        let strip = bounds(&ui, "chart-toolbar").unwrap();
+        assert_eq!(strip[1], strip_top(size), "{size:?}");
+        ui.grab((Role::Tab, "Analysis"));
+        assert!(ui.window().is_drag_source(), "{size:?}");
+        ui.drag_over((Role::Tab, "Watches"));
+        assert!(ui.release());
         // Beside another tab the tools take the row below.
         let header = dock_tab(&ui, "Watches")[1];
         assert_eq!(dock_tab(&ui, "Analysis")[1], header, "{size:?}");
-        assert_eq!(bounds(&mut ui, "chart-toolbar").unwrap().y, 76.);
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], 76.);
         click(&mut ui, "panels-menu");
         click(&mut ui, "reset-panels");
-        assert_eq!(bounds(&mut ui, "chart-toolbar").unwrap().y, strip.y);
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], strip[1]);
     }
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_browser_is_flat_and_plots_from_the_row() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     for size in SIZES {
-        let mut ui = sized(&graphics, wheels(), size);
+        let mut ui = sized(wheels(), size);
         let at = |id: &str| crate::browse::key(&NodeRef::capability(id.parse().unwrap()));
         let group = |path: &str| crate::browse::key(&NodeRef::Group(path.into()));
 
         // Details start closed in a short panel. Plot stays in both.
         let open = size[0] > 760;
-        assert_eq!(bounds(&mut ui, "read").is_some(), open, "{size:?}");
+        assert_eq!(bounds(&ui, "read").is_some(), open, "{size:?}");
         click(&mut ui, "details-toggle");
-        assert_eq!(bounds(&mut ui, "read").is_some(), !open);
-        assert!(bounds(&mut ui, "plot-to").is_some());
+        assert_eq!(bounds(&ui, "read").is_some(), !open);
+        assert!(bounds(&ui, "plot-to").is_some());
         if !open {
             frame(&mut ui, "balanced-details", size);
         }
         click(&mut ui, "details-toggle");
 
         // The gutter plots a row, and Space does the same for the selected row.
-        let row = bounds(&mut ui, at("drive.rr.temperature")).unwrap();
-        assert_eq!(row.height, 25.);
+        let row = bounds(&ui, at("drive.rr.temperature")).unwrap();
+        assert_eq!(row[3], 25.);
         assert!(!plotted(&mut ui, "drive.rr.temperature"));
-        let gutter = [row.x + 13. + 8., row.y + row.height / 2.];
-        ui.pointer(PointerEvent::Pressed(gutter)).unwrap();
-        ui.pointer(PointerEvent::Released(gutter)).unwrap();
-        ui.render().unwrap();
+        let gutter = [row[0] + 13. + 8., row[1] + row[3] / 2.];
+        ui.click_at(gutter);
         assert!(plotted(&mut ui, "drive.rr.temperature"), "{size:?}");
         click(&mut ui, at("drive.rr.temperature"));
-        key(&mut ui, KeyboardKey::Space);
-        ui.render().unwrap();
+        key(&mut ui, Key::Char(' '));
+        ui.settle();
         assert!(!plotted(&mut ui, "drive.rr.temperature"), "{size:?}");
 
         // One heading per path folds its rows.
-        let heading = bounds(&mut ui, group("drive.rr")).unwrap();
-        assert!([28., 34.].contains(&heading.height), "{heading:?}");
+        let heading = bounds(&ui, group("drive.rr")).unwrap();
+        assert!([28., 34.].contains(&heading[3]), "{heading:?}");
         click(&mut ui, group("drive.rr"));
-        assert!(bounds(&mut ui, at("drive.rr.measured")).is_none());
+        assert!(bounds(&ui, at("drive.rr.measured")).is_none());
 
         // A search lists every match without headings, folded or not.
         click(&mut ui, "search");
-        ui.text_input(rxui::TextInputEvent::Insert("measured".into()))
-            .unwrap();
+        ui.write("measured");
         frame(&mut ui, "balanced-search", size);
-        let first = bounds(&mut ui, at("drive.fl.measured")).unwrap();
+        let first = bounds(&ui, at("drive.fl.measured")).unwrap();
         for (i, wheel) in ["fl", "fr", "rl", "rr"].into_iter().enumerate() {
-            let row = bounds(&mut ui, at(&format!("drive.{wheel}.measured"))).unwrap();
-            assert_eq!(row.y, first.y + 25. * i as f32);
+            let row = bounds(&ui, at(&format!("drive.{wheel}.measured"))).unwrap();
+            assert_eq!(row[1], first[1] + 25. * i as f32);
         }
-        assert!(bounds(&mut ui, group("drive.fl")).is_none());
+        assert!(bounds(&ui, group("drive.fl")).is_none());
 
         // Clearing it brings the fold back.
-        key(&mut ui, KeyboardKey::Escape);
-        ui.render().unwrap();
-        assert!(bounds(&mut ui, group("drive.rr")).is_some(), "{size:?}");
-        assert!(bounds(&mut ui, at("drive.rr.measured")).is_none());
+        key(&mut ui, Key::Escape);
+        ui.settle();
+        assert!(bounds(&ui, group("drive.rr")).is_some(), "{size:?}");
+        assert!(bounds(&ui, at("drive.rr.measured")).is_none());
     }
 }

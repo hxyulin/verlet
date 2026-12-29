@@ -39,9 +39,37 @@ fn map_text_keeps_contrast_in_each_appearance() {
     }
 }
 
-// RXUI03-STUB E page_map
 impl crate::Desk {
     pub(crate) fn page_map(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Map · unavailable during migration");
+        use crate::actions::{Entry, title};
+        use verlet_ui::style::{compact_button, heading, small};
+        let Some(tab) = self.tabs.get(self.current) else {
+            return;
+        };
+        let Some(verlet_core::tree::NodeRef::Action(key)) = tab.browse.selected() else {
+            return;
+        };
+        let entry = Entry::from(*key);
+        let detail = tab.session_detail(entry, &tab.work.session.actions());
+        heading(ui, title(*key)).font_size(13.);
+        if let Some(name) = detail.open {
+            compact_button(ui, name)
+                .key("session-map-open")
+                .on_click(move |d, cx| {
+                    d.active().open_entry(entry);
+                    cx.notify();
+                });
+        }
+        if let Some(reason) = detail.refusal {
+            let color = ink(&ui.theme(), Tone::Warn);
+            small(ui, reason)
+                .key("session-map-reason")
+                .color(color)
+                .font_weight(500)
+                .selectable();
+        }
+        for text in detail.lines {
+            small(ui, text).selectable();
+        }
     }
 }

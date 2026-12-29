@@ -503,6 +503,7 @@ fn native_dialogs_share_the_edges_of_their_columns() {
         ("share", "share"),
     ] {
         click(&mut ui, "more-menu");
+        crate::tests::picture::capture(&mut ui, "more-menu", [960, 660]);
         click(&mut ui, open);
         frame(&mut ui, name, NARROW);
         if open == "workspace" {
@@ -1220,4 +1221,50 @@ fn delayed_read_respects_focus_row_and_tab_changes() {
         }
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
+}
+
+#[test]
+#[ignore = "reference pictures with system fonts and a GPU"]
+fn native_reference_panels() {
+    let mut desk = chassis();
+    for (index, row) in desk.active().work.rows.iter_mut().enumerate() {
+        row.simulated_reader();
+        row.live = verlet_ui::Snapshot::new(
+            (0..=500)
+                .map(|sequence| {
+                    let t = sequence as f32 / 100.;
+                    let value = match index {
+                        0 => 24. * (t * std::f32::consts::PI).sin(),
+                        1 => 2. * (t * 9.).cos(),
+                        2 => 1.2,
+                        3 => 25. * (t * std::f32::consts::PI + 0.2).sin(),
+                        _ => 40. + t / 15.,
+                    };
+                    WatchEvent::Sample(verlet_core::Sample {
+                        time_us: sequence * 10000,
+                        sequence,
+                        value: Value::F32(value),
+                    })
+                })
+                .collect(),
+        );
+    }
+    let mut ui = window(desk);
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
+    frame(&mut ui, "chassis", WIDE);
+    for (key_name, picture) in [
+        ("browser-filter", "filter"),
+        ("menu-1", "chart-menu"),
+        ("add-trace-1", "add-trace"),
+    ] {
+        click(&mut ui, key_name);
+        frame(&mut ui, picture, WIDE);
+        key(&mut ui, Key::Escape);
+    }
+    click(&mut ui, "tuning-read");
+    draft(&mut ui, "tuning.drive.kp", "1.6");
+    frame(&mut ui, "parameter-draft", WIDE);
+    super::panel(&mut ui, Panel::Table);
+    frame(&mut ui, "Table", WIDE);
 }

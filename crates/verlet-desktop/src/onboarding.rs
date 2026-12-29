@@ -84,7 +84,7 @@ pub(crate) struct Peak {
 }
 
 /// Where the pointer of the guide can go.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Anchors {
     pub command: ElementRef,
     pub chart: ElementRef,
@@ -171,9 +171,10 @@ impl Desk {
     pub(crate) fn open_welcome(&mut self, cx: &mut Cx<'_, Self>) {
         if self.intro.is_none() {
             let intro = self.cover(true);
-            let _ = cx.focus(&intro.focus);
+            cx.focus(&intro.focus);
             self.menu = None;
             self.intro = Some(intro);
+            cx.notify();
         }
     }
 
@@ -181,8 +182,9 @@ impl Desk {
     pub(crate) fn close_intro(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(intro) = self.intro.take() {
             self.prefs.skip();
+            cx.notify();
             if intro.focused {
-                let _ = cx.focus(&self.below.handle);
+                cx.focus(&self.below.handle);
             }
         }
     }
@@ -205,14 +207,17 @@ impl Desk {
     }
 
     /// Notes an input to the page. The demonstration gives way to it.
-    pub(crate) fn intro_input(&mut self, keyboard: bool, cx: &mut Cx<'_, Self>) {
+    pub(crate) fn intro_input(&mut self, keyboard: bool, _cx: &mut Cx<'_, Self>) {
         let Some(intro) = &mut self.intro else {
             return;
         };
         intro.keyboard = keyboard;
         #[cfg(any(feature = "mock", test))]
         if let Page::Guide(guide) = &intro.page {
-            guide.pointer.update(|pointer, _| pointer.cancel());
+            guide.pointer.update(|pointer, cx| {
+                pointer.cancel();
+                pointer.restart(cx);
+            });
         }
     }
 
@@ -258,5 +263,16 @@ impl Desk {
             })
             .collect();
         (!lost.is_empty()).then(|| format!("{} lost its connection.", lost.join(", ")))
+    }
+}
+
+impl Default for Anchors {
+    fn default() -> Self {
+        Self {
+            command: ElementRef::measured(),
+            chart: ElementRef::measured(),
+            add: ElementRef::measured(),
+            freeze: ElementRef::measured(),
+        }
     }
 }

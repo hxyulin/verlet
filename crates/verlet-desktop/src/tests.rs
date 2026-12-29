@@ -91,6 +91,8 @@ pub(crate) fn rendered(desk: Desk, size: [f32; 2]) -> TestUi<Desk, rxui::render:
     engine.load_system_fonts();
     TestUi::with_engine(&rxui::Entity::new(desk), size, engine)
 }
+#[path = "../../../tools/rxui_picture.rs"]
+pub(crate) mod picture;
 /// Capture RGBA pixels at one physical pixel per logical pixel.
 pub(crate) fn frame(
     ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
@@ -101,6 +103,7 @@ pub(crate) fn frame(
     assert_eq!(picture.size, size);
     let pixels = picture.pixels;
     assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
+    picture::capture(ui, name, size);
     if let Some(dir) = std::env::var_os("VERLET_UI_FRAMES") {
         let file = format!("{name}-{}x{}.rgba", size[0], size[1]);
         std::fs::write(std::path::Path::new(&dir).join(file), pixels).unwrap();
@@ -897,6 +900,7 @@ fn native_controls_for_analysis() {
     ui.picture(1.);
     ui.click(rxui::Find::key("fit-peaks"));
     assert!(ui.has(rxui::Find::key("spectrum-plot")));
+    picture::capture(&mut ui, "spectrum", [960, 660]);
     ui.click(rxui::Find::key("Frequency"));
     ui.click(rxui::Find::key("setting-0"));
     ui.write("15");
@@ -908,6 +912,7 @@ fn native_controls_for_analysis() {
     assert!(ui.has(rxui::Find::key("estimate")));
     ui.click(rxui::Find::key("close-analysis"));
     ui.click(rxui::Find::key("measure"));
+    picture::capture(&mut ui, "measure", [960, 660]);
     let before = ui.read(|d| d.tabs[0].work.charts.selection.as_ref().unwrap().at);
     ui.click(rxui::Find::key("analyze-range"));
     finish(&mut ui);
@@ -1124,11 +1129,13 @@ fn native_controls_for_shared_transforms() {
     };
     ui.click(rxui::Find::key(format!("trace-1-{raw}")));
     ui.click(rxui::Find::key("transform"));
+    picture::capture(&mut ui, "transform", [960, 660]);
     assert!(ui.has(rxui::Find::key("transform-rms")));
     assert!(ui.has(rxui::Find::key("transform-derivative")));
     ui.click(rxui::Find::key("transform-mean"));
     finish(&mut ui);
     assert!(ui.has(rxui::Find::key("formula-preview")));
+    picture::capture(&mut ui, "formula", [960, 660]);
     ui.click(rxui::Find::key("apply-formula"));
     let mean = SignalId::Derived(0);
     wait_for(&mut ui, mean);

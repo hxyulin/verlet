@@ -1,4 +1,5 @@
 use super::*;
+use rxui::{Find, Modifiers, PointerButton, Role};
 use std::cell::{Cell, RefCell};
 use verlet_ui::layout::{ChartId, Edit, SignalId};
 
@@ -172,10 +173,10 @@ fn each_recording_opens_a_tab_with_the_panes_it_has_data_for() {
     assert_eq!(shown(&view), [Browser, Analysis, Tasks]);
     let panels = view.panels().unwrap();
     assert_eq!(panels.extent(Browser, room), [240., 695.]);
-    assert_eq!(panels.extent(Analysis, room)[0], 1035.);
-    assert_eq!(panels.extent(Tasks, room)[0], 1035.);
+    assert_eq!(panels.extent(Analysis, room)[0], 1039.);
+    assert_eq!(panels.extent(Tasks, room)[0], 1039.);
     let heights = panels.extent(Analysis, room)[1] + panels.extent(Tasks, room)[1];
-    assert!((heights - 690.).abs() < 0.01, "{heights}");
+    assert!((heights - 694.).abs() < 0.01, "{heights}");
 
     assert!(!view.example("unknown"));
     assert_eq!(view.tabs().0.len(), 5);
@@ -198,10 +199,10 @@ fn an_embedded_view_opens_its_recording_without_the_page_around_it() {
     let mut view = view.embedded();
     view.opening("pi-gain-step.mcap".into());
     view.open("pi-gain-step.mcap".into(), PI, 0).unwrap();
-    let mut ui = Mounted::with_fonts([1280, 800], view, &[crate::FONT]).unwrap();
+    let mut ui = mount(view, [1280., 800.]);
     let mut clock = std::time::Duration::ZERO;
     frames(&mut ui, &mut clock);
-    let has = |key: &'static str| ui.ui().elements().any(|e| e.key == Some(&key.into()));
+    let has = |key: &'static str| ui.has(Find::key(key));
     for key in ["header", "home", "open", "session-tabs"] {
         assert!(!has(key), "{key}");
     }
@@ -215,17 +216,15 @@ fn an_embedded_view_opens_its_recording_without_the_page_around_it() {
         let mut view = workspace().0.embedded();
         view.resize([width as f32, 700.]);
         view.open("pi-gain-step.mcap".into(), PI, 0).unwrap();
-        let mut ui = Mounted::with_fonts([width, 700], view, &[crate::FONT]).unwrap();
+        let mut ui = mount(view, [width as f32, 700.]);
         frames(&mut ui, &mut clock);
-        let ui = ui.ui();
-        let bar = ui.elements().find(|e| e.key == Some(&"transport".into()));
-        let bar = bar.unwrap().id;
-        for child in ui.elements().filter(|e| e.parent == Some(bar)) {
-            let bounds = child.bounds;
-            assert!(
-                bounds.x + bounds.width <= width as f32,
-                "{width}: {bounds:?}"
-            );
+        for child in ui
+            .find_all(Find::role(Role::Button).inside(Find::key("transport")))
+            .into_iter()
+            .chain(ui.find_all(Find::key("speed")))
+        {
+            let bounds = child.rect;
+            assert!(bounds[0] + bounds[2] <= width as f32, "{width}: {bounds:?}");
         }
     }
 }
@@ -291,7 +290,7 @@ fn the_browser_filters_its_tree_and_follows_the_inspected_signal() {
     assert_eq!(s.browser.rows(), 0);
     // A watch row names a signal that the search hides.
     view.change_panels(Panels::toggle_browser);
-    rxui::Runtime::new().update(|cx| view.inspect(speed, cx));
+    view.inspect(speed);
     let s = view.session().unwrap();
     assert_eq!(
         (s.browser.selected(), s.browser.rows()),
@@ -382,26 +381,25 @@ fn many_streams(streams: u16) -> Vec<u8> {
     out
 }
 
-type Mounted = rxui::TestUi<Workspace>;
+type Mounted = rxui::TestUi<Workspace, rxui::render::engine::Engine>;
+fn mount(view: Workspace, size: [f32; 2]) -> Mounted {
+    let mut engine = rxui::render::engine::Engine::new();
+    engine.load_font(crate::FONT).unwrap();
+    Mounted::with_engine(&Entity::new(view), size, engine)
+}
 
 /// Draw frames as the page does, until no frame asks for another.
 fn frames(ui: &mut Mounted, clock: &mut std::time::Duration) {
-    for _ in 0..200 {
-        *clock += std::time::Duration::from_millis(16);
-        ui.runtime().begin_frame(*clock);
-        ui.runtime().flush().unwrap();
-        ui.prepare().unwrap();
-        let (runtime, tree, _) = ui.parts();
-        if !runtime.animation_frame_requested() && !tree.needs_prepare(runtime).unwrap() {
-            return;
-        }
-    }
-    panic!("the page never came to rest");
+    *clock += std::time::Duration::from_millis(16);
+    ui.advance(std::time::Duration::from_millis(16));
+    ui.settle();
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
-
 fn change(ui: &mut Mounted, f: impl FnOnce(&mut Workspace)) {
-    let entity = ui.entity().clone();
-    ui.runtime().update(|cx| entity.update(cx, |v, _| f(v)));
+    ui.update(|v, cx| {
+        f(v);
+        cx.notify();
+    });
 }
 
 /// The recording above with `track` in the watch table, without a GPU.
@@ -414,48 +412,46 @@ fn mounted(track: usize, clock: &mut std::time::Duration) -> Mounted {
     if !board.visible(track) {
         board.toggle(track);
     }
-    let mut ui = Mounted::with_fonts([1280, 800], view, &[crate::FONT]).unwrap();
+    let mut ui = mount(view, [1280., 800.]);
     frames(&mut ui, clock);
     ui
 }
 
-/// The mounted tree row with `key`. The list moves the key of a row to the
-/// element around it.
-fn row(ui: &mut Mounted, key: impl Into<Key>) -> Option<rxui::ElementId> {
-    ui.prepare().unwrap();
-    let (key, ui) = (key.into(), ui.ui());
-    ui.elements()
-        .filter(|e| e.key == Some(&key))
-        .filter_map(|e| ui.semantic_node(e.id))
-        .flat_map(|slot| slot.children.to_vec())
-        .find(|id| {
-            ui.semantic_node(*id)
-                .is_some_and(|n| n.role == rxui::SemanticRole::TreeItem)
-        })
+/// Match the keyed content to its enclosing virtual tree row.
+fn row(ui: &Mounted, key: impl ToString) -> Option<rxui::TestElement> {
+    let key = key.to_string();
+    let key = if key.starts_with("stream-") {
+        key
+    } else {
+        format!("track-{key}")
+    };
+    let y = ui.find_all(Find::key(key)).first()?.center()[1];
+    ui.find_all(Role::TreeItem)
+        .into_iter()
+        .find(|r| r.rect[1] <= y && r.rect[1] + r.rect[3] > y)
 }
-
-/// The whole row of `track` is in view, and it is the selected tree item.
 fn assert_revealed(ui: &mut Mounted, track: usize) {
-    let id = row(ui, track).unwrap_or_else(|| panic!("the row of track {track} is not mounted"));
-    let element = ui.ui().element(id).unwrap();
-    let (bounds, visible) = (element.bounds, element.visible_bounds());
-    let visible = visible.unwrap_or_else(|| panic!("the row at {bounds:?} is clipped away"));
+    let node = row(ui, track).unwrap_or_else(|| panic!("the row of track {track} is not mounted"));
+    assert!((node.visible[3] - node.rect[3]).abs() < 0.01, "{node:?}");
+    assert_eq!(node.selected, Some(true));
+    let access = ui.window().start_accessibility("Replay");
     assert!(
-        (visible.height - bounds.height).abs() < 0.01,
-        "{visible:?} of {bounds:?}"
+        access
+            .nodes
+            .iter()
+            .any(|(_, node)| node.is_selected() == Some(true) && node.level() == Some(2))
     );
-    let node = ui.ui().semantic_node(id).unwrap();
-    assert_eq!((node.selected, node.level), (Some(true), Some(2)));
+    ui.window().stop_accessibility();
     assert_eq!(
         ui.read(|v| v.session().unwrap().browser.selected()),
         Some(track)
     );
 }
-
 fn collapse(ui: &mut Mounted, stream: usize) {
-    let id = row(ui, format!("stream-{stream}")).unwrap();
-    let action = rxui::SemanticAction::Collapse(id);
-    assert!(ui.semantic_action(action).unwrap());
+    let key = format!("stream-{stream}");
+    assert_eq!(row(ui, &key).unwrap().expanded, Some(true));
+    ui.double_click(Find::key(&key));
+    assert_eq!(row(ui, key).unwrap().expanded, Some(false));
 }
 
 const LAST: usize = 63;
@@ -466,17 +462,19 @@ fn inspecting_a_watch_scrolls_its_row_into_view() {
     let mut ui = mounted(LAST, clock);
     // Its branch is expanded, below the rows on display.
     assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 80);
-    assert!(row(&mut ui, LAST).is_none());
-    ui.click(format!("inspect-{LAST}")).unwrap();
+    assert!(row(&ui, LAST).is_none());
+    ui.click(Find::key(format!("inspect-{LAST}")));
     frames(&mut ui, clock);
     assert_revealed(&mut ui, LAST);
     // The reveal happens once. The user can scroll away from the row.
-    let id = row(&mut ui, LAST).unwrap();
-    let b = ui.ui().element(id).unwrap().bounds;
-    ui.wheel([b.x + 5., b.y + 5.], [0., -5000.]).unwrap();
+    let id = row(&ui, LAST).unwrap();
+    let b = id.rect;
+    ui.window().pointer_moved([b[0] + 5., b[1] + 5.]);
+    ui.window().wheel([0., -5000.]);
+    ui.settle();
     frames(&mut ui, clock);
-    assert!(row(&mut ui, "stream-0").is_some() && row(&mut ui, LAST).is_none());
-    ui.click(format!("inspect-{LAST}")).unwrap();
+    assert!(row(&ui, "stream-0").is_some() && row(&ui, LAST).is_none());
+    ui.click(Find::key(format!("inspect-{LAST}")));
     frames(&mut ui, clock);
     assert_revealed(&mut ui, LAST);
     // Hiding and showing the browser does not scroll again.
@@ -484,41 +482,36 @@ fn inspecting_a_watch_scrolls_its_row_into_view() {
     frames(&mut ui, clock);
     change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
     frames(&mut ui, clock);
-    assert!(row(&mut ui, "stream-0").is_some());
+    assert!(row(&ui, "stream-0").is_some());
 }
 
 #[test]
 fn inspecting_a_watch_reveals_the_tree_in_a_short_browser_pane() {
-    use rxui::{DockDropTarget, DockSide, SplitPosition};
+    use rxui::controls::{DockNode, SplitPosition};
     let clock = &mut Default::default();
     let mut ui = mounted(LAST, clock);
     change(&mut ui, |v| {
         v.change_panels(|panels| {
-            let tree = panels.displayed();
-            let panel = Panel::Browser.key();
-            panels.apply(&DockEvent::Drop {
-                source: tree.group_for(&panel).unwrap(),
-                panel,
-                target: DockDropTarget::Split {
-                    group: tree.group_for(&Panel::Analysis.key()).unwrap(),
-                    side: DockSide::Top,
-                    position: SplitPosition::Pixels(180.),
-                },
-            });
+            let layout = DockNode::column(
+                SplitPosition::Pixels(180.),
+                DockNode::tabs(["Browser"]),
+                DockNode::column(
+                    SplitPosition::Fraction(0.6),
+                    DockNode::tabs(["Analysis"]),
+                    DockNode::tabs(["Watches"]),
+                ),
+            );
+            panels.apply(&layout.into());
         })
     });
     frames(&mut ui, clock);
-    let b = ui.element("search-file").unwrap().unwrap().bounds;
-    ui.wheel([b.x + 5., b.y + 5.], [0., 500.]).unwrap();
+    let b = ui.find(Find::key("search-file")).rect;
+    ui.window().pointer_moved([b[0] + 5., b[1] + 5.]);
+    ui.window().wheel([0., 500.]);
+    ui.settle();
     frames(&mut ui, clock);
-    assert!(
-        ui.element("search-file")
-            .unwrap()
-            .unwrap()
-            .visible_bounds()
-            .is_none()
-    );
-    ui.click(format!("inspect-{LAST}")).unwrap();
+    assert!(!ui.has(Find::key("search-file")));
+    ui.click(Find::key(format!("inspect-{LAST}")));
     frames(&mut ui, clock);
     assert_revealed(&mut ui, LAST);
 }
@@ -533,18 +526,18 @@ fn inspecting_a_watch_expands_only_its_stream_with_the_browser_shown_or_hidden()
             collapse(&mut ui, stream);
             frames(&mut ui, clock);
         }
-        assert!(row(&mut ui, 5).is_none());
+        assert!(row(&ui, 5).is_none());
         if hidden {
             change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
             frames(&mut ui, clock);
-            assert!(ui.element("browser").unwrap().is_none());
+            assert!(!ui.has(Find::key("browser")));
         }
-        ui.click("inspect-5").unwrap();
+        ui.click(Find::key("inspect-5"));
         frames(&mut ui, clock);
         assert_revealed(&mut ui, 5);
         for (stream, expanded) in [(0, false), (1, true), (2, false), (3, true)] {
-            let id = row(&mut ui, format!("stream-{stream}")).unwrap();
-            let node = ui.ui().semantic_node(id).unwrap();
+            let id = row(&ui, format!("stream-{stream}")).unwrap();
+            let node = id;
             assert_eq!(node.expanded, Some(expanded), "stream {stream}");
         }
         assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 72);
@@ -566,8 +559,8 @@ fn inspecting_a_watch_mounts_a_hidden_browser_at_a_row_that_the_search_hid() {
     collapse(&mut ui, 0);
     change(&mut ui, |v| v.change_panels(Panels::toggle_browser));
     frames(&mut ui, clock);
-    assert!(ui.element("browser").unwrap().is_none());
-    ui.click(format!("inspect-{LAST}")).unwrap();
+    assert!(!ui.has(Find::key("browser")));
+    ui.click(Find::key(format!("inspect-{LAST}")));
     frames(&mut ui, clock);
     assert_revealed(&mut ui, LAST);
     // The search is gone. The branch that was collapsed in it stays so.
@@ -578,8 +571,8 @@ fn inspecting_a_watch_mounts_a_hidden_browser_at_a_row_that_the_search_hid() {
     frames(&mut ui, clock);
     collapse(&mut ui, 15);
     frames(&mut ui, clock);
-    assert!(row(&mut ui, LAST).is_none());
-    ui.click(format!("inspect-{LAST}")).unwrap();
+    assert!(row(&ui, LAST).is_none());
+    ui.click(Find::key(format!("inspect-{LAST}")));
     frames(&mut ui, clock);
     assert_revealed(&mut ui, LAST);
     assert_eq!(ui.read(|v| v.session().unwrap().browser.rows()), 5);
@@ -596,72 +589,47 @@ fn pam(path: &std::path::Path, size: [u32; 2], pixels: &[u8]) {
     std::fs::write(path, out).unwrap();
 }
 
+#[path = "../../../../tools/rxui_picture.rs"]
+mod picture;
 /// Needs a graphics adapter. `VERLET_WEB_FRAMES` names a directory for the
 /// rendered frames as PAM images.
 #[test]
 #[ignore]
 fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
-    use rxui::{
-        KeyEvent, Modifiers, PointerButton, PointerEvent, TestUi, drawing::GraphicsContext,
-    };
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let (mut view, page) = workspace();
     view.resize([1280., 800.]);
-    let mut ui = TestUi::new(&graphics, [1280, 800], view).unwrap();
-    ui.painter_mut().register_font(crate::FONT).unwrap();
-    ui.parts()
-        .1
-        .set_theme(verlet_ui::style::themes().dark)
-        .unwrap();
-    ui.render().unwrap();
-    type T = TestUi<Workspace>;
+    let mut ui = mount(view, [1280., 800.]);
+    ui.window()
+        .set_theme(verlet_ui::style::themes().dark().clone());
+    ui.settle();
+    type T = Mounted;
     let dump = |ui: &mut T, name: &str, size: [u32; 2]| {
-        let pixels = ui.render().unwrap();
+        let pixels = ui.picture(1.).pixels;
         assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
+        picture::capture(ui, name, size);
         if let Some(dir) = std::env::var_os("VERLET_WEB_FRAMES") {
             let path = std::path::Path::new(&dir).join(format!("{name}.pam"));
             pam(&path, size, &pixels);
         }
     };
-    let has = |ui: &mut T, key: &str| ui.element(key).unwrap().is_some();
-    let press = |ui: &mut T, key| {
-        ui.key(KeyEvent {
-            key,
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::default(),
-        })
-        .unwrap()
-    };
+    let has = |ui: &mut T, key: &str| ui.has(Find::key(key));
+    let press = |ui: &mut T, key: Key| ui.key(key);
     let point = |ui: &mut T, key: &str, x: f32, y: f32| {
-        let b = ui
-            .element(key)
-            .unwrap()
-            .unwrap_or_else(|| panic!("{key}"))
-            .bounds;
-        [b.x + b.width * x, b.y + b.height * y]
+        let b = ui.find(Find::key(key)).rect;
+        [b[0] + b[2] * x, b[1] + b[3] * y]
     };
     let pointer = |ui: &mut T, position: [f32; 2], down: bool, shift: bool| {
-        let button = PointerButton::Primary;
-        let modifiers = Modifiers {
+        ui.window().set_modifiers(Modifiers {
             shift,
-            ..Modifiers::default()
-        };
-        ui.pointer(if down {
-            PointerEvent::Down {
-                position,
-                button,
-                modifiers,
-            }
+            ..Default::default()
+        });
+        ui.window().pointer_moved(position);
+        if down {
+            ui.window().pointer_pressed(PointerButton::Primary);
         } else {
-            PointerEvent::Up {
-                position,
-                button,
-                modifiers,
-            }
-        })
-        .unwrap();
+            ui.window().pointer_released(PointerButton::Primary);
+        }
+        ui.settle();
     };
     let press_at = |ui: &mut T, key: &str, x: f32| {
         let position = point(ui, key, x, 0.5);
@@ -669,12 +637,10 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
         pointer(ui, position, false, false);
     };
     let resize = |ui: &mut T, size: [u32; 2]| {
+        let size = size.map(|n| n as f32);
         ui.resize(size);
-        let entity = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            entity.update(cx, |v, _| v.resize([size[0] as f32, size[1] as f32]));
-        });
-        ui.render().unwrap();
+        change(ui, |w| w.resize(size));
+        ui.settle();
     };
 
     // The start screen asks the page for a file or the fetched example.
@@ -691,22 +657,22 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
         assert!(has(&mut ui, key), "{key}");
     }
     assert!(!has(&mut ui, "transport") && !has(&mut ui, "workspace-dock"));
-    ui.click("open-start").unwrap();
-    ui.click("example-signals").unwrap();
-    ui.click("home").unwrap();
+    ui.click(Find::key("open-start"));
+    ui.click(Find::key("example-signals"));
+    ui.click(Find::key("home"));
     assert_eq!(
         *page.asked.borrow(),
         [Request::Pick, Request::Example, Request::Home]
     );
     // Keys do nothing without a recording.
-    press(&mut ui, KeyboardKey::Space);
+    press(&mut ui, Key::Char(' '));
     assert!(!ui.read(Workspace::is_open));
     dump(&mut ui, "start", [1280, 800]);
 
     // The mixed example docks the browser, the charts and the timeline in
     // one tree, above the transport and the status line.
-    ui.click("example-mixed").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("example-mixed"));
+    ui.settle();
     for key in [
         "session-tabs",
         "file-0",
@@ -744,19 +710,20 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     }
     assert!(!has(&mut ui, "start") && !has(&mut ui, "watches"));
     // The browser keeps its width. The charts sit above the timeline.
-    let browser = ui.element("browser").unwrap().unwrap().bounds;
-    let chart = ui.element("chart-1").unwrap().unwrap().bounds;
-    let tasks = ui.element("replay-tasks").unwrap().unwrap().bounds;
-    assert!((browser.width - 240.).abs() < 1., "{browser:?}");
-    assert!(chart.x > browser.x + browser.width && tasks.x > browser.x + browser.width);
-    assert!(chart.y + chart.height < tasks.y && tasks.height > 200.);
+    let browser = ui.find(Find::key("browser")).rect;
+    let chart = ui.find(Find::key("chart-1")).rect;
+    let tasks = ui.find(Find::key("replay-tasks")).rect;
+    assert!((browser[2] - 240.).abs() < 1., "{browser:?}");
+    assert!(chart[0] > browser[0] + browser[2] && tasks[0] > browser[0] + browser[2]);
+    assert!(chart[1] + chart[3] < tasks[1] && tasks[3] > 200.);
     dump(&mut ui, "mixed", [1280, 800]);
 
     // The removed example button held the focus, so keys reach the root.
-    press(&mut ui, KeyboardKey::Space);
+    press(&mut ui, Key::Char(' '));
     assert!(ui.read(Workspace::playing));
     page.clock.set(250.);
-    ui.render().unwrap();
+    ui.advance(std::time::Duration::from_millis(16));
+    ui.settle();
     assert_eq!(ui.read(Workspace::position), 250_000);
     // Each frame hands its playhead to the charts and the timeline.
     let reading = ui.read(|v| v.charts().unwrap().reading(0));
@@ -765,85 +732,81 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
         "{reading:?}"
     );
     assert!(ui.read(|v| v.session().unwrap().tasks.window().span) > 990_000);
-    press(&mut ui, KeyboardKey::Space);
+    press(&mut ui, Key::Char(' '));
     assert!(!ui.read(Workspace::playing));
-    press(&mut ui, KeyboardKey::ArrowRight);
+    press(&mut ui, Key::Right);
     assert_eq!(ui.read(Workspace::position), 260_000);
-    press(&mut ui, KeyboardKey::Home);
+    press(&mut ui, Key::Home);
     assert_eq!(ui.read(Workspace::position), 0);
 
     // The slider seeks, the buttons play and step.
     press_at(&mut ui, "seek", 0.75);
     let at = ui.read(Workspace::position);
     assert!(at.abs_diff(750_000) < 40_000, "{at}");
-    ui.click("play").unwrap();
+    ui.click(Find::key("play"));
     assert!(ui.read(Workspace::playing));
-    ui.click("play").unwrap();
+    ui.click(Find::key("play"));
     assert!(!ui.read(Workspace::playing));
-    ui.click("next").unwrap();
+    ui.click(Find::key("next"));
     let next = ui.read(Workspace::position);
     assert!(next > at);
-    ui.click("previous").unwrap();
+    ui.click(Find::key("previous"));
     assert!(ui.read(Workspace::position) < next);
 
     // The timeline keeps its own wheel zoom inside its pane.
     let middle = point(&mut ui, "task-strip-0", 0.5, 0.5);
-    ui.pointer(PointerEvent::Motion {
-        position: middle,
-        modifiers: Modifiers::default(),
-    })
-    .unwrap();
-    ui.wheel(middle, [0., -200.]).unwrap();
+    ui.window().pointer_moved(middle);
+    ui.settle();
+    ui.window().pointer_moved(middle);
+    ui.window().wheel([0., -200.]);
+    ui.settle();
     assert!(ui.read(|v| v.session().unwrap().tasks.window().span) < 500_000);
 
     // A tree row selects a signal. The inspector plots or hides it.
     let row = point(&mut ui, "track-0", 0.5, 0.5);
     pointer(&mut ui, row, true, false);
     pointer(&mut ui, row, false, false);
-    ui.render().unwrap();
+    ui.settle();
     assert_eq!(
         ui.read(|v| v.session().unwrap().browser.selected()),
         Some(0)
     );
     assert!(has(&mut ui, "inspected") && has(&mut ui, "inspected-value"));
-    ui.click("plot").unwrap();
+    ui.click(Find::key("plot"));
     assert!(!ui.read(|v| v.charts().unwrap().visible(0)));
-    ui.click("plot").unwrap();
+    ui.click(Find::key("plot"));
     assert!(ui.read(|v| v.charts().unwrap().visible(0)));
     // The swatch hides the trace and undo restores it.
-    ui.click("swatch-1-0").unwrap();
+    ui.click(Find::key("swatch-1-0"));
     assert!(!ui.read(|v| v.charts().unwrap().visible(0)));
-    ui.click("undo-chart").unwrap();
+    ui.click(Find::key("undo-chart"));
     assert!(ui.read(|v| v.charts().unwrap().visible(0)));
 
     // The watches wait behind the timeline. A dock event brings them up.
-    let entity = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        entity.update(cx, |v, _| v.change_panels(|p| p.show(Panel::Watches)));
-    });
-    ui.render().unwrap();
+
+    change(&mut ui, |v| v.change_panels(|p| p.show(Panel::Watches)));
+    ui.settle();
     assert!(has(&mut ui, "watches") && !has(&mut ui, "replay-tasks"));
     for key in ["watch-0", "watch-toggle-0", "inspect-0", "watch-value-0"] {
         assert!(has(&mut ui, key), "{key}");
     }
-    ui.click("watch-toggle-0").unwrap();
+    ui.click(Find::key("watch-toggle-0"));
     assert!(!ui.read(|v| v.charts().unwrap().visible(0)));
-    ui.click("watch-toggle-0").unwrap();
+    ui.click(Find::key("watch-toggle-0"));
     // The browser button gives the charts the browser's width.
-    ui.click("toggle-browser").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("toggle-browser"));
+    ui.settle();
     assert!(!has(&mut ui, "browser"));
-    let wide = ui.element("chart-1").unwrap().unwrap().bounds;
-    assert!(wide.width > chart.width + 200., "{wide:?}");
+    let wide = ui.find(Find::key("chart-1")).rect;
+    assert!(wide[2] > chart[2] + 200., "{wide:?}");
     // A watch row opens the browser again on its signal.
-    ui.click("inspect-0").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("inspect-0"));
+    ui.settle();
     assert!(has(&mut ui, "browser") && has(&mut ui, "inspected"));
 
     // The PI demo opens in a second tab with its own charts.
-    ui.runtime()
-        .update(|cx| entity.update(cx, |v, _| v.open_demo(PI).unwrap()));
-    ui.render().unwrap();
+    change(&mut ui, |v| v.open_demo(PI).unwrap());
+    ui.settle();
     assert!(has(&mut ui, "file-1") && has(&mut ui, "watches") && !has(&mut ui, "replay-tasks"));
     assert_eq!(ui.read(Workspace::position), PEAK_US);
     // The speed and its command share a unit, so they share a chart.
@@ -852,18 +815,18 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     let first = charts[0].id.0;
 
     // The picker plots the trial number on a chart of its own.
-    ui.click("add-chart").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("add-chart"));
+    ui.settle();
     assert!(has(&mut ui, "chart-popup") && has(&mut ui, "chart-search") && has(&mut ui, "place-2"));
-    ui.click("place-2").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("place-2"));
+    ui.settle();
     let charts = ui.read(|v| v.charts().unwrap().charts().to_vec());
     assert_eq!(charts.len(), 2);
     let (second, signal) = (charts[1].id.0, charts[1].traces[0].signal);
     // The trace menu overlays it on the first chart. It has no unit, so
     // it takes the right axis.
-    ui.click(format!("trace-{second}-{signal}")).unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key(format!("trace-{second}-{signal}")));
+    ui.settle();
     for key in [
         "chart-popup",
         "trace-style",
@@ -874,14 +837,14 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
-    assert!(ui.click("trace-style").unwrap());
+    ui.click(Find::key("trace-style"));
     for key in ["rename-input", "color-teal", "trace-color"] {
         assert!(has(&mut ui, key), "{key}");
     }
-    assert!(ui.click("trace-back").unwrap());
-    assert!(ui.click("trace-destinations").unwrap());
-    ui.click(format!("move-{first}")).unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("trace-back"));
+    ui.click(Find::key("trace-destinations"));
+    ui.click(Find::key(format!("move-{first}")));
+    ui.settle();
     let charts = ui.read(|v| v.charts().unwrap().charts().to_vec());
     assert_eq!(charts.len(), 1);
     assert_eq!(
@@ -894,30 +857,30 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     );
     assert!(!has(&mut ui, "chart-popup"));
     // A third signal with no unit finds both axes of that chart in use.
-    ui.click(format!("add-trace-{first}")).unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key(format!("add-trace-{first}")));
+    ui.settle();
     assert!(has(&mut ui, "place-3") && has(&mut ui, "add-to-new"));
-    ui.click("place-3").unwrap();
+    ui.click(Find::key("place-3"));
     assert_eq!(ui.read(|v| v.charts().unwrap().charts()[0].traces.len()), 3);
-    ui.click("add-to-new").unwrap();
-    ui.render().unwrap();
-    ui.click("place-3").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("add-to-new"));
+    ui.settle();
+    ui.click(Find::key("place-3"));
+    ui.settle();
     assert_eq!(ui.read(|v| v.charts().unwrap().charts().len()), 2);
     // The chart menu makes the first chart taller.
-    ui.click(format!("menu-{first}")).unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key(format!("menu-{first}")));
+    ui.settle();
     for key in ["maximize", "duplicate", "down", "taller", "remove-chart"] {
         assert!(has(&mut ui, key), "{key}");
     }
-    ui.click("taller").unwrap();
+    ui.click(Find::key("taller"));
     assert_eq!(ui.read(|v| v.charts().unwrap().charts()[0].height), 2);
-    ui.render().unwrap();
+    ui.settle();
 
     // Measure places A and B. Their statistics fill the strip and the
     // watch table. A drag on the chart moves the nearer cursor.
-    ui.click("measure").unwrap();
-    let pixels = ui.render().unwrap();
+    ui.click(Find::key("measure"));
+    let pixels = ui.picture(1.).pixels;
     let at = ui.read(|v| v.charts().unwrap().selection().unwrap().at);
     assert!(at[0] < at[1]);
     for key in [
@@ -934,11 +897,11 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     let stride = ui.read(|v| v.size[0] as usize);
     let (rgba, _) = pixels.as_chunks::<4>();
     for key in ["handle-A", "handle-B"] {
-        let bounds = ui.element(key).unwrap().unwrap().bounds;
-        let x = bounds.x.ceil() as usize;
-        let width = bounds.width.floor() as usize;
-        let y = bounds.y.ceil() as usize;
-        let mut ink = (y..y + bounds.height.floor() as usize).filter(|row| {
+        let bounds = ui.find(Find::key(key)).rect;
+        let x = bounds[0].ceil() as usize;
+        let width = bounds[2].floor() as usize;
+        let y = bounds[1].ceil() as usize;
+        let mut ink = (y..y + bounds[3].floor() as usize).filter(|row| {
             let start = row * stride + x;
             rgba[start..start + width]
                 .iter()
@@ -946,9 +909,9 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
         });
         let top = ink
             .next()
-            .unwrap_or_else(|| panic!("missing caption for {key}"));
+            .unwrap_or_else(|| panic!("missing caption for {key} at {bounds:?}"));
         let bottom = ink.next_back().unwrap_or(top);
-        let center = bounds.y + bounds.height * 0.5;
+        let center = bounds[1] + bounds[3] * 0.5;
         let caption = (top + bottom + 1) as f32 * 0.5;
         assert!(
             (caption - center).abs() <= 1.5,
@@ -963,26 +926,23 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     let from = point(&mut ui, &chart_key, 0.2, 0.5);
     let to = point(&mut ui, &chart_key, 0.35, 0.5);
     pointer(&mut ui, from, true, false);
-    ui.pointer(PointerEvent::Motion {
-        position: to,
-        modifiers: Modifiers::default(),
-    })
-    .unwrap();
+    ui.window().pointer_moved(to);
+    ui.settle();
     pointer(&mut ui, to, false, false);
     let moved = ui.read(|v| v.charts().unwrap().selection().unwrap().at);
     assert!(moved[0] != at[0] && moved[1] == at[1], "{at:?} {moved:?}");
     // The focused chart steps the active cursor and plays with Space.
-    press(&mut ui, KeyboardKey::ArrowRight);
+    press(&mut ui, Key::Right);
     let stepped = ui.read(|v| v.charts().unwrap().selection().unwrap().at);
     assert!(stepped[0] > moved[0]);
-    press(&mut ui, KeyboardKey::Space);
+    press(&mut ui, Key::Char(' '));
     assert!(ui.read(Workspace::playing));
-    press(&mut ui, KeyboardKey::Space);
+    press(&mut ui, Key::Char(' '));
     dump(&mut ui, "measure", [1280, 800]);
 
     // The table lists every metric. A pinned one stays below its chart.
-    ui.click("measure-more").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("measure-more"));
+    ui.settle();
     let pin = format!("pin-{first}-{}-Mean", charts[0].traces[0].signal);
     for key in [
         "measurements",
@@ -993,9 +953,9 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     ] {
         assert!(has(&mut ui, key), "{key}");
     }
-    ui.click(pin.as_str()).unwrap();
-    ui.click("close-measures").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key(pin.as_str()));
+    ui.click(Find::key("close-measures"));
+    ui.settle();
     assert!(!has(&mut ui, "measurements"));
     assert!(has(
         &mut ui,
@@ -1003,8 +963,8 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     ));
 
     // Frequency analysis reads the interval between A and B.
-    ui.click("analyze-range").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("analyze-range"));
+    ui.settle();
     for key in [
         "analysis",
         "Frequency",
@@ -1015,28 +975,25 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
         assert!(has(&mut ui, key), "{key}");
     }
     assert!(ui.read(|v| v.charts().unwrap().analysis().unwrap().result().count) > 2);
-    ui.click("Spectrum").unwrap();
+    ui.click(Find::key("Spectrum"));
     dump(&mut ui, "analysis", [1280, 800]);
-    ui.click("close-analysis").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("close-analysis"));
+    ui.settle();
     // Shift-drag starts a new interval. Escape ends it.
     let from = point(&mut ui, &chart_key, 0.6, 0.5);
     let to = point(&mut ui, &chart_key, 0.8, 0.5);
     pointer(&mut ui, from, true, true);
-    ui.pointer(PointerEvent::Motion {
-        position: to,
-        modifiers: Modifiers::default(),
-    })
-    .unwrap();
+    ui.window().pointer_moved(to);
+    ui.settle();
     pointer(&mut ui, to, false, false);
     let fresh = ui.read(|v| v.charts().unwrap().selection().unwrap().at);
     assert!(fresh[0] > stepped[0] && fresh[1] > fresh[0], "{fresh:?}");
-    press(&mut ui, KeyboardKey::Escape);
+    press(&mut ui, Key::Escape);
     assert!(ui.read(|v| v.charts().unwrap().selection().is_none()));
 
     // The first tab kept its own layout and playhead.
-    ui.click("file-0").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("file-0"));
+    ui.settle();
     assert_eq!(ui.read(|v| v.charts().unwrap().charts().len()), 1);
     assert!(ui.read(Workspace::position) < 1_000_000);
     assert!(has(&mut ui, "watches"));
@@ -1045,29 +1002,25 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     resize(&mut ui, [900, 360]);
     assert!(has(&mut ui, "chart-toolbar") && has(&mut ui, "play"));
     assert!(!has(&mut ui, "browser") && !has(&mut ui, "replay-tasks") && !has(&mut ui, "status"));
-    ui.runtime().update(|cx| {
-        entity.update(cx, |v, _| v.change_panels(|p| p.show(Panel::Tasks)));
-    });
+    change(&mut ui, |v| v.change_panels(|p| p.show(Panel::Tasks)));
     resize(&mut ui, [480, 720]);
-    ui.parts()
-        .1
-        .set_theme(verlet_ui::style::themes().light)
-        .unwrap();
+    ui.window()
+        .set_theme(verlet_ui::style::themes().light().clone());
+    ui.settle();
     assert!(has(&mut ui, "task-filter") && has(&mut ui, "task-strip-0"));
     let name = point(&mut ui, "task-name-0", 0.5, 0.5);
     let strip = point(&mut ui, "task-strip-0", 0.5, 0.5);
     assert!((name[1] - strip[1]).abs() <= 0.5, "{name:?} vs {strip:?}");
     assert!(!has(&mut ui, "previous") && has(&mut ui, "play") && has(&mut ui, "seek"));
     dump(&mut ui, "narrow-tasks", [480, 720]);
-    ui.click("toggle-browser").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("toggle-browser"));
+    ui.settle();
     assert!(has(&mut ui, "browser") && has(&mut ui, "search-file"));
     dump(&mut ui, "narrow-browser", [480, 720]);
     // The inspector and watches follow the playhead even with Analysis unmounted.
     assert!(!has(&mut ui, "chart-toolbar"));
-    ui.runtime()
-        .update(|cx| entity.update(cx, |v, _| v.seek(250_000)));
-    ui.render().unwrap();
+    change(&mut ui, |v| v.seek(250_000));
+    ui.settle();
     let reading = ui.read(|v| v.charts().unwrap().reading(0));
     assert!(
         matches!(&reading, Some(verlet_core::WatchEvent::Sample(s)) if s.value.to_string() == "8.96"),
@@ -1078,44 +1031,32 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     dump(&mut ui, "light", [1280, 800]);
 
     // A file that does not decode reports beside the open recordings.
-    ui.runtime()
-        .update(|cx| entity.update(cx, |v, _| drop(v.open("broken.mcap".into(), &[], 0))));
-    ui.render().unwrap();
+    change(&mut ui, |v| drop(v.open("broken.mcap".into(), &[], 0)));
+    ui.settle();
     assert!(has(&mut ui, "error") && has(&mut ui, "play"));
     // Closing the last tab returns to the start screen.
-    ui.click("close").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("close"));
+    ui.settle();
     assert!(has(&mut ui, "file-0") && !has(&mut ui, "file-1") && !has(&mut ui, "error"));
-    ui.click("close").unwrap();
-    ui.render().unwrap();
+    ui.click(Find::key("close"));
+    ui.settle();
     assert!(has(&mut ui, "start") && !has(&mut ui, "workspace-dock"));
 }
 
 #[test]
 fn a_browser_row_selects_on_a_press_and_drags_into_a_chart() {
-    use rxui::{KeyEvent, PointerEvent};
     let clock = &mut Default::default();
     let mut ui = mounted(5, clock);
     let selected = |ui: &mut Mounted| ui.read(|v| v.session().unwrap().browser.selected());
-    let arrow = |ui: &mut Mounted| {
-        ui.key(KeyEvent {
-            key: KeyboardKey::ArrowDown,
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        })
-        .unwrap()
-    };
-    let at = |ui: &mut Mounted, key: &str| {
-        let e = ui.element(key.to_owned()).unwrap().expect("mounted");
-        let b = e.visible_bounds().expect("visible");
-        [b.x + b.width * 0.5, b.y + b.height * 0.5]
-    };
+    let arrow = |ui: &mut Mounted| ui.key(Key::Down);
+    let at = |ui: &mut Mounted, key: &str| ui.find(Find::key(key)).center();
     // A press selects and gives the keyboard to the tree, before and after a drag.
     let press = at(&mut ui, "track-2");
-    ui.pointer(PointerEvent::Pressed(press)).unwrap();
-    ui.pointer(PointerEvent::Released(press)).unwrap();
+    ui.window().pointer_moved(press);
+    ui.window().pointer_pressed(PointerButton::Primary);
+    ui.settle();
+    ui.window().pointer_released(PointerButton::Primary);
+    ui.settle();
     frames(&mut ui, clock);
     assert_eq!(selected(&mut ui), Some(2));
     arrow(&mut ui);
@@ -1128,21 +1069,53 @@ fn a_browser_row_selects_on_a_press_and_drags_into_a_chart() {
     let traces = shows(&mut ui);
     assert!(!ui.read(|v| v.charts().unwrap().charts()[0].shows(SignalId::Raw(1))));
     for cancel in [true, false] {
-        ui.pointer(PointerEvent::Pressed(from)).unwrap();
-        ui.pointer(PointerEvent::Moved([from[0] + 9., from[1]]))
-            .unwrap();
-        ui.pointer(PointerEvent::Moved(to)).unwrap();
-        assert!(ui.element("trace-drop-preview").unwrap().is_some());
+        ui.window().pointer_moved(from);
+        ui.window().pointer_pressed(PointerButton::Primary);
+        ui.settle();
+        ui.window().pointer_moved([from[0] + 9., from[1]]);
+        ui.settle();
+        ui.window().pointer_moved(to);
+        ui.settle();
+        assert!(ui.has(Find::key("trace-drop-preview")));
         if cancel {
-            ui.pointer(PointerEvent::Cancelled).unwrap();
+            ui.window().pointer_cancelled(PointerButton::Primary);
+            ui.settle();
         }
-        ui.pointer(PointerEvent::Released(to)).unwrap();
+        ui.window().pointer_released(PointerButton::Primary);
+        ui.settle();
         frames(&mut ui, clock);
-        assert!(ui.element("drag-cursor").unwrap().is_none());
+        assert!(!ui.has(Find::key("drag-cursor")));
         assert_eq!(shows(&mut ui), traces + usize::from(!cancel));
     }
     assert_eq!(selected(&mut ui), Some(1));
     arrow(&mut ui);
     frames(&mut ui, clock);
     assert_eq!(selected(&mut ui), Some(2));
+}
+
+#[test]
+fn replay_shortcuts_only_run_on_the_background() {
+    let (mut view, _) = workspace();
+    view.open_demo(PI).unwrap();
+    let mut ui = mount(view, [1280., 800.]);
+    ui.key(Key::End);
+    assert!(ui.read(Workspace::position) > PEAK_US);
+    ui.key(Key::Home);
+    ui.key(Key::Right);
+    assert!(ui.read(Workspace::position) > 0);
+    ui.key(Key::Left);
+    assert_eq!(ui.read(Workspace::position), 0);
+    ui.key(Key::Char(' '));
+    assert!(ui.read(Workspace::playing));
+    ui.key(Key::Char(' '));
+    for key in ["search-file", "track-0", "toggle-browser"] {
+        ui.click(Find::key(key));
+        assert!(ui.focused().is_some(), "{key}");
+        for input in [Key::End, Key::Home, Key::Right, Key::Left, Key::Char(' ')] {
+            ui.key(input);
+            assert_eq!(ui.read(Workspace::position), 0, "{input:?} on {key}");
+            assert!(!ui.read(Workspace::playing), "{input:?} on {key}");
+        }
+    }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

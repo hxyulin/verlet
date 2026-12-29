@@ -1325,15 +1325,26 @@ fn private_service_probe_adds_reads_and_detaches_on_last_close() {
         desk.close();
         assert!(admin.open(id).is_ok());
         desk.close();
-        assert!(admin.open(id).is_err());
+        // Closing the tab does not wait for the service to release the probe.
+        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+        let pause = |why: &str| {
+            assert!(web_time::Instant::now() < deadline, "{why}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        while admin.open(id).is_ok() {
+            pause("the session is still open");
+        }
         // A different connection can now take the same physical probe.
-        let request = s.request(Action::Connect).unwrap();
-        wait(
-            request
-                .board
-                .attach_with(cli, request.signals().iter().collect(), true),
-        )
-        .unwrap();
+        while let Err(error) = {
+            let request = s.request(Action::Connect).unwrap();
+            wait(
+                request
+                    .board
+                    .attach_with(cli.clone(), request.signals().iter().collect(), true),
+            )
+        } {
+            pause(&error);
+        }
     });
 }
 

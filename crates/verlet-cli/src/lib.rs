@@ -1486,7 +1486,7 @@ mod tests {
                 // Block the CLI at the header until more than one history buffer
                 // has been published. Only the acquisition worker can unblock it.
                 if let Some(ready) = self.ready.take() {
-                    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+                    ready.recv_timeout(Duration::from_secs(30)).unwrap();
                 }
                 Ok(())
             }

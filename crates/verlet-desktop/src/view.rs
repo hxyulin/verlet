@@ -451,9 +451,12 @@ impl View for Desk {
                             ui.column()
                                 .fill()
                                 .background(rxui::theme::BACKGROUND)
-                                .on_shortcut(rxui::Key::Escape, |d, cx| {
-                                    if d.escape_intro(cx) {
-                                        cx.notify();
+                                .on_key(|d, event, cx| {
+                                    if event.key == rxui::Key::Escape
+                                        && !event.is_repeat
+                                        && d.escape_intro(cx)
+                                    {
+                                        cx.prevent_default();
                                     }
                                 })
                                 .show(|ui| d.page_onboarding(ui));

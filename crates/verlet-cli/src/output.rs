@@ -281,10 +281,11 @@ pub(crate) fn write_map(
     out: &mut impl Write,
     target: &Target,
     entries: &[Entry<'_>],
+    full: bool,
     actions: &[SessionAction],
 ) -> io::Result<()> {
     write_targets(out, &[target])?;
-    write_tree(out, entries)?;
+    write_tree(out, entries, full)?;
     writeln!(out, "Actions")?;
     let width = actions
         .iter()
@@ -326,15 +327,72 @@ pub(crate) fn write_capabilities(
     out: &mut impl Write,
     target: &TargetId,
     entries: &[Entry<'_>],
+    full: bool,
 ) -> io::Result<()> {
     let title = OUT.title;
     writeln!(out, "{title}{target}{title:#}")?;
-    write_tree(out, entries)
+    write_tree(out, entries, full)
 }
 
-fn write_tree(out: &mut impl Write, entries: &[Entry<'_>]) -> io::Result<()> {
+/// Longer listings show an overview unless the caller asks for everything.
+const FULL_ENTRIES: usize = 40;
+const OVERVIEW_ROWS: usize = 20;
+
+fn write_tree(out: &mut impl Write, entries: &[Entry<'_>], full: bool) -> io::Result<()> {
     let tree = Tree::new(entries.iter().copied());
-    write_children(out, tree.root(), "")
+    if full || entries.len() <= FULL_ENTRIES {
+        return write_children(out, tree.root(), "");
+    }
+    write_overview(out, tree.root())?;
+    let blocked = entries
+        .iter()
+        .filter(|(_, bindings)| bindings.iter().any(|b| b.status != Availability::Available))
+        .count();
+    write!(out, "{} capabilities", entries.len())?;
+    if blocked > 0 {
+        write!(out, ", {blocked} with an unavailable binding")?;
+    }
+    writeln!(out, ". Use --search TEXT, or --all to list them.")
+}
+
+/// Counts per path. Each path also works as search text.
+fn write_overview(out: &mut impl Write, root: PathGroup<'_>) -> io::Result<()> {
+    fn count(group: PathGroup<'_>) -> usize {
+        group.declarations().count() + group.children().map(count).sum::<usize>()
+    }
+    let mut rows: Vec<_> = root.children().map(|g| (g, count(g))).collect();
+    // Split the largest group that still fits. Keep a group whose children are
+    // all single entries, since a split would only list them.
+    while let Some(index) = (0..rows.len())
+        .filter(|&i| {
+            let (group, entries) = rows[i];
+            let children = group.children().count();
+            group.declarations().next().is_none()
+                && children < entries
+                && rows.len() - 1 + children <= OVERVIEW_ROWS
+        })
+        .max_by_key(|&i| rows[i].1)
+    {
+        let (group, _) = rows.swap_remove(index);
+        rows.extend(group.children().map(|g| (g, count(g))));
+    }
+    // Only a root with many children can still exceed the limit.
+    rows.sort_by_key(|&(_, entries)| std::cmp::Reverse(entries));
+    let hidden = rows.split_off(rows.len().min(OVERVIEW_ROWS));
+    rows.sort_unstable_by_key(|(group, _)| group.path());
+    let width = rows
+        .iter()
+        .map(|(group, _)| group.path().chars().count())
+        .max()
+        .unwrap_or_default();
+    for (group, entries) in &rows {
+        writeln!(out, "  {:<width$}  {entries}", group.path())?;
+    }
+    if !hidden.is_empty() {
+        let entries: usize = hidden.iter().map(|(_, n)| n).sum();
+        writeln!(out, "  {} more groups  {entries}", hidden.len())?;
+    }
+    Ok(())
 }
 
 /// Paths group entries for display. Only the capability ID identifies an entry.
@@ -995,7 +1053,7 @@ mod tests {
 
         let mut text = Vec::new();
         let visible: Vec<_> = session.discovery().collect();
-        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        write_capabilities(&mut text, &session.target().id, &visible, true).unwrap();
         let tree = String::from_utf8(text).unwrap();
         for label in ["lab.voltage", "mV", "blocked", "clock_missing"] {
             assert!(tree.contains(label), "missing {label} in {tree}");
@@ -1052,7 +1110,7 @@ mod tests {
 
         let target = MockTarget::new("bench".parse().unwrap());
         let mut text = Vec::new();
-        write_map(&mut text, target.descriptor(), &[], &facts.actions()).unwrap();
+        write_map(&mut text, target.descriptor(), &[], true, &facts.actions()).unwrap();
         let text = String::from_utf8(text).unwrap();
         for row in [
             "bench  mock · virtual · in-process\nActions\n",
@@ -1093,7 +1151,7 @@ mod tests {
         let session = target.open().unwrap();
         let mut text = Vec::new();
         let visible: Vec<_> = session.discovery().collect();
-        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        write_capabilities(&mut text, &session.target().id, &visible, true).unwrap();
         let tree = String::from_utf8(text).unwrap();
         for id in ids {
             assert!(tree.contains(id), "missing {id} in {tree}");
@@ -1133,7 +1191,7 @@ mod tests {
         let session = target.open().unwrap();
         let visible: Vec<_> = session.discovery().collect();
         let mut text = Vec::new();
-        write_capabilities(&mut text, &session.target().id, &visible).unwrap();
+        write_capabilities(&mut text, &session.target().id, &visible, true).unwrap();
         // The text that the path-sorted tree printed before the shared index.
         let expected = "\
 bench
@@ -1259,5 +1317,48 @@ bench
             value_json(&Value::U64(u64::MAX)),
             json!(u64::MAX.to_string())
         );
+    }
+
+    #[test]
+    fn a_long_listing_counts_paths_that_search_can_find() {
+        use verlet_core::ScalarType;
+
+        let make = |ids: Vec<String>| -> Vec<Capability> {
+            ids.iter()
+                .map(|id| {
+                    let value = Descriptor::scalar(ScalarType::F32);
+                    let read = vec![Signature::Read(value)];
+                    Capability::new(id.parse().unwrap(), vec![], read)
+                })
+                .collect()
+        };
+        let show = |caps: &[Capability], full: bool| {
+            let entries: Vec<Entry<'_>> = caps.iter().map(|c| (c, &[][..])).collect();
+            let mut text = Vec::new();
+            write_tree(&mut text, &entries, full).unwrap();
+            String::from_utf8(text).unwrap()
+        };
+        let mut ids: Vec<_> = (0..200).map(|n| format!("app.flat.v{n}")).collect();
+        for wheel in ["left", "right"] {
+            ids.extend((0..30).map(|n| format!("app.wheel.{wheel}.v{n}")));
+        }
+        let caps = make(ids);
+        let text = show(&caps, false);
+        let rows: Vec<Vec<_>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(rows.len(), 4, "{text}");
+        for (row, n) in rows.iter().zip([200, 30, 30]) {
+            assert_eq!(row[1], n.to_string());
+            assert_eq!(caps.iter().filter(|c| c.path.contains(row[0])).count(), n);
+        }
+        assert!(text.contains("260 capabilities. Use --search"));
+        assert_eq!(show(&caps, true).matches(" · f32").count(), 260);
+        assert_eq!(show(&caps[..40], false).matches(" · f32").count(), 40);
+
+        // Many unrelated roots still give a short answer that adds up.
+        let text = show(&make((0..90).map(|n| format!("v{n}")).collect()), false);
+        assert!(text.lines().count() <= OVERVIEW_ROWS + 2, "{text}");
     }
 }

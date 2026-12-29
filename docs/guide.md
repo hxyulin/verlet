@@ -531,6 +531,10 @@ inspect all declarations without opening a session. The demo catalog also
 describes a configuration write and a `motor.home` procedure. Neither has a
 runtime binding. The CLI only issues reads and subscriptions.
 
+If there are more than 40 entries, plain text shows a count for each path. Pass
+a path to `--search` to list its entries, or use `--all` to list everything.
+`--json` always lists everything.
+
 Pass `--select` separately from the ID. For example, `read motor.config --select kp`
 reads one gain. Use `watch motor.config --select kp --count 5` to sample it five times.
 Nested records and arrays use paths such as `'motors[1].current'`.

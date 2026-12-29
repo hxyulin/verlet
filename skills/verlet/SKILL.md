@@ -85,9 +85,10 @@ Read the plain text yourself. It has the same values and units as `--json` in
 under half the output. Add `--json` or `--jsonl` only when a script parses
 the result, and let the script print just its answer.
 
-1. Search for the signal. Use the capability IDs it prints. Read the whole
-   catalog only if you do not know what to search for. It can be long. `--map`
-   adds actions such as consoles and diagnostics.
+1. Search for the signal. Use the capability IDs it prints. If you do not know
+   what to search for, leave out `--search`. A long catalog then prints a count
+   for each path, and each path works as search text. `--map` adds actions such
+   as consoles and diagnostics.
 2. Read once to check the value and unit.
 3. Take a short sample at a rate within the listed maximum. Always pass
    `--count`, because `watch` otherwise runs until interrupted.

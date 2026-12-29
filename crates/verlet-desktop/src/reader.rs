@@ -124,6 +124,7 @@ struct Loop<W> {
     tasks: mpsc::Receiver<Task>,
     wake: W,
     pending: Arc<AtomicBool>,
+    control_changed: Arc<AtomicBool>,
     readers: Vec<Reader>,
     jobs: Vec<Weak<Mutex<Job>>>,
     firmware: Vec<(Session, Option<Seen>)>,
@@ -162,7 +163,10 @@ impl<W: Fn() -> bool> Loop<W> {
             match task {
                 Task::Read(reader) => self.readers.push(reader),
                 Task::Capture(job) => self.jobs.push(job),
-                Task::HealthChanged => self.changed = true,
+                Task::HealthChanged => {
+                    self.control_changed.store(true, Ordering::Release);
+                    self.changed = true;
+                }
                 Task::Firmware(session) => self.firmware.push((session, None)),
             }
         }
@@ -175,7 +179,10 @@ impl<W: Fn() -> bool> Loop<W> {
                     return false;
                 };
                 let current = (status.health, status.last_confirmed);
-                *changed |= previous.replace(current) != Some(current);
+                if previous.replace(current) != Some(current) {
+                    self.control_changed.store(true, Ordering::Release);
+                    *changed = true;
+                }
                 matches!(status.health, Health::Matched | Health::Unavailable)
             });
         }
@@ -192,7 +199,11 @@ impl<W: Fn() -> bool> Loop<W> {
         self.jobs.retain(|job| {
             job.upgrade().is_some_and(|job| {
                 let mut job = job.lock().expect("trigger job poisoned");
-                *changed |= job.advance();
+                if job.advance() {
+                    // Armed, collecting and complete have different controls.
+                    self.control_changed.store(true, Ordering::Release);
+                    *changed = true;
+                }
                 !job.finished()
             })
         });
@@ -211,6 +222,7 @@ impl<W: Fn() -> bool> Loop<W> {
 pub struct Pump {
     sender: Option<Arc<mpsc::Sender<Task>>>,
     pending: Arc<AtomicBool>,
+    control_changed: Arc<AtomicBool>,
     #[cfg(not(target_family = "wasm"))]
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -219,7 +231,9 @@ impl Pump {
     pub fn new(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
         let (tx, tasks) = mpsc::channel::<Task>();
         let pending = Arc::new(AtomicBool::new(false));
+        let control_changed = Arc::new(AtomicBool::new(false));
         let mut turns = Loop {
+            control_changed: control_changed.clone(),
             tasks,
             wake,
             pending: pending.clone(),
@@ -258,6 +272,7 @@ impl Pump {
         });
         Ok(Self {
             sender: Some(Arc::new(tx)),
+            control_changed,
             pending,
             #[cfg(not(target_family = "wasm"))]
             worker: Some(worker),
@@ -302,12 +317,29 @@ impl Pump {
             .map_err(|_| "Display reader stopped".to_string())
     }
 
+    /// A second producer may share or race with a queued sample wake. Mark it
+    /// before posting, so a coalesced delivery still refreshes plain state.
+    pub fn worker_wake(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let changed = self.control_changed.clone();
+        Arc::new(move || {
+            changed.store(true, Ordering::Release);
+            wake();
+        })
+    }
+
+    pub fn take_control_change(&self) -> bool {
+        self.control_changed.swap(false, Ordering::AcqRel)
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.load(Ordering::Acquire)
     }
 
-    pub fn acknowledge(&self) {
-        self.pending.store(false, Ordering::Release);
+    pub fn acknowledge(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
     }
 }
 

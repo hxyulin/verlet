@@ -698,10 +698,7 @@ impl Saved {
 mod tests {
     use super::*;
     use crate::tests::demo_desk;
-    use rxui::{
-        TestUi,
-        controls::{DockPanel, DockState, DockTarget},
-    };
+    use rxui::controls::{DockPanel, DockState, DockTarget};
     /// Saves and loads through the text of a workspace file.
     fn reopen(panels: &Panels) -> Panels {
         let mut data = toml::Table::new();
@@ -1037,7 +1034,7 @@ mod tests {
     #[ignore = "requires a GPU adapter and system fonts"]
     fn native_controls_for_docking() {
         use rxui::{Find, Role};
-        let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+        let mut ui = crate::tests::rendered(demo_desk(), [1180., 780.]);
         ui.set_system(rxui::SystemState {
             reduce_motion: true,
             ..Default::default()

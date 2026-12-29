@@ -114,6 +114,12 @@ pub struct LiveBoard {
 }
 
 impl Session {
+    pub(crate) fn waiting_at_reset(&self) -> bool {
+        self.probe
+            .as_ref()
+            .is_some_and(|p| p.board.booting.load(Ordering::Acquire))
+    }
+
     /// Board tools for an attached probe, or for a mock that stands for an
     /// STM32H723VG. This does no I/O.
     pub fn board(&self) -> Option<LiveBoard> {
@@ -199,6 +205,7 @@ impl LiveBoard {
     /// the session closed gives `disconnected`.
     fn turn<T: Send + 'static>(
         &self,
+        control: bool,
         run: impl FnOnce(&mut dyn MemoryDevice, &Layout) -> Turn<T> + Send + 'static,
     ) -> Result<T, Error> {
         let board = match &self.route {
@@ -214,18 +221,21 @@ impl LiveBoard {
             }
         };
         let (send, answer) = mpsc::channel();
-        self.session.shared.queue_board(Box::new(move |device| {
-            let Turn { result, end } = run(device, &board.layout);
-            if end {
-                // Answer after the probe is free again.
-                return Some(Box::new(move |link| {
-                    drop(link);
-                    let _ = send.send(result);
-                }) as Ending);
-            }
-            let _ = send.send(result);
-            None
-        }))?;
+        self.session.shared.queue_board(
+            control,
+            Box::new(move |device| {
+                let Turn { result, end } = run(device, &board.layout);
+                if end {
+                    // Answer after the probe is free again.
+                    return Some(Box::new(move |link| {
+                        drop(link);
+                        let _ = send.send(result);
+                    }) as Ending);
+                }
+                let _ = send.send(result);
+                None
+            }),
+        )?;
         answer
             .recv()
             .map_err(|_| Error::Source(SourceError::Disconnected))
@@ -237,7 +247,7 @@ impl LiveBoard {
         + Send
         + 'static,
     ) -> Result<T, inspection::Error> {
-        self.turn(move |device, layout| {
+        self.turn(false, move |device, layout| {
             let result = run(device, layout);
             Turn {
                 end: result.as_ref().is_err_and(lost),
@@ -412,7 +422,7 @@ impl LiveBoard {
     ) -> Result<BoardChange, BoardError> {
         let this = self.clone();
         let (core, session_ended) = self
-            .turn(move |device, _| {
+            .turn(true, move |device, _| {
                 // The queue can hold an earlier control request, so decide here.
                 let ends = this.ends_session(action);
                 let result = device.control(action);
@@ -463,7 +473,7 @@ impl LiveBoard {
             let plan = plan.clone();
             let (send, steps) = mpsc::channel();
             let core = self
-                .turn(move |device, _| {
+                .turn(true, move |device, _| {
                     let mut report = |step| {
                         let _ = send.send(step);
                     };
@@ -490,25 +500,28 @@ impl LiveBoard {
         let (send, steps) = mpsc::channel();
         self.session
             .shared
-            .queue_board(Box::new(move |_| {
-                Some(Box::new(move |link| {
-                    let mut report = |step| {
-                        let _ = send.send(Step::Progress(step));
-                    };
-                    let result = board.flash_after(
-                        link,
-                        speed,
-                        &plan,
-                        after,
-                        &mut report,
-                        ProbeSelector::open,
-                    );
-                    let _ = send.send(Step::Done(result.map(|core| BoardChange {
-                        core,
-                        session_ended: true,
-                    })));
-                }) as Ending)
-            }))
+            .queue_board(
+                true,
+                Box::new(move |_| {
+                    Some(Box::new(move |link| {
+                        let mut report = |step| {
+                            let _ = send.send(Step::Progress(step));
+                        };
+                        let result = board.flash_after(
+                            link,
+                            speed,
+                            &plan,
+                            after,
+                            &mut report,
+                            ProbeSelector::open,
+                        );
+                        let _ = send.send(Step::Done(result.map(|core| BoardChange {
+                            core,
+                            session_ended: true,
+                        })));
+                    }) as Ending)
+                }),
+            )
             .map_err(closed)?;
         for step in steps {
             match step {

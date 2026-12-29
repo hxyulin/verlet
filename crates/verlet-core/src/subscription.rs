@@ -90,6 +90,10 @@ pub(crate) struct HistoryEntry {
 #[derive(Debug)]
 pub(crate) struct Subscription {
     #[cfg(feature = "probe-rs")]
+    failures: u8,
+    #[cfg(feature = "probe-rs")]
+    first_slot: u64,
+    #[cfg(feature = "probe-rs")]
     pub samples: Option<crate::probe::Samples>,
     pub entry: Arc<Entry>,
     pub route: RouteId,
@@ -117,6 +121,10 @@ impl Subscription {
     ) -> Self {
         let spec = binding.subscription.expect("validated subscribe binding");
         Self {
+            #[cfg(feature = "probe-rs")]
+            failures: 0,
+            #[cfg(feature = "probe-rs")]
+            first_slot,
             #[cfg(feature = "probe-rs")]
             samples: None,
             route: entry.route(binding),
@@ -183,10 +191,47 @@ impl Subscription {
         Some(latest)
     }
 
+    /// Include unresolved claims (also words awaiting isolation) and every
+    /// deadline through the confirmation of the returning firmware.
+    #[cfg(feature = "probe-rs")]
+    pub fn recovered(&mut self, now: u64) {
+        let Timing::Poll(schedule) = self.timing else {
+            return;
+        };
+        if !self.is_open() || self.samples.is_none() {
+            return;
+        }
+        let start = self.history.back().map_or(self.first_slot, |e| e.slots.end);
+        let end = schedule.latest_due(now) + 1;
+        if start < end {
+            self.push(
+                start..end,
+                Record::Gap(GapReason::Source("probe link lost".into())),
+            );
+            self.next_slot = end;
+        }
+    }
+
     /// Stores the outcome of a claimed slot. An error closes the subscription.
     pub fn publish(&mut self, slot: u64, outcome: Result<Record, Error>) {
         if !self.is_open() {
             return;
+        }
+        #[cfg(feature = "probe-rs")]
+        if self.samples.is_some() {
+            const FAILURE_LIMIT: u8 = 3;
+            if let Err(Error::Source(crate::SourceError::Failed(reason))) = &outcome {
+                self.failures += 1;
+                if self.failures < FAILURE_LIMIT {
+                    self.push(
+                        slot..slot + 1,
+                        Record::Gap(GapReason::Source(format!("probe read failed: {reason}"))),
+                    );
+                    return;
+                }
+            } else {
+                self.failures = 0;
+            }
         }
         match outcome {
             Ok(record) => self.push(slot..slot + 1, record),

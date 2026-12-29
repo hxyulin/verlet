@@ -27,6 +27,8 @@ pub struct ParameterSnapshot {
     entry: Arc<Entry>,
     observed: Observed,
     #[cfg(feature = "probe-rs")]
+    generation: u64,
+    #[cfg(feature = "probe-rs")]
     pub(crate) evidence: Option<(crate::probe::FirmwareIdentity, u32)>,
 }
 
@@ -269,6 +271,8 @@ impl Session {
     pub fn read_parameter(&self, id: &CapabilityId) -> Result<ParameterSnapshot, Error> {
         let (entry, _) = self.resolve(id, Operation::Read)?;
         #[cfg(feature = "probe-rs")]
+        let generation = self.shared.probe_generation()?;
+        #[cfg(feature = "probe-rs")]
         if let Some(write) = entry
             .bindings
             .iter()
@@ -282,6 +286,7 @@ impl Session {
             return Ok(ParameterSnapshot {
                 entry: Arc::clone(entry),
                 observed,
+                generation,
                 evidence: Some((firmware, revision)),
             });
         }
@@ -293,6 +298,8 @@ impl Session {
                 time_us: reading.time_us,
                 value: reading.value,
             },
+            #[cfg(feature = "probe-rs")]
+            generation,
             #[cfg(feature = "probe-rs")]
             evidence: None,
         })
@@ -537,7 +544,9 @@ impl Session {
         let guard = self.shared.reserve_write(id)?;
         let before = self.read_parameter(id)?;
         #[cfg(feature = "probe-rs")]
-        if before.firmware_identity().is_some_and(|f| f.boot_id == 0)
+        if guard.generation != before.generation
+            || baseline.is_some_and(|old| old.generation != before.generation)
+            || before.firmware_identity().is_some_and(|f| f.boot_id == 0)
             || baseline.is_some_and(|old| old.firmware_identity() != before.firmware_identity())
         {
             return Err(Error::WriteCancelled(id.clone()));
@@ -558,10 +567,11 @@ impl Session {
         let readback = sent.reply.is_ok().then(|| {
             let after = self.read_parameter(id)?;
             #[cfg(feature = "probe-rs")]
-            if after.evidence
-                != before
-                    .evidence
-                    .map(|(firmware, revision)| (firmware, revision.wrapping_add(1)))
+            if after.generation != before.generation
+                || after.evidence
+                    != before
+                        .evidence
+                        .map(|(firmware, revision)| (firmware, revision.wrapping_add(1)))
             {
                 return Err(Error::Source(crate::SourceError::Gap(
                     "SDK parameter changed before readback".into(),

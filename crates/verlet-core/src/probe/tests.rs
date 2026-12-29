@@ -1217,3 +1217,5 @@ fn guarded_layout_checks_every_tag_and_forbids_pointer_and_write_routes() {
             .is_err()
     );
 }
+
+mod recovery;

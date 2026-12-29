@@ -210,9 +210,133 @@ mod tests {
     }
 }
 
-// RXUI03-STUB A page_sampling
-impl crate::Desk {
-    pub(crate) fn page_sampling(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Formula/Sampling · unavailable during migration");
+impl Controls {
+    pub fn view(&self, ui: &mut Ui<'_, Desk>, choices: &[(String, String)]) {
+        if self.timelines.len() < 2 && self.driver.is_none() {
+            return;
+        }
+        ui.column()
+            .fill_width()
+            .key("alignment-controls")
+            .show(|ui| {
+                line(ui).fill_width().gap(5.).show(|ui| {
+                    small(ui, "Input").width(115.);
+                    small(ui, "Source").fill_width();
+                    small(ui, "Alignment").width(140.);
+                    small(ui, "Max age").width(84.);
+                    if self.driver.is_some() {
+                        ui.icon_button(Icon::ROTATE_CCW, "Reset alignment")
+                            .key("reset-alignment")
+                            .tooltip("Reset alignment")
+                            .on_click(|app, cx| {
+                                app.change_formula(|e| e.sampling = Self::default(), cx)
+                            });
+                    } else {
+                        ui.row().width(28.);
+                    }
+                });
+                ui.scroll().fill_width().max_height(110.).show(|ui| {
+                    ui.column().fill_width().show(|ui| {
+                        for name in &self.timelines {
+                            let driver = self.driver.as_ref() == Some(name);
+                            let source = choices
+                                .iter()
+                                .find(|(k, _)| k == name)
+                                .map_or("—", |(_, p)| p.as_str());
+                            let previous = match self.modes.get(name) {
+                                Some(Mode::Previous(age)) => Some(age),
+                                _ => None,
+                            };
+                            line(ui).fill_width().gap(5.).height(36.).show(|ui| {
+                                mono(ui, name.clone()).width(115.);
+                                small(ui, source.to_owned()).fill_width();
+                                let choose = driver || self.stale() || self.driver.is_none();
+                                if !choose {
+                                    line(ui).gap(2.).width(140.).show(|ui| {
+                                        for (label, hold) in [("Exact", false), ("Previous", true)]
+                                        {
+                                            let key = name.clone();
+                                            let selected = previous.is_some() == hold;
+                                            toggle(ui, label, selected)
+                                                .key(format!("{}-{name}", label.to_lowercase()))
+                                                .accessibility_label(format!("{label} for {name}"))
+                                                .on_click(move |app, cx| {
+                                                    if !selected {
+                                                        app.change_formula(
+                                                            |e| {
+                                                                if hold {
+                                                                    e.sampling.modes.insert(
+                                                                        key.clone(),
+                                                                        Mode::Previous(
+                                                                            String::new(),
+                                                                        ),
+                                                                    );
+                                                                } else {
+                                                                    e.sampling
+                                                                        .modes
+                                                                        .shift_remove(&key);
+                                                                }
+                                                            },
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                    });
+                                    if let Some(age) = previous {
+                                        let key = name.clone();
+                                        let value = ui.keep(format!("age-{name}"), || {
+                                            Value::new(age.clone())
+                                        });
+                                        ui.text_input(&value)
+                                            .key(format!("age-{name}"))
+                                            .accessibility_label(format!("Maximum age for {name}"))
+                                            .width(84.)
+                                            .placeholder("15ms")
+                                            .on_propose(move |app, text, cx| {
+                                                value.set(text.clone());
+                                                app.change_formula(
+                                                    |e| {
+                                                        e.sampling.modes.insert(
+                                                            key.clone(),
+                                                            Mode::Previous(text),
+                                                        );
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                    } else {
+                                        small(ui, "—").width(84.);
+                                    }
+                                }
+                                let key = name.clone();
+                                let button = if choose {
+                                    toggle(
+                                        ui,
+                                        if driver { "Driver" } else { "Use as driver" },
+                                        driver,
+                                    )
+                                    .width(140.)
+                                } else {
+                                    ui.icon_button(*style::CLOCK, format!("Sample at {name}"))
+                                        .tooltip(format!("Use {name} as driver"))
+                                };
+                                button
+                                    .key(format!("driver-{name}"))
+                                    .accessibility_label(format!("Sample at {name}"))
+                                    .on_click(move |app, cx| {
+                                        app.change_formula(
+                                            |e| {
+                                                e.sampling.driver = Some(key.clone());
+                                                e.sampling.modes.shift_remove(&key);
+                                            },
+                                            cx,
+                                        )
+                                    });
+                            });
+                        }
+                    });
+                });
+            });
     }
 }

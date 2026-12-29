@@ -361,11 +361,47 @@ impl Plot {
                 )
             })
     }
+
+    /// Keep the grid and interaction layers mounted while samples arrive.
+    /// The playhead is independent of the recording window and the trace geometry.
+    pub(crate) fn live<V: 'static>(
+        ui: &mut Ui<'_, V>,
+        data: rxui::Value<std::rc::Rc<Self>>,
+        cursor: rxui::Derived<Option<f64>>,
+    ) {
+        let grid = data.derive(|p| (p.paths.grid, p.zero_line()));
+        let fill = data.derive(|p| p.guides.as_ref().map(|g| (g.at, p.paths.window)));
+        let base = data.clone();
+        let traces = data.clone();
+        ui.canvas_layers()
+            .fill()
+            .layer(move |_, c| {
+                if let Some((at, window)) = fill.get() {
+                    Self::range_at(c, at, window);
+                }
+            })
+            .layer(move |_, c| {
+                let (ink, zero) = grid.get();
+                Self::draw_grid(c, ink, zero);
+            })
+            .layer(move |_, c| traces.with(|p| p.traces(c)))
+            .layer(move |_, c| {
+                base.with(|p| {
+                    p.overlay(
+                        c,
+                        p.guides.as_ref(),
+                        p.crossings.as_ref(),
+                        cursor.get().or(p.cursor),
+                    )
+                })
+            });
+    }
     fn range(&self, c: &mut Canvas<'_>, g: &Guides) {
-        let window = self.paths.window;
+        Self::range_at(c, g.at, self.paths.window);
+    }
+    fn range_at(c: &mut Canvas<'_>, at: [u64; 2], window: Window) {
         let [w, h] = c.size();
-        let [a, b] =
-            g.at.map(|t| window.x(t.clamp(window.start, window.at(1.))) * w);
+        let [a, b] = at.map(|t| window.x(t.clamp(window.start, window.at(1.))) * w);
         let alpha = if c.theme().is_dark() { 0.035 } else { 0.085 };
         if a != b {
             c.fill_rect(
@@ -376,11 +412,19 @@ impl Plot {
         }
     }
     fn grid(&self, c: &mut Canvas<'_>) {
-        if let Some(ink) = self.paths.grid {
+        Self::draw_grid(c, self.paths.grid, self.zero_line());
+    }
+    fn zero_line(&self) -> Option<f32> {
+        let left = self.left;
+        (left.base == 0 && left.low < 0. && left.high > 0.)
+            .then(|| (left.high / (left.high - left.low)) as f32)
+    }
+    fn draw_grid(c: &mut Canvas<'_>, ink: Option<Color>, zero: Option<f32>) {
+        if let Some(ink) = ink {
             grid(c, ink);
-            if self.left.base == 0 && self.left.low < 0. && self.left.high > 0. {
+            if let Some(zero) = zero {
                 let [w, h] = c.size();
-                let y = h * (self.left.high / (self.left.high - self.left.low)) as f32;
+                let y = h * zero;
                 let alpha = if c.theme().is_dark() { 0.06 } else { 0.20 };
                 c.line(
                     [0., y],

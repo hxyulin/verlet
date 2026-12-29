@@ -754,6 +754,7 @@ pub struct Playback {
     pub looping: bool,
     pub begin: u64,
     pub end: u64,
+    frame: rxui::Value<u64>,
     anchor: u64,
     started: Option<Instant>,
     /// The timeline of the file's task trace.
@@ -895,6 +896,7 @@ impl Playback {
             looping: false,
             begin: 0,
             end,
+            frame: rxui::Value::new(anchor),
             anchor,
             started: None,
             tasks: lanes.map(Tasks::new),
@@ -953,6 +955,15 @@ impl Playback {
             .release(|i| self.charts.visible(SignalId::Raw(i)));
     }
 
+    /// Shared recorder time of the current frame, including when Analysis is hidden.
+    pub fn playhead(&self) -> u64 {
+        self.frame.get()
+    }
+
+    pub(crate) fn sync_playhead(&self, now: Instant) {
+        self.frame.set(self.position(now));
+    }
+
     pub fn position(&self, now: Instant) -> u64 {
         let Some(start) = self.started else {
             return self.anchor;
@@ -976,6 +987,7 @@ impl Playback {
         self.charts.pinned = None;
         self.captures.selected = None;
         self.anchor = us.min(self.recording.duration_us());
+        self.frame.set(self.anchor);
         self.started = None;
     }
     pub fn toggle(&mut self, now: Instant) {
@@ -989,6 +1001,7 @@ impl Playback {
             }
             self.started = Some(now);
         }
+        self.sync_playhead(now);
     }
     pub fn change_speed(&mut self, speed: f64, now: Instant) {
         let playing = self.playing(now);

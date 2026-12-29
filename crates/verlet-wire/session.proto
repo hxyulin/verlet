@@ -392,7 +392,7 @@ message Done {}
 message ProbeList { repeated Probe probes = 1; }
 
 message Probe {
-  // What Swd.probe takes: VID:PID[-INTERFACE][:SERIAL].
+  // What Swd.probe takes: `VID:PID[-INTERFACE][:SERIAL]`.
   string selector = 1;
 }
 

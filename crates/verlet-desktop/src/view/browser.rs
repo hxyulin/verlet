@@ -33,7 +33,8 @@ const RESOURCE: f32 = 232.;
 const LIST: f32 = 96.;
 /// A pane at least this high starts with its details open. A 660 px window
 /// passes with an error row too, so an error does not close them.
-const TALL: f32 = 540.;
+// The 0.3 dock gives the default half-height pane three extra pixels.
+const TALL: f32 = 544.;
 
 /// Type and unit, as in `f32 rad/s`.
 fn kind(descriptor: &Descriptor) -> String {
@@ -203,6 +204,31 @@ use rxui::{
 };
 use verlet_ui::style::{heading, line, mono, quiet, small, toggle};
 
+impl Tab {
+    /// During a dock move the old slot and its replacement can coexist for
+    /// one layout. Give the replacement its own handle at the saved offset.
+    pub(super) fn panel_scroll(
+        &self,
+        ui: &mut Ui<'_, Desk>,
+        key: &'static str,
+        previous: &rxui::ScrollHandle,
+        install: fn(&mut Tab, rxui::ScrollHandle),
+    ) -> rxui::ScrollHandle {
+        let id = self.panel_id();
+        let handle = ui.keep((key, id), || {
+            let handle = rxui::ScrollHandle::new();
+            handle.set_offset(previous.offset());
+            handle
+        });
+        let mounted = handle.clone();
+        ui.on_mount(move |d, _| {
+            if let Some(tab) = d.tabs.iter_mut().find(|t| t.panel_id() == id) {
+                install(tab, mounted.clone());
+            }
+        });
+        handle
+    }
+}
 impl Desk {
     pub(crate) fn page_browser(&self, ui: &mut Ui<'_, Self>) {
         if !self.board_is_live() {
@@ -227,9 +253,11 @@ impl Desk {
         } else {
             FIND + LIST + if tab.details_open() { OPEN } else { DETAILS }
         };
-        let h = tab.pane.area_size()[1].max(height);
+        let pane = tab.panel_scroll(ui, "browser-pane", &tab.pane, |t, h| t.pane = h);
+        let tree = tab.panel_scroll(ui, "browser-tree", &tab.scroll, |t, h| t.scroll = h);
+        let h = pane.area_size()[1].max(height);
         ui.scroll()
-            .scroll_handle(&tab.pane)
+            .scroll_handle(&pane)
             .fill()
             .background(C::SURFACE)
             .show(|ui| {
@@ -256,7 +284,7 @@ impl Desk {
                     ui.part(move |d, ui| {
                         results.with(|_| ());
                         if let Some(tab) = d.live_panel(id) {
-                            tab.tree(ui);
+                            tab.tree(ui, &tree);
                         }
                     });
                     let rtt = query.clone();
@@ -482,7 +510,7 @@ impl Tab {
                 }
             });
     }
-    fn tree(&self, ui: &mut Ui<'_, Desk>) {
+    fn tree(&self, ui: &mut Ui<'_, Desk>, tree: &rxui::ScrollHandle) {
         let rows = self.browse.state.rows();
         let id = self.panel_id();
         if rows.is_empty() {
@@ -528,7 +556,7 @@ impl Tab {
                     });
                 })
                 .fill()
-                .scroll_handle(&self.scroll)
+                .scroll_handle(tree)
                 .reference(&self.tree_focus)
                 .on_focus(move |d, focused, _| {
                     if focused && d.live_panel(id).is_some() {

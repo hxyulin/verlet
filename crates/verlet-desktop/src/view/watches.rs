@@ -40,7 +40,8 @@ impl Desk {
             return;
         };
         let id = t.panel_id();
-        let w = t.table.area_size()[0];
+        let scroll = t.panel_scroll(ui, "watch-list", &t.table, |t, h| t.table = h);
+        let w = scroll.area_size()[0];
         let narrow = (w > 0. && w < WATCH_LINE).then_some(w);
         let trend = if w > 0. {
             ((w - 20.) * 0.08).clamp(0., 84.)
@@ -80,7 +81,7 @@ impl Desk {
             })
             .fill()
             .bars(rxui::ScrollBars::Always)
-            .scroll_handle(&t.table);
+            .scroll_handle(&scroll);
         });
     }
 }

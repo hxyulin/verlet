@@ -462,7 +462,13 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     );
 
     search(&mut ui, "usart1.cr1");
-    let text = click(&mut ui, Resource::Register("USART1".into(), "CR1".into()));
+    let mut text = click(&mut ui, Resource::Register("USART1".into(), "CR1".into()));
+    // TestUi only returns visible labels. Read the next register fields too.
+    let middle = ui.find(Find::key("details")).center();
+    ui.window().pointer_moved(middle);
+    ui.window().wheel([0., 140.]);
+    ui.settle();
+    text.push_str(&row_texts(&mut ui, Find::key("details")).join("\n"));
     assert!(
         text.contains("Layout only") && text.contains("RXNEIE"),
         "{text}"

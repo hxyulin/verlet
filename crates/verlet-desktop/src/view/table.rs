@@ -22,6 +22,7 @@ impl Desk {
             return;
         };
         let sheet = &tab.sheet;
+        let scroll = tab.panel_scroll(ui, "symbol-table", &sheet.scroll, |t, h| t.sheet.scroll = h);
         let id = tab.panel_id();
         let enabled = self.editing.contains_key(&tab.work.id) && tab.connected;
         let busy = sheet.pending.is_some();
@@ -99,7 +100,7 @@ impl Desk {
                 let wide = pane >= 720.;
                 let gap = if narrow { 4. } else { 12. };
                 let width = if narrow { 79. } else { 132. };
-                ui.scroll().fill().scroll_handle(&sheet.scroll).show(|ui| {
+                ui.scroll().fill().scroll_handle(&scroll).show(|ui| {
                     ui.column().fill_width().gap(3.).show(|ui| {
                         for (n, c) in sheet.choices.iter().enumerate() {
                             quiet(ui, c.name().to_owned())

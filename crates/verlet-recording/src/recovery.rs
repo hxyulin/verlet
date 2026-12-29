@@ -145,7 +145,11 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
     temp.as_file().sync_all()?;
     let recording = Recording::open(temp.path())?;
     let events = recording.seek(0).len();
-    if events == 0 && recording.changes().is_empty() && recording.diagnostics().is_empty() {
+    if events == 0
+        && recording.trigger().is_none()
+        && recording.changes().is_empty()
+        && recording.diagnostics().is_empty()
+    {
         return Err(Error::Invalid("no events in complete checkpoints"));
     }
     temp.persist_noclobber(output).map_err(|e| e.error)?;
@@ -155,7 +159,7 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
 #[test]
 fn recover_a_process_interruption_without_replacing_either_file() {
     use crate::{Capture, Request};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live.mcap");
     let interrupted = dir.path().join("interrupted.mcap");

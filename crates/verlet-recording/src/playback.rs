@@ -30,6 +30,7 @@ pub struct Recording {
     buses: Vec<Bus>,
     trace: Option<Trace>,
     observer: Option<crate::ObserverLog>,
+    trigger: Option<crate::RecordedTrigger>,
     unrecognized: u64,
     start_ns: u64,
     duration_us: u64,
@@ -142,6 +143,7 @@ impl Recording {
         let mut events = Vec::new();
         let mut changes = Vec::new();
         let mut diagnostics = Vec::new();
+        let mut trigger = None;
         let mut unrecognized = 0u64;
         // Entries of every kind on the events channel.
         let mut notes = 0usize;
@@ -225,6 +227,36 @@ impl Recording {
                 };
                 let position = events.len();
                 match body {
+                    Note::Trigger(t) => {
+                        if notes != 1 || position != 0 || t.stream as usize >= streams.len() {
+                            return Err(Error::Invalid("invalid trigger placement"));
+                        }
+                        let stream: &Stream = &streams[t.stream as usize];
+                        let selection = wire::selection(t.selection.clone())?;
+                        let crossing =
+                            match (t.cause.as_str(), t.sequence, t.time_us, t.previous_us) {
+                                ("stream_lost", None, None, None) => true,
+                                ("level" | "level_after_gap", Some(_), Some(time), Some(prev)) => {
+                                    prev <= time
+                                }
+                                _ => false,
+                            };
+                        let slope = match t.slope.as_str() {
+                            "rising" => crate::Slope::Rising,
+                            "falling" => crate::Slope::Falling,
+                            _ => return Err(Error::Invalid("invalid trigger slope")),
+                        };
+                        if !crossing
+                            || !matches!(
+                                stream.descriptor.select(&selection).map(|d| &d.ty),
+                                Ok(verlet_core::Type::Scalar(_))
+                            )
+                            || crate::Edge::parse(slope, &t.level, &t.hysteresis).is_err()
+                        {
+                            return Err(Error::Invalid("invalid trigger condition"));
+                        }
+                        trigger = Some(*t);
+                    }
                     Note::Diagnostic(entry) => {
                         let sequence = entry.sequence;
                         advance(&mut next_diagnostic, sequence, 1)?;
@@ -373,6 +405,7 @@ impl Recording {
             buses,
             observer,
             trace,
+            trigger,
             unrecognized,
             start_ns,
             duration_us: (last - start_ns) / 1000,
@@ -382,6 +415,11 @@ impl Recording {
     /// Firmware CAN history, including counter snapshots and partial frames.
     pub fn observer(&self) -> Option<&crate::ObserverLog> {
         self.observer.as_ref()
+    }
+
+    /// The condition and crossing that saved this window.
+    pub fn trigger(&self) -> Option<&crate::RecordedTrigger> {
+        self.trigger.as_ref()
     }
 
     /// All captured declarations, in stream index order.
@@ -543,6 +581,51 @@ mod tests {
             Some(Note::Write(w)) => w,
             _ => panic!("expected a write"),
         }
+    }
+
+    #[test]
+    fn a_trigger_is_unique_and_requires_consistent_crossing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mcap");
+        let target = verlet_core::demo::target().unwrap();
+        let capture = Capture::subscribe(
+            &target.open().unwrap(),
+            [Request {
+                id: "sim.speed".parse().unwrap(),
+                selection: vec![],
+                options: WatchOptions::new(100),
+                origin_json: None,
+            }],
+        )
+        .unwrap();
+        target.disconnect();
+        let condition = crate::Trigger {
+            stream: 0,
+            selection: vec![],
+            edge: crate::Edge::parse(crate::Slope::Falling, "3", "0").unwrap(),
+            before: web_time::Duration::from_secs(1),
+            after: web_time::Duration::ZERO,
+        };
+        assert!(matches!(
+            capture.write_triggered(&path, condition, |_| crate::Control::Continue),
+            Err(Error::Live(_))
+        ));
+        let mut trigger = Recording::open(&path).unwrap().trigger().unwrap().clone();
+        let insert = |t: &crate::RecordedTrigger, count| {
+            rewrite(&path, |_, _| {
+                let marker = wire::Event {
+                    body: Some(Note::Trigger(Box::new(t.clone()))),
+                }
+                .encode_to_vec();
+                vec![marker; count]
+            })
+        };
+        assert_eq!(insert(&trigger, 1).unwrap().trigger(), Some(&trigger));
+        assert!(insert(&trigger, 2).is_err());
+        trigger.time_us = Some(1);
+        assert!(insert(&trigger, 1).is_err());
+        trigger.cause = "level".into();
+        assert!(insert(&trigger, 1).is_err());
     }
 
     #[test]

@@ -1050,15 +1050,20 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
     let live = model::Snapshot::new(events.into());
     let fixture: toml::Table =
         toml::from_str(include_str!("../../../docs/examples/analysis.verlet.toml")).unwrap();
-    let formulas: Vec<_> = fixture["derived"]
+    let mut formulas: Vec<_> = fixture["derived"]
         .as_table()
         .unwrap()
         .iter()
         .map(|(key, definition)| (key.as_str(), definition["expression"].as_str().unwrap()))
         .collect();
+    formulas.extend([
+        ("level", "rms(speed, 100ms)"),
+        ("rate", "derivative(speed)"),
+    ]);
+    let outputs = ["ripple", "level", "rate"];
     let program = Program::compile(&[("speed", speed.descriptor())], &formulas).unwrap();
     let reference = program
-        .evaluate("speed", &live.events, 0..32, &["ripple"])
+        .evaluate("speed", &live.events, 0..32, &outputs)
         .unwrap();
     assert_eq!(reference["ripple"][9].value, Err(Break::WarmingUp));
     assert!(matches!(reference["ripple"][10].value,Ok(Number::Float(x)) if (x-0.18).abs()<1e-5));
@@ -1107,9 +1112,11 @@ fn derived_motor_trace_matches_projected_mcap_after_a_backward_seek() {
             },
         );
         let replay = program
-            .evaluate("speed", &data.events, at..at + 1, &["ripple"])
+            .evaluate("speed", &data.events, at..at + 1, &outputs)
             .unwrap();
-        assert_eq!(replay["ripple"][0], reference["ripple"][at]);
+        for key in outputs {
+            assert_eq!(replay[key][0], reference[key][at]);
+        }
         let start = Instant::now();
         while file.charts.prepare(|raw| file.calculation(raw, receipt)) {
             assert!(start.elapsed() < Duration::from_secs(2));
@@ -1220,6 +1227,8 @@ fn native_controls_for_shared_transforms() {
     };
     assert!(ui.click(format!("trace-1-{raw}")).unwrap());
     assert!(ui.click("transform").unwrap());
+    assert!(ui.element("transform-rms").unwrap().is_some());
+    assert!(ui.element("transform-derivative").unwrap().is_some());
     assert!(ui.click("transform-mean").unwrap());
     finish(&mut ui);
     assert!(ui.element("formula-preview").unwrap().is_some());

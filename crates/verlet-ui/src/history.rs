@@ -307,6 +307,10 @@ impl<'a> From<&'a Observation> for Event<'a> {
                 reason: miss_reason(reason),
             },
             Err(Break::WarmingUp) => Self::WarmingUp { time_us },
+            Err(Break::NonPositiveInterval) => Self::Invalid {
+                time_us,
+                reason: "Source time did not advance",
+            },
             Err(Break::NonFinite) => Self::Invalid {
                 time_us,
                 reason: "Non-finite result",

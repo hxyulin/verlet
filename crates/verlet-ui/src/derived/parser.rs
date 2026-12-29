@@ -1,5 +1,5 @@
 //! Parse to postfix order so a long expression cannot overflow the evaluator stack.
-use super::{Binary, MAX_DEPTH, MAX_NODES, Number, Unary};
+use super::{Binary, Difference, MAX_DEPTH, MAX_NODES, Number, Unary, Window};
 use crate::HISTORY_US;
 use verlet_core::Unit;
 
@@ -9,8 +9,8 @@ pub(super) enum Token {
     Unary(Unary),
     Binary(Binary),
     Convert(Unit),
-    Delta,
-    Mean(u64),
+    Difference(Difference),
+    Window(u64, Window),
 }
 
 /// Read direct signal references in order, including quoted workspace keys.
@@ -154,10 +154,16 @@ impl<'a> Parser<'a> {
             match name {
                 "abs" => Token::Unary(Unary::Absolute),
                 "float" => Token::Unary(Unary::Float),
-                "delta" => Token::Delta,
-                "moving_mean" => {
+                "delta" => Token::Difference(Difference::Delta),
+                "derivative" => Token::Difference(Difference::Derivative),
+                "moving_mean" | "rms" => {
                     self.expect(',')?;
-                    Token::Mean(self.duration()?)
+                    let kind = if name == "rms" {
+                        Window::Rms
+                    } else {
+                        Window::Mean
+                    };
+                    Token::Window(self.duration()?, kind)
                 }
                 "offset" => {
                     self.expect(',')?;

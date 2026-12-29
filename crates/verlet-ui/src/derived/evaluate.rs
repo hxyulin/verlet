@@ -1,5 +1,6 @@
 use super::{
-    AlignedSeries, Binary, Break, End, Error, Matches, Number, Observation, Op, Program, Snapshot,
+    AlignedSeries, Binary, Break, Difference, End, Error, Matches, Number, Observation, Op,
+    Program, Snapshot, Window,
 };
 use crate::HISTORY_LIMIT;
 use indexmap::IndexMap;
@@ -77,10 +78,9 @@ impl Program {
         }
 
         let last_use = self.last_uses(&roots);
-        let stateful =
-            self.nodes.iter().zip(&last_use).any(|(node, used)| {
-                used.is_some() && matches!(node.op, Op::Delta(_) | Op::Mean(..))
-            });
+        let stateful = self.nodes.iter().zip(&last_use).any(|(node, used)| {
+            used.is_some() && matches!(node.op, Op::Difference(..) | Op::Window(..))
+        });
         let start = if stateful && !visible.is_empty() {
             visible.end.saturating_sub(HISTORY_LIMIT)
         } else {
@@ -111,7 +111,7 @@ impl Program {
     ///
     /// # Errors
     /// Rejects missing or duplicate inputs, mismatched clocks, runs or types,
-    /// decreasing timestamps, invalid boundaries and oversized histories.
+    /// decreasing timestamps on joined timelines, invalid boundaries and oversized histories.
     pub fn evaluate_batch(
         &self,
         snapshots: &[(&str, Snapshot<'_>)],
@@ -158,20 +158,25 @@ impl Program {
                 snapshot.before_us,
                 snapshot.end.clone(),
             )?;
-            let mut prev = timeline.before_us;
-            for t in timeline
-                .positions
-                .iter()
-                .map(|p| p.time_us)
-                .chain(match timeline.end {
-                    End::Next(t) => Some(t),
-                    _ => None,
-                })
+            // Matching needs sorted histories. On a standalone timeline a
+            // clock reset is a local break, just as in evaluate().
+            let joined = outputs.iter().any(|&name| {
+                let inputs = &self.outputs[name].1.inputs;
+                inputs.len() > 1 && inputs.contains(key)
+            });
+            let positions = &timeline.positions;
+            let before = timeline.before_us;
+            let after = match timeline.end {
+                End::Next(t) => Some(t),
+                _ => None,
+            };
+            let first = positions.first().map(|p| p.time_us).or(after);
+            let last = positions.last().map(|p| p.time_us);
+            if before.zip(first).is_some_and(|(a, b)| a > b)
+                || last.zip(after).is_some_and(|(a, b)| a > b)
+                || joined && positions.windows(2).any(|w| w[0].time_us > w[1].time_us)
             {
-                if prev.is_some_and(|p| p > t) {
-                    return Err(Error::Input(format!("backwards clock in '{key}'")));
-                }
-                prev = Some(t);
+                return Err(Error::Input(format!("backwards clock in '{key}'")));
             }
             timelines.insert(index, timeline);
         }
@@ -303,14 +308,17 @@ impl Program {
                     cuts: columns[a].cuts.clone(),
                 },
                 Op::Binary(op, a, b) => columns[a].binary(op, &columns[b]),
-                Op::Delta(a) => Column {
-                    values: delta(&columns[a]).into(),
-                    cuts: columns[a].cuts.clone(),
-                },
-                Op::Mean(a, width) => {
+                Op::Difference(a, kind) => {
+                    let times = &timelines[&node.driver.expect("difference timeline")].positions;
+                    Column {
+                        values: difference(times, &columns[a], kind).into(),
+                        cuts: columns[a].cuts.clone(),
+                    }
+                }
+                Op::Window(a, width, kind) => {
                     let times = &timelines[&node.driver.expect("window timeline")].positions;
                     Column {
-                        values: mean(times, &columns[a], width).into(),
+                        values: window(times, &columns[a], width, kind).into(),
                         cuts: columns[a].cuts.clone(),
                     }
                 }
@@ -406,9 +414,10 @@ impl Op {
     fn arguments(self) -> impl Iterator<Item = usize> {
         match self {
             Self::Constant(_) | Self::Input(_) => [None, None],
-            Self::Align { arg: a, .. } | Self::Unary(_, a) | Self::Delta(a) | Self::Mean(a, _) => {
-                [Some(a), None]
-            }
+            Self::Align { arg: a, .. }
+            | Self::Unary(_, a)
+            | Self::Difference(a, _)
+            | Self::Window(a, ..) => [Some(a), None],
             Self::Binary(_, a, b) => [Some(a), Some(b)],
         }
         .into_iter()
@@ -416,19 +425,33 @@ impl Op {
     }
 }
 
-fn delta(column: &Column) -> Vec<Cell> {
+fn difference(positions: &[Position], column: &Column, kind: Difference) -> Vec<Cell> {
     let mut previous = None;
     column
         .cuts
         .iter()
         .zip(column.values.iter())
-        .map(|(cut, value)| {
+        .enumerate()
+        .map(|(i, (cut, value))| {
             let before = previous;
             previous = value.as_ref().ok().copied();
             let current = value.clone()?;
-            match before {
-                Some(last) if !cut => current.binary(Binary::Subtract, last),
-                _ => Err(Break::WarmingUp),
+            let last = before.ok_or(Break::WarmingUp)?;
+            if matches!(kind, Difference::Derivative)
+                && positions[i].time_us <= positions[i - 1].time_us
+            {
+                return Err(Break::NonPositiveInterval);
+            }
+            if *cut {
+                return Err(Break::WarmingUp);
+            }
+            let change = current.binary(Binary::Subtract, last)?;
+            match kind {
+                Difference::Delta => Ok(change),
+                Difference::Derivative => {
+                    let elapsed = positions[i].time_us - positions[i - 1].time_us;
+                    Number::finite(change.as_float() / (elapsed as f64 / 1e6))
+                }
             }
         })
         .collect()
@@ -436,11 +459,13 @@ fn delta(column: &Column) -> Vec<Cell> {
 
 // Values are already stored in acquisition order. Use a sliding slice of
 // that column as the queue, so each point enters and leaves at most once.
-fn mean(positions: &[Position], column: &Column, width: u64) -> Vec<Cell> {
+fn window(positions: &[Position], column: &Column, width: u64, kind: Window) -> Vec<Cell> {
     let values = &column.values;
     let mut head = 0;
     let mut start = None;
     let mut sum = Sum::default();
+    let mut suffix = Vec::new();
+    let mut split = 0;
     let mut output = Vec::with_capacity(values.len());
     for (i, p) in positions.iter().take(values.len()).enumerate() {
         let current = match &values[i] {
@@ -456,22 +481,56 @@ fn mean(positions: &[Position], column: &Column, width: u64) -> Vec<Cell> {
         }
         let since = *start.get_or_insert_with(|| {
             sum = Sum::default();
+            split = i;
             head = i;
             p.time_us
         });
         let result = (|| {
             while head < i && p.time_us - positions[head].time_us >= width {
-                sum.update(values[head].clone()?, Binary::Subtract)?;
+                if matches!(kind, Window::Mean) {
+                    sum.update(values[head].clone()?, Binary::Subtract)?;
+                }
                 head += 1;
             }
-            if head == i {
-                sum = Sum::default();
-            }
-            sum.update(current, Binary::Add)?;
+            let total = match kind {
+                Window::Mean => {
+                    if head == i {
+                        sum = Sum::default();
+                    }
+                    sum.update(current, Binary::Add)?;
+                    sum.number()?.as_float()
+                }
+                Window::Rms => {
+                    // Once the head moves past the previous block, build suffix
+                    // sums for the remaining samples. No subtraction of large
+                    // squares, and each sample is revisited at most once.
+                    if head > split {
+                        suffix.clear();
+                        sum = Sum::default();
+                        for value in values[head..i].iter().rev() {
+                            let x = value.clone()?;
+                            sum.update(x.binary(Binary::Multiply, x)?, Binary::Add)?;
+                            suffix.push(sum.number()?);
+                        }
+                        split = i;
+                        sum = Sum::default();
+                    }
+                    sum.update(current.binary(Binary::Multiply, current)?, Binary::Add)?;
+                    let mut squares = sum.number()?;
+                    if head < split {
+                        squares = squares.binary(Binary::Add, suffix[split - head - 1])?;
+                    }
+                    squares.as_float()
+                }
+            };
             if p.time_us - since < width {
                 return Err(Break::WarmingUp);
             }
-            Number::finite((sum.total.as_float() + sum.correction) / (i + 1 - head) as f64)
+            let mean = total / (i + 1 - head) as f64;
+            Number::finite(match kind {
+                Window::Mean => mean,
+                Window::Rms => mean.sqrt(),
+            })
         })();
         if !matches!(result, Ok(_) | Err(Break::WarmingUp)) {
             start = None;
@@ -496,6 +555,13 @@ impl Default for Sum {
 }
 
 impl Sum {
+    fn number(&self) -> Cell {
+        match self.total {
+            Number::Integer(_) => Ok(self.total),
+            Number::Float(x) => Number::finite(x + self.correction),
+        }
+    }
+
     fn update(&mut self, term: Number, op: Binary) -> Result<(), Break> {
         let next = self.total.binary(op, term)?;
         // Compensate both insertions and removals, including cancellation

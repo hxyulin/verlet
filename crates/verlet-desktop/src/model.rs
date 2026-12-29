@@ -214,6 +214,12 @@ pub struct Row {
 }
 
 impl Row {
+    #[cfg(test)]
+    pub(crate) fn simulated_reader(&mut self) {
+        self.buffer = Some(Buffer::default());
+        self.live = Snapshot::new(Arc::default());
+    }
+
     pub fn running(&self) -> bool {
         self.buffer.is_some()
     }

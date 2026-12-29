@@ -589,6 +589,8 @@ fn pam(path: &std::path::Path, size: [u32; 2], pixels: &[u8]) {
     std::fs::write(path, out).unwrap();
 }
 
+#[path = "../../../../tools/rxui_picture.rs"]
+mod picture;
 /// Needs a graphics adapter. `VERLET_WEB_FRAMES` names a directory for the
 /// rendered frames as PAM images.
 #[test]
@@ -604,6 +606,7 @@ fn native_controls_drive_the_docked_shell_on_one_rendered_surface() {
     let dump = |ui: &mut T, name: &str, size: [u32; 2]| {
         let pixels = ui.picture(1.).pixels;
         assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
+        picture::capture(ui, name, size);
         if let Some(dir) = std::env::var_os("VERLET_WEB_FRAMES") {
             let path = std::path::Path::new(&dir).join(format!("{name}.pam"));
             pam(&path, size, &pixels);

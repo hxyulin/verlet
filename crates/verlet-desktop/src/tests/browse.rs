@@ -148,7 +148,7 @@ pub(crate) fn command(tab: &mut Tab, command: TreeCommand) {
     tab.settle_tree(before.as_ref());
 }
 
-fn fold(tab: &mut Tab, label: &str, open: bool) {
+pub(super) fn fold(tab: &mut Tab, label: &str, open: bool) {
     let key = row(tab, label);
     command(tab, TreeCommand::Expand(key, open));
 }

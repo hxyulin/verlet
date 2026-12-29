@@ -332,128 +332,80 @@ fn atomic_save_preserves_extensions_comments_and_external_changes() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_workspaces() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    use web_time::{Duration, Instant};
+    use crate::tests::finish;
+    use rxui::Find;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.verlet.toml");
     fs::write(&path, EXAMPLE).unwrap();
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = demo_desk();
     desk.inspect_wake = Some(Arc::new(|| {}));
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    let root = ui.entity().clone();
-    let finish = |ui: &mut TestUi<Desk>| {
-        let start = Instant::now();
-        while ui.runtime().pending_tasks() > 0 {
-            ui.runtime().poll_tasks();
-            assert!(start.elapsed() < Duration::from_secs(3));
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
+
     crate::tests::open_more(&mut ui, "workspace");
-    assert!(ui.element("save-workspace").unwrap().is_some());
-    assert!(ui.element("share-desktop").unwrap().is_none());
-    assert!(ui.click("cancel-workspace").unwrap());
+    assert!(ui.has(Find::key("save-workspace")));
+    assert!(!ui.has(Find::key("share-desktop")));
+    ui.click(Find::key("cancel-workspace"));
     crate::tests::open_more(&mut ui, "share");
-    ui.prepare().unwrap();
-    let published = rxui::AccessKitTree::new()
-        .update(ui.ui(), "Verlet", 1.)
-        .unwrap()
-        .unwrap();
-    assert!(
-        published
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Copy snapshot")
-                && node.supports_action(rxui::accesskit::Action::Click))
-    );
-    assert!(
-        !published
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Disconnect")
-                && node.supports_action(rxui::accesskit::Action::Click))
-    );
-    assert!(published.nodes.iter().any(|(_, node)| node.label()
-        == Some("Share all tabs with local apps")
-        && node.supports_action(rxui::accesskit::Action::Click)));
+    assert!(ui.has((rxui::Role::Button, "Copy snapshot")));
+    assert!(!ui.has((rxui::Role::Button, "Disconnect")));
+    assert!(ui.has((rxui::Role::Switch, "Share all tabs with local apps")));
     assert_eq!(
-        ui.semantics("share-desktop").unwrap().unwrap().checked,
-        Some(rxui::Checked::False)
+        ui.find(Find::key("share-desktop")).checked,
+        Some(rxui::Checked::No)
     );
-    assert!(ui.click("share-desktop").unwrap());
+    ui.click(Find::key("share-desktop"));
     assert!(ui.read(|d| d.inspection.is_some()));
     assert_eq!(
-        ui.semantics("share-desktop").unwrap().unwrap().checked,
-        Some(rxui::Checked::True)
+        ui.find(Find::key("share-desktop")).checked,
+        Some(rxui::Checked::Yes)
     );
-    assert!(ui.click("cancel-workspace").unwrap());
-    ui.render().unwrap();
-    let shared = rxui::AccessKitTree::new()
-        .update(ui.ui(), "Verlet", 1.)
-        .unwrap()
-        .unwrap();
-    assert!(
-        shared
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Sharing"))
-    );
-    assert!(ui.click("share").unwrap());
-    assert!(ui.click("share-desktop").unwrap());
+    ui.click(Find::key("cancel-workspace"));
+    ui.settle();
+    assert!(ui.has((rxui::Role::Button, "Sharing")));
+    ui.click(Find::key("share"));
+    ui.click(Find::key("share-desktop"));
     assert!(ui.read(|d| d.inspection.is_none()));
-    assert!(ui.click("cancel-workspace").unwrap());
+    ui.click(Find::key("cancel-workspace"));
     crate::tests::open_more(&mut ui, "settings");
     assert_eq!(
-        ui.semantics("appearance-System").unwrap().unwrap().checked,
-        Some(rxui::Checked::True)
+        ui.find(Find::key("appearance-System")).checked,
+        Some(rxui::Checked::Yes)
     );
     assert_eq!(
-        ui.semantics("appearance-High contrast")
-            .unwrap()
-            .unwrap()
-            .checked,
-        Some(rxui::Checked::False)
+        ui.find(Find::key("appearance-High contrast")).checked,
+        Some(rxui::Checked::No)
     );
-    ui.parts()
-        .1
-        .set_theme(crate::view::themes().high_contrast)
-        .unwrap();
-    ui.render().unwrap();
-    ui.runtime()
-        .update(|cx| root.update(cx, |app, cx| app.load_dashboard(path.clone(), false, cx)));
+    ui.window().set_theme(rxui::Theme::high_contrast());
+    ui.settle();
+    ui.update(|app, cx| {
+        app.load_dashboard(path.clone(), false, cx);
+        cx.notify();
+    });
     finish(&mut ui);
-    assert!(ui.click("bind-active").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("apply-workspace").unwrap());
+    ui.click(Find::key("bind-active"));
+    ui.settle();
+    ui.click(Find::key("apply-workspace"));
     assert_eq!(ui.read(|d| d.tabs.len()), 2);
     crate::tests::open_more(&mut ui, "workspace");
-    assert!(ui.click("default-view").unwrap());
-    assert!(ui.click("save-workspace").unwrap());
+    ui.click(Find::key("default-view"));
+    ui.click(Find::key("save-workspace"));
     finish(&mut ui);
     assert_eq!(
         ui.read(|d| d.dashboard.message.clone()).as_deref(),
         Some("Workspace saved")
     );
-    assert!(ui.click("cancel-workspace").unwrap());
-    assert!(ui.click("close").unwrap());
+    ui.click(Find::key("cancel-workspace"));
+    ui.click(Find::key("close"));
     assert_eq!(ui.read(|d| d.tabs.len()), 1);
     // Simulate the originating tab closing before the load completes.
-    ui.runtime().update(|cx| {
-        root.update(cx, |app, cx| {
-            app.load_dashboard(path.clone(), false, cx);
-            app.close();
-        })
+    ui.update(|app, cx| {
+        app.load_dashboard(path.clone(), false, cx);
+        app.close();
+        cx.notify();
     });
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs.is_empty() && d.dashboard.loaded.is_none()));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]

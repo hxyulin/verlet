@@ -1,4 +1,5 @@
 use super::*;
+use rxui::Find;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verlet_client::wait;
 use verlet_core::CallError;
@@ -204,58 +205,48 @@ fn capture_ignores_stored_limits_for_observations_but_checks_proposals_and_never
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_capture_and_compare_leave_unsent_drafts_intact() {
     use crate::tests::{demo_desk, finish};
-    use rxui::{
-        TestUi,
-        TextInputEvent::{Insert, SelectAll},
-        drawing::GraphicsContext,
-    };
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("new-tuning").unwrap());
+    let mut ui = crate::tests::rendered(demo_desk(), [1180, 780].map(|n| n as f32));
+
+    ui.settle();
+    ui.click(Find::key("open-menu"));
+    ui.click(Find::key("new-tuning"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("param-edit").unwrap());
+    ui.settle();
+    ui.click(Find::key("param-edit"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("param-0-0").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("1.8".into())).unwrap();
+    ui.settle();
+    ui.click(Find::key("param-0-0"));
+    ui.key(rxui::Key::Char('a').with_command());
+    ui.write("1.8");
     for key in [
         "parameter-sets",
         "sets-capture",
         "set-pick-motor.config",
         "sets-confirm",
     ] {
-        assert!(ui.click(key).unwrap(), "{key}");
+        ui.click(Find::key(key));
     }
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("sets-read").unwrap());
+    ui.settle();
+    ui.click(Find::key("sets-read"));
     finish(&mut ui);
     crate::tests::frame(&mut ui, "sets-compare", [1180, 780]);
-    assert!(ui.click("set-row-0").unwrap());
-    assert!(ui.click("sets-changed").unwrap());
-    assert!(ui.click("sets-close").unwrap());
+    ui.click(Find::key("set-row-0"));
+    ui.click(Find::key("sets-changed"));
+    ui.click(Find::key("sets-close"));
     // Global Open always inspects a set offline, even with a live editor.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.toml");
     std::fs::write(&path, RECORD).unwrap();
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, cx| d.open_path(path, cx)));
+
+    ui.update(|d, cx| {
+        d.open_path(path, cx);
+        cx.notify();
+    });
     finish(&mut ui);
     assert!(ui.read(|d| d.offline_sets.show && d.control_dialog_open()));
-    assert!(ui.semantics("sets-read").unwrap().is_none());
-    assert!(ui.click("sets-close").unwrap());
+    assert!(!ui.has(Find::key("sets-read")));
+    ui.click(Find::key("sets-close"));
     assert!(ui.read(|d| !d.control_dialog_open()));
     ui.read(|d| {
         let panel = &d.tabs[d.current].parameters;
@@ -264,6 +255,7 @@ fn native_capture_and_compare_leave_unsent_drafts_intact() {
         assert_eq!(baseline.parameters[0].fields()[0].value, Value::F32(0.5));
         assert!(baseline.compare(panel.sets.comparison.as_ref())[0].unchanged());
     });
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -327,7 +319,6 @@ fn tighter_bounds_and_signed_zero_are_separate_differences() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_offline_review_without_sessions_has_no_capture_or_live_read() {
     use crate::reader::Pump;
-    use rxui::{TestUi, drawing::GraphicsContext};
     let mut desk = Desk::new(
         Arc::new(verlet_core::Runtime::new()),
         Pump::new(|| true).unwrap(),
@@ -337,22 +328,22 @@ fn native_offline_review_without_sessions_has_no_capture_or_live_read() {
     desk.offline_sets
         .choose(Some(Document::parse(RECORD).unwrap()));
     desk.offline_sets.comparison = Some(Observations::offline(Document::parse(EXAMPLE).unwrap()));
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("compare-runs").unwrap());
-    assert!(ui.click("close-experiment").unwrap());
-    assert!(ui.click("open-menu").unwrap());
-    assert!(ui.click("offline-sets").unwrap());
-    ui.render().unwrap();
-    assert!(ui.semantics("sets-read").unwrap().is_none());
-    assert!(ui.semantics("sets-capture").unwrap().is_none());
-    assert!(ui.click("sets-changed").unwrap());
-    assert!(ui.click("set-row-0").unwrap());
-    assert!(ui.click("sets-close").unwrap());
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
+
+    ui.settle();
+    ui.click(Find::key("open-menu"));
+    ui.click(Find::key("compare-runs"));
+    ui.click(Find::key("close-experiment"));
+    ui.click(Find::key("open-menu"));
+    ui.click(Find::key("offline-sets"));
+    ui.settle();
+    assert!(!ui.has(Find::key("sets-read")));
+    assert!(!ui.has(Find::key("sets-capture")));
+    ui.click(Find::key("sets-changed"));
+    ui.click(Find::key("set-row-0"));
+    ui.click(Find::key("sets-close"));
     assert!(ui.read(|desk| desk.tabs.is_empty() && !desk.offline_sets.show));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[derive(Clone, Copy)]
@@ -639,23 +630,11 @@ fn a_review_cannot_cross_sessions_or_silently_drop_a_blocked_selection() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_restore_and_undo_each_require_selection_and_apply() {
     use crate::tests::{demo_desk, finish};
-    use rxui::{
-        TestUi,
-        TextInputEvent::{Insert, SelectAll},
-        drawing::GraphicsContext,
-    };
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], demo_desk()).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    let click = |ui: &mut TestUi<Desk>, key: &str| {
-        ui.render().unwrap();
-        assert!(ui.click(key).unwrap(), "{key}");
+    let mut ui = crate::tests::rendered(demo_desk(), [1180, 780].map(|n| n as f32));
+
+    let click = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &str| {
+        ui.settle();
+        ui.click(Find::key(key));
         finish(ui);
     };
     click(&mut ui, "open-menu");
@@ -672,8 +651,8 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     ] {
         click(&mut ui, key);
     }
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("1.8".into())).unwrap();
+    ui.key(rxui::Key::Char('a').with_command());
+    ui.write("1.8");
     click(&mut ui, "param-apply");
     let session = ui.read(|d| d.tabs[d.current].work.session.clone());
     let session = session.local();
@@ -708,6 +687,7 @@ fn native_restore_and_undo_each_require_selection_and_apply() {
     click(&mut ui, "set-apply");
     assert_eq!(value(), tuned);
     assert_eq!(journal.drain().len(), 1);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 fn shared(b: &mut Bench) -> (ShareId, EditId) {
@@ -858,42 +838,50 @@ fn stale_or_revoked_remote_reviews_never_dispatch() {
 }
 
 /// A review of three changed parameters in the file order z, a and m.
-fn reviewing(b: &Bench) -> rxui::TestUi<Desk, rxui::FixedMeasure> {
+fn reviewing(b: &Bench) -> rxui::TestUi<Desk> {
     showing(b.selected())
 }
 
-fn showing(review: Review) -> rxui::TestUi<Desk, rxui::FixedMeasure> {
+fn showing(review: Review) -> rxui::TestUi<Desk> {
     let mut desk = crate::tests::demo_desk();
     let sets = desk.sets_mut(false);
     sets.show = true;
     sets.review = Some(review);
     desk.change_panels(|dock| dock.show(crate::docking::Panel::Tuning));
-    let mut ui = rxui::TestUi::with_measure([1180, 780], desk, rxui::FixedMeasure).unwrap();
-    ui.settle().unwrap();
+    let mut ui = rxui::TestUi::new(desk, [1180., 780.]);
+    ui.settle();
     ui
 }
 
-fn nodes(
-    ui: &mut rxui::TestUi<Desk, rxui::FixedMeasure>,
-    role: rxui::SemanticRole,
-) -> Vec<(String, rxui::Bounds)> {
-    ui.settle().unwrap();
-    ui.ui()
-        .semantics()
-        .filter(|n| n.role == role)
+fn nodes(ui: &mut rxui::TestUi<Desk>, role: rxui::Role) -> Vec<(String, [f32; 4])> {
+    ui.settle();
+    ui.find_all(role)
+        .into_iter()
         .map(|n| {
-            let text = n.label.or(n.value).unwrap_or_default();
-            (text.to_owned(), n.bounds)
+            let mut text = n.name;
+            if text.is_empty() {
+                text = ui
+                    .find_all(rxui::Role::Label)
+                    .into_iter()
+                    .find(|label| {
+                        let [x, y] = label.center();
+                        x >= n.rect[0]
+                            && x < n.rect[0] + n.rect[2]
+                            && y >= n.rect[1]
+                            && y < n.rect[1] + n.rect[3]
+                    })
+                    .map_or(n.text, |label| label.text);
+            }
+            (text, n.rect)
         })
         .collect()
 }
-
 #[test]
 fn review_rows_keep_their_order_selection_and_details_behind_a_filter() {
-    use rxui::SemanticRole;
+    use rxui::Role;
     let b = Bench::new(Fault::None);
     let mut ui = reviewing(&b);
-    let heads = nodes(&mut ui, SemanticRole::ColumnHeader);
+    let heads = nodes(&mut ui, Role::ColumnHeader);
     let titles: Vec<_> = heads.iter().map(|h| h.0.as_str()).collect();
     assert_eq!(
         titles,
@@ -907,34 +895,38 @@ fn review_rows_keep_their_order_selection_and_details_behind_a_filter() {
             "Status"
         ]
     );
-    let cells = nodes(&mut ui, SemanticRole::TableCell);
+    let cells = nodes(&mut ui, Role::TableCell);
     let news: Vec<_> = cells.chunks(7).map(|r| r[3].0.as_str()).collect();
     assert_eq!(news, ["11", "22", "33"]);
     for row in cells.chunks(7) {
         for (cell, head) in row.iter().zip(&heads) {
             let (cell, head) = (cell.1, head.1);
-            let middle = |b: rxui::Bounds| b.x + b.width / 2.;
+            let middle = |b: [f32; 4]| b[0] + b[2] / 2.;
             assert!((middle(cell) - middle(head)).abs() < 0.1);
         }
     }
 
-    assert!(ui.click("set-select-1").unwrap());
-    assert!(ui.click("set-row-2").unwrap());
-    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 4 * 7);
-    let filter = |ui: &mut rxui::TestUi<Desk, _>, text: &str| {
-        let root = ui.entity().clone();
+    ui.click(Find::key("set-select-1"));
+    ui.click(Find::key("set-row-2"));
+    assert_eq!(nodes(&mut ui, Role::TableCell).len(), 4 * 7);
+    let filter = |ui: &mut rxui::TestUi<Desk>, text: &str| {
         let text = text.to_owned();
-        ui.runtime()
-            .update(|cx| root.update(cx, |d, _| d.sets_mut(false).search = text));
+        ui.update(|d, cx| {
+            d.sets_mut(false).search = text;
+            cx.notify();
+        });
     };
-    let row = ui.element("set-row-2").unwrap().unwrap().id;
+    let row = ui.find(Find::key("set-row-2"));
+    assert!(row.has_focus);
     filter(&mut ui, "m");
     // Its details stay open, and the row is still the same element.
-    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 2 * 7);
-    assert_eq!(ui.element("set-row-2").unwrap().unwrap().id, row);
-    assert!(ui.click("set-select-2").unwrap());
+    assert_eq!(nodes(&mut ui, Role::TableCell).len(), 2 * 7);
+    let filtered = ui.find(Find::key("set-row-2"));
+    assert_eq!(filtered.name, row.name);
+    assert!(filtered.has_focus);
+    ui.click(Find::key("set-select-2"));
     filter(&mut ui, "");
-    assert_eq!(nodes(&mut ui, SemanticRole::TableCell).len(), 4 * 7);
+    assert_eq!(nodes(&mut ui, Role::TableCell).len(), 4 * 7);
     ui.read(|d| {
         let sets = &d.tabs[d.current].parameters.sets;
         assert_eq!(sets.expanded.as_deref(), Some("m"));
@@ -942,35 +934,29 @@ fn review_rows_keep_their_order_selection_and_details_behind_a_filter() {
         assert_eq!(review.selected, BTreeSet::from(["z".into()]));
     });
     assert!(b.writes.lock().unwrap().is_empty());
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 fn review_columns_keep_the_width_that_the_user_sets() {
-    use rxui::{KeyboardKey, SemanticRole};
+    use rxui::Role;
     let b = Bench::new(Fault::None);
     let mut ui = reviewing(&b);
-    let before = nodes(&mut ui, SemanticRole::ColumnHeader);
-    assert!(ui.click("status").unwrap());
-    ui.key(rxui::KeyEvent {
-        modifiers: rxui::Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-        key: KeyboardKey::ArrowRight,
-        physical_key: Default::default(),
-        pressed: true,
-        repeat: false,
-    })
-    .unwrap();
-    let after = nodes(&mut ui, SemanticRole::ColumnHeader);
-    assert_eq!(after[6].1.width, before[6].1.width + 8.);
+    let before = nodes(&mut ui, Role::ColumnHeader);
+    ui.click((Role::ColumnHeader, "Status"));
+    ui.key(rxui::Key::Right.with_shift());
+    let after = nodes(&mut ui, Role::ColumnHeader);
+    assert_eq!(after[6].1[2], before[6].1[2] + 8.);
     // The parameter column gives way, so the table still fits its dialog.
-    assert_eq!(after[1].1.width, before[1].1.width - 8.);
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, _| d.sets_mut(false).leave_review()));
-    ui.settle().unwrap();
+    assert_eq!(after[1].1[2], before[1].1[2] - 8.);
+
+    ui.update(|d, cx| {
+        d.sets_mut(false).leave_review();
+        cx.notify();
+    });
+    ui.settle();
     ui.read(|d| assert_eq!(d.tabs[d.current].parameters.sets.widths.len(), 1));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -984,15 +970,98 @@ fn tab_reaches_review_rows_that_start_out_of_view() {
         review.desired.parameters.push(entry);
     }
     let mut ui = showing(review);
-    assert!(ui.element("set-row-0").unwrap().is_some());
-    assert!(ui.element("set-row-39").unwrap().is_none());
+    assert!(ui.has(Find::key("set-row-0")));
+    assert!(!ui.has(Find::key("set-row-39")));
     let mut reached = 0;
     for _ in 0..80 {
-        ui.parts().1.focus_next(false);
-        ui.settle().unwrap();
-        if ui.focused_key().unwrap() == Some(&format!("set-row-{reached}").into()) {
+        ui.key(rxui::Key::Tab);
+        ui.settle();
+        if ui
+            .find_all(Find::key(format!("set-row-{reached}")))
+            .iter()
+            .any(|e| e.has_focus)
+        {
             reached += 1;
         }
     }
     assert_eq!(reached, 40);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn dismissal_during_a_set_write_keeps_progress_and_never_dispatches() {
+    let b = Bench::new(Fault::None);
+    let plan = b.selected().plan(&b.endpoint.session).unwrap();
+    let progress = plan.progress();
+    let mut ui = reviewing(&b);
+    ui.update(|desk, cx| {
+        let sets = desk.sets_mut(false);
+        sets.review = None;
+        sets.progress = Some(progress.clone());
+        cx.notify();
+    });
+    assert!(ui.find(Find::key("sets-close")).is_disabled);
+    ui.key(rxui::Key::Escape);
+    ui.click_at([1., 1.]);
+    assert!(ui.has(Find::key("set-cancel")));
+    assert!(!progress.cancelled());
+    ui.click(Find::key("set-cancel"));
+    assert!(progress.cancelled());
+    assert!(ui.find(Find::key("set-cancel")).is_disabled);
+    assert!(b.writes.lock().unwrap().is_empty());
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn escaping_a_set_review_does_not_write() {
+    let b = Bench::new(Fault::None);
+    let mut ui = reviewing(&b);
+    ui.key(rxui::Key::Escape);
+    assert!(!ui.has(Find::key("sets-review")));
+    assert!(ui.read(|d| d.tabs[d.current].parameters.sets.review.is_none()));
+    assert!(b.writes.lock().unwrap().is_empty());
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn rejected_draft_survives_leaving_the_editor_and_a_changed_target() {
+    use crate::{Tab, Workspace, docking::Panel, reader::Pump, tests::panel};
+    use rxui::{Key, TestUi};
+    let b = Bench::new(Fault::Reject);
+    let mut desk = Desk::new(Arc::new(b._runtime), Pump::new(|| true).unwrap(), None).unwrap();
+    desk.tabs.push(Tab::from_workspace(
+        Workspace::empty(b.endpoint.session).unwrap(),
+    ));
+    let i = desk.tabs[0]
+        .parameters
+        .rows
+        .iter()
+        .position(|r| r.spec.info.id == "a")
+        .unwrap();
+    let mut ui = TestUi::new(desk, [1440., 900.]);
+    panel(&mut ui, Panel::Tuning);
+    ui.click(Find::key(format!("tune-{i}")));
+    ui.finish_tasks();
+    ui.click(Find::key(format!("param-{i}-0")));
+    ui.key(Key::Char('a').with_command());
+    ui.write("22");
+    assert!(b.writes.lock().unwrap().is_empty());
+    ui.click(Find::key("param-apply"));
+    ui.finish_tasks();
+    assert_eq!(*b.writes.lock().unwrap(), [1]);
+    assert_eq!(b.values.lock().unwrap()[1], 2);
+    ui.click(Find::key("param-close"));
+    ui.click(Find::key(format!("tune-{i}")));
+    assert_eq!(ui.find(Find::key(format!("param-{i}-0"))).text, "22");
+    b.values.lock().unwrap()[1] = 99;
+    ui.click(Find::key("param-refresh"));
+    ui.finish_tasks();
+    ui.read(|d| {
+        let row = &d.tabs[0].parameters.rows[i];
+        assert_eq!(row.draft, ["22"]);
+        assert!(row.conflict() && row.overlapping(0) && !row.can_apply());
+    });
+    assert!(ui.find(Find::key("param-rebase")).is_disabled);
+    assert_eq!(*b.writes.lock().unwrap(), [1]);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

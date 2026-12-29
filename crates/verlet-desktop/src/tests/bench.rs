@@ -1,8 +1,10 @@
 //! The default layouts, driven end to end on a simulated chassis.
+type Rendered = TestUi<Desk, rxui::render::engine::Engine>;
+
 use super::browser::window;
 use super::*;
 use crate::{docking::Panel, view::Menu};
-use rxui::{KeyboardKey, TextInputEvent};
+use rxui::PointerButton;
 
 const WIDE: [u32; 2] = [1440, 900];
 const NARROW: [u32; 2] = [960, 660];
@@ -77,42 +79,53 @@ pub(super) fn chassis() -> Desk {
     desk
 }
 
-fn update(ui: &mut TestUi<Desk>, change: impl FnOnce(&mut Desk)) {
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| root.update(cx, |d, _| change(d)));
-    ui.render().unwrap();
+fn update(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    change: impl FnOnce(&mut Desk),
+) {
+    ui.update(|d, cx| {
+        change(d);
+        cx.notify();
+    });
+    ui.settle();
 }
 
 /// Lets the simulated target run and the window follow it.
-fn run(ui: &mut TestUi<Desk>, time: Duration) {
+fn run(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, time: Duration) {
     std::thread::sleep(time);
     update(ui, Desk::refresh);
 }
 
-fn index(ui: &mut TestUi<Desk>, id: &str) -> usize {
+fn index(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, id: &str) -> usize {
     ui.read(|d| {
         let rows = &d.tabs[d.current].parameters.rows;
         rows.iter().position(|r| r.spec.info.id == id).unwrap()
     })
 }
 
-pub(super) fn click(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) {
-    let key = key.into();
-    assert!(ui.click(key.clone()).unwrap(), "{key:?}");
+pub(super) fn click(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    key: impl std::hash::Hash,
+) {
+    ui.click(Find::key(key));
     finish(ui);
-    ui.render().unwrap();
+    ui.settle();
 }
 
-fn retype(ui: &mut TestUi<Desk>, text: &str) {
-    ui.text_input(TextInputEvent::SelectAll).unwrap();
-    ui.text_input(TextInputEvent::Insert(text.into())).unwrap();
-    ui.render().unwrap();
+fn retype(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, text: &str) {
+    ui.key(Key::Char('a').with_command());
+    ui.write(text);
+    ui.settle();
 }
 
 /// Opens a parameter and types a draft.
-fn draft(ui: &mut TestUi<Desk>, id: &str, value: &str) -> usize {
+fn draft(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    id: &str,
+    value: &str,
+) -> usize {
     let i = index(ui, id);
-    if ui.element(format!("param-{i}-0")).unwrap().is_none() {
+    if !ui.has(Find::key(format!("param-{i}-0"))) {
         click(ui, format!("tune-{i}"));
     }
     click(ui, format!("param-{i}-0"));
@@ -120,16 +133,16 @@ fn draft(ui: &mut TestUi<Desk>, id: &str, value: &str) -> usize {
     i
 }
 
-fn label(ui: &mut TestUi<Desk>, key: &'static str) -> String {
-    let node = ui.semantics(key).unwrap().unwrap();
-    node.label.unwrap().to_owned()
+fn label(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, key: &'static str) -> String {
+    let node = ui.find(Find::key(key));
+    node.name
 }
 
-fn active(ui: &mut TestUi<Desk>, i: usize) -> String {
+fn active(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, i: usize) -> String {
     ui.read(|d| d.tabs[d.current].parameters.rows[i].active(0))
 }
 
-fn visible(ui: &mut TestUi<Desk>, panel: Panel) -> bool {
+fn visible(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, panel: Panel) -> bool {
     ui.read(|d| d.board().unwrap().charts().document.dock.visible(panel))
 }
 
@@ -138,25 +151,25 @@ fn visible(ui: &mut TestUi<Desk>, panel: Panel) -> bool {
 fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
     let mut ui = window(chassis());
     for size in [WIDE, NARROW] {
-        ui.resize(size);
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         assert_eq!(label(&mut ui, "session-state"), "Live");
         assert!(visible(&mut ui, Panel::Analysis));
         assert_eq!(visible(&mut ui, Panel::Browser), size == WIDE);
         assert!(visible(&mut ui, Panel::Tuning));
         let to = if size == WIDE { "1.6" } else { "1.8" };
-        let first = ui.element("tune-0").unwrap().unwrap().bounds;
+        let first = ui.find(Find::key("tune-0")).rect;
         let kp = draft(&mut ui, "tuning.drive.kp", to);
-        let row = ui.element("tune-0").unwrap().unwrap().bounds;
-        let editor = ui.element("param-card").unwrap().unwrap().bounds;
-        let pane = ui.element("tuning").unwrap().unwrap().bounds;
-        assert_eq!(row.y, first.y);
-        assert!(row.y + row.height <= editor.y);
-        assert!((editor.y + editor.height - pane.y - pane.height).abs() <= 1.);
+        let row = ui.find(Find::key("tune-0")).rect;
+        let editor = ui.find(Find::key("param-card")).rect;
+        let pane = ui.find(Find::key("tuning")).rect;
+        assert_eq!(row[1], first[1]);
+        assert!(row[1] + row[3] <= editor[1]);
+        assert!((editor[1] + editor[3] - pane[1] - pane[3]).abs() <= 1.);
         for key in ["param-refresh", "param-discard", "param-apply"] {
-            let b = ui.element(key).unwrap().unwrap().bounds;
+            let b = ui.find(Find::key(key)).rect;
             assert!(
-                b.x >= editor.x && b.x + b.width <= editor.x + editor.width,
+                b[0] >= editor[0] && b[0] + b[2] <= editor[0] + editor[2],
                 "{key}: {b:?}"
             );
         }
@@ -168,12 +181,12 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
                 let at = NodeRef::capability("drive.rr.current".parse().unwrap());
                 d.active().show(&at);
             });
-            assert!(ui.element("param-apply").unwrap().is_some());
+            assert!(ui.has(Find::key("param-apply")));
         }
         click(&mut ui, "parameter-sets");
-        let pane = ui.element("sets-page").unwrap().unwrap().bounds;
-        let close = ui.element("sets-close").unwrap().unwrap().bounds;
-        assert!(close.x >= pane.x && close.x + close.width <= pane.x + pane.width);
+        let pane = ui.find(Find::key("sets-page")).rect;
+        let close = ui.find(Find::key("sets-close")).rect;
+        assert!(close[0] >= pane[0] && close[0] + close[2] <= pane[0] + pane[2]);
         click(&mut ui, "sets-close");
         frame(&mut ui, "tuning-draft", size);
         assert_eq!(active(&mut ui, kp), before);
@@ -181,9 +194,9 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
         assert_eq!(active(&mut ui, kp), to);
         run(&mut ui, Duration::from_millis(1200));
         // The chart shows the parameter that was written.
-        assert!(ui.element("param-plotted").unwrap().is_some());
+        assert!(ui.has(Find::key("param-plotted")));
         frame(&mut ui, "tuning-written", size);
-        let result = ui.element("param-result").unwrap().unwrap().id;
+        let result = Find::key("param-result");
         let text = row_texts(&mut ui, result).join("\n");
         assert_eq!(text, format!("Verified {before} → {to}"));
         // Restore fills the draft. It takes a second, explicit write.
@@ -191,30 +204,30 @@ fn native_tuning_writes_beside_the_charts_while_the_browser_moves_on() {
         assert_eq!(active(&mut ui, kp), to);
         click(&mut ui, "param-discard");
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_drafts_go_through_one_checked_review() {
     let mut ui = window(chassis());
-    ui.resize(WIDE);
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     click(&mut ui, "tuning-read");
     let kp = draft(&mut ui, "tuning.drive.kp", "1.6");
-    assert!(ui.element("review-drafts").unwrap().is_none());
+    assert!(!ui.has(Find::key("review-drafts")));
     let limit = draft(&mut ui, "tuning.drive.limit", "5");
     // Up and Down step the draft. Nothing reaches the target.
-    key(&mut ui, KeyboardKey::ArrowDown);
-    ui.render().unwrap();
+    key(&mut ui, Key::Down);
+    ui.settle();
     let text = ui.read(|d| d.tabs[0].parameters.rows[limit].draft[0].clone());
     assert_eq!(text, "4.9");
     retype(&mut ui, "9");
-    assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
+    assert!(ui.find(Find::key("param-apply")).is_disabled);
     retype(&mut ui, "5");
     for size in [WIDE, NARROW] {
-        ui.resize(size);
-        ui.render().unwrap();
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         click(&mut ui, "review-drafts");
         assert!(ui.read(|d| d.control_dialog_open()));
         assert_eq!(label(&mut ui, "set-apply"), "Write 2 changes to target");
@@ -226,7 +239,7 @@ fn native_drafts_go_through_one_checked_review() {
         if size == WIDE {
             click(&mut ui, "sets-close");
             // Leaving the review keeps the drafts.
-            assert!(ui.element("review-drafts").unwrap().is_some());
+            assert!(ui.has(Find::key("review-drafts")));
         }
     }
     click(&mut ui, "set-apply");
@@ -236,16 +249,17 @@ fn native_drafts_go_through_one_checked_review() {
         (active(&mut ui, kp), active(&mut ui, limit)),
         ("1.6".into(), "5".into())
     );
-    assert!(ui.element("review-drafts").unwrap().is_none());
+    assert!(!ui.has(Find::key("review-drafts")));
     assert_eq!(ui.read(|d| d.tabs[0].parameters.drafts().count()), 0);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_session_bar_names_each_state_and_keeps_a_lost_draft() {
     let mut ui = window(chassis());
-    ui.resize(WIDE);
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     click(&mut ui, "freeze");
     assert_eq!(label(&mut ui, "session-state"), "Frozen");
     click(&mut ui, "freeze");
@@ -258,27 +272,26 @@ fn native_session_bar_names_each_state_and_keeps_a_lost_draft() {
         }
     });
     for size in [WIDE, NARROW] {
-        ui.resize(size);
-        ui.render().unwrap();
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         assert_eq!(label(&mut ui, "session-state"), "Link lost");
-        assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
-        let result = ui.element("param-result").unwrap().unwrap().id;
+        assert!(ui.find(Find::key("param-apply")).is_disabled);
+        let result = Find::key("param-result");
         let text = row_texts(&mut ui, result).join("\n");
         assert_eq!(text, "Draft kept. Not written.");
         frame(&mut ui, "link-lost", size);
     }
     let text = ui.read(|d| d.tabs[0].parameters.rows[limit].draft[0].clone());
     assert_eq!(text, "5");
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_menus_reach_every_entry_and_a_requested_disconnect_is_no_lost_link() {
     let mut ui = window(chassis());
-    ui.resize(NARROW);
-    ui.render().unwrap();
-    ui.render().unwrap();
+    ui.resize(NARROW.map(|n| n as f32));
+    ui.settle();
     click(&mut ui, "open-menu");
     for entry in [
         "open-probe",
@@ -287,11 +300,11 @@ fn native_menus_reach_every_entry_and_a_requested_disconnect_is_no_lost_link() {
         "compare-runs",
         "offline-sets",
     ] {
-        assert!(ui.element(entry).unwrap().is_some(), "{entry}");
+        assert!(ui.has(Find::key(entry)), "{entry}");
     }
     frame(&mut ui, "menu-open", NARROW);
-    key(&mut ui, KeyboardKey::Escape);
-    ui.render().unwrap();
+    key(&mut ui, Key::Escape);
+    ui.settle();
     assert!(ui.read(|d| d.menu.is_none()));
     click(&mut ui, "panels-menu");
     frame(&mut ui, "menu-panels", NARROW);
@@ -300,9 +313,8 @@ fn native_menus_reach_every_entry_and_a_requested_disconnect_is_no_lost_link() {
     click(&mut ui, "panel-tuning");
     assert!(!visible(&mut ui, Panel::Browser) && visible(&mut ui, Panel::Tuning));
     // Choosing a tab arranges nothing. A wider window has room for both.
-    ui.resize(WIDE);
-    ui.render().unwrap();
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     assert!(visible(&mut ui, Panel::Browser) && visible(&mut ui, Panel::Tuning));
     click(&mut ui, "panels-menu");
     click(&mut ui, "reset-panels");
@@ -316,12 +328,13 @@ fn native_menus_reach_every_entry_and_a_requested_disconnect_is_no_lost_link() {
         "board-flash",
         "board-build",
     ] {
-        assert!(ui.element(entry).unwrap().is_some(), "{entry}");
+        assert!(ui.has(Find::key(entry)), "{entry}");
     }
     frame(&mut ui, "menu-board", WIDE);
     click(&mut ui, "disconnect");
     assert_eq!(label(&mut ui, "session-state"), "Disconnected");
-    assert!(ui.element("reconnect").unwrap().is_none());
+    assert!(!ui.has(Find::key("reconnect")));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -334,20 +347,20 @@ fn native_connect_keeps_risky_options_in_view() {
         ))
     });
     for size in [WIDE, NARROW] {
-        ui.resize(size);
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         // Nothing searched for a probe, so the list makes no claim.
         assert_eq!(label(&mut ui, "scan-probes"), "Find probes");
-        assert!(ui.element("debug-mode").unwrap().is_none());
-        assert!(ui.element("address").unwrap().is_none());
-        assert!(ui.element("open-elf").unwrap().is_some());
-        assert!(ui.element("open-build").unwrap().is_some());
+        assert!(!ui.has(Find::key("debug-mode")));
+        assert!(!ui.has(Find::key("address")));
+        assert!(ui.has(Find::key("open-elf")));
+        assert!(ui.has(Find::key("open-build")));
         frame(&mut ui, "connect", size);
         click(&mut ui, "connection-options");
         click(&mut ui, "debug-mode");
         frame(&mut ui, "connect-options", size);
         click(&mut ui, "connection-options");
-        let dialog = ui.element("probe-setup").unwrap().unwrap().id;
+        let dialog = Find::key("probe-setup");
         let text = row_texts(&mut ui, dialog).join("\n");
         assert!(text.contains("Debug can halt the CPU"), "{text}");
         update(&mut ui, |d| {
@@ -356,14 +369,15 @@ fn native_connect_keeps_risky_options_in_view() {
     }
     update(&mut ui, |d| d.setup.as_mut().unwrap().refresh(vec![]));
     assert_eq!(label(&mut ui, "scan-probes"), "Refresh");
-    assert!(ui.element("manual").unwrap().is_none());
-    assert!(ui.semantics("submit-probe").unwrap().unwrap().disabled);
-    let dialog = ui.element("probe-setup").unwrap().unwrap().id;
+    assert!(!ui.has(Find::key("manual")));
+    assert!(ui.find(Find::key("submit-probe")).is_disabled);
+    let dialog = Find::key("probe-setup");
     assert!(
         row_texts(&mut ui, dialog)
             .join("\n")
             .contains("No probe found")
     );
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -374,8 +388,8 @@ fn native_replay_lists_the_writes_that_the_recording_holds() {
     let mut desk = chassis();
     let mut job = media::Job::start(desk.active(), path.clone()).unwrap();
     let mut ui = window(desk);
-    ui.resize(WIDE);
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     run(&mut ui, Duration::from_millis(900));
     draft(&mut ui, "tuning.drive.kp", "1.6");
     click(&mut ui, "param-apply");
@@ -398,26 +412,20 @@ fn native_replay_lists_the_writes_that_the_recording_holds() {
         d.media.selected = Some(0);
     });
     for size in [WIDE, NARROW] {
-        ui.resize(size);
-        ui.render().unwrap();
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         assert_eq!(label(&mut ui, "session-state"), "Replay");
         super::panel(&mut ui, Panel::Tuning);
-        assert!(ui.element("param-apply").unwrap().is_none());
+        assert!(!ui.has(Find::key("param-apply")));
         for (i, at) in times.iter().enumerate() {
             click(&mut ui, format!("write-{i}"));
             assert_eq!(ui.read(|d| d.media.files[0].position(Instant::now())), *at);
         }
-        let said = ui
-            .semantics("write-0")
-            .unwrap()
-            .unwrap()
-            .label
-            .unwrap()
-            .to_owned();
+        let said = label(&mut ui, "write-0");
         assert!(said.contains("tuning.drive.kp 1.2 → 1.6"), "{said}");
         frame(&mut ui, "replay", size);
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -431,40 +439,44 @@ fn native_open_shows_firmware_without_searching_for_a_probe() {
     );
     std::fs::copy(elf, &path).unwrap();
     let mut ui = window(chassis());
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, cx| d.open_path(path, cx)));
+
+    ui.update(|d, cx| {
+        d.open_path(path, cx);
+        cx.notify();
+    });
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     ui.read(|d| {
         let setup = d.setup.as_ref().unwrap();
         assert!(setup.image.is_some() && setup.probes.is_empty() && !setup.scanned);
     });
     assert_eq!(label(&mut ui, "scan-probes"), "Find probes");
-    let dialog = ui.element("probe-setup").unwrap().unwrap().id;
+    let dialog = Find::key("probe-setup");
     let text = row_texts(&mut ui, dialog).join("\n");
     assert!(text.contains("Not searched yet") && !text.contains("No probe found"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_a_watch_button_appears_only_for_a_change() {
     let mut ui = window(chassis());
-    let at = |ui: &mut TestUi<Desk>, id: &str| {
+    let at = |ui: &mut Rendered, id: &str| {
         let at = NodeRef::capability(id.parse().unwrap());
         update(ui, |d| d.active().show(&at));
     };
     at(&mut ui, "tuning.drive.limit");
     assert_eq!(label(&mut ui, "watch"), "Watch");
     at(&mut ui, "drive.rr.current");
-    assert!(ui.element("watch").unwrap().is_none());
+    assert!(!ui.has(Find::key("watch")));
     click(&mut ui, "rate");
     retype(&mut ui, "50");
     assert_eq!(label(&mut ui, "watch"), "Update watch");
     click(&mut ui, "watch");
     let rate = ui.read(|d| d.tabs[0].work.rows[1].options.rate_hz);
     assert_eq!(rate, 50);
-    assert!(ui.element("watch").unwrap().is_none());
+    assert!(!ui.has(Find::key("watch")));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -472,16 +484,19 @@ fn native_a_watch_button_appears_only_for_a_change() {
 fn native_dialogs_share_the_edges_of_their_columns() {
     // A quiet button keeps its padding outside the column. See view::QUIET_INSET.
     const INSET: f32 = 13.;
-    fn span(ui: &mut TestUi<Desk>, key: &'static str) -> [f32; 2] {
-        let b = ui.element(key).unwrap().expect(key).bounds;
-        [b.x, b.x + b.width]
+    fn span(
+        ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+        key: &'static str,
+    ) -> [f32; 2] {
+        let b = ui.find(Find::key(key)).rect;
+        [b[0], b[0] + b[2]]
     }
     fn same(a: f32, b: f32) {
         assert!((a - b).abs() < 1., "{a} and {b}");
     }
     let mut ui = window(chassis());
-    ui.resize(NARROW);
-    ui.render().unwrap();
+    ui.resize(NARROW.map(|n| n as f32));
+    ui.settle();
     for (open, name) in [
         ("workspace", "workspace"),
         ("settings", "settings"),
@@ -502,7 +517,7 @@ fn native_dialogs_share_the_edges_of_their_columns() {
             crate::hardware::ConnectionPage::Swd,
         ))
     });
-    ui.render().unwrap();
+    ui.settle();
     let chip = span(&mut ui, "chip");
     for key in ["cancel-probe", "scan-probes", "open-elf"] {
         same(span(&mut ui, key)[1] - INSET, chip[1]);
@@ -513,79 +528,52 @@ fn native_dialogs_share_the_edges_of_their_columns() {
     same(span(&mut ui, "board-tool")[0], chip[0]);
     click(&mut ui, "transport-serial");
     frame(&mut ui, "connect-serial", NARROW);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_drag_signals_and_traces_between_plots() {
-    use rxui::{Modifiers, PointerButton, PointerEvent};
+    use rxui::Modifiers;
 
     let mut ui = window(chassis());
-    ui.resize(WIDE);
-    ui.render().unwrap();
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     let before = ui.read(|d| d.tabs[0].work.rows.len());
     let target = ui.read(|d| {
         let w = &d.tabs[0].work;
         w.signal_slot(&NodeRef::capability("drive.rr.target".parse().unwrap()))
             .unwrap()
     });
-    let drag = |ui: &mut TestUi<Desk>, key: rxui::Key, chart: usize, copy: bool, cancel: bool| {
-        let b = ui.element(key.clone()).unwrap().unwrap().bounds;
-        ui.pointer(PointerEvent::Pressed([
-            b.x + b.width * 0.5,
-            b.y + b.height * 0.5,
-        ]))
-        .unwrap();
-        ui.render().unwrap();
-        let dest = ui
-            .element(format!("chart-{chart}"))
-            .unwrap()
-            .unwrap()
-            .bounds;
-        let position = [dest.x + dest.width * 0.5, dest.y + dest.height * 0.5];
-        let modifiers = Modifiers {
+    let drag = |ui: &mut Rendered, key: String, chart: usize, copy: bool, cancel: bool| {
+        ui.grab(Find::key(key));
+        ui.window().set_modifiers(Modifiers {
             alt: copy,
             ..Default::default()
-        };
-        ui.pointer(PointerEvent::Motion {
-            position,
-            modifiers,
-        })
-        .unwrap();
-        ui.render().unwrap();
-        let hint = ui
-            .element("trace-drop-preview")
-            .unwrap()
-            .unwrap_or_else(|| panic!("no preview for {key:?}"))
-            .text
-            .unwrap()
-            .to_owned();
+        });
+        ui.drag_over(Find::key(format!("chart-{chart}")));
+        let hint = ui.find(Find::key("trace-drop-preview")).text;
         if cancel {
-            ui.pointer(PointerEvent::Cancelled).unwrap();
+            assert!(ui.window().cancel_drag());
         } else {
-            ui.pointer(PointerEvent::Up {
-                position,
-                modifiers,
-                button: PointerButton::Primary,
-            })
-            .unwrap();
+            ui.release();
         }
-        ui.render().unwrap();
-        assert!(ui.element("trace-drop-preview").unwrap().is_none());
+        ui.window().set_modifiers(Modifiers::default());
+        ui.settle();
+        assert!(!ui.has(Find::key("trace-drop-preview")));
         hint
     };
     let watch = format!("inspect-{target}");
     let trace = format!("trace-1-{target}");
-    assert!(drag(&mut ui, watch.into(), 1, false, false).contains("left"));
-    assert!(ui.element(trace.clone()).unwrap().is_some());
-    assert!(drag(&mut ui, trace.clone().into(), 2, true, false).contains("Copy to right"));
-    assert!(ui.element(trace.clone()).unwrap().is_some());
-    assert!(ui.element(format!("trace-2-{target}")).unwrap().is_some());
-    assert!(drag(&mut ui, trace.clone().into(), 3, false, false).contains("Move to right"));
-    assert!(ui.element(trace.clone()).unwrap().is_none());
+    assert!(drag(&mut ui, watch, 1, false, false).contains("left"));
+    assert!(ui.has(Find::key(trace.clone())));
+    assert!(drag(&mut ui, trace.clone(), 2, true, false).contains("Copy to right"));
+    assert!(ui.has(Find::key(trace.clone())));
+    assert!(ui.has(Find::key(format!("trace-2-{target}"))));
+    assert!(drag(&mut ui, trace.clone(), 3, false, false).contains("Move to right"));
+    assert!(!ui.has(Find::key(trace.clone())));
     click(&mut ui, "undo-chart");
-    assert!(ui.element(trace).unwrap().is_some());
+    assert!(ui.has(Find::key(trace)));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), before);
 
     // A browser drag starts a reader only on a compatible drop.
@@ -601,48 +589,40 @@ fn native_drag_signals_and_traces_between_plots() {
 
 #[test]
 fn a_browser_row_keeps_selection_and_keyboard_focus_around_a_drag() {
-    use rxui::{KeyboardKey, PointerEvent};
     let mut desk = demo_desk();
     let w = &mut desk.active().work;
     let speed = crate::browse::key(&w.nodes[w.rows[0].node].at);
     w.freeze();
-    let mut ui = TestUi::with_measure([1180, 780], desk, rxui::FixedMeasure).unwrap();
-    ui.settle().unwrap();
-    let active = |ui: &mut TestUi<Desk, rxui::FixedMeasure>| {
-        ui.settle().unwrap();
-        ui.read(|d| d.tabs[0].browse.state.active().cloned())
+    let mut ui = TestUi::new(desk, [1180., 780.]);
+    ui.settle();
+    let active = |ui: &mut TestUi<Desk>| {
+        ui.settle();
+        ui.read(|d| d.tabs[0].browse.selection.clone())
     };
-    let b = ui.element(speed.clone()).unwrap().unwrap();
-    let b = b.visible_bounds().unwrap();
-    let row = [b.x + 72., b.y + b.height / 2.];
+    let b = ui.find(Find::key(speed.clone())).visible;
+    let row = [b[0] + 72., b[1] + b[3] / 2.];
     for drag in [false, true] {
         // Start from the search field, which a press on a row must leave.
-        let b = ui.element("search").unwrap().unwrap().bounds;
-        let search = [b.x + b.width / 2., b.y + b.height / 2.];
-        ui.pointer(PointerEvent::Pressed(search)).unwrap();
-        ui.pointer(PointerEvent::Released(search)).unwrap();
-        assert_eq!(ui.focused_key().unwrap(), Some(&"search".into()));
-        ui.pointer(PointerEvent::Pressed(row)).unwrap();
+        ui.click(Find::key("search"));
+        assert!(ui.find(Find::key("search")).has_focus);
+        ui.window().pointer_moved(row);
+        ui.window().pointer_pressed(PointerButton::Primary);
+        ui.settle();
         if drag {
-            ui.pointer(PointerEvent::Moved([row[0] + 9., row[1]]))
-                .unwrap();
-            assert!(ui.element("drag-cursor").unwrap().is_some());
+            ui.window().pointer_moved([row[0] + 9., row[1]]);
+            ui.settle();
+            assert!(ui.window().is_drag_source());
+            ui.drag_to((ui.current(), row));
+            ui.release();
+            assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+        } else {
+            ui.window().pointer_released(PointerButton::Primary);
         }
-        ui.pointer(PointerEvent::Released(row)).unwrap();
+        ui.settle();
         assert_eq!(active(&mut ui), Some(speed.clone()));
-        assert!(ui.element("drag-cursor").unwrap().is_none());
-        for (key, moved) in [
-            (KeyboardKey::ArrowDown, true),
-            (KeyboardKey::ArrowUp, false),
-        ] {
-            ui.key(rxui::KeyEvent {
-                key,
-                physical_key: Default::default(),
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            })
-            .unwrap();
+        assert!(!ui.window().is_drag_source());
+        for (key, moved) in [(Key::Down, true), (Key::Up, false)] {
+            ui.key(key);
             assert_eq!(active(&mut ui) != Some(speed.clone()), moved);
         }
     }
@@ -651,7 +631,6 @@ fn a_browser_row_keeps_selection_and_keyboard_focus_around_a_drag() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_drag_browser_fields_to_empty_watches_and_charts() {
-    use rxui::PointerEvent;
     let mut desk = demo_desk();
     let w = &mut desk.active().work;
     let speed = crate::browse::key(&w.nodes[w.rows[0].node].at);
@@ -660,39 +639,35 @@ fn native_drag_browser_fields_to_empty_watches_and_charts() {
         w.remove(row.node);
     }
     let mut ui = window(desk);
-    let counts = |ui: &mut TestUi<Desk>| {
+    let counts = |ui: &mut Rendered| {
         ui.read(|d| {
             let w = &d.tabs[0].work;
             (w.rows.len(), w.charts.list().len())
         })
     };
-    let drag = |ui: &mut TestUi<Desk>, from: rxui::Key, to: &'static str, hint: &str| {
-        let b = ui.element(from).unwrap().unwrap().bounds;
-        let start = [b.x + 72., b.y + b.height / 2.];
-        let b = ui.element(to).unwrap().unwrap().bounds;
-        let end = [b.x + b.width / 2., b.y + b.height / 2.];
-        ui.pointer(PointerEvent::Pressed(start)).unwrap();
-        ui.pointer(PointerEvent::Moved([start[0] + 3., start[1]]))
-            .unwrap();
-        assert!(ui.element("drag-cursor").unwrap().is_none());
-        ui.pointer(PointerEvent::Moved([start[0] + 16., start[1]]))
-            .unwrap();
-        assert!(ui.element("drag-cursor").unwrap().is_some());
+    let drag = |ui: &mut Rendered, from: String, to: &'static str, hint: &str| {
+        let b = ui.find(Find::key(from)).rect;
+        let start = [b[0] + 72., b[1] + b[3] / 2.];
+        let end = ui.find(Find::key(to)).center();
+        ui.window().pointer_moved(start);
+        ui.window().pointer_pressed(PointerButton::Primary);
+        ui.window().pointer_moved([start[0] + 3., start[1]]);
+        ui.settle();
+        assert!(!ui.window().is_drag_source());
+        ui.window().pointer_moved([start[0] + 16., start[1]]);
+        ui.settle();
+        assert!(ui.window().is_drag_source());
         for p in [[end[0] - 4., end[1]], end] {
-            ui.pointer(PointerEvent::Moved(p)).unwrap();
-            ui.render().unwrap();
-            let preview = ui
-                .element("trace-drop-preview")
-                .unwrap()
-                .unwrap_or_else(|| panic!("no preview over {to}"));
-            assert_eq!(preview.text, Some(hint));
+            ui.drag_to((ui.current(), p));
+            assert_eq!(ui.find(Find::key("trace-drop-preview")).text, hint);
+            assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
         }
         if hint != "Already watching" {
             frame(ui, to, [1180, 780]);
         }
-        ui.pointer(PointerEvent::Released(end)).unwrap();
-        ui.render().unwrap();
-        assert!(ui.element("drag-cursor").unwrap().is_none());
+        ui.release();
+        ui.settle();
+        assert!(!ui.window().is_drag_source());
     };
     assert_eq!(counts(&mut ui), (0, 0));
     drag(&mut ui, current.clone(), "watch-drop", "Add to Watches");
@@ -709,7 +684,7 @@ fn native_drag_browser_fields_to_empty_watches_and_charts() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_file_drop_routes_to_the_open_screen() {
     use crate::hardware::{ConnectionPage, Setup, tools::Tool};
-    use rxui::FileDropEvent::{Cancelled, Dropped, Hovered};
+    use crate::shell::FileDropEvent::{Cancelled, Dropped, Hovered};
     let dir = tempfile::tempdir().unwrap();
     let elf = dir.path().join("firmware");
     std::fs::copy(
@@ -723,17 +698,18 @@ fn native_file_drop_routes_to_the_open_screen() {
     let capture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/examples/pi-gain-step.mcap");
     let mut ui = window(demo_desk());
-    let send = |ui: &mut TestUi<Desk>, event| {
-        let root = ui.entity().clone();
-        ui.runtime()
-            .update(|cx| root.update(cx, |desk, cx| desk.file_drop(&event, cx)));
+    let send = |ui: &mut Rendered, event| {
+        ui.update(|desk, cx| {
+            desk.file_drop(&event, cx);
+            cx.notify();
+        });
         finish(ui);
-        ui.render().unwrap();
+        ui.settle();
     };
     send(&mut ui, Hovered(capture.clone()));
-    assert!(ui.element("file-drop-hint").unwrap().is_some());
+    assert!(ui.has(Find::key("file-drop-hint")));
     send(&mut ui, Cancelled);
-    assert!(ui.element("file-drop-hint").unwrap().is_none());
+    assert!(!ui.has(Find::key("file-drop-hint")));
     send(&mut ui, Dropped(capture.clone()));
     assert_eq!(ui.read(|d| d.media.selected), Some(0));
     assert_eq!(ui.read(|d| d.tabs.len()), 1);
@@ -742,10 +718,10 @@ fn native_file_drop_routes_to_the_open_screen() {
         d.setup = Some(Setup::for_connection(ConnectionPage::Swd))
     });
     send(&mut ui, Hovered(elf.clone()));
-    assert!(ui.element("file-drop-hint").unwrap().is_some());
+    assert!(ui.has(Find::key("file-drop-hint")));
     send(&mut ui, Dropped(elf.clone()));
-    assert!(ui.element("file-drop-hint").unwrap().is_none());
-    let check_image = |ui: &mut TestUi<Desk>| {
+    assert!(!ui.has(Find::key("file-drop-hint")));
+    let check_image = |ui: &mut Rendered| {
         ui.read(|d| {
             let setup = d.setup.as_ref().unwrap();
             assert_eq!(setup.image.as_ref().unwrap().path, elf);
@@ -771,64 +747,88 @@ fn native_file_drop_routes_to_the_open_screen() {
     });
     send(&mut ui, Dropped(elf.clone()));
     check_image(&mut ui);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 /// Moves a panel beside another one, as a header drag does.
-fn dock(ui: &mut TestUi<Desk>, panel: Panel, onto: Panel, side: rxui::DockSide, at: f32) {
-    use rxui::{DockDropTarget, DockEvent, SplitPosition};
-    let key = |panel: Panel| rxui::Key::from(panel.title());
+fn dock(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    panel: Panel,
+    onto: Panel,
+    side: rxui::Side,
+    at: f32,
+) {
     update(ui, |d| {
         d.change_panels(|dock| {
             dock.reset();
-            let tree = dock.displayed().into_owned();
-            dock.apply(&DockEvent::Drop {
-                source: tree.group_for(&key(panel)).unwrap(),
-                panel: key(panel),
-                target: DockDropTarget::Split {
-                    group: tree.group_for(&key(onto)).unwrap(),
-                    side,
-                    position: if at > 1. {
-                        SplitPosition::Pixels(at)
-                    } else {
-                        SplitPosition::Fraction(at)
-                    },
-                },
-            });
+            split(dock, panel, onto, side, at);
             dock.show(panel);
         })
     });
-    // The width of a pane reaches its rows one frame later.
-    ui.render().unwrap();
-    ui.render().unwrap();
+    ui.settle();
+}
+
+fn split(dock: &mut crate::docking::Panels, panel: Panel, onto: Panel, side: rxui::Side, at: f32) {
+    use rxui::controls::{DockNode, SplitPosition};
+    fn insert(node: &mut DockNode, panel: Panel, onto: Panel, side: rxui::Side, at: f32) {
+        match node {
+            DockNode::Tabs { panels, .. } if panels.iter().any(|p| p == onto.key()) => {
+                let p = DockNode::tabs([panel.key()]);
+                let target = std::mem::take(node);
+                let position = if at > 1. {
+                    SplitPosition::Pixels(at)
+                } else {
+                    SplitPosition::Fraction(at)
+                };
+                *node = match side {
+                    rxui::Side::Left => DockNode::row(position, p, target),
+                    rxui::Side::Right => DockNode::row(position, target, p),
+                    rxui::Side::Below => DockNode::column(position, target, p),
+                    _ => unreachable!(),
+                }
+            }
+            DockNode::Split { panes, .. } => {
+                for pane in panes.iter_mut() {
+                    insert(pane, panel, onto, side, at);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut layout = dock.layout();
+    layout.retain(|key| key != panel.key());
+    insert(&mut layout.main, panel, onto, side, at);
+    dock.apply(dock.id(), &layout);
 }
 
 /// Left, top, right and bottom of an element, all of it on screen.
-fn shown(ui: &mut TestUi<Desk>, key: impl Into<rxui::Key>) -> [f32; 4] {
-    let key = key.into();
-    let e = ui.element(key.clone()).unwrap().expect("on screen");
-    let (b, c) = (e.bounds, e.clip_bounds);
+fn shown(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    key: impl std::hash::Hash + std::fmt::Debug,
+) -> [f32; 4] {
+    let e = ui.find(Find::key(&key));
+    let (b, c) = (e.rect, e.visible);
     assert!(
-        b.x >= c.x - 0.5
-            && b.y >= c.y - 0.5
-            && b.x + b.width <= c.x + c.width + 0.5
-            && b.y + b.height <= c.y + c.height + 0.5,
+        b[0] >= c[0] - 0.5
+            && b[1] >= c[1] - 0.5
+            && b[0] + b[2] <= c[0] + c[2] + 0.5
+            && b[1] + b[3] <= c[1] + c[3] + 0.5,
         "{key:?}: {b:?} in {c:?}"
     );
-    [b.x, b.y, b.x + b.width, b.y + b.height]
+    [b[0], b[1], b[0] + b[2], b[1] + b[3]]
 }
-
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_watches_keep_every_column_in_a_pane_of_any_width() {
     let mut ui = window(chassis());
-    ui.resize([1920, 1080]);
+    ui.resize([1920, 1080].map(|n| n as f32));
     let node = ui.read(|d| d.tabs[0].work.rows[1].node);
     for (width, lines) in [(212., 2), (300., 2), (438., 2), (442., 1), (1300., 1)] {
         dock(
             &mut ui,
             Panel::Watches,
             Panel::Analysis,
-            rxui::DockSide::Left,
+            rxui::Side::Left,
             width,
         );
         let pane = shown(&mut ui, "watch-drop");
@@ -848,19 +848,19 @@ fn native_watches_keep_every_column_in_a_pane_of_any_width() {
             // Each heading covers its column.
             let state = shown(&mut ui, format!("state-{node}"));
             let heading = |text| {
-                let mut all = ui.ui().elements();
-                let e = all.find(|e| e.text == Some(text) && e.bounds.y < name[1]);
-                e.expect(text).bounds
+                ui.find_all(Find::text(text))
+                    .into_iter()
+                    .find(|e| e.rect[1] < name[1])
+                    .expect(text)
+                    .rect
             };
             let trend = heading("Trend");
-            assert!(
-                (trend.x + trend.width + 6. - latest[0]).abs() < 1.,
-                "{width}"
-            );
-            assert!((heading("Latest").x - latest[0]).abs() < 1., "{width}");
-            assert!((heading("State").x - state[0]).abs() < 1., "{width}");
+            assert!((trend[0] + trend[2] + 6. - latest[0]).abs() < 1., "{width}");
+            assert!((heading("Latest")[0] - latest[0]).abs() < 1., "{width}");
+            assert!((heading("State")[0] - state[0]).abs() < 1., "{width}");
         }
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -869,9 +869,8 @@ fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
     let mut ui = window(chassis());
     // The captions leave before a control does.
     for size in [[760, 560], [820, 560], NARROW, WIDE] {
-        ui.resize(size);
-        ui.render().unwrap();
-        ui.render().unwrap();
+        ui.resize(size.map(|n| n as f32));
+        ui.settle();
         frame(&mut ui, "toolbar", size);
         for key in [
             "page-charts",
@@ -882,8 +881,8 @@ fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
         ] {
             shown(&mut ui, key);
         }
-        let measure = ui.semantics("measure").unwrap().unwrap();
-        assert_eq!(measure.label, Some("Measure"), "{size:?}");
+        let measure = ui.find(Find::key("measure"));
+        assert_eq!(measure.name, "Measure", "{size:?}");
         click(&mut ui, "measure");
         shown(&mut ui, "add-chart");
         click(&mut ui, "measure");
@@ -893,14 +892,15 @@ fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
             click(&mut ui, "freeze");
         }
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_short_or_narrow_tuning_reaches_its_controls() {
     let mut ui = window(chassis());
-    ui.resize(WIDE);
-    ui.render().unwrap();
+    ui.resize(WIDE.map(|n| n as f32));
+    ui.settle();
     draft(&mut ui, "tuning.drive.kp", "1.6");
     draft(&mut ui, "tuning.drive.limit", "5");
     // The card and the row of buttons below it share their edges.
@@ -913,26 +913,21 @@ fn native_short_or_narrow_tuning_reaches_its_controls() {
         &mut ui,
         Panel::Tuning,
         Panel::Analysis,
-        rxui::DockSide::Left,
+        rxui::Side::Left,
         212.,
     );
     let discard = shown(&mut ui, "discard-drafts");
     let review = shown(&mut ui, "review-drafts");
     assert_eq!(discard[1], review[1]);
-    let text = ui
-        .ui()
-        .elements()
-        .find(|e| e.text == Some("2 drafts"))
-        .unwrap()
-        .bounds;
-    assert!(text.height < 20., "one line: {text:?}");
+    let text = ui.find("2 drafts").rect;
+    assert!(text[3] < 20., "one line: {text:?}");
 
     // A pane too short for the editor scrolls to it.
     dock(
         &mut ui,
         Panel::Tuning,
         Panel::Analysis,
-        rxui::DockSide::Bottom,
+        rxui::Side::Below,
         0.8,
     );
     for sets in [false, true] {
@@ -940,29 +935,33 @@ fn native_short_or_narrow_tuning_reaches_its_controls() {
             click(&mut ui, "parameter-sets");
         }
         let key = if sets { "sets-page" } else { "tuning" };
-        let pane = ui.element(key).unwrap().unwrap();
-        let (b, c) = (pane.bounds, pane.clip_bounds);
-        assert!(b.height > c.height, "{b:?} in {c:?}");
-        let over = [c.x + c.width / 2., c.y + 4.];
-        ui.wheel(over, [0., 2000.]).unwrap();
-        ui.render().unwrap();
-        ui.render().unwrap();
-        let end = ui.element(key).unwrap().unwrap().bounds;
-        assert!((end.y + end.height - c.y - c.height).abs() < 1., "{end:?}");
+        let pane = ui.find(Find::key(key));
+        let (b, c) = (pane.rect, pane.visible);
+        assert!(b[3] > c[3], "{b:?} in {c:?}");
+        let over = [c[0] + c[2] / 2., c[1] + 4.];
+        ui.window().pointer_moved(over);
+        ui.window().wheel([0., 2000.]);
+        ui.window().end_wheel();
+        ui.settle();
+        let end = ui.find(Find::key(key)).rect;
+        assert!((end[1] + end[3] - c[1] - c[3]).abs() < 1., "{end:?}");
         if !sets {
             shown(&mut ui, "param-apply");
             shown(&mut ui, "review-drafts");
-            ui.wheel(over, [0., -2000.]).unwrap();
-            ui.render().unwrap();
+            ui.window().pointer_moved(over);
+            ui.window().wheel([0., -2000.]);
+            ui.window().end_wheel();
+            ui.settle();
         }
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_many_tabs_leave_the_rest_of_the_bar_in_the_window() {
     let mut ui = window(chassis());
-    ui.resize(NARROW);
+    ui.resize(NARROW.map(|n| n as f32));
     update(&mut ui, |d| {
         for i in 0..6 {
             let text = profile().replace("\"chassis\"", &format!("\"chassis_front_left_{i}\""));
@@ -974,7 +973,7 @@ fn native_many_tabs_leave_the_rest_of_the_bar_in_the_window() {
     });
     for front in [0, 6] {
         update(&mut ui, |d| d.current = front);
-        ui.render().unwrap();
+        ui.settle();
         for i in 0..7 {
             let b = shown(&mut ui, format!("live-{i}"));
             // Room for the state and the start of the name.
@@ -985,6 +984,7 @@ fn native_many_tabs_leave_the_rest_of_the_bar_in_the_window() {
             assert!(b[2] <= NARROW[0] as f32, "{key}: {b:?}");
         }
     }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
@@ -1002,7 +1002,7 @@ fn native_an_error_stays_readable_beside_every_session_fact() {
         desk.active().select(speed.unwrap());
         desk.watch(speed.unwrap(), true);
         let mut ui = window(desk);
-        ui.resize(NARROW);
+        ui.resize(NARROW.map(|n| n as f32));
         update(&mut ui, |d| {
             let tab = d.active();
             tab.work.board = Some(Arc::new(crate::hardware::Board {
@@ -1024,6 +1024,7 @@ fn native_an_error_stays_readable_beside_every_session_fact() {
         for key in ["dismiss-error", "rejoin", "board-menu", "panels-menu"] {
             assert!(shown(&mut ui, key)[2] <= NARROW[0] as f32, "{key}");
         }
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     });
 }
 
@@ -1035,7 +1036,7 @@ fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
         "/../verlet-core/tests/fixtures/elf/app.elf"
     );
     let mut ui = window(chassis());
-    ui.resize(WIDE);
+    ui.resize(WIDE.map(|n| n as f32));
     update(&mut ui, |d| {
         d.active().work.board = Some(Arc::new(crate::hardware::Board {
             rtt: None,
@@ -1053,7 +1054,7 @@ fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
         &mut ui,
         Panel::Browser,
         Panel::Analysis,
-        rxui::DockSide::Left,
+        rxui::Side::Left,
         212.,
     );
     let toggle = shown(&mut ui, "toggle-browser");
@@ -1061,7 +1062,7 @@ fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
     let search = shown(&mut ui, "search");
     assert_eq!(shown(&mut ui, "details-toggle")[2], filter[2]);
     // Watches takes the lower half here, so the details start closed.
-    assert!(ui.element("copy-reference").unwrap().is_none());
+    assert!(!ui.has(Find::key("copy-reference")));
     click(&mut ui, "details-toggle");
     shown(&mut ui, "copy-reference");
     click(&mut ui, "browser-filter");
@@ -1069,55 +1070,154 @@ fn native_browser_modes_share_their_edges_in_the_narrowest_pane() {
     click(&mut ui, "browser-filter");
     update(&mut ui, Desk::browse_symbols);
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     assert_eq!(shown(&mut ui, "toggle-browser"), toggle);
     let find = shown(&mut ui, "find-field");
     assert_eq!([find[0], find[2]], [search[0], filter[2]]);
     // The panel clips. A focus ring is drawn outside the field.
-    let clip = ui.element("find-field").unwrap().unwrap().clip_bounds;
-    assert!(clip.x <= find[0] - 4. && clip.x + clip.width >= find[2] + 4.);
+    let clip = ui.find((Role::TabPanel, "Browser")).visible;
+    assert!(clip[0] <= find[0] - 4. && clip[0] + clip[2] >= find[2] + 4.);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_oversized_dock_scrolls_to_the_last_panel() {
-    use rxui::{DockDropTarget, DockEvent, DockSide, SplitPosition};
     let mut ui = window(chassis());
-    ui.resize(NARROW);
+    ui.resize(NARROW.map(|n| n as f32));
     update(&mut ui, |d| {
         d.change_panels(|dock| {
             dock.set_console(true, false);
             for panel in [Panel::Tuning, Panel::Watches, Panel::Console] {
-                let key = rxui::Key::from(panel.title());
-                let tree = dock.displayed().into_owned();
-                dock.apply(&DockEvent::Drop {
-                    source: tree.group_for(&key).unwrap(),
-                    panel: key,
-                    target: DockDropTarget::Split {
-                        group: tree.group_for(&Panel::Analysis.title().into()).unwrap(),
-                        side: DockSide::Right,
-                        position: SplitPosition::Fraction(0.5),
-                    },
-                });
+                split(dock, panel, Panel::Analysis, rxui::Side::Right, 0.5);
             }
         })
     });
-    ui.render().unwrap();
+    ui.settle();
     // Tuning is the last column. Its right side starts past the window.
-    let pane = ui.element("tuning").unwrap().unwrap();
-    let (before, clip) = (pane.bounds, pane.clip_bounds);
-    assert!(before.x + before.width > clip.x + clip.width + 100.);
-    ui.wheel([480., 95.], [2000., 0.]).unwrap();
-    ui.render().unwrap();
+    let pane = ui.find(Find::key("tuning"));
+    let (before, clip) = (pane.rect, pane.visible);
+    assert!(before[0] + before[2] > clip[0] + clip[2] + 100.);
+    ui.window().pointer_moved([480., 95.]);
+    ui.window().wheel([2000., 0.]);
+    ui.window().end_wheel();
+    ui.settle();
     let after = shown(&mut ui, "tuning");
-    assert!(before.x - after[0] > 100., "{after:?}");
+    assert!(before[0] - after[0] > 100., "{after:?}");
     // The panel accepts clicks at its new position.
     shown(&mut ui, "tune-0");
     click(&mut ui, "tune-0");
     shown(&mut ui, "param-card");
-    ui.resize([1440, 900]);
-    ui.render().unwrap();
+    ui.resize([1440, 900].map(|n| n as f32));
+    ui.settle();
     // Both ends now fit without scrolling.
     shown(&mut ui, "search");
     shown(&mut ui, "tuning");
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn samples_preserve_draft_selection_composition_and_undo() {
+    let mut ui = window(chassis());
+    ui.resize(WIDE.map(|n| n as f32));
+    let i = draft(&mut ui, "tuning.drive.kp", "1.6");
+    ui.key(Key::Left.with_shift());
+    let selection = ui.selected_range().unwrap();
+    assert!(!selection.is_empty());
+    let sample = |ui: &mut Rendered| {
+        ui.update(|d, _| {
+            d.refresh();
+            d.readings.update(|n| *n += 1);
+        })
+    };
+    sample(&mut ui);
+    assert_eq!(ui.selected_range(), Some(selection));
+    ui.compose("7");
+    sample(&mut ui);
+    ui.commit("8");
+    let text = |ui: &Rendered| ui.read(|d| d.tabs[0].parameters.rows[i].draft[0].clone());
+    assert_eq!(text(&ui), "1.8");
+    ui.key(Key::Char('z').with_command());
+    assert_eq!(text(&ui), "1.6");
+    assert_eq!(active(&mut ui, i), "1.2");
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn delayed_read_respects_focus_row_and_tab_changes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use verlet_core::{
+        Capability, Descriptor, MockHandlers, MockTarget, Operation, Role, ScalarType, Signature,
+    };
+    for action in ["stay", "search", "row", "tab", "close", "inside", "return"] {
+        let waiting = Arc::new(AtomicBool::new(true));
+        let mut target = MockTarget::new("slow".parse().unwrap());
+        for id in ["gain", "limit"] {
+            let ty = Descriptor::scalar(ScalarType::U64);
+            let gate = waiting.clone();
+            target
+                .add_capability(
+                    Capability::new(
+                        id.parse().unwrap(),
+                        vec![Role::Parameter],
+                        vec![Signature::Read(ty.clone()), Signature::Write(ty)],
+                    ),
+                    &[Operation::Read, Operation::Write],
+                    MockHandlers::default()
+                        .sample(move |_| {
+                            let start = Instant::now();
+                            while gate.load(Ordering::Acquire)
+                                && start.elapsed() < Duration::from_secs(3)
+                            {
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            Ok(Value::U64(4))
+                        })
+                        .write(|_| panic!("reading never writes")),
+                )
+                .unwrap();
+        }
+        let runtime = Arc::new(Runtime::new());
+        let session = super::browse::open(&runtime, target);
+        let mut desk = Desk::new(runtime, Pump::new(|| true).unwrap(), None).unwrap();
+        desk.tabs.push(Tab::from_workspace(
+            Workspace::empty(session.clone()).unwrap(),
+        ));
+        desk.tabs
+            .push(Tab::from_workspace(Workspace::empty(session).unwrap()));
+        let mut ui = window(desk);
+        ui.resize(WIDE.map(|n| n as f32));
+        panel(&mut ui, Panel::Tuning);
+        ui.click(Find::key("tune-0"));
+        assert!(ui.read(|d| d.tabs[0].parameters.rows[0].busy()));
+        match action {
+            "search" => ui.click(Find::key("tuning-search")),
+            "row" => ui.click(Find::key("tune-1")),
+            "tab" => ui.click(Find::key("live-1")),
+            "inside" => {
+                ui.key(Key::Tab);
+                assert!(ui.find(Find::key("param-close")).has_focus);
+            }
+            "return" => {
+                ui.click(Find::key("live-1"));
+                ui.click(Find::key("live-0"));
+                ui.click(Find::key("tuning-search"));
+            }
+            "close" => ui.click(Find::key("param-close")),
+            _ => {}
+        }
+        waiting.store(false, Ordering::Release);
+        finish(&mut ui);
+        match action {
+            "inside" => assert!(ui.find(Find::key("param-close")).has_focus),
+            "stay" => assert!(ui.find(Find::key("param-0-0")).has_focus),
+            "row" => assert!(ui.find(Find::key("param-1-0")).has_focus),
+            "tab" => {
+                assert_eq!(ui.read(|d| d.current), 1);
+                assert!(!ui.has(Find::key("param-card")));
+            }
+            _ => assert!(ui.find(Find::key("tuning-search")).has_focus, "{action}"),
+        }
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
 }

@@ -2,6 +2,7 @@
 //! including bidirectional MCP traffic. Only the remote CLI opens a session.
 
 use std::env;
+use std::ffi::OsString;
 use std::io;
 use std::process::{Command, ExitCode};
 
@@ -21,6 +22,26 @@ pub(super) fn run() -> Result<Option<ExitCode>, CliError> {
     } else {
         return Ok(None);
     };
+    let args: Vec<_> = args.collect();
+    let misplaced = args
+        .iter()
+        .take_while(|word| *word != "--")
+        .filter_map(|word| word.to_str())
+        .any(|word| word == "--remote" || word.starts_with("--remote="));
+    let mut ssh = ssh(&host, args)?;
+    if misplaced {
+        return Err(CliError::Arguments("supply --remote only once"));
+    }
+    launch(&mut ssh)
+        .map(Some)
+        .map_err(|err| io::Error::new(err.kind(), format!("could not run ssh: {err}")).into())
+}
+
+/// An SSH command that runs the Verlet CLI of `host` with these arguments.
+pub(super) fn ssh(
+    host: &str,
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<Command, CliError> {
     if host.is_empty()
         || host.starts_with('-')
         || !host
@@ -29,18 +50,12 @@ pub(super) fn run() -> Result<Option<ExitCode>, CliError> {
     {
         return Err(CliError::Arguments("expected an SSH host or user@host"));
     }
-
     let binary = env::var_os("VERLET_REMOTE_BIN").unwrap_or_else(|| "verlet".into());
     let mut command = String::from("exec");
-    let mut options = true;
     for word in std::iter::once(binary).chain(args) {
         let word = word
             .to_str()
             .ok_or(CliError::Arguments("SSH arguments must be UTF-8"))?;
-        if options && (word == "--remote" || word.starts_with("--remote=")) {
-            return Err(CliError::Arguments("supply --remote only once"));
-        }
-        options &= word != "--";
         // OpenSSH sends a single command to the login shell. Quote every
         // word, including the executable, for a POSIX shell.
         command.push_str(" '");
@@ -59,9 +74,7 @@ pub(super) fn run() -> Result<Option<ExitCode>, CliError> {
     ])
     .arg(host)
     .arg(command);
-    launch(&mut ssh)
-        .map(Some)
-        .map_err(|err| io::Error::new(err.kind(), format!("could not run ssh: {err}")).into())
+    Ok(ssh)
 }
 
 // Replacing the CLI keeps Ctrl-C, termination by an MCP client and the

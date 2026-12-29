@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 mod board;
 #[path = "service/can.rs"]
 mod can;
+#[cfg(unix)]
+#[path = "service/fetch.rs"]
+mod fetch;
 #[path = "service/mock_profile.rs"]
 mod mock_profile;
 #[cfg(unix)]

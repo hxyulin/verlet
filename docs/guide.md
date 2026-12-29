@@ -710,6 +710,7 @@ signal from the remote catalog. The daemon on the bench owns the probe and
 samples locally. A new SSH connection can join an existing session. All
 paths, including recording destinations, refer to files on the bench.
 Shell redirection such as `> samples.jsonl` saves the output locally.
+To move files between the machines, see [Copy firmware and recordings](#copy-firmware-and-recordings).
 Set `VERLET_REMOTE_BIN` locally to the absolute path of the remote executable
 if the SSH login cannot find `verlet` on its PATH.
 
@@ -723,6 +724,37 @@ SSH runs in batch mode without a terminal. Remote exit codes and output
 pass through unchanged. SSH itself can write plain text to stderr even
 with `--json`. After a connection failure, check `verlet --remote bench sessions`
 and the target state before repeating a write. The shortcut never retries.
+
+### Copy firmware and recordings
+
+These commands run on your machine and take the host as an argument, not
+through `--remote`. Both machines need a CLI that has them.
+
+```sh
+elf=$(verlet remote stage bench build/firmware.elf)
+verlet --remote bench --chip STM32H723VG --probe "$probe" --elf "$elf" attach
+verlet remote fetch bench "$job" -o run.mcap
+verlet remote staged bench
+verlet remote unstage bench "$sha256"
+```
+
+`stage` copies an ELF file, compares its SHA-256 digest on the bench and
+prints the path there. The path contains the digest, so another build never
+replaces it. `staged` lists these copies. `unstage` deletes only the digests
+you name. Do not delete a file that a session or a build still uses.
+
+`fetch` takes the job ID of a recording that has ended, or the path of an MCAP
+file on the bench. It refuses a running recording and an existing local file.
+It saves nothing if the digest of the copy differs.
+
+`fetch` also writes a manifest to `run.mcap.json`. It holds the host, both
+paths, the size and the digest. For a job it adds the session, the end state
+and the sample counts. While the session is still attached, it also names the
+probe, the chip, the board ID and the build ID. These describe the session at
+the time of the copy, so fetch before you detach. A value that Verlet cannot
+read is `null`.
+
+No command here writes to, resets or flashes a target, and none retries.
 
 ## Share a session between CLI processes
 

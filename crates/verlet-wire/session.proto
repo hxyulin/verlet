@@ -432,6 +432,9 @@ message BoardInfo {
   bool ended = 3;
   // The actions that would close the session now: reset, reset_halt or run.
   repeated string ending_actions = 4;
+  // The selector of the probe that the session holds. Absent for a mock and
+  // from a daemon that predates it. Field 5 is reserved for the chip's flash.
+  optional string probe = 6;
 }
 
 // 1 to 65536 bytes inside one RAM or flash region.

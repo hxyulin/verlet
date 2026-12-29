@@ -68,6 +68,7 @@ impl Conn {
                 chip: session.chip().map(str::to_owned),
                 simulated: b.simulated(),
                 ended: b.ended(),
+                probe: b.probe().map(ToString::to_string),
                 ending_actions: ACTIONS
                     .into_iter()
                     .filter(|&action| b.ends_session(action))

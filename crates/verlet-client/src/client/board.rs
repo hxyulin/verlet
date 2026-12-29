@@ -24,6 +24,7 @@ pub struct LiveBoard {
     inner: Arc<Inner>,
     handle: u64,
     chip: String,
+    probe: Option<String>,
     simulated: bool,
 }
 
@@ -62,6 +63,7 @@ impl Session {
             inner: Arc::clone(&self.inner),
             handle: self.handle,
             chip,
+            probe: info.probe,
             simulated: info.simulated,
         }))
     }
@@ -76,6 +78,12 @@ impl LiveBoard {
     /// The exact chip of the session.
     pub fn chip(&self) -> &str {
         &self.chip
+    }
+
+    /// The selector of the probe that the session holds. Absent for a mock and
+    /// from a daemon that predates it.
+    pub fn probe(&self) -> Option<&str> {
+        self.probe.as_deref()
     }
 
     /// Whether the session has closed.

@@ -241,3 +241,12 @@ For exact options run `verlet <command> --help`. In a Verlet checkout, read
 `docs/desktop-ipc.md` for MCP tools and `docs/guide.md` for attach options.
 With a remote bench, put `--remote <host>` first in every command. Paths and
 sessions then belong to that host.
+
+Do not copy files to or from that host yourself:
+
+- `verlet remote stage <host> <elf>` prints the path of a verified copy there.
+- `verlet remote fetch <host> <job> -o run.mcap` copies a finished recording.
+  It writes a manifest to `run.mcap.json`. Fetch before you detach, or the
+  manifest lacks the board and the build.
+- `verlet remote unstage <host> <sha256>` deletes a copy. Delete only what you
+  staged, after its session has ended.

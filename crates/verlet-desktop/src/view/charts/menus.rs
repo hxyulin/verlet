@@ -259,8 +259,7 @@ impl Board<'_> {
         let descriptor = self.descriptor(id);
         let clock = c.clock;
         let key = super::formula::reference(&self.formula_key(id));
-        let source = self.source(id);
-        let unit = source.unit.as_ref().map(ToString::to_string);
+        let unit = self.source(id).unit;
         let mut actions = vec![
             (
                 "mean",
@@ -274,6 +273,18 @@ impl Board<'_> {
                 format!("{key} - moving_mean({key}, 100ms)"),
                 unit.clone(),
             ),
+            (
+                "rms",
+                "RMS · 250 ms",
+                format!("rms({key}, 250ms)"),
+                unit.clone(),
+            ),
+            (
+                "derivative",
+                "Derivative",
+                format!("derivative({key})"),
+                unit.as_ref().map(crate::derived::derivative_unit),
+            ),
             ("delta", "Delta", format!("delta({key})"), unit.clone()),
             ("abs", "Absolute value", format!("abs({key})"), unit.clone()),
             ("invert", "Invert", format!("-{key}"), unit.clone()),
@@ -286,7 +297,7 @@ impl Board<'_> {
                 unit.clone(),
             ));
         }
-        let conversion = match unit.as_deref() {
+        let conversion = match unit.as_ref().map(ToString::to_string).as_deref() {
             Some("rad/s") => Some(("Convert to rpm", "rpm")),
             Some("rpm") => Some(("Convert to rad/s", "rad/s")),
             Some("A") => Some(("Convert to mA", "mA")),
@@ -298,7 +309,7 @@ impl Board<'_> {
                 "convert",
                 label,
                 format!(r#"convert({key}, "{to}")"#),
-                Some(to.into()),
+                to.parse().ok(),
             ));
         }
         let mut content = column()
@@ -310,7 +321,7 @@ impl Board<'_> {
             let proposed = Source {
                 id: output,
                 clock,
-                unit: unit.and_then(|s| s.parse().ok()),
+                unit,
             };
             let to = (action != "residual" && c.placement(&proposed).is_ok()).then_some(c.id);
             let name = match action {

@@ -1,6 +1,6 @@
 # Derived signals and transforms
 
-The desktop uses the [typed evaluator](../crates/verlet-desktop/src/derived.rs)
+The desktop uses the [typed evaluator](../crates/verlet-ui/src/derived.rs)
 for [trace transforms](desktop.md#transform-a-trace) in live and replay charts.
 Save formulas in [workspaces](workspaces.md#version-2).
 The [analysis example](examples/analysis.verlet.toml) works with the
@@ -40,7 +40,7 @@ bounded snapshot. The evaluator neither fetches missing history nor holds
 state between calls.
 
 `program.output(key)` gives the driver, direct references, result kind, unit and maximum
-combined window duration. A delta also needs a previous observation.
+combined window duration. Delta and derivative also need a previous observation.
 Only requested definitions and their dependencies run. Aliases share a
 result buffer. Each observation preserves sequence and time and contains
 a number or a typed break reason.
@@ -88,6 +88,8 @@ same evaluator.
 | `abs(speed)`, `-speed` | Magnitude or inversion, preserving the unit. |
 | `convert(speed, "rpm")` | Convert rad/s to revolutions per minute using 60 / (2π). |
 | `delta(counter)` | Subtract the previous observation before any float conversion. |
+| `derivative(speed)` | Divide the successive difference by elapsed source seconds. |
+| `rms(current, 250ms)` | Square root of the trailing sample mean of squares in the input unit. |
 | `moving_mean(speed, 100ms)` | Arithmetic sample mean over the trailing interval. |
 | `speed - smooth` | Difference in the common unit, preserving the input timeline. |
 
@@ -113,7 +115,13 @@ silently round a large integer. For a counter above 2⁵³, prefer
 `float(delta(counter))` to `delta(float(counter))`. Leave booleans out
 of arithmetic until an explicit mapping is available. Compute integer
 window sums exactly, then divide once for the floating mean. Require
-explicit conversion for a mean of wide integers that could lose precision.
+explicit conversion for a mean or RMS of wide integers that could lose precision.
+RMS checks each square and the sum for overflow.
+
+A derivative subtracts integer readings before converting the difference
+to floating point. This preserves a one-count change near `u64::MAX`.
+The unit rad/s becomes rad/s². Append `/s` to any other known unit.
+An unknown unit stays unknown.
 
 Addition and subtraction require identical units. Preserve an unknown
 unit through single-input operations and allow differences within that
@@ -129,8 +137,8 @@ timestamp and sequence. Propagate a driver gap once with its original count,
 even when several branches depend on it. Evaluate in sequence order.
 Use the raw timeline before pixel reduction or cursor clipping.
 
-A trailing window contains samples in `(t − width, t]` up to and including
-the current observation. Require uninterrupted history back to the left
+Both `moving_mean` and `rms` use trailing windows. Each window contains
+samples in `(t − width, t]` up to and including the current observation. Require uninterrupted history back to the left
 boundary. Weight samples equally. A value exactly on the left boundary
 establishes coverage and contributes no weight. For example, at 30 ms the
 mean below uses 2, 4 and 6.
@@ -155,9 +163,14 @@ break, a backwards clock, a schema change or a new binding. An irregular
 time interval alone does not prove a dropped sample.
 
 Compute the required history along each dependency path. Nested windows
-add their durations. A delta needs its preceding sample. On a replay seek,
-fetch that history before the visible range, evaluate forward and crop the
-result. In live and frozen views use all retained history available before
+add their durations. Delta and derivative need the preceding sample.
+A zero or negative source interval breaks the derivative with
+**Source time did not advance**. The current reading starts the next interval.
+Matching independent inputs requires ordered histories. A backwards clock
+invalidates the join.
+
+On a replay seek, fetch the required history before the visible range.
+Evaluate forward and crop the result. In live and frozen views use all retained history available before
 the range. When retention cuts a window short, show **Warming up**.
 Zooming and moving A–B only change which outputs are inspected. With the
 same history, timestamps, gap reasons and integer results must agree across
@@ -213,7 +226,8 @@ expression = "speed - smooth"
 The workspace includes raw requests even if no chart plots them.
 Missing bindings leave dependent traces in place. **Rebind** repairs
 them together. The reader rejects invalid formulas before starting
-any watches. The editor uses existing history for previews.
+any watches. Older readers reject an unknown function even in an unused
+definition. The editor uses existing history for previews.
 
 Review the raw watches before applying a workspace. Stopping or removing
 a watch first lists the formulas it feeds. Recording warns about missing
@@ -222,11 +236,6 @@ The [MCAP file](recording.md) contains raw observations. Keep the
 workspace alongside it to reproduce the calculations.
 
 ## Next passes
-
-Planned transforms include `rms(current, 250ms)` and
-`derivative(speed)`. The derivative uses successive differences divided
-by elapsed source seconds. A zero or negative interval gives a diagnostic
-break. Derive the output unit explicitly, for example rad/s².
 
 Defer interpolation, cross-run alignment and general scripting. A workspace
 can describe calculations without executing arbitrary code.

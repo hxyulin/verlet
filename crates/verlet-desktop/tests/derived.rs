@@ -183,7 +183,11 @@ fn windows_use_source_time_with_duplicates_and_irregular_spacing() {
     let d = Descriptor::scalar(ScalarType::I16);
     let p = Program::compile(
         &[("x", &d)],
-        &[("avg", "moving_mean(x,0.00001s)"), ("res", "x - avg")],
+        &[
+            ("avg", "moving_mean(x,0.00001s)"),
+            ("res", "x - avg"),
+            ("level", "rms(x,10us)"),
+        ],
     )
     .unwrap();
     let events: Vec<_> = [1, 6, 11, 11, 16, 100]
@@ -191,7 +195,9 @@ fn windows_use_source_time_with_duplicates_and_irregular_spacing() {
         .enumerate()
         .map(|(i, t)| sample(i as u64, t, Value::I16(i as i16 * 6)))
         .collect();
-    let out = p.evaluate("x", &events, 2..6, &["avg", "res"]).unwrap();
+    let out = p
+        .evaluate("x", &events, 2..6, &["avg", "res", "level"])
+        .unwrap();
     assert_eq!(
         out["avg"]
             .iter()
@@ -205,6 +211,8 @@ fn windows_use_source_time_with_duplicates_and_irregular_spacing() {
         ]
     );
     assert_eq!(out["res"][1].value, Ok(Float(6.)));
+    assert_eq!(out["level"][1].value, Ok(Float(168_f64.sqrt())));
+    assert_eq!(out["level"][3].value, Ok(Float(30.)));
 }
 
 #[test]
@@ -271,6 +279,10 @@ fn bounds_are_enforced_before_running_untrusted_expressions() {
         "s+",
         "s*1e",
         "delta(s,1)",
+        "derivative(s,1)",
+        "rms(s)",
+        "rms(s,0ms)",
+        "rms(moving_mean(s,1us),10s)",
         "speed(s)",
         "sqrt(s)",
         "moving_mean(s,0ms)",
@@ -411,4 +423,69 @@ fn named_outputs_share_work_without_crossing_driver_boundaries() {
     assert_eq!(out["both"][0].value, Ok(Integer(-512)));
     assert!(std::sync::Arc::ptr_eq(&out["double"], &out["twice"]));
     assert!(!out.contains_key("other"));
+}
+
+#[test]
+fn rms_recovers_after_excursions_and_matches_fresh_windows() {
+    let p = speed(&[("level", "rms(speed,250ms)")]);
+    let meta = p.output("level").unwrap();
+    assert_eq!(meta.unit, Some(Unit::RadiansPerSecond));
+    assert_eq!(meta.lookback_us, 250_000);
+    let mut values = vec![-3.; HISTORY_LIMIT];
+    for chunk in values.as_chunks_mut::<101>().0 {
+        chunk[1] = 1e30;
+        chunk[2] = 1e15;
+        chunk[3] = 4.;
+    }
+    let events = readings(&values);
+    let out = p
+        .evaluate("speed", &events, 0..events.len(), &["level"])
+        .unwrap();
+    assert_eq!(out["level"][24].value, Err(Break::WarmingUp));
+    for (point, window) in out["level"][25..].iter().zip(values[1..].windows(25)) {
+        let expected = (window.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / 25.).sqrt();
+        let Ok(Float(actual)) = point.value else {
+            panic!("{point:?}")
+        };
+        assert!(
+            (actual - expected).abs() <= expected * 1e-14,
+            "{point:?} expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn rms_rejects_implicit_rounding_and_restarts_after_overflow() {
+    let raw = Descriptor::scalar(ScalarType::U64);
+    assert!(Program::compile(&[("x", &raw)], &[("a", "rms(x,1s)")]).is_err());
+    let p = speed(&[("level", "rms(speed * 1e150,10ms)")]);
+    let events = readings(&[1., 1e10, 2., -3.]);
+    let out = p.evaluate("speed", &events, 0..4, &["level"]).unwrap();
+    assert_eq!(out["level"][1].value, Err(Break::NonFinite));
+    assert_eq!(out["level"][2].value, Err(Break::WarmingUp));
+    assert!(matches!(out["level"][3].value, Ok(Float(x)) if (x / 3e150 - 1.).abs() < 1e-14));
+
+    let p = speed(&[("level", "rms(speed * 1e154,20ms)")]);
+    let events = readings(&[0., 1., 1.]);
+    let out = p.evaluate("speed", &events, 0..3, &["level"]).unwrap();
+    assert_eq!(out["level"][2].value, Err(Break::NonFinite));
+}
+
+#[test]
+fn derivative_subtracts_wide_counters_first_and_checks_source_intervals() {
+    let raw = Descriptor::scalar(ScalarType::U64).with_unit("ticks".parse().unwrap());
+    let p = Program::compile(&[("x", &raw)], &[("rate", "derivative(x)")]).unwrap();
+    let meta = p.output("rate").unwrap();
+    assert_eq!(meta.kind, Kind::Float);
+    assert_eq!(meta.unit, Some("ticks/s".parse().unwrap()));
+    let events: Vec<_> = [(0, 0), (1, 250), (2, 250), (3, 100), (4, 600), (6, 700)]
+        .into_iter()
+        .map(|(i, t)| sample(i, t, Value::U64(u64::MAX - i)))
+        .collect();
+    let out = p.evaluate("x", &events, 1..6, &["rate"]).unwrap();
+    assert_eq!(out["rate"][0].value, Ok(Float(-4000.)));
+    assert_eq!(out["rate"][1].value, Err(Break::NonPositiveInterval));
+    assert_eq!(out["rate"][2].value, Err(Break::NonPositiveInterval));
+    assert_eq!(out["rate"][3].value, Ok(Float(-2000.)));
+    assert_eq!(out["rate"][4].value, Err(Break::WarmingUp));
 }

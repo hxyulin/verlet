@@ -780,6 +780,11 @@ opens the formula editor. Adjust the expression and name, then choose
 - **Mean · 100 ms** overlays a trailing sample mean. **Residual · 100 ms**
   plots the input minus that mean in a new chart. Both need 100 ms of
   uninterrupted history. A gap restarts the window.
+- **RMS · 250 ms** shows the root mean square over the last 250 ms.
+  It keeps the input unit and needs an uninterrupted window.
+- **Derivative** divides the change by elapsed source seconds.
+  Speed in rad/s gives acceleration in rad/s². Repeated or backwards
+  timestamps break the curve.
 - **Delta** subtracts the previous observation. **Absolute value** takes
   the magnitude and **Invert** negates the input.
 - Convert between rad/s and rpm or between A and mA. For a wide integer

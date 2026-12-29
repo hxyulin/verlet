@@ -252,21 +252,46 @@ pub fn body<V: 'static>(
     hover: impl Into<Hover>,
     graph: impl FnOnce(rxui::Element<'_, Ui<'_, V>, rxui::kinds::Block>),
 ) {
-    let hover = hover.into();
-    let (left, right) = (plot.left, plot.right);
-    let values = endpoints.then(|| plot.endpoints().collect::<Vec<_>>());
+    live_body(
+        ui,
+        chart,
+        Value::new(std::rc::Rc::new(plot)),
+        active,
+        endpoints,
+        hover.into(),
+        graph,
+    );
+}
+
+/// A retained chart. Only publish a plot when the sample window changes.
+/// The pointer and playback cursor can move independently of that window.
+pub fn live_body<V: 'static>(
+    ui: &mut Ui<'_, V>,
+    chart: usize,
+    plot: Value<std::rc::Rc<Plot>>,
+    active: [bool; 2],
+    endpoints: bool,
+    hover: Hover,
+    graph: impl FnOnce(rxui::Element<'_, Ui<'_, V>, rxui::kinds::Block>),
+) {
+    let left = plot.derive(|p| p.left);
+    let right = plot.derive(|p| p.right);
     line(ui).fill().show(|ui| {
-        labels(ui, active[0], left, Align::End);
+        ui.part(move |_, ui| labels(ui, active[0], left.get(), Align::End))
+            .width(MARGIN)
+            .fill_height();
         ui.stack().key(("plot", chart)).fill().clip().show(|ui| {
-            plot.show_following(ui, hover.x);
+            Plot::live(ui, plot.clone(), hover.x);
             graph(ui.block().fill().focusable(true));
             readout(ui, hover.panel);
         });
-        if let Some(values) = values {
+        if endpoints {
             ui.sized(move |_, [_, height], ui| {
+                let plot = plot.get();
+                let left = plot.left;
                 let mut positions = Vec::new();
                 ui.stack().fill().show(|ui| {
-                    for (sample, ink) in &values {
+                    for (sample, ink) in plot.endpoints() {
                         let Some(value) = sample.value.number(left.base) else {
                             continue;
                         };
@@ -274,7 +299,7 @@ pub fn body<V: 'static>(
                         if let Some(y) = endpoint_position(f, height, &positions) {
                             positions.push(y);
                             mono(ui, margin_tick(value))
-                                .color(*ink)
+                                .color(ink)
                                 .text_align(Align::End)
                                 .fill_width()
                                 .height(LABEL_HEIGHT)
@@ -287,7 +312,9 @@ pub fn body<V: 'static>(
             .fill_height()
             .pointer_events(false);
         } else {
-            labels(ui, active[1], right, Align::Start);
+            ui.part(move |_, ui| labels(ui, active[1], right.get(), Align::Start))
+                .width(MARGIN)
+                .fill_height();
         }
     });
 }

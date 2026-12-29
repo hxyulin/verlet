@@ -17,7 +17,7 @@ pub(super) fn suggest(error: clap::Error) -> clap::Error {
         "stop"
             if error
                 .get(ContextKind::Usage)
-                .is_some_and(|usage| usage.to_string().contains("verlet recordings")) =>
+                .is_some_and(|usage| usage.to_string().contains(" recordings ")) =>
         {
             "recordings --session ID --stop JOB"
         }

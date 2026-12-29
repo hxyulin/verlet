@@ -20,6 +20,25 @@ fn seconds(us: u64) -> String {
     format!("{}.{:03}", us / 1_000_000, (us / 1000) % 1000)
 }
 
+// Only the mounted transport advances the shared position. Each reader can
+// then settle independently, without scheduling its own next frame.
+fn tick(_: &mut rxui::WeakEntity<Desk>, cx: &mut rxui::Cx<'_, rxui::WeakEntity<Desk>>) {
+    cx.after(std::time::Duration::from_millis(16), |desk, cx| {
+        if let Some(entity) = desk.upgrade() {
+            entity.read(|d| {
+                if let Some(p) = d.replay_file() {
+                    let now = Instant::now();
+                    p.sync_playhead(now);
+                    if p.playing(now) {
+                        tick(desk, cx);
+                    }
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 impl Desk {
     fn replay_file(&self) -> Option<&Playback> {
         self.media.files.get(self.media.selected?)
@@ -73,12 +92,10 @@ impl Desk {
         }
         ui.part(|d, ui| {
             if let Some(p) = d.replay_file() {
-                let now = Instant::now();
-                let playing = p.playing(now);
+                let playing = p.playing(Instant::now());
                 if playing {
-                    super::startup::interval(ui, 16);
+                    ui.control(ui.entity().downgrade(), |_, ui| ui.on_mount(tick));
                 }
-                p.sync_playhead(now);
                 p.timeline(ui, p.playhead(), playing);
             }
         });
@@ -323,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_task_only_recording_has_no_dock() {
-        let ui = rxui::TestUi::new(replay("tasks.mcap"), [1180., 780.]);
+        let ui = rxui::TestUi::new(replay("tasks.mcap"), [1280., 780.]);
         assert!(!ui.has(Find::key("workspace-0")));
         assert!(!ui.has(Find::key("chart-toolbar")));
         assert!(!ui.has(Find::key("search-file")));
@@ -331,6 +348,21 @@ mod tests {
         assert!(h > 500.);
         assert!(y + h <= ui.find(Find::key("timeline")).rect[1]);
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
+    fn playback_advances_on_the_timer_and_settles_between_ticks() {
+        let mut ui = rxui::TestUi::new(replay("tasks-and-watches.mcap"), [1280., 780.]);
+        ui.click(Find::key("play"));
+        let position = |ui: &rxui::TestUi<Desk>| ui.read(|d| d.media.files[0].playhead());
+        let start = position(&ui);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        ui.advance(std::time::Duration::from_millis(20));
+        assert!(position(&ui) > start);
+        ui.click(Find::key("play"));
+        let paused = position(&ui);
+        ui.advance(std::time::Duration::from_millis(40));
+        assert_eq!(position(&ui), paused);
     }
 
     #[test]
@@ -363,7 +395,7 @@ selected = "analysis"
         .unwrap();
         let mut desk = replay("tasks-and-watches.mcap");
         desk.playback().charts.document.dock = Panels::load(Mode::Replay, &old);
-        let mut ui = rxui::TestUi::new(desk, [1180., 780.]);
+        let mut ui = rxui::TestUi::new(desk, [1280., 780.]);
         assert!(!ui.has(Find::key("search-file")));
         assert!(!ui.read(|d| {
             d.media.files[0]
@@ -372,10 +404,7 @@ selected = "analysis"
                 .dock
                 .visible(Panel::Browser)
         }));
-        ui.update(|d, cx| {
-            d.change_panels(|dock| dock.show(Panel::Browser));
-            cx.notify();
-        });
+        ui.click(Find::key("toggle-browser"));
         assert!(ui.has(Find::key("search-file")));
         assert_eq!(
             ui.read(|d| d.media.files[0].charts.document.dock.width(Panel::Browser)),

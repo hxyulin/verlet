@@ -8,15 +8,8 @@ fn click(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: impl std::has
 
 const SIZES: [[u32; 2]; 3] = [[760, 560], [960, 660], [1440, 900]];
 
-/// Where the chart strip starts. The experimental Model page needs more width
-/// than the smallest window has beside the Analysis tab.
-fn strip_top(size: [u32; 2]) -> f32 {
-    if cfg!(feature = "experimental-model") && size[0] == 760 {
-        76.
-    } else {
-        40.
-    }
-}
+// The rc.1 dock puts the toolbar below its 28-point tab strip.
+const STRIP_TOP: f32 = 68.;
 
 /// Four wheels with the same signals, and one long path.
 fn wheels() -> Desk {
@@ -103,7 +96,7 @@ fn native_one_bar_and_one_strip_sit_above_the_charts() {
         let bar = bounds(&ui, "session-bar").unwrap();
         assert_eq!([bar[1], bar[3], bar[2]], [0., 40., w], "{size:?}");
         let strip = bounds(&ui, "chart-toolbar").unwrap();
-        assert_eq!([strip[1], strip[3]], [strip_top(size), 36.], "{size:?}");
+        assert_eq!([strip[1], strip[3]], [STRIP_TOP, 36.], "{size:?}");
         assert!(bounds(&ui, "chart-stack").unwrap()[1] >= strip[1] + 36.);
 
         // Below 1024 points one menu holds the entries that the bar drops.
@@ -228,15 +221,15 @@ fn native_the_analysis_tab_still_drags_beside_its_tools() {
             ..Default::default()
         });
         let strip = bounds(&ui, "chart-toolbar").unwrap();
-        assert_eq!(strip[1], strip_top(size), "{size:?}");
+        assert_eq!(strip[1], STRIP_TOP, "{size:?}");
         ui.grab((Role::Tab, "Analysis"));
         assert!(ui.window().is_drag_source(), "{size:?}");
         ui.drag_over((Role::Tab, "Watches"));
         assert!(ui.release());
-        // Beside another tab the tools take the row below.
+        // Moving beside another tab leaves the toolbar below the same strip.
         let header = dock_tab(&ui, "Watches")[1];
         assert_eq!(dock_tab(&ui, "Analysis")[1], header, "{size:?}");
-        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], 76.);
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], STRIP_TOP);
         click(&mut ui, "panels-menu");
         click(&mut ui, "reset-panels");
         assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], strip[1]);

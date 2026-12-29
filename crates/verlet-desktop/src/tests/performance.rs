@@ -134,6 +134,7 @@ fn desktop_frames() {
     if case == "startup" {
         let elapsed = start.elapsed();
         let count = heap::ALLOCS.load(Relaxed) - before;
+        assert!(bench.ui.has(Find::key("freeze")));
         report(vec![elapsed], count);
         return;
     }
@@ -221,9 +222,11 @@ const SIZE: [u32; 2] = [1280, 820];
 struct Stage(Option<Entity<Desk>>);
 impl View for Stage {
     fn build(&self, ui: &mut Ui<'_, Self>) {
-        if let Some(desk) = &self.0 {
-            ui.view(desk).fill();
-        }
+        ui.part(|stage, ui| {
+            if let Some(desk) = &stage.0 {
+                ui.view(desk).fill();
+            }
+        });
     }
 }
 struct Bench {

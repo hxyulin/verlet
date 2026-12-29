@@ -39,7 +39,7 @@ impl Desk {
     }
 
     pub(crate) fn file_drop(&mut self, event: &FileDropEvent, cx: &mut Cx<'_, Self>) {
-        self.file_hover = matches!(event, FileDropEvent::Hovered(_));
+        self.file_hover = matches!(event, FileDropEvent::Hovered);
         // Some platforms send only Dropped. The existing background loaders
         // check the contents, including firmware with no filename extension.
         if let FileDropEvent::Dropped(path) = event {

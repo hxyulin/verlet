@@ -405,7 +405,15 @@ impl<'a> Board<'a> {
             c.traces
                 .iter()
                 .position(|t| t.signal == SignalId::Raw(l.speed))
-                .and_then(|i| l.guides(i))
+                .zip(l.peak)
+                .map(|(i, peak)| crate::plot::Guides {
+                    // Only the point shows. Both cursors stay outside every window.
+                    at: [u64::MAX; 2],
+                    active: 0,
+                    colors: [rxui::Color::NONE; 2],
+                    points: vec![(i, peak.time_us)],
+                    levels: vec![],
+                })
         } else {
             self.guides(c, view, &plot, theme)
         };

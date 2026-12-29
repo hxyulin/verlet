@@ -39,7 +39,7 @@ mod native {
     }
 
     pub enum FileDropEvent {
-        Hovered(PathBuf),
+        Hovered,
         Cancelled,
         Dropped(PathBuf),
     }

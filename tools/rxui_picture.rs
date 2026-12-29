@@ -15,8 +15,10 @@ pub fn capture<T: rxui::View>(
         ("dark", themes.dark().clone()),
         ("light", themes.light().clone()),
     ] {
-        ui.window().set_theme(theme);
-        ui.settle();
+        if ui.window().theme() != theme {
+            ui.window().set_theme(theme);
+            ui.settle();
+        }
         let pixels = ui.picture(1.).pixels;
         assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize);
         let path = std::path::Path::new(&dir).join(test);
@@ -27,6 +29,8 @@ pub fn capture<T: rxui::View>(
         )
         .unwrap();
     }
-    ui.window().set_theme(original);
-    ui.settle();
+    if ui.window().theme() != original {
+        ui.window().set_theme(original);
+        ui.settle();
+    }
 }

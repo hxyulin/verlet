@@ -716,14 +716,6 @@ impl Desk {
 }
 
 /// Save the complete part of an interrupted recording as a new file.
-/// The chosen core capture, or the newest one recorded by `pos`.
-pub(crate) fn capture_at(file: &Recording, chosen: Option<usize>, pos: u64) -> Option<usize> {
-    chosen.or_else(|| {
-        file.diagnostics()
-            .partition_point(|d| d.elapsed_us <= pos)
-            .checked_sub(1)
-    })
-}
 fn recover(source: &Path, destination: &Path) -> Result<(), verlet_recording::Error> {
     let (bytes, _) = salvage(disk::open(source)?)?;
     let folder = destination.parent().unwrap_or(Path::new("."));
@@ -941,9 +933,11 @@ impl Playback {
         verlet_ui::tasks::playhead(self.recording.trace()?, pos)
     }
 
-    #[cfg(test)]
     pub fn capture_at(&self, pos: u64) -> Option<usize> {
-        capture_at(&self.recording, self.captures.selected, pos)
+        self.captures.selected.or_else(|| {
+            let all = self.recording.diagnostics();
+            all.partition_point(|d| d.elapsed_us <= pos).checked_sub(1)
+        })
     }
 
     /// Pause where the recorder received this core capture.

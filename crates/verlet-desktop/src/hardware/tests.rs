@@ -2479,7 +2479,7 @@ fn firmware_drop_loads_offline_and_is_refused_during_a_picker() {
     let mut ui = rxui::TestUi::new(desk, [960., 660.]);
     let path = fixture().path.clone();
     ui.update(|d, cx| {
-        d.file_drop(&shell::FileDropEvent::Hovered(path.clone()), cx);
+        d.file_drop(&shell::FileDropEvent::Hovered, cx);
         cx.notify();
     });
     assert!(ui.has(rxui::Find::key("file-drop-hint")));

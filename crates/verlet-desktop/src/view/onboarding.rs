@@ -5,10 +5,7 @@ pub(crate) mod pointer;
 
 use super::{Desk, Ui, style};
 use crate::{
-    hardware::ConnectionPage,
-    onboarding::{Lesson, Page},
-    preferences::Policy,
-    workspace::Page as Dialog,
+    hardware::ConnectionPage, onboarding::Page, preferences::Policy, workspace::Page as Dialog,
 };
 use rxui::{Align, Icon, Justify, Live, theme as C};
 use verlet_ui::style::{heading, line, mono, panel, quiet, small};
@@ -34,7 +31,6 @@ impl Desk {
         panel(ui)
             .key("intro")
             .background(C::BACKGROUND)
-            .reference(&intro.focus)
             .on_pointer_down_capture(|d, _, cx| d.intro_input(false, cx))
             .on_key_capture(|d, e, cx| {
                 if e.key != rxui::Key::Other {
@@ -60,6 +56,7 @@ impl Desk {
             .button("Connect a board…")
             .leading_icon(Icon::PLUS)
             .key("intro-connect")
+            .reference(&self.intro.as_ref().expect("welcome or completion").focus)
             .disabled(busy)
             .on_click(|d, cx| {
                 d.open_connect(ConnectionPage::Swd, cx);
@@ -144,19 +141,5 @@ impl Desk {
                         });
                 });
         });
-    }
-}
-impl Lesson {
-    /// Marks the measured peak on the chart that shows it.
-    pub(super) fn guides(&self, series: usize) -> Option<crate::plot::Guides> {
-        let peak = self.peak?;
-        Some(crate::plot::Guides {
-            // Only the point shows. Both cursors stay outside every window.
-            at: [u64::MAX; 2],
-            active: 0,
-            colors: [rxui::Color::rgba(0, 0, 0, 0); 2],
-            points: vec![(series, peak.time_us)],
-            levels: vec![],
-        })
     }
 }

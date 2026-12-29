@@ -94,7 +94,8 @@ impl Desk {
                         small(
                             ui,
                             "Compare the requested speed with the actual speed.\nNo board needed.",
-                        );
+                        )
+                        .wrap();
                         ui.button("Start guide")
                             .leading_icon(Icon::PLAY)
                             .key("start-guide")
@@ -129,6 +130,10 @@ impl Desk {
             });
     }
     pub(super) fn guide_page(&self, ui: &mut Ui<'_, Self>, guide: &Guide) {
+        if guide.task == Task::Compare && self.intro.as_ref().is_some_and(|i| i.keyboard) {
+            let add = guide.add.clone();
+            ui.on_mount(move |_, cx| cx.focus(&add));
+        }
         ui.stack().fill().show(|ui| {
             panel(ui).show(|ui| {
                 ui.part(|d, ui| {
@@ -159,6 +164,17 @@ impl Desk {
                     .fill()
                     .key("guide-desk")
                     .on_pointer_down(|d, e, cx| d.miss_guide(e.position, cx))
+                    .on_pointer_up(|d, e, cx| {
+                        if let Some(Page::Guide(g)) = d.intro.as_ref().map(|i| &i.page)
+                            && g.task == Task::Compare
+                            && !g.busy
+                            && let Some([x, y, w, h]) = g.anchors.command.rect()
+                            && (x..x + w).contains(&e.position[0])
+                            && (y..y + h).contains(&e.position[1])
+                        {
+                            cx.focus(&g.add);
+                        }
+                    })
                     .show(|ui| {
                         ui.view(&guide.desk);
                     });

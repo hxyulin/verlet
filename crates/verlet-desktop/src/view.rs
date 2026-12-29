@@ -407,7 +407,7 @@ impl View for Desk {
                     && d.drop_target().is_some()
                 {
                     if !d.file_hover {
-                        d.file_drop(&FileDropEvent::Hovered(p.clone()), cx);
+                        d.file_drop(&FileDropEvent::Hovered, cx);
                         cx.notify();
                     }
                 } else {

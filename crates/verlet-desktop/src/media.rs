@@ -754,7 +754,7 @@ pub struct Playback {
     pub looping: bool,
     pub begin: u64,
     pub end: u64,
-    frame: rxui::Value<u64>,
+    pub(crate) frame: rxui::Value<u64>,
     anchor: u64,
     started: Option<Instant>,
     /// The timeline of the file's task trace.
@@ -767,7 +767,7 @@ pub struct Playback {
 pub struct Captures {
     pub show: bool,
     /// A chosen entry. Otherwise the panel follows the playhead.
-    selected: Option<usize>,
+    pub(crate) selected: Option<usize>,
 }
 
 /// The task trace of a recording and whether its timeline is on screen.

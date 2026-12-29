@@ -191,18 +191,22 @@ impl Guide {
         }
     }
 
-    fn enter(&mut self, task: Task, peak: Option<Peak>, cx: &mut Cx<'_, Desk>) {
+    fn enter(&mut self, task: Task, peak: Option<Peak>, _cx: &mut Cx<'_, Desk>) {
         self.task = task;
         self.samples_at_entry = self.heard.0;
         self.peak = peak;
         self.misses = 0;
         let began = Instant::now();
-        self.desk.update(|desk, _| {
+        self.desk.update(|desk, cx| {
             if let Some(lesson) = &mut desk.active().work.lesson {
                 (lesson.task, lesson.began, lesson.peak) = (task, began, peak);
+                cx.notify();
             }
         });
-        self.pointer.update(|pointer, _| pointer.enter(task));
+        self.pointer.update(|pointer, cx| {
+            pointer.enter(task);
+            pointer.restart(cx);
+        });
     }
 }
 
@@ -227,7 +231,7 @@ impl Desk {
             }
         };
         let intro = self.intro.as_mut().expect("checked above");
-        let _ = cx.focus(guide.target(intro.keyboard));
+        cx.focus(guide.target(intro.keyboard));
         intro.page = Page::Guide(Box::new(guide));
     }
 
@@ -236,14 +240,16 @@ impl Desk {
         let Some(desk) = self.guide_mut().map(|g| g.desk.clone()) else {
             return;
         };
-        desk.update(|desk, cx| {
+        desk.update(|desk, _| {
             if desk.pump.pending() {
                 desk.refresh();
-                cx.notify();
-            } else {
+                desk.readings.update(|n| *n += 1);
+                desk.guide_progress.update(|n| *n += 1);
             }
         });
-        self.tend_guide(cx);
+        if self.tend_guide(cx) {
+            cx.notify();
+        }
     }
 
     /// Moves on once the workspace shows what the task asked for, however the
@@ -278,7 +284,10 @@ impl Desk {
         let busy = seen.dragging || seen.picking;
         let hide = busy || guide.stalled();
         if guide.pointer.read(|p| p.hidden) != hide {
-            guide.pointer.update(|pointer, _| pointer.hide(hide));
+            guide.pointer.update(|pointer, cx| {
+                pointer.hide(hide);
+                pointer.restart(cx);
+            });
         }
         let changed = entered || busy != guide.busy || stalled != guide.stalled();
         guide.busy = busy;
@@ -300,7 +309,7 @@ impl Desk {
     }
 
     /// A press that no live control took points at the task again.
-    pub(crate) fn miss_guide(&mut self, position: [f32; 2], cx: &mut Cx<'_, Self>) {
+    pub(crate) fn miss_guide(&mut self, position: [f32; 2], _cx: &mut Cx<'_, Self>) {
         let Some(guide) = self.guide_mut() else {
             return;
         };
@@ -322,17 +331,21 @@ impl Desk {
         if replay {
             guide.misses = 0;
         }
-        guide.pointer.update(|pointer, _| {
+        guide.pointer.update(|pointer, cx| {
             pointer.nudge();
             if replay {
                 pointer.play();
             }
+            pointer.restart(cx);
         });
     }
 
-    pub(crate) fn show_guide(&mut self, cx: &mut Cx<'_, Self>) {
+    pub(crate) fn show_guide(&mut self, _cx: &mut Cx<'_, Self>) {
         if let Some(guide) = self.guide_mut() {
-            guide.pointer.update(|pointer, _| pointer.play());
+            guide.pointer.update(|pointer, cx| {
+                pointer.play();
+                pointer.restart(cx);
+            });
         }
     }
 }

@@ -255,35 +255,21 @@ fn owner_detach_marks_the_joined_tab_disconnected_even_without_watches() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_service_parameter_editor_checks_the_value_seen_by_another_connection() {
-    use rxui::TextInputEvent::{Insert, SelectAll};
     with_service(|cli, desktop| {
         let (desk, peer) = joined(&cli, desktop);
-        let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-        let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-        ui.runtime()
-            .configure_tasks(
-                Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-                || {},
-            )
-            .unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.render().unwrap();
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |d, _| {
-                let id = "motor.config".parse().unwrap();
-                d.active().show(&NodeRef::capability(id))
-            })
+        let mut ui = rendered(desk, [1180., 780.]);
+        ui.update(|d, cx| {
+            d.active()
+                .show(&NodeRef::capability("motor.config".parse().unwrap()));
+            cx.notify();
         });
-        ui.render().unwrap();
-        assert!(ui.click("param-edit").unwrap());
+        ui.click(Find::key("param-edit"));
         finish(&mut ui);
-        ui.render().unwrap();
-        assert!(ui.click("param-0-0").unwrap());
-        ui.text_input(SelectAll).unwrap();
-        ui.text_input(Insert("1.8".into())).unwrap();
+        ui.settle();
+        ui.click(Find::key("param-0-0"));
+        ui.replace_text(0..ui.find(Find::key("param-0-0")).text.len(), "1.8");
         let mut journal = peer.write_journal().unwrap();
-        assert!(ui.click("param-apply").unwrap());
+        ui.click(Find::key("param-apply"));
         finish(&mut ui);
         assert!(journal.poll().unwrap().is_some());
         assert!(journal.poll().unwrap().is_none());
@@ -296,8 +282,8 @@ fn native_service_parameter_editor_checks_the_value_seen_by_another_connection()
             panic!()
         };
         assert_eq!(values["kp"], Value::F32(1.8));
-        assert!(ui.click("board-menu").unwrap());
-        assert!(ui.click("disconnect").unwrap());
+        ui.click(Find::key("board-menu"));
+        ui.click(Find::key("disconnect"));
         assert!(cli.open(peer.id()).is_ok());
     });
 }

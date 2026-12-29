@@ -8,36 +8,26 @@ fn example(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn window(graphics: &GraphicsContext, desk: Desk, size: [u32; 2]) -> TestUi<Desk> {
-    let mut ui = TestUi::new(graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+fn window(desk: Desk, size: [u32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
+    let mut ui = rendered(desk, size.map(|n| n as f32));
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     ui
 }
-
-fn open(ui: &mut TestUi<Desk>, name: &str) {
-    let desk = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| desk.update(cx, |app, cx| app.open_profile(example(name), cx)));
+fn open(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, name: &str) {
+    ui.update(|app, cx| app.open_profile(example(name), cx));
     finish(ui);
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_profiles_open_beside_the_demo_and_show_their_peripherals() {
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1180, 780];
-    let mut ui = window(&graphics, demo_desk(), size);
-    ui.render().unwrap();
-    assert!(ui.click("open-menu").unwrap());
+    let mut ui = window(demo_desk(), size);
+    ui.settle();
+    ui.click(Find::key("open-menu"));
     frame(&mut ui, "profile-menu", size);
-    assert!(ui.element("new-profile").unwrap().is_some());
+    assert!(ui.has(Find::key("new-profile")));
 
     open(&mut ui, "h723.toml");
     frame(&mut ui, "profile-h723", size);

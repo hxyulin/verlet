@@ -79,11 +79,15 @@ windows-registry = "0.101"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+accesskit = "0.25.2"
 verlet-firmware = { workspace = true, features = ["can"] }
 verlet-daemon = {workspace=true,features=["mock"]}
 tokio.workspace = true
 verlet-core = { workspace = true, features = ["mock"] }
 pollster = "1.0"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }

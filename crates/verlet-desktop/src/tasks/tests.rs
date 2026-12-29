@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Pump, Runtime, media::Playback};
+use rxui::Find;
 use std::{collections::VecDeque, path::PathBuf};
 
 fn example(name: &str) -> PathBuf {
@@ -251,11 +252,11 @@ fn a_recording_with_watches_and_a_trace_opens_both() {
     assert_eq!(replay.tasks.as_ref().unwrap().lanes.rows.len(), 4);
 }
 
-fn offscreen(desk: Desk, size: [u32; 2]) -> rxui::TestUi<Desk> {
-    let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
-    let mut ui = rxui::TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+fn offscreen(desk: Desk, size: [u32; 2]) -> rxui::TestUi<Desk, rxui::render::engine::Engine> {
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     ui
 }
 
@@ -269,19 +270,25 @@ fn replay_desk(name: &str) -> Desk {
 }
 
 /// Runs `f` on the desk, as a listener would.
-fn change<R>(ui: &mut rxui::TestUi<Desk>, f: impl FnOnce(&mut Desk) -> R) -> R {
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| root.update(cx, |desk, _| f(desk)))
+fn change<R>(
+    ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>,
+    f: impl FnOnce(&mut Desk) -> R,
+) -> R {
+    ui.update(|d, cx| {
+        let result = f(d);
+        cx.notify();
+        result
+    })
 }
 
-fn window(ui: &mut rxui::TestUi<Desk>) -> [u64; 2] {
+fn window(ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>) -> [u64; 2] {
     let window = change(ui, |d| d.task_panel().unwrap().window());
     [window.start, window.span]
 }
 
-fn center(ui: &mut rxui::TestUi<Desk>, key: &str) -> [f32; 2] {
-    let b = ui.element(key).unwrap().unwrap().bounds;
-    [b.x + b.width / 2., b.y + b.height / 2.]
+fn center(ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &str) -> [f32; 2] {
+    let b = ui.find(Find::key(key)).rect;
+    [b[0] + b[2] / 2., b[1] + b[3] / 2.]
 }
 
 #[test]
@@ -291,26 +298,23 @@ fn native_controls_for_recorded_tasks() {
     let mut ui = offscreen(replay_desk("tasks.mcap"), size);
     crate::tests::frame(&mut ui, "tasks-replay", size);
     // A trace without signals shows no charts and no toggle.
-    assert!(ui.element("toggle-replay-tasks").unwrap().is_none());
-    assert!(ui.element("replay-tasks").unwrap().is_some());
-    assert!(ui.element("task-row-0").unwrap().is_some());
-    ui.click("timeline").unwrap();
+    assert!(!ui.has(Find::key("toggle-replay-tasks")));
+    assert!(ui.has(Find::key("replay-tasks")));
+    assert!(ui.has(Find::key("task-row-0")));
+    ui.click(Find::key("timeline"));
     let at = ui.read(|d| d.media.files[0].position(Instant::now()));
     assert!(at > 0);
     // The pointer zooms about its own time.
     let full = window(&mut ui);
     let [x, y] = center(&mut ui, "task-strip-0");
-    ui.pointer(rxui::PointerEvent::Motion {
-        position: [x, y],
-        modifiers: Default::default(),
-    })
-    .unwrap();
-    ui.wheel([x, y], [0., -200.]).unwrap();
+    ui.window().pointer_moved([x, y]);
+    ui.window().wheel([0., -200.]);
+    ui.settle();
     let zoomed = window(&mut ui);
     assert_ne!(full, zoomed);
-    assert!(ui.click("task-fit").unwrap());
+    ui.click(Find::key("task-fit"));
     assert_eq!(window(&mut ui), full);
-    assert!(ui.click("task-row-1").unwrap());
+    ui.click(Find::key("task-row-1"));
     assert_eq!(
         change(&mut ui, |d| d
             .task_panel()
@@ -319,21 +323,21 @@ fn native_controls_for_recorded_tasks() {
             .map(|r| r.label())),
         Some("telemetry".into())
     );
-    assert!(ui.click("task-sort").unwrap());
+    ui.click(Find::key("task-sort"));
     crate::tests::frame(&mut ui, "tasks-replay-selected", size);
 
     let mut ui = offscreen(replay_desk("tasks-and-watches.mcap"), size);
     crate::tests::frame(&mut ui, "tasks-and-watches", size);
-    assert!(ui.element("task-row-0").unwrap().is_some());
+    assert!(ui.has(Find::key("task-row-0")));
     // The signal chart stays above the timeline.
-    assert!(ui.element("track-0").unwrap().is_some());
-    assert!(ui.click("toggle-replay-tasks").unwrap());
-    assert!(ui.element("replay-tasks").unwrap().is_none());
-    assert!(ui.click("toggle-replay-tasks").unwrap());
-    assert!(ui.element("replay-tasks").unwrap().is_some());
-    ui.click("play").unwrap();
-    ui.render().unwrap();
-    ui.click("close-file").unwrap();
+    assert!(ui.has(Find::key("track-0")));
+    ui.click(Find::key("toggle-replay-tasks"));
+    assert!(!ui.has(Find::key("replay-tasks")));
+    ui.click(Find::key("toggle-replay-tasks"));
+    assert!(ui.has(Find::key("replay-tasks")));
+    ui.click(Find::key("play"));
+    ui.settle();
+    ui.click(Find::key("close-file"));
     assert!(ui.read(|d| d.media.files.is_empty()));
 }
 
@@ -345,9 +349,9 @@ fn native_controls_for_live_tasks() {
     desk.toggle_tasks();
     let mut ui = offscreen(desk, size);
     // The demo session is local, so the top bar offers no task trace.
-    assert!(ui.element("task-start").unwrap().is_some());
-    assert!(ui.element("task-stop").unwrap().is_none());
-    assert!(ui.click("task-start").unwrap());
+    assert!(ui.has(Find::key("task-start")));
+    assert!(!ui.has(Find::key("task-stop")));
+    ui.click(Find::key("task-start"));
     assert!(change(&mut ui, |d| !d
         .active()
         .tasks
@@ -368,25 +372,25 @@ fn native_controls_for_live_tasks() {
         })
     });
     crate::tests::frame(&mut ui, "tasks-live", size);
-    assert!(ui.element("task-start").unwrap().is_none());
-    assert!(ui.element("task-row-0").unwrap().is_some());
+    assert!(!ui.has(Find::key("task-start")));
+    assert!(ui.has(Find::key("task-row-0")));
     // The header leaves the whole panel in view, down to its readout.
-    assert!(ui.element("task-readout").unwrap().is_some());
-    assert!(ui.click("task-follow").unwrap());
+    assert!(ui.has(Find::key("task-readout")));
+    ui.click(Find::key("task-follow"));
     assert!(change(&mut ui, |d| !d.task_panel().unwrap().following()));
-    assert!(ui.click("task-stop").unwrap());
+    ui.click(Find::key("task-stop"));
     until(|| {
         change(&mut ui, |d| {
             d.sync_tasks();
             !d.active().tasks.as_ref().unwrap().running()
         })
     });
-    ui.render().unwrap();
+    ui.settle();
     assert!(probe.closed.load(Ordering::Relaxed));
-    assert!(ui.element("task-start").unwrap().is_some());
+    assert!(ui.has(Find::key("task-start")));
     // The watches of the tab still work beside the timeline.
-    assert!(ui.element(format!("workspace-{}", 0)).unwrap().is_some());
-    assert!(ui.click("task-close").unwrap());
+    assert!(ui.has(Find::key(format!("workspace-{}", 0))));
+    ui.click(Find::key("task-close"));
     assert!(change(&mut ui, |d| d.active().tasks.is_none()));
-    assert!(ui.element("task-trace").unwrap().is_none());
+    assert!(!ui.has(Find::key("task-trace")));
 }

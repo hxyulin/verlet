@@ -72,7 +72,7 @@ fn a_tree_row_knows_the_start_it_shares_with_a_sibling() {
     show(&mut desk, &format!("{LEFT}.gains"));
     let browse = &desk.active().browse;
     let shared: Vec<_> = (0..browse.state.rows().len())
-        .map(|i| browse.state.node(i))
+        .map(|i| browse.state.rows().get_at(i).unwrap())
         .filter(|n| n.label.starts_with("proportional"))
         .map(|n| match browse.item(&n.key) {
             Some(crate::browse::Item::Node { shared, .. }) => *shared,
@@ -94,97 +94,99 @@ fn native_narrow_browser_keeps_names_values_and_errors_readable() {
     desk.error = Some("could not rebuild the chunk index of the recording. ".repeat(8));
     let mut ui = window(desk);
     let size = [960, 660];
-    ui.resize(size);
-    ui.render().unwrap();
+    ui.resize(size.map(|v| v as f32));
+    ui.settle();
     // Drag the divider past the minimum width of the Browser.
-    let pane = ui.element("details").unwrap().unwrap().bounds;
-    let start = [pane.x + pane.width + 2.5, 300.];
-    ui.pointer(rxui::PointerEvent::Pressed(start)).unwrap();
-    ui.pointer(rxui::PointerEvent::Moved([100., 300.])).unwrap();
-    ui.pointer(rxui::PointerEvent::Released([100., 300.]))
-        .unwrap();
+    let pane = ui.find(Find::key("details")).rect;
+    let start = [pane[0] + pane[2] + 2.5, 300.];
+    ui.window().pointer_moved(start);
+    ui.settle();
+    ui.window().pointer_pressed(rxui::PointerButton::Primary);
+    ui.settle();
+    ui.window().pointer_moved([100., 300.]);
+    ui.settle();
+    ui.window().pointer_moved([100., 300.]);
+    ui.settle();
+    ui.window().pointer_released(rxui::PointerButton::Primary);
+    ui.settle();
     frame(&mut ui, "readable-narrow", size);
-    let pane = ui.element("details").unwrap().unwrap().bounds;
-    assert!(pane.width < 220., "{pane:?}");
+    let pane = ui.find(Find::key("details")).rect;
+    assert!(pane[2] < 220., "{pane:?}");
 
     // Names wrap in full. One line of the title is about 18 points high.
-    let title = ui.element("details-title").unwrap().unwrap().bounds;
-    assert!(title.height > 30., "{title:?}");
-    assert!(title.x + title.width <= pane.x + pane.width, "{title:?}");
-    assert!(ui.click("param-edit").unwrap());
+    let title = ui.find(Find::key("details-title")).rect;
+    assert!(title[3] > 30., "{title:?}");
+    assert!(title[0] + title[2] <= pane[0] + pane[2], "{title:?}");
+    ui.click(Find::key("param-edit"));
     finish(&mut ui);
     frame(&mut ui, "readable-tuning", size);
     for key in ["tuning-title", "param-name-0-0", "param-name-0-1"] {
-        let b = ui.element(key).unwrap().unwrap().bounds;
-        assert!(b.x + b.width <= pane.x + pane.width, "{key}: {b:?}");
+        let b = ui.find(Find::key(key)).rect;
+        assert!(b[0] + b[2] <= pane[0] + pane[2], "{key}: {b:?}");
     }
-    let name = ui.semantics("param-name-0-1").unwrap().unwrap();
-    assert_eq!(name.label, Some("proportional_gain_reverse"));
+    let name = ui.find(Find::key("param-name-0-1"));
+    assert_eq!(name.name, "proportional_gain_reverse");
 
     // A value that does not fit ends in an ellipsis and has a tooltip.
     let max = u64::MAX.to_string();
     for key in ["param-active-0-1".into(), format!("latest-{counter}")] {
-        let node = ui.semantics(key.clone()).unwrap().unwrap();
-        assert_eq!(node.description, Some(max.as_str()), "{key}");
+        let node = ui.find(Find::key(key.clone()));
+        assert_eq!(node.description, max, "{key}");
     }
-    let short = ui.semantics("param-active-0-0").unwrap().unwrap();
-    assert_eq!(short.description, None);
+    let short = ui.find(Find::key("param-active-0-0"));
+    assert_eq!(short.description, "");
 
     // The error keeps to one line of the session bar.
-    let error = ui.element("error").unwrap().unwrap().bounds;
-    assert!(error.y < 76. && error.height < 26., "{error:?}");
-    assert!(error.x + error.width <= 960., "{error:?}");
-    assert!(ui.click("dismiss-error").unwrap());
-    assert!(ui.element("error").unwrap().is_none());
+    let error = ui.find(Find::key("error")).rect;
+    assert!(error[1] < 76. && error[3] < 26., "{error:?}");
+    assert!(error[0] + error[2] <= 960., "{error:?}");
+    ui.click(Find::key("dismiss-error"));
+    assert!(!ui.has(Find::key("error")));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_keyboard_apply_and_refresh_stay_beside_the_drafts() {
-    use rxui::TextInputEvent::{Insert, SelectAll};
     let mut desk = wide_desk();
     show(&mut desk, &format!("{LEFT}.gains"));
     let mut ui = window(desk);
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(Find::key("param-edit"));
     finish(&mut ui);
-    ui.render().unwrap();
-    let tab_to = |ui: &mut TestUi<Desk>, key: &'static str| {
+    ui.settle();
+    let tab_to = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
         for _ in 0..8 {
-            assert!(ui.parts().1.focus_next(false));
-            ui.render().unwrap();
-            let id = ui.element(key).unwrap().unwrap().id;
-            if ui.ui().focused_element() == Some(id) {
+            assert!(ui.key(Key::Tab));
+            ui.settle();
+            if ui.find(Find::key(key)).has_focus {
                 return;
             }
         }
         panic!("Tab does not reach {key}");
     };
     // Edit hands focus to the first draft when its value arrives.
-    let draft = ui.element("param-0-0").unwrap().unwrap().id;
-    assert_eq!(ui.ui().focused_element(), Some(draft));
+    assert!(ui.find(Find::key("param-0-0")).has_focus);
     for (value, button) in [("2.5", "param-apply"), ("", "param-refresh")] {
         if !value.is_empty() {
-            ui.text_input(SelectAll).unwrap();
-            ui.text_input(Insert(value.into())).unwrap();
-            ui.render().unwrap();
+            ui.key(rxui::Key::Char('a').with_command());
+            ui.write(value);
+            ui.settle();
         }
         tab_to(&mut ui, button);
-        let (runtime, window, _) = ui.parts();
-        assert!(window.activate_focused(runtime).unwrap());
+
+        assert!(ui.key(Key::Enter));
         // The button is disabled in this frame.
-        ui.render().unwrap();
-        assert!(ui.semantics(button).unwrap().unwrap().disabled);
+        ui.settle();
+        assert!(ui.find(Find::key(button)).is_disabled);
         finish(&mut ui);
-        ui.render().unwrap();
+        ui.settle();
         assert!(
             super::browser::focused_in(&mut ui, "param-card"),
             "{button}"
         );
         // The next edit is one Tab away.
-        assert!(ui.parts().1.focus_next(false));
-        ui.render().unwrap();
-        let draft = ui.element("param-0-0").unwrap().unwrap().id;
-        assert_eq!(ui.ui().focused_element(), Some(draft), "{button}");
+        assert!(ui.key(Key::Tab));
+        ui.settle();
+        assert!(ui.find(Find::key("param-0-0")).has_focus, "{button}");
     }
     assert_eq!(ui.read(|d| d.tabs[0].parameters.rows[0].active(0)), "2.5");
 }
@@ -195,31 +197,29 @@ fn native_edit_focuses_a_draft_unless_the_user_moves_on() {
     let mut desk = wide_desk();
     show(&mut desk, &format!("{LEFT}.gains"));
     let mut ui = window(desk);
-    let focus = |ui: &mut TestUi<Desk>, key: &'static str| {
-        ui.render().unwrap();
-        let id = ui.element(key).unwrap().map(|e| e.id);
-        id.is_some() && ui.ui().focused_element() == id
+    let focus = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
+        ui.settle();
+        ui.find_all(Find::key(key)).iter().any(|n| n.has_focus)
     };
     // Tab during the read wins over its result.
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(Find::key("param-edit"));
     assert!(focus(&mut ui, "param-draft-0"));
-    assert!(ui.parts().1.focus_next(false));
-    ui.render().unwrap();
-    let moved = ui.ui().focused_element();
+    assert!(ui.key(Key::Tab));
+    ui.settle();
+    let moved = ui.focused().map(|e| (e.role, e.name, e.rect));
     finish(&mut ui);
     assert!(!focus(&mut ui, "param-0-0"));
-    assert!(moved.is_some() && ui.ui().focused_element() == moved);
+    assert!(moved.is_some() && ui.focused().map(|e| (e.role, e.name, e.rect)) == moved);
     // An existing draft needs no read.
-    assert!(ui.click("param-0-0").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("1".into()))
-        .unwrap();
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| d.active().parameters.rows[0].open = false);
+    ui.click(Find::key("param-0-0"));
+    ui.write("1");
+    ui.update(|d, cx| {
+        d.active().parameters.rows[0].open = false;
+        cx.notify();
     });
     super::panel(&mut ui, Panel::Browser);
-    assert!(ui.click("param-edit").unwrap());
-    ui.render().unwrap();
+    ui.click(Find::key("param-edit"));
+    ui.settle();
     assert!(focus(&mut ui, "param-0-0"));
 }
 
@@ -235,36 +235,26 @@ fn native_a_lone_legend_name_uses_the_free_header() {
     let other = desk.active().selected.unwrap();
     let mut ui = window(desk);
     for size in [[1180, 780], [960, 660]] {
-        ui.resize(size);
+        ui.resize(size.map(|v| v as f32));
         frame(&mut ui, "legend", size);
-        let name = ui
-            .element(format!("trace-1-{index}"))
-            .unwrap()
-            .unwrap()
-            .bounds;
-        let add = ui.element("add-trace-1").unwrap().unwrap().bounds;
-        assert!(name.width > 230., "{name:?}");
-        assert!(name.x + name.width <= add.x, "{name:?} {add:?}");
+        let name = ui.find(Find::key(format!("trace-1-{index}"))).rect;
+        let add = ui.find(Find::key("add-trace-1")).rect;
+        assert!(name[2] > 230., "{name:?}");
+        assert!(name[0] + name[2] <= add[0], "{name:?} {add:?}");
     }
     // A second trace brings back the cap.
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            d.watch(other, false);
-            let work = &d.active().work;
-            let source = work.source(work.row(other).unwrap());
-            let chart = work.charts.list()[0].id;
-            let place = charts::Edit::Place(source, Some(chart));
-            d.active().work.charts.edit(place).unwrap();
-        });
+    ui.update(|d, cx| {
+        cx.notify();
+        d.watch(other, false);
+        let work = &d.active().work;
+        let source = work.source(work.row(other).unwrap());
+        let chart = work.charts.list()[0].id;
+        let place = charts::Edit::Place(source, Some(chart));
+        d.active().work.charts.edit(place).unwrap();
     });
-    ui.render().unwrap();
-    let name = ui
-        .element(format!("trace-1-{index}"))
-        .unwrap()
-        .unwrap()
-        .bounds;
-    assert!(name.width <= 196., "{name:?}");
+    ui.settle();
+    let name = ui.find(Find::key(format!("trace-1-{index}"))).rect;
+    assert!(name[2] <= 196., "{name:?}");
 }
 
 #[test]
@@ -288,21 +278,17 @@ fn a_float_loses_digits_before_its_meaning() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_empty_watches_show_only_the_hint() {
     let mut ui = window(wide_desk());
-    let headings = |ui: &mut TestUi<Desk>| {
-        let all = ui.ui().elements();
-        all.filter(|e| matches!(e.text, Some("Latest" | "Trend")))
-            .count()
+    let headings = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.find_all("Latest").len() + ui.find_all("Trend").len()
     };
     frame(&mut ui, "watches-empty", [1180, 780]);
     assert_eq!(headings(&mut ui), 0);
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            show(d, "big.counter");
-            let index = d.active().selected.unwrap();
-            d.watch(index, false);
-        });
+    ui.update(|d, cx| {
+        cx.notify();
+        show(d, "big.counter");
+        let index = d.active().selected.unwrap();
+        d.watch(index, false);
     });
-    ui.render().unwrap();
+    ui.settle();
     assert_eq!(headings(&mut ui), 2);
 }

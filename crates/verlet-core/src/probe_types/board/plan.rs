@@ -8,7 +8,7 @@ use object::read::elf::{ElfFile32, ProgramHeader as _};
 #[cfg(any(feature = "elf", feature = "probe-rs"))]
 use object::{Endianness, Object as _, ObjectSection as _};
 
-use super::{BoardError, BootImpact, Sector};
+use super::{BoardError, BoardId, BootImpact, Sector};
 
 /// Small enough to leave a live session room for its polls.
 const COMPARE_BYTES: usize = 1024;
@@ -19,6 +19,7 @@ const COMPARE_BYTES: usize = 1024;
 #[derive(Clone, PartialEq, Eq)]
 pub struct FlashPlan {
     pub(crate) chip: String,
+    pub(crate) board: Option<BoardId>,
     pub(crate) data: Vec<(u64, Vec<u8>)>,
     pub(crate) sectors: Vec<Sector>,
     pub(crate) boot: BootImpact,
@@ -55,6 +56,7 @@ impl FlashPlan {
     ) -> Self {
         Self {
             chip,
+            board: None,
             data,
             sectors,
             boot,
@@ -66,6 +68,19 @@ impl FlashPlan {
     /// Exact chip name that the plan was made for.
     pub fn chip(&self) -> &str {
         &self.chip
+    }
+
+    /// Flash only the board with this ID. Every flash operation reads the ID of
+    /// the connected board first, and refuses any other before it erases.
+    #[must_use]
+    pub fn for_board(mut self, board: BoardId) -> Self {
+        self.board = Some(board);
+        self
+    }
+
+    /// The only board that the plan may flash, or `None` for any board.
+    pub fn board(&self) -> Option<BoardId> {
+        self.board
     }
 
     /// Address ranges that the image writes, in ascending order.

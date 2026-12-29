@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::task::Poll;
 use verlet_core::diagnostic::{Diagnostic, DiagnosticKind, ImageMatch, Trace};
 use verlet_core::probe::board::{
-    Action, AfterFlash, BoardChange, BoardError, BootImpact, Confirmed, CoreState, FlashPhase,
-    FlashPlan, FlashProgress, Sector,
+    Action, AfterFlash, BoardChange, BoardError, BoardId, BootImpact, Confirmed, CoreState,
+    FlashPhase, FlashPlan, FlashProgress, Sector,
 };
 use verlet_core::probe::inspection::{
     CoreSnapshot, DebugImage, Halt, MAX_STACK_BYTES, RegisterWidth, StackWindow,
@@ -341,6 +341,31 @@ impl LiveBoard {
         Ok(ImageMatch::compared(compared))
     }
 
+    /// As [`Self::identify_async`].
+    ///
+    /// # Errors
+    /// As [`Self::identify_async`].
+    #[cfg(not(target_family = "wasm"))]
+    pub fn identify(&self) -> Result<BoardId, Error> {
+        wait(self.identify_async())
+    }
+
+    /// Read the factory ID of the connected chip. The firmware keeps running.
+    ///
+    /// # Errors
+    /// `board_unidentified` for a chip without a known or programmed ID,
+    /// `unsupported_request` from a daemon that predates this, and failed
+    /// transfers.
+    pub async fn identify_async(&self) -> Result<BoardId, Error> {
+        let request = request::Body::IdentifyBoard(pb::GetBoard {
+            handle: self.handle,
+        });
+        match self.inner.call_async(request).await? {
+            reply::Body::BoardIdentity(id) => id.parse().map_err(|_| Error::malformed()),
+            _ => Err(Error::malformed()),
+        }
+    }
+
     /// As [`Self::verify_async`].
     ///
     /// # Errors
@@ -513,7 +538,8 @@ impl LiveBoard {
     /// A daemon that predates `progress` never reports any.
     ///
     /// # Errors
-    /// As [`Self::control_async`]. A refusal leaves the session open.
+    /// As [`Self::control_async`], and `wrong_board` or `board_unidentified` for
+    /// a plan with [`FlashPlan::board`]. A refusal leaves the session open.
     pub async fn flash_async(
         &self,
         plan: &FlashPlan,
@@ -523,7 +549,7 @@ impl LiveBoard {
     ) -> Result<BoardChange, Error> {
         self.check_plan(plan)?;
         let image = self.stage(plan.data()).await?;
-        let flash = request::Body::FlashBoard(pb::FlashBoard {
+        let flash = pb::FlashBoard {
             handle: self.handle,
             image: image.id(),
             erase: plan
@@ -537,7 +563,12 @@ impl LiveBoard {
             halt: after == AfterFlash::Halt,
             confirmed: true,
             progress: true,
-        });
+            board_id: plan.board().map(|id| id.to_string()),
+        };
+        let flash = match plan.board() {
+            Some(_) => request::Body::FlashIdentified(flash),
+            None => request::Body::FlashBoard(flash),
+        };
         let (sender, mut reports) = mpsc::channel(PROGRESS_QUEUE);
         let mut answer = pin!(self.inner.send(flash, false, Some(sender)));
         let mut tell = |report: pb::FlashProgress| {

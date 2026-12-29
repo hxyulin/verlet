@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal as _, Write};
 use clap::Subcommand;
 use serde_json::{Value as Json, json};
 use verlet_core::probe::board::{
-    Action, AfterFlash, Board, BoardError, BootImpact, Confirmed, CoreState, Endpoint,
+    Action, AfterFlash, Board, BoardError, BoardId, BootImpact, Confirmed, CoreState, Endpoint,
     FLASH_IMPACT, FlashPlan, FlashProgress,
 };
 use verlet_core::probe::live::BoardChange;
@@ -15,6 +15,8 @@ use super::{Cli, CliError};
 
 pub(super) const SESSION_OPTIONS: &str =
     "--session already fixes the board and its probe, so it takes only --elf beside it";
+
+const IMAGE_OPTION: &str = "only flash and verify take --elf";
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Args {
@@ -27,6 +29,8 @@ pub(super) struct Args {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
+    /// Print the factory ID of the connected chip while its firmware runs
+    Id(Format),
     /// Erase the needed sectors, write --elf, verify it and reset
     Flash {
         /// Require the exact SHA-256 of the reviewed ELF file
@@ -38,6 +42,9 @@ pub(super) enum Command {
         /// Leave the core halted at its reset vector instead of running it
         #[arg(long)]
         halt: bool,
+        /// Refuse any board but this one before erasing. See 'verlet board id'
+        #[arg(long, value_name = "ID")]
+        board_id: Option<BoardId>,
         #[command(flatten)]
         confirm: Confirm,
         #[command(flatten)]
@@ -66,7 +73,9 @@ impl Command {
 
     fn json(&self) -> bool {
         match self {
-            Self::Flash { format, .. } | Self::Verify { format, .. } => format.json,
+            Self::Id(format) | Self::Flash { format, .. } | Self::Verify { format, .. } => {
+                format.json
+            }
             Self::Reset(args) | Self::ResetHalt(args) | Self::Run(args) => args.format.json,
         }
     }
@@ -214,6 +223,13 @@ impl Route {
         })
     }
 
+    fn identify(&self, board: &Board) -> Result<BoardId, CliError> {
+        Ok(match self {
+            Self::Free(probe) => board.identify(endpoint(probe.as_ref())?)?,
+            Self::Shared(live, _) => live.identify()?,
+        })
+    }
+
     fn verify(&self, board: &Board, plan: &FlashPlan) -> Result<u64, CliError> {
         Ok(match self {
             Self::Free(probe) => board.verify(endpoint(probe.as_ref())?, plan)?,
@@ -251,9 +267,21 @@ impl Route {
 
     fn add_result(&self, row: &mut Json, change: BoardChange) {
         row["core"] = core_json(change.core);
-        if let Self::Shared(_, id) = self {
-            row["session"] = json!(id.to_string());
+        self.name(row);
+        if let Self::Shared(..) = self {
             row["session_ended"] = json!(change.session_ended);
+        }
+    }
+
+    /// Say which probe or session reached the board.
+    fn name(&self, row: &mut Json) {
+        match self {
+            Self::Free(probe) => {
+                if let Some((selector, _)) = probe.as_ref().and_then(Endpoint::probe) {
+                    row["probe"] = json!(selector.to_string());
+                }
+            }
+            Self::Shared(_, id) => row["session"] = json!(id.to_string()),
         }
     }
 
@@ -335,10 +363,14 @@ fn execute(
             sha256,
             dry_run,
             halt,
+            board_id,
             confirm,
             format,
         } => {
-            let (plan, digest) = plan(sha256)?;
+            let (mut plan, digest) = plan(sha256)?;
+            if let Some(id) = board_id {
+                plan = plan.for_board(*id);
+            }
             if *dry_run {
                 return write_plan(out, &plan, &digest, format.json);
             }
@@ -365,6 +397,9 @@ fn execute(
             if format.json {
                 let mut row = plan_json(&plan, &digest);
                 row["status"] = json!("verified");
+                if plan.board().is_some() {
+                    row["board_check"] = json!("matched");
+                }
                 route.add_result(&mut row, change);
                 writeln!(out, "{row}")?;
             } else {
@@ -391,12 +426,26 @@ fn execute(
             }
             return Ok(());
         }
+        Command::Id(format) => {
+            if image.is_some() {
+                return Err(CliError::Arguments(IMAGE_OPTION));
+            }
+            let id = route.identify(&board)?;
+            if format.json {
+                let mut row = json!({"chip": board.chip(), "board_id": id.to_string()});
+                route.name(&mut row);
+                writeln!(out, "{row}")?;
+            } else {
+                writeln!(out, "{id}")?;
+            }
+            return Ok(());
+        }
         Command::Reset(args) => (args, Action::Reset),
         Command::ResetHalt(args) => (args, Action::ResetAndHalt),
         Command::Run(args) => (args, Action::Run),
     };
     if image.is_some() {
-        return Err(CliError::Arguments("only flash and verify take --elf"));
+        return Err(CliError::Arguments(IMAGE_OPTION));
     }
     route.check()?;
     if !args.confirm.yes {
@@ -452,6 +501,8 @@ fn plan_json(plan: &FlashPlan, digest: &str) -> Json {
         "chip": plan.chip(),
         "sha256": digest,
         "status": "planned",
+        "board_id": plan.board().map(|id| id.to_string()),
+        "board_check": if plan.board().is_some() { "required" } else { "not_requested" },
         "segments": segments,
         "erase": sectors,
         "image_bytes": plan.image_bytes(),
@@ -474,6 +525,10 @@ fn write_plan(
         return Ok(());
     }
     writeln!(out, "{}\n  SHA-256  {digest}", plan.chip())?;
+    match plan.board() {
+        Some(id) => writeln!(out, "  board    {id}")?,
+        None => writeln!(out, "  board    not checked")?,
+    }
     for range in plan.segments() {
         writeln!(
             out,

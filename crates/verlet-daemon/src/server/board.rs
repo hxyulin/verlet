@@ -7,7 +7,7 @@ use super::{Conn, Error, pb, reply};
 use crate::convert::{ACTIONS, IMAGE_PART, action_name};
 use tokio::sync::mpsc;
 use verlet_core::probe::board::{
-    Action, AfterFlash, Board, BoardError, BootImpact, Confirmed, FLASH_IMPACT, FlashPlan,
+    Action, AfterFlash, Board, BoardError, BoardId, BootImpact, Confirmed, FLASH_IMPACT, FlashPlan,
     FlashProgress, Sector,
 };
 use verlet_core::probe::inspection::{Halt, RegisterWidth};
@@ -94,6 +94,11 @@ impl Conn {
                     .collect(),
             });
         Ok(reply::Body::Board(info))
+    }
+
+    pub(super) fn identify_board(&self, handle: u64) -> Result<reply::Body, Error> {
+        let (_, board) = self.board(handle)?;
+        Ok(reply::Body::BoardIdentity(board.identify()?.to_string()))
     }
 
     pub(super) fn board_memory(&self, r: &pb::ReadBoardMemory) -> Result<reply::Body, Error> {
@@ -292,7 +297,11 @@ impl Conn {
         let Some(Resource::Image(parts)) = image else {
             unreachable!("checked under the same lock")
         };
-        let plan = plan(&session, parts)?;
+        let mut plan = plan(&session, parts)?;
+        if let Some(board) = &r.board_id {
+            let board: BoardId = board.parse().map_err(|e| Error::invalid(&format!("{e}")))?;
+            plan = plan.for_board(board);
+        }
         // The user accepted these sectors. Another build may plan differently.
         let reviewed = |(planned, seen): (&Sector, &pb::FlashSector)| {
             planned.address == seen.address && planned.size == seen.size

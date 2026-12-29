@@ -7,7 +7,8 @@ use probe_rs::config::Target;
 
 use super::cortex::{self, C_DEBUGEN, C_HALT, DCRDR, DCRSR, DHCSR, KEY, S_HALT, S_REGRDY};
 use super::{
-    Action, Board, BoardError, CoreState, FlashPhase, FlashPlan, FlashProgress, Link, Programmed,
+    Action, Board, BoardError, BoardId, CoreState, FlashPhase, FlashPlan, FlashProgress, Link,
+    Programmed,
 };
 use crate::probe::{
     Memory, MemoryDevice,
@@ -209,6 +210,10 @@ impl State {
                     }
             }
             0xe000_ed00 => 0x411f_c271, // Cortex-M7
+            // Factory ID of an STM32H72x, "VERLET MOCK" in ASCII.
+            0x1ff1_e800 => 0x5645_524c,
+            0x1ff1_e804 => 0x4554_204d,
+            0x1ff1_e808 => 0x4f43_4b00,
             _ => {
                 if let Some(offset) = address.checked_sub(FLASH)
                     && let Some(bytes) = self.flash.get(offset as usize..)
@@ -274,6 +279,12 @@ impl State {
 }
 
 impl Link for State {
+    fn identify(&mut self, chip: &str) -> Result<BoardId, BoardError> {
+        let mut words = [0; 3];
+        self.fill(BoardId::address(chip)?, &mut words);
+        BoardId::read(words)
+    }
+
     fn program(
         &mut self,
         plan: &FlashPlan,

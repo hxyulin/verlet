@@ -86,6 +86,10 @@ message Request {
     // As RamEdit, for an open private session. Separate from
     // add_probe_signals, so that an older daemon cannot add plain reads.
     AddProbeSignals add_ram_edits = 60;
+    GetBoard identify_board = 61;
+    // As flash_board, for the board in board_id only. Separate, so that an
+    // older daemon cannot ignore the ID.
+    FlashBoard flash_identified = 62;
   }
 }
 
@@ -405,6 +409,8 @@ message Reply {
     CoreCapture core_capture = 54;
     BoardChange board_change = 55;
     FlashPlan flash_plan = 56;
+    // The chip's factory ID, as FlashBoard.board_id.
+    string board_identity = 57;
   }
 }
 
@@ -539,6 +545,8 @@ message FlashBoard {
   bool confirmed = 5;
   // Send FlashProgress before the reply.
   bool progress = 6;
+  // Refuse any other board before the first erase. 24 hexadecimal digits.
+  optional string board_id = 7;
 }
 
 message FlashSector {

@@ -58,6 +58,18 @@ fn processes_inspect_and_control_one_lasting_board() {
     let flashed = run(&["board", "flash", "--yes"]);
     assert_eq!(flashed["status"], "verified");
     assert_eq!(flashed["mock"], true);
+    assert_eq!(flashed["board_check"], "not_requested");
+    let board = run(&["board", "id"]);
+    assert_eq!(board["session"], id.trim());
+    let named = ["--board-id", board["board_id"].as_str().unwrap()];
+    let flashed = run(&[&["board", "flash", "--yes"], &named[..]].concat());
+    assert_eq!(flashed["board_check"], "matched");
+    assert_eq!(flashed["board_id"], board["board_id"]);
+    let other = ["--board-id", "000000010000000200000003"];
+    refuse(
+        &[&["board", "flash", "--yes"], &other[..]].concat(),
+        "wrong_board",
+    );
     let verified = run(&["board", "verify"]);
     assert_eq!(verified["bytes"], flashed["image_bytes"]);
     assert_eq!(service.sessions().len(), 1);

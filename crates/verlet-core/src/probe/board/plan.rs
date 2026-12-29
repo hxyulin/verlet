@@ -74,6 +74,7 @@ impl FlashPlan {
         };
         let mut plan = Self {
             chip: chip.name.clone(),
+            board: None,
             data,
             sectors,
             boot,

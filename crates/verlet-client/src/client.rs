@@ -216,6 +216,7 @@ impl Inner {
                 | request::Body::StopRecording(_)
                 | request::Body::ControlBoard(_)
                 | request::Body::FlashBoard(_)
+                | request::Body::FlashIdentified(_)
         );
         let request = self.request(body);
         if request.encoded_len() > MAX_REQUEST {

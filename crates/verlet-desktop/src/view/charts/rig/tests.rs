@@ -183,6 +183,7 @@ fn native_controls_for_the_model_view() {
             && pose.at.is_some_and(|t| t > 400_000)
     });
     ui.click(Find::key("freeze"));
+    crate::tests::frame(&mut ui, "model", [1180, 780]);
     let dark = ui.picture(1.).pixels;
     assert_ne!(dark, empty);
 

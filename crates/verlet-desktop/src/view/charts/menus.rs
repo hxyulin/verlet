@@ -169,7 +169,13 @@ impl Board<'_> {
 
                                 let allowed =
                                     self.lesson().is_none_or(|l| l.allows(l.control(id.raw())));
+                                let target_row = rxui::ElementRef::new();
+                                if guided && allowed && target.is_ok() {
+                                    let first = target_row.clone();
+                                    ui.on_mount(move |_, cx| cx.focus(&first));
+                                }
                                 row_button(ui, 48.)
+                                    .reference(&target_row)
                                     .fill_width()
                                     .inert(!allowed)
                                     .tooltip(self.detail(id))

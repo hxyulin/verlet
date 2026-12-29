@@ -78,6 +78,7 @@ mod tests {
         ui.click(Find::key("trigger-trace"));
         assert!(ui.read(|d| d.tabs[0].work.charts.menu.is_none()));
 
+        crate::tests::frame(&mut ui, "trigger", [1180, 780]);
         // A blank level stays in the form with its reason.
         ui.click(Find::key("arm-trigger"));
         assert!(!ui.find_all(Find::key("trigger-error")).is_empty());
@@ -129,12 +130,11 @@ mod tests {
 }
 
 impl Board<'_> {
-    pub(super) fn trigger_strip(self, ui: &mut Ui<'_, Desk>) {
+    pub(super) fn trigger_strip(self, ui: &mut Ui<'_, Desk>, status: Option<&Status>) {
         let Self::Live(w) = self else {
             return;
         };
         let scope = &w.trigger;
-        let status = scope.status();
         if scope.draft.is_none()
             && status.is_none()
             && scope.capture.is_none()

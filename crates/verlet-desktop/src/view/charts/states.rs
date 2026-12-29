@@ -230,9 +230,17 @@ impl Desk {
             .filter(|raw| signals.contains(raw))
             .unwrap_or(first);
         let pointer = ui.keep("state-hover", chart::Pointer::default);
+        let groups = [ClockSource::Target, ClockSource::Host]
+            .into_iter()
+            .filter(|clock| signals.iter().any(|&raw| b.state_clock(raw) == *clock))
+            .count();
+        let height = groups as f32 * (26. + chart::LINE)
+            + signals.len() as f32 * (ROW + 4.)
+            + if total > signals.len() { ROW } else { 0. };
         ui.scroll()
             .key("state-rows")
             .min_height(96.)
+            .max_height(height.max(96.))
             .fill()
             .show(|ui| {
                 ui.column().fill_width().padding_x(12.).show(|ui| {
@@ -462,7 +470,7 @@ impl Board<'_> {
             ui.part(move |app, ui| {
                 p.get();
                 if app.board().is_some() {
-                    let b = app.chart_board();
+                    let b = app.display_board();
                     let selected = b.selected_time(clock);
                     b.state_value(ui, raw, selected, &data);
                 }
@@ -690,134 +698,142 @@ impl Board<'_> {
     fn state_detail(self, ui: &mut Ui<'_, Desk>, raw: usize, changes: &ScrollHandle) {
         let timeline = self.timeline(raw);
         let clock = self.state_clock(raw);
-        ui.column().fill().min_height(140.).show(|ui| {
-            line(ui).fill_width().padding_x(12.).show(|ui| {
-                heading(ui, self.label(SignalId::Raw(raw)).to_owned()).max_width(150.);
-                if let Some(c) = timeline.cadence {
-                    small(ui, format!("Interval {}", duration(c.median)))
-                        .key("state-interval")
-                        .tooltip(format!(
-                            "Median of adjacent samples. Shortest {}",
-                            duration(c.shortest)
-                        ));
-                    if c.longest > c.shortest {
-                        quiet(ui, format!("Longest {}", duration(c.longest)))
-                            .key("longest-interval")
-                            .on_click(move |app, cx| {
-                                app.pin(raw, clock, c.longest_at, true);
-                                cx.notify();
-                            });
+        ui.column()
+            .fill()
+            .min_height(140.)
+            .border_top(1.)
+            .border_color(C::DIVIDER)
+            .show(|ui| {
+                line(ui).fill_width().padding_x(12.).show(|ui| {
+                    heading(ui, self.label(SignalId::Raw(raw)).to_owned()).max_width(150.);
+                    if let Some(c) = timeline.cadence {
+                        small(ui, format!("Interval {}", duration(c.median)))
+                            .key("state-interval")
+                            .tooltip(format!(
+                                "Median of adjacent samples. Shortest {}",
+                                duration(c.shortest)
+                            ));
+                        if c.longest > c.shortest {
+                            quiet(ui, format!("Longest {}", duration(c.longest)))
+                                .key("longest-interval")
+                                .on_click(move |app, cx| {
+                                    app.pin(raw, clock, c.longest_at, true);
+                                    cx.notify();
+                                });
+                        }
                     }
-                }
-                if timeline.gaps > 0 {
-                    small(
-                        ui,
-                        format!(
-                            "{} missing in {} {}",
-                            timeline.missing,
-                            timeline.gaps,
-                            if timeline.gaps == 1 { "gap" } else { "gaps" }
-                        ),
-                    )
-                    .key("state-gaps")
-                    .color(C::WARNING);
-                }
-                ui.spacer();
-                if let Some(note) = &self.charts().states.note {
-                    small(ui, note.clone());
-                }
-                for (icon, key, name, forward) in [
-                    (
-                        Icon::CHEVRON_LEFT,
-                        "previous-change",
-                        "Previous change",
-                        false,
-                    ),
-                    (Icon::CHEVRON_RIGHT, "next-change", "Next change", true),
-                ] {
-                    ui.icon_button(icon, name)
-                        .key(key)
-                        .tooltip(name)
-                        .on_click(move |app, cx| {
-                            app.step_change(raw, forward, cx);
-                            cx.notify();
-                        });
-                }
-            });
-            line(ui).fill_width().height(ROW).padding_x(12.).show(|ui| {
-                for label in ["Change", "Last before", "First after"] {
-                    small(ui, label).width(150.);
-                }
-                small(ui, "Held for");
-            });
-            let pinned = self.pinned(clock);
-            let count = timeline.marks().len();
-            if count == 0 {
-                small(ui, "No changes or gaps").padding(12.);
-            }
-            let start = (changes.offset()[1] as usize / ROW as usize)
-                .saturating_sub(2)
-                .min(count);
-            let end = (start + 6 + (changes.area_size()[1] / ROW) as usize).min(count);
-            ui.scroll().scroll_handle(changes).fill().show(|ui| {
-                ui.column().fill_width().show(|ui| {
-                    ui.row().height(ROW * start as f32);
-                    for i in start..end {
-                        let mark = count - 1 - i;
-                        let span = timeline.marks().nth(mark).expect("listed change");
-                        let at = span.at;
-                        let [before, after] = timeline.bounds(mark);
-                        let (title, tone, held) = match &span.kind {
-                            Kind::Gap { count, reason } => {
-                                (format!("Gap ×{count}"), C::WARNING, reason.clone())
-                            }
-                            Kind::Change { from, to } => (
-                                format!(
-                                    "{} → {}",
-                                    state_text(self.descriptor(SignalId::Raw(raw)), *from),
-                                    state_text(self.descriptor(SignalId::Raw(raw)), *to)
-                                ),
-                                C::TEXT,
-                                match timeline.dwell(mark) {
-                                    Some((least, Some(most))) if least == most => duration(least),
-                                    Some((least, Some(most))) => {
-                                        format!("{} to {}", duration(least), duration(most))
-                                    }
-                                    Some((least, None)) => format!("at least {}", duration(least)),
-                                    None => String::new(),
-                                },
+                    if timeline.gaps > 0 {
+                        small(
+                            ui,
+                            format!(
+                                "{} missing in {} {}",
+                                timeline.missing,
+                                timeline.gaps,
+                                if timeline.gaps == 1 { "gap" } else { "gaps" }
                             ),
-                            Kind::Held(_) => unreachable!("only changes and gaps are marked"),
-                        };
-
-                        let item = style::row_button(ui, ROW)
-                            .key(format!("mark-{at}"))
-                            .fill_width()
-                            .padding_x(12.)
-                            .on_click(move |app, cx| {
-                                app.pin(raw, clock, at, true);
-                                if app.media.selected.is_some() {
-                                    app.show_pinned(raw, cx);
-                                }
-                                cx.notify();
-                            });
-                        let item = if pinned == Some(at) {
-                            item.background(C::ROW_SELECTED_INACTIVE)
-                        } else {
-                            item
-                        };
-                        item.show(|ui| {
-                            line(ui).fill_width().show(|ui| {
-                                mono(ui, title).width(150.).color(tone);
-                                mono(ui, instant(before)).width(150.);
-                                mono(ui, instant(after)).width(150.);
-                                mono(ui, held).fill_width().color(C::TEXT_MUTED);
-                            })
-                        });
+                        )
+                        .key("state-gaps")
+                        .color(C::WARNING);
                     }
-                    ui.row().height(ROW * (count - end) as f32);
+                    ui.spacer();
+                    if let Some(note) = &self.charts().states.note {
+                        small(ui, note.clone());
+                    }
+                    for (icon, key, name, forward) in [
+                        (
+                            Icon::CHEVRON_LEFT,
+                            "previous-change",
+                            "Previous change",
+                            false,
+                        ),
+                        (Icon::CHEVRON_RIGHT, "next-change", "Next change", true),
+                    ] {
+                        ui.icon_button(icon, name).key(key).tooltip(name).on_click(
+                            move |app, cx| {
+                                app.step_change(raw, forward, cx);
+                                cx.notify();
+                            },
+                        );
+                    }
+                });
+                line(ui).fill_width().height(ROW).padding_x(12.).show(|ui| {
+                    for label in ["Change", "Last before", "First after"] {
+                        small(ui, label).width(150.);
+                    }
+                    small(ui, "Held for");
+                });
+                let pinned = self.pinned(clock);
+                let count = timeline.marks().len();
+                if count == 0 {
+                    small(ui, "No changes or gaps").padding(12.);
+                }
+                let start = (changes.offset()[1] as usize / ROW as usize)
+                    .saturating_sub(2)
+                    .min(count);
+                let end = (start + 6 + (changes.area_size()[1] / ROW) as usize).min(count);
+                ui.scroll().scroll_handle(changes).fill().show(|ui| {
+                    ui.column().fill_width().show(|ui| {
+                        ui.row().height(ROW * start as f32);
+                        for i in start..end {
+                            let mark = count - 1 - i;
+                            let span = timeline.marks().nth(mark).expect("listed change");
+                            let at = span.at;
+                            let [before, after] = timeline.bounds(mark);
+                            let (title, tone, held) = match &span.kind {
+                                Kind::Gap { count, reason } => {
+                                    (format!("Gap ×{count}"), C::WARNING, reason.clone())
+                                }
+                                Kind::Change { from, to } => (
+                                    format!(
+                                        "{} → {}",
+                                        state_text(self.descriptor(SignalId::Raw(raw)), *from),
+                                        state_text(self.descriptor(SignalId::Raw(raw)), *to)
+                                    ),
+                                    C::TEXT,
+                                    match timeline.dwell(mark) {
+                                        Some((least, Some(most))) if least == most => {
+                                            duration(least)
+                                        }
+                                        Some((least, Some(most))) => {
+                                            format!("{} to {}", duration(least), duration(most))
+                                        }
+                                        Some((least, None)) => {
+                                            format!("at least {}", duration(least))
+                                        }
+                                        None => String::new(),
+                                    },
+                                ),
+                                Kind::Held(_) => unreachable!("only changes and gaps are marked"),
+                            };
+
+                            let item = style::row_button(ui, ROW)
+                                .key(format!("mark-{at}"))
+                                .fill_width()
+                                .padding_x(12.)
+                                .on_click(move |app, cx| {
+                                    app.pin(raw, clock, at, true);
+                                    if app.media.selected.is_some() {
+                                        app.show_pinned(raw, cx);
+                                    }
+                                    cx.notify();
+                                });
+                            let item = if pinned == Some(at) {
+                                item.background(C::ROW_SELECTED_INACTIVE)
+                            } else {
+                                item
+                            };
+                            item.show(|ui| {
+                                line(ui).fill_width().show(|ui| {
+                                    mono(ui, title).width(150.).color(tone);
+                                    mono(ui, instant(before)).width(150.);
+                                    mono(ui, instant(after)).width(150.);
+                                    mono(ui, held).fill_width().color(C::TEXT_MUTED);
+                                })
+                            });
+                        }
+                        ui.row().height(ROW * (count - end) as f32);
+                    });
                 });
             });
-        });
     }
 }

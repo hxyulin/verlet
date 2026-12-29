@@ -55,6 +55,7 @@ struct Viewport {
 impl verlet_ui::drag::Host for Desk {
     fn trace_drag(&mut self) -> Option<&mut verlet_ui::drag::TraceDrag> {
         self.board()?;
+        self.chart_progress();
         Some(&mut self.charts().trace_drag)
     }
     fn trace_charts(&mut self) -> &[Chart] {
@@ -67,8 +68,7 @@ impl verlet_ui::drag::Host for Desk {
         }
     }
     fn drop_trace(&mut self, edit: Edit) {
-        self.guide_progress
-            .set(self.guide_progress.get().wrapping_add(1));
+        self.chart_progress();
         if self.media.selected.is_none()
             && let Edit::Place(ref source, to) = edit
             && let SignalId::Raw(index) = source.id
@@ -101,6 +101,18 @@ impl verlet_ui::layout::view::Host for Desk {
     }
 }
 impl Desk {
+    // The guided workspace is a child Desk. Its parent listens for chart
+    // interaction, including drags that end without placing a trace.
+    fn chart_progress(&self) {
+        if self.media.selected.is_none()
+            && self
+                .tabs
+                .get(self.current)
+                .is_some_and(|tab| tab.work.lesson.is_some())
+        {
+            self.guide_progress.update(|n| *n = n.wrapping_add(1));
+        }
+    }
     fn turn_page(&mut self, page: Page) {
         let charts = self.charts();
         charts.page = page;
@@ -314,14 +326,13 @@ impl Board<'_> {
 fn on(act: impl Fn(&mut Charts) + 'static) -> impl Fn(&mut Desk, &mut Cx<'_, Desk>) {
     move |app, cx| {
         act(app.charts());
+        app.chart_progress();
         cx.notify();
     }
 }
 fn edit(edit: Edit) -> impl Fn(&mut Desk, &mut Cx<'_, Desk>) {
     move |app, cx| {
-        if app.guiding() {
-            app.guide_progress.update(|n| *n = n.wrapping_add(1));
-        }
+        app.chart_progress();
         app.edit_chart(edit.clone());
         cx.notify();
     }
@@ -496,7 +507,7 @@ impl<'a> Board<'a> {
             } else {
                 detail.push_str(" · Hidden");
             }
-            entries.push((t, name, shown, color, detail, note));
+            entries.push((signal, color, detail, note));
         }
         let hover =
             pointer.derive(move |p| p.filter(|(domain, _)| *domain == clock).map(|(_, x)| x));
@@ -556,225 +567,249 @@ impl<'a> Board<'a> {
         }
         let legend_view = current.clone();
         let header = Box::new(move |ui: &mut Ui<'_, Desk>| {
-            chart::header(
-                ui,
-                |ui| {
-                    rows::title(ui, id, c.name())
-                        .font_size(17.)
-                        .min_width(40.)
-                        .max_width(148.);
-                    for note in notes {
-                        small(ui, note).max_width(80.);
-                    }
-                    if tag {
-                        clock_tag(ui, clock);
-                    }
-                    chart::legend(ui, |ui| {
-                        for t in &c.traces {
-                            let signal = t.signal;
-                            if let Some((driver, reason)) = self.charts().missing(signal) {
-                                let name = if t.label.is_empty() {
-                                    self.charts().derived_name(signal).unwrap_or(driver)
-                                } else {
-                                    &t.label
-                                };
-                                quiet(ui, format!("{name} · Rebind"))
-                                    .key(format!("rebind-{}-{signal}", id.0))
-                                    .tooltip(format!("{driver} unavailable · {reason}"))
-                                    .color(C::WARNING)
-                                    .on_click(|app, cx| {
-                                        app.review_workspace(cx);
-                                        cx.notify();
-                                    });
-                            }
+            ui.part(move |app, ui| {
+                if app.board().is_none() {
+                    return;
+                }
+                let board = app.chart_board();
+                let Some(c) = board.shown().find(|c| c.id == id) else {
+                    return;
+                };
+                chart::header(
+                    ui,
+                    |ui| {
+                        rows::title(ui, id, c.name())
+                            .font_size(17.)
+                            .min_width(40.)
+                            .max_width(148.);
+                        for note in &notes {
+                            small(ui, note.clone()).max_width(80.);
                         }
-                        for (t, name, shown, color, detail, note) in entries {
-                            let signal = t.signal;
-                            line(ui)
-                                .inert(self.lesson().is_some())
-                                .gap(2.)
-                                .height(24.)
-                                .show(|ui| {
-                                    style::swatch(
-                                        ui,
-                                        22.,
-                                        if shown { color } else { C::TEXT_MUTED },
-                                    )
-                                    .key(format!("swatch-{}-{signal}", id.0))
-                                    .accessibility_label(format!(
-                                        "{} {name}",
-                                        if shown { "Hide" } else { "Show" }
-                                    ))
-                                    .on_click(edit(Edit::Toggle(id, signal)));
-                                    let button = verlet_ui::drag::legend(
-                                        style::name_button(ui, name.to_owned())
-                                            .key(format!("trace-{}-{signal}", id.0))
-                                            .max_width(196.)
-                                            .color(if shown { C::TEXT } else { C::TEXT_DISABLED })
-                                            .tooltip(detail),
-                                        c,
-                                        t,
-                                        name,
-                                    );
-                                    if let Some(selection) = &self.charts().selection
-                                        && shown
-                                    {
-                                        let focus = Focus {
-                                            chart: id,
-                                            signal,
-                                            clock,
-                                            isolated: view.isolated,
-                                        };
-                                        button
-                                            .color(if selection.focus == focus {
-                                                color
-                                            } else {
-                                                C::TEXT
-                                            })
-                                            .on_click(move |app, cx| {
-                                                let board = app.charts();
-                                                if let Some(s) = &mut board.selection
-                                                    && s.focus.clock == clock
-                                                    && s.focus.isolated == view.isolated
-                                                    && s.stats(signal).is_some()
-                                                {
-                                                    s.select(focus);
-                                                } else {
-                                                    app.start_measure(Some((id, signal)), None);
-                                                }
-                                                cx.notify();
-                                            });
+                        if tag {
+                            clock_tag(ui, clock);
+                        }
+                        chart::legend(ui, |ui| {
+                            for t in &c.traces {
+                                let signal = t.signal;
+                                if let Some((driver, reason)) = board.charts().missing(signal) {
+                                    let name = if t.label.is_empty() {
+                                        board.charts().derived_name(signal).unwrap_or(driver)
                                     } else {
-                                        let menu = Menu::Trace(
-                                            id,
-                                            signal,
-                                            verlet_ui::layout::trace::Page::Actions,
+                                        &t.label
+                                    };
+                                    quiet(ui, format!("{name} · Rebind"))
+                                        .key(format!("rebind-{}-{signal}", id.0))
+                                        .tooltip(format!("{driver} unavailable · {reason}"))
+                                        .color(C::WARNING)
+                                        .on_click(|app, cx| {
+                                            app.review_workspace(cx);
+                                            cx.notify();
+                                        });
+                                }
+                            }
+                            for (signal, color, detail, note) in entries.iter().cloned() {
+                                let Some(t) = c.traces.iter().find(|t| t.signal == signal) else {
+                                    continue;
+                                };
+                                let name = board.trace_label(t);
+                                let shown = c.visible(t);
+                                line(ui)
+                                    .inert(board.lesson().is_some())
+                                    .gap(2.)
+                                    .height(24.)
+                                    .show(|ui| {
+                                        style::swatch(
+                                            ui,
+                                            22.,
+                                            if shown { color } else { C::TEXT_MUTED },
+                                        )
+                                        .key(format!("swatch-{}-{signal}", id.0))
+                                        .accessibility_label(format!(
+                                            "{} {name}",
+                                            if shown { "Hide" } else { "Show" }
+                                        ))
+                                        .on_click(edit(Edit::Toggle(id, signal)));
+                                        let button = verlet_ui::drag::legend(
+                                            style::name_button(ui, name.to_owned())
+                                                .key(format!("trace-{}-{signal}", id.0))
+                                                .max_width(196.)
+                                                .color(if shown {
+                                                    C::TEXT
+                                                } else {
+                                                    C::TEXT_DISABLED
+                                                })
+                                                .tooltip(detail),
+                                            c,
+                                            t,
+                                            name,
                                         );
-                                        button.on_click(on(move |b| b.open_menu(menu)));
-                                        self.popup(ui, menu);
-                                    }
-                                    if let Some(data) = note {
-                                        let view = legend_view.clone();
-                                        let h = hover.clone();
-                                        ui.part(move |app, ui| {
-                                            if app.board().is_none() {
-                                                return;
-                                            }
-                                            let b = app.chart_board();
-                                            let v = view.get();
-                                            let x = h.get();
-                                            let inspected =
-                                                x.map(|x| v.window.at(x)).or_else(|| {
-                                                    pinned.filter(|&us| v.window.contains(us))
+                                        if let Some(selection) = &board.charts().selection
+                                            && shown
+                                        {
+                                            let focus = Focus {
+                                                chart: id,
+                                                signal,
+                                                clock,
+                                                isolated: view.isolated,
+                                            };
+                                            button
+                                                .color(if selection.focus == focus {
+                                                    color
+                                                } else {
+                                                    C::TEXT
+                                                })
+                                                .on_click(move |app, cx| {
+                                                    let board = app.charts();
+                                                    if let Some(s) = &mut board.selection
+                                                        && s.focus.clock == clock
+                                                        && s.focus.isolated == view.isolated
+                                                        && s.stats(signal).is_some()
+                                                    {
+                                                        s.select(focus);
+                                                    } else {
+                                                        app.start_measure(Some((id, signal)), None);
+                                                    }
+                                                    cx.notify();
                                                 });
-                                            data.with(|data| {
-                                                if let Board::Live(w) = b
-                                                    && let Some(row) = w.row(b.driver(signal))
-                                                    && !row.running()
-                                                {
-                                                    small(ui, super::status(row)).color(
-                                                        if row.failure.is_some() {
-                                                            C::DANGER
-                                                        } else {
-                                                            C::TEXT_MUTED
-                                                        },
-                                                    );
+                                        } else {
+                                            let menu = Menu::Trace(
+                                                id,
+                                                signal,
+                                                verlet_ui::layout::trace::Page::Actions,
+                                            );
+                                            button.on_click(on(move |b| b.open_menu(menu)));
+                                            board.popup(ui, menu);
+                                        }
+                                        if let Some(data) = note {
+                                            let view = legend_view.clone();
+                                            let h = hover.clone();
+                                            ui.part(move |app, ui| {
+                                                if app.board().is_none() {
                                                     return;
                                                 }
-                                                match b.readout(data, v, inspected) {
-                                                    Some(Event::Sample(s)) => {
-                                                        if inspected.is_some()
-                                                            && (!floating || x.is_none())
+                                                let b = app.chart_board();
+                                                let v = view.get();
+                                                let x = h.get();
+                                                let inspected =
+                                                    x.map(|x| v.window.at(x)).or_else(|| {
+                                                        pinned.filter(|&us| v.window.contains(us))
+                                                    });
+                                                data.with(|data| {
+                                                    if let Board::Live(w) = b
+                                                        && let Some(row) = w.row(b.driver(signal))
+                                                        && !row.running()
+                                                    {
+                                                        small(ui, super::status(row)).color(
+                                                            if row.failure.is_some() {
+                                                                C::DANGER
+                                                            } else {
+                                                                C::TEXT_MUTED
+                                                            },
+                                                        );
+                                                        return;
+                                                    }
+                                                    match b.readout(data, v, inspected) {
+                                                        Some(Event::Sample(s)) => {
+                                                            if inspected.is_some()
+                                                                && (!floating || x.is_none())
+                                                            {
+                                                                mono(
+                                                                    ui,
+                                                                    chart::value(
+                                                                        s.value,
+                                                                        b.descriptor(signal),
+                                                                    ),
+                                                                )
+                                                                .color(color)
+                                                                .max_width(140.);
+                                                            }
+                                                        }
+                                                        Some(Event::Gap {
+                                                            count, reason, ..
+                                                        }) => {
+                                                            small(ui, format!("Gap ×{count}"))
+                                                                .color(C::WARNING)
+                                                                .tooltip(reason.to_string());
+                                                        }
+                                                        Some(Event::WarmingUp { .. }) => {
+                                                            small(ui, "Warming up");
+                                                        }
+                                                        Some(Event::Invalid { reason, .. }) => {
+                                                            small(ui, "Invalid")
+                                                                .color(C::WARNING)
+                                                                .tooltip(reason.to_string());
+                                                        }
+                                                        None if data.waiting().is_some() => {
+                                                            small(ui, "Waiting");
+                                                        }
+                                                        None if matches!(
+                                                            signal,
+                                                            SignalId::Derived(_)
+                                                        ) && b
+                                                            .charts()
+                                                            .calculated(signal)
+                                                            .is_none() =>
                                                         {
-                                                            mono(
-                                                                ui,
-                                                                chart::value(
-                                                                    s.value,
-                                                                    b.descriptor(signal),
-                                                                ),
-                                                            )
-                                                            .color(color)
-                                                            .max_width(140.);
+                                                            small(ui, "Calculating…");
+                                                        }
+                                                        None => {
+                                                            small(ui, "—");
                                                         }
                                                     }
-                                                    Some(Event::Gap { count, reason, .. }) => {
-                                                        small(ui, format!("Gap ×{count}"))
-                                                            .color(C::WARNING)
-                                                            .tooltip(reason.to_string());
-                                                    }
-                                                    Some(Event::WarmingUp { .. }) => {
-                                                        small(ui, "Warming up");
-                                                    }
-                                                    Some(Event::Invalid { reason, .. }) => {
-                                                        small(ui, "Invalid")
-                                                            .color(C::WARNING)
-                                                            .tooltip(reason.to_string());
-                                                    }
-                                                    None if data.waiting().is_some() => {
-                                                        small(ui, "Waiting");
-                                                    }
-                                                    None if matches!(
-                                                        signal,
-                                                        SignalId::Derived(_)
-                                                    ) && b
-                                                        .charts()
-                                                        .calculated(signal)
-                                                        .is_none() =>
-                                                    {
-                                                        small(ui, "Calculating…");
-                                                    }
-                                                    None => {
-                                                        small(ui, "—");
-                                                    }
-                                                }
-                                                let incomplete = b.charts().incomplete(signal);
-                                                if incomplete > 0 {
-                                                    small(ui, format!("{incomplete} incomplete"))
+                                                    let incomplete = b.charts().incomplete(signal);
+                                                    if incomplete > 0 {
+                                                        small(
+                                                            ui,
+                                                            format!("{incomplete} incomplete"),
+                                                        )
                                                         .color(C::WARNING);
-                                                }
+                                                    }
+                                                });
                                             });
-                                        });
-                                    }
-                                    if dual {
-                                        small(ui, if t.side == Side::Left { "L" } else { "R" })
-                                            .margin_x(3.);
-                                    }
-                                });
+                                        }
+                                        if dual {
+                                            small(ui, if t.side == Side::Left { "L" } else { "R" })
+                                                .margin_x(3.);
+                                        }
+                                    });
+                            }
+                        });
+                    },
+                    |ui| {
+                        if board.charts().maximized() == Some(id) {
+                            quiet(ui, "Restore")
+                                .key("restore-chart")
+                                .on_click(edit(Edit::Maximize(id)));
                         }
-                    });
-                },
-                |ui| {
-                    if self.charts().maximized() == Some(id) {
-                        quiet(ui, "Restore")
-                            .key("restore-chart")
-                            .on_click(edit(Edit::Maximize(id)));
-                    }
-                    let add = ui
-                        .row()
-                        .inert(self.lesson().is_some_and(|l| !l.allows(Control::AddTrace)));
-                    let add = if let Some(l) = self.lesson() {
-                        add.reference(&l.anchors.add)
-                    } else {
-                        add
-                    };
-                    add.show(|ui| {
-                        let button = quiet(ui, "+ Trace")
-                            .accessibility_label(format!("Add trace to {}", c.name()))
-                            .padding_x(4.)
-                            .key(format!("add-trace-{}", id.0))
-                            .on_click(on(move |b| b.open_menu(Menu::Add(Some(id)))));
-                        if let Some(l) = self.lesson() {
-                            button.reference(&l.add);
-                        }
-                        self.popup(ui, Menu::Add(Some(id)));
-                    });
-                    ui.icon_button(Icon::ELLIPSIS, format!("Chart actions for {}", c.name()))
-                        .inert(self.lesson().is_some())
-                        .key(format!("menu-{}", id.0))
-                        .on_click(on(move |b| b.open_menu(Menu::Chart(id))));
-                    self.popup(ui, Menu::Chart(id));
-                },
-            );
+                        let add = ui
+                            .row()
+                            .inert(board.lesson().is_some_and(|l| !l.allows(Control::AddTrace)));
+                        let add = if let Some(l) = board.lesson() {
+                            add.reference(&l.anchors.add)
+                        } else {
+                            add
+                        };
+                        add.show(|ui| {
+                            let button = quiet(ui, "+ Trace")
+                                .accessibility_label(format!("Add trace to {}", c.name()))
+                                .padding_x(4.)
+                                .key(format!("add-trace-{}", id.0))
+                                .on_click(on(move |b| b.open_menu(Menu::Add(Some(id)))));
+                            if let Some(l) = board.lesson() {
+                                button.reference(&l.add);
+                            }
+                            board.popup(ui, Menu::Add(Some(id)));
+                        });
+                        ui.icon_button(Icon::ELLIPSIS, format!("Chart actions for {}", c.name()))
+                            .inert(board.lesson().is_some())
+                            .key(format!("menu-{}", id.0))
+                            .on_click(on(move |b| b.open_menu(Menu::Chart(id))));
+                        board.popup(ui, Menu::Chart(id));
+                    },
+                );
+            })
+            .fill_width()
+            .height(42.);
         });
         let description = format!(
             "{}. {} ms, {clock} clock.{}",
@@ -847,163 +882,177 @@ impl<'a> Board<'a> {
                 })
                 .height(0.);
             }
-            chart::live_body(
-                ui,
-                id.0,
-                plot,
-                [active(Side::Left), active(Side::Right)],
-                !right,
-                readout,
-                |graph| {
-                    let isolated = view.isolated;
-                    let motion = current.clone();
-                    let zoom = current.clone();
-                    let press = current.clone();
-                    let moving = pointer.clone();
-                    let graph = graph
-                        .key(format!("chart-{}", id.0))
-                        .accessibility_role(rxui::Role::Image)
-                        .accessibility_label(format!("{} over time", c.name()))
-                        .accessibility_description(description);
-                    if self.lesson().is_some() {
+            let title = format!("{} over time", c.name());
+            let axes = [active(Side::Left), active(Side::Right)];
+            let anchor = self.lesson().map(|l| l.anchors.chart.clone());
+            let viewport = current.clone();
+            ui.part(move |_, ui| {
+                let current = viewport.clone();
+                let pointer = pointer.clone();
+                chart::live_body(
+                    ui,
+                    id.0,
+                    plot.clone(),
+                    axes,
+                    !right,
+                    chart::Hover {
+                        x: readout.x.clone(),
+                        panel: readout.panel.clone(),
+                    },
+                    |graph| {
+                        let isolated = view.isolated;
+                        let motion = current.clone();
+                        let zoom = current.clone();
+                        let press = current.clone();
+                        let moving = pointer.clone();
+                        let graph = graph
+                            .key(format!("chart-{}", id.0))
+                            .accessibility_role(rxui::Role::Image)
+                            .accessibility_label(title.clone())
+                            .accessibility_description(description.clone());
+                        if let Some(anchor) = &anchor {
+                            graph.reference(anchor).focusable(false);
+                            return;
+                        }
                         graph
-                            .reference(&self.lesson().unwrap().anchors.chart)
-                            .focusable(false);
-                        return;
-                    }
-                    graph
-                        .on_key(move |app, e, cx| {
-                            if let Some(s) = &mut app.charts().selection
-                                && s.focus.clock == clock
-                                && s.focus.isolated == isolated
-                            {
-                                match e.key {
-                                    Key::Left | Key::Right => {
-                                        s.step(e.key == Key::Right);
-                                        app.charts().pinned = None;
-                                        cx.prevent_default();
-                                        cx.notify();
-                                        return;
+                            .on_key(move |app, e, cx| {
+                                if let Some(s) = &mut app.charts().selection
+                                    && s.focus.clock == clock
+                                    && s.focus.isolated == isolated
+                                {
+                                    match e.key {
+                                        Key::Left | Key::Right => {
+                                            s.step(e.key == Key::Right);
+                                            app.charts().pinned = None;
+                                            cx.prevent_default();
+                                            cx.notify();
+                                            return;
+                                        }
+                                        Key::Escape => {
+                                            app.charts().selection = None;
+                                            cx.prevent_default();
+                                            cx.notify();
+                                            return;
+                                        }
+                                        _ => {}
                                     }
-                                    Key::Escape => {
-                                        app.charts().selection = None;
-                                        cx.prevent_default();
-                                        cx.notify();
-                                        return;
+                                }
+                                if e.key == Key::Char(' ') && !e.is_repeat {
+                                    if app.media.selected.is_some() {
+                                        app.playback().toggle(Instant::now());
+                                    } else {
+                                        app.toggle_freeze();
                                     }
-                                    _ => {}
+                                    cx.prevent_default();
+                                    cx.notify();
                                 }
-                            }
-                            if e.key == Key::Char(' ') && !e.is_repeat {
-                                if app.media.selected.is_some() {
-                                    app.playback().toggle(Instant::now());
-                                } else {
-                                    app.toggle_freeze();
-                                }
-                                cx.prevent_default();
-                                cx.notify();
-                            }
-                        })
-                        .on_pointer_move(move |app, e, cx| {
-                            let view = motion.get();
-                            let end = view.end;
-                            if let Some(s) = &mut app.charts().selection
-                                && s.focus.clock == clock
-                                && s.focus.isolated == isolated
-                            {
-                                if e.drag.is_some() {
+                            })
+                            .on_pointer_move(move |app, e, cx| {
+                                let view = motion.get();
+                                let end = view.end;
+                                if let Some(s) = &mut app.charts().selection
+                                    && s.focus.clock == clock
+                                    && s.focus.isolated == isolated
+                                    && e.drag.is_some()
+                                {
                                     s.drag_to(view.window.at(chart::fraction(e, cx)));
                                     cx.notify();
                                 }
-                            }
-                            let x = chart::fraction(e, cx);
-                            app.charts().cursor = Some((clock, x, isolated));
-                            moving.set(Some((clock, x)));
-                            if app.media.selected.is_none() {
-                                let w = &mut app.active().work;
-                                if let Some(origin) = w.dragging
-                                    && let Some(delta) = e.drag
-                                    && delta[0].abs() > 2.
-                                {
-                                    w.freeze();
-                                    let shift = (delta[0]
-                                        / cx.element_rect().unwrap_or_default()[2].max(1.)
-                                        * w.span as f32)
-                                        as i64;
-                                    w.pan(clock, end, origin.saturating_add_signed(shift));
-                                    cx.notify();
+                                let x = chart::fraction(e, cx);
+                                app.charts().cursor = Some((clock, x, isolated));
+                                moving.set(Some((clock, x)));
+                                if app.media.selected.is_none() {
+                                    let w = &mut app.active().work;
+                                    if let Some(origin) = w.dragging
+                                        && let Some(delta) = e.drag
+                                        && delta[0].abs() > 2.
+                                    {
+                                        w.freeze();
+                                        let shift = (delta[0]
+                                            / cx.element_rect().unwrap_or_default()[2].max(1.)
+                                            * w.span as f32)
+                                            as i64;
+                                        w.pan(clock, end, origin.saturating_add_signed(shift));
+                                        cx.notify();
+                                    }
                                 }
-                            }
-                        })
-                        .on_hover(move |app, e, _| {
-                            if !e {
-                                app.charts().cursor = None;
-                                pointer.set(None);
-                            }
-                        })
-                        .on_wheel(move |app, e, cx| {
-                            let end = zoom.get().end;
-                            if e.delta[1] == 0. {
-                                return;
-                            }
-                            let factor = (f64::from(e.delta[1]) * 0.005).exp();
-                            if app.media.selected.is_some() {
-                                let p = app.playback();
-                                p.charts.invalidate();
-                                p.span = (p.span as f64 * factor).clamp(10_000., 9_999_000.) as u64;
-                            } else {
-                                let app_hover = app
-                                    .charts()
-                                    .cursor
-                                    .filter(|(domain, _, iso)| *domain == clock && *iso == isolated)
-                                    .map_or(0.5, |(_, x, _)| x);
-                                let w = &mut app.active().work;
-                                let span = (w.span as f64 * factor)
-                                    .clamp(100_000., WINDOW_US as f64)
-                                    as u64;
-                                w.zoom(clock, end, app_hover, span);
-                            }
-                            cx.prevent_default();
-                            cx.notify();
-                        })
-                        .on_pointer_down(move |app, e, cx| {
-                            let view = press.get();
-                            if e.button != Some(PointerButton::Primary) {
-                                return;
-                            }
-                            cx.capture_pointer();
-                            cx.notify();
+                            })
+                            .on_hover(move |app, e, _| {
+                                if !e {
+                                    app.charts().cursor = None;
+                                    pointer.set(None);
+                                }
+                            })
+                            .on_wheel(move |app, e, cx| {
+                                let end = zoom.get().end;
+                                if e.delta[1] == 0. {
+                                    return;
+                                }
+                                let factor = (f64::from(e.delta[1]) * 0.005).exp();
+                                if app.media.selected.is_some() {
+                                    let p = app.playback();
+                                    p.charts.invalidate();
+                                    p.span =
+                                        (p.span as f64 * factor).clamp(10_000., 9_999_000.) as u64;
+                                } else {
+                                    let app_hover = app
+                                        .charts()
+                                        .cursor
+                                        .filter(|(domain, _, iso)| {
+                                            *domain == clock && *iso == isolated
+                                        })
+                                        .map_or(0.5, |(_, x, _)| x);
+                                    let w = &mut app.active().work;
+                                    let span = (w.span as f64 * factor)
+                                        .clamp(100_000., WINDOW_US as f64)
+                                        as u64;
+                                    w.zoom(clock, end, app_hover, span);
+                                }
+                                cx.prevent_default();
+                                cx.notify();
+                            })
+                            .on_pointer_down(move |app, e, cx| {
+                                let view = press.get();
+                                if e.button != Some(PointerButton::Primary) {
+                                    return;
+                                }
+                                cx.capture_pointer();
+                                cx.notify();
 
-                            let us = view.window.at(chart::fraction(e, cx));
-                            let selection =
-                                app.charts().selection.as_mut().filter(|s| {
+                                let us = view.window.at(chart::fraction(e, cx));
+                                let selection = app.charts().selection.as_mut().filter(|s| {
                                     s.focus.clock == clock && s.focus.isolated == isolated
                                 });
-                            if e.modifiers.shift {
-                                if let Some((chart, signal)) = primary {
-                                    let signal = selection
-                                        .filter(|s| s.focus.chart == chart)
-                                        .map_or(signal, |s| s.focus.signal);
-                                    app.start_measure(Some((chart, signal)), Some(us));
+                                if e.modifiers.shift {
+                                    if let Some((chart, signal)) = primary {
+                                        let signal = selection
+                                            .filter(|s| s.focus.chart == chart)
+                                            .map_or(signal, |s| s.focus.signal);
+                                        app.start_measure(Some((chart, signal)), Some(us));
+                                    }
+                                } else if let Some(s) = selection {
+                                    let tolerance = (view.window.span as f64 * 8.
+                                        / f64::from(
+                                            cx.element_rect().unwrap_or_default()[2].max(1.),
+                                        ))
+                                        as u64;
+                                    s.press(us, tolerance);
+                                    app.charts().pinned = None;
+                                } else if app.media.selected.is_none() {
+                                    let w = &mut app.active().work;
+                                    w.dragging = Some(w.offset(clock));
+                                    w.charts.cursor =
+                                        Some((clock, chart::fraction(e, cx), isolated));
                                 }
-                            } else if let Some(s) = selection {
-                                let tolerance = (view.window.span as f64 * 8.
-                                    / f64::from(cx.element_rect().unwrap_or_default()[2].max(1.)))
-                                    as u64;
-                                s.press(us, tolerance);
-                                app.charts().pinned = None;
-                            } else if app.media.selected.is_none() {
-                                let w = &mut app.active().work;
-                                w.dragging = Some(w.offset(clock));
-                                w.charts.cursor = Some((clock, chart::fraction(e, cx), isolated));
-                            }
-                        })
-                        .on_pointer_up(|app, _, cx| {
-                            app.end_drag();
-                            cx.notify();
-                        });
-                },
-            );
+                            })
+                            .on_pointer_up(|app, _, cx| {
+                                app.end_drag();
+                                cx.notify();
+                            });
+                    },
+                );
+            })
+            .fill();
 
             if axis {
                 let ticks = bounds.clone();

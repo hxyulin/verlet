@@ -12,6 +12,14 @@ use verlet_inspect::{Outcome, ParameterField};
 use verlet_ui::style::{compact_button, count};
 use verlet_ui::style::{heading, line, mono, panel, quiet, row_button, small, toggle};
 
+const NO_BUILD: &str = "This attachment has no running build ID. Write each parameter by itself.";
+
+const RESTORE: &str = "Put the previous values back in the draft without writing them.";
+
+const DIRECT: &str = "Direct RAM. Bypasses firmware validation.";
+
+const FROZEN: &str = "Charts are frozen. Values here stay live.";
+
 /// Characters that fit the Active column of a record in the narrowest pane.
 const ACTIVE: usize = 12;
 /// Characters of the large value of a scalar.
@@ -125,7 +133,9 @@ impl Tab {
 
     fn tuning(&self, ui: &mut Ui<'_, Desk>, height: f32) {
         let state = &self.parameters;
+        state.revision.get();
         if state.sets.show {
+            state.sets.revision.get();
             ui.column()
                 .height(height.max(SETS))
                 .fill_width()
@@ -162,89 +172,143 @@ impl Tab {
         } else {
             height
         };
-        panel(ui).key("tuning").height(height).background(C::SURFACE).show(|ui| {
-            line(ui).fill_width().gap(4.).padding(8.).show(|ui| {
-                let search = ui.keep(("tuning-search", id), || Value::new(state.search.clone()));
-                search.set(state.search.clone());
-                ui.text_input(&search)
-                    .fill_width()
-                    .key("tuning-search")
-                    .placeholder("Find parameter")
-                    .accessibility_label("Find parameter")
-                    .reference(&state.filter_focus)
-                    .on_propose(move |app, text, cx| {
-                        search.set(text.clone());
-                        app.active().parameters.search = text;
-                        cx.notify();
-                    });
-                ui.icon_button(Icon::REFRESH_CW, "Read values")
-                    .width(26.)
-                    .height(26.)
-                    .key("tuning-read")
-                    .disabled(empty || !self.connected || state.reading())
-                    .tooltip("Read the listed values from the target")
-                    .on_click(move |app, cx| {
-                        app.read_parameters(&shown, cx);
-                        cx.notify();
-                    });
-                quiet(ui, "Sets…")
-                    .key("parameter-sets")
-                    .padding_x(6.)
-                    .accessibility_label("Parameter sets")
-                    .disabled(state.rows.is_empty())
-                    .on_click(|app, cx| {
-                        app.active().parameters.sets.show = true;
-                        cx.notify();
-                    });
-            });
-            if empty {
-                small(ui, if state.rows.is_empty() { "This target declares no parameters." } else { "No matches" }).padding(12.);
-            }
-            let rows = ui.keep(("tuning-list", id), ListValue::new);
-            sync_rows(&rows,
-                entries.into_iter().map(|e| match e {
-                    Item::Group(name) => (None, name),
-                    Item::Row(i, name) => (Some(i), name.to_owned()),
-                }).collect(),
-                |(i, name)| (*i, name.clone()),
-            );
-            ui.list(&rows, ROW, |row| {
-                row.part(move |d, item, ui| {
-                    let Some(tab) = d.tabs.get(d.current).filter(|t| t.work.charts.document.view_id == id) else {
-                        return;
-                    };
-                    if let Some(index) = item.0 {
-                        if !tab.parameters.rows[index].known() {
-                            d.readings.get();
-                        }
-                        tab.tuning_row(ui, index, &item.1);
-                    } else {
-                        line(ui).fill_width().height(ROW).padding_x(10.).show(|ui| {
-                            heading(ui, item.1.clone()).font_size(12.).color(C::TEXT_MUTED).ellipsis(Ellipsis::End);
-                            ui.spacer().height(1.).background(C::DIVIDER);
+        panel(ui)
+            .key("tuning")
+            .height(height)
+            .background(C::SURFACE)
+            .show(|ui| {
+                line(ui).fill_width().gap(4.).padding(8.).show(|ui| {
+                    let search =
+                        ui.keep(("tuning-search", id), || Value::new(state.search.clone()));
+                    search.set(state.search.clone());
+                    ui.text_input(&search)
+                        .fill_width()
+                        .key("tuning-search")
+                        .placeholder("Find parameter")
+                        .accessibility_label("Find parameter")
+                        .reference(&state.filter_focus)
+                        .on_propose(move |app, text, _| {
+                            search.set(text.clone());
+                            app.active().parameters.search = text;
+                            app.active().parameters.changed();
                         });
-                    }
+                    ui.icon_button(Icon::REFRESH_CW, "Read values")
+                        .width(26.)
+                        .height(26.)
+                        .key("tuning-read")
+                        .disabled(empty || !self.connected || state.reading())
+                        .tooltip("Read the listed values from the target")
+                        .on_click(move |app, cx| {
+                            app.read_parameters(&shown, cx);
+                            cx.notify();
+                        });
+                    quiet(ui, "Sets…")
+                        .key("parameter-sets")
+                        .padding_x(6.)
+                        .accessibility_label("Parameter sets")
+                        .disabled(state.rows.is_empty())
+                        .on_click(|app, _| {
+                            app.active().parameters.sets.show = true;
+                            app.active().parameters.changed();
+                        });
                 });
-            })
-            .scroll_handle(&state.scroll)
-            .fill();
-            if let Some(index) = opened {
-                self.parameter_editor(ui, index, height * 0.65);
-            }
-            let drafts = state.drafts().count();
-            let moved = self.moved();
-            if drafts > 1 || moved > 0 {
-                ui.divider();
-                ui.wrap().fill_width().min_height(38.).gap(4.).padding_y(5.).padding_left(TEXT).padding_right(8.).show(|ui| {
+                if empty {
+                    small(
+                        ui,
+                        if state.rows.is_empty() {
+                            "This target declares no parameters."
+                        } else {
+                            "No matches"
+                        },
+                    )
+                    .padding(12.);
+                }
+                let rows = ui.keep(("tuning-list", id), ListValue::new);
+                sync_rows(
+                    &rows,
+                    entries
+                        .into_iter()
+                        .map(|e| match e {
+                            Item::Group(name) => (None, name),
+                            Item::Row(i, name) => (Some(i), name.to_owned()),
+                        })
+                        .collect(),
+                    |(i, name)| (*i, name.clone()),
+                );
+                let scroll = self.panel_scroll(ui, "tuning-scroll", &state.scroll, |t, h| {
+                    t.parameters.scroll = h
+                });
+                ui.list(&rows, ROW, |row| {
+                    row.part(move |d, item, ui| {
+                        let Some(tab) = d
+                            .tabs
+                            .get(d.current)
+                            .filter(|t| t.work.charts.document.view_id == id)
+                        else {
+                            return;
+                        };
+                        if let Some(index) = item.0 {
+                            tab.parameters.revision.get();
+                            if !tab.parameters.rows[index].known() {
+                                d.readings.get();
+                            }
+                            tab.tuning_row(ui, index, &item.1);
+                        } else {
+                            line(ui).fill_width().height(ROW).padding_x(10.).show(|ui| {
+                                heading(ui, item.1.clone())
+                                    .font_size(12.)
+                                    .color(C::TEXT_MUTED)
+                                    .ellipsis(Ellipsis::End);
+                                ui.spacer().height(1.).background(C::DIVIDER);
+                            });
+                        }
+                    });
+                })
+                .scroll_handle(&scroll)
+                .fill();
+                ui.part(move |d, ui| {
+                    if let Some(tab) = d
+                        .tabs
+                        .get(d.current)
+                        .filter(|t| t.work.charts.document.view_id == id)
+                    {
+                        tab.tuning_footer(ui, height);
+                    }
+                })
+                .fill_width();
+            });
+    }
+
+    fn tuning_footer(&self, ui: &mut Ui<'_, Desk>, height: f32) {
+        let state = &self.parameters;
+        let drafts = state.drafts().count();
+        if let Some(index) = state.opened() {
+            self.parameter_editor(ui, index, height * 0.65);
+        }
+
+        let moved = self.moved();
+        if drafts > 1 || moved > 0 {
+            ui.divider();
+            ui.wrap()
+                .fill_width()
+                .min_height(38.)
+                .gap(4.)
+                .padding_y(5.)
+                .padding_left(TEXT)
+                .padding_right(8.)
+                .show(|ui| {
                     if drafts > 1 {
-                        let legacy = self.work.session.target().connection.device == verlet_core::Device::Probe && self.work.session.firmware_identity().is_none();
+                        let legacy = self.work.session.target().connection.device
+                            == verlet_core::Device::Probe
+                            && self.work.session.firmware_identity().is_none();
                         small(ui, count(drafts as u64, "draft")).color(C::WARNING);
                         ui.spacer();
                         line(ui).gap(4.).show(|ui| {
-                            quiet(ui, "Discard all").key("discard-drafts").on_click(|app, cx| {
-                                app.discard_drafts();
-                                cx.notify();
-                            });
+                            quiet(ui, "Discard all")
+                                .key("discard-drafts")
+                                .on_click(|app, _| {
+                                    app.discard_drafts();
+                                });
                             let review = compact_button(ui, format!("Review {drafts}…"))
                                 .key("review-drafts")
                                 .disabled(!self.connected || state.sets.busy() || legacy)
@@ -253,7 +317,7 @@ impl Tab {
                                     cx.notify();
                                 });
                             if legacy {
-                                review.tooltip("This attachment has no running build ID. Write each parameter by itself.");
+                                review.tooltip(NO_BUILD);
                             }
                         });
                     } else {
@@ -269,8 +333,7 @@ impl Tab {
                             });
                     }
                 });
-            }
-        });
+        }
     }
     /// The last read, or else the latest sample of a running watch.
     fn tuning_value(&self, r: &Parameter) -> Option<String> {
@@ -408,17 +471,32 @@ impl Tab {
             .background(C::RAISED)
             .on_focus(move |app, focused, _| {
                 if !focused
-                    && let Some(tab) = app.tabs.iter_mut().find(|t| t.work.charts.document.view_id == view)
+                    && let Some(tab) = app
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.work.charts.document.view_id == view)
                     && tab.parameters.draft_focus == place
                     && let Some(row) = tab.parameters.rows.get_mut(index)
                 {
                     row.awaiting = None;
                 }
             })
+            .on_key_capture(|app, e, _| {
+                // Tab can move to a child of this group without blurring the group.
+                if e.key == Key::Tab {
+                    let panel = &mut app.active().parameters;
+                    if let Some(i) = panel.opened() {
+                        panel.rows[i].awaiting = None;
+                    }
+                }
+            })
             .on_key(|app, e, cx| {
                 if e.key == Key::Escape {
                     let tab = app.active();
-                    tab.parameters.rows.iter_mut().for_each(|r| r.awaiting = None);
+                    tab.parameters
+                        .rows
+                        .iter_mut()
+                        .for_each(|r| r.awaiting = None);
                     if tab.work.charts.document.dock.visible(Panel::Browser) {
                         cx.focus(&tab.tree_focus);
                     } else {
@@ -430,136 +508,184 @@ impl Tab {
             })
             .show(|ui| {
                 ui.divider();
-                ui.scroll().key(format!("param-body-{index}")).fill_width().max_height(height - 40.).padding(12.).gap(8.).show(|ui| {
-                    line(ui).fill_width().gap(2.).show(|ui| {
-                        ui.wrap().gap(6.).fill_width().show(|ui| {
-                            heading(ui, breakable(&info.id)).key("tuning-title").accessibility_label(info.id.clone()).font_size(13.).shrink_width();
-                            if let [only] = info.fields.as_slice()
-                                && scalar
-                            {
-                                small(ui, only.unit.as_ref().unwrap_or(&only.ty).clone());
+                ui.scroll()
+                    .key(format!("param-body-{index}"))
+                    .fill_width()
+                    .max_height(height - 40.)
+                    .padding(12.)
+                    .gap(8.)
+                    .show(|ui| {
+                        line(ui).fill_width().gap(2.).show(|ui| {
+                            ui.wrap().gap(6.).fill_width().show(|ui| {
+                                heading(ui, breakable(&info.id))
+                                    .key("tuning-title")
+                                    .accessibility_label(info.id.clone())
+                                    .font_size(13.)
+                                    .shrink_width();
+                                if let [only] = info.fields.as_slice()
+                                    && scalar
+                                {
+                                    small(ui, only.unit.as_ref().unwrap_or(&only.ty).clone());
+                                }
+                            });
+                            ui.icon_button(Icon::X, "Close parameter editor")
+                                .key("param-close")
+                                .width(24.)
+                                .height(24.)
+                                .accessibility_description("Keeps any unsent draft.")
+                                .on_click(|app, cx| {
+                                    let panel = &mut app.active().parameters;
+                                    panel.open(None);
+                                    cx.focus(&panel.filter_focus);
+                                    panel.changed();
+                                });
+                        });
+                        if let Some(reason) = &info.read_only {
+                            small(ui, format!("Read only. {reason}"));
+                        }
+                        if editable && info.write_binding.as_deref() == Some("debug-ram") {
+                            small(ui, DIRECT).color(C::WARNING);
+                        }
+                        if self.work.frozen {
+                            small(ui, FROZEN).color(C::FOCUS);
+                        }
+                        if r.draft.is_empty() && !info.fields.is_empty() {
+                            small(
+                                ui,
+                                if r.busy() {
+                                    "Reading…"
+                                } else if self.connected {
+                                    "No value read yet"
+                                } else {
+                                    "Reconnect to read this value."
+                                },
+                            )
+                            .key(format!("param-draft-{index}"))
+                            .accessibility_label(format!("Reading {}", info.id));
+                        } else if !r.draft.is_empty() {
+                            self.parameter_fields(ui, index, scalar, editable, blocked);
+                        }
+                        for (i, field) in info.fields.iter().take(r.draft.len()).enumerate() {
+                            let name = field.field.as_deref().unwrap_or("The value");
+                            if r.changed(i) {
+                                small(ui, format!("{name} changed on the target."))
+                                    .color(C::WARNING);
+                            }
+                            if r.overlapping(i) {
+                                line(ui).gap(2.).show(|ui| {
+                                    for (keep, title) in
+                                        [(true, "Keep draft"), (false, "Use active")]
+                                    {
+                                        quiet(ui, title)
+                                            .padding_x(6.)
+                                            .disabled(blocked)
+                                            .key(format!("param-resolve-{i}-{keep}"))
+                                            .on_click(move |app, _| {
+                                                app.active().parameters.rows[index]
+                                                    .resolve(i, keep);
+                                                app.active().parameters.rows[index].draft_changed();
+                                            });
+                                    }
+                                });
+                            }
+                        }
+                        line(ui).fill_width().gap(4.).show(|ui| {
+                            ui.column()
+                                .key("param-result")
+                                .gap(3.)
+                                .accessibility_live(rxui::Live::Polite)
+                                .fill_width()
+                                .show(|ui| self.result(ui, r, editable));
+                            if scalar {
+                                ui.part(move |d, ui| {
+                                    if let Some(tab) = d.tabs.get(d.current)
+                                        && tab.work.charts.document.view_id == view
+                                        && tab.parameters.opened() == Some(index)
+                                    {
+                                        tab.plot_link(ui, index);
+                                    }
+                                });
                             }
                         });
-                        ui.icon_button(Icon::X, "Close parameter editor")
-                            .key("param-close")
+                    });
+                line(ui)
+                    .key("param-actions")
+                    .fill_width()
+                    .padding_x(12.)
+                    .padding_bottom(8.)
+                    .gap(4.)
+                    .show(|ui| {
+                        ui.icon_button(Icon::REFRESH_CW, "Read again")
                             .width(24.)
                             .height(24.)
-                            .accessibility_description("Keeps any unsent draft.")
-                            .on_click(|app, cx| {
-                                let panel = &mut app.active().parameters;
-                                panel.open(None);
-                                cx.focus(&panel.filter_focus);
+                            .key("param-refresh")
+                            .disabled(blocked || info.fields.is_empty())
+                            .tooltip("Read this parameter again")
+                            .on_click(move |app, cx| {
+                                app.read_parameter(index, cx);
+                                cx.focus(&app.active().parameters.focus);
                                 cx.notify();
                             });
-                    });
-                    if let Some(reason) = &info.read_only {
-                        small(ui, format!("Read only. {reason}"));
-                    }
-                    if editable && info.write_binding.as_deref() == Some("debug-ram") {
-                        small(ui, "Direct RAM. Bypasses firmware validation.").color(C::WARNING);
-                    }
-                    if self.work.frozen {
-                        small(ui, "Charts are frozen. Values here stay live.").color(C::FOCUS);
-                    }
-                    if r.draft.is_empty() && !info.fields.is_empty() {
-                        small(
-                            ui,
-                            if r.busy() {
-                                "Reading…"
-                            } else if self.connected {
-                                "No value read yet"
-                            } else {
-                                "Reconnect to read this value."
-                            },
-                        )
-                        .key(format!("param-draft-{index}"))
-                        .accessibility_label(format!("Reading {}", info.id));
-                    } else if !r.draft.is_empty() {
-                        self.parameter_fields(ui,index,scalar,editable,blocked);
-                    }
-                    for i in 0..r.draft.len() {
-                        let name = info.fields[i].field.as_deref().unwrap_or("The value");
-                        if r.changed(i) {
-                            small(ui, format!("{name} changed on the target.")).color(C::WARNING);
+                        if !editable {
+                            return;
                         }
-                        if r.overlapping(i) {
-                            line(ui).gap(2.).show(|ui| {
-                                for (keep, title) in [(true, "Keep draft"), (false, "Use active")] {
-                                    quiet(ui, title).padding_x(6.).disabled(blocked).key(format!("param-resolve-{i}-{keep}")).on_click(move |app, cx| {
-                                        app.active().parameters.rows[index].resolve(i, keep);
+                        let stale = r.needs_refresh(&self.work.session);
+                        if r.edits() > 0 || r.kept() {
+                            quiet(ui, "Discard")
+                                .padding_x(4.)
+                                .key("param-discard")
+                                .disabled(r.busy())
+                                .on_click(move |app, cx| {
+                                    let panel = &mut app.active().parameters;
+                                    panel.rows[index].discard();
+                                    cx.focus(&panel.focus);
+                                    app.active().parameters.rows[index].draft_changed();
+                                });
+                        } else if r.can_restore() {
+                            let hint = match r.previous(0).filter(|_| scalar) {
+                                Some(old) => {
+                                    format!("Put {old} back in the draft without writing it.")
+                                }
+                                None => RESTORE.into(),
+                            };
+                            quiet(ui, "Restore")
+                                .padding_x(4.)
+                                .key("param-restore")
+                                .disabled(blocked || stale)
+                                .tooltip(hint)
+                                .on_click(move |app, _| {
+                                    app.active().parameters.rows[index].restore();
+                                    app.active().parameters.rows[index].draft_changed();
+                                });
+                        }
+                        if r.conflict() {
+                            compact_button(ui, "Use new baseline")
+                                .fill_width()
+                                .padding_x(4.)
+                                .key("param-rebase")
+                                .disabled(blocked || (0..r.draft.len()).any(|i| r.overlapping(i)))
+                                .on_click(move |app, _| {
+                                    app.active().parameters.rows[index].rebase();
+                                    app.active().parameters.rows[index].draft_changed();
+                                });
+                        } else {
+                            compact_button(ui, "Write to target")
+                                .fill_width()
+                                .padding_x(4.)
+                                .key("param-apply")
+                                .primary()
+                                .disabled(blocked || stale || !r.can_apply())
+                                .on_click(move |app, cx| {
+                                    if app.selected_view_id() == Some(view)
+                                        && app.active().parameters.opened() == Some(index)
+                                    {
+                                        app.apply_parameter(index, cx);
+                                        cx.focus(&app.active().parameters.focus);
                                         cx.notify();
-                                    });
-                                }
-                            });
-                        }
-                    }
-                    ui.wrap().fill_width().gap(4.).show(|ui| {
-                        ui.column().key("param-result").gap(3.).accessibility_live(rxui::Live::Polite).shrink_width().show(|ui| self.result(ui, r, editable));
-                        if scalar {
-                            ui.spacer();
-                            self.plot_link(ui, index);
+                                    }
+                                });
                         }
                     });
-                });
-                line(ui).key("param-actions").fill_width().padding_x(12.).padding_bottom(10.).gap(4.).show(|ui| {
-                    ui.icon_button(Icon::REFRESH_CW, "Read again")
-                        .width(24.)
-                        .height(24.)
-                        .key("param-refresh")
-                        .disabled(blocked || info.fields.is_empty())
-                        .tooltip("Read this parameter again")
-                        .on_click(move |app, cx| {
-                            app.read_parameter(index, cx);
-                            cx.focus(&app.active().parameters.focus);
-                            cx.notify();
-                        });
-                    if !editable {
-                        return;
-                    }
-                    let stale = r.needs_refresh(&self.work.session);
-                    if r.edits() > 0 || r.kept() {
-                        quiet(ui, "Discard").padding_x(4.).key("param-discard").disabled(r.busy()).on_click(move |app, cx| {
-                            let panel = &mut app.active().parameters;
-                            panel.rows[index].discard();
-                            cx.focus(&panel.focus);
-                            cx.notify();
-                        });
-                    } else if r.can_restore() {
-                        let hint = match r.previous(0).filter(|_| scalar) {
-                            Some(old) => format!("Put {old} back in the draft without writing it."),
-                            None => "Put the previous values back in the draft without writing them.".into(),
-                        };
-                        quiet(ui, "Restore").padding_x(4.).key("param-restore").disabled(blocked || stale).tooltip(hint).on_click(move |app, cx| {
-                            app.active().parameters.rows[index].restore();
-                            cx.notify();
-                        });
-                    }
-                    if r.conflict() {
-                        compact_button(ui, "Use new baseline")
-                            .fill_width()
-                            .padding_x(4.)
-                            .key("param-rebase")
-                            .disabled(blocked || (0..r.draft.len()).any(|i| r.overlapping(i)))
-                            .on_click(move |app, cx| {
-                                app.active().parameters.rows[index].rebase();
-                                cx.notify();
-                            });
-                    } else {
-                        compact_button(ui, "Write to target")
-                            .fill_width()
-                            .padding_x(4.)
-                            .key("param-apply")
-                            .primary()
-                            .disabled(blocked || stale || !r.can_apply())
-                            .on_click(move |app, cx| {
-                                if app.selected_view_id() == Some(view) && app.active().parameters.opened() == Some(index) {
-                                    app.apply_parameter(index, cx);
-                                    cx.focus(&app.active().parameters.focus);
-                                    cx.notify();
-                                }
-                            });
-                    }
-                });
             });
     }
     fn parameter_fields(
@@ -587,10 +713,9 @@ impl Tab {
                 small(ui, "Draft").font_size(11.).fill_width();
             }
         });
-        for i in 0..r.draft.len() {
+        for (i, f) in info.fields.iter().take(r.draft.len()).enumerate() {
             ui.column().fill_width().gap(3.).show(|ui| {
                 if !scalar {
-                    let f = &info.fields[i];
                     let name = f.field.as_deref().unwrap_or("Value");
                     let mut detail = f.unit.clone().unwrap_or_else(|| f.ty.clone());
                     if let Some(allowed) = allowed(f) {
@@ -712,11 +837,11 @@ impl Tab {
                                 .disabled(blocked)
                                 .accessibility_label(format!("{} {name} draft {value}", info.id))
                                 .accessibility_description(detail.clone())
-                                .on_click(move |app, cx| {
+                                .on_click(move |app, _| {
                                     let row = &mut app.active().parameters.rows[index];
                                     row.draft[i].clone_from(&value);
                                     row.error = None;
-                                    cx.notify();
+                                    app.active().parameters.rows[index].draft_changed();
                                 });
                             if i == 0 && n == 0 {
                                 button.reference(&self.parameters.draft_focus);
@@ -737,7 +862,7 @@ impl Tab {
                     .disabled(blocked)
                     .accessibility_label(format!("{} {name} draft", info.id))
                     .accessibility_description(detail)
-                    .on_propose(move |app, value, cx| {
+                    .on_propose(move |app, value, _| {
                         if app.selected_view_id() != Some(view) {
                             return;
                         }
@@ -748,7 +873,7 @@ impl Tab {
                         text.set(value.clone());
                         row.draft[i] = value;
                         row.error = None;
-                        cx.notify();
+                        app.active().parameters.rows[index].draft_changed();
                     })
                     .on_key_capture(move |app, e, cx| {
                         let steps = match e.key {
@@ -767,7 +892,7 @@ impl Tab {
                         {
                             row.draft[i] = text;
                             row.error = None;
-                            cx.notify();
+                            app.active().parameters.rows[index].draft_changed();
                         }
                         cx.prevent_default();
                         cx.stop_propagation();
@@ -825,7 +950,10 @@ impl Tab {
     fn result(&self, ui: &mut Ui<'_, Desk>, r: &Parameter, editable: bool) {
         let last = r.last();
         if let Some(error) = &r.error {
-            small(ui, error.clone()).color(C::DANGER).selectable();
+            small(ui, error.clone())
+                .wrap()
+                .color(C::DANGER)
+                .selectable();
             return;
         }
         if let Some(a) = last.filter(|a| a.outcome == Outcome::Pending) {
@@ -847,7 +975,7 @@ impl Tab {
             } else {
                 "Draft not written"
             };
-            small(ui, text).color(C::WARNING);
+            small(ui, text).wrap().color(C::WARNING);
         }
         if let Some(a) = last.filter(|a| r.edits() == 0 || a.outcome != Outcome::Verified) {
             let (text, color) = outcome(a);
@@ -857,12 +985,12 @@ impl Tab {
                 }
                 _ => text.to_owned(),
             };
-            small(ui, text).color(color);
+            small(ui, text).wrap().color(color);
             if matches!(a.outcome, Outcome::Applied | Outcome::Unknown) {
                 small(ui, format!("Requested {}", a.proposed));
             }
             if let Some(reason) = &a.message {
-                small(ui, reason.clone()).selectable();
+                small(ui, reason.clone()).wrap().selectable();
             }
         }
         if editable && self.connected && r.known() && r.needs_refresh(&self.work.session) {
@@ -923,8 +1051,6 @@ impl Desk {
             .accessibility_label("Compare runs")
             .width(900f32.min(w - 32.))
             .max_height(h - 32.)
-            .padding(12.)
-            .gap(10.)
             .show(|ui| self.page_experiment(ui));
     }
 }

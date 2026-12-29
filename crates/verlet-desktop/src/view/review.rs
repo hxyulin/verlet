@@ -393,6 +393,6 @@ mod tests {
         }
         assert!(ui.read(|d| d.tabs[0].work.rows[0].options.rate_hz == 50
             && d.tabs[0].work.trigger.status().is_some()));
-        assert!(ui.warnings().is_empty());
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 }

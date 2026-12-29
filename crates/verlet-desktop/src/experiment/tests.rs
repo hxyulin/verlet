@@ -1139,12 +1139,14 @@ fn native_controls_compare_two_trials_of_a_replayed_recording() {
     frame(&mut ui, "experiment-compared", size);
 
     ui.click(Find::key("experiment-details"));
+    ui.scroll(Find::key("experiment-details"), [0., 2000.]);
     assert!(ui.has(Find::key("note-0")));
     assert!(ui.has(Find::key("set-1")));
     let modal = ui.find(Find::key("experiment")).rect;
     assert!(modal[3] <= size[1] as f32, "{modal:?}");
     frame(&mut ui, "experiment-details", size);
 
+    ui.scroll(Find::key("note-0"), [0., -2000.]);
     // An ordinary command step asks for its settings.
     ui.click(Find::key("adjust-steps"));
     ui.click(Find::key("method-edge"));

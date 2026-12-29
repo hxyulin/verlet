@@ -18,6 +18,10 @@ pub use verlet_inspect::sets::{Document, Entry, Field, MAX_ROWS};
 
 #[derive(Default)]
 pub struct Sets {
+    /// Changes confined to the panel or its current review.
+    pub revision: rxui::Value<u64>,
+    /// Snapshot of the worker counter at the last wake.
+    pub written: usize,
     pub show: bool,
     pub selecting: bool,
     pub selected: BTreeSet<String>,
@@ -43,6 +47,10 @@ pub struct Sets {
 }
 
 impl Sets {
+    pub fn changed(&self) {
+        self.revision.update(|n| *n = n.wrapping_add(1));
+    }
+
     pub fn busy(&self) -> bool {
         self.task.is_some() || self.dialog.is_some()
     }

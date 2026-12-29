@@ -228,7 +228,6 @@ fn native_drafts_go_through_one_checked_review() {
     for size in [WIDE, NARROW] {
         ui.resize(size.map(|n| n as f32));
         ui.settle();
-        ui.settle();
         click(&mut ui, "review-drafts");
         assert!(ui.read(|d| d.control_dialog_open()));
         assert_eq!(label(&mut ui, "set-apply"), "Write 2 changes to target");
@@ -274,7 +273,6 @@ fn native_session_bar_names_each_state_and_keeps_a_lost_draft() {
     });
     for size in [WIDE, NARROW] {
         ui.resize(size.map(|n| n as f32));
-        ui.settle();
         ui.settle();
         assert_eq!(label(&mut ui, "session-state"), "Link lost");
         assert!(ui.find(Find::key("param-apply")).is_disabled);
@@ -415,7 +413,6 @@ fn native_replay_lists_the_writes_that_the_recording_holds() {
     });
     for size in [WIDE, NARROW] {
         ui.resize(size.map(|n| n as f32));
-        ui.settle();
         ui.settle();
         assert_eq!(label(&mut ui, "session-state"), "Replay");
         super::panel(&mut ui, Panel::Tuning);
@@ -874,7 +871,6 @@ fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
     for size in [[760, 560], [820, 560], NARROW, WIDE] {
         ui.resize(size.map(|n| n as f32));
         ui.settle();
-        ui.settle();
         frame(&mut ui, "toolbar", size);
         for key in [
             "page-charts",
@@ -946,7 +942,6 @@ fn native_short_or_narrow_tuning_reaches_its_controls() {
         ui.window().pointer_moved(over);
         ui.window().wheel([0., 2000.]);
         ui.window().end_wheel();
-        ui.settle();
         ui.settle();
         let end = ui.find(Find::key(key)).rect;
         assert!((end[1] + end[3] - c[1] - c[3]).abs() < 1., "{end:?}");
@@ -1130,10 +1125,9 @@ fn samples_preserve_draft_selection_composition_and_undo() {
     let selection = ui.selected_range().unwrap();
     assert!(!selection.is_empty());
     let sample = |ui: &mut Rendered| {
-        ui.update(|d, cx| {
+        ui.update(|d, _| {
             d.refresh();
             d.readings.update(|n| *n += 1);
-            cx.notify();
         })
     };
     sample(&mut ui);
@@ -1155,7 +1149,7 @@ fn delayed_read_respects_focus_row_and_tab_changes() {
     use verlet_core::{
         Capability, Descriptor, MockHandlers, MockTarget, Operation, Role, ScalarType, Signature,
     };
-    for action in ["stay", "search", "row", "tab", "close"] {
+    for action in ["stay", "search", "row", "tab", "close", "inside", "return"] {
         let waiting = Arc::new(AtomicBool::new(true));
         let mut target = MockTarget::new("slow".parse().unwrap());
         for id in ["gain", "limit"] {
@@ -1200,12 +1194,22 @@ fn delayed_read_respects_focus_row_and_tab_changes() {
             "search" => ui.click(Find::key("tuning-search")),
             "row" => ui.click(Find::key("tune-1")),
             "tab" => ui.click(Find::key("live-1")),
+            "inside" => {
+                ui.key(Key::Tab);
+                assert!(ui.find(Find::key("param-close")).has_focus);
+            }
+            "return" => {
+                ui.click(Find::key("live-1"));
+                ui.click(Find::key("live-0"));
+                ui.click(Find::key("tuning-search"));
+            }
             "close" => ui.click(Find::key("param-close")),
             _ => {}
         }
         waiting.store(false, Ordering::Release);
         finish(&mut ui);
         match action {
+            "inside" => assert!(ui.find(Find::key("param-close")).has_focus),
             "stay" => assert!(ui.find(Find::key("param-0-0")).has_focus),
             "row" => assert!(ui.find(Find::key("param-1-0")).has_focus),
             "tab" => {

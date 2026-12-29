@@ -285,6 +285,7 @@ impl Desk {
             }
         };
         let progress = plan.progress();
+        sets.written = 0;
         sets.progress = Some(progress.clone());
         sets.message = None;
         let lifetime = Arc::downgrade(&tab.parameters.lifetime);

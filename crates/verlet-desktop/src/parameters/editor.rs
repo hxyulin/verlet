@@ -1,11 +1,12 @@
 use super::*;
-use rxui::{Cx, ElementRef, ScrollHandle, Task};
+use rxui::{Cx, ElementRef, Task};
 
 pub struct Panel {
     pub sets: sets::Sets,
     /// Filters the rows by ID.
     pub search: String,
-    pub scroll: ScrollHandle,
+    pub revision: rxui::Value<u64>,
+    pub scroll: rxui::ScrollHandle,
     /// Keeps focus in the panel while a request disables its buttons.
     pub focus: ElementRef,
     /// The set filter. The Browser has its own search beside this panel.
@@ -21,11 +22,16 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn changed(&self) {
+        self.revision.update(|n| *n = n.wrapping_add(1));
+    }
+
     pub fn new(session: &Session) -> Self {
         let mut panel = Self {
             sets: Default::default(),
             search: String::new(),
-            scroll: ScrollHandle::new(),
+            revision: rxui::Value::default(),
+            scroll: rxui::ScrollHandle::new(),
             focus: ElementRef::new(),
             filter_focus: ElementRef::new(),
             review_focus: ElementRef::new(),
@@ -50,6 +56,7 @@ impl Panel {
                     baseline: None,
                     checked: None,
                     draft: vec![],
+                    draft_revision: rxui::Value::default(),
                     task: None,
                     error: None,
                     open: false,
@@ -114,6 +121,7 @@ pub struct Row {
     baseline: Option<Value>,
     checked: Option<ParameterSnapshot>,
     pub draft: Vec<String>,
+    draft_revision: rxui::Value<u64>,
     task: Option<Task>,
     pub error: Option<String>,
     /// The editor stays below the list. A draft outlives a closed editor.
@@ -212,8 +220,13 @@ impl Row {
             .unwrap_or_default();
         self.error = None;
     }
+    pub fn draft_changed(&self) {
+        self.draft_revision.update(|n| *n = n.wrapping_add(1));
+    }
     /// Fields whose draft differs from the baseline.
     pub fn edits(&self) -> usize {
+        // Browser rows and the Tuning footer both show the number of edits.
+        self.draft_revision.get();
         (0..self.draft.len()).filter(|&i| self.dirty(i)).count()
     }
     /// The last value read for one field, or for a scalar parameter.
@@ -334,6 +347,12 @@ impl Row {
 
 impl Desk {
     pub fn sync_parameters(&mut self) {
+        for tab in &mut self.tabs {
+            let sets = &mut tab.parameters.sets;
+            if let Some(progress) = &sets.progress {
+                sets.written = progress.completed();
+            }
+        }
         let mut book = self.tuning.0.lock().unwrap();
         // The acquisition pump can wake the UI on every frame.
         if !std::mem::take(&mut book.changed) {
@@ -485,6 +504,7 @@ impl Desk {
         for row in &mut self.active().parameters.rows {
             if !row.busy() {
                 row.discard();
+                row.draft_changed();
             }
         }
     }

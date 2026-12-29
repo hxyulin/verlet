@@ -18,6 +18,7 @@ impl Desk {
             .filter(|t| t.parameters.sets.modal())
         {
             let sets = &tab.parameters.sets;
+            sets.revision.get();
             let title = if sets.review.is_some() {
                 "Review changes"
             } else if sets.progress.is_some() {
@@ -27,13 +28,14 @@ impl Desk {
             };
             ui.column()
                 .width(880.)
-                .height(sets.review_height())
+                .height(sets.review_height() + 20.)
                 .key("sets-review")
                 .accessibility_label(title)
                 .show(|ui| {
                     sets.page(ui, Some(tab), &tab.parameters.review_focus, title);
                 });
         } else {
+            self.offline_sets.revision.get();
             ui.column()
                 .width(520.)
                 .height(490.)
@@ -81,13 +83,19 @@ impl Sets {
         panel(ui)
             .key("sets-page")
             .background(if dialog { C::RAISED } else { C::SURFACE })
-            .padding(if dialog { 14. } else { 10. })
+            .padding(if dialog { 24. } else { 10. })
             .gap(if dialog { 10. } else { 6. })
             .show(|ui| {
-                line(ui).fill_width().show(|ui| {
+                let header = line(ui).fill_width();
+                let header = if dialog {
+                    header.height(36.).border_bottom(1.).border_color(C::BORDER)
+                } else {
+                    header
+                };
+                header.show(|ui| {
                     heading(ui, title).fill_width().ellipsis(Ellipsis::End);
                     let close = if reviewing {
-                        quiet(ui, "Back")
+                        quiet(ui, "Back").margin_right(-13.)
                     } else {
                         ui.icon_button(Icon::X, "Close parameter sets")
                             .width(24.)
@@ -110,7 +118,7 @@ impl Sets {
                         });
                 });
                 if let Some(message) = &self.message {
-                    small(ui, message.clone()).selectable();
+                    small(ui, message.clone()).wrap().selectable();
                 }
                 if let Some(tab) = tab {
                     if !tab.connected {
@@ -119,7 +127,7 @@ impl Sets {
                     if let Some(progress) = &self.progress {
                         small(
                             ui,
-                            format!("{} of {} written", progress.completed(), progress.total),
+                            format!("{} of {} written", self.written, progress.total),
                         );
                         quiet(
                             ui,
@@ -131,10 +139,10 @@ impl Sets {
                         )
                         .key("set-cancel")
                         .disabled(progress.cancelled())
-                        .on_click(|app, cx| {
+                        .on_click(|app, _| {
                             if let Some(p) = &app.sets_mut(false).progress {
                                 p.cancel();
-                                cx.notify();
+                                app.sets_mut(false).changed();
                             }
                         });
                         small(ui, "A submitted write can still finish.");
@@ -160,7 +168,7 @@ impl Sets {
                             .key("sets-capture")
                             .font_size(12.)
                             .disabled(busy || !tab.connected)
-                            .on_click(|app, cx| {
+                            .on_click(|app, _| {
                                 let s = app.sets_mut(false);
                                 s.selecting = true;
                                 s.message = None;
@@ -168,7 +176,7 @@ impl Sets {
                                 if s.name.is_empty() {
                                     s.name = "Baseline".into();
                                 }
-                                cx.notify();
+                                app.sets_mut(false).changed();
                             });
                         if self.current().is_none() {
                             capture.primary();
@@ -204,9 +212,9 @@ impl Sets {
                             .padding_x(3.)
                             .disabled(busy)
                             .accessibility_label("Return to captured baseline")
-                            .on_click(|app, cx| {
+                            .on_click(|app, _| {
                                 app.sets_mut(false).choose(None);
-                                cx.notify();
+                                app.sets_mut(false).changed();
                             });
                     }
                 });
@@ -333,16 +341,16 @@ impl Sets {
         let wide = self.review.is_some();
         if comparison.is_some() {
             let changed = rows.iter().filter(|row| !row.unchanged()).count();
-            ui.wrap().fill_width().gap(3.).show(|ui| {
+            line(ui).fill_width().gap(3.).show(|ui| {
                 for (only, key, title) in [
                     (true, "sets-changed", format!("Changed {changed}")),
                     (false, "sets-all", format!("All {}", rows.len())),
                 ] {
                     toggle(ui, title, self.changed_only == only)
                         .key(key)
-                        .on_click(move |app, cx| {
+                        .on_click(move |app, _| {
                             app.sets_mut(offline).changed_only = only;
-                            cx.notify();
+                            app.sets_mut(offline).changed();
                         });
                 }
                 ui.spacer();
@@ -475,6 +483,26 @@ impl Sets {
         }
         sync_rows(&rows, lines, |line| (line.id.clone(), line.field));
         let legacy = review.legacy;
+        let rows = ReviewRows {
+            rows,
+            scroll: ui.keep("review-scroll", rxui::ScrollHandle::new),
+        };
+        // The list publishes cell changes. Filtering and checking a row leave
+        // the table's columns, focus and resize bindings mounted.
+        ui.part(move |d, ui| {
+            if let Some(tab) = d.tabs.get(d.current) {
+                tab.parameters.sets.review_grid(ui, &rows, legacy, other);
+            }
+        })
+        .fill();
+    }
+    fn review_grid(
+        &self,
+        ui: &mut Ui<'_, Desk>,
+        rows: &ReviewRows,
+        legacy: bool,
+        other: &'static str,
+    ) {
         let mut columns = vec![
             ("parameter", "Parameter", PARAMETER),
             ("from", other, NUMBER),
@@ -488,7 +516,7 @@ impl Sets {
         } else {
             columns.insert(0, ("action", "Select", ACTION));
         }
-        let mut grid = table::<Desk, _, _>(&rows, LINE);
+        let mut grid = table::<Desk, _, _>(rows, LINE);
         for (key, title, default) in columns {
             let width = match key {
                 "action" => Width::fixed(ACTION),
@@ -510,9 +538,8 @@ impl Sets {
                     _ => Align::Start,
                 });
         }
-        let grid = grid.on_commit(ui, |app, (key, width), cx| {
+        let grid = grid.on_commit(ui, |app, (key, width), _| {
             app.sets_mut(false).widths.insert(key.to_owned(), width);
-            cx.notify();
         });
         ui.add(grid)
             .key("sets-review-table")
@@ -528,7 +555,7 @@ impl Sets {
             .firmware_identity()
             .map(|id| verlet_core::elf::hex(&id.build_id));
         let details = self.details;
-        ui.wrap().fill_width().gap(8.).show(|ui| {
+        line(ui).fill_width().gap(8.).show(|ui| {
             small(ui, review.desired.name.clone())
                 .color(C::TEXT)
                 .ellipsis(Ellipsis::End);
@@ -544,10 +571,10 @@ impl Sets {
                 .key("set-details")
                 .accessibility_label("Attachment details")
                 .accessibility_expanded(details)
-                .on_click(|app, cx| {
+                .on_click(|app, _| {
                     let sets = app.sets_mut(false);
                     sets.details = !sets.details;
-                    cx.notify();
+                    app.sets_mut(false).changed();
                 });
         });
         if details {
@@ -601,7 +628,7 @@ impl Sets {
             .iter()
             .filter(|id| !id.to_lowercase().contains(&filter))
             .count();
-        ui.wrap().fill_width().gap(3.).show(|ui| {
+        line(ui).fill_width().gap(3.).show(|ui| {
             if count > 1 {
                 small(ui, "Sequential writes can span control ticks.").color(C::WARNING);
             }
@@ -615,11 +642,11 @@ impl Sets {
                 quiet(ui, "Select compatible")
                     .key("set-compatible")
                     .padding_x(4.)
-                    .on_click(|app, cx| {
+                    .on_click(|app, _| {
                         let sets = app.sets_mut(false);
                         if let Some(r) = &mut sets.review {
                             r.select_compatible(&sets.search.trim().to_lowercase());
-                            cx.notify();
+                            app.sets_mut(false).changed();
                         }
                     });
             }
@@ -627,10 +654,10 @@ impl Sets {
                 quiet(ui, "Clear")
                     .key("set-clear")
                     .padding_x(4.)
-                    .on_click(|app, cx| {
+                    .on_click(|app, _| {
                         if let Some(r) = &mut app.sets_mut(false).review {
                             r.selected.clear();
-                            cx.notify();
+                            app.sets_mut(false).changed();
                         }
                     });
             }
@@ -640,9 +667,9 @@ impl Sets {
                     .padding_x(4.)
                     .color(C::WARNING)
                     .accessibility_label(format!("Show {hidden} hidden selections"))
-                    .on_click(|app, cx| {
+                    .on_click(|app, _| {
                         app.sets_mut(false).search.clear();
-                        cx.notify();
+                        app.sets_mut(false).changed();
                     });
             }
             let selected = review.selected.clone();
@@ -679,7 +706,7 @@ impl Sets {
             )
         };
         let failures = report.rows.iter().filter(|r| failed(&r.outcome)).count();
-        ui.wrap().fill_width().gap(6.).show(|ui| {
+        line(ui).fill_width().gap(6.).show(|ui| {
             small(ui, format!("{n} of {} verified", report.rows.len())).color(C::TEXT);
             if failures > 0 {
                 small(ui, format!("{failures} need attention")).color(C::DANGER);
@@ -767,10 +794,10 @@ impl Sets {
             .placeholder("Find parameter ID")
             .fill_width()
             .accessibility_label("Search set by parameter ID")
-            .on_propose(move |app, text, cx| {
+            .on_propose(move |app, text, _| {
                 search.set(text.clone());
                 app.sets_mut(offline).search = text;
-                cx.notify();
+                app.sets_mut(offline).changed();
             });
         if !offline {
             input.reference(focus);
@@ -787,22 +814,22 @@ impl Sets {
             .key("sets-name")
             .fill_width()
             .accessibility_label("Baseline name")
-            .on_propose(move |app, text, cx| {
+            .on_propose(move |app, text, _| {
                 name.set(text.clone());
                 app.sets_mut(false).name = text;
-                cx.notify();
+                app.sets_mut(false).changed();
             });
         line(ui).fill_width().gap(4.).show(|ui| {
             quiet(ui, "Back")
                 .key("sets-back")
                 .padding_x(3.)
                 .disabled(busy)
-                .on_click(|app, cx| {
+                .on_click(|app, _| {
                     let sets = app.sets_mut(false);
                     sets.selecting = false;
                     sets.search.clear();
                     sets.message = None;
-                    cx.notify();
+                    app.sets_mut(false).changed();
                 });
             ui.spacer();
             quiet(
@@ -866,7 +893,7 @@ impl Sets {
                         .key(format!("set-group-{i}"))
                         .disabled(busy)
                         .accessibility_label(format!("Select matching parameters in {group}"))
-                        .on_click(move |app, cx| {
+                        .on_click(move |app, _| {
                             let selected_ids = &mut app.sets_mut(false).selected;
                             for id in &items {
                                 if selected {
@@ -875,7 +902,7 @@ impl Sets {
                                     selected_ids.insert(id.clone());
                                 }
                             }
-                            cx.notify();
+                            app.sets_mut(false).changed();
                         });
                 }
                 for id in ids {
@@ -884,14 +911,14 @@ impl Sets {
                     toggle(ui, key.clone(), selected)
                         .key(format!("set-pick-{id}"))
                         .disabled(busy)
-                        .on_click(move |app, cx| {
+                        .on_click(move |app, _| {
                             let ids = &mut app.sets_mut(false).selected;
                             if selected {
                                 ids.remove(&key);
                             } else {
                                 ids.insert(key.clone());
                             }
-                            cx.notify();
+                            app.sets_mut(false).changed();
                         });
                     if let Some(reason) = self.partial.as_ref().and_then(|p| p.errors.get(id)) {
                         small(ui, reason.clone()).color(C::WARNING);
@@ -899,6 +926,48 @@ impl Sets {
                 }
             }
         });
+    }
+}
+
+// Tab visits mounted elements. Keep the neighbouring rows mounted before
+// the next Tab or Shift+Tab, including rows with no selection button.
+#[derive(Clone)]
+struct ReviewRows {
+    rows: ListValue<ReviewLine>,
+    scroll: rxui::ScrollHandle,
+}
+
+impl rxui::controls::TableRows for ReviewRows {
+    type Item = ReviewLine;
+
+    fn list<'u, 'a, V: 'static>(
+        &self,
+        ui: &'u mut Ui<'a, V>,
+        height: rxui::RowHeight<ReviewLine>,
+        show: impl FnOnce(&mut rxui::RowUi<'_, V, ReviewLine>),
+    ) -> rxui::Element<'u, Ui<'a, V>, rxui::kinds::List> {
+        let rows = self.rows.clone();
+        let scroll = self.scroll.clone();
+        ui.list(&self.rows, height, |ui| {
+            ui.column()
+                .fill_width()
+                .on_focus(move |_, row, focused, _| {
+                    if focused && let Some(index) = rows.position(rxui::Row::id(row)) {
+                        let top = index as f64 * f64::from(LINE);
+                        let h = f64::from(scroll.area_size()[1]);
+                        let pad = f64::from(LINE).min(((h - f64::from(LINE)) / 2.).max(0.));
+                        let [x, y] = scroll.offset();
+                        let next = y.min(top - pad).max(top + f64::from(LINE) + pad - h);
+                        scroll.set_offset([x, next]);
+                    }
+                })
+                .show(show);
+        })
+        .scroll_handle(&self.scroll)
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&[rxui::Row<ReviewLine>]) -> R) -> Option<R> {
+        Some(self.rows.with(f))
     }
 }
 
@@ -928,6 +997,7 @@ impl ReviewLine {
             "status" => 5,
             _ => {
                 if !self.changed {
+                    ui.block().height(1.).width(1.);
                     return;
                 }
                 let id = self.id.clone();
@@ -949,13 +1019,13 @@ impl ReviewLine {
                         .border(1.)
                         .border_color(C::BORDER)
                         .accessibility_label(format!("Select {id}"))
-                        .on_click(move |app, cx| {
+                        .on_click(move |app, _| {
                             if let Some(review) = &mut app.sets_mut(false).review
                                 && !review.selected.remove(&id)
                             {
                                 review.selected.insert(id.clone());
                             }
-                            cx.notify();
+                            app.sets_mut(false).changed();
                         });
                 }
                 return;
@@ -1003,7 +1073,7 @@ const NUMBER: f32 = 164.;
 const UNIT: f32 = 84.;
 const LIMITS: f32 = 96.;
 const STATUS: f32 = 104.;
-const ACTION: f32 = 54.;
+const ACTION: f32 = 64.;
 
 /// Fields that differ only in their value share a row. Any other difference
 /// gives each side its own row with its type, unit and limits.
@@ -1070,9 +1140,9 @@ fn name(ui: &mut Ui<'_, Desk>, i: usize, id: &str, status: &str, expanded: bool,
         .accessibility_label(format!("{id} {status}"))
         .accessibility_expanded(expanded)
         .tooltip(help)
-        .on_click(move |app, cx| {
+        .on_click(move |app, _| {
             app.sets_mut(offline).expanded = (!expanded).then(|| key.clone());
-            cx.notify();
+            app.sets_mut(offline).changed();
         })
         .show(|ui| {
             line(ui).fill_width().gap(4.).show(|ui| {

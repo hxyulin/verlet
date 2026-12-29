@@ -1022,3 +1022,46 @@ fn escaping_a_set_review_does_not_write() {
     assert!(b.writes.lock().unwrap().is_empty());
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
+
+#[test]
+fn rejected_draft_survives_leaving_the_editor_and_a_changed_target() {
+    use crate::{Tab, Workspace, docking::Panel, reader::Pump, tests::panel};
+    use rxui::{Key, TestUi};
+    let b = Bench::new(Fault::Reject);
+    let mut desk = Desk::new(Arc::new(b._runtime), Pump::new(|| true).unwrap(), None).unwrap();
+    desk.tabs.push(Tab::from_workspace(
+        Workspace::empty(b.endpoint.session).unwrap(),
+    ));
+    let i = desk.tabs[0]
+        .parameters
+        .rows
+        .iter()
+        .position(|r| r.spec.info.id == "a")
+        .unwrap();
+    let mut ui = TestUi::new(desk, [1440., 900.]);
+    panel(&mut ui, Panel::Tuning);
+    ui.click(Find::key(format!("tune-{i}")));
+    ui.finish_tasks();
+    ui.click(Find::key(format!("param-{i}-0")));
+    ui.key(Key::Char('a').with_command());
+    ui.write("22");
+    assert!(b.writes.lock().unwrap().is_empty());
+    ui.click(Find::key("param-apply"));
+    ui.finish_tasks();
+    assert_eq!(*b.writes.lock().unwrap(), [1]);
+    assert_eq!(b.values.lock().unwrap()[1], 2);
+    ui.click(Find::key("param-close"));
+    ui.click(Find::key(format!("tune-{i}")));
+    assert_eq!(ui.find(Find::key(format!("param-{i}-0"))).text, "22");
+    b.values.lock().unwrap()[1] = 99;
+    ui.click(Find::key("param-refresh"));
+    ui.finish_tasks();
+    ui.read(|d| {
+        let row = &d.tabs[0].parameters.rows[i];
+        assert_eq!(row.draft, ["22"]);
+        assert!(row.conflict() && row.overlapping(0) && !row.can_apply());
+    });
+    assert!(ui.find(Find::key("param-rebase")).is_disabled);
+    assert_eq!(*b.writes.lock().unwrap(), [1]);
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}

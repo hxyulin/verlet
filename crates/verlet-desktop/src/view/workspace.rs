@@ -29,18 +29,23 @@ impl Desk {
             .width(540.)
             .key("dashboard")
             .accessibility_label(title)
-            .padding(14.)
+            .padding(24.)
             .gap(12.)
             .show(|ui| {
-                line(ui).fill_width().show(|ui| {
-                    heading(ui, title);
-                    ui.spacer();
-                    quiet(ui, "Close")
-                        .key("cancel-workspace")
-                        .margin_right(-13.)
-                        .disabled(busy)
-                        .on_click(Desk::cancel_dialog);
-                });
+                line(ui)
+                    .fill_width()
+                    .height(36.)
+                    .border_bottom(1.)
+                    .border_color(C::BORDER)
+                    .show(|ui| {
+                        heading(ui, title);
+                        ui.spacer();
+                        quiet(ui, "Close")
+                            .key("cancel-workspace")
+                            .margin_right(-13.)
+                            .disabled(busy)
+                            .on_click(Desk::cancel_dialog);
+                    });
                 if let Some(sid) = state.disconnect {
                     small(ui, format!("Session {sid} will stop in all of these tabs."));
                     for (i, t) in self
@@ -147,7 +152,10 @@ impl Desk {
                     }
                 }
                 if let Some(message) = &state.message {
-                    small(ui, message.clone()).color(C::TEXT).selectable();
+                    small(ui, message.clone())
+                        .wrap()
+                        .color(C::TEXT)
+                        .selectable();
                 }
             });
     }
@@ -252,7 +260,11 @@ impl Desk {
             ui.add(control)
                 .key("share-desktop")
                 .accessibility_description(access);
-            small(ui, access).color(if shared { C::WARNING } else { C::TEXT_MUTED });
+            small(ui, access).fill_width().wrap().color(if shared {
+                C::WARNING
+            } else {
+                C::TEXT_MUTED
+            });
             small(ui, "Turning this off stops their access at once.");
         }
         if let Some(id) = self.selected_view_id() {
@@ -286,15 +298,15 @@ impl Desk {
         if let Some(i) = self.dashboard.rebind {
             let query = ui.keep(("binding", i), || Value::new(self.dashboard.query.clone()));
             query.set(self.dashboard.query.clone());
+            let filter = query.get().to_lowercase();
             ui.text_input(&query)
                 .key(("query", i))
                 .accessibility_label("Search compatible fields")
                 .placeholder("Search compatible fields")
                 .fill_width()
-                .on_propose(move |app, text, cx| {
+                .on_propose(move |app, text, _| {
                     query.set(text.clone());
                     app.dashboard.query = text;
-                    cx.notify();
                 });
             ui.scroll()
                 .fill_width()
@@ -313,7 +325,7 @@ impl Desk {
                                 cx.notify();
                             });
                     }
-                    let choices = review.alternatives(i, &self.dashboard.query.to_lowercase());
+                    let choices = review.alternatives(i, &filter);
                     if choices.is_empty() {
                         small(ui, "No other field matches the type, unit and clock.");
                     }
@@ -379,7 +391,7 @@ impl Desk {
                                 ),
                             )
                             .color(C::TEXT);
-                            small(ui, text).color(color);
+                            small(ui, text).wrap().color(color);
                         });
                         quiet(ui, "Rebind")
                             .key(format!("rebind-{i}"))

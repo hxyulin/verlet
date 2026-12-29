@@ -8,6 +8,10 @@ use rxui::{Ellipsis, theme as C};
 use std::collections::HashSet;
 use verlet_core::probe::{AttachMode, SwdSpeed};
 use verlet_ui::style::{heading, line, mono, quiet, small};
+
+const OFFLINE: &str =
+    "Verlet checks the running build ID on connection when the firmware supplies one.";
+
 fn speed(s: SwdSpeed) -> String {
     match s {
         SwdSpeed::Auto => "Auto".into(),
@@ -24,22 +28,36 @@ impl Desk {
         ui.column().fill().padding(14.).gap(10.).show(|ui| {
             line(ui).fill_width().show(|ui| {
                 heading(ui, hw.chip.clone());
-                small(ui, format!("SWD {}   ·   {} of {} ready", speed(hw.speed()), b.count(), b.rows.len()));
-                let tip = "Verlet checks the running build ID on connection when the firmware supplies one.";
- small(ui, "Offline").tooltip(tip);
+                small(
+                    ui,
+                    format!(
+                        "SWD {}   ·   {} of {} ready",
+                        speed(hw.speed()),
+                        b.count(),
+                        b.rows.len()
+                    ),
+                );
+                small(ui, "Offline").tooltip(OFFLINE);
                 ui.spacer();
-                let compatible = b.rows.iter().filter(|r| matches!(r.review, Review::Compatible(_))).count();
+                let compatible = b
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.review, Review::Compatible(_)))
+                    .count();
                 if compatible > 0 {
-                    quiet(ui, format!("Accept compatible ({compatible})")).key("accept-compatible").disabled(busy).on_click(|app, cx| {
-                        if let Some(b) = app.bench_mut() {
-                            for i in 0..b.rows.len() {
-                                if matches!(b.rows[i].review, Review::Compatible(_)) {
-                                    b.accept(i)
+                    quiet(ui, format!("Accept compatible ({compatible})"))
+                        .key("accept-compatible")
+                        .disabled(busy)
+                        .on_click(|app, cx| {
+                            if let Some(b) = app.bench_mut() {
+                                for i in 0..b.rows.len() {
+                                    if matches!(b.rows[i].review, Review::Compatible(_)) {
+                                        b.accept(i)
+                                    }
                                 }
+                                cx.notify();
                             }
-                            cx.notify();
-                        }
-                    });
+                        });
                 }
             });
             if let Some(e) = b.error.as_ref().or(self.error.as_ref()) {
@@ -51,13 +69,30 @@ impl Desk {
                 });
                 ui.scroll().width(275.).fill_height().gap(8.).show(|ui| {
                     for panel in &file.charts {
-                        ui.column().fill_width().background(C::SURFACE).padding(12.).gap(6.).show(|ui| {
-                            heading(ui, panel.title.clone()).ellipsis(Ellipsis::End);
-                            for t in &panel.traces {
-                                let name = if t.label.is_empty() { &t.signal } else { &t.label };
-                                small(ui, format!("{name}   ·   {:?}{}", t.axis, if t.visible { "" } else { "   ·   Hidden" })).ellipsis(Ellipsis::End);
-                            }
-                        });
+                        ui.column()
+                            .fill_width()
+                            .background(C::SURFACE)
+                            .padding(12.)
+                            .gap(6.)
+                            .show(|ui| {
+                                heading(ui, panel.title.clone()).ellipsis(Ellipsis::End);
+                                for t in &panel.traces {
+                                    let name = if t.label.is_empty() {
+                                        &t.signal
+                                    } else {
+                                        &t.label
+                                    };
+                                    small(
+                                        ui,
+                                        format!(
+                                            "{name}   ·   {:?}{}",
+                                            t.axis,
+                                            if t.visible { "" } else { "   ·   Hidden" }
+                                        ),
+                                    )
+                                    .ellipsis(Ellipsis::End);
+                                }
+                            });
                     }
                     for (key, f) in &file.derived {
                         mono(ui, format!("{key} = {}", f.expression)).selectable();
@@ -75,18 +110,26 @@ impl Desk {
                     if !board.chip.eq_ignore_ascii_case(&hw.chip) {
                         continue;
                     }
-                    let mode = if board.mode == AttachMode::Debug { "Debug" } else { "MEM-AP" };
-                    ui.button(format!("Reuse {sid}   ·   {mode}   ·   {}   ·   {} kHz actual", speed(board.speed), t.work.session.probe_speed_khz().unwrap_or_default()))
-                        .key(format!("reuse-{sid}"))
-                        .disabled(busy || b.count() == 0)
-                        .on_click(move |app, cx| {
-                            if let Err(e) = app.reuse_bench(sid, cx)
-                                && let Some(b) = app.bench_mut()
-                            {
-                                b.error = Some(e)
-                            }
-                            cx.notify();
-                        });
+                    let mode = if board.mode == AttachMode::Debug {
+                        "Debug"
+                    } else {
+                        "MEM-AP"
+                    };
+                    let actual = t.work.session.probe_speed_khz().unwrap_or_default();
+                    let requested = speed(board.speed);
+                    ui.button(format!(
+                        "Reuse {sid}   ·   {mode}   ·   {requested}   ·   {actual} kHz actual"
+                    ))
+                    .key(format!("reuse-{sid}"))
+                    .disabled(busy || b.count() == 0)
+                    .on_click(move |app, cx| {
+                        if let Err(e) = app.reuse_bench(sid, cx)
+                            && let Some(b) = app.bench_mut()
+                        {
+                            b.error = Some(e)
+                        }
+                        cx.notify();
+                    });
                 }
             });
         });
@@ -287,7 +330,7 @@ impl Bench {
                     .text_input(&value)
                     .key(key)
                     .accessibility_label(label)
-                    .on_propose(move |app, text, cx| {
+                    .on_propose(move |app, text, _| {
                         if let Some(edit) = app
                             .bench_mut()
                             .filter(|b| b.view_id == id)
@@ -300,7 +343,6 @@ impl Bench {
                                 "edit-address" => edit.address = Some(text),
                                 _ => edit.rate = text,
                             }
-                            cx.notify();
                         }
                     });
                 if let Some(w) = width {

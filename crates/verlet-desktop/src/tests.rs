@@ -195,7 +195,7 @@ fn native_controls_and_charts() {
     ui.window().set_theme(themes.dark().clone());
     ui.settle();
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert_eq!(frame.pixels.len(), 1180 * 780 * 4);
     ui.window().set_theme(themes.light().clone());
     ui.settle();
     ui.click(rxui::Find::key("add-trace-1"));
@@ -302,13 +302,13 @@ fn native_controls_and_charts() {
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 1);
     ui.resize([960, 660].map(|n| n as f32));
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 960 * 660 * 4);
+    assert_eq!(frame.pixels.len(), 960 * 660 * 4);
     ui.click(Find::key("plot"));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
     ui.click(Find::key("search"));
     ui.write("config.kp");
-    assert!(!ui.find(rxui::Find::key("watch")).disabled);
-    assert!(!ui.find(rxui::Find::key("plot")).disabled);
+    assert!(!ui.find(rxui::Find::key("watch")).is_disabled);
+    assert!(!ui.find(rxui::Find::key("plot")).is_disabled);
     ui.click(Find::key("read"));
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
@@ -763,7 +763,7 @@ fn native_controls_for_offline_replay() {
     ui.window().set_theme(themes.dark().clone());
     ui.settle();
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert_eq!(frame.pixels.len(), 1180 * 780 * 4);
     ui.window().set_theme(themes.light().clone());
     ui.settle();
     ui.click(rxui::Find::key("add-trace-1"));
@@ -1512,7 +1512,7 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     ui.write("#12");
     assert_eq!(note(&mut ui), "Hex colors need 3 or 6 digits");
     let field = ui.find(rxui::Find::key("trace-color"));
-    assert_eq!(field.description, Some("Hex colors need 3 or 6 digits"));
+    assert_eq!(field.description, "Hex colors need 3 or 6 digits");
     assert_eq!(ui.find(rxui::Find::key("trace-back")).rect, back_button);
     frame(&mut ui, "trace-color-rejected", [960, 660]);
     ui.key(Key::Enter);

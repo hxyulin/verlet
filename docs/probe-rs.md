@@ -340,8 +340,8 @@ watches share one acquisition per deadline. The host stamps completed reads
 with a monotonic clock. A [gap after a slow read](subscriptions.md#bounded-delivery)
 can share the previous sample's timestamp.
 
-One mutex serializes transfers outside the session registry lock. A failed
-port transfer stops the affected watch. Recognized transport loss [disconnects all
+One mutex serializes transfers outside the session registry lock. A failed RAM poll counts toward the
+[read failure limit](failures.md#reads-and-watches). Recognized transport loss [disconnects all
 clients](failures.md#reads-and-watches). Closing the owner releases the probe
 after in-flight work, even if sessions or watches still exist.
 

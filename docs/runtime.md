@@ -246,8 +246,8 @@ the transfer, so the values can belong to different target ticks.
 Late polls report [skipped slots](subscriptions.md#joining-a-running-schedule).
 
 If a multiword poll fails without losing the connection, the worker
-reopens the port and retries each distinct word separately. A failing word
-then stops only its own watches. A decode error such as an invalid boolean
+reopens the port and retries each distinct word separately. Only watches on a failing word count that poll toward the
+[read failure limit](failures.md#reads-and-watches). A decode error such as an invalid boolean
 affects only that value. A CMSIS-DAP packet error during a batch can leave
 USB replies out of sync. The worker disconnects that session without retries.
 

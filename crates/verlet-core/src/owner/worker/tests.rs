@@ -393,14 +393,11 @@ fn scatter_discards_partial_results_before_retry_and_disconnects_on_loss() {
         [Read(RAM, 1), Read(RAM + 32, 1), Read(RAM + 128, 1)]
     );
     assert_eq!(sample(&mut a).2, Value::U32(75));
-    assert_eq!(
-        b.poll(),
-        Err(Error::Source(SourceError::Failed("fault".into())))
-    );
+    assert_eq!(gap(&mut b), "probe read failed: fault");
     assert_eq!(sample(&mut c).2, Value::U32(0));
     bench.clock_ms(10_260);
     bench.board.edit(|bus| bus.lost = true);
-    assert_eq!(bench.drain(), [Scatter(vec![RAM, RAM + 128])]);
+    assert_eq!(bench.drain(), [Scatter(vec![RAM, RAM + 32, RAM + 128])]);
     assert_eq!(a.poll(), Err(disconnected()));
     assert_eq!(c.poll(), Err(disconnected()));
 }
@@ -447,7 +444,7 @@ fn read_many_preflights_and_preserves_order_duplicates_and_freshness() {
 }
 
 #[test]
-fn a_faulty_word_ends_only_its_own_watches() {
+fn a_faulty_word_only_gaps_its_own_watches() {
     let mut bench = Bench::new(&[("a", u32_at(0)), ("b", u32_at(1)), ("c", u32_at(2))]);
     for word in 0..3 {
         bench.board.set(word, word as u32 + 10);
@@ -474,16 +471,16 @@ fn a_faulty_word_ends_only_its_own_watches() {
             Read(RAM + 4, 1),
             Read(RAM + 8, 1),
             // Rotation resumes after the watch that chose the failed block.
-            Read(RAM + 8, 1),
+            Read(RAM, 3),
             Read(RAM, 1),
+            Read(RAM + 4, 1),
+            Read(RAM + 8, 1),
         ]
     );
     for watch in &mut bad {
-        assert_eq!(
-            watch.poll(),
-            Err(Error::Source(SourceError::Failed("fault".into())))
-        );
+        assert_eq!(gap(watch), "probe read failed: fault");
     }
+    assert_eq!(gap(&mut bad[0]), "probe read failed: fault");
     for (watch, value) in [(&mut a, 10), (&mut c, 12)] {
         let first = sample(watch);
         let second = sample(watch);
@@ -991,4 +988,47 @@ fn a_tag_in_a_payload_lane_must_also_match_during_the_transfer() {
         ]
     );
     assert_eq!(gap(&mut watch), "variant_changed");
+}
+
+#[test]
+fn successful_poll_resets_the_three_failure_limit() {
+    let mut bench = Bench::new(&[("a", u32_at(0))]);
+    bench.clock_ms(10010);
+    let mut watch = bench.watch("a", 4);
+    for i in 0..5 {
+        bench.clock_ms(10010 + i * 250);
+        bench.board.edit(|bus| {
+            if i == 1 {
+                bus.faults.remove(&RAM)
+            } else {
+                bus.faults.insert(RAM)
+            }
+        });
+        assert_eq!(bench.drain(), [Read(RAM, 1)]);
+        match i {
+            1 => assert_eq!(sample(&mut watch).0, 1),
+            4 => assert_eq!(
+                watch.poll(),
+                Err(Error::Source(SourceError::Failed("fault".into())))
+            ),
+            _ => assert_eq!(gap(&mut watch), "probe read failed: fault"),
+        }
+    }
+    assert_eq!(watch.poll(), Ok(None));
+    assert_eq!(bench.owner.next_due_us(), None);
+}
+
+#[test]
+fn permanent_address_failure_ends_the_first_poll() {
+    let mut bench = Bench::new(&[("a", u32_at(0))]);
+    let mut watch = bench.watch("a", 4);
+    let Step::Run(work) = bench.schedule.next(&mut bench.session.shared.lock()) else {
+        panic!()
+    };
+    let error = SourceError::Permanent("bad address".into());
+    bench
+        .owner
+        .perform(work, &mut Unavailable(error.clone()), &mut bench.schedule);
+    assert_eq!(watch.poll(), Err(Error::Source(error)));
+    assert_eq!(bench.owner.next_due_us(), None);
 }

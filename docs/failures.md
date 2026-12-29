@@ -75,8 +75,16 @@ fixed array violates the schema. A short bounded array can be valid.
 | Driver missed deadlines | Does not apply | Report the skipped range to every watch due for those slots. |
 | Reader fell behind retained history | Does not apply | Report an overrun only to that reader. |
 | Observation violates the schema | `invalid_result` | Report the error once and stop the affected watch. |
-| Source failed | `source_failed` | Report the error once and stop the affected watch. |
+| Source failed permanently or reached its retry limit | `source_failed` | Report the error once and stop the affected watch. |
 | Target disconnected | `disconnected` | Stop sampling immediately. Each watch drains earlier events, then reports the disconnect once. |
+
+A RAM watch reports the first two consecutive transfer failures as
+`GapReason::Source` with the diagnostic `probe read failed: …`.
+Each later poll uses its normal deadline.
+The third consecutive failure ends that subscription with `source_failed`.
+A successful transfer clears the count.
+Permanent errors such as an unsupported width or invalid address end it immediately.
+One-shot reads and explicit stream failures still return the first error.
 
 For example, `motors` has room for four elements. Its length changes from two
 to one and back to two. A watch on `motors[1]` delivers sample 0, a gap at 1

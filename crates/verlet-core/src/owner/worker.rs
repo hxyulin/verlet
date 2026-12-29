@@ -280,7 +280,9 @@ impl Interface {
     fn after<T>(result: &Result<T, SourceError>) -> Self {
         match result {
             Ok(_) | Err(SourceError::Gap(_)) => Self::Usable,
-            Err(SourceError::Failed(_) | SourceError::Disconnected) => Self::Reopen,
+            Err(SourceError::Failed(_) | SourceError::Permanent(_) | SourceError::Disconnected) => {
+                Self::Reopen
+            }
         }
     }
 }

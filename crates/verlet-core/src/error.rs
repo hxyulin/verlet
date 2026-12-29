@@ -7,8 +7,10 @@ use crate::{Availability, BindingId, CapabilityId, Operation, Selector, TargetId
 pub enum SourceError {
     /// A missing observation. The next sample can still succeed.
     Gap(String),
-    /// The current watch must stop.
+    /// A source failure. Probe polls tolerate a short run of these.
     Failed(String),
+    /// Retrying cannot fix this transfer (for example, an invalid address).
+    Permanent(String),
     /// The entire target has gone away.
     Disconnected,
 }
@@ -17,7 +19,7 @@ impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Gap(reason) => write!(f, "missing sample: {reason}"),
-            Self::Failed(reason) => write!(f, "source failed: {reason}"),
+            Self::Failed(reason) | Self::Permanent(reason) => write!(f, "source failed: {reason}"),
             Self::Disconnected => f.write_str("target disconnected"),
         }
     }
@@ -186,7 +188,7 @@ impl Error {
             Self::InvalidRate(_) => "invalid_rate",
             Self::TimeOverflow => "time_overflow",
             Self::Source(SourceError::Gap(_)) => "sample_gap",
-            Self::Source(SourceError::Failed(_)) => "source_failed",
+            Self::Source(SourceError::Failed(_) | SourceError::Permanent(_)) => "source_failed",
             Self::Source(SourceError::Disconnected) => "disconnected",
             Self::TraceUnsupported => "trace_unsupported",
         }

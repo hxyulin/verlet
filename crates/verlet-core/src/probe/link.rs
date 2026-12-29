@@ -414,6 +414,21 @@ fn transfer_error(error: impl std::error::Error + 'static, cmsis_batch: bool) ->
         ) {
             return SourceError::Disconnected;
         }
+        if matches!(
+            err.downcast_ref::<ArmError>(),
+            Some(
+                ArmError::OutOfBounds
+                    | ArmError::AddressOutOf32BitAddressSpace
+                    | ArmError::MemoryNotAligned(_)
+                    | ArmError::UnsupportedTransferWidth(_)
+                    | ArmError::MissingPermissions(_)
+                    | ArmError::ApDoesNotExist(_)
+                    | ArmError::WrongApVersion
+                    | ArmError::WrongApType
+            )
+        ) {
+            return SourceError::Permanent(error.to_string());
+        }
         cause = err.source();
     }
     SourceError::Failed(error.to_string())
@@ -511,7 +526,7 @@ mod tests {
         assert!(matches!(read_error(failure()), SourceError::Failed(_)));
         assert!(matches!(
             transfer_error(ArmError::OutOfBounds, true),
-            SourceError::Failed(_)
+            SourceError::Permanent(_)
         ));
     }
 
@@ -525,7 +540,7 @@ mod tests {
         );
         assert!(matches!(
             read_error(ArmError::OutOfBounds),
-            SourceError::Failed(_)
+            SourceError::Permanent(_)
         ));
     }
 }

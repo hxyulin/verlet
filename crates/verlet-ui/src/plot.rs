@@ -127,6 +127,16 @@ fn reduce(run: &[Point], width: f32, mut emit: impl FnMut(Point)) {
     }
 }
 
+/// Keep paths in RXUI's analytic renderer. Short bounds also limit the
+/// pixels tested against each segment. Share one endpoint for a round join.
+fn polyline(c: &mut Canvas<'_>, points: &[[f32; 2]], stroke: Stroke) {
+    const SEGMENTS: usize = 16;
+    for start in (0..points.len().saturating_sub(1)).step_by(SEGMENTS) {
+        let end = (start + SEGMENTS + 1).min(points.len());
+        c.polyline(&points[start..end], stroke);
+    }
+}
+
 /// The drawn parts of a segment under a dash pattern that continues from
 /// `phase`, the distance already travelled along the run.
 fn dash(start: [f32; 2], end: [f32; 2], phase: &mut f32, mut emit: impl FnMut([f32; 2], [f32; 2])) {
@@ -424,7 +434,7 @@ impl Plot {
                     if run.len() == 1 {
                         c.fill_circle(points[0], width / 2., series.ink);
                     } else if !points.is_empty() {
-                        c.polyline(&points, stroke);
+                        polyline(c, &points, stroke);
                     }
                 }
                 run.clear();
@@ -588,7 +598,7 @@ impl SpectrumPlot {
         let position = |p: Point| [p.x * w, p.y * h];
         let mut path = Vec::new();
         reduce(&points, w, |p| path.push(position(p)));
-        c.polyline(&path, Stroke::new(1.6, self.ink).preserve_points());
+        polyline(c, &path, Stroke::new(1.6, self.ink).preserve_points());
     }
 
     fn marker(&self, c: &mut Canvas<'_>, cursor: usize) {

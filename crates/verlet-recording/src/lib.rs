@@ -18,6 +18,8 @@ pub use observer::{ObserverLog, ObserverWriter};
 mod playback;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
+/// Streaming statistics for recorded signals.
+pub mod summary;
 #[cfg(not(target_arch = "wasm32"))]
 pub use recovery::{has_checkpoint, recover};
 mod trace;

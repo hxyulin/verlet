@@ -22,6 +22,7 @@ mod sample;
 mod serve;
 mod serve_assets;
 mod service;
+mod summary;
 mod symbols;
 mod terminal;
 mod usage;

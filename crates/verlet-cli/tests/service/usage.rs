@@ -143,3 +143,100 @@ fn bounded_sampling_preserves_source_times_and_gaps() {
         && r["count"].is_string()
         && r["time_us"].is_string()));
 }
+
+#[test]
+fn replay_summary_matches_independent_gap_fixture() {
+    let service = Service::idle();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rig.mcap");
+    let file = path.to_str().unwrap();
+    let rig = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/mock/rig.toml"
+    );
+    service.success(&[
+        "--mock-profile",
+        rig,
+        "record",
+        "chamber.temperature",
+        "pack.cells",
+        "--rate",
+        "100",
+        "--count",
+        "230",
+        "-o",
+        file,
+    ]);
+    let replay = super::lines(&service.success(&["replay", file, "--instant", "--jsonl"]));
+    let samples = replay
+        .iter()
+        .filter(|r| r["stream"] == 1 && r["kind"] == "sample")
+        .collect::<Vec<_>>();
+    let gaps = replay
+        .iter()
+        .filter(|r| r["stream"] == 1 && r["kind"] == "gap")
+        .collect::<Vec<_>>();
+    assert!(!gaps.is_empty());
+    let missing = gaps
+        .iter()
+        .map(|r| r["count"].as_str().unwrap().parse::<u64>().unwrap())
+        .sum::<u64>();
+    let values = samples
+        .iter()
+        .map(|r| r["value"].as_f64().unwrap())
+        .collect::<Vec<_>>();
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let stddev = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+    let first = &samples[0]["time_us"];
+    let last = &samples.last().unwrap()["time_us"];
+    let time = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let report: Value =
+        serde_json::from_str(&service.success(&["replay", file, "--summary", "--json"])).unwrap();
+    let stream = &report["streams"][0];
+    assert_eq!(stream["samples"], values.len());
+    assert_eq!(&stream["first_us"], first);
+    assert_eq!(&stream["last_us"], last);
+    assert!(
+        (stream["rate_hz"].as_f64().unwrap() - (n - 1.) * 1e6 / (time(last) - time(first)) as f64)
+            .abs()
+            < 1e-9
+    );
+    assert_eq!(stream["missing"], missing.to_string());
+    assert_eq!(
+        stream["gaps"]["sample_gap"]["events"],
+        gaps.iter().filter(|g| g["code"] == "sample_gap").count()
+    );
+    let field = &stream["fields"]["value"];
+    assert_eq!(field["unit"], "cdegC");
+    for (key, expected) in [
+        ("min", values.iter().copied().reduce(f64::min).unwrap()),
+        ("max", values.iter().copied().reduce(f64::max).unwrap()),
+        ("mean", mean),
+        ("stddev", stddev),
+    ] {
+        assert!((field[key].as_f64().unwrap() - expected).abs() < 1e-9);
+    }
+    assert_eq!(report["streams"][1]["fields"]["[3]"]["unit"], "V");
+    let text = service.success(&["replay", file, "--summary"]);
+    assert!(text.contains("sample_gap") && text.contains("stddev"));
+    service.error(
+        &["replay", file, "--summary", "--json", "--count", "1"],
+        2,
+        "invalid_arguments",
+    );
+    let data = std::fs::read(file).unwrap();
+    std::fs::write(file, &data[..data.len() / 2]).unwrap();
+    for flags in [&["--summary", "--json"][..], &["--instant", "--jsonl"]] {
+        let result = service.run(&[&["replay", file][..], flags].concat());
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("not finalized")
+                && message.contains("--stop JOB")
+                && message.contains("verlet recover")
+        );
+    }
+}

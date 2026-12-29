@@ -9,16 +9,9 @@ mod panes;
 use crate::Replay;
 pub use dock::{Panel, Panels};
 use panes::Browser;
-use rxui::{
-    ButtonVariant, ChoiceEvent, DockEvent, Element, EventPhase, FontWeight, Icon, IntoElement, Key,
-    KeyInput, KeyboardKey, SliderEvent, TabContentPolicy, TextAlign, TextOverflow, ThemeColor as C,
-    View, ViewContext, choice, column, dock, dock_panel, icon_button, label, segmented, slider,
-    taffy::prelude::{AlignItems, JustifyContent},
-};
 use std::rc::Rc;
 use verlet_ui::{
     board::{Board, Host},
-    style::{compact_button, count, grow, line, mono, panel, quiet, small, spacer},
     tasks,
 };
 
@@ -395,7 +388,7 @@ impl Workspace {
     }
 
     /// Show a recorded signal in the browser and its inspector.
-    fn inspect(&mut self, track: usize, cx: &mut rxui::AppContext<'_>) {
+    fn inspect(&mut self, track: usize, cx: &mut rxui::Cx<'_, Self>) {
         if let Some(s) = self.session_mut() {
             s.panels.show(Panel::Browser);
             s.browser.reveal(&s.replay.tracks, track, cx);
@@ -404,6 +397,9 @@ impl Workspace {
 }
 
 impl Host for Workspace {
+    fn board_ref(&self) -> Option<&Board> {
+        self.charts()
+    }
     fn board(&mut self) -> Option<&mut Board> {
         self.session_mut()?.board.as_mut()
     }
@@ -416,386 +412,6 @@ impl Host for Workspace {
         let now = (self.now)();
         if let Some(s) = self.session_mut() {
             s.transport.pause(now);
-        }
-    }
-}
-
-type Ui<'a, 'b> = &'a ViewContext<'b, Workspace>;
-
-impl Workspace {
-    fn ask(&self, cx: Ui<'_, '_>, request: Request) -> rxui::Listener<rxui::ClickEvent> {
-        let ask = self.ask.clone();
-        // The page acts while the click still counts as a user gesture.
-        cx.listener(move |_: &mut Self, _, cx| {
-            ask(request);
-            cx.unchanged();
-        })
-    }
-
-    /// The button for the signal browser, for a recording that has one.
-    fn browser_toggle(&self, cx: Ui<'_, '_>) -> Option<Element> {
-        self.session()?.panels.has(Panel::Browser).then(|| {
-            icon_button(Icon::PANEL_LEFT)
-                .key("toggle-browser")
-                .flex_shrink(0.)
-                .accessibility_label("Toggle browser")
-                .on_click(cx.listener(|app: &mut Self, _, _| {
-                    app.change_panels(Panels::toggle_browser);
-                }))
-                .into_element()
-        })
-    }
-
-    fn header(&self, cx: Ui<'_, '_>) -> Element {
-        let mut bar = line()
-            .fill_width()
-            .height(HEADER)
-            .flex_shrink(0.)
-            .gap(5.)
-            .padding_x(10.)
-            .background(C::Surface)
-            .border_bottom(1.)
-            .border_color(C::Divider)
-            .key("header")
-            .child(
-                quiet("Verlet")
-                    .key("home")
-                    .font_size(15.)
-                    .font_weight(FontWeight::BOLD)
-                    .color(C::Text)
-                    .padding_x(4.)
-                    .flex_shrink(0.)
-                    .accessibility_label("Verlet homepage")
-                    .on_click(self.ask(cx, Request::Home)),
-            )
-            .child(label("/").color(C::Border).font_size(17.).flex_shrink(0.));
-        if let Some(toggle) = self.browser_toggle(cx) {
-            bar = bar.child(toggle);
-        }
-        let mut tabs = grow(line().gap(2.).scroll_x()).key("session-tabs");
-        for (i, s) in self.sessions.iter().enumerate() {
-            let active = i == self.active;
-            let mut tab = quiet(format!("▷  {}", s.name))
-                .key(format!("file-{i}"))
-                .max_width(220.)
-                .flex_shrink(0.)
-                .accessibility_label(format!("Recording {}", s.name))
-                .accessibility_checked(active)
-                .on_click(cx.listener(move |app: &mut Self, _, _| app.select(i)));
-            if active {
-                tab = tab.background(C::RowSelectedInactive).color(C::Text);
-            }
-            tabs = tabs.child(tab);
-            if active {
-                tabs = tabs.child(
-                    icon_button(Icon::X)
-                        .key("close")
-                        .flex_shrink(0.)
-                        .accessibility_label(format!("Close {}", s.name))
-                        .on_click(cx.listener(move |app: &mut Self, _, _| app.close(i))),
-                );
-            }
-        }
-        bar = bar.child(tabs);
-        if let Some(name) = &self.opening {
-            bar = bar.child(
-                small(format!("Opening {name}…"))
-                    .key("opening")
-                    .max_width(240.)
-                    .text_overflow(TextOverflow::Ellipsis),
-            );
-        } else if let Some(error) = self.error.as_ref().filter(|_| self.is_open()) {
-            bar = bar.child(
-                small(error.clone())
-                    .key("error")
-                    .color(C::Danger)
-                    .max_width(self.size[0] * 0.4)
-                    .text_overflow(TextOverflow::Ellipsis),
-            );
-        }
-        bar.child(
-            compact_button("Open MCAP")
-                .key("open")
-                .flex_shrink(0.)
-                .disabled(self.opening.is_some())
-                .on_click(self.ask(cx, Request::Pick)),
-        )
-    }
-
-    /// What an embedded view shows before its recording is open.
-    fn waiting(&self) -> Element {
-        let (text, color) = match (&self.error, &self.opening) {
-            (Some(error), _) => (error.clone(), C::Danger),
-            (None, Some(name)) => (format!("Opening {name}…"), C::TextMuted),
-            (None, None) => (String::new(), C::TextMuted),
-        };
-        grow(column().fill_width())
-            .align_items(AlignItems::CENTER)
-            .justify_content(JustifyContent::CENTER)
-            .padding(16.)
-            .key("waiting")
-            .child(
-                label(text)
-                    .font_size(13.)
-                    .color(color)
-                    .text_align(TextAlign::Center)
-                    .selectable(true),
-            )
-    }
-
-    fn start(&self, cx: Ui<'_, '_>) -> Element {
-        let busy = self.opening.is_some();
-        let example =
-            |key: &'static str, text: &'static str| compact_button(text).key(key).disabled(busy);
-        let mut card =
-            column()
-                .width(440.)
-                .max_width(self.size[0] - 32.)
-                .gap(10.)
-                .align_items(AlignItems::CENTER)
-                .child(
-                    label("Replay a recording")
-                        .font_size(20.)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    column().align_items(AlignItems::CENTER).gap(3.).children(
-                        [
-                            "Open a Verlet MCAP file or drop one on this window.",
-                            "The file stays in this browser.",
-                        ]
-                        .map(|text| {
-                            label(text)
-                                .font_size(13.)
-                                .color(C::TextMuted)
-                                .text_align(TextAlign::Center)
-                        }),
-                    ),
-                )
-                .child(
-                    compact_button("Open MCAP")
-                        .key("open-start")
-                        .variant(ButtonVariant::Primary)
-                        .width(108.)
-                        .margin_y(6.)
-                        .disabled(busy)
-                        .on_click(self.ask(cx, Request::Pick)),
-                )
-                .child(
-                    line()
-                        .gap(6.)
-                        .justify_content(JustifyContent::CENTER)
-                        .wrap()
-                        .child(small("Examples"))
-                        .child(
-                            example("example-signals", "PI gain step")
-                                .on_click(self.ask(cx, Request::Example)),
-                        )
-                        .child(example("example-tasks", "Task trace").on_click(cx.listener(
-                            |app: &mut Self, _, _| {
-                                app.example("tasks");
-                            },
-                        )))
-                        .child(example("example-mixed", "Tasks and signals").on_click(
-                            cx.listener(|app: &mut Self, _, _| {
-                                app.example("mixed");
-                            }),
-                        )),
-                );
-        if let Some(error) = &self.error {
-            card = card.child(
-                label(error.clone())
-                    .key("error")
-                    .font_size(13.)
-                    .color(C::Danger)
-                    .text_align(TextAlign::Center)
-                    .selectable(true),
-            );
-        }
-        grow(column().fill_width())
-            .align_items(AlignItems::CENTER)
-            .justify_content(JustifyContent::CENTER)
-            .padding(16.)
-            .scroll_y()
-            .key("start")
-            .child(card)
-    }
-
-    /// The docked panes. A pane behind another tab builds nothing.
-    fn docked(&self, cx: Ui<'_, '_>, s: &Session, pos: u64) -> Element {
-        // The inspector and watches can render before or without the charts.
-        if let Some(board) = &s.board {
-            board.seek(pos);
-        }
-        let tree = s.panels.displayed();
-        let chrome = if self.embedded { 0. } else { HEADER }
-            + TRANSPORT
-            + if self.size[1] >= STATUS_HEIGHT {
-                STATUS
-            } else {
-                0.
-            };
-        let room = [self.size[0], (self.size[1] - chrome).max(0.)];
-        dock(&tree, |key| {
-            let Some(pane) = Panel::from_key(key) else {
-                return dock_panel("", column());
-            };
-            let content = if !s.panels.visible(pane) {
-                column()
-            } else {
-                // A short pane still reaches its inspector or chart toolbar.
-                let scroll = |content: Element, least: f32| {
-                    column()
-                        .fill_width()
-                        .fill_height()
-                        .scroll_y()
-                        .child(content.min_height(least))
-                };
-                match (pane, &s.board) {
-                    (Panel::Browser, Some(board)) => scroll(s.browser.view(cx, s, board), 300.)
-                        .scroll_handle(s.browser.pane.clone()),
-                    (Panel::Analysis, Some(board)) => scroll(board.view(cx), 236.),
-                    (Panel::Watches, Some(board)) => panes::watches(cx, s, board),
-                    (Panel::Tasks, _) => column()
-                        .fill_width()
-                        .fill_height()
-                        .key("replay-tasks")
-                        // The recorder position maps to the newest task
-                        // event by then.
-                        .child(s.tasks.view_at_width(
-                            cx,
-                            Self::task_panel,
-                            s.replay.task_time(pos),
-                            s.panels.extent(Panel::Tasks, room)[0],
-                        )),
-                    _ => column(),
-                }
-            };
-            dock_panel(pane.title(), content)
-        })
-        .key("workspace-dock")
-        .content_policy(TabContentPolicy::MountSelected)
-        .divider_size(dock::DIVIDER)
-        .min_pane_size(180., 110.)
-        .on_event(cx.listener(|app: &mut Self, event: &DockEvent, _| {
-            app.change_panels(|panels| panels.apply(event));
-        }))
-        .into_element()
-    }
-
-    fn transport(&self, cx: Ui<'_, '_>, s: &Session, pos: u64, playing: bool) -> Element {
-        let duration = s.transport.duration;
-        let wide = self.size[0] >= if self.embedded { WIDE_EMBEDDED } else { WIDE };
-        let time = |text: String| mono(text).width(92.).flex_shrink(0.);
-        let scrub = slider((pos as f64 / duration.max(1) as f64) as f32)
-            .key("seek")
-            .range(0., 1.)
-            .disabled(duration == 0)
-            .accessibility_label("Recorder time")
-            .on_change(cx.listener(move |app: &mut Self, e: &SliderEvent, _| {
-                app.seek((f64::from(e.value) * duration as f64).round() as u64);
-            }));
-        let step = |key: &'static str, text: &'static str, forward: bool| {
-            quiet(text)
-                .key(key)
-                .flex_shrink(0.)
-                .disabled(duration == 0)
-                .on_click(cx.listener(move |app: &mut Self, _, _| app.step(forward)))
-        };
-        let mut bar = line()
-            .fill_width()
-            .flex_shrink(0.)
-            .height(TRANSPORT)
-            .padding_x(12.)
-            .border_top(1.)
-            .border_color(C::Divider)
-            .key("transport");
-        if self.embedded
-            && let Some(toggle) = self.browser_toggle(cx)
-        {
-            bar = bar.child(toggle);
-        }
-        if wide {
-            bar = bar.child(step("previous", "Previous", false));
-        }
-        bar = bar.child(
-            compact_button(if playing { "Pause" } else { "Play" })
-                .key("play")
-                .variant(ButtonVariant::Primary)
-                .width(66.)
-                .flex_shrink(0.)
-                .disabled(duration == 0)
-                .on_click(cx.listener(|app: &mut Self, _, _| app.toggle_play())),
-        );
-        if wide {
-            bar = bar.child(step("next", "Next", true));
-        }
-        bar = bar
-            .child(time(seconds(pos)).key("time").text_align(TextAlign::Right))
-            .child(grow(scrub.into_element()).min_width(60.));
-        if wide {
-            bar = bar.child(time(seconds(duration)).color(C::TextMuted));
-        }
-        let speeds = SPEEDS.map(|v| choice(v, format!("{}×", v as f64 / 100.)));
-        let speed = cx.listener(|app: &mut Self, e: &ChoiceEvent, _| {
-            let now = (app.now)();
-            if let (Key::Integer(v), Some(s)) = (&e.key, app.session_mut()) {
-                s.transport.set_speed(*v as f64 / 100., now);
-            }
-        });
-        let selected = (s.transport.speed * 100.).round() as u64;
-        // A narrow window folds the five speeds into one menu.
-        bar.child(if wide {
-            segmented()
-                .accessibility_label("Playback speed")
-                .options(speeds)
-                .selected(selected)
-                .on_change(speed)
-                .into_element()
-                .key("speed")
-                .flex_shrink(0.)
-        } else {
-            rxui::select_keyed(cx, "speed")
-                .accessibility_label("Playback speed")
-                .options(speeds)
-                .selected(selected)
-                .on_change(speed)
-                .into_element()
-                .width(76.)
-                .flex_shrink(0.)
-        })
-    }
-
-    fn status(&self, s: &Session) -> Element {
-        let wide = self.size[0] >= WIDE;
-        let mut bar = line()
-            .fill_width()
-            .height(STATUS)
-            .flex_shrink(0.)
-            .padding_x(12.)
-            .background(C::Surface)
-            .border_top(1.)
-            .border_color(C::Divider)
-            .key("status")
-            .child(small("Replay   ·   Read only").flex_shrink(0.));
-        if wide {
-            bar = bar.child(
-                small(format!("·   {}", counts(&s.replay)))
-                    .key("counts")
-                    .flex_shrink(0.),
-            );
-        }
-        match diagnostic(&s.replay) {
-            Some(text) => bar.child(
-                grow(small(text).color(C::Danger))
-                    .key("diagnostic")
-                    .text_overflow(TextOverflow::Ellipsis),
-            ),
-            None if wide && s.board.is_some() => bar.child(spacer()).child(
-                small("Scroll to zoom   ·   Shift-drag to measure   ·   Space to play")
-                    .flex_shrink(0.),
-            ),
-            None => bar.child(spacer()),
         }
     }
 }
@@ -832,53 +448,24 @@ fn diagnostic(replay: &Replay) -> Option<String> {
         })
 }
 
-impl View for Workspace {
-    fn view(&self, cx: &mut ViewContext<'_, Self>) -> impl IntoElement {
-        let cx = &*cx;
-        // With nothing focused, keys reach the root. A focused control
-        // keeps its own keys.
-        let mut root = panel()
-            .background(C::Background)
-            .key("replay")
-            .on_key_down(cx.listener(|app: &mut Self, e: &KeyInput, cx| {
-                if e.phase != EventPhase::Target || !app.is_open() {
-                    return cx.unchanged();
+// RXUI03-STUB E Workspace
+impl rxui::View for Workspace {
+    fn build(&self, ui: &mut rxui::Ui<'_, Self>) {
+        ui.part(|w, ui| {
+            ui.column().fill().show(|ui| {
+                ui.label("Recording viewer · unavailable during migration");
+                for (i, s) in w.sessions.iter().enumerate() {
+                    ui.button(s.name.clone()).on_click(move |w, cx| {
+                        w.select(i);
+                        cx.notify();
+                    });
                 }
-                match e.event.key {
-                    KeyboardKey::Space => app.toggle_play(),
-                    KeyboardKey::ArrowLeft => app.nudge(-0.01),
-                    KeyboardKey::ArrowRight => app.nudge(0.01),
-                    KeyboardKey::Home => app.seek(0),
-                    KeyboardKey::End => app.seek(u64::MAX),
-                    _ => return cx.unchanged(),
+                if let Some(msg) = w.error() {
+                    ui.label(msg.to_owned());
                 }
-                e.prevent_default();
-            }));
-        if !self.embedded {
-            root = root.child(self.header(cx));
-        }
-        let Some(s) = self.session() else {
-            return root.child(if self.embedded {
-                self.waiting()
-            } else {
-                self.start(cx)
             });
-        };
-        let now = (self.now)();
-        let pos = s.transport.position(now);
-        let playing = s.transport.playing(now);
-        if playing {
-            cx.request_animation_frame();
-        }
-        let mut root = root
-            .child(self.docked(cx, s, pos))
-            .child(self.transport(cx, s, pos, playing));
-        if self.size[1] >= STATUS_HEIGHT {
-            root = root.child(self.status(s));
-        }
-        root
+        });
     }
 }
-
 #[cfg(test)]
 mod tests;

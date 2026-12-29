@@ -1,9 +1,9 @@
 //! Mounts the replay [`Workspace`] on the page's one canvas and carries
 //! what only the page can do: the file chooser, the fetch and navigation.
-use crate::{FONT, Request, Workspace};
-use rxui::web::{WebApp, WebCanvas};
+use crate::Mounted;
+use crate::{Request, Workspace};
 use std::rc::Rc;
-use verlet_ui::style::themes;
+
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -23,14 +23,17 @@ extern "C" {
     fn now() -> f64;
 }
 
-fn theme(dark: bool) -> rxui::Theme {
-    let themes = themes();
-    if dark { themes.dark } else { themes.light }
+fn theme(dark: bool) -> rxui::ThemeMode {
+    if dark {
+        rxui::ThemeMode::Dark
+    } else {
+        rxui::ThemeMode::Light
+    }
 }
 
 #[wasm_bindgen]
 pub struct App {
-    app: WebApp<Workspace>,
+    app: Mounted<Workspace>,
 }
 
 /// Recordings for the plain viewer when the browser cannot start WebGPU.
@@ -45,21 +48,17 @@ pub fn example_bytes(name: &str) -> Option<Vec<u8>> {
 pub async fn start(page: Page, dark: bool, embedded: bool) -> Result<App, String> {
     rxui::web::log_panics();
     let page = Rc::new(page);
-    let app = WebCanvas::new("app")
-        .font(FONT)
-        .theme(theme(dark))
-        .mount(move |cx| {
-            cx.new(|_| {
-                let view = Workspace::new(now, move |request| match request {
-                    Request::Pick => page.pick(),
-                    Request::Example => page.example(),
-                    Request::Home => page.home(),
-                });
-                if embedded { view.embedded() } else { view }
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+    let view = Workspace::new(now, move |request| match request {
+        Request::Pick => page.pick(),
+        Request::Example => page.example(),
+        Request::Home => page.home(),
+    });
+    let app = Mounted::mount(
+        "app",
+        if embedded { view.embedded() } else { view },
+        theme(dark),
+    )
+    .await?;
     Ok(App { app })
 }
 
@@ -72,7 +71,7 @@ impl App {
 
     /// Follow the system color scheme.
     pub fn set_dark(&self, dark: bool) -> Result<(), String> {
-        self.app.set_theme(theme(dark)).map_err(|e| e.to_string())
+        self.app.update(|_, cx| cx.set_theme_mode(theme(dark)))
     }
 
     /// The page started to read a file.
@@ -103,8 +102,6 @@ impl App {
     }
 
     fn update<R>(&self, change: impl FnOnce(&mut Workspace) -> R) -> Result<R, String> {
-        self.app
-            .update(|cx| self.app.root().update(cx, |view, _| change(view)))
-            .map_err(|e| e.to_string())
+        self.app.update(|view, _| change(view))
     }
 }

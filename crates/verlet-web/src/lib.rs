@@ -573,3 +573,56 @@ mod tests {
         }
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+struct Mounted<V: 'static> {
+    _app: rxui::web::WebApp,
+    root: rxui::Entity<V>,
+    wake: rxui::Sender<()>,
+    updating: std::cell::Cell<bool>,
+}
+#[cfg(target_arch = "wasm32")]
+impl<V: rxui::View> Mounted<V> {
+    async fn mount(canvas: &str, view: V, theme: rxui::ThemeMode) -> Result<Self, String> {
+        let root = rxui::Entity::new(view);
+        let app = rxui::web::WebCanvas::new(canvas)
+            .font(FONT)
+            .rendering(rxui::Rendering::Gpu)
+            .themes(verlet_ui::style::themes())
+            .theme_mode(theme)
+            .mount({
+                let root = root.clone();
+                move || root
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        if !app.is_gpu() {
+            return Err("WebGPU unavailable".into());
+        }
+        let wake = root.update(|_, cx| cx.sender(|_, (), _| {}));
+        Ok(Self {
+            _app: app,
+            root,
+            wake,
+            updating: Default::default(),
+        })
+    }
+    fn update<R>(
+        &self,
+        change: impl FnOnce(&mut V, &mut rxui::Cx<'_, V>) -> R,
+    ) -> Result<R, String> {
+        if self.updating.replace(true) {
+            return Err("View is busy".into());
+        }
+        let result = self.root.update(|view, cx| {
+            let result = change(view, cx);
+            cx.notify();
+            result
+        });
+        self.updating.set(false);
+        match self.wake.send(()) {
+            Ok(()) | Err(rxui::SendError::Full(())) => Ok(result),
+            Err(rxui::SendError::Closed(())) => Err("View closed".into()),
+        }
+    }
+}

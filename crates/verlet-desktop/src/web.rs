@@ -11,7 +11,14 @@ use verlet_core::Runtime;
 
 /// A mounted workbench. It stays until the page goes away.
 #[derive(Clone)]
-pub struct Workbench(Rc<WebApp<Desk>>);
+pub struct Workbench(Rc<Mounted>);
+struct Mounted {
+    _app: WebApp,
+    root: rxui::Entity<Desk>,
+    wake: rxui::Sender<()>,
+    _worker: rxui::Task,
+    updating: std::cell::Cell<bool>,
+}
 
 /// Mount the workbench on a canvas. The first font is the default face.
 ///
@@ -49,45 +56,74 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
     for font in fonts {
         page = page.font(font);
     }
+    let root = rxui::Entity::new(desk);
     let app = page
-        .mount(move |cx| {
-            // A page always has these services.
-            let _ = cx.set_theme_set(view::themes());
-            if let Some(mode) = appearance {
-                let _ = cx.set_theme_mode(mode);
-            }
-            cx.set_keymap(view::keymap());
-            cx.new(|_| desk)
+        .rendering(rxui::Rendering::Gpu)
+        .themes(view::themes())
+        .theme_mode(appearance.unwrap_or(ThemeMode::HighContrast))
+        .mount({
+            let root = root.clone();
+            move || root
         })
         .await
         .map_err(|e| e.to_string())?;
-    let bench = Workbench(Rc::new(app));
+    if !app.is_gpu() {
+        return Err("WebGPU unavailable".into());
+    }
+    let (sender, worker) = root.update(|_, cx| {
+        let sender = cx.sender(|_, (), _| {});
+        let work = cx.sender(move |desk, (), cx| {
+            desk.woken(cx);
+            if let Some(error) = failures.borrow_mut().pop() {
+                desk.error = Some(error);
+                cx.notify();
+            }
+        });
+        let worker = cx.spawn_local(
+            async move {
+                loop {
+                    wake.notified().await;
+                    if matches!(work.send(()), Err(rxui::SendError::Closed(()))) {
+                        break;
+                    }
+                }
+            },
+            |_, _, _| {},
+        );
+        (sender, worker)
+    });
+    let bench = Workbench(Rc::new(Mounted {
+        _app: app,
+        root,
+        wake: sender,
+        _worker: worker,
+        updating: Default::default(),
+    }));
     bench.update(|desk, cx| {
         desk.schedule_layout_save(cx);
         desk.greet();
     })?;
-    let woken = bench.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        loop {
-            wake.notified().await;
-            let failed = failures.borrow_mut().pop();
-            let _ = woken.update(|desk, cx| {
-                desk.woken(cx);
-                desk.error = failed.or(desk.error.take());
-            });
-        }
-    });
     Ok(bench)
 }
 
 impl Workbench {
     fn update<R>(
         &self,
-        change: impl FnOnce(&mut Desk, &mut rxui::Context<'_, Desk>) -> R,
+        change: impl FnOnce(&mut Desk, &mut rxui::Cx<'_, Desk>) -> R,
     ) -> Result<R, String> {
-        let app = &self.0;
-        app.update(|cx| app.root().update(cx, change))
-            .map_err(|e| e.to_string())
+        if self.0.updating.replace(true) {
+            return Err("Workbench is busy".into());
+        }
+        let result = self.0.root.update(|desk, cx| {
+            let r = change(desk, cx);
+            cx.notify();
+            r
+        });
+        self.0.updating.set(false);
+        match self.0.wake.send(()) {
+            Ok(()) | Err(rxui::SendError::Full(())) => Ok(result),
+            Err(rxui::SendError::Closed(())) => Err("Workbench closed".into()),
+        }
     }
 
     /// Watch the session of the gateway that the page connects to. The gateway

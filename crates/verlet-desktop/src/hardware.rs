@@ -152,6 +152,8 @@ pub enum ConnectionPage {
 }
 
 pub struct Setup {
+    /// Structural edits rerender Setup. Typing only refreshes its dependent controls.
+    pub revision: rxui::Value<u64>,
     pub edits: rxui::Value<u64>,
     pub build: Option<build::Form>,
     pub tools: tools::Tools,
@@ -201,6 +203,7 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            revision: Default::default(),
             edits: Default::default(),
             build: None,
             rtt: false,

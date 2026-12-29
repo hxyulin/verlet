@@ -5,7 +5,7 @@ use crate::shell::CloseResponse;
 use crate::{Desk, Session};
 use rxui::Cx;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 #[cfg(all(feature = "native", any(feature = "mock", test)))]
 use verlet_core::probe::board::MockBoard;
 mod flash;
@@ -91,7 +91,7 @@ impl Default for Tools {
 pub enum Phase {
     Edit,
     Review(Plan, Arc<Review>),
-    Running(Arc<Mutex<String>>),
+    Running(rxui::Value<String>),
     Finished(Result<String, String>),
 }
 
@@ -181,18 +181,19 @@ impl Review {
 }
 
 impl Setup {
-    fn take_plan(&mut self, progress: Arc<Mutex<String>>) -> Option<Plan> {
+    fn take_plan(&mut self, progress: rxui::Value<String>) -> Option<Plan> {
         if self.page != ConnectionPage::Tools
             || self.busy.is_some()
             || self.picker.is_some()
             || self.build.is_some()
-            || !matches!(self.tools.phase, Phase::Review(..))
         {
             return None;
         }
-        let Phase::Review(plan, _) =
-            std::mem::replace(&mut self.tools.phase, Phase::Running(progress))
-        else {
+        let Phase::Review(..) = &self.tools.phase else {
+            return None;
+        };
+        let running = Phase::Running(progress);
+        let Phase::Review(plan, _) = std::mem::replace(&mut self.tools.phase, running) else {
             unreachable!()
         };
         Some(plan)
@@ -236,7 +237,7 @@ impl Desk {
     pub fn board_operation_running(&self) -> bool {
         self.setup
             .as_ref()
-            .is_some_and(|s| matches!(s.tools.phase, Phase::Running(_)))
+            .is_some_and(|s| matches!(s.tools.phase, Phase::Running(..)))
     }
 
     pub fn board_close_response(&self) -> CloseResponse {
@@ -355,8 +356,8 @@ impl Desk {
         }
         let reconnect = Reconnect::for_action(self);
         let Some(s) = self.setup.as_mut() else { return };
-        let progress = Arc::new(Mutex::new(String::new()));
-        let Some(plan) = s.take_plan(progress.clone()) else {
+        let line = rxui::Value::new(String::new());
+        let Some(plan) = s.take_plan(line.clone()) else {
             return;
         };
         let image = match review.tool {
@@ -367,7 +368,8 @@ impl Desk {
         let sid = s.tools.live.as_ref().and_then(Session::id);
         let reset_halt = s.tools.tool == Tool::ResetHalt;
         let runtime = self.runtime.clone();
-        let wake = self.inspect_wake.clone();
+        // Late reports can only update this operation’s own detached value.
+        let progress = cx.sender(move |_, message: String, _| line.set(message));
         s.busy = Some(crate::job::request(
             cx,
             async move {
@@ -379,10 +381,7 @@ impl Desk {
                     return (Err(e), false, None);
                 }
                 let update = move |line| {
-                    *progress.lock().unwrap() = line;
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
+                    let _ = progress.send(line);
                 };
                 let Outcome { result, ended } = (plan.execute)(Box::new(update.clone())).await;
                 let fresh = match reconnect.filter(|_| ended && result.is_ok()) {

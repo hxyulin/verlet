@@ -19,16 +19,16 @@ const TOOLS: [Tool; 10] = [
 impl Setup {
     pub(super) fn tools_form(&self, ui: &mut FormUi<'_>, shortcut: bool) {
         field(ui, "Action", |ui| {
-            let tools = select(&Value::new(self.tools.tool))
+            let tools = select(Value::new(self.tools.tool))
                 .options(TOOLS.map(|t| (t, t.label())))
-                .on_propose(ui, |d, t, cx| {
+                .on_propose(ui, |d, t, _| {
                     if let Some(s) = &mut d.setup
                         && s.tools.editing()
                         && s.busy.is_none()
                     {
                         s.tools.tool = t;
                         s.error = None;
-                        cx.notify();
+                        s.revision.update(|rev| *rev += 1);
                     }
                 });
             ui.add(tools)
@@ -143,9 +143,7 @@ impl Desk {
         } else {
             label.to_owned()
         };
-        ui.column()
-            .raised()
-            .padding(14.)
+        dialog_panel(ui)
             .gap(12.)
             .key("board-dialog")
             .accessibility_label(title.clone())
@@ -162,6 +160,7 @@ impl Desk {
                         } else {
                             report(ui, &plan.summary);
                             small(ui, plan.effect.clone())
+                                .wrap()
                                 .fill_width()
                                 .color(C::WARNING);
                         }
@@ -185,21 +184,25 @@ impl Desk {
                         });
                     }
                     Phase::Running(progress) => {
-                        let text = progress.lock().unwrap().clone();
-                        mono(
-                            ui,
-                            if text.is_empty() {
-                                if mock {
-                                    "Simulating…".into()
-                                } else if s.tools.live.is_some() {
-                                    "Waiting for session…".into()
+                        let initial = if mock {
+                            "Simulating…"
+                        } else if s.tools.live.is_some() {
+                            "Waiting for session…"
+                        } else {
+                            "Opening probe…"
+                        };
+                        let progress = progress.clone();
+                        ui.part(move |_, ui| {
+                            let text = progress.get();
+                            mono(
+                                ui,
+                                if text.is_empty() {
+                                    initial.to_owned()
                                 } else {
-                                    "Opening probe…".into()
-                                }
-                            } else {
-                                text
-                            },
-                        );
+                                    text
+                                },
+                            );
+                        });
                         if !mock {
                             small(ui, "Keep the probe and board connected.");
                         }
@@ -211,6 +214,7 @@ impl Desk {
                                 heading(ui, "Operation failed").color(C::DANGER);
                                 ui.scroll().fill_width().max_height(320.).show(|ui| {
                                     small(ui, error.clone())
+                                        .wrap()
                                         .fill_width()
                                         .selectable()
                                         .color(C::DANGER);
@@ -245,12 +249,11 @@ fn report(ui: &mut FormUi<'_>, text: &str) {
         .show(|ui| super::report_text(ui, text));
 }
 pub(in crate::view) fn report_text(ui: &mut FormUi<'_>, text: &str) {
-    if !shell::shows_source() {
-        mono(ui, text.to_owned()).selectable();
-        return;
-    }
+    // Single-line labels flatten newlines. Keep register columns aligned and
+    // let the enclosing scroll view handle long, unbroken source paths.
+    let links = shell::shows_source();
     for (i, text) in text.lines().enumerate() {
-        let Some((before, path, number)) = source_line(text) else {
+        let Some((before, path, number)) = source_line(text).filter(|_| links) else {
             mono(ui, text.to_owned()).selectable();
             continue;
         };
@@ -353,13 +356,13 @@ fn flash_review(
             .max_height(154.)
             .gap(6.)
             .show(|ui| {
-                mono(ui, plan.summary.clone()).selectable();
-                small(ui, plan.effect.clone()).selectable();
+                mono(ui, plan.summary.clone()).selectable().wrap();
+                small(ui, plan.effect.clone()).selectable().wrap();
             });
     }
     if flash.shortcut.is_some() {
         let remember = rxui::controls::checkbox(
-            &Value::new(flash.remember),
+            Value::new(flash.remember),
             "Skip review for this ELF path and the same flash sectors",
         )
         .on_propose(ui, |d, v, cx| {

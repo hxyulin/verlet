@@ -824,13 +824,12 @@ fn native_symbol_sidebar_and_bulk_review() {
     ));
     ui.settle();
     let snapshot = ui.window().start_accessibility("Verlet");
-    let (root, gimbal) = snapshot
+    let (_, gimbal) = snapshot
         .nodes
         .iter()
         .find(|(_, n)| n.role() == accesskit::Role::TreeItem && n.label() == Some("GIMBAL"))
         .unwrap();
     assert_eq!(gimbal.is_expanded(), Some(false));
-    let root = *root;
     let send = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, target_node, action| {
         let done = ui.window().accessibility_action(&accesskit::ActionRequest {
             action,
@@ -843,16 +842,14 @@ fn native_symbol_sidebar_and_bulk_review() {
     };
     assert!(access_action(&mut ui, "GIMBAL", Action::Expand, None));
     let snapshot = ui.window().start_accessibility("Verlet");
-    assert_eq!(
-        snapshot
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == root)
-            .unwrap()
-            .1
-            .is_expanded(),
-        Some(true)
-    );
+    // The expanded virtual list has a new AccessKit subtree.
+    let (root, gimbal) = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == accesskit::Role::TreeItem && n.label() == Some("GIMBAL"))
+        .unwrap();
+    assert_eq!(gimbal.is_expanded(), Some(true));
+    let root = *root;
     assert!(!send(&mut ui, root, Action::Expand));
     assert!(
         snapshot
@@ -878,13 +875,6 @@ fn native_symbol_sidebar_and_bulk_review() {
     let flags = ui.find(rxui::Find::key("field-0"));
     assert_eq!(flags.checked, Some(Checked::No));
     assert!(flags.name.ends_with("GIMBAL.motors[0].flags"));
-    let snapshot = ui.window().start_accessibility("Verlet");
-    let flags = snapshot
-        .nodes
-        .iter()
-        .find(|(_, n)| n.label() == Some(&flags.name))
-        .unwrap()
-        .0;
     assert!(!send(&mut ui, root, Action::Click));
     assert!(access_action(
         &mut ui,
@@ -893,6 +883,12 @@ fn native_symbol_sidebar_and_bulk_review() {
         None
     ));
     let snapshot = ui.window().start_accessibility("Verlet");
+    let flags = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(&flags.name))
+        .unwrap()
+        .0;
     let tree = snapshot
         .nodes
         .iter()
@@ -2482,6 +2478,11 @@ fn firmware_drop_loads_offline_and_is_refused_during_a_picker() {
     desk.setup = Some(Setup::default());
     let mut ui = rxui::TestUi::new(desk, [960., 660.]);
     let path = fixture().path.clone();
+    ui.update(|d, cx| {
+        d.file_drop(&shell::FileDropEvent::Hovered(path.clone()), cx);
+        cx.notify();
+    });
+    assert!(ui.has(rxui::Find::key("file-drop-hint")));
     ui.click(rxui::Find::key("open-elf"));
     ui.update(|d, cx| {
         assert!(d.drop_target().is_none());
@@ -2495,6 +2496,7 @@ fn firmware_drop_loads_offline_and_is_refused_during_a_picker() {
         cx.notify();
     });
     ui.finish_tasks();
+    assert!(!ui.has(rxui::Find::key("file-drop-hint")));
     assert!(ui.read(|d| {
         let s = d.setup.as_ref().unwrap();
         !s.scanned && s.image.as_ref().is_some_and(|i| i.path == path)
@@ -2576,5 +2578,27 @@ fn rtt_reconnect_only_enables_an_explicit_valid_address() {
     assert!(!ui.find(Find::key("confirm-rtt")).is_disabled);
     ui.click(Find::key("cancel-rtt"));
     assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected && d.opening.is_none()));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn project_discovery_releases_the_form_without_another_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = crate::tests::demo_desk();
+    desk.setup = Some(Setup::default());
+    desk.open_build();
+    let mut ui = rxui::TestUi::new(desk, [960., 660.]);
+    assert!(!ui.has(rxui::Find::key("build-command")));
+    ui.update(|desk, cx| {
+        desk.discover_project(dir.path().to_owned(), cx);
+        let setup = desk.setup.as_ref().unwrap();
+        assert!(setup.busy.is_some() && setup.build.as_ref().unwrap().running.is_some());
+    });
+    ui.finish_tasks();
+    assert!(ui.has(rxui::Find::key("build-command")));
+    assert!(ui.read(|desk| {
+        let setup = desk.setup.as_ref().unwrap();
+        setup.busy.is_none() && setup.build.as_ref().unwrap().running.is_none()
+    }));
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

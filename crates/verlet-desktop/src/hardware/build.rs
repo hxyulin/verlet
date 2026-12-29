@@ -127,6 +127,7 @@ impl Desk {
             return;
         };
         let Some(form) = &mut s.build else { return };
+        cx.notify();
         let cancel = form.start();
         form.recipe = Recipe {
             dir: dir.clone(),
@@ -171,6 +172,7 @@ impl Desk {
         };
         let Some(form) = &mut s.build else { return };
 
+        cx.notify();
         if let Err(e) = form.recipe.plan() {
             s.error = Some(e);
             return;

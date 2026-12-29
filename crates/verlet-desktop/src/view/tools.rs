@@ -141,9 +141,7 @@ impl Desk {
             Page::Command(_) => "Command line",
         };
         let busy = matches!(page, Page::Working(_));
-        ui.column()
-            .raised()
-            .padding(14.)
+        super::hardware::dialog_panel(ui)
             .gap(12.)
             .width(540.)
             .key("desktop-tools")
@@ -174,7 +172,7 @@ impl Desk {
                     Page::Checking | Page::Working(_) => {}
                     Page::Command(Err(e)) | Page::Updates(Err(e)) => {
                         let updates = matches!(page, Page::Updates(_));
-                        small(ui, e.clone()).color(C::DANGER).selectable();
+                        small(ui, e.clone()).color(C::DANGER).selectable().wrap();
                         line(ui).fill_width().show(|ui| {
                             ui.spacer();
                             ui.button("Try again")
@@ -209,7 +207,7 @@ impl Desk {
                     Page::Command(Ok(scan)) => tools.command(ui, scan),
                 }
                 if let Some(message) = &tools.message {
-                    small(ui, message.clone()).selectable();
+                    small(ui, message.clone()).selectable().wrap();
                 }
             });
     }
@@ -354,7 +352,7 @@ impl Tools {
         #[cfg(windows)]
         if !plan.on_path {
             let add = rxui::controls::checkbox(
-                &rxui::Value::new(self.add_path),
+                rxui::Value::new(self.add_path),
                 "Add this folder to my user PATH",
             )
             .on_propose(ui, |d, v, cx| {
@@ -406,6 +404,7 @@ fn path_row(ui: &mut Ui<'_, Desk>, label: &'static str, path: &std::path::Path) 
     line(ui).fill_width().show(|ui| {
         small(ui, label).width(76.);
         mono(ui, path.display().to_string())
+            .wrap()
             .selectable()
             .fill_width();
     });
@@ -436,7 +435,7 @@ fn apply_button(ui: &mut Ui<'_, Desk>, plan: &Plan, action: Action, label: &'sta
 }
 fn copy_row(ui: &mut Ui<'_, Desk>, text: String, label: &'static str) {
     line(ui).fill_width().show(|ui| {
-        mono(ui, text.clone()).selectable().fill_width();
+        mono(ui, text.clone()).wrap().selectable().fill_width();
         quiet(ui, label)
             .key(format!("copy-{label}"))
             .on_click(move |d, cx| {

@@ -116,7 +116,7 @@ fn cancelling_a_review_discards_the_operation() {
     );
     assert!(s.board_request().is_err());
     s.tools.phase = Phase::Edit;
-    assert!(s.take_plan(Arc::default()).is_none());
+    assert!(s.take_plan(Default::default()).is_none());
 }
 
 #[test]
@@ -170,6 +170,12 @@ fn native_board_review_runs_only_the_confirmed_action() {
         });
     });
     ui.click(rxui::Find::key("board-confirm"));
+    let start = std::time::Instant::now();
+    while !ui.has("Working") {
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        ui.settle();
+    }
     ui.update(|desk, _| {
         assert!(matches!(
             desk.board_close_response(),
@@ -180,12 +186,14 @@ fn native_board_review_runs_only_the_confirmed_action() {
             desk.setup
                 .as_mut()
                 .unwrap()
-                .take_plan(Arc::default())
+                .take_plan(Default::default())
                 .is_none()
         );
     });
     done.send(()).unwrap();
     finish(&mut ui);
+    assert!(ui.has("Verified"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert!(ui.read(
         |d| matches!(&d.setup.as_ref().unwrap().tools.phase,Phase::Finished(Ok(s)) if s=="Verified")
     ));
@@ -432,8 +440,15 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
 #[ignore = "builds the H723 example with the installed Arm toolchain and requires a GPU"]
 fn native_build_review_and_flash_on_the_mock_board() {
     fn settle(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>) {
-        ui.finish_tasks();
+        // Compiling the example can exceed TestUi's ten-second task deadline.
+        let start = std::time::Instant::now();
         ui.settle();
+        while ui.read(|d| d.setup.as_ref().is_some_and(|s| s.busy.is_some())) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(120));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.settle();
+        }
+        ui.finish_tasks();
     }
     let mut desk = crate::tests::demo_desk();
     let mut setup = Setup {
@@ -455,10 +470,7 @@ fn native_build_review_and_flash_on_the_mock_board() {
         .join("../verlet-firmware/examples/h723")
         .canonicalize()
         .unwrap();
-    ui.update(|desk, cx| {
-        cx.notify();
-        desk.discover_project(project, cx)
-    });
+    ui.update(|desk, cx| desk.discover_project(project, cx));
     settle(&mut ui);
     ui.update(|desk, cx| {
         cx.notify();
@@ -627,7 +639,7 @@ fn a_service_session_runs_every_tool_through_the_daemon() {
             s.tools.tool = tool;
             let plan = prepare(&s).unwrap();
             assert_eq!(plan.flash.is_some(), tool == Tool::Flash);
-            let lines = Arc::new(Mutex::new(Vec::new()));
+            let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = lines.clone();
             let update = Box::new(move |line| seen.lock().unwrap().push(line));
             let Outcome { result, ended } = wait((plan.execute)(update));
@@ -790,5 +802,32 @@ fn a_running_board_operation_refuses_other_actions_and_dismissal() {
     release.send(()).unwrap();
     ui.finish_tasks();
     assert!(ui.has("Only once"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn board_loss_ends_the_running_dialog_without_another_input() {
+    let mut ui = mock_review(Tool::ResetHalt, None);
+    ui.update(|desk, _| {
+        let Phase::Review(plan, _) = &mut desk.setup.as_mut().unwrap().tools.phase else {
+            unreachable!()
+        };
+        plan.execute = Box::new(|_| {
+            Box::pin(async {
+                Outcome {
+                    result: Err("Probe disconnected".into()),
+                    ended: true,
+                }
+            })
+        });
+    });
+    ui.click(rxui::Find::key("board-confirm"));
+    ui.finish_tasks();
+    assert!(ui.has("Operation failed"));
+    assert!(ui.has("Probe disconnected"));
+    assert!(ui.read(|desk| {
+        let setup = desk.setup.as_ref().unwrap();
+        setup.busy.is_none() && setup.tools.ended
+    }));
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

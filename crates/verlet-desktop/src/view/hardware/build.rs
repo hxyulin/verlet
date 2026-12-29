@@ -42,7 +42,9 @@ impl Setup {
         let busy = form.running.is_some();
         ui.scroll()
             .raised()
-            .padding(14.)
+            .shadow(rxui::Shadow::new(C::INPUT_BORDER).spread(1.))
+            .radius(12.)
+            .padding(22.)
             .gap(10.)
             .key("build-dialog")
             .width(604.)
@@ -96,13 +98,12 @@ impl Setup {
                 });
                 if let Some(builder) = r.builder {
                     row(ui, "Builder", |ui| {
-                        let builders = select(&Value::new(builder))
+                        let builders = select(Value::new(builder))
                             .options(r.builders.iter().map(|b| (*b, b.label())))
                             .on_propose(ui, |d, b, cx| {
                                 if let Some(form) = d.setup.as_ref().and_then(|s| s.build.as_ref())
                                 {
                                     d.read_project(form.recipe.dir.clone(), Some(b), cx);
-                                    cx.notify();
                                 }
                             });
                         ui.add(builders)
@@ -120,7 +121,6 @@ impl Setup {
                                         form.recipe.builder,
                                         cx,
                                     );
-                                    cx.notify();
                                 }
                             });
                     });
@@ -268,7 +268,7 @@ impl Setup {
                     .fill_width()
                     .max_height(if form.details { 138. } else { 80. })
                     .show(|ui| {
-                        mono(ui, preview).selectable();
+                        mono(ui, preview).selectable().wrap();
                     });
             }
         } else if self.error.is_none()
@@ -279,7 +279,7 @@ impl Setup {
         }
         if let Some(error) = &self.error {
             ui.scroll().fill_width().max_height(150.).show(|ui| {
-                mono(ui, error.clone()).selectable().color(C::DANGER);
+                mono(ui, error.clone()).selectable().wrap().color(C::DANGER);
             });
         }
         if recipe.builder.is_none() {
@@ -329,28 +329,25 @@ impl Setup {
             ui.button("Build")
                 .key("build-firmware")
                 .disabled(plan.is_err())
-                .on_click(|d, cx| {
-                    d.build_firmware(cx);
-                    cx.notify();
-                });
+                .on_click(Desk::build_firmware);
         });
     }
 }
 fn cargo_options(ui: &mut FormUi<'_>, r: &Recipe) {
     let opts = &r.options;
     row(ui, "Binary", |ui| {
-        let bins = select(&Value::new(r.selected))
+        let bins = select(Value::new(r.selected))
             .options(
                 r.binaries
                     .iter()
                     .enumerate()
                     .map(|(i, b)| (Some(i), format!("{} / {}", b.package, b.bin))),
             )
-            .on_propose(ui, |d, i, cx| {
+            .on_propose(ui, |d, i, _| {
                 if let Some(s) = &mut d.setup {
                     recipe(s).selected = i;
                     s.error = None;
-                    cx.notify();
+                    s.revision.update(|rev| *rev += 1);
                 }
             });
         ui.add(bins)
@@ -419,13 +416,13 @@ fn build_choice(
     set: impl Fn(&mut Recipe, String) + 'static,
 ) {
     row(ui, label, |ui| {
-        let choices = select(&Value::new(current.to_owned()))
+        let choices = select(Value::new(current.to_owned()))
             .options(values.into_iter().map(|v| (v.clone(), v)))
-            .on_propose(ui, move |d, v, cx| {
+            .on_propose(ui, move |d, v, _| {
                 if let Some(s) = &mut d.setup {
                     set(recipe(s), v);
                     s.error = None;
-                    cx.notify();
+                    s.revision.update(|rev| *rev += 1);
                 }
             });
         ui.add(choices)

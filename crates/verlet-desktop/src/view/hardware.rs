@@ -35,6 +35,16 @@ const TYPES: [MemoryType; 8] = [
 ];
 const SPEEDS: [u32; 6] = [0, 10000, 4000, 2000, 1000, 400];
 
+pub(super) fn dialog_panel<'a, 'u>(
+    ui: &'a mut FormUi<'u>,
+) -> rxui::Element<'a, FormUi<'u>, rxui::kinds::Line> {
+    ui.column()
+        .raised()
+        .shadow(rxui::Shadow::new(C::INPUT_BORDER).spread(1.))
+        .radius(12.)
+        .padding(22.)
+}
+
 fn field(ui: &mut FormUi<'_>, name: &str, control: impl FnOnce(&mut FormUi<'_>)) {
     line(ui).fill_width().min_height(28.).show(|ui| {
         small(ui, name.to_owned()).width(58.);
@@ -69,13 +79,13 @@ fn dismiss(d: &mut Desk, cx: &mut Cx<'_, Desk>) {
     cx.notify();
 }
 fn change(f: impl Fn(&mut Setup) + 'static) -> impl Fn(&mut Desk, &mut Cx<'_, Desk>) {
-    move |d, cx| {
+    move |d, _| {
         if let Some(s) = &mut d.setup
             && s.busy.is_none()
             && s.picker.is_none()
         {
             f(s);
-            cx.notify();
+            s.revision.update(|rev| *rev += 1);
         }
     }
 }
@@ -95,7 +105,7 @@ fn input<'a, 'u>(
         .key(key)
         .placeholder(&hint)
         .accessibility_label(hint)
-        .on_propose(move |d, text, cx| {
+        .on_propose(move |d, text, _| {
             let Some(s) = &mut d.setup else { return };
             if s.busy.is_some() || s.picker.is_some() || !s.tools.editing() {
                 return;
@@ -104,7 +114,7 @@ fn input<'a, 'u>(
             set(s, text);
             s.edits.update(|rev| *rev += 1);
             if s.error.take().is_some() {
-                cx.notify();
+                s.revision.update(|rev| *rev += 1);
             }
         })
 }
@@ -112,7 +122,7 @@ fn input<'a, 'u>(
 impl Setup {
     fn error_label(&self, ui: &mut FormUi<'_>) {
         if let Some(e) = &self.error {
-            small(ui, e.clone()).color(C::DANGER).selectable();
+            small(ui, e.clone()).color(C::DANGER).selectable().wrap();
         }
     }
     fn session_form(&self, ui: &mut FormUi<'_>) {
@@ -128,7 +138,7 @@ impl Setup {
                 && let Some(session) = self.sessions.get(i)
             {
                 let id = session.id;
-                let options = select(&Value::new(i))
+                let options = select(Value::new(i))
                     .options(self.sessions.iter().enumerate().map(|(i, s)| {
                         (
                             i,
@@ -141,10 +151,10 @@ impl Setup {
                             ),
                         )
                     }))
-                    .on_propose(ui, |d, i, cx| {
+                    .on_propose(ui, |d, i, _| {
                         if let Some(s) = &mut d.setup {
                             s.join = Some(i);
-                            cx.notify();
+                            s.revision.update(|rev| *rev += 1);
                         }
                     });
                 ui.add(options)
@@ -242,7 +252,7 @@ impl Setup {
     fn probe_fields(&self, ui: &mut FormUi<'_>) {
         field(ui, "Probe", |ui| {
             if !self.probes.is_empty() {
-                let probes = select(&Value::new(self.selected))
+                let probes = select(Value::new(self.selected))
                     .placeholder(if self.missing_probe.is_some() {
                         "Previous probe missing. Select a probe"
                     } else {
@@ -254,12 +264,12 @@ impl Setup {
                             .enumerate()
                             .map(|(i, p)| (Some(i), p.to_string())),
                     )
-                    .on_propose(ui, |d, i, cx| {
+                    .on_propose(ui, |d, i, _| {
                         if let Some(s) = &mut d.setup {
                             s.selected = i;
                             s.missing_probe = None;
                             s.error = None;
-                            cx.notify();
+                            s.revision.update(|rev| *rev += 1);
                         }
                     });
                 ui.add(probes)
@@ -312,7 +322,7 @@ impl Setup {
             SwdSpeed::Khz(k) => k.get(),
         };
         field(ui, "Clock", |ui| {
-            let speeds = select(&Value::new(khz))
+            let speeds = select(Value::new(khz))
                 .options(
                     SPEEDS
                         .into_iter()
@@ -328,12 +338,12 @@ impl Setup {
                             )
                         }),
                 )
-                .on_propose(ui, |d, k, cx| {
+                .on_propose(ui, |d, k, _| {
                     if let Some(s) = &mut d.setup {
                         s.speed = std::num::NonZeroU32::new(k)
                             .map(SwdSpeed::Khz)
                             .unwrap_or_default();
-                        cx.notify();
+                        s.revision.update(|rev| *rev += 1);
                     }
                 });
             ui.add(speeds)
@@ -641,12 +651,12 @@ impl Setup {
                     |s, v| s.address = v,
                 )
                 .fill_width();
-                let types = select(&Value::new(self.ty))
+                let types = select(Value::new(self.ty))
                     .options(TYPES.map(|t| (t, t.to_string())))
-                    .on_propose(ui, |d, t, cx| {
+                    .on_propose(ui, |d, t, _| {
                         if let Some(s) = &mut d.setup {
                             s.ty = t;
-                            cx.notify();
+                            s.revision.update(|rev| *rev += 1);
                         }
                     });
                 ui.add(types)
@@ -676,9 +686,7 @@ impl Setup {
         });
     }
     fn reconnect_dialog(&self, ui: &mut FormUi<'_>, manual_rtt: bool) {
-        ui.column()
-            .raised()
-            .padding(14.)
+        dialog_panel(ui)
             .gap(10.)
             .width(434.)
             .key("reconnect-rtt-dialog")
@@ -820,6 +828,7 @@ fn open_elf(ui: &mut FormUi<'_>, key: &'static str) {
 impl Desk {
     pub(crate) fn page_hardware(&self, ui: &mut FormUi<'_>) {
         let Some(s) = &self.setup else { return };
+        s.revision.get();
         if s.rtt_reconnect.is_some() {
             return s.reconnect_dialog(ui, self.prefs.manual_rtt);
         }
@@ -851,9 +860,7 @@ impl Desk {
         };
         let busy = s.busy.is_some() || s.picker.is_some();
         let wide = page == ConnectionPage::Swd && adding && !s.manual && s.image.is_some();
-        ui.column()
-            .raised()
-            .padding(14.)
+        dialog_panel(ui)
             .gap(10.)
             .width(if wide { 890. } else { 614. })
             .key("probe-setup")
@@ -885,8 +892,10 @@ impl Desk {
                                         s.error = None;
                                         if choice == ConnectionPage::Join {
                                             d.list_sessions(cx);
+                                            cx.notify();
+                                        } else {
+                                            s.revision.update(|rev| *rev += 1);
                                         }
-                                        cx.notify();
                                     }
                                 });
                         }
@@ -900,6 +909,21 @@ impl Desk {
                 if busy {
                     small(ui, "Opening…");
                     return;
+                }
+                if self.file_hover && self.drop_target() == Some(crate::files::Target::Firmware) {
+                    line(ui)
+                        .key("file-drop-hint")
+                        .fill_width()
+                        .height(40.)
+                        .pointer_events(false)
+                        .border(1.)
+                        .border_color(C::FOCUS)
+                        .radius(6.)
+                        .show(|ui| {
+                            ui.spacer();
+                            heading(ui, "Drop an ELF to select firmware");
+                            ui.spacer();
+                        });
                 }
                 match page {
                     ConnectionPage::Tools => {
@@ -933,9 +957,6 @@ impl Desk {
                             }
                         });
                     }
-                }
-                if self.file_hover && self.drop_target() == Some(crate::files::Target::Firmware) {
-                    small(ui, "Drop an ELF to select firmware");
                 }
             });
     }

@@ -615,8 +615,9 @@ verlet --mock sample sim.counter sim.speed --rate 50 --count 10
 verlet sample motor.state motor.config --session "$session" --rate 10 --duration-ms 500
 ```
 
-Each JSON line is a sample or gap with a stream number, `capability`, source
-`clock`, `time_us` and sequence number. A gap includes `count`, `code` and `reason`.
+The first line of each stream gives its number, `capability`, source `clock` and unit.
+Each later line is a sample or gap with that stream number, `time_us` and a sequence
+number. A gap includes `count`, `code` and `reason`.
 Values from different signals are not a simultaneous snapshot.
 Compare timestamps only within the same clock domain.
 

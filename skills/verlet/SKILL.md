@@ -76,13 +76,18 @@ No board needed? A build with mock support runs the same workflow:
 ## 3. Get a useful result quickly
 
 ```sh
-verlet capabilities --session "$session" --map
-verlet read motor.config --session "$session" --json
-verlet watch motor.state --select speed --session "$session" --rate 100 --count 50 --jsonl
+verlet capabilities --session "$session" --search motor
+verlet read motor.config --session "$session"
+verlet watch motor.state --select speed --session "$session" --rate 100 --count 20
 ```
 
-1. Read the map. Use the capability IDs it prints. Its actions also show
-   consoles and diagnostics.
+Read the plain text yourself. It has the same values and units as `--json` in
+under half the output. Add `--json` or `--jsonl` only when a script parses
+the result, and let the script print just its answer.
+
+1. Search for the signal. Use the capability IDs it prints. Read the whole
+   catalog only if you do not know what to search for. It can be long. `--map`
+   adds actions such as consoles and diagnostics.
 2. Read once to check the value and unit.
 3. Take a short sample at a rate within the listed maximum. Always pass
    `--count`, because `watch` otherwise runs until interrupted.
@@ -92,8 +97,7 @@ Use the complete session ID from successful attach stdout or its JSON `session` 
 Keep stderr separate. Catalog rows use `id`. Read results use `capability`.
 
 ```sh
-# On unknown_capability, search before retrying. An empty array means no match.
-verlet capabilities --session "$session" --search motor --json
+# In a script. On unknown_capability, search before retrying.
 verlet read motor.state --session "$session" --json                 # one object
 verlet read motor.state --session "$session" --json --array         # one row
 verlet read motor.state motor.config --session "$session" --json --array  # two rows
@@ -101,7 +105,9 @@ verlet sample motor.state motor.config --session "$session" --rate 10 --count 5
 ```
 
 A multi-read reports all unknown IDs before reading. Parse stdout only on success.
-Use `sample` for one JSON line per event. Choose `--count` per stream or `--duration-ms`.
+Use `sample` for one JSON line per event, after one line that names each stream.
+Choose `--count` per stream or `--duration-ms`. To judge more than about 50 samples,
+record a file and read its summary.
 Report gap counts. Compare `time_us` only on the same source clock.
 Values from different signals are not a simultaneous snapshot.
 
@@ -117,7 +123,8 @@ verlet recordings --session "$session" --json    # wait for "state":"complete"
 
 A session recording returns immediately with a job ID and runs in the
 service. Do not analyze the file while its state is `running`.
-Once complete, use `verlet replay run.mcap --summary --json`.
+Once complete, use `verlet replay run.mcap --summary`. Never print the whole file
+with `--jsonl`.
 Report each stream’s measured rate, samples, missing count and gaps by reason.
 Field statistics exclude non-finite values.
 

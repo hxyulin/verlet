@@ -92,7 +92,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         root.update(|desk, cx| {
             let wake = cx.sender(|desk, (), cx| desk.woken(cx));
             let _ = channel.set(wake.clone());
-            desk.inspect_wake = Some(Arc::new(move || {
+            desk.inspect_wake = Some(desk.pump.worker_wake(move || {
                 let _ = wake.send(());
             }));
             cx.on_close_request(|d, _, cx| {

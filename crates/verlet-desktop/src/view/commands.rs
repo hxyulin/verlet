@@ -242,7 +242,10 @@ mod tests {
         Disabled,
         Handled,
     }
-    fn dispatch(ui: &mut TestUi<Desk>, action: Action) -> CommandStatus {
+    fn dispatch(
+        ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+        action: Action,
+    ) -> CommandStatus {
         let command = ui.read(|d| d.commands.get(action).clone());
         let ran = ui.window().run_command(&command);
         ui.settle();
@@ -305,7 +308,7 @@ mod tests {
         let missing = tempfile::tempdir().unwrap();
 
         let size = [960, 660];
-        let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+        let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
 
         ui.window().set_theme(crate::view::themes().dark().clone());
         ui.settle();

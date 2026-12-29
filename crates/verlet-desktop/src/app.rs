@@ -179,9 +179,9 @@ fn check_shell(desk: Desk) {
     assert_eq!(ui.read(|d| d.current), 0);
     ui.key(Key::Char(',').with_command());
     assert!(ui.read(|d| d.dashboard.open));
-    ui.click("Cancel");
+    ui.key(Key::Escape);
     assert!(!ui.read(|d| d.dashboard.open));
-    ui.click("Panels");
+    ui.click(Find::key("panels-menu"));
     ui.click(Find::key("panel-browser"));
     assert!(ui.has((Role::Tab, "Browser")));
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());

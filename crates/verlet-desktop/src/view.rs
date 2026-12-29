@@ -177,6 +177,8 @@ impl View for Slot {
 impl Desk {
     fn panel(&self, p: Panel, ui: &mut Ui<'_, Self>) {
         match p {
+            Panel::Browser if self.media.selected.is_some() => self.page_replay_browser(ui),
+            Panel::Tuning if self.media.selected.is_some() => self.page_replay_writes(ui),
             Panel::Browser => self.page_browser(ui),
             Panel::Watches => self.page_watches(ui),
             Panel::Analysis => self.page_plots(ui),
@@ -185,6 +187,19 @@ impl Desk {
             Panel::Console => self.page_console(ui),
             Panel::Can => self.page_can(ui),
         }
+    }
+    // RXUI03-STUB E lesson_view
+    #[cfg(any(feature = "mock", test))]
+    fn lesson_view(&self, ui: &mut Ui<'_, Self>) {
+        ui.label("Guided workspace");
+    }
+    // RXUI03-STUB E page_replay_browser
+    fn page_replay_browser(&self, ui: &mut Ui<'_, Self>) {
+        ui.label("Recorded signals");
+    }
+    // RXUI03-STUB E page_replay_writes
+    fn page_replay_writes(&self, ui: &mut Ui<'_, Self>) {
+        ui.label("Recorded writes");
     }
     fn workspace_body(&self, ui: &mut Ui<'_, Self>) {
         if self.on_home() {
@@ -199,7 +214,25 @@ impl Desk {
             ui.part(Desk::page_playback);
         }
         let Some(board) = self.board() else { return };
-        let panels = &board.charts().document.dock;
+        let tasks = self.board_is_live() && self.tabs[self.current].tasks.is_some();
+        ui.column()
+            .fill()
+            .key(format!("workspace-{}", self.current))
+            .show(|ui| {
+                ui.column()
+                    .fill()
+                    .show(|ui| self.docked(ui, &board.charts().document.dock));
+                if tasks {
+                    ui.column().fill().show(|ui| {
+                        ui.part(Desk::page_tasks);
+                    });
+                }
+            });
+        if self.board_is_live() {
+            ui.part(Desk::diagnostics);
+        }
+    }
+    fn docked(&self, ui: &mut Ui<'_, Self>, panels: &Panels) {
         panels.fit(ui.window_size()[0]);
         let id = panels.id();
         let layout = panels.layout();
@@ -277,8 +310,6 @@ impl Desk {
             Some(Dialog::Sets)
         } else if self.dashboard.open {
             Some(Dialog::Workspace)
-        } else if self.intro.is_some() {
-            Some(Dialog::Welcome)
         } else {
             None
         }
@@ -308,7 +339,7 @@ impl Desk {
                     self.close_dashboard();
                 }
             }
-            Some(Dialog::Welcome) => self.close_intro(cx),
+
             None => return,
         }
         cx.notify();
@@ -319,7 +350,14 @@ impl Desk {
             return;
         };
         let open = ui.keep(("dialog", kind), || Value::new(Some(kind)));
+        let ui_theme = ui.theme();
         ui.dialog(&open, |d, kind, ui| {
+            if *kind == Dialog::Warning {
+                if let Some(w) = &d.watch_warning {
+                    w.dialog(ui);
+                }
+                return;
+            }
             let own_actions = matches!(
                 kind,
                 Dialog::Review
@@ -331,22 +369,7 @@ impl Desk {
             let padding = if own_actions { 0. } else { 18. };
             ui.column().raised().padding(padding).gap(10.).show(|ui| {
                 match kind {
-                    Dialog::Warning => {
-                        if let Some(w) = &d.watch_warning {
-                            ui.label(format!("Affected formulas: {}", w.affected.join(", ")));
-                            let caption = match w.action {
-                                WatchAction::Record => "Record",
-                                WatchAction::Stop(_) => "Stop",
-                                WatchAction::Remove(_) => "Remove",
-                            };
-                            ui.button(caption).on_click(|d, cx| {
-                                if let Some(w) = d.watch_warning.take() {
-                                    d.run_watch_action(w.action, cx);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    }
+                    Dialog::Warning => unreachable!(),
                     Dialog::Review => d.page_review(ui),
                     Dialog::Setup => d.page_hardware(ui),
                     Dialog::Formula => d.page_formula(ui),
@@ -354,12 +377,17 @@ impl Desk {
                     Dialog::Experiment => d.experiment_dialog(ui),
                     Dialog::LiveSets | Dialog::Sets => d.page_sets(ui),
                     Dialog::Workspace => d.page_workspace(ui),
-                    Dialog::Welcome => d.page_onboarding(ui),
                 }
                 if !own_actions {
                     ui.button("Cancel").on_click(Desk::cancel_dialog);
                 }
             });
+        })
+        // RXUI blends in linear light. A 50% sRGB backdrop leaves 21.4% linear light.
+        .backdrop(if ui_theme.is_dark() {
+            style::dialog(&ui_theme)
+        } else {
+            rxui::Color::rgb(0, 0, 0).with_alpha(0.786)
         })
         .on_close_request(|d, cx| {
             cx.prevent_default();
@@ -378,10 +406,18 @@ enum Dialog {
     Sets,
     LiveSets,
     Workspace,
-    Welcome,
 }
 impl View for Desk {
     fn build(&self, ui: &mut Ui<'_, Self>) {
+        #[cfg(any(feature = "mock", test))]
+        if self
+            .tabs
+            .get(self.current)
+            .is_some_and(|t| t.work.lesson.is_some())
+        {
+            self.lesson_view(ui);
+            return;
+        }
         #[cfg(all(windows, feature = "native"))]
         ui.add(rxui::controls::menu_bar());
         let mut root = ui
@@ -414,15 +450,118 @@ impl View for Desk {
             root = root.on_command_when(cmd, move |d| d.enabled(a), move |d, cx| d.execute(a, cx));
         }
         root.show(|ui| {
-            ui.part(Desk::chrome);
-            ui.part(|d, ui| {
-                if d.file_hover {
-                    ui.label("Drop file to open");
-                }
-            });
-            ui.part(Desk::workspace_body);
+            ui.stack()
+                .fill()
+                .background(rxui::theme::BACKGROUND)
+                .show(|ui| {
+                    ui.block()
+                        .width(1.)
+                        .height(1.)
+                        .key("landing")
+                        .reference(&self.landing)
+                        .focusable(true)
+                        .tab_stop(false)
+                        .accessibility_label("Opening panel")
+                        .on_focus(|d, focused, cx| {
+                            if focused && !d.tabs.is_empty() {
+                                d.land(cx);
+                                cx.notify();
+                            }
+                        });
+                    ui.column()
+                        .fill()
+                        .key("below")
+                        .reference(&self.below.handle)
+                        .bind_inert(|d| d.intro.is_some())
+                        .on_focus(|d, on, _| d.below.focused = on)
+                        .show(|ui| {
+                            ui.part(Desk::chrome);
+                            ui.part(Desk::workspace_body);
+                        });
+                    // The welcome page covers the workspace. Dialogs can still open above it.
+                    ui.part(|d, ui| {
+                        if d.intro.is_some() {
+                            ui.column()
+                                .fill()
+                                .background(rxui::theme::BACKGROUND)
+                                .on_shortcut(rxui::Key::Escape, |d, cx| {
+                                    if d.escape_intro(cx) {
+                                        cx.notify();
+                                    }
+                                })
+                                .show(|ui| d.page_onboarding(ui));
+                        }
+                    });
+                    ui.part(|d, ui| {
+                        if d.file_hover && d.drop_target() == Some(crate::files::Target::Replay) {
+                            ui.row()
+                                .key("file-drop-hint")
+                                .fill_width()
+                                .height(40.)
+                                .align(rxui::Align::Center)
+                                .pointer_events(false)
+                                .border(1.)
+                                .border_color(rxui::theme::FOCUS)
+                                .radius(6.)
+                                .show(|ui| {
+                                    ui.spacer();
+                                    verlet_ui::style::heading(
+                                        ui,
+                                        "Drop an MCAP to open a recording",
+                                    )
+                                    .padding(8.)
+                                    .background(rxui::theme::RAISED)
+                                    .radius(6.);
+                                    ui.spacer();
+                                });
+                        }
+                    });
+                });
             ui.part(Desk::dialogs);
         });
+    }
+}
+impl WatchWarning {
+    fn dialog(&self, ui: &mut Ui<'_, Desk>) {
+        let (title, apply) = match self.action {
+            WatchAction::Stop(_) => ("These formulas will stop updating", "Stop watch"),
+            WatchAction::Remove(_) => (
+                "Removing this watch also deletes these formulas",
+                "Remove watch",
+            ),
+            WatchAction::Record => (
+                "This recording will omit these formula inputs",
+                "Record anyway",
+            ),
+        };
+
+        ui.column()
+            .raised()
+            .width(460.)
+            .key("watch-warning")
+            .accessibility_label(title)
+            .padding(16.)
+            .gap(12.)
+            .show(|ui| {
+                verlet_ui::style::heading(ui, title);
+                ui.scroll().fill_width().max_height(180.).show(|ui| {
+                    verlet_ui::style::small(ui, self.affected.join(", "));
+                });
+                verlet_ui::style::line(ui).fill_width().show(|ui| {
+                    ui.spacer();
+                    verlet_ui::style::quiet(ui, "Cancel")
+                        .key("cancel-watch-action")
+                        .on_click(Desk::cancel_dialog);
+                    ui.button(apply)
+                        .key("confirm-watch-action")
+                        .on_click(|d, cx| {
+                            if let Some(w) = d.watch_warning.take() {
+                                d.run_watch_action(w.action, cx);
+                                cx.notify();
+                            }
+                        });
+                });
+            });
     }
 }
 

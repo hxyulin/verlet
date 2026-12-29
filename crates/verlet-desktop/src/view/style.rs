@@ -98,15 +98,16 @@ fn popups_fields_and_rows_stand_out_from_what_is_behind_them() {
         for row in [C::ROW_HOVER, C::ROW_SELECTED_INACTIVE, C::ROW_SELECTED] {
             assert!(ratio(C::TEXT_MUTED, row) >= 4.5, "{name}: {row:?}");
         }
-        for level in [C::POPOVER_SHADOW, C::MODAL_SHADOW] {
-            // RXUI does not expose shadow fields. Reapplying the expected ring must change nothing.
-            assert_eq!(
-                theme
-                    .clone()
-                    .with_shadow(level, rxui::Shadow::new(C::INPUT_BORDER).spread(1.)),
-                *theme
-            );
-        }
+        // Shadow fields are private. Reapply both rings in definition order,
+        // since Theme equality also compares the order of size overrides.
+        let ring = rxui::Shadow::new(C::INPUT_BORDER).spread(1.);
+        assert_eq!(
+            theme
+                .clone()
+                .with_shadow(C::POPOVER_SHADOW, ring)
+                .with_shadow(C::MODAL_SHADOW, ring),
+            *theme
+        );
     }
 }
 
@@ -123,7 +124,7 @@ fn native_dialog_dims_the_window_and_shows_its_edge() {
         ("light", set.light().clone()),
         ("high-contrast", Theme::high_contrast()),
     ] {
-        let mut ui = rxui::TestUi::new(crate::tests::demo_desk(), [960., 660.]);
+        let mut ui = crate::tests::rendered(crate::tests::demo_desk(), [960., 660.]);
 
         ui.window().set_theme(theme);
         ui.settle();

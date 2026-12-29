@@ -44,7 +44,7 @@ mod tests {
         let plot = Plot::new(
             vec![Series {
                 data: high,
-                ink: [1.; 4],
+                ink: rxui::Color::rgb(255, 255, 255),
                 side: Side::Left,
                 step: false,
             }],
@@ -52,8 +52,8 @@ mod tests {
                 start: 0,
                 span: 1000,
             },
-            [0.; 4],
-            [0.; 4],
+            rxui::Color::NONE,
+            rxui::Color::NONE,
             None,
         );
         assert_eq!(plot.left.base, x - 1);

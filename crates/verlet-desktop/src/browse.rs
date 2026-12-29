@@ -151,6 +151,8 @@ pub struct Browse {
     pub state: TreeState<TreeNode, Key>,
     nodes: ListValue<TreeNode>,
     pub selection: Option<Key>,
+    pub last_focus: Option<rxui::ElementRef>,
+    pub typeahead: Option<(web_time::Instant, String)>,
     /// Height of every visible row.
     pub rows: Vec<(Key, f32)>,
     headings: HashMap<Key, Heading>,
@@ -439,6 +441,8 @@ impl Browse {
             ),
             nodes,
             selection: None,
+            last_focus: None,
+            typeahead: None,
             rows: Vec::new(),
             headings: HashMap::new(),
             items: HashMap::new(),

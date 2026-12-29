@@ -687,10 +687,10 @@ fn native_controls_for_paged_signals() {
     desk.tabs
         .push(Tab::from_workspace(Workspace::empty(session).unwrap()));
     let size = [1180, 780];
-    let mut ui = TestUi::new(desk, size.map(|v| v as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
 
     frame(&mut ui, "signals", size);
-    let item = |ui: &mut TestUi<Desk>, label: &str| {
+    let item = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, label: &str| {
         ui.find_all((SemanticRole::TreeItem, label))
             .into_iter()
             .next()
@@ -736,7 +736,7 @@ fn native_controls_for_paged_signals() {
     assert!(item(&mut ui, "[64]").is_some());
     // A search starts at the top. Clearing it returns to the same rows.
     // Nothing else in this window scrolls.
-    let top = |ui: &mut TestUi<Desk>| {
+    let top = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
         ui.settle();
         ui.read(|d| d.tabs[0].scroll.offset()[1])
     };

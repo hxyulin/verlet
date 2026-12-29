@@ -23,6 +23,7 @@ const WINDOW: usize = 1024;
 
 #[derive(Default)]
 pub struct Options {
+    pub horizontal: rxui::ScrollHandle,
     pub filter: String,
     pub grouped: bool,
     /// Column widths that the user changed.

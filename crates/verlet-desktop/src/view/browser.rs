@@ -209,6 +209,15 @@ impl Desk {
             return;
         }
         let tab = &self.tabs[self.current];
+        let id = tab.panel_id();
+        ui.on_mount(move |d, cx| {
+            if let Some(tab) = d.live_panel(id)
+                && tab.work.lesson.is_none()
+                && let Some(focus) = &tab.browse.last_focus
+            {
+                cx.focus(focus);
+            }
+        });
         let symbols = tab
             .symbols
             .as_ref()
@@ -308,6 +317,12 @@ impl Tab {
                     .placeholder("Search")
                     .accessibility_label("Search the browser")
                     .reference(&desk.search_focus)
+                    .on_focus(move |d, focused, _| {
+                        if focused && d.live_panel(id).is_some() {
+                            let focus = d.search_focus.clone();
+                            d.active().browse.last_focus = Some(focus);
+                        }
+                    })
                     .fill_width()
                     .height(28.)
                     .padding_y(3.9)
@@ -485,6 +500,12 @@ impl Tab {
                 .fill()
                 .scroll_handle(&self.scroll)
                 .reference(&self.tree_focus)
+                .on_focus(move |d, focused, _| {
+                    if focused && d.live_panel(id).is_some() {
+                        let t = d.active();
+                        t.browse.last_focus = Some(t.tree_focus.clone());
+                    }
+                })
                 .focusable(self.work.lesson.is_none())
                 .accessibility_role(Role::Tree)
                 .accessibility_label("Browser")
@@ -563,8 +584,23 @@ impl Tab {
             }
             Key::Right if n.branch && open => (i + 1).min(len - 1),
             Key::Char(c) if !c.is_whitespace() => {
-                let query = c.to_lowercase().to_string();
-                let Some(found) = (1..=len).map(|by| (by + i) % len).find(|&i| {
+                let now = web_time::Instant::now();
+                let mut query = self
+                    .browse
+                    .typeahead
+                    .take()
+                    .filter(|(last, _)| {
+                        now.duration_since(*last) < web_time::Duration::from_millis(750)
+                    })
+                    .map(|(_, q)| q)
+                    .unwrap_or_default();
+                let letter = c.to_lowercase().to_string();
+                if query != letter {
+                    query.push_str(&letter);
+                }
+                let first = usize::from(query == letter && pos.is_some());
+                self.browse.typeahead = Some((now, query.clone()));
+                let Some(found) = (first..first + len).map(|by| (by + i) % len).find(|&i| {
                     rows.get_at(i)
                         .is_some_and(|r| r.label.to_lowercase().starts_with(&query))
                 }) else {

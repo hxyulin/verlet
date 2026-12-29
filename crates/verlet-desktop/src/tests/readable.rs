@@ -153,7 +153,7 @@ fn native_keyboard_apply_and_refresh_stay_beside_the_drafts() {
     ui.click(Find::key("param-edit"));
     finish(&mut ui);
     ui.settle();
-    let tab_to = |ui: &mut TestUi<Desk>, key: &'static str| {
+    let tab_to = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
         for _ in 0..8 {
             assert!(ui.key(Key::Tab));
             ui.settle();
@@ -197,7 +197,7 @@ fn native_edit_focuses_a_draft_unless_the_user_moves_on() {
     let mut desk = wide_desk();
     show(&mut desk, &format!("{LEFT}.gains"));
     let mut ui = window(desk);
-    let focus = |ui: &mut TestUi<Desk>, key: &'static str| {
+    let focus = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
         ui.settle();
         ui.find_all(Find::key(key)).iter().any(|n| n.has_focus)
     };
@@ -278,7 +278,9 @@ fn a_float_loses_digits_before_its_meaning() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_empty_watches_show_only_the_hint() {
     let mut ui = window(wide_desk());
-    let headings = |ui: &mut TestUi<Desk>| ui.find_all("Latest").len() + ui.find_all("Trend").len();
+    let headings = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.find_all("Latest").len() + ui.find_all("Trend").len()
+    };
     frame(&mut ui, "watches-empty", [1180, 780]);
     assert_eq!(headings(&mut ui), 0);
     ui.update(|d, cx| {

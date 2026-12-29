@@ -4,7 +4,7 @@ use super::*;
 use crate::{charts::ChartId, docking::Panel};
 use verlet_core::tree::NodeRef;
 
-pub(crate) fn open(desk: Desk, size: [u32; 2]) -> TestUi<Desk> {
+pub(crate) fn open(desk: Desk, size: [u32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
     let mut ui = super::browser::window(desk);
     ui.resize(size.map(|v| v as f32));
     ui.settle();
@@ -66,12 +66,15 @@ fn a_refused_destination_starts_no_watch() {
     assert!(desk.active().work.row(speed).is_none());
 }
 
-fn option(ui: &mut TestUi<Desk>, key: &'static str) -> (String, bool) {
+fn option(
+    ui: &mut TestUi<Desk, rxui::render::engine::Engine>,
+    key: &'static str,
+) -> (String, bool) {
     let node = ui.find(Find::key(key));
     (node.name, node.is_disabled)
 }
 
-fn show(ui: &mut TestUi<Desk>, id: &str) {
+fn show(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, id: &str) {
     let at = NodeRef::capability(id.parse().unwrap());
     ui.update(move |d, cx| {
         d.active().show(&at);
@@ -87,7 +90,9 @@ fn native_plot_menu_names_scales_and_refusals() {
         let mut ui = open(chassis(), size);
         show(&mut ui, "drive.rr.target");
         assert!(ui.has(Find::key("plot")));
-        let expanded = |ui: &mut TestUi<Desk>| ui.find(Find::key("plot-to")).expanded;
+        let expanded = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+            ui.find(Find::key("plot-to")).expanded
+        };
         assert_eq!(expanded(&mut ui), Some(false));
         frame(&mut ui, "picker-closed", size);
         click(&mut ui, "plot-to");

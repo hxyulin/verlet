@@ -395,14 +395,14 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
     desk.tabs.push(counted(&runtime, &calls));
     let mut ui = window(desk);
     let metric = Resource::Metric("USART1".into(), "rx_noise".into());
-    let click = |ui: &mut TestUi<Desk>, at: Resource| {
+    let click = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, at: Resource| {
         let key = ui.read(|d| key(&d.tabs[0], &at));
         ui.click(Find::key(key));
         ui.settle();
         let details = Find::key("details");
         row_texts(ui, details).join("\n")
     };
-    let open = |ui: &mut TestUi<Desk>, at: Resource| {
+    let open = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, at: Resource| {
         ui.update(|desk, cx| {
             let result = fold(desk.active(), &at, true);
             cx.notify();
@@ -411,7 +411,7 @@ fn native_peripherals_show_metadata_and_the_controls_of_a_linked_signal() {
         ui.settle();
     };
 
-    let search = |ui: &mut TestUi<Desk>, text: &str| {
+    let search = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>, text: &str| {
         ui.update(|desk, cx| {
             cx.notify();
             desk.active().narrow(text.into(), Filter::All);

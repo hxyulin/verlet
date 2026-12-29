@@ -179,8 +179,8 @@ fn a_hidden_choice_returns_unless_the_user_makes_another() {
     assert_eq!(calls.all(), [0; 3]);
 }
 
-pub(super) fn window(desk: Desk) -> TestUi<Desk> {
-    let mut ui = TestUi::new(desk, [1180., 780.]);
+pub(super) fn window(desk: Desk) -> TestUi<Desk, rxui::render::engine::Engine> {
+    let mut ui = crate::tests::rendered(desk, [1180., 780.]);
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -188,24 +188,27 @@ pub(super) fn window(desk: Desk) -> TestUi<Desk> {
     ui
 }
 
-fn press(ui: &mut TestUi<Desk>, name: KeyboardKey) {
+fn press(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, name: KeyboardKey) {
     key(ui, name);
     ui.settle();
 }
 
 /// Cmd+F on macOS and Ctrl+F elsewhere.
-fn find(ui: &mut TestUi<Desk>) {
+fn find(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) {
     ui.key(rxui::Key::Char('f').with_command());
 }
 
-fn retype(ui: &mut TestUi<Desk>, text: &str) {
+fn retype(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, text: &str) {
     ui.key(rxui::Key::Char('a').with_command());
     ui.write(text);
     ui.settle();
 }
 
 /// Whether focus is on an element or inside it.
-pub(super) fn focused_in(ui: &mut TestUi<Desk>, name: &'static str) -> bool {
+pub(super) fn focused_in(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    name: &'static str,
+) -> bool {
     ui.find_all(Find::key(name)).iter().any(|n| n.has_focus)
         || ui
             .find_all(Find::default().inside(Find::key(name)))
@@ -213,11 +216,11 @@ pub(super) fn focused_in(ui: &mut TestUi<Desk>, name: &'static str) -> bool {
             .any(|n| n.has_focus)
 }
 
-fn selected(ui: &mut TestUi<Desk>) -> Option<NodeRef> {
+fn selected(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) -> Option<NodeRef> {
     ui.read(|d| d.tabs[d.current].browse.selected().cloned())
 }
 
-fn pick(ui: &mut TestUi<Desk>, row: &NodeRef) {
+fn pick(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, row: &NodeRef) {
     ui.click(Find::key(crate::browse::key(row)));
     ui.settle();
 }
@@ -385,7 +388,7 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     ui.settle();
     let config = at("motor.config");
     assert_eq!(selected(&mut ui), Some(config.clone()));
-    let gains = |ui: &mut TestUi<Desk>| {
+    let gains = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
         ui.read(|d| {
             let session = d.tabs[d.current].work.session.local();
             let id = "motor.config".parse().unwrap();
@@ -393,7 +396,9 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
         })
     };
     let before = gains(&mut ui);
-    let watches = |ui: &mut TestUi<Desk>| ui.read(|d| d.tabs[d.current].work.rows.len());
+    let watches = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.read(|d| d.tabs[d.current].work.rows.len())
+    };
     let watched = watches(&mut ui);
 
     // Search, step into the results, open the details and edit.
@@ -435,8 +440,9 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     press(&mut ui, KeyboardKey::Escape);
     assert!(ui.read(|d| d.tabs[d.current].search.is_empty()));
     assert_eq!(selected(&mut ui), Some(kp));
-    let draft =
-        |ui: &mut TestUi<Desk>| ui.read(|d| d.tabs[d.current].parameters.rows[0].draft[0].clone());
+    let draft = |ui: &mut TestUi<Desk, rxui::render::engine::Engine>| {
+        ui.read(|d| d.tabs[d.current].parameters.rows[0].draft[0].clone())
+    };
     assert_eq!(draft(&mut ui), "1.8");
     assert_eq!(gains(&mut ui), before);
     assert_eq!(watches(&mut ui), watched);
@@ -446,4 +452,29 @@ fn native_browser_walkthrough_finds_and_edits_a_gain_beside_a_watch() {
     finish(&mut ui);
     assert_ne!(gains(&mut ui), before);
     assert_eq!(watches(&mut ui), watched);
+}
+
+#[test]
+fn browser_filter_menu_tracks_the_selected_filter() {
+    let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+    for next in [
+        Filter::Signals,
+        Filter::Parameters,
+        Filter::Session,
+        Filter::All,
+    ] {
+        let current = ui.read(|d| d.tabs[d.current].browse.filter());
+        ui.click(Find::key("browser-filter"));
+        for filter in Filter::EACH {
+            let item = ui.find(Find::key(format!(
+                "filter-{}",
+                filter.title().to_lowercase()
+            )));
+            assert_eq!(item.name, filter.title());
+            assert_eq!(item.checked, Some((filter == current).into()));
+        }
+        ui.click(Find::key(format!("filter-{}", next.title().to_lowercase())));
+        assert_eq!(ui.read(|d| d.tabs[d.current].browse.filter()), next);
+    }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

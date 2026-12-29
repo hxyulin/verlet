@@ -318,13 +318,13 @@ impl Desk {
             mono(ui, value).width(width).ellipsis(rxui::Ellipsis::End);
             return;
         };
-        let permit = std::sync::Arc::downgrade(permit);
-        let at = t.work.nodes[i].at.clone();
+        let target = crate::parameters::table::CellTarget::new(t, i, permit);
+        let captured = target.clone();
         let valid = move |d: &Desk| {
             d.live_panel(id).is_some_and(|t| {
-                permit.upgrade().is_some()
-                    && t.work.row(i).is_some()
-                    && t.work.nodes[i].at == at
+                d.editing
+                    .get(&t.work.id)
+                    .is_some_and(|permit| captured.matches(t, i, permit))
                     && t.destination(i).is_ok()
             })
         };
@@ -348,7 +348,7 @@ impl Desk {
             .on_propose(move |d, v, _| {
                 if accept(d) {
                     text.set(v.clone());
-                    d.active().sheet.draft = Some((i, v));
+                    d.active().sheet.propose(i, v, target.clone());
                 }
             })
             .on_focus(move |d, focus, cx| {
@@ -400,7 +400,6 @@ mod tests {
     use super::*;
     use crate::tests::{finish, frame, key, panel};
     use rxui::Find;
-    use rxui::TestUi;
     use std::sync::Arc;
     use verlet_core::Value;
 
@@ -416,7 +415,7 @@ mod tests {
         )
         .unwrap();
         let size = [960, 640];
-        let mut ui = TestUi::new(desk, size.map(|v| v as f32));
+        let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
 
         panel(&mut ui, Panel::Table);
         ui.click(Find::key("table-fill"));

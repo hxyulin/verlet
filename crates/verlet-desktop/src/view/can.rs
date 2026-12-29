@@ -129,13 +129,18 @@ mod tests {
     /// Label, left edge and width of the header or body cells in the table.
     fn cells(ui: &mut Screen, role: rxui::Role) -> Vec<(String, f32, f32)> {
         ui.settle();
+        let labels = ui.find_all(Find::role(rxui::Role::Label).inside(role));
         ui.find_all(role)
             .into_iter()
-            .enumerate()
-            .map(|(i, n)| {
+            .map(|n| {
                 let text = if role == rxui::Role::TableCell {
-                    ui.find_all(Find::role(rxui::Role::Label).inside(Find::role(role).nth(i)))
-                        .first()
+                    let [x, y, w, h] = n.rect;
+                    labels
+                        .iter()
+                        .find(|label| {
+                            let [left, top] = label.center();
+                            left >= x && left < x + w && top >= y && top < y + h
+                        })
                         .map(|l| l.text.clone())
                         .unwrap_or_default()
                 } else {
@@ -207,8 +212,16 @@ mod tests {
         assert_eq!(body[0].0, "3 expired");
         assert!(body[0].1 >= 0. && body[0].1 + body[0].2 <= size[0] as f32);
         // The payload keeps its width beyond the edge, where the table scrolls.
-        let payload = &body[5];
-        assert!(payload.2 >= PAYLOAD - 20. && payload.1 + payload.2 > size[0] as f32);
+        let horizontal = ui.read(|d| d.tabs[d.current].can.options.horizontal.clone());
+        horizontal.scroll_to_end();
+        ui.settle();
+        let body = cells(&mut ui, rxui::Role::TableCell);
+        let payload = body
+            .iter()
+            .find(|cell| cell.0 == "3 host events expired")
+            .unwrap();
+        let original_left = payload.1 + horizontal.offset()[0] as f32;
+        assert!(payload.2 >= PAYLOAD - 20. && original_left + payload.2 > size[0] as f32);
     }
 
     #[test]
@@ -319,6 +332,14 @@ fn cell(row: &Row, column: usize, ui: &mut Ui<'_, Desk>) {
     mono(ui, text).color(if column == 2 { C::TEXT_MUTED } else { C::TEXT });
 }
 
+#[derive(Default)]
+struct FrameCache {
+    items: std::collections::VecDeque<Item>,
+    filter: String,
+    grouped: bool,
+    rows: ListValue<Row>,
+}
+
 // The stock table owns both scroll handles. Keep the vertical one on the
 // inspector so that a dock switch can unmount the table without losing it.
 fn frames(
@@ -370,23 +391,21 @@ fn frames(
             );
             small(ui, counts).padding_x(9.);
         }
-        let cache = ui.keep("frames", || {
-            std::rc::Rc::new(std::cell::RefCell::new(None::<(std::collections::VecDeque<Item>, String, bool, ListValue<Row>)>))
-        });
-        let mut cached = cache.borrow_mut();
-        if cached
-            .as_ref()
-            .is_none_or(|(items, filter, grouped, _)| *items != w.items || filter != &opt.filter || *grouped != opt.grouped)
-        {
-            *cached = Some((w.items.clone(), opt.filter.clone(), opt.grouped, ListValue::from(rows(w, opt))));
+        let cache = ui.keep("frames", || std::rc::Rc::new(std::cell::RefCell::new(FrameCache::default())));
+        let mut cached=cache.borrow_mut();
+        if cached.items!=w.items || cached.filter!=opt.filter || cached.grouped!=opt.grouped {
+            cached.items.clone_from(&w.items);
+            cached.filter.clone_from(&opt.filter);
+            cached.grouped=opt.grouped;
+            cached.rows=ListValue::from(rows(w,opt));
         }
-        let list = &cached.as_ref().unwrap().3;
+        let list=&cached.rows;
         if list.is_empty() {
             small(ui, if opt.filter.is_empty() { "No frames in this view" } else { "No matching IDs" }).padding(9.);
             return;
         }
         let widths = COLUMNS.map(|(key, _, initial)| ui.keep(key, || Value::new(opt.widths.get(key).copied().unwrap_or(initial))));
-        let horizontal = ui.keep("can-x", ScrollHandle::new);
+        let horizontal = opt.horizontal.clone();
         let area = horizontal.clone();
         let sizes = widths.clone();
         let width = rxui::derive(move || area.area_size()[0].max(PAYLOAD + sizes.iter().map(Value::get).sum::<f32>()));

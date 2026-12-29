@@ -213,9 +213,14 @@ impl Desk {
                 status.padding(10.).ellipsis(rxui::Ellipsis::End);
                 return;
             }
-            let rows = ui.keep(("console", id, count), || {
-                ListValue::from((0..count).collect::<Vec<_>>())
-            });
+            let rows = ui.keep(("console", id), ListValue::<usize>::new);
+            let previous = rows.len();
+            if count > previous {
+                rows.extend(previous..count);
+            } else if count < previous {
+                rows.clear();
+                rows.extend(0..count);
+            }
             ui.list(&rows, 19., move |ui| {
                 ui.part(move |d, row, ui| {
                     let Some(c) = d.live_panel(id).and_then(|t| t.console.as_ref()) else {

@@ -4,14 +4,14 @@ use crate::charts::{ChartId, Edit};
 use rxui::Key as KeyboardKey;
 type Bounds = [f32; 4];
 
-fn window(size: [u32; 2]) -> TestUi<Desk> {
+fn window(size: [u32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
     let mut desk = demo_desk();
     until(&mut desk, |w| {
         w.rows.iter().all(|r| r.live.events.len() > 20)
     });
     // Freeze so that no sample changes the layout during a gesture.
     desk.active().work.freeze();
-    let mut ui = TestUi::new(desk, size.map(|v| v as f32));
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
 
     ui.set_system(rxui::SystemState {
         reduce_motion: true,
@@ -21,7 +21,7 @@ fn window(size: [u32; 2]) -> TestUi<Desk> {
     ui
 }
 
-fn bounds(ui: &mut TestUi<Desk>, key: &str) -> Bounds {
+fn bounds(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: &str) -> Bounds {
     ui.find(Find::key(key)).rect
 }
 
@@ -29,7 +29,7 @@ fn at(b: Bounds, x: f32, y: f32) -> [f32; 2] {
     [b[0] + b[2] * x, b[1] + b[3] * y]
 }
 
-fn rows(ui: &mut TestUi<Desk>) -> Vec<Vec<usize>> {
+fn rows(ui: &mut TestUi<Desk, rxui::render::engine::Engine>) -> Vec<Vec<usize>> {
     ui.read(|d| {
         d.tabs[0]
             .work
@@ -42,7 +42,7 @@ fn rows(ui: &mut TestUi<Desk>) -> Vec<Vec<usize>> {
     })
 }
 
-fn double_click(ui: &mut TestUi<Desk>, position: [f32; 2]) {
+fn double_click(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, position: [f32; 2]) {
     ui.click_at(position);
     ui.advance(Duration::from_millis(100));
     ui.window().pointer_pressed(rxui::PointerButton::Primary);
@@ -50,7 +50,13 @@ fn double_click(ui: &mut TestUi<Desk>, position: [f32; 2]) {
     ui.settle();
 }
 
-fn drop_title(ui: &mut TestUi<Desk>, chart: usize, target: usize, x: f32, y: f32) {
+fn drop_title(
+    ui: &mut TestUi<Desk, rxui::render::engine::Engine>,
+    chart: usize,
+    target: usize,
+    x: f32,
+    y: f32,
+) {
     let from = at(bounds(ui, &format!("title-{chart}")), 0.5, 0.5);
     let to = at(bounds(ui, &format!("chart-row-{target}")), x, y);
     ui.window().pointer_moved(from);

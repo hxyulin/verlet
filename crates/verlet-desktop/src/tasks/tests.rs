@@ -252,8 +252,8 @@ fn a_recording_with_watches_and_a_trace_opens_both() {
     assert_eq!(replay.tasks.as_ref().unwrap().lanes.rows.len(), 4);
 }
 
-fn offscreen(desk: Desk, size: [u32; 2]) -> rxui::TestUi<Desk> {
-    let mut ui = rxui::TestUi::new(desk, size.map(|v| v as f32));
+fn offscreen(desk: Desk, size: [u32; 2]) -> rxui::TestUi<Desk, rxui::render::engine::Engine> {
+    let mut ui = crate::tests::rendered(desk, size.map(|v| v as f32));
 
     ui.window().set_theme(crate::view::themes().dark().clone());
     ui.settle();
@@ -270,7 +270,10 @@ fn replay_desk(name: &str) -> Desk {
 }
 
 /// Runs `f` on the desk, as a listener would.
-fn change<R>(ui: &mut rxui::TestUi<Desk>, f: impl FnOnce(&mut Desk) -> R) -> R {
+fn change<R>(
+    ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>,
+    f: impl FnOnce(&mut Desk) -> R,
+) -> R {
     ui.update(|d, cx| {
         let result = f(d);
         cx.notify();
@@ -278,12 +281,12 @@ fn change<R>(ui: &mut rxui::TestUi<Desk>, f: impl FnOnce(&mut Desk) -> R) -> R {
     })
 }
 
-fn window(ui: &mut rxui::TestUi<Desk>) -> [u64; 2] {
+fn window(ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>) -> [u64; 2] {
     let window = change(ui, |d| d.task_panel().unwrap().window());
     [window.start, window.span]
 }
 
-fn center(ui: &mut rxui::TestUi<Desk>, key: &str) -> [f32; 2] {
+fn center(ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &str) -> [f32; 2] {
     let b = ui.find(Find::key(key)).rect;
     [b[0] + b[2] / 2., b[1] + b[3] / 2.]
 }

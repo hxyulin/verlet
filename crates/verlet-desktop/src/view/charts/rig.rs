@@ -10,6 +10,7 @@ use crate::{
 use verlet_core::{ClockSource, Descriptor};
 use web_time::Instant;
 
+#[derive(Clone, PartialEq)]
 struct Pose {
     clock: Option<ClockSource>,
     at: Option<u64>,
@@ -187,15 +188,27 @@ impl Desk {
         if self.board().is_none() {
             return;
         }
-        let board = self.display_board();
+        let board = self.chart_board();
         let rig = &board.charts().rig;
-        let pose = board.pose();
+        let pose = Value::new(board.pose());
+        let published = pose.clone();
+        ui.part(move |app, _| {
+            if app.board().is_some() {
+                published.set(app.display_board().pose());
+            }
+        })
+        .height(0.);
         line(ui).fill_width().height(38.).padding_x(12.).show(|ui| {
             heading(ui, "Example arm").font_size(17.);
-            if let (Some(clock), Some(at)) = (pose.clock, pose.at) {
-                mono(ui, format!("{at} µs")).color(C::TEXT_MUTED);
-                small(ui, format!("{clock} clock"));
-            }
+            let time = pose.derive(|p| p.clock.zip(p.at));
+            ui.part(move |_, ui| {
+                if let Some((clock, at)) = time.get() {
+                    line(ui).show(|ui| {
+                        mono(ui, format!("{at} µs")).color(C::TEXT_MUTED);
+                        small(ui, format!("{clock} clock"));
+                    });
+                }
+            });
             ui.spacer();
             #[cfg(any(feature = "mock", test))]
             if board.demo_available() {
@@ -211,11 +224,19 @@ impl Desk {
             small(ui, error.clone()).padding_x(12.).color(C::DANGER);
         }
         ui.row().fill().show(|ui| {
-            ui.column().fill().show(|ui| board.rig_canvas(ui, &pose));
+            let model = pose.clone();
+            ui.part(move |app, ui| {
+                if app.board().is_some() {
+                    ui.column()
+                        .fill()
+                        .show(|ui| model.with(|p| app.chart_board().rig_canvas(ui, p)));
+                }
+            })
+            .fill();
             ui.scroll().width(298.).fill_height().show(|ui| {
                 ui.column().gap(6.).padding(8.).fill_width().show(|ui| {
                     let theme = ui.theme();
-                    for (i, (joint, readings)) in ARM.iter().zip(&pose.readings).enumerate() {
+                    for (i, joint) in ARM.iter().enumerate() {
                         let selected = i == rig.joint;
                         let card = style::row_button(ui, 72.)
                             .key(format!("joint-{i}"))
@@ -240,29 +261,36 @@ impl Desk {
                                     small(ui, format!("{} axis", joint.axis_name));
                                 });
                                 for role in Role::ALL {
-                                    let r = &readings[role as usize];
-                                    line(ui).fill_width().show(|ui| {
-                                        small(ui, role.name());
-                                        ui.spacer();
-                                        if let Some(note) = r.evidence.note() {
-                                            small(ui, note).color(
-                                                if matches!(r.evidence, Evidence::Unbound) {
-                                                    C::TEXT_MUTED
-                                                } else {
-                                                    C::WARNING
-                                                },
-                                            );
-                                        }
-                                        if let Some(angle) = degrees(r) {
-                                            mono(ui, angle).width(66.).color(
-                                                if r.evidence.trust() == Trust::Held {
-                                                    C::WARNING
-                                                } else {
-                                                    C::TEXT
-                                                },
-                                            );
-                                        }
-                                    });
+                                    let reading =
+                                        pose.derive(move |p| p.readings[i][role as usize].clone());
+                                    ui.part(move |_, ui| {
+                                        reading.with(|r| {
+                                            line(ui).fill_width().show(|ui| {
+                                                small(ui, role.name());
+                                                ui.spacer();
+                                                if let Some(note) = r.evidence.note() {
+                                                    small(ui, note).color(
+                                                        if matches!(r.evidence, Evidence::Unbound) {
+                                                            C::TEXT_MUTED
+                                                        } else {
+                                                            C::WARNING
+                                                        },
+                                                    );
+                                                }
+                                                if let Some(angle) = degrees(r) {
+                                                    mono(ui, angle).width(66.).color(
+                                                        if r.evidence.trust() == Trust::Held {
+                                                            C::WARNING
+                                                        } else {
+                                                            C::TEXT
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                        })
+                                    })
+                                    .fill_width()
+                                    .height(18.);
                                 }
                             });
                         });
@@ -270,7 +298,7 @@ impl Desk {
                             ui.column().gap(8.).padding_x(8.).fill_width().show(|ui| {
                                 small(ui, format!("Positive {}", joint.positive));
                                 for role in Role::ALL {
-                                    board.rig_channel(ui, i, role, readings);
+                                    board.rig_channel(ui, i, role, &pose);
                                 }
                             });
                         }
@@ -398,7 +426,7 @@ impl Board<'_> {
                     .on_click(on(|b| b.rig.camera = Camera::default()));
             });
     }
-    fn rig_channel(self, ui: &mut Ui<'_, Desk>, joint: usize, role: Role, readings: &[Reading; 2]) {
+    fn rig_channel(self, ui: &mut Ui<'_, Desk>, joint: usize, role: Role, pose: &Value<Pose>) {
         let channel = &self.charts().rig.channels[joint][role as usize];
         let id = format!("{joint}-{}", role.name());
         let Some(raw) = channel.signal else {
@@ -434,42 +462,49 @@ impl Board<'_> {
                     app.bind_joint(joint, role, row.0);
                     cx.notify();
                 });
-            ui.add(picker)
-                .key(format!("rig-signal-{id}"))
+            ui.add_keyed(format!("rig-signal-{id}"), picker)
                 .fill_width()
                 .accessibility_label(label);
             return;
         };
         let signal = super::SignalId::Raw(raw);
-        let mut detail = self.detail(signal);
-        let reading = &readings[role as usize];
-        if let Some(sample) = reading.sample {
-            let unit = self.rig_descriptor(raw).unit.as_ref();
-            detail.push_str(&format!(
-                "\n{} {} @ {} µs",
-                sample.value,
-                unit.map_or_else(String::new, ToString::to_string),
-                sample.time_us
-            ));
-        }
-        if let Evidence::Gap { reason, .. } = &reading.evidence {
-            detail.push_str(&format!("\n{reason}"));
-        }
+        let reading = pose.derive(move |p| p.readings[joint][role as usize].clone());
+        ui.part(move |app, ui| {
+            if app.board().is_none() {
+                return;
+            }
+            let b = app.chart_board();
+            let mut detail = b.detail(signal);
+            let reading = reading.get();
+            if let Some(sample) = reading.sample {
+                let unit = b.rig_descriptor(raw).unit.as_ref();
+                detail.push_str(&format!(
+                    "\n{} {} @ {} µs",
+                    sample.value,
+                    unit.map_or_else(String::new, ToString::to_string),
+                    sample.time_us
+                ));
+            }
+            if let Evidence::Gap { reason, .. } = &reading.evidence {
+                detail.push_str(&format!("\n{reason}"));
+            }
 
-        line(ui).fill_width().show(|ui| {
-            small(ui, role.name());
-            small(ui, self.label(signal).to_owned())
-                .color(C::TEXT)
-                .key(format!("rig-name-{id}"))
-                .tooltip(detail)
-                .fill_width();
-            ui.icon_button(Icon::X, format!("Clear {} signal", role.name()))
-                .key(format!("rig-clear-{id}"))
-                .on_click(on(move |b| {
-                    *b.rig.channel(joint, role) = Channel::default();
-                    b.rig.error = None;
-                }));
-        });
+            line(ui).fill_width().show(|ui| {
+                small(ui, role.name());
+                small(ui, b.label(signal).to_owned())
+                    .color(C::TEXT)
+                    .key(format!("rig-name-{joint}-{}", role.name()))
+                    .tooltip(detail)
+                    .fill_width();
+                ui.icon_button(Icon::X, format!("Clear {} signal", role.name()))
+                    .key(format!("rig-clear-{joint}-{}", role.name()))
+                    .on_click(on(move |b| {
+                        *b.rig.channel(joint, role) = Channel::default();
+                        b.rig.error = None;
+                    }));
+            });
+        })
+        .fill_width();
         let declared = self
             .rig_descriptor(raw)
             .unit
@@ -483,8 +518,7 @@ impl Board<'_> {
                     app.charts().rig.channel(joint, role).reversed = v;
                     cx.notify();
                 });
-            ui.add(sign)
-                .key(format!("rig-sign-{id}"))
+            ui.add_keyed(format!("rig-sign-{id}"), sign)
                 .accessibility_label(format!("{} sign", role.name()));
             let unit = segmented(Value::new(channel.unit))
                 .option(Some(AngleUnit::Radians), "rad")
@@ -493,20 +527,25 @@ impl Board<'_> {
                     app.charts().rig.channel(joint, role).unit = v;
                     cx.notify();
                 });
-            ui.add(unit)
-                .key(format!("rig-unit-{id}"))
+            ui.add_keyed(format!("rig-unit-{id}"), unit)
                 .accessibility_label(format!("{} signal unit", role.name()))
                 .disabled(declared);
             small(ui, "+");
             ui.column().width(62.).show(|ui| {
-                input(
-                    ui,
-                    &format!("rig-offset-{id}"),
-                    &format!("{} offset in degrees", role.name()),
-                    "0",
-                    &channel.offset,
-                    move |b, v| b.rig.channel(joint, role).offset = v,
-                )
+                let key = format!("rig-offset-{id}");
+                let offset = ui.keep(&key, || Value::new(channel.offset.clone()));
+                offset.set(channel.offset.clone());
+                let pose = pose.clone();
+                ui.text_input(&offset)
+                    .key(key)
+                    .accessibility_label(format!("{} offset in degrees", role.name()))
+                    .placeholder("0")
+                    .fill_width()
+                    .on_propose(move |app, text, _| {
+                        offset.set(text.clone());
+                        app.charts().rig.channel(joint, role).offset = text;
+                        pose.set(app.chart_board().pose());
+                    });
             });
             small(ui, "°");
         });

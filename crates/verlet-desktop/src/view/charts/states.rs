@@ -224,7 +224,6 @@ impl Desk {
             }
             return;
         };
-        let b = self.display_board();
         let focus = states
             .focus
             .and_then(SignalId::raw)
@@ -246,14 +245,13 @@ impl Desk {
                         if group.peek().is_none() {
                             continue;
                         }
-                        let view = b.viewport(clock);
                         line(ui).height(26.).fill_width().show(|ui| {
                             small(ui, format!("{clock} clock"));
                             let p = pointer.clone();
                             ui.part(move |app, ui| {
                                 p.get();
                                 if app.board().is_some() {
-                                    mono(ui, instant(app.chart_board().selected_time(clock)))
+                                    mono(ui, instant(app.display_board().selected_time(clock)))
                                         .key(format!("selected-{clock}"));
                                 }
                             });
@@ -264,12 +262,31 @@ impl Desk {
                             }
                         });
                         for raw in group {
-                            b.state_row(ui, raw, clock, view, raw == focus, &pointer);
-                        }
-                        ui.row()
+                            let pointer = pointer.clone();
+                            ui.part(move |app, ui| {
+                                if app.board().is_some() {
+                                    let b = app.display_board();
+                                    b.state_row(
+                                        ui,
+                                        raw,
+                                        clock,
+                                        b.viewport(clock),
+                                        raw == focus,
+                                        &pointer,
+                                    );
+                                }
+                            })
                             .fill_width()
-                            .padding_left(246.)
-                            .show(|ui| chart::ticks(ui, view.window));
+                            .height(ROW + 4.);
+                        }
+                        ui.row().fill_width().padding_left(246.).show(|ui| {
+                            ui.part(move |app, ui| {
+                                if app.board().is_some() {
+                                    chart::ticks(ui, app.display_board().viewport(clock).window);
+                                }
+                            })
+                            .fill_width();
+                        });
                     }
                     if total > signals.len() {
                         small(
@@ -282,7 +299,13 @@ impl Desk {
                     }
                 });
             });
-        b.state_detail(ui, focus, &self.changes);
+        ui.part(move |app, ui| {
+            if app.board().is_some() {
+                app.display_board().state_detail(ui, focus, &app.changes);
+            }
+        })
+        .fill()
+        .min_height(140.);
     }
 }
 impl Board<'_> {
@@ -784,10 +807,12 @@ impl Board<'_> {
                             item
                         };
                         item.show(|ui| {
-                            mono(ui, title).width(150.).color(tone);
-                            mono(ui, instant(before)).width(150.);
-                            mono(ui, instant(after)).width(150.);
-                            mono(ui, held).fill_width().color(C::TEXT_MUTED);
+                            line(ui).fill_width().show(|ui| {
+                                mono(ui, title).width(150.).color(tone);
+                                mono(ui, instant(before)).width(150.);
+                                mono(ui, instant(after)).width(150.);
+                                mono(ui, held).fill_width().color(C::TEXT_MUTED);
+                            })
                         });
                     }
                     ui.row().height(ROW * (count - end) as f32);

@@ -57,6 +57,7 @@ impl Board<'_> {
             ui.column()
                 .raised()
                 .key("chart-popup")
+                .on_shortcut(Key::Escape, on(|b| b.menu = None))
                 .padding(6.)
                 .width(width)
                 .show(|ui| match menu {

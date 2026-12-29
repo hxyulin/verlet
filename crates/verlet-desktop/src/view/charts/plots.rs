@@ -174,40 +174,60 @@ impl Desk {
             return;
         }
         let board = self.chart_board();
-        let board = if board.lesson().is_some()
-            || board.charts().definitions().next().is_some()
-            || board.shown().any(|c| board.has_trial(c))
-        {
-            self.display_board()
-        } else {
-            board
-        };
         let book = board.charts();
         if book.page != Page::Charts {
             return;
         }
 
-        if board.prepare() {
-            // The worker publishes raw and derived samples as a single batch. A frozen
-            // window may never see another sample, so poll until that batch settles.
-            fn tick(_: &mut Value<u64>, cx: &mut Cx<'_, Value<u64>>) {
-                cx.after(web_time::Duration::from_millis(16), |wake, cx| {
-                    wake.set(wake.get().wrapping_add(1));
-                    tick(wake, cx);
-                })
-                .detach();
-            }
-            let wake = ui.keep("formula-ready", || Value::new(0u64));
-            ui.control(wake.clone(), |_, ui| ui.on_mount(tick));
-            wake.get();
-        }
-        if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
+        // One worker drains all formula results together. Chart publishers observe
+        // its revision so raw inputs and their derived outputs advance together.
+        let batch = book.definitions().next().map(|_| FormulaBatch::default());
+        if let Some(ready) = batch.clone() {
+            ui.part(move |app, ui| {
+                if app.board().is_none() {
+                    return;
+                }
+                let board = app.display_board();
+                let book = board.charts();
+                if board.prepare() {
+                    // The worker publishes raw and derived samples as a single batch. A frozen
+                    // window may never see another sample, so poll until that batch settles.
+                    fn tick(_: &mut Value<u64>, cx: &mut Cx<'_, Value<u64>>) {
+                        cx.after(web_time::Duration::from_millis(16), |wake, cx| {
+                            wake.set(wake.get().wrapping_add(1));
+                            tick(wake, cx);
+                        })
+                        .detach();
+                    }
+                    let wake = ui.keep("formula-ready", || Value::new(0u64));
+                    ui.control(wake.clone(), |_, ui| ui.on_mount(tick));
+                    wake.get();
+                }
+                if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
+                    small(ui, error.clone())
+                        .key("chart-error")
+                        .padding_x(16.)
+                        .color(C::DANGER);
+                }
+                ready.set(book.derived_ids().map(|id| book.calculated(id)).collect());
+            })
+            .fill_width();
+        } else if let Some(error) = &book.error {
             small(ui, error.clone())
                 .key("chart-error")
                 .padding_x(16.)
                 .color(C::DANGER);
         }
-        board.trigger_strip(ui);
+        if matches!(board, Board::Live(w) if w.trigger.status().is_some()) {
+            ui.part(|app, ui| {
+                if app.board().is_some() {
+                    app.display_board().trigger_strip(ui);
+                }
+            })
+            .fill_width();
+        } else {
+            board.trigger_strip(ui);
+        }
         if let Some(selection) = &book.selection {
             board.strip(selection, ui);
             if selection.more {
@@ -228,55 +248,61 @@ impl Desk {
                 }));
             }
         }
-        let scroll = ui.keep("chart-stack", ScrollHandle::new);
-        let [w, h] = scroll.area_size();
-        let space = [(w - 24.).max(0.), (h - 8.).max(0.)];
-        let stack = ui
-            .scroll()
-            .key("chart-stack")
-            .fill()
-            .scroll_handle(&scroll)
-            .padding_x(12.)
-            .padding_y(4.);
-        if book.list().is_empty() {
-            book.trace_drag.new_chart(stack).show(|ui| {
-                ui.column()
-                    .height(space[1])
-                    .justify(rxui::Justify::Center)
-                    .align(rxui::Align::Center)
-                    .show(|ui| {
-                        if let Board::Live(w) = board
-                            && !w.has_signals()
-                            && let Some(device) = &w.board
-                        {
-                            let (title, hint, action) = if device.image.is_some() {
-                                (
-                                    "No signals declared by the firmware",
-                                    "Choose a variable in Symbols, then select Watch or Plot.",
-                                    "Browse symbols",
-                                )
+        ui.sized(move |app, [w, h], ui| {
+            if app.board().is_none() {
+                return;
+            }
+            let board = app.chart_board();
+            let book = board.charts();
+            let batch = batch.clone();
+            let space = [(w - 24.).max(0.), (h - 8.).max(0.)];
+            let stack = ui
+                .scroll()
+                .key("chart-stack")
+                .fill()
+                .padding_x(12.)
+                .padding_y(4.);
+            if book.list().is_empty() {
+                book.trace_drag.new_chart(stack).show(|ui| {
+                    ui.column()
+                        .height(space[1])
+                        .justify(rxui::Justify::Center)
+                        .align(rxui::Align::Center)
+                        .show(|ui| {
+                            if let Board::Live(w) = board
+                                && !w.has_signals()
+                                && let Some(device) = &w.board
+                            {
+                                let (title, hint, action) = if device.image.is_some() {
+                                    (
+                                        "No signals declared by the firmware",
+                                        "Choose a variable in Symbols, then select Watch or Plot.",
+                                        "Browse symbols",
+                                    )
+                                } else {
+                                    (
+                                        "No signals yet",
+                                        "Open a firmware ELF or enter a RAM address.",
+                                        "Add a signal…",
+                                    )
+                                };
+                                heading(ui, title);
+                                small(ui, hint);
+                                quiet(ui, action).key("charts-symbols").on_click(|app, cx| {
+                                    app.browse_symbols();
+                                    cx.notify();
+                                });
                             } else {
-                                (
-                                    "No signals yet",
-                                    "Open a firmware ELF or enter a RAM address.",
-                                    "Add a signal…",
-                                )
-                            };
-                            heading(ui, title);
-                            small(ui, hint);
-                            quiet(ui, action).key("charts-symbols").on_click(|app, cx| {
-                                app.browse_symbols();
-                                cx.notify();
-                            });
-                        } else {
-                            heading(ui, "No charts");
-                            small(ui, "Drag a signal here or choose + Chart.");
-                        }
-                    });
-            });
-        } else {
-            stack.show(|ui| board.stack(ui, space));
-        }
+                                heading(ui, "No charts");
+                                small(ui, "Drag a signal here or choose + Chart.");
+                            }
+                        });
+                });
+            } else {
+                stack.show(|ui| board.stack(ui, space, batch));
+            }
+        })
+        .fill();
     }
 }
 impl Board<'_> {
@@ -284,7 +310,7 @@ impl Board<'_> {
         let mut clocks = self.shown().map(|c| c.clock);
         clocks.next().filter(|first| clocks.all(|c| c == *first))
     }
-    fn stack(self, ui: &mut Ui<'_, Desk>, size: [f32; 2]) {
+    fn stack(self, ui: &mut Ui<'_, Desk>, size: [f32; 2], batch: Option<FormulaBatch>) {
         let book = self.charts();
         let shared = self.shared_clock();
         let space = Some(size);
@@ -338,7 +364,7 @@ impl Board<'_> {
                         .filter(|(_, _, isolated)| *isolated == view.isolated)
                         .map(|(clock, x, _)| (clock, x)),
                 );
-                pieces.push(self.chart(c, view, layout, pointer, &theme));
+                pieces.push(self.chart(c, view, layout, pointer, &theme, batch.clone()));
             }
         }
         rows::arrange(ui, &shown, pieces, size);
@@ -352,14 +378,53 @@ mod tests {
     use rxui::{Find, TestUi};
 
     #[test]
+    fn chart_menu_focus_and_escape() {
+        let mut ui = TestUi::new(demo_desk(), [1180., 780.]);
+        ui.click(Find::key("menu-1"));
+        assert!(ui.find(Find::key("rename-input")).has_focus);
+        ui.key(Key::Escape);
+        assert!(!ui.has(Find::key("chart-popup")));
+        assert!(ui.read(|d| d.chart_board().charts().menu.is_none()));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+    #[test]
+    fn playback_moves_without_rebuilding_the_chart_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("playhead.mcap");
+        crate::tests::sample_file(&path);
+        let mut desk = demo_desk();
+        desk.media.files.push(Playback::open(&path).unwrap());
+        desk.media.selected = Some(0);
+        let mut ui = TestUi::new(desk, [1180., 780.]);
+        assert!(ui.has(Find::key("chart-1")));
+        ui.window().set_checks(false);
+        let stacks = STACK_RUNS.get();
+        for us in [10_000, 20_000, 30_000, 40_000] {
+            ui.update(|desk, _| desk.playback().seek(us));
+            assert_eq!(STACK_RUNS.get(), stacks);
+        }
+        ui.window().set_checks(true);
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+
+    #[test]
     fn two_chart_update_boundaries() {
         let mut desk = demo_desk();
         until(&mut desk, |w| {
             w.rows.iter().all(|r| r.live.events.len() > 30)
         });
+        // Keep independent watch sparklines out of the chart canvas counts.
+        desk.change_panels(|dock| {
+            if dock.visible(crate::docking::Panel::Watches) {
+                dock.toggle(crate::docking::Panel::Watches);
+            }
+        });
         let mut ui = TestUi::new(desk, [1180., 780.]);
         assert_eq!(ui.read(|d| d.chart_board().shown().count()), 2);
         let [x, y] = ui.find(Find::key("chart-1")).center();
+        // Debug verification replays every mounted part offscreen. Count only
+        // the work that a release frame would schedule.
+        ui.window().set_checks(false);
         let frames = |ui: &mut TestUi<Desk>| {
             let mut total = ui.frame();
             for _ in 0..8 {
@@ -381,20 +446,33 @@ mod tests {
             ui.settle();
             counts
         };
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let wait = |ui: &TestUi<Desk>| {
+            let start = Instant::now();
+            while !ui.read(|app| app.pump.pending()) {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(3),
+                    "reader timeout"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait(&ui);
         let stacks = STACK_RUNS.get();
         let live = sample(&mut ui);
         assert_eq!(STACK_RUNS.get(), stacks);
         assert!(live.canvases >= 2);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        wait(&ui);
         ui.view().update(Desk::woken);
         let worker = frames(&mut ui);
         ui.settle();
+        assert_eq!(STACK_RUNS.get(), stacks);
+        assert!(worker.canvases >= 2);
         ui.window().pointer_moved([x, y]);
         ui.settle();
         ui.window().pointer_moved([x + 12., y]);
         let pointer = frames(&mut ui);
         ui.settle();
+        ui.window().set_checks(true);
         ui.click(Find::key("freeze"));
         let frozen = sample(&mut ui);
         ui.click(Find::key("freeze"));

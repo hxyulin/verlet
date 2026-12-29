@@ -287,7 +287,7 @@ fn native_controls_pin_and_unpin_a_trial() {
     let session = runtime.client().open(sid).unwrap();
     let pump = crate::reader::Pump::new(|| true).unwrap();
     let desk = Desk::new(runtime, pump, Some(session)).unwrap();
-    let latest = |desk: &Desk| {
+    let latest = |desk: &mut Desk| {
         let work = &desk.active().work;
         work.compare.found(work).unwrap().latest.clone()
     };

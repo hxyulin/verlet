@@ -276,6 +276,8 @@ fn unit(t: &Trace) -> String {
         .map_or_else(|| "?".into(), ToString::to_string)
 }
 
+type FormulaBatch = Value<Vec<Option<History>>>;
+
 struct ChartCursor {
     at: Option<u64>,
 }
@@ -317,6 +319,9 @@ fn on(act: impl Fn(&mut Charts) + 'static) -> impl Fn(&mut Desk, &mut Cx<'_, Des
 }
 fn edit(edit: Edit) -> impl Fn(&mut Desk, &mut Cx<'_, Desk>) {
     move |app, cx| {
+        if app.guiding() {
+            app.guide_progress.update(|n| *n = n.wrapping_add(1));
+        }
         app.edit_chart(edit.clone());
         cx.notify();
     }
@@ -331,16 +336,23 @@ fn input(
 ) {
     let value = ui.keep(key, || Value::new(text.to_owned()));
     value.set(text.to_owned());
+    // Follow the draft in this popup or dialog, independently of the dock.
+    value.with(|_| ());
+    let field = rxui::ElementRef::new();
+    if matches!(key, "chart-search" | "rename-input") {
+        let first = field.clone();
+        ui.on_mount(move |_, cx| cx.focus(&first));
+    }
     ui.text_input(&value)
+        .reference(&field)
         .key(key)
         .accessibility_label(name.to_owned())
         .placeholder(hint)
         .fill_width()
-        .on_propose(move |host, text, cx| {
+        .on_propose(move |host, text, _| {
             let b = host.charts();
             value.set(text.clone());
             change(b, text);
-            cx.notify();
         });
 }
 pub(crate) fn horizontal(
@@ -380,6 +392,39 @@ struct Layout {
 }
 
 impl<'a> Board<'a> {
+    fn plot(
+        self,
+        c: &'a Chart,
+        view: Viewport,
+        series: Vec<Series>,
+        references: usize,
+        theme: &rxui::Theme,
+    ) -> Plot {
+        let mut plot = Plot::new(series, view.window, C::DIVIDER, C::WARNING, None);
+        plot.guides = if let Some(l) = self.lesson() {
+            l.peak.and_then(|peak| {
+                c.traces
+                    .iter()
+                    .position(|t| t.signal == SignalId::Raw(l.speed))
+                    .map(|i| crate::plot::Guides {
+                        at: [u64::MAX; 2],
+                        active: 0,
+                        colors: [rxui::Color::NONE; 2],
+                        points: vec![(i, peak.time_us)],
+                        levels: vec![],
+                    })
+            })
+        } else {
+            self.guides(c, view, &plot, theme)
+        };
+        if let Some(g) = &mut plot.guides {
+            for (i, _) in &mut g.points {
+                *i += references;
+            }
+        }
+        plot
+    }
+
     fn chart(
         self,
         c: &'a Chart,
@@ -393,6 +438,7 @@ impl<'a> Board<'a> {
         }: Layout,
         pointer: chart::Pointer,
         theme: &rxui::Theme,
+        batch: Option<FormulaBatch>,
     ) -> rows::Piece<'a, Desk> {
         let (id, clock, window) = (c.id, c.clock, view.window);
         let pinned = self.pinned(clock);
@@ -492,28 +538,7 @@ impl<'a> Board<'a> {
             })
         };
         let readout = chart::Hover { x, panel };
-        let mut plot = Plot::new(series, window, C::DIVIDER, C::WARNING, None);
-        plot.guides = if let Some(l) = self.lesson() {
-            l.peak.and_then(|peak| {
-                c.traces
-                    .iter()
-                    .position(|t| t.signal == SignalId::Raw(l.speed))
-                    .map(|i| crate::plot::Guides {
-                        at: [u64::MAX; 2],
-                        active: 0,
-                        colors: [rxui::Color::NONE; 2],
-                        points: vec![(i, peak.time_us)],
-                        levels: vec![],
-                    })
-            })
-        } else {
-            self.guides(c, view, &plot, theme)
-        };
-        if let Some(g) = &mut plot.guides {
-            for (i, _) in &mut g.points {
-                *i += references;
-            }
-        }
+        let plot = self.plot(c, view, series, references, theme);
         let mut notes = vec![];
         let mut offsets = vec![];
         for (side, axis) in [(Side::Left, plot.left), (Side::Right, plot.right)] {
@@ -781,14 +806,13 @@ impl<'a> Board<'a> {
             let previous = std::cell::Cell::new(window);
             // The transport moves independently of indexed data. Refresh the latter only
             // at a window boundary. Frozen and stopped charts have no sample dependency.
-            if view.isolated.is_none()
-                && self.charts().definitions().next().is_none()
-                && self.lesson().is_none()
-                && !trial
-            {
+            if view.isolated.is_none() || batch.is_some() {
                 ui.part(move |app, ui| {
                     if app.board().is_none() {
                         return;
+                    }
+                    if let Some(ready) = &batch {
+                        ready.with(|_| ());
                     }
                     let b = app.display_board();
                     let Some(c) = b.shown().find(|c| c.id == id) else {
@@ -796,12 +820,15 @@ impl<'a> Board<'a> {
                     };
                     let next = b.chart_view(c, b.viewport(clock));
                     frame.set(next);
-                    if matches!(b, Board::Replay(..))
+                    if batch.is_none()
+                        && matches!(b, Board::Replay(..))
                         && previous.replace(next.window) == next.window
                     {
                         return;
                     }
-                    let mut lines = Vec::with_capacity(sources.len());
+                    let mut lines = b.reference_series(c);
+                    let references = lines.len();
+                    lines.reserve(sources.len());
                     for (signal, data, _, ink, descriptor) in &sources {
                         let Some(trace) = c.traces.iter().find(|t| t.signal == *signal) else {
                             return;
@@ -815,8 +842,7 @@ impl<'a> Board<'a> {
                             step: chart::step(descriptor),
                         });
                     }
-                    let mut updated = Plot::new(lines, next.window, C::DIVIDER, C::WARNING, None);
-                    updated.guides = b.guides(c, next, &updated, &ui.theme());
+                    let updated = b.plot(c, next, lines, references, &ui.theme());
                     publish.set(std::rc::Rc::new(updated));
                 })
                 .height(0.);
@@ -986,7 +1012,16 @@ impl<'a> Board<'a> {
                     .height(chart::LINE);
             }
             if trial {
-                self.trial_strip(c, ui);
+                ui.part(move |app, ui| {
+                    if app.board().is_some() {
+                        let b = app.display_board();
+                        if let Some(c) = b.shown().find(|c| c.id == id) {
+                            b.trial_strip(c, ui);
+                        }
+                    }
+                })
+                .fill_width()
+                .height(reference::STRIP);
             }
             chart::footer(
                 ui,

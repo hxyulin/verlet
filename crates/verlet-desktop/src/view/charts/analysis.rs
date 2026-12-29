@@ -152,15 +152,16 @@ fn field(
 ) {
     let value = ui.keep(key, || Value::new(text.to_owned()));
     value.set(text.to_owned());
+    // Follow the draft in this popup or dialog, independently of the dock.
+    value.with(|_| ());
     ui.text_input(&value)
         .key(key)
         .accessibility_label(name.to_owned())
         .placeholder(hint)
         .fill_width()
-        .on_propose(move |app, text, cx| {
+        .on_propose(move |app, text, _| {
             value.set(text.clone());
             change(app, text);
-            cx.notify();
         });
 }
 impl Inspection {

@@ -527,3 +527,126 @@ fn record_then_replay_two_streams_without_a_target() {
     );
     assert_eq!(run(&["replay", file, "--jsonl"]).status.code(), Some(2));
 }
+
+#[test]
+fn triggered_record_replays_the_crossing_before_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("window.mcap");
+    let file = path.to_str().unwrap();
+    success(&[
+        "record",
+        "motor.state",
+        "--rate",
+        "100",
+        "--trigger",
+        "motor.state.speed",
+        "--level",
+        "9.00",
+        "--hysteresis",
+        "0.1",
+        "--before-ms",
+        "100",
+        "--after-ms",
+        "0",
+        "-o",
+        file,
+    ]);
+    let replay = Command::new(env!("CARGO_BIN_EXE_verlet"))
+        .args(["replay", file, "--instant", "--jsonl"])
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let lines: Vec<_> = std::str::from_utf8(&replay.stdout)
+        .unwrap()
+        .lines()
+        .map(parse)
+        .collect();
+    let marker = &lines[3];
+    assert_eq!(marker["kind"], "trigger");
+    assert_eq!(marker["stream"], 1);
+    assert_eq!(marker["select"], json!([{"field":"speed"}]));
+    assert_eq!(marker["cause"], "level");
+    assert_eq!(marker["level"], "9.00");
+    assert_eq!(lines.iter().filter(|l| l["kind"] == "trigger").count(), 1);
+    assert!(
+        lines[4..]
+            .iter()
+            .any(|l| l["sequence"] == marker["sequence"] && l["time_us"] == marker["time_us"])
+    );
+}
+
+#[test]
+fn triggered_record_rejects_incompatible_flags() {
+    for extra in [
+        &["--falling"][..],
+        &[
+            "--trigger",
+            "sim.speed",
+            "--session",
+            "00000000-0000-0000-0000-000000000001-1",
+        ],
+        &["--trigger", "sim.speed", "--count", "1"],
+    ] {
+        let mut args = vec!["record", "sim.speed", "-o", "unused.mcap"];
+        args.extend_from_slice(extra);
+        let output = run(&args);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--trigger"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn triggered_record_rejects_bad_conditions_before_reserving() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid.mcap");
+    for flags in [
+        &["motor.state", "--trigger", "motor.state", "--level", "5"][..],
+        &["motor.state", "--trigger", "motor.state.speed"],
+        &[
+            "sim.speed",
+            "sim.speed",
+            "--trigger",
+            "sim.speed",
+            "--level",
+            "1",
+        ],
+        &[
+            "sim.speed",
+            "--trigger",
+            "sim.speed",
+            "--level",
+            "1",
+            "--before-ms",
+            "0",
+            "--after-ms",
+            "0",
+        ],
+        &[
+            "sim.speed",
+            "--trigger",
+            "sim.speed",
+            "--level",
+            "1",
+            "--after-ms",
+            "60001",
+        ],
+        &[
+            "sim.speed",
+            "--trigger",
+            "sim.speed",
+            "--level",
+            "1",
+            "--before-ms",
+            "30001",
+        ],
+    ] {
+        let mut args = vec!["record", "-o", path.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let result = run(&args);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(!path.exists());
+    }
+}

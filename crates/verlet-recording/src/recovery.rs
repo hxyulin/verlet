@@ -145,7 +145,11 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
     temp.as_file().sync_all()?;
     let recording = Recording::open(temp.path())?;
     let events = recording.seek(0).len();
-    if events == 0 && recording.changes().is_empty() && recording.diagnostics().is_empty() {
+    if events == 0
+        && recording.trigger().is_none()
+        && recording.changes().is_empty()
+        && recording.diagnostics().is_empty()
+    {
         return Err(Error::Invalid("no events in complete checkpoints"));
     }
     temp.persist_noclobber(output).map_err(|e| e.error)?;

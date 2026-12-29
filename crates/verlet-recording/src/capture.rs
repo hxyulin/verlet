@@ -1,9 +1,12 @@
+mod window;
 use crate::{
-    DESCRIPTOR, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME, SCHEMA,
+    Control, DESCRIPTOR, EVENT_SCHEMA, EVENT_TOPIC, Error, MAX_BYTES, MAX_EVENTS, MAX_FRAME,
+    Progress, SCHEMA, Trigger,
     wire::{self, Body, Finish, Frame},
 };
 use prost::Message;
 use std::{
+    collections::VecDeque,
     fs::File,
     io::{BufWriter, Seek, Write},
     num::NonZeroU64,
@@ -19,6 +22,7 @@ use verlet_core::{
     CapabilityId, Receive, Selector, Session, Watch, WatchEvent, WatchOptions, WriteJournal,
 };
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use window::Window;
 
 /// One subscription to acquire independently of any plots.
 #[derive(Clone, Debug)]
@@ -84,13 +88,26 @@ const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 /// What a queued frame costs besides its bytes.
 const QUEUE_OVERHEAD: usize = 64;
 
+struct Entry {
+    channel: Option<u16>,
+    log: u64,
+    frame: Vec<u8>,
+    missing: u64,
+}
+
+impl Entry {
+    fn cost(&self) -> usize {
+        self.frame.len() + QUEUE_OVERHEAD
+    }
+}
+
 enum Job {
-    /// A frame on its watch's channel, or a session event without one.
-    Write {
-        channel: Option<u16>,
+    History {
         log: u64,
-        frame: Vec<u8>,
+        marker: Vec<u8>,
+        entries: VecDeque<Entry>,
     },
+    Write(Entry),
     /// Complete the chunk, so that recovery can read it after a crash.
     Flush,
 }
@@ -98,39 +115,108 @@ enum Job {
 /// The reader's end of the queue to the thread that compresses and writes.
 struct Queue<'a, 'scope, T> {
     jobs: mpsc::Sender<Job>,
+    window: Option<Window<'a>>,
+    budget: Budget,
+    stats: Stats,
     queued: &'a AtomicUsize,
     capacity: usize,
     writer: &'a ScopedJoinHandle<'scope, T>,
 }
 
-impl<T> Queue<'_, '_, T> {
-    /// Waits while the queue is full. The session then reports what the reader
-    /// missed. Returns false once the writer has failed.
-    fn write(&self, channel: Option<u16>, log: u64, frame: &impl Message) -> bool {
-        let frame = frame.encode_to_vec();
-        let cost = frame.len() + QUEUE_OVERHEAD;
-        // One frame always fits an empty queue.
+impl<'a, T> Queue<'a, '_, T> {
+    fn armed(&mut self) -> Option<&mut Window<'a>> {
+        self.window.as_mut().filter(|w| w.deadline.is_none())
+    }
+
+    fn expired(&self, log: u64) -> bool {
+        self.window
+            .as_ref()
+            .and_then(|w| w.deadline)
+            .is_some_and(|end| log > end)
+    }
+
+    fn submit(&mut self, entry: Entry) -> Result<(), Stop> {
+        if entry.frame.len() > MAX_FRAME {
+            return Err(Stop::Limit);
+        }
+        if let Some(w) = self.window.as_mut().filter(|w| w.deadline.is_none()) {
+            w.push(entry, &mut self.stats);
+            return Ok(());
+        }
+        if !self.budget.take(entry.frame.len()) {
+            return Err(Stop::Limit);
+        }
+        self.send(entry)
+    }
+
+    // A full queue leaves the reader behind. The watch reports any loss.
+    fn send(&self, entry: Entry) -> Result<(), Stop> {
+        let cost = entry.cost();
         while !self.writer.is_finished() {
             let queued = self.queued.load(Ordering::Acquire);
             if queued == 0 || queued + cost <= self.capacity {
                 self.queued.fetch_add(cost, Ordering::AcqRel);
-                return self
-                    .jobs
-                    .send(Job::Write {
-                        channel,
-                        log,
-                        frame,
-                    })
-                    .is_ok();
+                return self.jobs.send(Job::Write(entry)).map_err(|_| Stop::Writer);
             }
             thread::sleep(Duration::from_millis(1));
         }
-        false
+        Err(Stop::Writer)
+    }
+
+    fn fire(&mut self, log: u64, hit: Option<crate::trigger::Hit>) -> Result<(), Stop> {
+        if let Some(w) = self.window.as_mut().filter(|w| w.deadline.is_none()) {
+            w.trim(log, 0, &mut self.stats);
+            w.fire(
+                log,
+                hit,
+                &self.jobs,
+                self.queued,
+                &mut self.budget,
+                &mut self.stats,
+            )?;
+        }
+        Ok(())
     }
 
     fn flush(&self) -> bool {
         self.jobs.send(Job::Flush).is_ok()
     }
+}
+
+// The declaration time sets replay zero. Defer it until we know the oldest receipt.
+fn declare<W: Write + Seek>(
+    writer: &mut mcap::Writer<W>,
+    declarations: &[Body],
+    log: u64,
+) -> Result<(), Error> {
+    let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
+    for (i, body) in declarations.iter().enumerate() {
+        let Body::Start(d) = body else {
+            unreachable!("capture headers are declarations")
+        };
+        let id = (i + 1) as u16;
+        writer.add_channel_with_id(
+            id,
+            schema,
+            &format!("/verlet/{}/{id}", d.capability),
+            "protobuf",
+            &[
+                ("binding".into(), d.binding.clone()),
+                ("clock".into(), d.clock.clone()),
+            ]
+            .into(),
+        )?;
+        write(
+            writer,
+            id,
+            log,
+            &Frame {
+                body: Some(body.clone()),
+                ..Default::default()
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// Runs until the reader drops its end. Session events get a channel only once
@@ -140,18 +226,24 @@ fn write_jobs<W: Write + Seek>(
     target: &str,
     jobs: &mpsc::Receiver<Job>,
     queued: &AtomicUsize,
+    declarations: Vec<Body>,
 ) -> Result<mcap::Writer<W>, Error> {
     let mut events = None;
-    for job in jobs {
-        let Job::Write {
+    let mut origins = None;
+    let mut put = |writer: &mut mcap::Writer<W>,
+                   mut entry: Entry,
+                   origins: &mut Option<window::Origins>|
+     -> Result<(), Error> {
+        let cost = entry.cost();
+        if let Some(origins) = origins {
+            origins.rebase(&mut entry)?;
+        }
+        let Entry {
             channel,
             log,
             frame,
-        } = job
-        else {
-            writer.flush()?;
-            continue;
-        };
+            ..
+        } = entry;
         let channel = match channel.or(events) {
             Some(id) => id,
             None => {
@@ -164,13 +256,43 @@ fn write_jobs<W: Write + Seek>(
                 )?)
             }
         };
-        write_bytes(&mut writer, channel, log, &frame)?;
-        queued.fetch_sub(frame.len() + QUEUE_OVERHEAD, Ordering::AcqRel);
+        write_bytes(writer, channel, log, &frame)?;
+        queued.fetch_sub(cost, Ordering::AcqRel);
+        Ok(())
+    };
+    for job in jobs {
+        match job {
+            Job::Flush => writer.flush()?,
+            Job::Write(entry) => put(&mut writer, entry, &mut origins)?,
+            Job::History {
+                log,
+                marker,
+                entries,
+            } => {
+                declare(&mut writer, &declarations, log)?;
+                put(
+                    &mut writer,
+                    Entry {
+                        channel: None,
+                        log,
+                        frame: marker,
+                        missing: 0,
+                    },
+                    &mut origins,
+                )?;
+                origins = Some(window::Origins::default());
+                for entry in entries {
+                    put(&mut writer, entry, &mut origins)?;
+                }
+                writer.flush()?;
+            }
+        }
     }
     Ok(writer)
 }
 
 /// Why the reader stopped early.
+#[derive(Debug)]
 enum Stop {
     /// A frame did not fit the file's budget.
     Limit,
@@ -188,8 +310,7 @@ impl Changes {
     /// Queues every waiting entry.
     fn drain<T>(
         &mut self,
-        queue: &Queue<'_, '_, T>,
-        budget: &mut Budget,
+        queue: &mut Queue<'_, '_, T>,
         now: impl Fn() -> u64,
     ) -> Result<(), Stop> {
         let mut events: Vec<_> = self.journal.drain().iter().map(wire::journal).collect();
@@ -200,12 +321,16 @@ impl Changes {
                 .map(|event| wire::diagnostic_event(&event)),
         );
         for event in events {
-            if !budget.take(event.encoded_len()) {
-                return Err(Stop::Limit);
+            let log = now();
+            if queue.expired(log) {
+                break;
             }
-            if !queue.write(None, now(), &event) {
-                return Err(Stop::Writer);
-            }
+            queue.submit(Entry {
+                channel: None,
+                log,
+                frame: event.encode_to_vec(),
+                missing: 0,
+            })?;
         }
         Ok(())
     }
@@ -276,6 +401,46 @@ impl Capture {
         self.write_bounded(path.as_ref(), limit, stop, MAX_EVENTS)
     }
 
+    /// Reserve a new file and retain a bounded window around the first crossing.
+    /// Stopping before a crossing removes the reservation.
+    ///
+    /// # Errors
+    /// Rejects invalid conditions, reports cancellation as [Error::NotTriggered],
+    /// and propagates file and stream errors as [Self::write] does.
+    pub fn write_triggered(
+        self,
+        path: impl AsRef<Path>,
+        trigger: Trigger<'_>,
+        progress: impl FnMut(Progress) -> Control,
+    ) -> Result<Stats, Error> {
+        let path = path.as_ref();
+        let budget = self.budget(MAX_EVENTS)?;
+        let window = Window::new(trigger, &self)?;
+        let (writer, start) = create(path)?;
+        let clock = Instant::now();
+        let (mut file, stats, failure) = self.record(
+            writer,
+            Run {
+                start,
+                limit: None,
+                progress,
+                budget,
+                capacity: window::CAPACITY,
+                window: Some(window),
+                now: || start.saturating_add(clock.elapsed().as_nanos() as u64),
+            },
+        )?;
+        if matches!(failure, Some(Error::NotTriggered)) {
+            // Discard the buffered MCAP header without touching the reservation.
+            drop(file.into_parts());
+            std::fs::remove_file(path)?;
+        } else {
+            file.flush()?;
+            file.get_ref().sync_data()?;
+        }
+        failure.map_or(Ok(stats), Err)
+    }
+
     fn write_bounded(
         self,
         path: &Path,
@@ -285,8 +450,25 @@ impl Capture {
     ) -> Result<Stats, Error> {
         let budget = self.budget(event_budget)?;
         let (writer, start) = create(path)?;
-        let (mut file, stats, failure) =
-            self.record(writer, start, limit, &mut stop, budget, QUEUE_BYTES)?;
+        let clock = Instant::now();
+        let (mut file, stats, failure) = self.record(
+            writer,
+            Run {
+                start,
+                limit,
+                progress: |p: Progress| {
+                    if stop(p.stats) {
+                        Control::Stop
+                    } else {
+                        Control::Continue
+                    }
+                },
+                budget,
+                capacity: QUEUE_BYTES,
+                window: None,
+                now: || start.saturating_add(clock.elapsed().as_nanos() as u64),
+            },
+        )?;
         file.flush()?;
         file.get_ref().sync_data()?;
         if let Some(err) = failure {
@@ -326,46 +508,37 @@ impl Capture {
     fn record<W: Write + Seek + Send>(
         self,
         mut writer: mcap::Writer<W>,
-        start: u64,
-        limit: Option<NonZeroU64>,
-        stop: &mut impl FnMut(Stats) -> bool,
-        budget: Budget,
-        capacity: usize,
+        run: Run<'_, impl FnMut(Progress) -> Control, impl Fn() -> u64>,
     ) -> Result<(W, Stats, Option<Error>), Error> {
-        let schema = writer.add_schema(SCHEMA, "protobuf", DESCRIPTOR)?;
-        let clock = Instant::now();
+        let Run {
+            start,
+            limit,
+            mut progress,
+            budget,
+            capacity,
+            mut window,
+            now,
+        } = run;
+        let mut declarations = Vec::new();
         let mut readers = Vec::new();
         for (i, (watch, body)) in self.channels.into_iter().enumerate() {
-            let topic = format!("/verlet/{}/{}", watch.capability().id, i + 1);
-            let id = writer.add_channel(
-                schema,
-                &topic,
-                "protobuf",
-                &[
-                    ("binding".into(), watch.binding().id.to_string()),
-                    ("clock".into(), watch.clock_source().to_string()),
-                ]
-                .into(),
-            )?;
-            write(
-                &mut writer,
-                id,
-                start,
-                &Frame {
-                    body: Some(body),
-                    ..Default::default()
-                },
-            )?;
-            readers.push((id, Some(watch), 0u64));
+            declarations.push(body);
+            readers.push(((i + 1) as u16, Some(watch), 0u64));
         }
         // Flush declarations before reporting that capture has started. A complete
         // chunk is the unit that can be recovered after a process interruption.
-        writer.flush()?;
+        if let Some(w) = &mut window {
+            w.bind(&readers);
+        } else {
+            declare(&mut writer, &declarations, start)?;
+            declarations.clear();
+            writer.flush()?;
+        }
         let changes = Changes {
             journal: self.journal,
             diagnostics: self.diagnostics,
         };
-        let now = || start.saturating_add(clock.elapsed().as_nanos() as u64);
+
         let (jobs, received) = mpsc::channel();
         let queued = AtomicUsize::new(0);
         // The session keeps a short history per watch. Only this thread reads
@@ -376,15 +549,21 @@ impl Capture {
                 .spawn_scoped(scope, || {
                     // Dropped with this thread, so a send after a failure fails.
                     let received = received;
-                    write_jobs(writer, &self.target, &received, &queued)
+                    write_jobs(writer, &self.target, &received, &queued, declarations)
                 })?;
-            let queue = Queue {
+            let mut queue = Queue {
+                window,
+                budget,
+                stats: Stats {
+                    streams: readers.len(),
+                    ..Stats::default()
+                },
                 jobs,
                 queued: &queued,
                 capacity,
                 writer: &writer,
             };
-            let (stats, failure) = read(readers, changes, limit, stop, budget, &queue, now);
+            let (stats, failure) = read(readers, changes, limit, &mut progress, &mut queue, now);
             drop(queue);
             let writer = writer
                 .join()
@@ -392,9 +571,21 @@ impl Capture {
             Ok::<_, Error>((writer, stats, failure))
         })?;
         let mut writer = writer;
-        writer.finish()?;
+        if !matches!(failure, Some(Error::NotTriggered)) {
+            writer.finish()?;
+        }
         Ok((writer.into_inner(), stats, failure))
     }
+}
+
+struct Run<'a, P, N> {
+    start: u64,
+    limit: Option<NonZeroU64>,
+    progress: P,
+    budget: Budget,
+    capacity: usize,
+    window: Option<Window<'a>>,
+    now: N,
 }
 
 /// Moves events from the watches to the queue until the capture ends, then
@@ -403,26 +594,43 @@ fn read<T>(
     mut readers: Vec<(u16, Option<Watch>, u64)>,
     mut changes: Changes,
     limit: Option<NonZeroU64>,
-    stop: &mut impl FnMut(Stats) -> bool,
-    mut budget: Budget,
-    queue: &Queue<'_, '_, T>,
+    progress: &mut impl FnMut(Progress) -> Control,
+    queue: &mut Queue<'_, '_, T>,
     now: impl Fn() -> u64,
 ) -> (Stats, Option<Error>) {
-    let mut stats = Stats {
-        streams: readers.len(),
-        ..Stats::default()
-    };
     let mut checkpoint = None::<Instant>;
-    let mut remaining = budget.events;
+    let mut remaining = queue.budget.events;
     let mut failure = None;
     let mut draining = false;
     // One event per watch per turn avoids starving quieter sources. The core
     // reports any overrun while a full queue stalls this reader.
     'capture: loop {
         if queue.writer.is_finished() {
-            return (stats, None);
+            return (queue.stats, None);
         }
-        if !draining && (failure.is_some() || stop(stats)) {
+        if !draining && let Some(w) = queue.window.as_mut() {
+            let log = now();
+            if let Some(end) = w.deadline {
+                if log > end && failure.is_none() {
+                    break;
+                }
+            } else {
+                w.trim(log, 0, &mut queue.stats);
+            }
+        }
+        let report = queue.window.as_ref().map_or(
+            Progress {
+                stats: queue.stats,
+                fired: false,
+                history: Duration::ZERO,
+                waiting_to_clear: false,
+            },
+            |w| w.progress(queue.stats),
+        );
+        if !draining && (failure.is_some() || progress(report) == Control::Stop) {
+            if queue.armed().is_some() {
+                return (queue.stats, Some(Error::NotTriggered));
+            }
             // A hot stream must not prolong Stop, or lose its queued tail
             // just because another stream reported an error first.
             for (_, watch, _) in &mut readers {
@@ -431,9 +639,9 @@ fn read<T>(
                 }
             }
             draining = true;
-            match changes.drain(queue, &mut budget, &now) {
+            match changes.drain(queue, &now) {
                 Ok(()) => {}
-                Err(Stop::Writer) => return (stats, None),
+                Err(Stop::Writer) => return (queue.stats, None),
                 Err(Stop::Limit) => {
                     failure.get_or_insert((readers[0].0, Error::Limit));
                     break;
@@ -448,24 +656,40 @@ fn read<T>(
             let Some(watch) = slot else { continue };
             let received = watch.recv_timeout(Duration::ZERO);
             let log = now();
+            if !draining && failure.is_none() && queue.expired(log) {
+                break 'capture;
+            }
             match received {
                 Ok(Receive::TimedOut) => continue,
                 Ok(Receive::Closed) => *slot = None,
                 Ok(Receive::Event(event)) => {
                     idle = false;
                     let frame = wire::frame(&event, watch.descriptor());
-                    if !budget.take(frame.encoded_len()) {
+                    let hit = queue.armed().and_then(|w| w.observe(*id, &event));
+                    let missing = match event {
+                        WatchEvent::Sample(_) => 0,
+                        WatchEvent::Gap { count, .. } => count,
+                    };
+                    let entry = Entry {
+                        channel: Some(*id),
+                        log,
+                        frame: frame.encode_to_vec(),
+                        missing,
+                    };
+                    if let Err(reason) = queue.submit(entry) {
+                        if matches!(reason, Stop::Writer) {
+                            return (queue.stats, None);
+                        }
                         failure.get_or_insert((*id, Error::Limit));
                         break 'capture;
                     }
-                    match &event {
-                        WatchEvent::Sample(_) => stats.samples += 1,
-                        WatchEvent::Gap { count, .. } => {
-                            stats.missing = stats.missing.saturating_add(*count)
-                        }
+                    if missing == 0 {
+                        queue.stats.samples += 1;
+                    } else {
+                        queue.stats.missing = queue.stats.missing.saturating_add(missing);
                     }
-                    if !queue.write(Some(*id), log, &frame) {
-                        return (stats, None);
+                    if hit.is_some() && queue.fire(log, hit).is_err() {
+                        return (queue.stats, Some(Error::Limit));
                     }
                     *count += 1;
                     if limit.is_some_and(|n| *count == n.get()) {
@@ -475,13 +699,16 @@ fn read<T>(
                 Err(err) => {
                     *slot = None;
                     failure.get_or_insert((*id, Error::Live(err)));
+                    if queue.fire(log, None).is_err() {
+                        return (queue.stats, Some(Error::Limit));
+                    }
                 }
             }
         }
         if !draining {
-            match changes.drain(queue, &mut budget, &now) {
+            match changes.drain(queue, &now) {
                 Ok(()) => {}
-                Err(Stop::Writer) => return (stats, None),
+                Err(Stop::Writer) => return (queue.stats, None),
                 Err(Stop::Limit) => {
                     // The limit ends the whole capture. Report it on the first stream.
                     failure.get_or_insert((readers[0].0, Error::Limit));
@@ -489,23 +716,33 @@ fn read<T>(
                 }
             }
         }
-        if remaining != budget.events
+        if remaining != queue.budget.events
             && checkpoint.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            queue.flush();
+            // The writer already checkpoints the initial history.
+            if checkpoint.is_some() || queue.window.is_none() {
+                queue.flush();
+            }
             checkpoint = Some(Instant::now());
-            remaining = budget.events;
+            remaining = queue.budget.events;
         }
         if idle && !draining && failure.is_none() {
             thread::sleep(Duration::from_millis(1));
         }
     }
     // Count-limited captures may have reached the end without an explicit stop.
-    if !draining
+    if queue.window.is_none()
+        && !draining
         && failure.is_none()
-        && matches!(changes.drain(queue, &mut budget, &now), Err(Stop::Limit))
+        && matches!(changes.drain(queue, &now), Err(Stop::Limit))
     {
         failure = Some((readers[0].0, Error::Limit));
+    }
+    if queue.armed().is_some() {
+        return (
+            queue.stats,
+            Some(failure.map_or(Error::NotTriggered, |(_, e)| e)),
+        );
     }
     for (id, _, _) in readers {
         let mut end = Finish::default();
@@ -523,11 +760,19 @@ fn read<T>(
             body: Some(Body::Finish(end)),
             ..Default::default()
         };
-        if !queue.write(Some(id), now(), &end) {
+        if queue
+            .send(Entry {
+                channel: Some(id),
+                log: now(),
+                frame: end.encode_to_vec(),
+                missing: 0,
+            })
+            .is_err()
+        {
             break;
         }
     }
-    (stats, failure.map(|(_, err)| err))
+    (queue.stats, failure.map(|(_, err)| err))
 }
 
 /// Creates a recording file and returns its writer with the capture start
@@ -710,6 +955,7 @@ mod tests {
         stalled: AtomicBool,
         waiting: AtomicBool,
         broken: AtomicBool,
+        stall_checkpoint: AtomicBool,
     }
 
     struct SlowFile(Cursor<Vec<u8>>, Arc<Disk>);
@@ -727,6 +973,10 @@ mod tests {
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
+            while self.1.stall_checkpoint.load(Ordering::Acquire) {
+                self.1.waiting.store(true, Ordering::Release);
+                thread::sleep(Duration::from_millis(1));
+            }
             Ok(())
         }
     }
@@ -758,12 +1008,28 @@ mod tests {
             let recorder = scope.spawn(|| {
                 let file = SlowFile(Cursor::new(vec![]), Arc::clone(disk));
                 let budget = capture.budget(MAX_EVENTS)?;
-                let mut progress = |stats: Stats| {
+                let progress = |stats: Stats| {
                     seen.store(stats.samples, Ordering::Release);
                     end.load(Ordering::Acquire)
                 };
-                let (file, stats, failure) =
-                    capture.record(writer_to(file)?, 0, None, &mut progress, budget, capacity)?;
+                let (file, stats, failure) = capture.record(
+                    writer_to(file)?,
+                    Run {
+                        start: 0,
+                        limit: None,
+                        progress: |p: Progress| {
+                            if progress(p.stats) {
+                                Control::Stop
+                            } else {
+                                Control::Continue
+                            }
+                        },
+                        budget,
+                        capacity,
+                        window: None,
+                        now: || 0,
+                    },
+                )?;
                 assert!(failure.is_none());
                 Ok((file.0.into_inner(), stats))
             });
@@ -833,6 +1099,78 @@ mod tests {
     }
 
     #[test]
+    fn a_200_ms_checkpoint_stall_reports_all_triggered_losses() {
+        let (mut target, _session, capture, trigger) = triggered_tests::setup(1000);
+        let disk = Arc::new(Disk::default());
+        let seen = AtomicU64::new(0);
+        let end = AtomicBool::new(false);
+        let window = Window::new(trigger, &capture).unwrap();
+        let budget = capture.budget(MAX_EVENTS).unwrap();
+        let writer = writer_to(SlowFile(Cursor::new(vec![]), Arc::clone(&disk))).unwrap();
+        disk.stall_checkpoint.store(true, Ordering::Release);
+        let (file, stats, failure) = thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                capture.record(
+                    writer,
+                    Run {
+                        start: 0,
+                        limit: None,
+                        budget,
+                        capacity: 256,
+                        window: Some(window),
+                        progress: |p: Progress| {
+                            seen.store(p.stats.samples, Ordering::Release);
+                            if end.load(Ordering::Acquire) {
+                                Control::Stop
+                            } else {
+                                Control::Continue
+                            }
+                        },
+                        now: || 0,
+                    },
+                )
+            });
+            let mut tick = || {
+                target.sample_due();
+                target.advance_us(1000).unwrap();
+            };
+            tick();
+            tick();
+            wait_for("history checkpoint", || {
+                disk.waiting.load(Ordering::Acquire)
+            });
+            // The mock clock advances 200 ms while the disk cannot take another chunk.
+            for _ in 0..200 {
+                tick();
+            }
+            end.store(true, Ordering::Release);
+            disk.stall_checkpoint.store(false, Ordering::Release);
+            handle.join().unwrap().unwrap()
+        });
+        assert!(failure.is_none());
+        assert!(seen.load(Ordering::Acquire) >= 2);
+        assert!(stats.missing > 0);
+        assert_eq!(stats.samples + stats.missing, 202);
+        let r = crate::Recording::from_reader(file.0.get_ref().as_slice()).unwrap();
+        assert_eq!(r.trigger().unwrap().sequence, Some(1));
+        assert_eq!(
+            r.seek(0)
+                .iter()
+                .map(|e| match e.observation {
+                    WatchEvent::Sample(_) => 1,
+                    WatchEvent::Gap {
+                        count,
+                        reason: verlet_core::GapReason::BufferOverrun,
+                        ..
+                    } => count,
+                    _ => panic!("unexpected gap"),
+                })
+                .sum::<u64>(),
+            202
+        );
+    }
+
+    #[test]
     fn a_write_error_ends_the_capture_without_more_samples() {
         let disk = Arc::new(Disk::default());
         let error = record_on(&disk, QUEUE_BYTES, |target, _, _| {
@@ -842,3 +1180,6 @@ mod tests {
         assert!(error.is_err());
     }
 }
+
+#[cfg(test)]
+mod triggered_tests;

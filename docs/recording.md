@@ -35,6 +35,57 @@ The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.
 
+## Record on a trigger
+
+Run a foreground recording until a field crosses a threshold.
+
+```sh
+verlet --mock record motor.state --rate 100 --trigger motor.state.speed \
+  --level 10 --hysteresis 0.5 --before-ms 5000 --after-ms 2000 -o speed.mcap
+verlet replay speed.mcap --instant --jsonl
+```
+
+Use a recorded capability ID followed by an optional field or array path.
+The path must identify one stream and one scalar.
+With `--select`, give the full path including the selection.
+For a rising edge the example needs a sample at or below 9.5.
+The first later sample at or above 10 fires.
+Use `--falling` to reverse both comparisons.
+The default hysteresis is zero.
+Omit both `--level` and `--hysteresis` for a bool.
+A signal already past the level must clear first.
+
+Both windows default to 1,000 ms.
+Choose up to 30,000 ms before and 60,000 ms after.
+At least one window must be positive.
+The recorder allows another 500 ms on each side for delivery delay.
+It uses receipt time across streams and preserves each source clock.
+The recorder rejects rates that could exceed two million events.
+The history and disk queue share 32 MiB.
+The oldest complete events leave first.
+
+The command reserves a new file when it arms.
+Ctrl-C before the trigger removes the reservation.
+Ctrl-C after the trigger finishes the file early.
+A stream failure while armed saves the remaining history with cause `stream_lost`.
+The command still reports the failure.
+A crossing after a gap has cause `level_after_gap` if the signal had cleared.
+Ordinary crossings have cause `level`.
+Use a new file for each capture.
+`--trigger` conflicts with `--count` and `--session`.
+Foreground serial triggers own the port in the CLI process.
+
+`replay --jsonl` prints one `trigger` line after the stream headers.
+Its stream number matches the one-based replay IDs.
+The Protobuf stream index starts at zero.
+`sequence` finds the firing sample in this file.
+`previous_us` and `time_us` bound the crossing on its source clock.
+A lost stream has no crossing fields.
+`history_us` measures the retained history.
+`history_limited` reports eviction due to the memory limit.
+Recovery keeps the trigger with the complete chunks.
+See [triggered recording](triggered-capture.md) for the format and proposed extensions.
+
 ## Record a CAN observer
 
 [CAN observers](can.md#frames-recorded-by-firmware) use a separate MCAP per
@@ -426,6 +477,9 @@ Session events use one more channel, `/verlet/events`, with the
 `verlet.v1.Event` message from the same schema file. The recorder creates
 the channel with the first event. The events channel has no start or finish frame. Its
 metadata names the target.
+A triggered recording puts one `Trigger` on this channel before the first observation.
+Each stream and journal starts at sequence zero in the retained window.
+The alpha.2 reader counts the trigger as one unrecognized event.
 
 The reader validates every known event as strictly as a stream frame. It
 rejects an unknown outcome, a break in the sequence, a receipt before
@@ -496,8 +550,10 @@ verlet recover run.mcap -o recovered.mcap
 verlet replay recovered.mcap --instant --count 5
 ```
 
-For watch recordings the writer flushes the declarations, the first events
-and then new data about every two seconds. Recovery reads complete chunks
+For ordinary watch recordings the writer flushes the declarations and the first events.
+A triggered recording flushes a checkpoint after writing the history and trigger.
+Both writers flush new data about every two seconds.
+Recovery reads complete chunks
 and checks their checksums. It drops the unfinished tail and marks streams
 that lacked an end record with `recording_interrupted`. It checks the rebuilt
 file with the regular player before saving it. Neither original nor existing

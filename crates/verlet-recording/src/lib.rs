@@ -11,6 +11,9 @@
 //! returns it.
 mod can;
 mod capture;
+pub mod trigger;
+pub use trigger::{Bound, Control, Edge, Progress, Slope, Trigger};
+pub use wire::pb::Trigger as RecordedTrigger;
 mod change;
 mod diagnostic;
 mod observer;
@@ -60,6 +63,9 @@ pub enum Error {
     /// The writer finalized all events that fit the playback budget.
     #[error("recording limit reached, saved the playable prefix")]
     Limit,
+    /// Stopped while armed.
+    #[error("recording stopped before the trigger")]
+    NotTriggered,
     /// Invalid recording or unsupported declaration.
     #[error("{0}")]
     Invalid(&'static str),

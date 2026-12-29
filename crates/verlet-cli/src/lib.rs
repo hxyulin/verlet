@@ -514,6 +514,7 @@ impl CliError {
             },
             Self::Parameter(_) => "parameter_failed",
             Self::Inspection(e) => e.code.as_str(),
+            Self::Recording(verlet_recording::Error::NotTriggered) => "not_triggered",
             Self::Recording(verlet_recording::Error::Limit) => "recording_limit",
             Self::Recording(_) => "recording_error",
             Self::Elf(error) => error.code(),

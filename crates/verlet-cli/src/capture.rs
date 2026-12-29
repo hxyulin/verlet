@@ -32,12 +32,76 @@ pub(super) struct Record {
     /// Stop after N sample or gap events per stream
     #[arg(long)]
     count: Option<NonZeroU64>,
+    /// Save one window around a crossing on a recorded capability or field
+    #[arg(long, value_name="PATH", conflicts_with_all=["session","count"])]
+    pub trigger: Option<String>,
+    /// Numeric threshold (omit for bool)
+    #[arg(long, requires = "trigger", allow_negative_numbers = true)]
+    level: Option<String>,
+    /// Distance from the threshold needed to arm
+    #[arg(long, requires = "trigger", allow_negative_numbers = true)]
+    hysteresis: Option<String>,
+    /// Trigger on a falling edge
+    #[arg(long, requires = "trigger")]
+    falling: bool,
+    /// History in milliseconds (default 1000)
+    #[arg(long, requires = "trigger")]
+    before_ms: Option<u64>,
+    /// Tail in milliseconds (default 1000)
+    #[arg(long, requires = "trigger")]
+    after_ms: Option<u64>,
     /// Print final counts or the new background job as JSON
     #[arg(long)]
     json: bool,
 }
 
 impl Record {
+    fn condition(&self, name: &str) -> Result<verlet_recording::Trigger<'_>, CliError> {
+        use verlet_recording::{Edge, Slope, Trigger};
+        let mut matches = std::iter::once(&self.id)
+            .chain(&self.additional)
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let tail = name.strip_prefix(id.as_str())?;
+                (tail.is_empty() || tail.starts_with(['.', '['])).then_some((index, tail))
+            });
+        let (stream, tail) = matches.next().ok_or(CliError::Arguments(
+            "trigger must name a recorded capability",
+        ))?;
+        if matches.next().is_some() {
+            return Err(CliError::Arguments("ambiguous trigger capability"));
+        }
+        let selection = if tail.is_empty() {
+            vec![]
+        } else {
+            let fields = super::parse_path(tail.strip_prefix('.').unwrap_or(tail))
+                .map_err(CliError::Arguments)?;
+            fields
+                .0
+                .strip_prefix(path(&self.select))
+                .ok_or(CliError::Arguments("trigger field is outside --select"))?
+                .to_vec()
+        };
+        let slope = if self.falling {
+            Slope::Falling
+        } else {
+            Slope::Rising
+        };
+        let edge = match (&self.level, &self.hysteresis) {
+            (None, None) => Edge::digital(slope),
+            (None, Some(_)) => return Err(CliError::Arguments("--hysteresis requires --level")),
+            (Some(level), h) => Edge::parse(slope, level, h.as_deref().unwrap_or("0"))
+                .map_err(CliError::Arguments)?,
+        };
+        Ok(Trigger {
+            stream,
+            selection,
+            edge,
+            before: Duration::from_millis(self.before_ms.unwrap_or(1000)),
+            after: Duration::from_millis(self.after_ms.unwrap_or(1000)),
+        })
+    }
+
     fn requests(&self, origins: &Origins) -> impl Iterator<Item = Request> {
         std::iter::once(&self.id)
             .chain(&self.additional)
@@ -63,11 +127,19 @@ impl Record {
         origins: &Origins,
         out: &mut impl Write,
     ) -> Result<(), CliError> {
-        let stats = Capture::subscribe(session, self.requests(origins))?.write(
-            &self.output,
-            self.count,
-            interrupted,
-        )?;
+        let capture = Capture::subscribe(session, self.requests(origins))?;
+        let stats = if let Some(name) = &self.trigger {
+            use verlet_recording::Control;
+            capture.write_triggered(&self.output, self.condition(name)?, |_| {
+                if interrupted() {
+                    Control::Stop
+                } else {
+                    Control::Continue
+                }
+            })?
+        } else {
+            capture.write(&self.output, self.count, interrupted)?
+        };
         self.print_stats(stats, out)
     }
 
@@ -534,6 +606,29 @@ impl Replay {
                     s.clock
                 )?;
             }
+        }
+        if self.jsonl
+            && let Some(t) = recording.trigger()
+        {
+            let selection = verlet_recording::wire::selection(t.selection.clone())
+                .map_err(verlet_recording::Error::from)?;
+            let mut row = json!({
+                "kind":"trigger","cause":t.cause,"stream":t.stream+1,
+                "select":output::selection_json(&selection),"slope":t.slope,
+                "level":t.level,"hysteresis":t.hysteresis,
+                "before_us":t.before_us.to_string(),"after_us":t.after_us.to_string(),
+                "history_us":t.history_us.to_string(),"history_limited":t.history_limited
+            });
+            for (key, value) in [
+                ("sequence", t.sequence),
+                ("time_us", t.time_us),
+                ("previous_us", t.previous_us),
+            ] {
+                if let Some(n) = value {
+                    row[key] = json!(n.to_string());
+                }
+            }
+            writeln!(out, "{row}")?;
         }
         out.flush()?;
         let events = recording.seek(from);

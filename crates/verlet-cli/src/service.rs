@@ -83,6 +83,16 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
             ));
         }
     }
+    // A triggered foreground capture needs local watches and their receipt clock.
+    if let Command::Record(args) = &cli.command
+        && args.trigger.is_some()
+        && let Attach::Serial { target, path, baud } = &target
+    {
+        super::install_interrupt_handler()?;
+        let runtime = verlet_core::Runtime::new();
+        runtime.attach_serial(target.clone(), path, *baud)?;
+        return super::run_managed(cli, &runtime, out, &symbols::Origins::new());
+    }
     let client = connect_or_start()?;
     let attached = client.attach(target, Access::Private, false)?;
     let session = client.open(attached.id)?;

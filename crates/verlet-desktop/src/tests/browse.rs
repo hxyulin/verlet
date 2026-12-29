@@ -750,6 +750,68 @@ fn native_controls_for_paged_signals() {
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }
 
+#[cfg(target_os = "macos")]
+mod costs {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    struct Heap;
+    #[global_allocator]
+    static HEAP: Heap = Heap;
+
+    // SAFETY: System receives each allocation and release unchanged. Counting
+    // uses a constant-initialized thread-local integer and cannot allocate.
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: layout comes from the caller of GlobalAlloc::alloc.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: layout comes from the caller of GlobalAlloc::alloc_zeroed.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            ALLOCS.set(ALLOCS.get().wrapping_add(1));
+            // SAFETY: the caller supplies the original allocation and a valid size.
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the allocation came from System with this layout.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    fn instructions() -> u64 {
+        let mut out = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
+        // SAFETY: flavor V4 requires exactly this output buffer, which lives
+        // through the synchronous call and is read only on success.
+        unsafe {
+            assert_eq!(
+                libc::proc_pid_rusage(
+                    libc::getpid(),
+                    libc::RUSAGE_INFO_V4,
+                    out.as_mut_ptr().cast()
+                ),
+                0
+            );
+            out.assume_init().ri_instructions
+        }
+    }
+
+    pub fn measure(run: impl FnOnce()) -> (u64, u64) {
+        let start = instructions();
+        let allocations = ALLOCS.get();
+        run();
+        (ALLOCS.get() - allocations, instructions() - start)
+    }
+}
+
 #[test]
 #[ignore = "100,000-symbol search timing"]
 fn one_symbol_keystroke() {
@@ -763,15 +825,35 @@ fn one_symbol_keystroke() {
         .map(|name| (name.as_str(), name.as_str(), count()))
         .collect();
     let mut tab = tab(&runtime, target(&reads, symbols));
-    let mut samples = Vec::new();
+    let mut samples = Vec::with_capacity(12);
+    let counts_only = std::env::var_os("VERLET_COUNTS_ONLY").is_some();
     for _ in 0..12 {
         tab.narrow("signal999".into(), Filter::All);
-        let start = Instant::now();
+        let start = (!counts_only).then(Instant::now);
+        #[cfg(target_os = "macos")]
+        let total = costs::measure(|| tab.narrow("signal9999".into(), Filter::All));
+        #[cfg(not(target_os = "macos"))]
         tab.narrow("signal9999".into(), Filter::All);
-        samples.push(start.elapsed().as_micros());
+        if let Some(start) = start {
+            samples.push(start.elapsed().as_micros());
+        }
         assert_eq!(tab.browse.state.rows().len(), 10);
+        #[cfg(target_os = "macos")]
+        {
+            // Repeat just the catalog traversal used in Browse::hits.
+            let work = &tab.work;
+            let matching = costs::measure(|| {
+                std::hint::black_box(
+                    work.tree_index()
+                        .search_where("signal9999", 0..200, |at| work.matches(Filter::All, at)),
+                );
+            });
+            eprintln!("query (allocations, instructions) {total:?} matching {matching:?}");
+        }
     }
     assert_eq!(reads.load(Ordering::Relaxed), 0);
     samples.sort_unstable();
-    eprintln!("100000 symbols, query signal999 -> signal9999, microseconds {samples:?}");
+    if !samples.is_empty() {
+        eprintln!("100000 symbols, query signal999 -> signal9999, microseconds {samples:?}");
+    }
 }

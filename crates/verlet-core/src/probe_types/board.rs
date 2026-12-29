@@ -1,5 +1,8 @@
 //! Results and choices of board operations, without the driver that runs them.
 
+mod id;
+
+pub use id::{BoardId, InvalidBoardId};
 use std::fmt;
 #[cfg(feature = "probe-rs")]
 use std::ops::Range;
@@ -117,6 +120,10 @@ pub enum BoardError {
     Image(String),
     /// The probe or target did not respond. Flash is unchanged.
     Access(String),
+    /// Another board is connected than the one that was named. It is unchanged.
+    WrongBoard { expected: BoardId, found: BoardId },
+    /// The board has no factory ID that Verlet can read. It is unchanged.
+    Unidentified(String),
     /// The session closed before the request reached the board.
     Closed,
     /// Flashing stopped partway.
@@ -151,6 +158,8 @@ impl BoardError {
             Self::Unsupported(_) => "unsupported_chip",
             Self::Image(_) => "invalid_image",
             Self::Access(_) => "probe_error",
+            Self::WrongBoard { .. } => "wrong_board",
+            Self::Unidentified(_) => "board_unidentified",
             Self::Closed => "disconnected",
             Self::Flash { .. } => "flash_failed",
             Self::Mismatch { .. } => "verify_mismatch",
@@ -173,6 +182,14 @@ impl fmt::Display for BoardError {
             Self::Unsupported(reason) => write!(f, "unsupported chip: {reason}"),
             Self::Image(reason) => write!(f, "cannot flash this image: {reason}"),
             Self::Access(reason) => write!(f, "cannot access the board: {reason}"),
+            Self::WrongBoard { expected, found } => write!(
+                f,
+                "the connected board is {found}, not {expected}. Its flash is unchanged"
+            ),
+            Self::Unidentified(reason) => write!(
+                f,
+                "cannot identify the board: {reason}. Its flash is unchanged"
+            ),
             Self::Closed => f.write_str("the session has closed. Nothing was sent to the board"),
             Self::Flash {
                 phase,

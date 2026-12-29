@@ -481,6 +481,7 @@ fn verify_reads_every_image_byte_without_a_single_write() {
 struct Script {
     program: Option<Result<Programmed, BoardError>>,
     control: Option<BoardError>,
+    board: Result<BoardId, BoardError>,
     steps: Vec<String>,
 }
 
@@ -492,6 +493,7 @@ impl Script {
                 held: true,
             })),
             control,
+            board: Err(gone()),
             steps: Vec::new(),
         }
     }
@@ -502,6 +504,11 @@ impl Script {
 }
 
 impl Link for Script {
+    fn identify(&mut self, _: &str) -> Result<BoardId, BoardError> {
+        self.steps.push("identify".into());
+        self.board.clone()
+    }
+
     fn program(
         &mut self,
         _: &FlashPlan,
@@ -545,6 +552,28 @@ fn flash_ends_in_the_requested_state() {
         assert_eq!(state.halted, after == AfterFlash::Halt);
         assert_eq!(link.steps, ["program", step]);
     }
+}
+
+#[test]
+fn a_plan_for_one_board_changes_no_other_and_no_unknown_one() {
+    let id = |word| BoardId::from_words([word, 2, 3]).unwrap();
+    let plan = plan(FLASH, 64).for_board(id(1));
+    let unknown = BoardError::Unidentified("blank".into());
+    for (board, code) in [
+        (Ok(id(9)), "wrong_board"),
+        (Err(unknown), "board_unidentified"),
+        (Err(gone()), "probe_error"),
+    ] {
+        let mut link = Script::new(None, None);
+        link.board = board;
+        let error = flash(&mut link, &plan, AfterFlash::Run, &mut |_| {}).unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(link.steps, ["identify"]);
+    }
+    let mut link = Script::new(None, None);
+    link.board = Ok(id(1));
+    flash(&mut link, &plan, AfterFlash::Run, &mut |_| {}).unwrap();
+    assert_eq!(link.steps, ["identify", "program", "reset"]);
 }
 
 #[test]
@@ -780,4 +809,27 @@ fn mock_flash_replaces_the_sector_and_reset_clears_the_fault() {
             .code(),
         "halt_required"
     );
+}
+
+#[cfg(feature = "mock")]
+#[test]
+fn a_mock_board_refuses_a_plan_for_another_one() {
+    let board = board();
+    let endpoint = Endpoint::Mock(MockBoard::new().unwrap());
+    let original = board.plan(MockBoard::ELF).unwrap();
+    let replacement = board.plan(&elf(&[(FLASH, &firmware(FLASH, 64))])).unwrap();
+    let flash = |id| {
+        let plan = replacement.clone().for_board(id);
+        let consent = Confirmed::by_user();
+        board.flash(&endpoint, &plan, AfterFlash::Run, consent, &mut |_| {})
+    };
+    let found = board.identify(&endpoint).unwrap();
+    let expected = BoardId::from_words([1, 2, 3]).unwrap();
+    assert_eq!(
+        flash(expected),
+        Err(BoardError::WrongBoard { expected, found })
+    );
+    board.verify(&endpoint, &original).unwrap();
+    flash(found).unwrap();
+    board.verify(&endpoint, &replacement).unwrap();
 }

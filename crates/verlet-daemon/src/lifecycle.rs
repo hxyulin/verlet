@@ -129,7 +129,8 @@ impl Log {
             Body::FinishCapture(_) => "finish_capture",
             Body::ControlBoard(_) => "control_board",
             Body::StageImage(_) => "stage_image",
-            Body::FlashBoard(_) => "flash_board",
+            Body::FlashBoard(_) | Body::FlashIdentified(_) => "flash_board",
+            Body::IdentifyBoard(_) => "identify_board",
         };
         if self.last != operation {
             self.last = operation;

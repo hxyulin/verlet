@@ -175,6 +175,21 @@ fn simulated_board_uses_the_same_consent_and_reports_its_origin() {
         true
     );
     assert_eq!(success(&["board", "verify"])["status"], "verified");
+    assert_eq!(plan["board_check"], "not_requested");
+    let id = success(&["board", "id"])["board_id"].clone();
+    let named = ["--board-id", id.as_str().unwrap()];
+    let plan = success(&[&["board", "flash", "--dry-run"], &named[..]].concat());
+    assert_eq!(plan["board_check"], "required");
+    assert_eq!(plan["board_id"], id);
+    let flashed = success(&[&["board", "flash", "--yes"], &named[..]].concat());
+    assert_eq!(flashed["board_check"], "matched");
+    let other = ["--board-id", "000000010000000200000003"];
+    let output = run(None, &[&["board", "flash", "--yes"], &other, &mock]);
+    error(&output, 1, "wrong_board");
+    assert!(output.stdout.is_empty());
+    let blank = ["--board-id", "000000000000000000000000"];
+    let output = run(None, &[&["board", "flash", "--yes"], &blank, &mock]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     let output = run(None, &[&["board", "flash"], &mock]);
     error(&output, 1, "confirmation_required");
     assert_eq!(

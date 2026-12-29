@@ -389,3 +389,17 @@ fn a_plan_for_another_chip_leaves_the_session_open() {
         assert!(!board.ended());
     });
 }
+
+#[test]
+fn an_unidentified_board_leaves_the_session_open() {
+    let sent = serve("unidentified", Ok(RUNNING), |session| {
+        let board = session.board().unwrap();
+        let id = crate::probe::board::BoardId::from_words([1, 2, 3]).unwrap();
+        let plan = Board::new(CHIP).unwrap().plan(MockBoard::ELF).unwrap();
+        let plan = plan.for_board(id);
+        let result = board.flash(&plan, AfterFlash::Run, Confirmed::by_user(), &mut |_| {});
+        assert_eq!(result.unwrap_err().code(), "board_unidentified");
+        assert!(!board.ended());
+    });
+    assert_eq!(sent, []);
+}

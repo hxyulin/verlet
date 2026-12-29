@@ -6,7 +6,7 @@ use crate::convert::{IMAGE_PART, action_name};
 use std::sync::Arc;
 use verlet_core::diagnostic::{Diagnostic, DiagnosticKind, ImageMatch, Trace};
 use verlet_core::probe::board::{
-    Action, AfterFlash, BoardError, Confirmed, CoreState, FlashPlan, FlashProgress,
+    Action, AfterFlash, BoardError, BoardId, Confirmed, CoreState, FlashPlan, FlashProgress,
 };
 use verlet_core::probe::inspection::{
     CoreSnapshot, DebugImage, Halt, MAX_STACK_BYTES, RegisterWidth, StackWindow,
@@ -211,6 +211,22 @@ impl LiveBoard {
         })
     }
 
+    /// Read the factory ID of the connected chip. The firmware keeps running.
+    ///
+    /// # Errors
+    /// `board_unidentified` for a chip without a known or programmed ID,
+    /// `unsupported_request` from a daemon that predates this, and failed
+    /// transfers.
+    pub fn identify(&self) -> Result<BoardId, Error> {
+        let request = request::Body::IdentifyBoard(pb::GetBoard {
+            handle: self.handle,
+        });
+        match self.inner.call(request)? {
+            reply::Body::BoardIdentity(id) => id.parse().map_err(|_| Error::malformed()),
+            _ => Err(Error::malformed()),
+        }
+    }
+
     /// Compare flash with a plan's image while the firmware runs. Returns the
     /// bytes compared.
     ///
@@ -270,7 +286,8 @@ impl LiveBoard {
     /// `progress` is never called, because the daemon reports only the result.
     ///
     /// # Errors
-    /// As [`Self::control`]. A refusal leaves the session open.
+    /// As [`Self::control`], and `wrong_board` or `board_unidentified` for a
+    /// plan with [`FlashPlan::board`]. A refusal leaves the session open.
     pub fn flash(
         &self,
         plan: &FlashPlan,
@@ -298,7 +315,7 @@ impl LiveBoard {
             }
         }
         let image = image.ok_or_else(|| Error::invalid("the flash plan is empty"))?;
-        self.changed(request::Body::FlashBoard(pb::FlashBoard {
+        let flash = pb::FlashBoard {
             handle: self.handle,
             image: image.id(),
             erase: plan
@@ -311,7 +328,12 @@ impl LiveBoard {
                 .collect(),
             halt: after == AfterFlash::Halt,
             confirmed: true,
-        }))
+            board_id: plan.board().map(|id| id.to_string()),
+        };
+        self.changed(match plan.board() {
+            Some(_) => request::Body::FlashIdentified(flash),
+            None => request::Body::FlashBoard(flash),
+        })
     }
 }
 

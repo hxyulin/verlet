@@ -180,7 +180,10 @@ also clears `pending`. There is no tool to confirm for them.
 
 **Board commands** such as `verlet board flash` print a plan and send nothing
 without `--yes`. Show the plan and add `--yes` only after the user approves
-it. On a physical board, a flash or reset closes the session for every client.
+it. Neither the probe nor a firmware mismatch tells you which board is connected.
+Read `verlet board id`, confirm with the user that it is the intended board, and
+flash with `--board-id`. On `wrong_board` or `board_unidentified`, stop and ask.
+Do not retry without `--board-id`. On a physical board, a flash or reset closes the session for every client.
 Attach again and rediscover the signals.
 
 ### What the result means

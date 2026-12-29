@@ -13,7 +13,8 @@ still pending. For desktop use, see [Board tools](desktop.md#board-tools).
 ```sh
 verlet probes
 verlet board flash --chip STM32H723VG --elf firmware.elf --dry-run
-verlet board flash --chip STM32H723VG --elf firmware.elf --probe <selector> --yes
+verlet board id --chip STM32H723VG --probe <selector>
+verlet board flash --chip STM32H723VG --elf firmware.elf --probe <selector> --board-id <id> --yes
 verlet board verify --chip STM32H723VG --elf firmware.elf --probe <selector>
 verlet board reset-halt --chip STM32H723VG --probe <selector> --yes
 verlet board run --chip STM32H723VG --probe <selector> --yes
@@ -21,11 +22,36 @@ verlet board run --chip STM32H723VG --probe <selector> --yes
 
 Name the chip exactly. Verlet cannot check that the connected board carries it.
 
+## Name the board
+
+A probe selector names a debugger, not the board behind it. The installed
+firmware does not name a board either. A mismatch with your ELF can mean an old
+build on the right board, or any build on the wrong one.
+
+`verlet board id` prints the 96-bit ID that ST programs into each STM32. It
+reads over MEM-AP while the firmware runs. Note the ID once, while you know
+which board is connected. Then pass it to `board flash --board-id`. Verlet reads
+the ID again before the first erase and flashes only that board.
+
+| Result | Meaning |
+| --- | --- |
+| `"board_check": "matched"` | The flash reached the board that you named |
+| `"board_check": "not_requested"` | You passed no `--board-id`. This is the way to flash a board for the first time. |
+| `wrong_board` | Another board is connected. The message names both. |
+| `board_unidentified` | The chip has no factory ID that Verlet can read |
+| `probe_error` | The read failed, so nothing is known about the board |
+
+The last three erase nothing and leave a live session open. Verlet
+reads most STM32 families, but not L0, L1 or WB0. A wrong `--chip`
+reads the wrong address. It then gives one of these errors or an ID that
+matches no board. This feature has been tested on simulated boards only.
+
 ## What each command does
 
 | Command | Needs `--yes` | Attachment | Effect on the core |
 | --- | --- | --- | --- |
 | `flash --dry-run` | No | None | None. It opens no probe. |
+| `id` | No | MEM-AP | None. The firmware keeps running. |
 | `verify` | No | MEM-AP | None. The firmware keeps running. |
 | `flash` | Yes | Debug session, then MEM-AP | Halts, resets, clears breakpoints, overwrites RAM, then runs the new firmware |
 | `flash --halt` | Yes | Debug session, then MEM-AP | The same, but stops at the reset vector |
@@ -153,6 +179,7 @@ older than this feature. Two probes wired to one board have separate locks.
 [`verlet_core::probe::board`](../crates/verlet-core/src/probe/board.rs) has the
 same operations. `Board::plan` works offline and returns a `FlashPlan` that owns
 the image bytes, so a rebuild cannot change what the user reviewed.
+`FlashPlan::for_board` limits a plan to the board that `Board::identify` returned.
 `Board::flash` and `Board::control` take a `Confirmed` value. Create it only
 after the user accepts `FlashPlan::warnings`, `FLASH_IMPACT` or
 `Action::impact`. All calls that open a probe block the calling thread.
@@ -176,6 +203,9 @@ Record the chip, probe, SWD speed and firmware revision for each run.
   Confirm that reset and flash are blocked during recording.
 - Try reset-halt, inspect the core and run. Separately check that a halted
   core stays halted after the probe powers down its debug port.
+- Read `board id` on two boards of one type through one probe. Check that the
+  IDs differ, survive a power cycle and match another tool. Flash with the ID
+  of the other board and check that nothing is erased.
 - Review and cancel a flash, then program and verify the test image. Check
   that the owning desktop reconnects after flash and reset, restores matching
   watches with fresh history and requires new write authorization. Check that

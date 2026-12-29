@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use super::board::{
-    Action, AfterFlash, Board, BoardError, Confirmed, CoreState, FlashPlan, FlashProgress,
+    Action, AfterFlash, Board, BoardError, BoardId, Confirmed, CoreState, FlashPlan, FlashProgress,
 };
 use super::inspection::{self, CoreSnapshot, Halt, Layout, MAX_MEMORY_BYTES, RegisterWidth};
 #[cfg(feature = "elf")]
@@ -146,6 +146,13 @@ impl Session {
 struct Turn<T> {
     result: T,
     end: bool,
+}
+
+fn unread(error: inspection::Error) -> BoardError {
+    match error {
+        inspection::Error::Target(error) => closed(error),
+        other => BoardError::Access(other.to_string()),
+    }
 }
 
 /// The device is gone, so the session cannot serve anything else.
@@ -386,6 +393,22 @@ impl LiveBoard {
         })
     }
 
+    /// As [`Board::identify`], through the probe of this session.
+    ///
+    /// # Errors
+    /// As [`Board::identify`], and [`BoardError::Closed`].
+    pub fn identify(&self) -> Result<BoardId, BoardError> {
+        let address = BoardId::address(self.session.chip().ok_or(BoardError::Closed)?)?;
+        let words = self
+            .inspect(move |device, _| {
+                let mut words = [0; 3];
+                device.open()?.read(address, &mut words)?;
+                Ok(words)
+            })
+            .map_err(unread)?;
+        BoardId::read(words)
+    }
+
     /// Compare flash with a plan's image while the firmware runs. Returns the
     /// bytes compared.
     ///
@@ -394,12 +417,7 @@ impl LiveBoard {
     /// transfers.
     pub fn verify(&self, plan: &FlashPlan) -> Result<u64, BoardError> {
         self.board()?.check(plan)?;
-        plan.verify_with(|address, length| {
-            self.read_memory(address, length).map_err(|e| match e {
-                inspection::Error::Target(error) => closed(error),
-                other => BoardError::Access(other.to_string()),
-            })
-        })
+        plan.verify_with(|address, length| self.read_memory(address, length).map_err(unread))
     }
 
     fn board(&self) -> Result<Board, BoardError> {
@@ -453,8 +471,8 @@ impl LiveBoard {
     /// else can open it in between. Never stop the process while this runs.
     ///
     /// # Errors
-    /// A plan for another chip leaves the session open. Any later failure on a
-    /// physical board has closed it.
+    /// A plan for another chip or another [`FlashPlan::board`] leaves the session
+    /// open. Any later failure on a physical board has closed it.
     pub fn flash(
         &self,
         plan: &FlashPlan,
@@ -468,6 +486,10 @@ impl LiveBoard {
         }
         let board = self.board()?;
         board.check(plan)?;
+        // The flash checks this again, but only after it closed the session.
+        if let Some(expected) = plan.board() {
+            expected.check(self.identify()?)?;
+        }
         #[cfg(feature = "mock")]
         if self.simulated {
             let plan = plan.clone();

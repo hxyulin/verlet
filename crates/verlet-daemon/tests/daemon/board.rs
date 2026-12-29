@@ -257,3 +257,49 @@ fn the_wire_needs_consent_and_a_lost_client_still_leaves_its_capture() {
     assert_eq!(records.len(), 1);
     assert!(matches!(&records[0].kind, DiagnosticKind::Core(c) if c.trace.is_none()));
 }
+
+#[test]
+fn a_flash_for_one_board_reaches_no_other() {
+    use pb::{reply::Body as R, request::Body as Q};
+    let host = Host::new(Limits::default());
+    let client = host.client();
+    let id = client.attach(profile(), Access::User, true).unwrap().id;
+    let session = client.open(id).unwrap();
+    let board = session.board().unwrap().unwrap();
+    let mut data = plan().data().to_vec();
+    let byte = data[0].1.last_mut().unwrap();
+    *byte = !*byte;
+    let other = Board::new(MockBoard::CHIP).unwrap();
+    let other = other.plan_segments(data).unwrap();
+    let flash = |id| {
+        let plan = other.clone().for_board(id);
+        board.flash(&plan, AfterFlash::Run, yes(), &mut |_| {})
+    };
+    let found = board.identify().unwrap();
+    assert_eq!(
+        code(flash("000000010000000200000003".parse().unwrap())),
+        "wrong_board"
+    );
+    assert!(!board.ended().unwrap());
+    board.verify(&plan()).unwrap();
+    flash(found).unwrap();
+    board.verify(&other).unwrap();
+
+    // The request for one board is invalid without it.
+    let mut stream = host.pipe(64 * 1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        greet(&mut stream, PROTOCOL).await;
+        let flash = Q::FlashIdentified(pb::FlashBoard {
+            confirmed: true,
+            ..Default::default()
+        });
+        let R::Error(error) = ask(&mut stream, 1, flash).await else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(error.code, "invalid_request");
+    });
+}

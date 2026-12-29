@@ -163,6 +163,22 @@ impl Board {
         FlashPlan::from_segments(&self.chip, data)
     }
 
+    /// Read the factory ID of the connected chip over MEM-AP. The firmware
+    /// keeps running.
+    ///
+    /// # Errors
+    /// Returns [`BoardError::Unidentified`] for a chip without a known or
+    /// programmed ID, and reports a busy probe or a failed transfer.
+    pub fn identify(&self, endpoint: &Endpoint) -> Result<BoardId, BoardError> {
+        match endpoint {
+            Endpoint::Swd(probe, speed) => self
+                .reserve(probe, *speed, || probe.open())?
+                .identify(self.chip()),
+            #[cfg(feature = "mock")]
+            Endpoint::Mock(board) => board.reserve(self.chip())?.identify(self.chip()),
+        }
+    }
+
     /// Compare flash with the image over MEM-AP. Returns the bytes compared.
     /// The firmware keeps running and no breakpoint changes.
     ///
@@ -183,7 +199,8 @@ impl Board {
     /// blocks until done. Never stop the process while it runs.
     ///
     /// # Errors
-    /// Reports a busy probe before touching the board. After a failed erase,
+    /// Reports a busy probe, and another board than [`FlashPlan::board`],
+    /// before changing anything. After a failed erase,
     /// program or verify step it tries to hold the core halted.
     pub fn flash(
         &self,
@@ -312,6 +329,7 @@ fn busy(error: Error, selector: &ProbeSelector) -> BoardError {
 
 /// The two ways to reach a board. Tests replace the flash algorithm run.
 pub(super) trait Link {
+    fn identify(&mut self, chip: &str) -> Result<BoardId, BoardError>;
     /// An error means that the debug session never opened.
     fn program(
         &mut self,
@@ -333,6 +351,9 @@ pub(super) fn flash(
     after: AfterFlash,
     progress: &mut dyn FnMut(FlashProgress),
 ) -> Result<CoreState, BoardError> {
+    if let Some(expected) = plan.board() {
+        expected.check(link.identify(plan.chip())?)?;
+    }
     let Programmed { failure, held } = link.program(plan, progress)?;
     // Only a request that reached the core can have ended the hold.
     let still = |error: &BoardError| held && !matches!(error, BoardError::State { .. });
@@ -397,6 +418,17 @@ impl<F: FnMut() -> Result<Probe, Error>> BoardLink<'_, F> {
 }
 
 impl<F: FnMut() -> Result<Probe, Error>> Link for BoardLink<'_, F> {
+    fn identify(&mut self, chip: &str) -> Result<BoardId, BoardError> {
+        let address = BoardId::address(chip)?;
+        self.memory(|memory| {
+            let mut words = [0; 3];
+            memory
+                .read_32(address, &mut words)
+                .map_err(|e| BoardError::Access(chain(&e)))?;
+            BoardId::read(words)
+        })
+    }
+
     fn control(&mut self, action: Action) -> Result<CoreState, BoardError> {
         let sequence = Arc::clone(&self.board.sequence);
         let core: CoreType = self.board.chip.cores[0].core_type;

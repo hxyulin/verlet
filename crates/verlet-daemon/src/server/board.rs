@@ -5,7 +5,9 @@
 use super::operations::Resource;
 use super::{Conn, Error, pb, reply};
 use crate::convert::{ACTIONS, IMAGE_PART, action_name};
-use verlet_core::probe::board::{Action, AfterFlash, Board, Confirmed, FLASH_IMPACT, Sector};
+use verlet_core::probe::board::{
+    Action, AfterFlash, Board, BoardId, Confirmed, FLASH_IMPACT, Sector,
+};
 use verlet_core::probe::inspection::{Halt, RegisterWidth};
 use verlet_core::probe::live::{BoardChange, LiveBoard};
 use verlet_core::{SessionId, SourceError};
@@ -73,6 +75,11 @@ impl Conn {
                     .collect(),
             });
         Ok(reply::Body::Board(info))
+    }
+
+    pub(super) fn identify_board(&self, handle: u64) -> Result<reply::Body, Error> {
+        let (_, board) = self.board(handle)?;
+        Ok(reply::Body::BoardIdentity(board.identify()?.to_string()))
     }
 
     pub(super) fn board_memory(&self, r: &pb::ReadBoardMemory) -> Result<reply::Body, Error> {
@@ -240,7 +247,11 @@ impl Conn {
             unreachable!("checked under the same lock")
         };
         let chip = session.chip().expect("a board session names its chip");
-        let plan = Board::new(chip)?.plan_segments(parts)?;
+        let mut plan = Board::new(chip)?.plan_segments(parts)?;
+        if let Some(board) = &r.board_id {
+            let board: BoardId = board.parse().map_err(|e| Error::invalid(&format!("{e}")))?;
+            plan = plan.for_board(board);
+        }
         // The user accepted these sectors. Another build may plan differently.
         let reviewed = |(planned, seen): (&Sector, &pb::FlashSector)| {
             planned.address == seen.address && planned.size == seen.size

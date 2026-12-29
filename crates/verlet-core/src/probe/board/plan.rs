@@ -9,7 +9,7 @@ use probe_rs::config::Target;
 use probe_rs::flashing::{FlashAlgorithm, FlashError, FlashLoader};
 use probe_rs_target::{MemoryRange as _, MemoryRegion, NvmRegion, RawFlashAlgorithm};
 
-use super::{BoardError, BootImpact, Sector, chain};
+use super::{BoardError, BoardId, BootImpact, Sector, chain};
 
 /// Small enough to leave a live session room for its polls.
 const COMPARE_BYTES: usize = 1024;
@@ -20,6 +20,7 @@ const COMPARE_BYTES: usize = 1024;
 #[derive(Clone, PartialEq, Eq)]
 pub struct FlashPlan {
     chip: String,
+    board: Option<BoardId>,
     data: Vec<(u64, Vec<u8>)>,
     sectors: Vec<Sector>,
     boot: BootImpact,
@@ -106,6 +107,7 @@ impl FlashPlan {
         };
         let mut plan = Self {
             chip: chip.name.clone(),
+            board: None,
             data,
             sectors,
             boot,
@@ -184,6 +186,19 @@ impl FlashPlan {
     /// Exact chip name that the plan was made for.
     pub fn chip(&self) -> &str {
         &self.chip
+    }
+
+    /// Flash only the board with this ID. Every flash operation reads the ID of
+    /// the connected board first, and refuses any other before it erases.
+    #[must_use]
+    pub fn for_board(mut self, board: BoardId) -> Self {
+        self.board = Some(board);
+        self
+    }
+
+    /// The only board that the plan may flash, or `None` for any board.
+    pub fn board(&self) -> Option<BoardId> {
+        self.board
     }
 
     /// Address ranges that the image writes, in ascending order.

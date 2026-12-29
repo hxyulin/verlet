@@ -982,6 +982,11 @@ impl Conn {
             B::ControlBoard(r) => self.control_board(&r),
             B::StageImage(r) => self.stage_image(r),
             B::FlashBoard(r) => self.flash_board(&r),
+            B::IdentifyBoard(r) => self.identify_board(r.handle),
+            B::FlashIdentified(r) if r.board_id.is_none() => {
+                Err(Error::invalid("name the board to flash"))
+            }
+            B::FlashIdentified(r) => self.flash_board(&r),
             B::Release(resource) => {
                 let released = self.lock().resources.remove(&resource.id);
                 drop(released);

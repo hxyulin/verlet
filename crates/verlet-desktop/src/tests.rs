@@ -4,16 +4,19 @@ use rxui::{Find, Key, Role, TestUi};
 use verlet_core::{ClockSource, Receive, Value, WatchEvent};
 use web_time::{Duration, Instant};
 
-pub(crate) fn key(ui: &mut TestUi<Desk>, key: Key) {
+pub(crate) fn key(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, key: Key) {
     ui.key(key);
 }
-pub(crate) fn open_more(ui: &mut TestUi<Desk>, page: &'static str) {
+pub(crate) fn open_more(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    page: &'static str,
+) {
     ui.click(Find::key("more-menu"));
     ui.click(Find::key(page));
 }
 
 pub(crate) fn tool(
-    ui: &mut TestUi<Desk>,
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
     key: &'static str,
     name: &str,
 ) -> Option<rxui::TestElement> {
@@ -21,19 +24,25 @@ pub(crate) fn tool(
         .into_iter()
         .find(|e| e.visible[2] > 0.)
 }
-pub(crate) fn press_tool(ui: &mut TestUi<Desk>, key: &'static str, name: &str) {
+pub(crate) fn press_tool(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    key: &'static str,
+    name: &str,
+) {
     let at = tool(ui, key, name)
         .unwrap_or_else(|| panic!("no {name}"))
         .center();
     ui.click_at(at);
 }
-pub(crate) fn menu_items(ui: &mut TestUi<Desk>) -> Vec<(String, Option<rxui::Checked>)> {
+pub(crate) fn menu_items(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+) -> Vec<(String, Option<rxui::Checked>)> {
     ui.find_all(Role::MenuItem)
         .into_iter()
         .map(|e| (e.name, e.checked))
         .collect()
 }
-pub(crate) fn press_item(ui: &mut TestUi<Desk>, name: &str) {
+pub(crate) fn press_item(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>, name: &str) {
     ui.click((Role::MenuItem, name));
 }
 
@@ -56,23 +65,38 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
     }
 }
 
-pub(crate) fn row_texts(ui: &mut TestUi<Desk>, root: Find) -> Vec<String> {
+pub(crate) fn row_texts(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    root: Find,
+) -> Vec<String> {
     ui.find_all(Find::role(Role::Label).inside(root))
         .into_iter()
         .map(|e| e.text)
         .collect()
 }
-pub(crate) fn panel(ui: &mut TestUi<Desk>, panel: crate::docking::Panel) {
+pub(crate) fn panel(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    panel: crate::docking::Panel,
+) {
     ui.update(|d, cx| {
         d.change_panels(|dock| dock.show(panel));
         cx.notify();
     });
 }
-pub(crate) fn finish(ui: &mut TestUi<Desk>) {
+pub(crate) fn finish(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>) {
     ui.finish_tasks();
 }
+pub(crate) fn rendered(desk: Desk, size: [f32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
+    let mut engine = rxui::render::engine::Engine::new();
+    engine.load_system_fonts();
+    TestUi::with_engine(&rxui::Entity::new(desk), size, engine)
+}
 /// Capture RGBA pixels at one physical pixel per logical pixel.
-pub(crate) fn frame(ui: &mut TestUi<Desk>, name: &str, size: [u32; 2]) {
+pub(crate) fn frame(
+    ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>,
+    name: &str,
+    size: [u32; 2],
+) {
     let picture = ui.picture(1.);
     assert_eq!(picture.size, size);
     let pixels = picture.pixels;
@@ -195,7 +219,7 @@ fn native_controls_and_charts() {
     ui.window().set_theme(themes.dark().clone());
     ui.settle();
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert_eq!(frame.pixels.len(), 1180 * 780 * 4);
     ui.window().set_theme(themes.light().clone());
     ui.settle();
     ui.click(rxui::Find::key("add-trace-1"));
@@ -302,13 +326,13 @@ fn native_controls_and_charts() {
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 1);
     ui.resize([960, 660].map(|n| n as f32));
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 960 * 660 * 4);
+    assert_eq!(frame.pixels.len(), 960 * 660 * 4);
     ui.click(Find::key("plot"));
     assert_eq!(ui.read(|d| d.tabs[0].work.rows.len()), 2);
     ui.click(Find::key("search"));
     ui.write("config.kp");
-    assert!(!ui.find(rxui::Find::key("watch")).disabled);
-    assert!(!ui.find(rxui::Find::key("plot")).disabled);
+    assert!(!ui.find(rxui::Find::key("watch")).is_disabled);
+    assert!(!ui.find(rxui::Find::key("plot")).is_disabled);
     ui.click(Find::key("read"));
     finish(&mut ui);
     assert!(ui.read(|d| d.tabs[0].reading.as_ref().unwrap().starts_with("2 ")));
@@ -763,7 +787,7 @@ fn native_controls_for_offline_replay() {
     ui.window().set_theme(themes.dark().clone());
     ui.settle();
     let frame = ui.picture(1.);
-    assert_eq!(frame.len(), 1180 * 780 * 4);
+    assert_eq!(frame.pixels.len(), 1180 * 780 * 4);
     ui.window().set_theme(themes.light().clone());
     ui.settle();
     ui.click(rxui::Find::key("add-trace-1"));
@@ -1512,7 +1536,7 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     ui.write("#12");
     assert_eq!(note(&mut ui), "Hex colors need 3 or 6 digits");
     let field = ui.find(rxui::Find::key("trace-color"));
-    assert_eq!(field.description, Some("Hex colors need 3 or 6 digits"));
+    assert_eq!(field.description, "Hex colors need 3 or 6 digits");
     assert_eq!(ui.find(rxui::Find::key("trace-back")).rect, back_button);
     frame(&mut ui, "trace-color-rejected", [960, 660]);
     ui.key(Key::Enter);

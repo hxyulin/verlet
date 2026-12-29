@@ -6,6 +6,7 @@ use verlet_core::Selector;
 
 #[derive(Default)]
 pub(crate) struct Sheet {
+    pub scroll: rxui::ScrollHandle,
     pub focus: [rxui::ElementRef; crate::model::MAX_ROWS],
     pub query: String,
     pub choices: Vec<crate::hardware::table::Choice>,

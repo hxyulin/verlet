@@ -29,7 +29,7 @@ pub struct Options {
     pub widths: std::collections::HashMap<String, f32>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Event(Event),
     Expired(u64),

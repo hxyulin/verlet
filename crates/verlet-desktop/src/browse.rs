@@ -19,6 +19,8 @@ pub struct TreeNode {
     pub parent: Option<Key>,
     pub label: String,
     pub branch: bool,
+    pub level: usize,
+    pub height: f32,
 }
 use std::{
     collections::{HashMap, HashSet},
@@ -161,6 +163,7 @@ pub struct Browse {
     /// Child positions loaded per parent, as ordered separate ranges.
     shown: HashMap<Option<NodeRef>, Vec<Range<usize>>>,
     query: String,
+    matches: Option<Page>,
     filter: Filter,
     hits: usize,
     /// Search results requested from the chip description.
@@ -383,6 +386,8 @@ impl Build<'_> {
             let key = key(&node.at);
             let branch = self.work.branches(self.filter, node);
             self.nodes.push(TreeNode {
+                level: 1,
+                height: ROW,
                 key: key.clone(),
                 parent: parent.cloned(),
                 label,
@@ -405,6 +410,8 @@ impl Build<'_> {
     fn more(&mut self, parent: Option<(&Key, &NodeRef)>, from: usize) {
         let key = more_key(parent.map(|p| p.1), from);
         self.nodes.push(TreeNode {
+            level: 1,
+            height: ROW,
             key: key.clone(),
             parent: parent.map(|p| p.0.clone()),
             label: MORE.into(),
@@ -440,6 +447,7 @@ impl Browse {
             found: Folds::default(),
             shown: HashMap::new(),
             query: String::new(),
+            matches: None,
             filter: Filter::All,
             hits: HITS,
             chip_hits: PAGE,
@@ -572,6 +580,10 @@ impl Browse {
     /// selected while it is listed. Otherwise the first match is selected
     /// until the chosen row is listed again.
     pub fn narrow(&mut self, work: &Workspace, query: String, filter: Filter) {
+        if self.query == query && self.filter == filter {
+            return;
+        }
+        self.matches = None;
         self.query = query;
         self.filter = filter;
         self.found = Folds::default();
@@ -663,6 +675,7 @@ impl Browse {
     /// references. A selection that disappeared moves to the nearest row
     /// above it that survived.
     pub fn refresh(&mut self, work: &Workspace, lineage: &[NodeRef]) {
+        self.matches = None;
         self.build(work);
         if self.chosen.as_ref().is_some_and(|at| match at {
             At::Node(at) => work.tree_index().node(at).is_none(),
@@ -718,6 +731,7 @@ impl Browse {
             changed = true;
             if self.searching() && parent.is_none() {
                 self.hits += HITS;
+                self.matches = None;
             } else {
                 let first = first_rows(work, parent.as_ref());
                 let ranges = self
@@ -784,6 +798,9 @@ impl Browse {
             headings: HashMap::new(),
         };
         if self.searching() {
+            if self.matches.is_none() {
+                self.matches = Some(self.hits(work, 0..self.hits));
+            }
             self.results(&mut build);
         } else {
             self.catalog(&mut build, None);
@@ -804,6 +821,8 @@ impl Browse {
             if found.is_some_and(|f| f.more) {
                 let key: Key = "+p".into();
                 build.nodes.push(TreeNode {
+                    level: 1,
+                    height: ROW,
                     key: key.clone(),
                     parent: None,
                     label: MORE.into(),
@@ -813,7 +832,7 @@ impl Browse {
             }
         }
         let Build {
-            nodes,
+            mut nodes,
             items,
             opened,
             mut headings,
@@ -830,6 +849,22 @@ impl Browse {
         }
         self.headings = headings;
         self.items = items;
+        let mut levels = HashMap::new();
+        for (i, node) in nodes.iter_mut().enumerate() {
+            node.level = node
+                .parent
+                .as_ref()
+                .and_then(|p| levels.get(p))
+                .copied()
+                .unwrap_or(0)
+                + 1;
+            if node.branch {
+                levels.insert(node.key.clone(), node.level);
+            }
+            if self.headings.contains_key(&node.key) {
+                node.height = HEADING + if i > 0 { GROUP_GAP } else { 0. };
+            }
+        }
         self.nodes.replace(nodes, |n| n.key.clone());
         self.state.replace_open(opened.iter().cloned());
         self.opened = opened;
@@ -860,6 +895,8 @@ impl Browse {
             let heading = parent.map(|at| {
                 let key = key(at);
                 build.nodes.push(TreeNode {
+                    level: 1,
+                    height: ROW,
                     key: key.clone(),
                     parent: None,
                     label: work.tree_index().path(at).unwrap_or_default(),
@@ -946,6 +983,8 @@ impl Browse {
             let branch = peripherals.branch(at);
             let key = resource_key(at);
             build.nodes.push(TreeNode {
+                level: 1,
+                height: ROW,
                 key: key.clone(),
                 parent: parent.cloned(),
                 label: peripherals.label(at),
@@ -980,7 +1019,7 @@ impl Browse {
     fn results(&self, build: &mut Build<'_>) {
         let work = build.work;
         let tree = work.tree_index();
-        let mut page = self.hits(work, 0..self.hits);
+        let mut page = self.matches.clone().expect("cached search page");
         // The index knows an action by its API name. The Browser shows a title.
         let query = self.query.to_lowercase();
         page.items

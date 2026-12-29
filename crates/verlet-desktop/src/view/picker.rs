@@ -5,7 +5,7 @@ use crate::{
     hardware::Action,
     model::Index,
 };
-use rxui::{Cx, ElementRef};
+use rxui::{Align, Cx, Icon, Ui, Value, theme as C};
 use verlet_core::{WatchOptions, tree::NodeRef};
 /// What the open menu plots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,9 +151,165 @@ impl Desk {
     }
 }
 
-// RXUI03-STUB B page_picker
-impl crate::Desk {
-    pub(crate) fn page_picker(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Picker · unavailable during migration");
+use verlet_ui::style::{compact_button, line, row_button, small};
+
+impl Tab {
+    pub(crate) fn parameter_picker(&self, ui: &mut Ui<'_, Desk>, index: usize, disabled: bool) {
+        self.plot_menu(ui, Picker::Parameter(index), disabled, false);
+    }
+
+    pub(super) fn plot_menu(
+        &self,
+        ui: &mut Ui<'_, Desk>,
+        which: Picker,
+        disabled: bool,
+        whole: bool,
+    ) {
+        let (key, name) = match which {
+            Picker::Signal(i) => ("plot-to", self.work.nodes[i].path.clone()),
+            Picker::Parameter(i) => ("param-plot-to", self.parameters.rows[i].spec.id.to_string()),
+            Picker::Symbols => (
+                "symbols-plot-to",
+                verlet_ui::style::count(
+                    self.symbols.as_ref().map_or(0, |s| s.browser.picks.len()) as u64,
+                    "field",
+                ),
+            ),
+        };
+        let open = self.picker == Some(which);
+        let id = self.panel_id();
+        let label = format!("Choose a chart for {name}");
+        let button = if whole {
+            compact_button(ui, "Plot")
+                .leading_icon(*super::style::CHART)
+                .trailing_icon(Icon::CHEVRON_DOWN)
+                .fill_width()
+        } else {
+            ui.icon_button(Icon::CHEVRON_DOWN, label.clone())
+                .width(24.)
+                .height(26.)
+        };
+        button
+            .key(key)
+            .accessibility_label(label)
+            .accessibility_expanded(open)
+            .disabled(disabled)
+            .on_click(move |d, cx| {
+                if d.live_panel(id).is_some() {
+                    let p = &mut d.active().picker;
+                    *p = (*p != Some(which)).then_some(which);
+                    d.watch_changed();
+                    cx.notify();
+                }
+            });
+        ui.popup(&Value::new(open), move |d, ui| {
+            if let Some(tab) = d.live_panel(id)
+                && tab.picker == Some(which)
+            {
+                let sources = match which {
+                    Picker::Signal(i) => tab.signal_source(i).map(|s| vec![s]),
+                    Picker::Parameter(i) => tab.parameter_source(i).map(|s| vec![s]),
+                    Picker::Symbols => {
+                        let Some(s) = &tab.symbols else { return };
+                        s.plot_sources(&tab.work)
+                    }
+                };
+                tab.destinations(ui, which, sources);
+            }
+        })
+        .align(Align::End)
+        .on_close_request(move |d, cx| {
+            if d.live_panel(id).is_some_and(|t| t.picker == Some(which)) {
+                d.active().picker = None;
+                d.watch_changed();
+                cx.notify();
+            }
+        });
+    }
+
+    fn destinations(
+        &self,
+        ui: &mut Ui<'_, Desk>,
+        which: Picker,
+        sources: Result<Vec<(String, Source)>, String>,
+    ) {
+        let id = self.panel_id();
+        ui.column()
+            .raised()
+            .width(300.)
+            .padding(4.)
+            .key("plot-destinations")
+            .accessibility_label("Plot on")
+            .show(|ui| {
+                let named = match sources {
+                    Ok(s) => s,
+                    Err(e) => {
+                        small(ui, e).color(C::DANGER).padding(6.);
+                        return;
+                    }
+                };
+                let sources: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
+                let charts = &self.work.charts;
+                let mut limit = None;
+                ui.scroll().fill_width().max_height(268.).show(|ui| {
+                    let mut item = |key: String, title: &str, to, status: Result<&str, String>| {
+                        let full = status.is_ok()
+                            && match charts.check_plots(sources.clone(), to) {
+                                Ok(()) => false,
+                                Err(e) => {
+                                    limit = Some(e);
+                                    true
+                                }
+                            };
+                        let enabled = status.is_ok() && !full;
+                        let text = status.map_or_else(|e| e, str::to_owned);
+                        let caption = verlet_ui::layout::trace::destination_label(title);
+                        let spoken = if text.is_empty() {
+                            title.to_owned()
+                        } else {
+                            format!("{title}, {text}")
+                        };
+                        row_button(ui, 30.)
+                            .fill_width()
+                            .key(key)
+                            .disabled(!enabled)
+                            .accessibility_label(spoken)
+                            .on_click(move |d, cx| {
+                                if d.live_panel(id).is_some_and(|t| t.picker == Some(which)) {
+                                    d.choose_chart(which, to, cx);
+                                    d.watch_changed();
+                                    cx.notify();
+                                }
+                            })
+                            .show(|ui| {
+                                line(ui).fill_width().show(|ui| {
+                                    ui.label(caption).fill_width().ellipsis(rxui::Ellipsis::End);
+                                    small(ui, text).shrink_width().ellipsis(rxui::Ellipsis::End);
+                                })
+                            });
+                    };
+                    item(
+                        "plot-new".into(),
+                        if sources.len() > 1 {
+                            "New charts"
+                        } else {
+                            "New chart"
+                        },
+                        None,
+                        Ok(""),
+                    );
+                    for chart in charts.list() {
+                        item(
+                            format!("plot-on-{}", chart.id.0),
+                            &chart.name(),
+                            Some(chart.id),
+                            scales(chart, &named),
+                        );
+                    }
+                });
+                if let Some(e) = limit {
+                    small(ui, e).color(C::WARNING).padding(6.);
+                }
+            });
     }
 }

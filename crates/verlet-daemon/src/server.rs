@@ -17,6 +17,7 @@ use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
 
+use crate::jobs::Source;
 use crate::pb::{self, reply, request};
 use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, convert, frame};
 
@@ -818,8 +819,13 @@ impl Conn {
                 drop(closed);
                 Ok(reply::Body::Done(pb::Done {}))
             }
-            B::StartRecording(r) => self.record(r, None),
-            B::LinkedRecording(r) => self.record(r, Some(self.id)),
+            B::StartRecording(r) => self.record_signals(r, None),
+            B::LinkedRecording(r) => self.record_signals(r, Some(self.id)),
+            B::StartCanRecording(r) => {
+                self.record(r.handle, r.file, r.linked.then_some(self.id), || {
+                    Ok(Source::Can(r.observer.parse()?))
+                })
+            }
             B::Status(r) => self.session(r.handle).and_then(|session| {
                 let core = session.id().expect("managed session");
                 // Reading the permit count reserves nothing.
@@ -980,8 +986,24 @@ impl Conn {
         }
     }
 
-    fn record(&self, r: pb::StartRecording, owner: Option<u64>) -> Result<reply::Body, Error> {
-        self.session(r.handle).and_then(|session| {
+    fn record_signals(
+        &self,
+        r: pb::StartRecording,
+        owner: Option<u64>,
+    ) -> Result<reply::Body, Error> {
+        self.record(r.handle, r.file, owner, || {
+            Source::signals(r.streams, r.count)
+        })
+    }
+
+    fn record(
+        &self,
+        handle: u64,
+        file: String,
+        owner: Option<u64>,
+        source: impl FnOnce() -> Result<Source, Error>,
+    ) -> Result<reply::Body, Error> {
+        self.session(handle).and_then(|session| {
             let job = {
                 let mut state = self.shared.lock();
                 let core = session.id().expect("managed session");
@@ -995,7 +1017,7 @@ impl Conn {
                 if self.is_closed() {
                     return Err(Error::new("disconnected", "connection closed"));
                 }
-                state.jobs.start(session, r, owner)?
+                state.jobs.start(session, file, source()?, owner)?
             };
             job.status(false).map(reply::Body::Recording)
         })

@@ -191,3 +191,177 @@ fn an_observer_alone_is_enough_and_a_bad_one_never_costs_a_signal() {
     assert!(demo.can().is_none());
     assert_eq!(code(demo.read_can(&good.id, None, 8)), "unknown_capability");
 }
+
+fn attach_ring(host: &Host, owner: &Client, access: Access) -> verlet_daemon::Attached {
+    host.server.use_fake_probes_with_ram(ram());
+    let probe = format!("1209:4853:{}", verlet_daemon::Uuid::new_v4());
+    owner
+        .attach(
+            board(&probe, vec![], vec![observer("bus.ring", 8, 8, RING)]),
+            access,
+            access == Access::User,
+        )
+        .unwrap()
+}
+
+fn recorded_frames(file: &std::path::Path) -> Vec<Event> {
+    let recording =
+        verlet_recording::Recording::any_from_reader(std::fs::File::open(file).unwrap()).unwrap();
+    std::fs::remove_file(file).unwrap();
+    let log = recording.observer().unwrap();
+    assert_eq!(log.failure, None);
+    log.pages()
+        .iter()
+        .flat_map(|(_, page)| page.events.iter().copied())
+        .collect()
+}
+
+#[test]
+fn kept_recording_outlives_its_client_and_stop_seals_every_frame() {
+    use verlet_daemon::RecordingState;
+    let host = Host::new(Limits::default());
+    let owner = host.client();
+    let attached = attach_ring(&host, &owner, Access::User);
+    let file = recording_path();
+    let ring = id("bus.ring");
+    let job = owner
+        .open(attached.id)
+        .unwrap()
+        .start_can_recording(&file, &ring)
+        .unwrap();
+    drop(owner);
+    let reader = host.client().open(attached.id).unwrap();
+    let expected = reader.read_can(&ring, None, 256).unwrap();
+    assert_eq!(sequences(&expected), (2..10).collect::<Vec<_>>());
+    assert_eq!(reader.recordings().unwrap()[0].id, job.id);
+    assert_eq!(
+        reader.recording(job.id).unwrap().state,
+        RecordingState::Running
+    );
+    let done = reader.stop_recording(job.id).unwrap();
+    assert_eq!(done.state, RecordingState::Complete);
+    assert_eq!(
+        (done.stats.streams, done.stats.samples, done.stats.missing),
+        (1, 8, 0)
+    );
+    assert_eq!(reader.stop_recording(job.id).unwrap(), done);
+    assert_eq!(recorded_frames(&file), expected.events);
+}
+
+#[test]
+fn recording_reserves_a_new_file_before_replying() {
+    let host = Host::new(Limits::default());
+    let owner = host.client();
+    let attached = attach_ring(&host, &owner, Access::User);
+    let session = owner.open(attached.id).unwrap();
+    let file = recording_path();
+    std::fs::write(&file, b"existing").unwrap();
+    for path in [&file, &recording_path().join("missing.mcap")] {
+        assert_eq!(
+            code(session.start_can_recording(path, &id("bus.ring"))),
+            "io_error"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"existing");
+    std::fs::remove_file(file).unwrap();
+    assert!(session.recordings().unwrap().is_empty());
+}
+
+#[test]
+fn linked_recording_ends_with_its_connection() {
+    use verlet_daemon::RecordingState;
+    let host = Host::new(Limits::default());
+    let owner = host.client();
+    let attached = attach_ring(&host, &owner, Access::User);
+    let file = recording_path();
+    let job = host
+        .client()
+        .open(attached.id)
+        .unwrap()
+        .record_can_connected(&file, &id("bus.ring"))
+        .unwrap();
+    let reader = owner.open(attached.id).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while reader.recording(job.id).unwrap().state == RecordingState::Running {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        reader.recording(job.id).unwrap().state,
+        RecordingState::Complete
+    );
+    assert_eq!(recorded_frames(&file).len(), 8);
+}
+
+#[test]
+fn private_recording_requires_the_token_on_another_connection() {
+    let host = Host::new(Limits::default());
+    let (owner, other) = (host.client(), host.client());
+    let attached = attach_ring(&host, &owner, Access::Private);
+    let file = recording_path();
+    let session = owner.open(attached.id).unwrap();
+    let job = session.start_can_recording(&file, &id("bus.ring")).unwrap();
+    assert_eq!(code(other.open(attached.id)), "unknown_session");
+    assert!(other.sessions().unwrap().is_empty());
+    let denied = recording_path();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // The owner's first handle has no authority on this connection.
+        for request in [
+            pb::request::Body::StartCanRecording(pb::StartCanRecording {
+                handle: 1,
+                file: denied.display().to_string(),
+                observer: "bus.ring".into(),
+                linked: false,
+            }),
+            pb::request::Body::Recordings(pb::GetRecordings {
+                handle: 1,
+                job: None,
+            }),
+        ] {
+            assert_eq!(code(other.forward(request).await), "invalid_request");
+        }
+    });
+    assert!(!denied.exists());
+    let reader = other.open_with(attached.id, attached.token).unwrap();
+    assert_eq!(reader.recordings().unwrap()[0].id, job.id);
+    reader.stop_recording(job.id).unwrap();
+    assert_eq!(recorded_frames(&file).len(), 8);
+}
+
+#[test]
+fn recording_counts_lost_frames_and_keeps_the_loss_event() {
+    use verlet_firmware::can::wire;
+    let host = Host::new(Limits::default());
+    let mut words = ram();
+    // Slot zero holds sequence eight. Its odd guard marks an unfinished copy.
+    words[wire::HEADER_WORDS + wire::SLOT_GUARD].1 |= 1;
+    host.server.use_fake_probes_with_ram(words);
+    let owner = host.client();
+    let attached = owner
+        .attach(
+            board(
+                "1209:4853:can-invalid",
+                vec![],
+                vec![observer("bus.ring", 8, 8, RING)],
+            ),
+            Access::User,
+            false,
+        )
+        .unwrap();
+    let session = owner.open(attached.id).unwrap();
+    let file = recording_path();
+    let job = session.start_can_recording(&file, &id("bus.ring")).unwrap();
+    let done = session.stop_recording(job.id).unwrap();
+    assert_eq!((done.stats.samples, done.stats.missing), (7, 1));
+    assert!(matches!(
+        recorded_frames(&file)[6],
+        Event::Lost {
+            first: 8,
+            count: 1,
+            ..
+        }
+    ));
+}

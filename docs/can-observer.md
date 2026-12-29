@@ -112,6 +112,15 @@ frames without telling the application, no counter shows it.
 `WRAPS` counts slots replaced by later frames. That is normal operation of a
 full ring. Only the host knows whether it had read a slot before.
 
+## Record on the host
+
+After attaching the image, run
+`verlet can chassis.can --session "$session" --background -o chassis.mcap`.
+The daemon keeps reading after the command exits.
+Use [recording jobs](recording.md#record-a-can-observer) to check progress
+or stop the writer. The file preserves partial payloads and loss reports.
+A statistics-only observer supplies counters without frames.
+
 ## Expose the counters as signals
 
 The counters are words of a static, so [`signals!`](firmware-sdk.md#name-an-existing-field)

@@ -178,7 +178,7 @@ fn job_json(id: SessionId, job: &RecordingJob) -> serde_json::Value {
     row
 }
 
-fn print_job(
+pub(super) fn print_job(
     id: SessionId,
     job: &RecordingJob,
     json: bool,

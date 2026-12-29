@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use verlet_core::{Session, SessionId, WatchOptions};
-use verlet_recording::{Capture, Request, Stats};
+use verlet_core::can::{Event, MAX_BATCH_EVENTS};
+use verlet_core::{CapabilityId, Session, SessionId, WatchOptions};
+use verlet_recording::{Capture, ObserverWriter, Request, Stats};
 use verlet_wire as wire;
 
 use crate::{Error, RecordingState, Uuid, convert, pb};
@@ -57,18 +58,68 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    fn run(&self, session: Session, requests: Vec<Request>, count: Option<NonZeroU64>) {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let capture = Capture::subscribe(&session, requests)?;
-            capture.write_with_progress(&self.file, count, |stats| {
-                let mut p = self.progress.lock().expect("writer progress poisoned");
-                p.stats = stats;
-                if p.state.is_none() {
-                    p.state = Some(RecordingState::Running);
-                    self.changed.notify_all();
+    fn update(&self, stats: Stats) -> bool {
+        let mut p = self.progress.lock().expect("writer progress poisoned");
+        p.stats = stats;
+        if p.state.is_none() {
+            p.state = Some(RecordingState::Running);
+            self.changed.notify_all();
+        }
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn record_can(
+        &self,
+        session: &Session,
+        id: &CapabilityId,
+    ) -> Result<Stats, verlet_recording::Error> {
+        let observer = session
+            .can()
+            .and_then(|can| can.get(id))
+            .ok_or_else(|| verlet_core::Error::UnknownCapability(id.clone()))?;
+        let mut writer = ObserverWriter::create(&self.file, observer)?;
+        let mut stats = Stats {
+            streams: 1,
+            ..Stats::default()
+        };
+        self.update(stats);
+        let mut cursor = None;
+        let result = loop {
+            // Always take the first page, even if Stop raced the start reply.
+            if cursor.is_some() && self.stop.load(Ordering::Acquire) {
+                break Ok(stats);
+            }
+            let page = match session.read_can(id, cursor, MAX_BATCH_EVENTS) {
+                Ok(page) => page,
+                Err(error) => break Err(verlet_recording::Error::from(error)),
+            };
+            if let Err(error) = writer.push(&page) {
+                break Err(error);
+            }
+            stats.missing = stats.missing.saturating_add(page.missed);
+            for event in &page.events {
+                match event {
+                    Event::Frame(_) => stats.samples += 1,
+                    Event::Lost { count, .. } => {
+                        stats.missing = stats.missing.saturating_add(*count)
+                    }
+                    Event::Restarted => {}
                 }
-                self.stop.load(Ordering::Acquire)
-            })
+            }
+            cursor = Some(page.next());
+            if !self.update(stats) && !page.more {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        writer.finish(result.as_ref().err().map(ToString::to_string).as_deref())?;
+        result
+    }
+
+    fn run(&self, session: Session, source: Source) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match source {
+            Source::Signals(requests, count) => Capture::subscribe(&session, requests)?
+                .write_with_progress(&self.file, count, |stats| self.update(stats)),
+            Source::Can(id) => self.record_can(&session, &id),
         }))
         .map_err(|_| Error::new("internal_error", "recording worker panicked"))
         .and_then(|r| r.map_err(failure));
@@ -136,6 +187,44 @@ impl Job {
     }
 }
 
+pub(crate) enum Source {
+    Signals(Vec<Request>, Option<NonZeroU64>),
+    Can(CapabilityId),
+}
+
+impl Source {
+    pub(crate) fn signals(
+        streams: Vec<pb::RecordingStream>,
+        count: Option<u64>,
+    ) -> Result<Self, Error> {
+        if !(1..=verlet_client::MAX_WATCHES).contains(&streams.len()) {
+            return Err(Error::invalid("recording requires 1 to 64 streams"));
+        }
+        let count = count
+            .map(|n| {
+                NonZeroU64::new(n).ok_or_else(|| Error::invalid("recording count must be positive"))
+            })
+            .transpose()?;
+        let requests = streams
+            .into_iter()
+            .map(|s| {
+                Ok(Request {
+                    id: s.capability.parse()?,
+                    selection: wire::selection(s.selection)
+                        .map_err(|_| Error::invalid("invalid selection"))?,
+                    options: WatchOptions {
+                        rate_hz: s.rate_hz,
+                        binding: s.binding.map(|b| b.parse()).transpose()?,
+                        clock: convert::clock(s.clock.as_deref())?,
+                    },
+                    origin_json: s.origin_json,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Self::Signals(requests, count))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Jobs(VecDeque<Arc<Job>>);
 
@@ -154,47 +243,22 @@ impl Jobs {
     pub(crate) fn start(
         &mut self,
         session: Session,
-        request: pb::StartRecording,
+        file: String,
+        source: Source,
         owner: Option<u64>,
     ) -> Result<Arc<Job>, Error> {
-        if request.file.len() > 4096 || !Path::new(&request.file).is_absolute() {
+        if file.len() > 4096 || !Path::new(&file).is_absolute() {
             return Err(Error::invalid(
                 "recording requires an absolute path up to 4096 bytes",
             ));
         }
-        if !(1..=verlet_client::MAX_WATCHES).contains(&request.streams.len()) {
-            return Err(Error::invalid("recording requires 1 to 64 streams"));
-        }
-        let count = request
-            .count
-            .map(|n| {
-                NonZeroU64::new(n).ok_or_else(|| Error::invalid("recording count must be positive"))
-            })
-            .transpose()?;
-        let requests = request
-            .streams
-            .into_iter()
-            .map(|s| {
-                Ok(Request {
-                    id: s.capability.parse()?,
-                    selection: wire::selection(s.selection)
-                        .map_err(|_| Error::invalid("invalid selection"))?,
-                    options: WatchOptions {
-                        rate_hz: s.rate_hz,
-                        binding: s.binding.map(|b| b.parse()).transpose()?,
-                        clock: convert::clock(s.clock.as_deref())?,
-                    },
-                    origin_json: s.origin_json,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
         if self.0.iter().filter(|j| !j.finished()).count() >= MAX_WRITERS {
             return Err(Error::new("busy", "too many recording jobs"));
         }
         let job = Arc::new(Job {
             id: Uuid::new_v4(),
             session: session.id().expect("managed session"),
-            file: request.file,
+            file,
             owner,
             stop: AtomicBool::new(false),
             progress: Mutex::default(),
@@ -203,7 +267,7 @@ impl Jobs {
         let writer = job.clone();
         std::thread::Builder::new()
             .name("verlet-record".into())
-            .spawn(move || writer.run(session, requests, count))
+            .spawn(move || writer.run(session, source))
             .map_err(|e| Error::new("io_error", e.to_string()))?;
         if self.0.len() == MAX_JOBS {
             let old = self
@@ -287,6 +351,82 @@ mod tests {
             }),
             changed: Condvar::new(),
         }
+    }
+
+    #[test]
+    fn losing_the_board_fails_the_can_job_and_seals_the_file() {
+        use std::time::{Duration, Instant};
+        use verlet_core::can::{Observer, Observers};
+        use verlet_core::probe::{AttachMode, ProbeMemory, SwdSpeed};
+        use verlet_firmware::can::{CanObserver, Frame, Id};
+
+        let ring = CanObserver::<8, 8>::new();
+        ring.record(1, &Frame::classic(Id::Standard(1), &[1]).unwrap());
+        let observer = Observer {
+            id: "bus.ring".parse().unwrap(),
+            instance: None,
+            capacity: 8,
+            payload: 8,
+            address: 0x2400_1000,
+        };
+        let words = ring
+            .simulated_words()
+            .iter()
+            .enumerate()
+            .map(|(i, word)| {
+                (
+                    observer.address + i as u64 * 4,
+                    word.load(Ordering::Relaxed),
+                )
+            })
+            .collect();
+        let id = observer.id.clone();
+        let layout = ProbeMemory::new("STM32H723VG")
+            .unwrap()
+            .with_can(Observers::new(None, vec![observer], vec![]))
+            .layout("board".parse().unwrap(), vec![])
+            .unwrap()
+            .with_mock_ram(words);
+        let runtime = verlet_core::Runtime::new();
+        let board = runtime
+            .attach_mock_probe(
+                layout,
+                "1209:4853:can-loss".parse().unwrap(),
+                SwdSpeed::Auto,
+                AttachMode::MemAp,
+            )
+            .unwrap();
+        let file = std::env::temp_dir().join(format!("verlet-{}.mcap", Uuid::new_v4()));
+        let job = Jobs::default()
+            .start(
+                runtime.client().open(board).unwrap(),
+                file.display().to_string(),
+                Source::Can(id),
+                None,
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while job.status(false).unwrap().samples == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Remove the core session without asking the daemon to stop its writers.
+        runtime.detach(board).unwrap();
+        while !job.finished() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let Some(pb::recording_job::State::Failed(error)) = job.status(false).unwrap().state else {
+            panic!("expected a failed recording")
+        };
+        assert_eq!(error.code, "disconnected");
+        let recording =
+            verlet_recording::Recording::any_from_reader(std::fs::File::open(&file).unwrap())
+                .unwrap();
+        std::fs::remove_file(file).unwrap();
+        let log = recording.observer().unwrap();
+        assert_eq!(log.pages()[0].1.events.len(), 1);
+        assert_eq!(log.failure.as_deref(), Some(error.message.as_str()));
     }
 
     #[test]

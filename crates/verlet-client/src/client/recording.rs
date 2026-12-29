@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use verlet_core::CapabilityId;
 use verlet_recording::Request;
 use verlet_wire as wire;
 
@@ -9,6 +10,15 @@ use super::{pb, reply, request};
 #[cfg(not(target_family = "wasm"))]
 use crate::call::wait;
 use crate::{Error, RecordingJob, Uuid};
+
+fn recording_path(file: &Path) -> Result<String, Error> {
+    // A browser has no working directory. Its paths name the service's host.
+    #[cfg(not(target_family = "wasm"))]
+    let file = &std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
+    file.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::invalid("recording path must be UTF-8"))
+}
 
 impl Session {
     /// Start an MCAP writer on the daemon host. An existing file is never
@@ -85,12 +95,6 @@ impl Session {
         count: Option<NonZeroU64>,
         wrap: fn(pb::StartRecording) -> request::Body,
     ) -> Result<RecordingJob, Error> {
-        // A browser has no working directory. Its paths name the service's host.
-        #[cfg(not(target_family = "wasm"))]
-        let file = &std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
-        let file = file
-            .to_str()
-            .ok_or_else(|| Error::invalid("recording path must be UTF-8"))?;
         let streams = requests
             .into_iter()
             .map(|r| pb::RecordingStream {
@@ -104,11 +108,76 @@ impl Session {
             .collect();
         let start = pb::StartRecording {
             handle: self.handle,
-            file: file.into(),
+            file: recording_path(file)?,
             streams,
             count: count.map(NonZeroU64::get),
         };
         self.recording_request(wrap(start)).await
+    }
+
+    /// Record one CAN observer on the daemon until stopped or detached.
+    ///
+    /// # Errors
+    /// Returns session, observer, file creation or service errors.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn start_can_recording(
+        &self,
+        file: impl AsRef<Path>,
+        observer: &CapabilityId,
+    ) -> Result<RecordingJob, Error> {
+        wait(self.start_can_recording_async(file, observer))
+    }
+
+    /// Start a persistent CAN recording. Browser paths must be absolute on the daemon host.
+    ///
+    /// # Errors
+    /// Returns session, observer, file creation or service errors.
+    pub async fn start_can_recording_async(
+        &self,
+        file: impl AsRef<Path>,
+        observer: &CapabilityId,
+    ) -> Result<RecordingJob, Error> {
+        self.record_can(file.as_ref(), observer, false).await
+    }
+
+    /// Record one CAN observer until stopped, detached or disconnected.
+    ///
+    /// # Errors
+    /// Returns session, observer, file creation or service errors.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn record_can_connected(
+        &self,
+        file: impl AsRef<Path>,
+        observer: &CapabilityId,
+    ) -> Result<RecordingJob, Error> {
+        wait(self.record_can_connected_async(file, observer))
+    }
+
+    /// Start a CAN recording that also stops when this connection closes.
+    ///
+    /// # Errors
+    /// Returns session, observer, file creation or service errors.
+    pub async fn record_can_connected_async(
+        &self,
+        file: impl AsRef<Path>,
+        observer: &CapabilityId,
+    ) -> Result<RecordingJob, Error> {
+        self.record_can(file.as_ref(), observer, true).await
+    }
+
+    async fn record_can(
+        &self,
+        file: &Path,
+        observer: &CapabilityId,
+        linked: bool,
+    ) -> Result<RecordingJob, Error> {
+        self.recording_request(request::Body::StartCanRecording(pb::StartCanRecording {
+            handle: self.handle,
+            file: recording_path(file)?,
+            observer: observer.to_string(),
+            linked,
+        }))
+        .await
     }
 
     /// List this session's writers and retained results in start order.

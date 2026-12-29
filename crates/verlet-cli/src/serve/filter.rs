@@ -104,6 +104,7 @@ pub(super) fn check(request: pb::Request, session: SessionId) -> Verdict {
             | B::PollJournal(_)
             | B::Release(_)
             | B::StartRecording(_)
+            | B::StartCanRecording(_)
             | B::Recordings(_)
             | B::StopRecording(_)
             | B::Board(_)
@@ -300,6 +301,7 @@ mod tests {
             B::PollJournal(pb::Resource { id: 1 }),
             B::Release(pb::Resource { id: 1 }),
             B::StartRecording(recording),
+            B::StartCanRecording(pb::StartCanRecording::default()),
             B::Recordings(pb::GetRecordings::default()),
             B::StopRecording(pb::StopRecording::default()),
             B::Board(pb::GetBoard::default()),

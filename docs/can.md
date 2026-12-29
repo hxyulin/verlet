@@ -137,7 +137,9 @@ verlet replay chassis.mcap --instant --jsonl
 ```
 
 One request returns up to 256 events. `--follow` reads until interrupted.
-`--output` saves exactly the requested pages in a new file on this client.
+By default, `--output` saves the requested pages in a new file on this client.
+Add `--background` to start a [daemon recording job](recording.md#record-a-can-observer)
+instead. The job follows the observer until stopped.
 JSON Lines carries a whole page per line. Its `data` array holds the
 captured prefix. `length` counts all payload bytes on the bus. An FD frame
 with unknown ESI has `"esi": null`. All 64-bit values are decimal strings.

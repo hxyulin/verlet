@@ -38,7 +38,25 @@ scalar selections. Choose the whole parent on the CLI to retain every field.
 ## Record a CAN observer
 
 [CAN observers](can.md#frames-recorded-by-firmware) use a separate MCAP per
-reader. The desktop or CLI writes the file while the owner supplies pages.
+reader. To keep recording after the CLI exits, start a job on an attached
+session. Stop it with the job ID from the start reply.
+
+```sh
+verlet can chassis.can --session "$session" --background -o chassis.mcap --json
+verlet recordings --session "$session"
+job=...  # Use the job ID printed above
+verlet recordings --session "$session" --stop "$job" --json
+```
+
+The daemon starts at the oldest retained event and follows the observer
+with its own cursor. The job reports one stream. `samples` counts frames.
+`missing` adds lost frames reported by the observer reader and expired host
+events. The file keeps the two kinds of loss separate. Firmware counters
+such as FIFO loss reports stay in the pages.
+
+Without `--background`, the CLI writes the returned pages itself.
+Use `--follow` for a foreground capture until Ctrl-C.
+
 The `/verlet/observer/can` channel uses `verlet.v1.ObserverRecord`. A
 declaration identifies the observer, peripheral, slot count and payload
 budget. It omits RAM addresses. Pages preserve counters, partial payloads,

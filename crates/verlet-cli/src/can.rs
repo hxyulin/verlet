@@ -31,8 +31,11 @@ pub struct Args {
     /// Follow until interrupted
     #[arg(long, requires = "observer", conflicts_with = "json")]
     follow: bool,
+    /// Start a daemon recording job and return its ID
+    #[arg(long, requires = "output", conflicts_with_all = ["stats", "cursor", "limit", "follow", "jsonl"])]
+    background: bool,
     /// Save all returned pages to a new MCAP
-    #[arg(long, requires = "observer")]
+    #[arg(short, long, requires = "observer", value_name = "FILE")]
     output: Option<PathBuf>,
     #[arg(long, conflicts_with = "jsonl")]
     json: bool,
@@ -159,6 +162,11 @@ impl Args {
             .can()
             .and_then(|o| o.get(id))
             .ok_or(CliError::Arguments("unknown CAN observer"))?;
+        if self.background {
+            let job =
+                s.start_can_recording(self.output.as_ref().expect("required for background"), id)?;
+            return crate::capture::print_job(s.id(), &job, self.json, out);
+        }
         if self.follow {
             crate::install_interrupt_handler()?;
         }

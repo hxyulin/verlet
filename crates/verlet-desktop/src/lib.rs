@@ -62,7 +62,7 @@ pub use verlet_ui::{HISTORY_LIMIT, HISTORY_US, derived};
 use browse::{At, Filter};
 use model::{Index, MAX_ROWS, Workspace};
 use reader::Pump;
-use rxui::{Context, FocusHandle, ScrollHandle, Task};
+use rxui::{Cx, ElementRef, ScrollHandle, Task};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -175,14 +175,14 @@ struct Tab {
     tasks: Option<tasks::Trace>,
     console: Option<console::Console>,
     can: can::Inspector,
-    tree_focus: FocusHandle,
-    details_focus: FocusHandle,
+    tree_focus: ElementRef,
+    details_focus: ElementRef,
     /// The user's choice to see every control in the details, or fewer.
     details_open: Option<bool>,
     /// Measures the Browser.
     pane: ScrollHandle,
     /// The Browser row under the pointer.
-    hovered: Option<rxui::Key>,
+    hovered: Option<String>,
     /// Where the unsearched list of each filter was scrolled, with the row
     /// chosen then.
     places: HashMap<Filter, ([f32; 2], Option<At>)>,
@@ -242,8 +242,8 @@ impl Tab {
             picker: None,
             tasks: None,
             console,
-            tree_focus: FocusHandle::new(),
-            details_focus: FocusHandle::new(),
+            tree_focus: ElementRef::new(),
+            details_focus: ElementRef::new(),
             details_open: None,
             pane: ScrollHandle::new(),
             hovered: None,
@@ -382,10 +382,13 @@ impl Tab {
 }
 
 struct Desk {
+    commands: view::Commands,
+    readings: rxui::Value<u64>,
+    guide_progress: rxui::Value<u64>,
     editing: HashMap<SessionId, Arc<()>>,
     file_hover: bool,
     /// Holds focus until the panel that takes it is on screen.
-    landing: FocusHandle,
+    landing: ElementRef,
     menu: Option<view::Menu>,
     offline_sets: parameters::sets::Sets,
     experiment: experiment::Experiment,
@@ -417,7 +420,7 @@ struct Desk {
     setup: Option<hardware::Setup>,
     last_build: Option<verlet_core::build::Recipe>,
     error: Option<String>,
-    search_focus: FocusHandle,
+    search_focus: ElementRef,
     changes: ScrollHandle,
     replay_can: ScrollHandle,
     replay_captures: ScrollHandle,
@@ -435,8 +438,11 @@ impl Desk {
             .into_iter()
             .collect();
         Ok(Self {
+            commands: view::Commands::new(),
+            readings: rxui::Value::new(0),
+            guide_progress: rxui::Value::new(0),
             file_hover: false,
-            landing: FocusHandle::new(),
+            landing: ElementRef::new(),
             menu: None,
             offline_sets: Default::default(),
             experiment: Default::default(),
@@ -467,7 +473,7 @@ impl Desk {
             setup: None,
             last_build: None,
             error: None,
-            search_focus: FocusHandle::new(),
+            search_focus: ElementRef::new(),
             changes: ScrollHandle::new(),
             replay_can: ScrollHandle::new(),
             replay_captures: ScrollHandle::new(),
@@ -475,7 +481,7 @@ impl Desk {
     }
 
     /// Take what the workers have published since the last call.
-    fn woken(&mut self, cx: &mut Context<'_, Self>) {
+    fn woken(&mut self, cx: &mut Cx<'_, Self>) {
         if self.pump.pending() {
             self.refresh();
         }
@@ -490,6 +496,8 @@ impl Desk {
         }
         #[cfg(any(feature = "mock", test))]
         self.refresh_guide(cx);
+        self.readings.set(self.readings.get().wrapping_add(1));
+        cx.notify();
     }
 
     fn refresh(&mut self) {
@@ -582,7 +590,7 @@ impl Desk {
         tab.error = result.err();
     }
 
-    fn read(&mut self, index: Index, cx: &mut Context<'_, Self>) {
+    fn read(&mut self, index: Index, cx: &mut Cx<'_, Self>) {
         self.error = None;
         let tab = self.active();
         tab.browse.choose();
@@ -626,7 +634,7 @@ impl Desk {
     }
 
     #[cfg(any(feature = "mock", test))]
-    fn open(&mut self, tuning: bool, cx: &mut Context<'_, Self>) {
+    fn open(&mut self, tuning: bool, cx: &mut Cx<'_, Self>) {
         if self.opening.is_some() {
             return;
         }
@@ -640,7 +648,8 @@ impl Desk {
                     open_demo(&runtime)
                 }
             },
-            move |app, outcome, _| {
+            move |app, outcome, cx| {
+                cx.notify();
                 app.opening = None;
                 let result =
                     outcome

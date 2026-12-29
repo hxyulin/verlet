@@ -1,22 +1,8 @@
-//! Window chrome is neutral. Status and plot colors carry the signal.
-use super::{Color, Ui};
-use crate::charts::TraceColor;
 use rxui::Icon;
 use std::sync::LazyLock;
 #[cfg(test)]
 use verlet_ui::style::contrast;
 pub(crate) use verlet_ui::style::themes;
-
-// The order follows color::NAMES. Keep the hue of saved traces.
-pub(super) fn ink(i: usize, cx: Ui<'_, '_>) -> Color {
-    verlet_ui::style::ink(i, &cx.theme())
-}
-
-/// Palette entries follow the appearance. A custom color stays as saved.
-pub(super) fn trace_ink(color: TraceColor, cx: Ui<'_, '_>) -> Color {
-    color.ink(&cx.theme())
-}
-
 pub(super) use verlet_ui::style::{CHART, CLOCK, MEASURE, SIGNAL, dialog, name_button, swatch};
 
 fn glyph(path: &str) -> Icon {

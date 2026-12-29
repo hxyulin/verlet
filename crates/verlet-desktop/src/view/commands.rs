@@ -1,113 +1,68 @@
-//! The menu bar resolves actions against the current tab and modal state.
-use super::{Desk, Element, Panel, Panels, Ui};
-use crate::shell;
-use crate::{hardware::ConnectionPage, workspace::Page};
-use rxui::{Command, Shortcut};
-
-struct Home;
-impl Command for Home {}
-struct Open;
-impl Command for Open {}
-struct Connect;
-impl Command for Connect {}
-struct Save;
-impl Command for Save {}
-struct CloseTab;
-impl Command for CloseTab {}
-struct Settings;
-impl Command for Settings {}
-struct Updates;
-impl Command for Updates {}
-struct Guide;
-impl Command for Guide {}
-struct Docs;
-impl Command for Docs {}
-struct Reset;
-impl Command for Reset {}
-struct ShowBrowser;
-impl Command for ShowBrowser {}
-struct ShowAnalysis;
-impl Command for ShowAnalysis {}
-struct ShowWatches;
-impl Command for ShowWatches {}
-struct ShowTable;
-impl Command for ShowTable {}
-struct ShowTuning;
-impl Command for ShowTuning {}
-struct ShowConsole;
-impl Command for ShowConsole {}
-struct ShowCan;
-impl Command for ShowCan {}
-
-pub(crate) fn keymap() -> rxui::Keymap {
-    rxui::Keymap::new()
-        .bind::<Open>(open_shortcut())
-        .bind::<Save>(Shortcut::primary("s"))
-        .bind::<CloseTab>(Shortcut::primary("w"))
-        .bind::<Settings>(Shortcut::primary(","))
+use super::{Desk, Panel, Panels};
+use crate::{hardware::ConnectionPage, shell, workspace::Page};
+use rxui::{Command, Cx, Key};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Home,
+    Open,
+    Connect,
+    Save,
+    Close,
+    Settings,
+    Updates,
+    Guide,
+    Docs,
+    Reset,
+    Show(Panel),
+    Find,
 }
-
-pub(super) fn open_shortcut() -> Shortcut {
-    Shortcut::primary("o")
+use Action::*;
+pub(crate) struct Commands(pub(super) Vec<(Action, Command)>);
+impl Commands {
+    pub(crate) fn new() -> Self {
+        let mut entries = vec![];
+        for (action, name, key) in [
+            (Home, "Home", None),
+            (Open, "Open file…", Some('o')),
+            (Connect, "Connect…", None),
+            (Save, "Save workspace…", Some('s')),
+            (Close, "Close tab", Some('w')),
+            (Settings, "Settings…", Some(',')),
+            (Updates, "Check for updates…", None),
+            (Guide, "Welcome to Verlet", None),
+            (Docs, "Documentation", None),
+            (Reset, "Reset panels", None),
+            (Find, "Find", Some('f')),
+        ] {
+            let mut c = Command::new(name);
+            if let Some(k) = key {
+                c = c.with_shortcut(Key::Char(k).with_command());
+            }
+            entries.push((action, c));
+        }
+        entries.extend(Panel::EACH.map(|p| (Show(p), Command::new(p.title()))));
+        Self(entries)
+    }
+    pub(super) fn get(&self, a: Action) -> &Command {
+        &self.0.iter().find(|(id, _)| *id == a).unwrap().1
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn menus(&self) -> rxui::MenuBar {
+        use rxui::{Menu, MenuBar, MenuItem};
+        let menu = |name, items: &[Action]| {
+            items.iter().fold(Menu::new(name), |menu, a| {
+                menu.item(MenuItem::command(self.get(*a)))
+            })
+        };
+        let mut panels = Panel::EACH.map(Show).to_vec();
+        panels.push(Reset);
+        MenuBar::new()
+            .menu(menu("File", &[Home, Open, Connect, Save, Close, Settings]))
+            .menu(menu("Edit", &[Find]))
+            .menu(menu("View", &panels))
+            .menu(menu("Help", &[Guide, Docs, Updates]))
+    }
 }
-
-#[cfg(any(target_os = "macos", windows))]
-pub(crate) fn native_menu() -> rxui::MenuBar {
-    #[cfg(target_os = "macos")]
-    use rxui::NativeMenuRole;
-    use rxui::{Menu, MenuBar, standard_commands::*};
-    let bar = MenuBar::new();
-    #[cfg(target_os = "macos")]
-    let bar = bar.application_menu(
-        Menu::new("Verlet")
-            .role(NativeMenuRole::About)
-            .command::<Updates>("Check for updates…")
-            .separator()
-            .command::<Settings>("Settings…")
-            .separator()
-            .role(NativeMenuRole::Services)
-            .separator()
-            .role(NativeMenuRole::Hide)
-            .role(NativeMenuRole::HideOthers)
-            .role(NativeMenuRole::ShowAll)
-            .separator()
-            .command::<Quit>("Quit Verlet"),
-    );
-    let file = Menu::new("File")
-        .command::<Home>("Home")
-        .command::<Open>("Open file…")
-        .command::<Connect>("Connect…")
-        .separator()
-        .command::<Save>("Save workspace…")
-        .command::<CloseTab>("Close tab");
-    let edit = Menu::new("Edit")
-        .command::<Undo>("Undo")
-        .command::<Redo>("Redo")
-        .separator()
-        .command::<Cut>("Cut")
-        .command::<Copy>("Copy")
-        .command::<Paste>("Paste")
-        .command::<SelectAll>("Select all");
-    #[cfg(windows)]
-    let edit = edit.separator().command::<Settings>("Settings…");
-    let view = Menu::new("View")
-        .command::<ShowBrowser>("Browser")
-        .command::<ShowAnalysis>("Analysis")
-        .command::<ShowWatches>("Watches")
-        .command::<ShowTable>("Table")
-        .command::<ShowTuning>("Tuning")
-        .command::<ShowConsole>("Console")
-        .command::<ShowCan>("CAN")
-        .separator()
-        .command::<Reset>("Reset panels");
-    let help = Menu::new("Help")
-        .command::<Guide>("Welcome to Verlet")
-        .command::<Docs>("Documentation");
-    #[cfg(windows)]
-    let help = help.separator().command::<Updates>("Check for updates…");
-    bar.menu(file).menu(edit).menu(view).menu(help)
-}
-
 impl Desk {
     pub(super) fn show_home(&mut self) {
         self.remember_layout();
@@ -166,123 +121,88 @@ impl Desk {
         }
     }
 
-    pub(super) fn bind_commands(&self, cx: Ui<'_, '_>, root: Element) -> Element {
-        let ready = !self.control_dialog_open() && self.menu.is_none();
-        let tab = ready && self.intro.is_none() && !self.on_home();
-        let board = self.board();
-        let root = root
-            .on_command(
-                cx.command(Home, |app, _, _| app.show_home())
-                    .label("Home")
-                    .enabled(ready && (self.intro.is_some() || !self.on_home())),
-            )
-            .on_command(
-                cx.command(Open, |app, _, cx| app.pick_file(cx))
-                    .label("Open file…")
-                    .enabled(ready),
-            )
-            .on_command(
-                cx.command(Connect, |app, _, cx| {
-                    app.open_connect(ConnectionPage::Swd, cx)
-                })
-                .label("Connect…")
-                .enabled(ready && self.can_connect()),
-            )
-            .on_command(
-                cx.command(Save, |app, _, cx| {
-                    app.show_page(Page::Workspace);
-                    let path = app
-                        .bench()
-                        .and_then(|b| b.loaded.destination())
-                        .or_else(|| {
-                            app.board()?
-                                .charts()
-                                .document
-                                .loaded
-                                .as_ref()
-                                .and_then(|l| l.destination())
-                        });
-                    if let Some(path) = path {
-                        app.save_dashboard(path, cx);
-                    } else {
-                        app.save_dashboard_as(cx);
-                    }
-                })
-                .label("Save workspace…")
-                .enabled(tab),
-            )
-            .on_command(
-                cx.command(CloseTab, |app, _, _| app.close_tab())
-                    .label("Close tab")
-                    .enabled(tab && self.can_close_tab()),
-            )
-            .on_command(
-                cx.command(Settings, |app, _, _| app.show_page(Page::Settings))
-                    .label("Settings…")
-                    .enabled(ready),
-            )
-            .on_command(
-                cx.command(Updates, |app, _, cx| {
-                    app.show_page(Page::Settings);
-                    app.dashboard.tools.check(cx);
-                })
-                .label("Check for updates…")
-                .enabled(ready && cfg!(feature = "native")),
-            )
-            .on_command(
-                cx.command(Guide, |app, _, cx| app.open_welcome(cx))
-                    .label("Welcome to Verlet")
-                    .enabled(ready),
-            )
-            .on_command(
-                cx.command(Docs, |app, _, cx| {
-                    match shell::open_url(
-                        cx,
-                        "https://hxyulin.github.io/verlet/docs/guide.html".into(),
-                        |app, result, _| {
-                            if let Err(e) = result {
-                                app.error = Some(e.to_string());
-                            }
-                        },
-                    ) {
-                        Ok(task) => task.detach(),
-                        Err(e) => app.error = Some(e.to_string()),
-                    }
-                })
-                .label("Documentation")
-                .enabled(ready),
-            )
-            .on_command(
-                cx.command(Reset, |app, _, _| app.change_panels(Panels::reset))
-                    .label("Reset panels")
-                    .enabled(tab && board.is_some()),
-            );
-        fn panel(
-            root: Element,
-            cx: Ui<'_, '_>,
-            available: Option<&Panels>,
-            command: impl Command,
-            panel: Panel,
-        ) -> Element {
-            root.on_command(
-                cx.command(command, move |app, _, _| {
-                    app.change_panels(|dock| dock.show(panel))
-                })
-                .label(panel.title())
-                .enabled(available.is_some_and(|dock| dock.available(panel))),
-            )
+    pub(super) fn enabled(&self, action: Action) -> bool {
+        if self.control_dialog_open() || self.menu.is_some() {
+            return false;
         }
-        let dock = board.filter(|_| tab).map(|b| &b.charts().document.dock);
-        let root = panel(root, cx, dock, ShowBrowser, Panel::Browser);
-        let root = panel(root, cx, dock, ShowAnalysis, Panel::Analysis);
-        let root = panel(root, cx, dock, ShowWatches, Panel::Watches);
-        let root = panel(root, cx, dock, ShowTable, Panel::Table);
-        let root = panel(root, cx, dock, ShowTuning, Panel::Tuning);
-        let root = panel(root, cx, dock, ShowConsole, Panel::Console);
-        panel(root, cx, dock, ShowCan, Panel::Can)
+        let tab = self.intro.is_none() && !self.on_home();
+        match action {
+            Home => self.intro.is_some() || tab,
+            Connect => self.can_connect(),
+            Save => tab,
+            Close => tab && self.can_close_tab(),
+            Reset => tab && self.board().is_some(),
+            Show(p) => {
+                tab && self
+                    .board()
+                    .is_some_and(|b| b.charts().document.dock.available(p))
+            }
+            Find => tab && self.bench().is_none() && self.media.selected.is_none(),
+            Updates => cfg!(feature = "native"),
+            _ => true,
+        }
+    }
+    pub(super) fn execute(&mut self, action: Action, cx: &mut Cx<'_, Self>) {
+        if !self.enabled(action) {
+            return;
+        }
+        match action {
+            Home => self.show_home(),
+            Open => self.pick_file(cx),
+            Connect => self.open_connect(ConnectionPage::Swd, cx),
+            Save => {
+                let app = self;
+                app.show_page(Page::Workspace);
+                let path = app
+                    .bench()
+                    .and_then(|b| b.loaded.destination())
+                    .or_else(|| {
+                        app.board()?
+                            .charts()
+                            .document
+                            .loaded
+                            .as_ref()
+                            .and_then(|l| l.destination())
+                    });
+                if let Some(path) = path {
+                    app.save_dashboard(path, cx);
+                } else {
+                    app.save_dashboard_as(cx);
+                }
+            }
+            Close => self.close_tab(),
+            Settings => self.show_page(Page::Settings),
+            Updates => {
+                self.show_page(Page::Settings);
+                self.dashboard.tools.check(cx);
+            }
+            Guide => self.open_welcome(cx),
+            Docs => {
+                if let Err(e) = shell::open_url(
+                    cx,
+                    "https://hxyulin.github.io/verlet/docs/guide.html".into(),
+                    |app, result, cx| {
+                        if let Err(e) = result {
+                            app.error = Some(e.to_string());
+                            cx.notify();
+                        }
+                    },
+                )
+                .map(|task| task.detach())
+                {
+                    self.error = Some(e.to_string());
+                }
+            }
+            Reset => self.change_panels(Panels::reset),
+            Show(p) => self.change_panels(|dock| dock.show(p)),
+            Find => {
+                self.change_panels(|dock| dock.show(Panel::Browser));
+                cx.focus(&self.search_focus);
+            }
+        }
+        cx.notify();
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

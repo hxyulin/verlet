@@ -557,7 +557,7 @@ impl Desk {
         }
     }
 
-    fn select_view(&mut self, id: ViewId) -> Result<(), Error> {
+    pub(crate) fn select_view(&mut self, id: ViewId) -> Result<(), Error> {
         if let Some(i) = self
             .tabs
             .iter()

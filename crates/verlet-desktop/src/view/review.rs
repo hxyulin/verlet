@@ -1,7 +1,5 @@
-//! A shared client can prepare an action. Only the native view has the accept handler.
-use super::{Desk, Row, Ui, WatchAction, heading, line, quiet, small, spacer};
+use super::{Desk, Row, WatchAction};
 use crate::workspace::Active;
-use rxui::{IntoElement, button, column};
 use verlet_inspect::{Code, Error, Proposal, snapshot::ViewId};
 
 #[derive(PartialEq)]
@@ -210,7 +208,7 @@ impl Desk {
         })
     }
 
-    fn accept_review(&mut self, cx: &mut rxui::Context<'_, Self>) {
+    fn accept_review(&mut self, cx: &mut rxui::Cx<'_, Self>) {
         let Some(review) = self.review.take() else {
             return;
         };
@@ -245,71 +243,6 @@ impl Desk {
                 self.suggest_dashboard_name(&review.detail, cx);
             }
         }
-    }
-}
-
-impl Review {
-    pub(super) fn dialog(&self, cx: Ui<'_, '_>) -> rxui::Overlay {
-        let (title, warning, accept) = match &self.action {
-            Action::Watch(WatchAction::Stop(_)) => (
-                "Stop watch?",
-                "These formulas will stop updating",
-                "Stop watch",
-            ),
-            Action::Watch(WatchAction::Remove(_)) => (
-                "Remove watch?",
-                "This also deletes these formulas",
-                "Remove watch",
-            ),
-            Action::Watch(WatchAction::Record) => (
-                "Record active watches?",
-                "This recording will omit these inputs",
-                "Choose file…",
-            ),
-            Action::Trigger(_) => ("Arm trigger?", "", "Arm"),
-            Action::Update(..) => ("Update watch?", "", "Update watch"),
-            Action::SaveWorkspace => ("Save workspace as?", "", "Choose file…"),
-        };
-        let mut body = column()
-            .fill_width()
-            .padding(14.)
-            .gap(12.)
-            .child(small("Local client request"))
-            .child(heading(title))
-            .child(
-                column()
-                    .fill_width()
-                    .max_height(140.)
-                    .scroll_y()
-                    .child(small(self.detail.clone())),
-            );
-        if !self.affected.is_empty() {
-            body = body.child(small(warning)).child(
-                column()
-                    .fill_width()
-                    .max_height(180.)
-                    .scroll_y()
-                    .child(small(self.affected.join(", "))),
-            );
-        }
-        let buttons = line()
-            .fill_width()
-            .child(spacer())
-            .child(
-                quiet("Cancel")
-                    .key("cancel-proposal")
-                    .on_click(cx.listener(|app, _, _| app.review = None)),
-            )
-            .child(
-                button(accept)
-                    .key("accept-proposal")
-                    .on_click(cx.listener(|app, _, cx| app.accept_review(cx))),
-            );
-        rxui::modal(body.child(buttons))
-            .accessibility_label(title)
-            .width(460.)
-            .key("client-proposal")
-            .on_dismiss(cx.listener(|app, _, _| app.review = None))
     }
 }
 
@@ -373,5 +306,12 @@ mod tests {
         }
         assert!(ui.read(|d| d.tabs[0].work.rows[0].options.rate_hz == 50
             && d.tabs[0].work.trigger.status().is_some()));
+    }
+}
+
+// RXUI03-STUB D review
+impl crate::Desk {
+    pub(crate) fn page_review(&self, ui: &mut rxui::Ui<'_, Self>) {
+        ui.label("Review · unavailable during migration");
     }
 }

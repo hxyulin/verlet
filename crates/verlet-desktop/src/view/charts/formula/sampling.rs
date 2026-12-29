@@ -1,9 +1,7 @@
-//! Keep incomplete age edits out of the compiled graph.
-use super::{C, Ui, grow, line, mono, small};
+use super::*;
+use crate::charts::Sampling;
 use crate::derived::{Alignment, duration_us};
-use crate::{charts::Sampling, view::toggle};
 use indexmap::IndexMap;
-use rxui::{Element, IntoElement, TextChangeEvent, TextOverflow, column, text_input};
 
 enum Mode {
     Exact,
@@ -45,7 +43,6 @@ impl Controls {
             ..Self::default()
         }
     }
-
     pub fn sampling(&self) -> Result<Option<Sampling>, String> {
         let Some(driver) = &self.driver else {
             if self.timelines.len() > 1 {
@@ -82,154 +79,13 @@ impl Controls {
             align,
         }))
     }
-
     fn stale(&self) -> bool {
         self.driver
             .as_ref()
             .is_some_and(|d| self.timelines.len() < 2 || !self.timelines.contains(d))
             || self.modes.keys().any(|k| !self.timelines.contains(k))
     }
-
-    pub fn view(&self, cx: Ui<'_, '_>, choices: &[(String, String)]) -> Option<Element> {
-        if self.timelines.len() < 2 && self.driver.is_none() {
-            return None;
-        }
-        let mut header = line()
-            .fill_width()
-            .gap(5.)
-            .child(small("Input").width(115.))
-            .child(grow(small("Source")))
-            .child(small("Alignment").width(140.))
-            .child(small("Max age").width(84.));
-        if self.driver.is_some() {
-            header = header.child(rxui::tooltip(
-                cx,
-                rxui::icon_button(rxui::Icon::ROTATE_CCW)
-                    .key("reset-alignment")
-                    .accessibility_label("Reset alignment")
-                    .on_click(cx.listener(|app, _, cx| {
-                        app.change_formula(|e| e.sampling = Self::default(), cx)
-                    })),
-                "Reset alignment",
-            ));
-        } else {
-            header = header.child(rxui::row().width(28.));
-        }
-        let mut policies = column().fill_width().max_height(110.).scroll_y();
-        let stale = self.stale();
-        for name in &self.timelines {
-            let key = name.clone();
-            let driver = self.driver.as_ref() == Some(name);
-            let source = choices
-                .iter()
-                .find(|(k, _)| k == name)
-                .map_or("—", |(_, path)| path.as_str());
-            let previous = match self.modes.get(name) {
-                Some(Mode::Previous(age)) => Some(age),
-                _ => None,
-            };
-            let mut row = line()
-                .gap(5.)
-                .fill_width()
-                .height(36.)
-                .flex_shrink(0.)
-                .border_top(1.)
-                .border_color(C::Divider)
-                .child(mono(name).width(115.).text_overflow(TextOverflow::Ellipsis))
-                .child(grow(small(source).text_overflow(TextOverflow::Ellipsis)));
-            let driver_button = if driver || stale || self.driver.is_none() {
-                toggle(if driver { "Driver" } else { "Use as driver" }, driver)
-            } else {
-                rxui::icon_button(crate::view::style::CLOCK.clone())
-            }
-            .key(format!("driver-{name}"))
-            .accessibility_label(format!("Sample at {name}"))
-            .on_click(cx.listener(move |app, _, cx| {
-                app.change_formula(
-                    |e| {
-                        e.sampling.driver = Some(key.clone());
-                        e.sampling.modes.shift_remove(&key);
-                    },
-                    cx,
-                )
-            }));
-            if driver || stale || self.driver.is_none() {
-                policies = policies.child(
-                    row.child(line().width(140.).child(driver_button))
-                        .child(rxui::row().width(84.))
-                        .child(rxui::row().width(28.)),
-                );
-                continue;
-            }
-            // Keep a direct way to change the driver after alignment is configured.
-            let mut modes = line().gap(2.).width(140.);
-            for (label, hold) in [("Exact", false), ("Previous", true)] {
-                let key = name.clone();
-                let selected = previous.is_some() == hold;
-                modes = modes.child(
-                    toggle(label, selected)
-                        .accessibility_label(format!("{label} for {name}"))
-                        .key(format!("{}-{name}", label.to_lowercase()))
-                        .on_click(cx.listener(move |app, _, cx| {
-                            if selected {
-                                return;
-                            }
-                            app.change_formula(
-                                |e| {
-                                    if hold {
-                                        e.sampling
-                                            .modes
-                                            .insert(key.clone(), Mode::Previous(String::new()));
-                                    } else {
-                                        e.sampling.modes.shift_remove(&key);
-                                    }
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
-            row = row.child(modes);
-            if let Some(age) = previous {
-                let key = name.clone();
-                row = row.child(
-                    text_input(age.clone())
-                        .accessibility_label(format!("Maximum age for {name}"))
-                        .width(84.)
-                        .key(format!("age-{name}"))
-                        .placeholder("15ms")
-                        .on_change(cx.listener(move |app, event: &TextChangeEvent, cx| {
-                            app.change_formula(
-                                |e| {
-                                    e.sampling
-                                        .modes
-                                        .insert(key.clone(), Mode::Previous(event.value.clone()));
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            } else {
-                row = row.child(small("—").width(84.));
-            }
-            policies = policies.child(row.child(rxui::tooltip(
-                cx,
-                driver_button,
-                format!("Use {name} as driver"),
-            )));
-        }
-        Some(
-            column()
-                .key("alignment-controls")
-                .fill_width()
-                .child(header)
-                .child(policies),
-        )
-    }
 }
-
-// Match positions include pending driver samples, whereas observations only
-// include the decided prefix. Exclude replay brackets and off-screen history.
 pub(super) fn summary(
     result: &super::History,
     driver: &[verlet_core::WatchEvent],
@@ -259,7 +115,6 @@ pub(super) fn summary(
         format!("{}  ·  {exact} exact  ·  {held} held{age}  ·  {missed} missed  ·  {pending} pending", m.input)
     }).collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +207,12 @@ mod tests {
             history.matched_inputs(17_000),
             ["command  10 @ 10000 µs  ·  age 7000 µs"]
         );
+    }
+}
+
+// RXUI03-STUB A sampling
+impl crate::Desk {
+    pub(crate) fn page_sampling(&self, ui: &mut rxui::Ui<'_, Self>) {
+        ui.label("Formula/Sampling · unavailable during migration");
     }
 }

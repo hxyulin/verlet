@@ -1,80 +1,3 @@
-//! Fault, register and backtrace captures of a recording. They are read from
-//! the file. Nothing here can reach a target.
-use super::super::{C, Ui, grow, hardware::report_text, line, mono, small};
-use super::seconds;
-use crate::{hardware::tools::diagnostic_report, media::Playback};
-use rxui::{Element, IntoElement, column, label};
-use verlet_core::diagnostic::DiagnosticKind;
-use verlet_recording::DiagnosticRecord;
-use verlet_ui::style::{count, row_button};
-
-fn name(kind: &DiagnosticRecord) -> String {
-    match kind {
-        DiagnosticRecord::Missed { count: n } => format!("{} missed", count(*n, "capture")),
-        DiagnosticRecord::Capture(capture) => match &capture.kind {
-            DiagnosticKind::Fault(_) => "Faults",
-            DiagnosticKind::Core(core) if core.trace.is_some() => "Backtrace",
-            _ => "Registers",
-        }
-        .into(),
-    }
-}
-
-impl Playback {
-    pub(super) fn captures(
-        &self,
-        cx: Ui<'_, '_>,
-        pos: u64,
-        scroll: &rxui::ScrollHandle,
-    ) -> Element {
-        let all = self.recording.diagnostics();
-        let current = self.capture_at(pos);
-        let list = rxui::virtual_list(all.len(), 28., scroll, cx, |i| {
-            let entry = &all[i];
-            let mut row = row_button(
-                26.,
-                line()
-                    .child(mono(seconds(entry.elapsed_us)))
-                    .child(label(name(&entry.kind)).font_size(13.)),
-            )
-            .key(format!("core-capture-{i}"))
-            .fill_width()
-            .flex_shrink(0.)
-            .on_click(cx.listener(move |app, _, _| app.playback().select_capture(i)));
-            if current == Some(i) {
-                row = row.background(C::RowSelectedInactive);
-            }
-            row
-        });
-        let detail = grow(column()).padding(10.).scroll_y().scroll_x();
-        let detail = match current.map(|i| (i, &all[i].kind)) {
-            Some((i, DiagnosticRecord::Capture(capture))) => detail
-                .key(format!("core-report-{i}"))
-                .children(capture.simulated.then(|| small("Simulated board")))
-                .child(report_text(cx, &diagnostic_report(capture))),
-            Some((_, DiagnosticRecord::Missed { .. })) => detail.child(small(
-                "The recorder fell behind and did not receive these captures",
-            )),
-            None => detail.child(small("No capture yet at this time")),
-        };
-        line()
-            .fill_width()
-            .height(220.)
-            .flex_shrink(0.)
-            .border_top(1.)
-            .border_color(C::Divider)
-            .key("replay-core")
-            .child(
-                column()
-                    .width(200.)
-                    .padding(8.)
-                    .fill_height()
-                    .child(list.into_element()),
-            )
-            .child(detail.fill_height())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +171,12 @@ mod tests {
         ui.render().unwrap();
         assert!(ui.element("replay-core").unwrap().is_none());
         assert!(ui.element("toggle-replay-tasks").unwrap().is_none());
+    }
+}
+
+// RXUI03-STUB E captures
+impl crate::Desk {
+    pub(crate) fn page_captures(&self, ui: &mut rxui::Ui<'_, Self>) {
+        ui.label("Captures · unavailable during migration");
     }
 }

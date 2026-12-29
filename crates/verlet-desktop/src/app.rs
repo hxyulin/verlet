@@ -1,18 +1,7 @@
 //! The native window and the process arguments.
 use crate::*;
-use rxui::{Application, ApplicationError, Entity, WindowOptions};
-use std::{cell::RefCell, rc::Rc};
-
-fn window_options() -> WindowOptions {
-    let pixels: &[u8; 64 * 64 * 4] = include_bytes!("../icons/verlet.rgba");
-    let icon = rxui::Image::from_rgba8(64, 64, &pixels[..]).expect("valid Verlet window icon");
-    WindowOptions::new()
-        .icon(icon)
-        .title("Verlet")
-        .size(1280., 820.)
-        .min_size(960., 660.)
-}
-
+use rxui::{App, Entity, Rendering, SendError, WindowOptions};
+use std::sync::OnceLock;
 /// Runs the desktop with the process arguments until its window closes.
 ///
 /// # Errors
@@ -51,87 +40,150 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         (arg.map(std::path::PathBuf::from), None)
     };
     let runtime = Arc::new(Runtime::new());
-    let prefs = preferences::Preferences::load();
-    let app = Application::new()
-        // Match the desktop entry on Wayland and the WM_CLASS on X11.
-        .app_id("verlet-desktop")
-        .themes(view::themes());
-    let app = match prefs.appearance.mode() {
-        Some(mode) => app.theme_mode(mode),
-        None => app.theme(rxui::Theme::high_contrast()),
+    #[cfg(feature = "mock")]
+    let smoke = std::env::var_os("VERLET_MOCK_LAYOUT");
+    #[cfg(not(feature = "mock"))]
+    let smoke = None::<std::ffi::OsString>;
+    let prefs = if smoke.is_some() {
+        preferences::Preferences::default()
+    } else {
+        preferences::Preferences::load()
     };
-    #[cfg(any(target_os = "macos", windows))]
-    let app = app.menu_bar(view::native_menu());
-    let model = Rc::new(RefCell::new(None::<Entity<Desk>>));
-    let target = model.clone();
-    let closing = model.clone();
-    let quitting = model.clone();
-    let drops = model.clone();
-    let app = app
-        .file_drop(move |_, event, cx| {
-            if let Some(root) = drops.borrow().as_ref() {
-                root.update(cx, |desk, cx| desk.file_drop(event, cx));
-            }
-        })
-        .close_requested(move |_, cx| {
-            closing
-                .borrow()
-                .as_ref()
-                .map_or(rxui::CloseResponse::Close, |root| {
-                    root.update(cx, |desk, _| desk.prepare_close())
-                })
-        })
-        .quit_requested(move |cx| {
-            quitting
-                .borrow()
-                .as_ref()
-                .map_or(rxui::CloseResponse::Close, |root| {
-                    root.update(cx, |desk, _| desk.prepare_close())
-                })
-        })
-        .woken(move |cx| {
-            if let Some(entity) = target.borrow().as_ref() {
-                entity.update(cx, |desk, cx| desk.woken(cx));
-            }
-        })
-        .run(|cx| {
-            cx.set_keymap(view::keymap());
-            let wake = cx.wake_handle()?;
-            let pump = Pump::new(move || wake.wake().is_ok())
-                .map_err(|e| ApplicationError::Native(Box::new(e)))?;
-            let mut desk = Desk::new(runtime.clone(), pump, None)
-                .map_err(|e| ApplicationError::Native(e.into()))?;
-            desk.prefs = prefs;
-            let check = desk.prefs.guided;
-            let resume = file.is_none() && joined.is_none();
-            if let Some(joined) = joined {
-                desk.accept_service(joined)
-                    .map_err(|e| ApplicationError::Native(e.into()))?;
-            }
-            let inspect_wake = cx.wake_handle()?;
+
+    let channel = Arc::new(OnceLock::<rxui::Sender<()>>::new());
+    let tx = channel.clone();
+    let pump = Pump::new(move || {
+        tx.get()
+            .is_none_or(|wake| !matches!(wake.send(()), Err(SendError::Closed(()))))
+    })?;
+    let mut desk = Desk::new(runtime.clone(), pump, None)?;
+    desk.prefs = prefs;
+    #[cfg(feature = "mock")]
+    if let Some(path) = &smoke {
+        let data = std::fs::read_to_string(path)?.parse::<toml::Table>()?;
+        // Separate entities keep the test window out of the native event loop.
+        let check = mock_desk(&runtime, &data)?;
+        check_shell(check);
+        install_mocks(&mut desk, &data)?;
+    }
+    let check = desk.prefs.guided;
+    let resume = file.is_none() && joined.is_none();
+    if let Some(joined) = joined {
+        desk.accept_service(joined)?;
+    }
+    let pixels: &[u8; 64 * 64 * 4] = include_bytes!("../icons/verlet.rgba");
+    let rendering = if std::env::var_os("VERLET_CPU").is_some() {
+        Rendering::Cpu
+    } else {
+        Rendering::Gpu
+    };
+    let app = App::new("verlet-desktop")
+        .icon(rxui::Image::from_rgba([64, 64], pixels.to_vec())?)
+        .themes(view::themes())
+        .theme_mode(
+            desk.prefs
+                .appearance
+                .mode()
+                .unwrap_or(rxui::ThemeMode::HighContrast),
+        )
+        .rendering(rendering);
+    let result = app.run(move |cx| {
+        let root = Entity::new(desk);
+        root.update(|desk, cx| {
+            let wake = cx.sender(|desk, (), cx| desk.woken(cx));
+            let _ = channel.set(wake.clone());
             desk.inspect_wake = Some(Arc::new(move || {
-                let _ = inspect_wake.wake();
+                let _ = wake.send(());
             }));
-            let root = cx.new(|_| desk);
-            root.update(cx, |desk, cx| {
-                desk.schedule_layout_save(cx);
-                if resume {
-                    desk.resume_last(cx);
-                    desk.greet();
+            cx.on_close_request(|d, _, cx| {
+                if matches!(d.prepare_close(), shell::CloseResponse::KeepOpen) {
+                    cx.prevent_default();
+                    cx.notify();
                 }
             });
+            #[cfg(any(target_os = "macos", windows))]
+            cx.set_menus(desk.commands.menus());
+            if smoke.is_some() {
+                cx.after(std::time::Duration::from_secs(2), |desk, cx| {
+                    assert_eq!(desk.tabs.len(), 2);
+                    eprintln!("Rendered mock workbench, closing");
+                    cx.quit();
+                })
+                .detach();
+                return;
+            }
+            desk.schedule_layout_save(cx);
+            if resume {
+                desk.resume_last(cx);
+                desk.greet();
+            }
             if check {
-                root.update(cx, |app, cx| app.startup_check(cx));
+                desk.startup_check(cx);
             }
             if let Some(path) = file {
-                root.update(cx, |app, cx| app.open_path(path, cx));
+                desk.open_path(path, cx);
             }
-            *model.borrow_mut() = Some(root.clone());
-            cx.open_window(window_options(), root)?;
-            Ok(())
+            if desk.pump.pending() {
+                desk.woken(cx);
+            }
         });
-    drop(model);
+        cx.open_window(
+            WindowOptions::new("Verlet")
+                .size([1280., 820.])
+                .min_size([960., 660.]),
+            &root,
+        );
+    });
     runtime.shutdown()?;
-    app?;
+    result?;
     Ok(())
+}
+
+#[cfg(feature = "mock")]
+fn mock_desk(runtime: &Arc<Runtime>, data: &toml::Table) -> Result<Desk, String> {
+    let mut desk = Desk::new(
+        runtime.clone(),
+        Pump::new(|| true).map_err(|e| e.to_string())?,
+        None,
+    )?;
+    install_mocks(&mut desk, data)?;
+    Ok(desk)
+}
+
+#[cfg(feature = "mock")]
+fn install_mocks(desk: &mut Desk, data: &toml::Table) -> Result<(), String> {
+    use crate::docking::{Mode, Panels};
+    for _ in 0..2 {
+        let mut tab = Tab::new(open_demo(&desk.runtime)?, &desk.pump)?;
+        tab.work.charts.document.dock = Panels::load(Mode::Live, data);
+        let mut saved = toml::Table::new();
+        tab.work.charts.document.dock.save(&mut saved)?;
+        let key = "verlet_live_dock_v1";
+        if !data.contains_key(key) || saved.get(key) != data.get(key) {
+            return Err("The mock layout did not round-trip".into());
+        }
+        desk.tabs.push(tab);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mock")]
+fn check_shell(desk: Desk) {
+    use rxui::{Find, Key, Role, TestUi};
+    let mut ui = TestUi::new(desk, [1280., 820.]);
+    assert!(ui.has((Role::Tab, "Analysis")));
+    ui.click(Find::key("live-1"));
+    assert_eq!(ui.read(|d| d.current), 1);
+    ui.resize([1040., 740.]);
+    ui.click(Find::key("live-0"));
+    assert_eq!(ui.read(|d| d.current), 0);
+    ui.key(Key::Char(',').with_command());
+    assert!(ui.read(|d| d.dashboard.open));
+    ui.click("Cancel");
+    assert!(!ui.read(|d| d.dashboard.open));
+    ui.click("Panels");
+    ui.click(Find::key("panel-browser"));
+    assert!(ui.has((Role::Tab, "Browser")));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    eprintln!("Mock layout, sessions, resize, shortcut and dialog passed");
 }

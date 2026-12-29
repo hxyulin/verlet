@@ -369,7 +369,7 @@ impl Plot {
         data: rxui::Value<std::rc::Rc<Self>>,
         cursor: rxui::Derived<Option<f64>>,
     ) {
-        let grid = data.derive(|p| (p.paths.grid, p.left));
+        let grid = data.derive(|p| (p.paths.grid, p.zero_line()));
         let fill = data.derive(|p| p.guides.as_ref().map(|g| (g.at, p.paths.window)));
         let base = data.clone();
         let traces = data.clone();
@@ -381,8 +381,8 @@ impl Plot {
                 }
             })
             .layer(move |_, c| {
-                let (ink, axis) = grid.get();
-                Self::draw_grid(c, ink, axis);
+                let (ink, zero) = grid.get();
+                Self::draw_grid(c, ink, zero);
             })
             .layer(move |_, c| traces.with(|p| p.traces(c)))
             .layer(move |_, c| {
@@ -412,14 +412,19 @@ impl Plot {
         }
     }
     fn grid(&self, c: &mut Canvas<'_>) {
-        Self::draw_grid(c, self.paths.grid, self.left);
+        Self::draw_grid(c, self.paths.grid, self.zero_line());
     }
-    fn draw_grid(c: &mut Canvas<'_>, ink: Option<Color>, left: Axis) {
+    fn zero_line(&self) -> Option<f32> {
+        let left = self.left;
+        (left.base == 0 && left.low < 0. && left.high > 0.)
+            .then(|| (left.high / (left.high - left.low)) as f32)
+    }
+    fn draw_grid(c: &mut Canvas<'_>, ink: Option<Color>, zero: Option<f32>) {
         if let Some(ink) = ink {
             grid(c, ink);
-            if left.base == 0 && left.low < 0. && left.high > 0. {
+            if let Some(zero) = zero {
                 let [w, h] = c.size();
-                let y = h * (left.high / (left.high - left.low)) as f32;
+                let y = h * zero;
                 let alpha = if c.theme().is_dark() { 0.06 } else { 0.20 };
                 c.line(
                     [0., y],

@@ -66,6 +66,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         | Command::Trace(_)
         | Command::Read { session: None, .. }
+        | Command::Sample(super::sample::Sample { session: None, .. })
         | Command::Watch { session: None, .. } => {}
         Command::Record(args) if args.session.is_none() => {
             if args.output.try_exists()? {
@@ -78,7 +79,7 @@ pub(super) fn serial(cli: &Cli, port: &str, out: &mut impl Write) -> Result<(), 
         }
         _ => {
             return Err(CliError::Arguments(
-                "use --serial with console, attach, capabilities, read, watch, record, trace or serve, without --session or --catalog",
+                "use --serial with console, attach, capabilities, read, watch, sample, record, trace or serve, without --session or --catalog",
             ));
         }
     }

@@ -480,13 +480,14 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             cli.command,
             Command::Read { .. }
                 | Command::Watch { .. }
+                | Command::Sample(_)
                 | Command::Record(_)
                 | Command::Write { .. }
                 | Command::WriteRam { .. }
         )
     {
         return Err(CliError::Arguments(
-            "use ELF options with symbols, capabilities, read, watch, record, write or write-ram",
+            "use ELF options with symbols, capabilities, read, watch, sample, record, write or write-ram",
         ));
     }
     if let Command::Probes { json } = cli.command {
@@ -532,6 +533,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         let mut offset = None;
         if hw.elf.is_empty()
             && let Command::Read { id, .. }
+            | Command::Sample(super::sample::Sample { id, .. })
             | Command::Watch { id, .. }
             | Command::Record(super::capture::Record { id, .. }) = &cli.command
             && signal.id == *id
@@ -677,6 +679,11 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             options,
             ..
         } => layout.validate_request(id, path(select), Some(options.options()))?,
+        Command::Sample(args) => {
+            for key in std::iter::once(&args.id).chain(&args.additional) {
+                layout.validate_request(key, &[], Some(args.options.options()))?;
+            }
+        }
         Command::Record(args) => {
             for key in std::iter::once(&args.id).chain(&args.additional) {
                 layout.validate_request(key, path(&args.select), Some(args.options.options()))?;

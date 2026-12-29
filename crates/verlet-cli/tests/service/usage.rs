@@ -80,3 +80,66 @@ fn search_validate_and_read_shapes() {
         }
     }
 }
+
+#[test]
+fn bounded_sampling_preserves_source_times_and_gaps() {
+    let service = Service::started(&[]);
+    let id = service.attach_mock();
+    for flags in [
+        &[][..],
+        &["--count", "0"],
+        &["--duration-ms", "0"],
+        &["--count", "1", "--duration-ms", "1"],
+    ] {
+        let result = service.run(&[&["--mock", "sample", "sim.counter"][..], flags].concat());
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(!result.stderr.is_empty());
+    }
+    let args = [
+        "sample",
+        "sim.counter",
+        "motor.state",
+        "--session",
+        &id,
+        "--rate",
+        "100",
+    ];
+    let rows = super::lines(&service.success(&[&args[..], &["--count", "3"]].concat()));
+    assert_eq!(rows.len(), 6);
+    for name in ["sim.counter", "motor.state"] {
+        let events = rows
+            .iter()
+            .filter(|row| row["capability"] == name)
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|r| r["time_us"].is_string() && r["clock"].is_string())
+        );
+    }
+    let timed = service.success(&[&args[..], &["--duration-ms", "100"]].concat());
+    assert!(!timed.is_empty());
+    let rig = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/mock/rig.toml"
+    );
+    let samples = service.success(&[
+        "--mock-profile",
+        rig,
+        "sample",
+        "chamber.temperature",
+        "pack.cells",
+        "--rate",
+        "100",
+        "--count",
+        "210",
+    ]);
+    let rows = super::lines(&samples);
+    assert_eq!(rows.len(), 420);
+    assert!(rows.iter().any(|r| r["kind"] == "gap"
+        && r["reason"] == "sensor bus busy"
+        && r["count"].is_string()
+        && r["time_us"].is_string()));
+}

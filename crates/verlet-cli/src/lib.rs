@@ -18,6 +18,7 @@ mod operations;
 mod output;
 mod peripherals;
 mod remote;
+mod sample;
 mod serve;
 mod serve_assets;
 mod service;
@@ -333,6 +334,8 @@ enum Command {
     Replay(capture::Replay),
     /// Serve a read-only live view of one session to browsers on this machine
     Serve(serve::Serve),
+    /// Sample independent signals as JSON Lines for a fixed count or duration
+    Sample(sample::Sample),
     /// Stream values until interrupted
     Watch {
         /// Capability ID, as listed by `verlet capabilities`
@@ -897,6 +900,10 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
                 session: Some(_),
                 ..
             }
+            | Command::Sample(sample::Sample {
+                session: Some(_),
+                ..
+            })
             | Command::Watch {
                 session: Some(_),
                 ..
@@ -935,6 +942,9 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         | Command::Read {
             session: Some(id), ..
         }
+        | Command::Sample(sample::Sample {
+            session: Some(id), ..
+        })
         | Command::Watch {
             session: Some(id), ..
         } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
@@ -1000,6 +1010,11 @@ fn run_remote(
             let ids: Vec<_> = std::iter::once(id).chain(additional).collect();
             service::read(session, &ids, *batch, path(select), *json, *array, out)
         }
+        Command::Sample(args) => args.run(
+            session.discovery().map(|(c, _)| &c.id),
+            |id| Ok(session.watch_with(id, &[], args.options.options())?),
+            out,
+        ),
         Command::Watch {
             id,
             select,
@@ -1288,6 +1303,14 @@ fn run_live(
                 *array || !additional.is_empty(),
                 *json,
                 origins,
+            )?;
+        }
+        Command::Sample(args) => {
+            let session = open()?;
+            args.run(
+                session.discovery().map(|(c, _)| &c.id),
+                |id| Ok(session.watch_with(id, &[], args.options.options())?),
+                out,
             )?;
         }
         Command::Watch {

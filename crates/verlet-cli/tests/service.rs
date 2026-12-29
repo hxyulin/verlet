@@ -2126,3 +2126,6 @@ fn doctor_reports_the_previous_daemon_after_a_forced_restart() {
     std::fs::remove_file(path.with_extension("previous")).unwrap();
     std::fs::remove_file(path).unwrap();
 }
+
+#[path = "service/usage.rs"]
+mod usage;

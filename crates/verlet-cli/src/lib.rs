@@ -18,11 +18,14 @@ mod operations;
 mod output;
 mod peripherals;
 mod remote;
+mod sample;
 mod serve;
 mod serve_assets;
 mod service;
+mod summary;
 mod symbols;
 mod terminal;
+mod usage;
 mod window;
 
 use std::{
@@ -153,6 +156,9 @@ enum Command {
     },
     /// Show operations and bindings from a layout, serial device or session
     Capabilities {
+        /// Match text in a capability ID or display path, ignoring case
+        #[arg(long, conflicts_with = "check")]
+        search: Option<String>,
         /// Refresh the live catalog from a session of the shared service
         #[arg(long, conflicts_with = "catalog")]
         session: Option<SessionId>,
@@ -202,7 +208,15 @@ enum Command {
     /// Close a session of the shared service for every client
     Detach {
         /// Session ID from `verlet attach` or `verlet sessions`
-        session: SessionId,
+        #[arg(
+            required_unless_present = "session",
+            conflicts_with = "session",
+            value_name = "SESSION"
+        )]
+        id: Option<SessionId>,
+        /// Session ID as a named option
+        #[arg(long, value_name = "ID")]
+        session: Option<SessionId>,
         /// Print a JSON object
         #[arg(long)]
         json: bool,
@@ -282,6 +296,9 @@ enum Command {
     },
     /// Read one or more values in one session
     Read {
+        /// Always return a JSON array, even for one ID
+        #[arg(long, requires = "json")]
+        array: bool,
         /// Capability ID, as listed by `verlet capabilities`
         id: CapabilityId,
         /// Additional IDs in output order. Reads run sequentially unless --batch is set
@@ -318,6 +335,8 @@ enum Command {
     Replay(capture::Replay),
     /// Serve a read-only live view of one session to browsers on this machine
     Serve(serve::Serve),
+    /// Sample independent signals as JSON Lines for a fixed count or duration
+    Sample(sample::Sample),
     /// Stream values until interrupted
     Watch {
         /// Capability ID, as listed by `verlet capabilities`
@@ -417,6 +436,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    UnknownIds(String),
     Build(String),
     ImageMismatch(String),
     Edit(&'static str, String),
@@ -479,6 +499,7 @@ impl Unusable {
 impl CliError {
     fn code(&self) -> &str {
         match self {
+            Self::UnknownIds(_) => "unknown_capability",
             Self::Edit(code, _) => code,
             Self::Build(_) => "build_failed",
             Self::ImageMismatch(_) => "image_mismatch",
@@ -513,7 +534,8 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edit(_, message)
+            Self::UnknownIds(message)
+            | Self::Edit(_, message)
             | Self::ImageMismatch(message)
             | Self::Build(message)
             | Self::Rtt(message)
@@ -616,7 +638,7 @@ pub fn run_cli() -> ExitCode {
         Err(error) => return finish(Err(error), structured, &mut io::stderr().lock()),
     }
 
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse().map_err(usage::suggest) {
         Ok(cli) => cli,
         Err(error) if structured && error.use_stderr() => {
             // Keep the message, without the usage and help hints that follow a blank line.
@@ -879,6 +901,10 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
                 session: Some(_),
                 ..
             }
+            | Command::Sample(sample::Sample {
+                session: Some(_),
+                ..
+            })
             | Command::Watch {
                 session: Some(_),
                 ..
@@ -917,6 +943,9 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         | Command::Read {
             session: Some(id), ..
         }
+        | Command::Sample(sample::Sample {
+            session: Some(id), ..
+        })
         | Command::Watch {
             session: Some(id), ..
         } => service::open(*id).and_then(|session| run_remote(&cli.command, &session, out)),
@@ -946,7 +975,11 @@ fn service_command(cli: &Cli, out: &mut impl Write) -> Option<Result<(), CliErro
         Command::Diagnostics { session, json } => service::diagnostics(*session, *json, out),
         Command::Doctor { json } => service::doctor(*json, out),
         Command::Sessions { json } => service::sessions(*json, out),
-        Command::Detach { session, json } => service::detach(*session, *json, out),
+        Command::Detach { id, session, json } => service::detach(
+            id.or(*session).expect("clap requires one session"),
+            *json,
+            out,
+        ),
         Command::Serve(args) => args.run(None, out),
         _ => unreachable!("checked above"),
     };
@@ -961,21 +994,28 @@ fn run_remote(
     match command {
         Command::Capabilities {
             map: true, json, ..
-        } => service::map(session, *json, out),
+        } => service::map(command, session, *json, out),
         Command::Capabilities { check, json, .. } => {
-            service::capabilities(session, *check, *json, out)
+            service::capabilities(command, session, *check, *json, out)
         }
         Command::Read {
             id,
             additional,
+            array,
             batch,
             select,
             json,
             ..
         } => {
+            usage::validate(id, additional, session.discovery().map(|(c, _)| &c.id))?;
             let ids: Vec<_> = std::iter::once(id).chain(additional).collect();
-            service::read(session, &ids, *batch, path(select), *json, out)
+            service::read(session, &ids, *batch, path(select), *json, *array, out)
         }
+        Command::Sample(args) => args.run(
+            session.discovery().map(|(c, _)| &c.id),
+            |id| Ok(session.watch_with(id, &[], args.options.options())?),
+            out,
+        ),
         Command::Watch {
             id,
             select,
@@ -1086,6 +1126,7 @@ fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliErr
         let entries = target
             .catalog()
             .capabilities()
+            .filter(|cap| cli.command.matches_search(cap))
             .map(|cap| (cap, &[][..]))
             .collect::<Vec<_>>();
         capabilities(out, &target.descriptor().id, &entries, json)?;
@@ -1226,7 +1267,10 @@ fn run_live(
         }
         Command::Capabilities { json, check, .. } => {
             let session = open()?;
-            let entries = session.discovery().collect::<Vec<_>>();
+            let entries = session
+                .discovery()
+                .filter(|(c, _)| cli.command.matches_search(c))
+                .collect::<Vec<_>>();
             capabilities(out, &session.target().id, &entries, *json)?;
             if *check {
                 let (_, stm32) =
@@ -1237,12 +1281,14 @@ fn run_live(
         Command::Read {
             id,
             additional,
+            array,
             batch,
             json,
             select,
             session: _,
         } => {
             let session = open()?;
+            usage::validate(id, additional, session.discovery().map(|(c, _)| &c.id))?;
             // Finish all reads before writing any output.
             let ids = std::iter::once(id).chain(additional);
             let readings = if *batch {
@@ -1255,9 +1301,17 @@ fn run_live(
                 out,
                 &session.target().id,
                 &readings,
-                !additional.is_empty(),
+                *array || !additional.is_empty(),
                 *json,
                 origins,
+            )?;
+        }
+        Command::Sample(args) => {
+            let session = open()?;
+            args.run(
+                session.discovery().map(|(c, _)| &c.id),
+                |id| Ok(session.watch_with(id, &[], args.options.options())?),
+                out,
             )?;
         }
         Command::Watch {

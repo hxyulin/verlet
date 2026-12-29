@@ -131,6 +131,23 @@ impl Recording {
     }
 
     fn read(source: impl std::io::Read, need: Need) -> Result<Self, Error> {
+        Self::decode(source, need, None)
+    }
+
+    pub(crate) fn summarize(
+        source: impl std::io::Read,
+        stats: &mut Vec<crate::summary::Stats>,
+    ) -> Result<Vec<Stream>, Error> {
+        Ok(Self::decode(source, Need::Streams, Some(stats))?.streams)
+    }
+
+    fn decode(
+        source: impl std::io::Read,
+        need: Need,
+        mut summary: Option<&mut Vec<crate::summary::Stats>>,
+    ) -> Result<Self, Error> {
+        let mut event_count = 0;
+        let mut summary_budget = MAX_BYTES;
         let opts = mcap::sans_io::LinearReaderOptions::default()
             .with_record_length_limit(8 * 1024 * 1024)
             .with_validate_chunk_crcs(true)
@@ -166,8 +183,7 @@ impl Recording {
                 return Err(Error::Invalid("capture exceeds playback budget"));
             }
             if crate::observer::claims(&m) {
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += m.data.len();
                 if bytes > MAX_BYTES {
                     return Err(Error::Limit);
@@ -177,8 +193,7 @@ impl Recording {
             }
             if can::claims(&m) {
                 // Every bus event counts against the shared event limit.
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += buses.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -187,8 +202,7 @@ impl Recording {
             }
             if trace::claims(&m) {
                 // Every trace record counts against the shared event limit.
-                let used =
-                    events.len() + notes + buses.events() + tasks.records() + observer.events;
+                let used = event_count + notes + buses.events() + tasks.records() + observer.events;
                 bytes += tasks.read(&m, elapsed_us, MAX_EVENTS.saturating_sub(used))?;
                 if bytes > MAX_BYTES {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -207,7 +221,7 @@ impl Recording {
                 }
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || events.len() + notes + buses.events() + tasks.records() + observer.events
+                    || event_count + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                 {
                     return Err(Error::Invalid("capture exceeds playback budget"));
@@ -223,7 +237,7 @@ impl Recording {
                     unrecognized += 1;
                     continue;
                 };
-                let position = events.len();
+                let position = event_count;
                 match body {
                     Note::Diagnostic(entry) => {
                         let sequence = entry.sequence;
@@ -276,7 +290,7 @@ impl Recording {
             if !matches!(body, Body::Finish(_)) {
                 bytes += m.data.len();
                 if bytes > MAX_BYTES
-                    || (events.len() + notes + buses.events() + tasks.records() + observer.events
+                    || (event_count + notes + buses.events() + tasks.records() + observer.events
                         >= MAX_EVENTS
                         && !matches!(body, Body::Start(_)))
                 {
@@ -307,7 +321,14 @@ impl Recording {
                 {
                     return Err(Error::Invalid("invalid channel declaration"));
                 }
-                streams.push(wire::stream(*d)?);
+                let stream = wire::stream(*d)?;
+                if let Some(stats) = summary.as_deref_mut() {
+                    stats.push(crate::summary::Stats::new(
+                        &stream.descriptor,
+                        &mut summary_budget,
+                    )?);
+                }
+                streams.push(stream);
                 continue;
             }
             let ch = channels
@@ -335,6 +356,11 @@ impl Recording {
                 .next
                 .checked_add(count)
                 .ok_or(Error::Invalid("sequence overflow"))?;
+            event_count += 1;
+            if let Some(stats) = summary.as_deref_mut() {
+                stats[ch.stream].observe(&stream.descriptor, &observation, &mut summary_budget)?;
+                continue;
+            }
             events.push(Event {
                 stream: ch.stream,
                 elapsed_us,

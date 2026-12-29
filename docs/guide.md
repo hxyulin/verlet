@@ -78,6 +78,7 @@ sessions and opens completed Verlet recordings.
 cargo run --features mock -- --mock record motor.state sim.counter --rate 100 --count 500 -o run.mcap
 cargo run -- replay run.mcap --from-ms 500 --speed 2
 cargo run -- replay run.mcap --instant --jsonl
+cargo run -- replay run.mcap --summary --json
 cargo run -p verlet-desktop -- run.mcap
 ```
 
@@ -575,7 +576,23 @@ its ID, provider (`source`), operation, status and any reason it cannot run.
 Subscribe bindings also report `acquisition`, `clock` and `max_rate_hz`.
 Use [`--map`](#inspect-a-session-map) to include session actions in a JSON object.
 
-A single read returns one object with the chosen binding, a `time_us`
+Search IDs and display paths by case-insensitive substring.
+Catalog rows use `id`. Read results use `capability`.
+A multi-read checks all IDs before the first read.
+An unknown ID sends the list of missing IDs and any close matches to stderr.
+Check the exit code before parsing stdout.
+
+```sh
+# Look up a missing signal before retrying.
+verlet --mock capabilities --search countr --json   # []
+verlet --mock capabilities --search count --json    # includes sim.counter
+verlet --mock read sim.counter --json               # one object
+verlet --mock read sim.counter --json --array       # one row
+verlet --mock read sim.counter sim.speed --json --array  # two rows
+```
+
+Use `--json --array` to iterate over results regardless of how many IDs you pass.
+By default a single read returns one object with the chosen binding, a `time_us`
 timestamp and a value. Multiple IDs return an ordered array of these
 objects. If any read fails, the CLI emits no partial output. Resolve its type with `read.types[read.type]`, even for a scalar. A watch
 writes a schema, a stream description and a clock description, then one
@@ -588,6 +605,20 @@ The `--count` limit includes gaps and excludes the three header records.
 Each gap has a stable [code](failures.md#reads-and-watches) and a
 human-readable `reason`. A missing element in a bounded array produces a gap
 only for clients that selected it. The watch continues at the next deadline.
+
+For several signals, `sample` opens an ordinary subscription for each ID.
+Choose one bound. `--count` counts sample and gap events per stream.
+`--duration-ms` limits host time after subscriptions open.
+
+```sh
+verlet --mock sample sim.counter sim.speed --rate 50 --count 10
+verlet sample motor.state motor.config --session "$session" --rate 10 --duration-ms 500
+```
+
+Each JSON line is a sample or gap with a stream number, `capability`, source
+`clock`, `time_us` and sequence number. A gap includes `count`, `code` and `reason`.
+Values from different signals are not a simultaneous snapshot.
+Compare timestamps only within the same clock domain.
 
 The runtime keeps acquiring while the CLI writes output. If a pipe blocks
 long enough to exhaust the 64-entry history, the next gap reports
@@ -753,6 +784,8 @@ requested and effective rates. Add `--json` for scripts. Without a session,
 `verlet diagnostics` checks the local [driver build](probe-rs.md#probe-diagnostics)
 without opening USB.
 
+Use `verlet detach --session "$session"` or `verlet detach "$session"`.
+Check that it succeeded before opening the probe elsewhere.
 The service holds the probe until `verlet detach`. A direct command on the
 same probe reports `probe_busy` meanwhile. Detach refuses with `busy` while
 a client changes board state. Otherwise it finishes active recordings and

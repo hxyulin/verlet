@@ -192,6 +192,39 @@ During desktop replay, **Core** shows the captures under the charts. The panel
 follows the playhead. Select a capture to move the charts to the time when the
 recorder received it.
 
+## Summarize signal streams
+
+Wait for the writer to finish the MCAP footer.
+Check your job with `verlet recordings --session "$session" --status "$job" --json`.
+To finish your own job early, run `verlet recordings --session "$session" --stop "$job"`.
+Only [recover a copy](#recover-an-interrupted-recording) after an interrupted writer exits.
+
+```sh
+verlet replay motor.mcap --summary
+verlet replay motor.mcap --summary --json
+```
+
+The JSON object lists `streams` in declaration order.
+Each stream reports its first and last sample times on its source clock.
+Values from different signals are not a simultaneous snapshot.
+The measured rate is `(samples - 1) / seconds between first and last samples`.
+It includes time lost to gaps. A zero or absent span gives a null rate.
+`missing` counts lost samples. Each gap code lists both gap events and lost samples.
+Times in microseconds, missing counts and 64-bit unsigned extrema use decimal strings.
+Check `failure` for a terminal error whose loss cannot be counted.
+
+`fields` uses `value` for a scalar, dotted names for record members and
+indices such as `[0]` for array elements. Variable arrays include observed indices.
+Each numeric field reports its unit, minimum, maximum, mean and population
+standard deviation. NaN and infinities count toward `non_finite` and the stream
+sample count. Only finite values enter the statistics.
+Statistics are null when no finite value exists.
+Means and standard deviations use double precision.
+
+For a short live sample without a file, use
+`verlet --mock sample sim.counter sim.speed --rate 50 --count 10`.
+See [script examples](guide.md#use-the-cli-from-a-script) for missing IDs and read result shapes.
+
 ## Playback
 
 ```sh

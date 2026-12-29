@@ -298,6 +298,12 @@ impl Trace {
 #[derive(Debug, clap::Args)]
 pub(super) struct Replay {
     file: PathBuf,
+    /// Summarize all signal streams without replay delays
+    #[arg(long, conflicts_with_all=["tasks","diagnostics","from_ms","speed","instant","count","jsonl"])]
+    summary: bool,
+    /// Print the summary as JSON
+    #[arg(long, requires = "summary")]
+    json: bool,
     /// Choose task events in a recording that also holds signal watches
     #[arg(long)]
     tasks: bool,
@@ -430,10 +436,15 @@ impl Replay {
         if !(0.01..=100.).contains(&self.speed) {
             return Err(CliError::Arguments("speed must be between 0.01 and 100"));
         }
+        let mut file = std::io::BufReader::new(std::fs::File::open(&self.file)?);
+        if self.summary {
+            return super::summary::print(file, self.json, out);
+        }
+        verlet_recording::summary::check_finalized(&mut file)?;
         let recording = if self.tasks {
-            Recording::open_trace(&self.file)?
+            Recording::trace_from_reader(file)?
         } else {
-            Recording::any_from_reader(std::io::BufReader::new(std::fs::File::open(&self.file)?))?
+            Recording::any_from_reader(file)?
         };
         let from = self.from_ms.saturating_mul(1000);
         if from > recording.duration_us() {

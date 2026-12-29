@@ -32,6 +32,20 @@ pub(super) fn suggest(error: clap::Error) -> clap::Error {
 use super::{Capability, CapabilityId, CliError, Command};
 
 impl Command {
+    /// Whether a long capability listing keeps every entry. A search already
+    /// narrows it, and `--check` refers to its rows.
+    pub(super) fn lists_all(&self) -> bool {
+        !matches!(
+            self,
+            Self::Capabilities {
+                search: None,
+                all: false,
+                check: false,
+                ..
+            }
+        )
+    }
+
     pub(super) fn matches_search(&self, cap: &Capability) -> bool {
         let Self::Capabilities {
             search: Some(text), ..

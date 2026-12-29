@@ -374,7 +374,7 @@ fn sdk_capabilities(
         .iter()
         .map(|(cap, bindings)| (*cap, bindings.as_slice()))
         .collect::<Vec<_>>();
-    capabilities(out, &target, &entries, json)?;
+    capabilities(out, &target, &entries, cli.command.lists_all(), json)?;
     if !json {
         for problem in index.variant_problems() {
             writeln!(out, "Warning: {problem}")?;
@@ -656,7 +656,8 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
                 .filter(|(cap, _)| cli.command.matches_search(cap))
                 .map(|(cap, bindings)| (cap, if *catalog { &[][..] } else { bindings }))
                 .collect::<Vec<_>>();
-            capabilities(out, &layout.target().id, &entries, *json)?;
+            let full = cli.command.lists_all();
+            capabilities(out, &layout.target().id, &entries, full, *json)?;
             if *check {
                 super::check(&entries, &Default::default())?;
             }

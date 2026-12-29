@@ -196,7 +196,8 @@ pub(super) fn capabilities(
         .discovery()
         .filter(|(c, _)| command.matches_search(c))
         .collect();
-    super::capabilities(out, &session.target().id, &entries, json)?;
+    let full = command.lists_all();
+    super::capabilities(out, &session.target().id, &entries, full, json)?;
     if check {
         let (_, stm32) =
             super::peripherals::describe(session.stm32().cloned().unwrap_or_default())?;
@@ -225,7 +226,7 @@ pub(super) fn map(
         writeln!(out, "{map}")?;
         return Ok(());
     }
-    output::write_map(out, target, &entries, &actions)?;
+    output::write_map(out, target, &entries, command.lists_all(), &actions)?;
     // An older service omits the facts that tell a disabled RTT route
     // from an unreported one. Say so instead of leaving a silent gap.
     if status.observations.is_none()

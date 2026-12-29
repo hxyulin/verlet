@@ -42,6 +42,15 @@ fn verlet(endpoint: &str, args: &[&str]) -> Command {
     command
 }
 
+/// Starts one process at a time. On macOS a process that starts while another
+/// thread creates a pipe can inherit it. A helper then never sees its stdin
+/// close.
+fn spawn(command: &mut Command) -> Child {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    command.spawn().unwrap()
+}
+
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done() {
@@ -80,10 +89,7 @@ struct Host {
 
 impl Host {
     fn new(endpoint: &str) -> Self {
-        let mut child = verlet(endpoint, &["host", "--stdio"])
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(verlet(endpoint, &["host", "--stdio"]).stderr(Stdio::inherit()));
         let mut stdout = child.stdout.take().unwrap();
         let routes = Routes::default();
         let read = Arc::clone(&routes);
@@ -316,7 +322,7 @@ fn a_view_that_stops_reading_delays_no_other() {
 #[test]
 fn a_lost_service_ends_the_views_and_the_next_one_starts_another() {
     let endpoint = endpoint();
-    let mut service = verlet(&endpoint, &["daemon"]).spawn().unwrap();
+    let mut service = spawn(&mut verlet(&endpoint, &["daemon"]));
     eventually("the service listens", || {
         matches!(
             verlet_daemon::connect(&Endpoint::named(&*endpoint)),
@@ -352,14 +358,14 @@ fn a_broken_frame_ends_the_helper_with_an_error() {
         vec![5, 0, 0],
     ];
     for bytes in cases {
-        let mut child = verlet(&endpoint(), &["host", "--stdio"]).spawn().unwrap();
+        let mut child = spawn(&mut verlet(&endpoint(), &["host", "--stdio"]));
         child.stdin.take().unwrap().write_all(&bytes).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(!output.status.success(), "{bytes:?}");
         assert!(!output.stderr.is_empty(), "{bytes:?}");
     }
     // Frames for a view that has ended are not an error.
-    let mut child = verlet(&endpoint(), &["host", "--stdio"]).spawn().unwrap();
+    let mut child = spawn(&mut verlet(&endpoint(), &["host", "--stdio"]));
     let late = [frame(7, MESSAGE, b"late"), frame(7, CLOSE, &[])].concat();
     child.stdin.take().unwrap().write_all(&late).unwrap();
     assert!(child.wait_with_output().unwrap().status.success());

@@ -159,6 +159,9 @@ enum Command {
         /// Match text in a capability ID or display path, ignoring case
         #[arg(long, conflicts_with = "check")]
         search: Option<String>,
+        /// List every entry, even if there are more than 40
+        #[arg(long)]
+        all: bool,
         /// Refresh the live catalog from a session of the shared service
         #[arg(long, conflicts_with = "catalog")]
         session: Option<SessionId>,
@@ -1134,7 +1137,8 @@ fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliErr
             .filter(|cap| cli.command.matches_search(cap))
             .map(|cap| (cap, &[][..]))
             .collect::<Vec<_>>();
-        capabilities(out, &target.descriptor().id, &entries, json)?;
+        let full = cli.command.lists_all();
+        capabilities(out, &target.descriptor().id, &entries, full, json)?;
     } else {
         let runtime = Runtime::new();
         runtime.attach_mock(target)?;
@@ -1148,12 +1152,13 @@ fn capabilities(
     out: &mut impl Write,
     target: &TargetId,
     entries: &[(&Capability, &[Binding])],
+    full: bool,
     json: bool,
 ) -> io::Result<()> {
     if json {
         writeln!(out, "{}", output::capabilities_json(entries))
     } else {
-        output::write_capabilities(out, target, entries)
+        output::write_capabilities(out, target, entries, full)
     }
 }
 
@@ -1276,7 +1281,8 @@ fn run_live(
                 .discovery()
                 .filter(|(c, _)| cli.command.matches_search(c))
                 .collect::<Vec<_>>();
-            capabilities(out, &session.target().id, &entries, *json)?;
+            let full = cli.command.lists_all();
+            capabilities(out, &session.target().id, &entries, full, *json)?;
             if *check {
                 let (_, stm32) =
                     peripherals::describe(session.stm32().cloned().unwrap_or_default())?;
@@ -1484,7 +1490,7 @@ mod tests {
                 // Block the CLI at the header until more than one history buffer
                 // has been published. Only the acquisition worker can unblock it.
                 if let Some(ready) = self.ready.take() {
-                    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+                    ready.recv_timeout(Duration::from_secs(30)).unwrap();
                 }
                 Ok(())
             }

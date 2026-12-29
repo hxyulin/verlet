@@ -309,7 +309,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB D review
+// RXUI03-STUB D page_review
 impl crate::Desk {
     pub(crate) fn page_review(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Review · unavailable during migration");

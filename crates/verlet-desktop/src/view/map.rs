@@ -39,7 +39,7 @@ fn map_text_keeps_contrast_in_each_appearance() {
     }
 }
 
-// RXUI03-STUB E map
+// RXUI03-STUB E page_map
 impl crate::Desk {
     pub(crate) fn page_map(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Map · unavailable during migration");

@@ -57,9 +57,15 @@ impl Commands {
         let mut panels = Panel::EACH.map(Show).to_vec();
         panels.push(Reset);
         MenuBar::new()
-            .menu(menu("File", &[Home, Open, Connect, Save, Close, Settings]))
-            .menu(menu("Edit", &[Find]))
+            .app_item(MenuItem::command(self.get(Settings)))
+            .menu(menu("File", &[Home, Open, Connect, Save, Close]))
+            .menu(
+                Menu::edit()
+                    .separator()
+                    .item(MenuItem::command(self.get(Find))),
+            )
             .menu(menu("View", &panels))
+            .menu(Menu::window())
             .menu(menu("Help", &[Guide, Docs, Updates]))
     }
 }

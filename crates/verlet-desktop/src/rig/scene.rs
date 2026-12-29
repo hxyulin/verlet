@@ -462,4 +462,4 @@ mod tests {
         assert_eq!(paint_order(&solids, behind), [1, 0]);
     }
 }
-// RXUI03-STUB A Scene
+// RXUI03-STUB A Scene::paint

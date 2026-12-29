@@ -126,7 +126,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB B table
+// RXUI03-STUB B page_table
 impl crate::Desk {
     pub(crate) fn page_table(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Table · unavailable during migration");

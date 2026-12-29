@@ -189,7 +189,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB E captures
+// RXUI03-STUB E page_captures
 impl crate::Desk {
     pub(crate) fn page_captures(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Captures · unavailable during migration");

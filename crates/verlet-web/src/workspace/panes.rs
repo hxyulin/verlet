@@ -63,7 +63,7 @@ fn tree(tracks: &Tracks, query: &str) -> TreeState<TreeNode, String> {
     state.replace_open(branches);
     state
 }
-// RXUI03-STUB E Browser
+// RXUI03-STUB E Browser::view
 pub(super) struct Browser {
     search: String,
     tree: TreeState<TreeNode, String>,

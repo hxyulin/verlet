@@ -178,7 +178,7 @@ fn native_command_line_dialog() {
     assert!(ui.click("cancel-workspace").unwrap());
 }
 
-// RXUI03-STUB C tools
+// RXUI03-STUB C page_tools
 impl crate::Desk {
     pub(crate) fn page_tools(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Tools · unavailable during migration");

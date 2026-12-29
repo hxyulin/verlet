@@ -146,7 +146,7 @@ impl<'a> Board<'a> {
     }
 }
 
-// RXUI03-STUB A measure
+// RXUI03-STUB A page_measure
 impl crate::Desk {
     pub(crate) fn page_measure(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Measure · unavailable during migration");

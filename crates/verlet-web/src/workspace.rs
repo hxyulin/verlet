@@ -449,7 +449,7 @@ fn diagnostic(replay: &Replay) -> Option<String> {
         })
 }
 
-// RXUI03-STUB E Workspace
+// RXUI03-STUB E Workspace::build
 impl rxui::View for Workspace {
     fn build(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.part(|w, ui| {

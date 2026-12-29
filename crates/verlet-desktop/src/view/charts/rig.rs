@@ -178,7 +178,7 @@ impl Desk {
 #[cfg(test)]
 mod tests;
 
-// RXUI03-STUB A rig
+// RXUI03-STUB A page_rig
 impl crate::Desk {
     pub(crate) fn page_rig(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Rig · unavailable during migration");

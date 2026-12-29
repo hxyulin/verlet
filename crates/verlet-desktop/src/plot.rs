@@ -23,4 +23,4 @@ impl PartialEq for Ribbon {
     }
 }
 
-// RXUI03-STUB A Ribbon
+// RXUI03-STUB A Ribbon::paint

@@ -269,7 +269,7 @@ fn unit(t: &Trace) -> String {
         .map_or_else(|| "?".into(), ToString::to_string)
 }
 
-// RXUI03-STUB A charts
+// RXUI03-STUB A Board::view
 
 struct ChartCursor {
     hover: Option<f64>,

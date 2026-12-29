@@ -318,7 +318,7 @@ impl Editor {
     }
 }
 
-// RXUI03-STUB A formula
+// RXUI03-STUB A page_formula
 impl crate::Desk {
     pub(crate) fn page_formula(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Formula · unavailable during migration");

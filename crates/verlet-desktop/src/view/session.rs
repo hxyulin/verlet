@@ -128,7 +128,7 @@ impl Desk {
                     });
             });
         }
-        line(ui).fill_width().show(|ui| {
+        line(ui).key("session-tabs").fill_width().show(|ui| {
             let tab_name = |tab: &'_ Tab| -> String {
                 let work = &tab.work;
                 let target = work.session.target().id.as_str();
@@ -154,14 +154,16 @@ impl Desk {
                     ui.label(tab.state().title());
                 }
             }
-            for b in &self.dashboard.benches {
+            for (i, b) in self.dashboard.benches.iter().enumerate() {
                 let id = b.view_id;
                 ui.button(format!("{} · Offline", b.loaded.file.name))
+                    .key(format!("bench-{i}"))
                     .on_click(move |d, cx| d.switch_view(id, cx));
             }
-            for p in &self.media.files {
+            for (i, p) in self.media.files.iter().enumerate() {
                 let id = p.charts.document.view_id;
                 ui.button(p.charts.document.name().unwrap_or(&p.name).to_owned())
+                    .key(format!("file-{i}"))
                     .on_click(move |d, cx| d.switch_view(id, cx));
             }
         });

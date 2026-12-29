@@ -122,7 +122,7 @@ fn period(us: f64) -> String {
     }
 }
 
-// RXUI03-STUB A analysis
+// RXUI03-STUB A page_analysis
 impl crate::Desk {
     pub(crate) fn page_analysis(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Analysis · unavailable during migration");

@@ -57,9 +57,16 @@ fn rows_group_by_the_segments_before_their_name() {
     );
 }
 
-// RXUI03-STUB D parameters
+// RXUI03-STUB D page_parameters
 impl crate::Desk {
     pub(crate) fn page_parameters(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Tuning · unavailable during migration");
+    }
+}
+
+// RXUI03-STUB D experiment_dialog
+impl crate::Desk {
+    pub(crate) fn experiment_dialog(&self, ui: &mut rxui::Ui<'_, Self>) {
+        ui.label("Experiment · unavailable during migration");
     }
 }

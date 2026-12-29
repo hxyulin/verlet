@@ -151,7 +151,7 @@ impl Desk {
     }
 }
 
-// RXUI03-STUB B picker
+// RXUI03-STUB B page_picker
 impl crate::Desk {
     pub(crate) fn page_picker(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Picker · unavailable during migration");

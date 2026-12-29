@@ -233,7 +233,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB B can
+// RXUI03-STUB B page_can
 impl crate::Desk {
     pub(crate) fn page_can(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Can · unavailable during migration");

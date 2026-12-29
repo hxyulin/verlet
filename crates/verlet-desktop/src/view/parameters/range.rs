@@ -65,7 +65,7 @@ fn a_step_follows_the_size_of_the_active_value_and_stops_at_the_limits() {
     assert_eq!(step("fast", "1", None, false, 1.), None);
 }
 
-// RXUI03-STUB D range
+// RXUI03-STUB D page_range
 impl crate::Desk {
     pub(crate) fn page_range(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Range · unavailable during migration");

@@ -132,7 +132,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB B browser
+// RXUI03-STUB B page_browser
 impl crate::Desk {
     pub(crate) fn page_browser(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Browser · unavailable during migration");

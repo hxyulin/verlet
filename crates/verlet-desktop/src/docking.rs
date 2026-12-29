@@ -190,6 +190,9 @@ fn beside_browser(tree: &mut DockNode) {
 }
 pub struct Panels {
     id: usize,
+    // Keep an unreadable extension until an explicit reset. Autosave must not
+    // replace a newer or damaged document with the default arrangement.
+    unrecognized: Option<toml::Value>,
     mode: Mode,
     defaults: Defaults,
     /// The layout once the user has moved or resized a panel. It never
@@ -213,6 +216,7 @@ impl Panels {
     pub fn new(mode: Mode) -> Self {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            unrecognized: None,
             mode,
             defaults: Defaults::new(mode),
             arranged: None,
@@ -422,7 +426,14 @@ impl Panels {
         self.id
     }
     pub fn apply(&mut self, id: usize, layout: &DockLayout) {
-        if id != self.id || !layout.windows.is_empty() || layout.closed != self.layout().closed {
+        if id != self.id
+            || !layout.windows.is_empty()
+            || layout.closed.len() != self.hidden.len()
+            || self
+                .hidden
+                .iter()
+                .any(|p| !layout.closed.iter().any(|name| name == p.key()))
+        {
             return;
         }
         let mut expected = self.tree().panels();
@@ -444,17 +455,27 @@ impl Panels {
         }
     }
     pub fn load(mode: Mode, extensions: &toml::Table) -> Self {
-        let Some(saved) = extensions
-            .get(mode.extension())
-            .cloned()
-            .and_then(|value| value.try_into::<Saved>().ok())
-        else {
+        let Some(value) = extensions.get(mode.extension()) else {
             return Self::new(mode);
         };
-        saved.restore(mode).unwrap_or_else(|| Self::new(mode))
+        if let Some(panels) = value
+            .clone()
+            .try_into::<Saved>()
+            .ok()
+            .and_then(|saved| saved.restore(mode))
+        {
+            return panels;
+        }
+        let mut panels = Self::new(mode);
+        panels.unrecognized = Some(value.clone());
+        panels
     }
 
     pub fn save(&self, extensions: &mut toml::Table) -> Result<(), String> {
+        if let Some(value) = &self.unrecognized {
+            extensions.insert(self.mode.extension().into(), value.clone());
+            return Ok(());
+        }
         let saved = self.snapshot();
         if self.arranged.is_none() && saved == self.pristine().snapshot() {
             extensions.remove(self.mode.extension());
@@ -982,7 +1003,14 @@ mod tests {
             let changed = text.replace(before, after);
             assert_ne!(changed, text);
             let data = toml::from_str(&changed).unwrap();
-            assert_eq!(Panels::load(Mode::Live, &data).snapshot(), default);
+            let mut restored = Panels::load(Mode::Live, &data);
+            assert_eq!(restored.snapshot(), default);
+            let mut written = toml::Table::new();
+            restored.save(&mut written).unwrap();
+            assert_eq!(written, data);
+            restored.reset();
+            restored.save(&mut written).unwrap();
+            assert!(written.is_empty());
         }
         let mut missing = Panels::default();
         missing.remove(Panel::Watches);

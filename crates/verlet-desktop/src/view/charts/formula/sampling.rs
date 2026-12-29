@@ -210,7 +210,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB A sampling
+// RXUI03-STUB A page_sampling
 impl crate::Desk {
     pub(crate) fn page_sampling(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Formula/Sampling · unavailable during migration");

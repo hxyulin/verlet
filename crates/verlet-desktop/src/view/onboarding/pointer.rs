@@ -170,7 +170,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB E pointer
+// RXUI03-STUB E Pointer::build
 impl rxui::View for Pointer {
     fn build(&self, _: &mut rxui::Ui<'_, Self>) {}
 }

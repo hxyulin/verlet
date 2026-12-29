@@ -137,7 +137,7 @@ mod tests {
     }
 }
 
-// RXUI03-STUB A trigger
+// RXUI03-STUB A page_trigger
 impl crate::Desk {
     pub(crate) fn page_trigger(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("Trigger · unavailable during migration");

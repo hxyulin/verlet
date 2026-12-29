@@ -195,6 +195,9 @@ impl Desk {
             self.page_bench(ui);
             return;
         }
+        if self.media.selected.is_some() {
+            ui.part(Desk::page_playback);
+        }
         let Some(board) = self.board() else { return };
         let panels = &board.charts().document.dock;
         panels.fit(ui.window_size()[0]);
@@ -264,6 +267,12 @@ impl Desk {
             Some(Dialog::Analysis)
         } else if self.experiment.show {
             Some(Dialog::Experiment)
+        } else if self
+            .tabs
+            .get(self.current)
+            .is_some_and(|t| t.parameters.sets.modal())
+        {
+            Some(Dialog::LiveSets)
         } else if self.offline_sets.show {
             Some(Dialog::Sets)
         } else if self.dashboard.open {
@@ -282,6 +291,12 @@ impl Desk {
             Some(Dialog::Formula) => self.formula = None,
             Some(Dialog::Analysis) => self.analysis = None,
             Some(Dialog::Experiment) => self.experiment.show = false,
+            Some(Dialog::LiveSets) => {
+                let sets = &mut self.active().parameters.sets;
+                if !sets.busy() && sets.progress.is_none() {
+                    sets.leave_review();
+                }
+            }
             Some(Dialog::Sets) => self.offline_sets.show = false,
             Some(Dialog::Workspace) => self.close_dashboard(),
             Some(Dialog::Welcome) => self.close_intro(cx),
@@ -290,6 +305,7 @@ impl Desk {
         cx.notify();
     }
     fn dialogs(&self, ui: &mut Ui<'_, Self>) {
+        self.sync_parameter_access();
         let Some(kind) = self.dialog_kind() else {
             return;
         };
@@ -317,8 +333,8 @@ impl Desk {
                     Dialog::Setup => d.page_hardware(ui),
                     Dialog::Formula => d.page_formula(ui),
                     Dialog::Analysis => d.page_analysis(ui),
-                    Dialog::Experiment => d.page_experiment(ui),
-                    Dialog::Sets => d.page_sets(ui),
+                    Dialog::Experiment => d.experiment_dialog(ui),
+                    Dialog::LiveSets | Dialog::Sets => d.page_sets(ui),
                     Dialog::Workspace => d.page_workspace(ui),
                     Dialog::Welcome => d.page_onboarding(ui),
                 }
@@ -340,11 +356,14 @@ enum Dialog {
     Analysis,
     Experiment,
     Sets,
+    LiveSets,
     Workspace,
     Welcome,
 }
 impl View for Desk {
     fn build(&self, ui: &mut Ui<'_, Self>) {
+        #[cfg(all(windows, feature = "native"))]
+        ui.add(rxui::controls::menu_bar());
         let mut root = ui
             .column()
             .fill()

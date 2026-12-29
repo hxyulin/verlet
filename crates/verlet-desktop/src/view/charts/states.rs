@@ -182,7 +182,7 @@ fn labels(timeline: &Timeline, window: Window, descriptor: &Descriptor) -> Vec<(
         .collect()
 }
 
-// RXUI03-STUB A states
+// RXUI03-STUB A page_states
 impl crate::Desk {
     pub(crate) fn page_states(&self, ui: &mut rxui::Ui<'_, Self>) {
         ui.label("States · unavailable during migration");

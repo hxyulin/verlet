@@ -3,13 +3,9 @@ use crate::{
     Side, Snapshot,
     history::{Event, Events, History, Sample, Scalar},
 };
-use rxui::{
-    CustomElement, CustomPrepare, ElementInfo, UiError,
-    drawing::{LineCap, LineDraw, PaintSession, Rect, ShapeDraw},
-};
+pub use rxui::Color;
+use rxui::{Canvas, Entity, Stroke, Ui, Value, View, theme};
 use std::sync::Arc;
-
-pub type Color = [f32; 4];
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Window {
@@ -186,7 +182,7 @@ struct Paths {
     warning: Color,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Guides {
     pub at: [u64; 2],
     pub active: usize,
@@ -195,14 +191,14 @@ pub struct Guides {
     pub levels: Vec<(f32, Color)>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Crossings {
     pub level: f64,
     pub offsets: Arc<[f64]>,
     pub color: Color,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Plot {
     pub crossings: Option<Crossings>,
     paths: Paths,
@@ -229,9 +225,15 @@ pub fn visible(data: &History, window: Window) -> Events<'_> {
 
 /// Use the same time span for all watch rows, ending at each reader's
 /// latest event. These values keep advancing when the chart is frozen.
-pub fn trend(snapshot: &Snapshot, span: u64, ink: Color, warning: Color) -> rxui::Element {
+pub fn trend<'a, 'u, V: 'static>(
+    ui: &'a mut Ui<'u, V>,
+    snapshot: &Snapshot,
+    span: u64,
+    ink: Color,
+    warning: Color,
+) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Area> {
     let Some(last) = snapshot.events.last() else {
-        return rxui::row();
+        return ui.canvas(|_, _| {}).height(18.);
     };
     let window = Window::new(last.time_us(), span.max(1), 0);
     let series = Series {
@@ -244,10 +246,10 @@ pub fn trend(snapshot: &Snapshot, span: u64, ink: Color, warning: Color) -> rxui
         ),
     };
     let plot = Plot::new(vec![series], window, None, warning, None);
-    rxui::custom(plot)
+    ui.canvas(move |_, c| plot.traces(c))
         .height(18.)
         .clip()
-        .accessibility_hidden(true)
+        .pointer_events(false)
 }
 
 impl Plot {
@@ -301,153 +303,194 @@ impl Plot {
     }
 }
 
-#[derive(Default)]
-pub struct Geometry {
-    prepared: Option<(Paths, [f32; 5])>,
-    lines: Vec<LineDraw>,
-    run: Vec<Point>,
+/// Stable across rebuilds of the surrounding toolbar. Only the last layer
+/// depends on the pointer. Values compare the immutable history snapshots.
+struct Layers {
+    data: Value<Plot>,
+    cursor: Value<Option<f64>>,
+    guides: Value<Option<Guides>>,
+    crossings: Value<Option<Crossings>>,
 }
-
-impl CustomElement for Plot {
-    type State = Geometry;
-
-    fn measure_eq(&self, _: &Self) -> bool {
-        true
+impl View for Layers {
+    fn build(&self, ui: &mut Ui<'_, Self>) {
+        ui.canvas_layers()
+            .fill()
+            .layer(|s, c| {
+                s.guides.with(|g| {
+                    if let Some(g) = g {
+                        s.data.with(|p| {
+                            let window = p.paths.window;
+                            let [w, h] = c.size();
+                            let [a, b] =
+                                g.at.map(|t| window.x(t.clamp(window.start, window.at(1.))) * w);
+                            let alpha = if c.theme().is_dark() { 0.035 } else { 0.085 };
+                            if a != b {
+                                c.fill_rect(
+                                    [a.min(b), 0., (a - b).abs(), h],
+                                    0.,
+                                    theme::TEXT.with_alpha(alpha),
+                                );
+                            }
+                        })
+                    }
+                })
+            })
+            .layer(|s, c| s.data.with(|p| p.grid(c)))
+            .layer(|s, c| s.data.with(|p| p.traces(c)))
+            .layer(|s, c| {
+                s.data.with(|p| {
+                    s.guides.with(|g| {
+                        s.crossings
+                            .with(|m| p.overlay(c, g.as_ref(), m.as_ref(), s.cursor.get()))
+                    })
+                })
+            });
     }
-
-    fn prepare(
-        &self,
-        state: &mut Geometry,
-        element: &ElementInfo<'_>,
-        cx: &mut CustomPrepare<'_>,
-    ) -> Result<(), UiError> {
-        let b = element.content_bounds;
-        let bounds = [b.x, b.y, b.width, b.height, cx.raster_scale];
-        if let Some((paths, previous)) = &state.prepared
-            && *previous == bounds
-            && paths == &self.paths
-        {
-            return Ok(());
-        }
-        state.prepared = Some((self.paths.clone(), bounds));
-        let lines = &mut state.lines;
-        lines.clear();
-        let width = if let Some(grid) = self.paths.grid {
-            for i in 0..=4 {
-                let x = b.x + i as f32 * b.width / 4.;
-                let y = b.y + i as f32 * b.height / 4.;
-                lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], grid));
-                lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], grid));
-            }
+}
+fn grid(c: &mut Canvas<'_>, ink: Color) {
+    let [w, h] = c.size();
+    for i in 0..=4 {
+        let f = i as f32 / 4.;
+        c.line([w * f, 0.], [w * f, h], Stroke::new(1., ink));
+        c.line([0., h * f], [w, h * f], Stroke::new(1., ink));
+    }
+}
+impl Plot {
+    pub fn show<'a, 'u, V: 'static>(
+        mut self,
+        ui: &'a mut Ui<'u, V>,
+        key: impl std::hash::Hash,
+    ) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Group> {
+        let cursor = self.cursor.take();
+        let guides = self.guides.take();
+        let crossings = self.crossings.take();
+        let layers = ui.keep(key, || {
+            Entity::new(Layers {
+                data: Value::new(self.clone()),
+                cursor: Value::new(None),
+                guides: Value::new(None),
+                crossings: Value::new(None),
+            })
+        });
+        layers.read(|s| {
+            s.data.set(self);
+            s.cursor.set(cursor);
+            s.guides.set(guides);
+            s.crossings.set(crossings);
+        });
+        ui.view(&layers).fill().clip()
+    }
+    fn grid(&self, c: &mut Canvas<'_>) {
+        if let Some(ink) = self.paths.grid {
+            grid(c, ink);
             if self.left.base == 0 && self.left.low < 0. && self.left.high > 0. {
-                let y = b.y + b.height * (self.left.high / (self.left.high - self.left.low)) as f32;
-                let mut zero = element.color;
-                zero[3] = if zero[0] > 0.5 { 0.06 } else { 0.20 };
-                lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], zero));
+                let [w, h] = c.size();
+                let y = h * (self.left.high / (self.left.high - self.left.low)) as f32;
+                let alpha = if c.theme().is_dark() { 0.06 } else { 0.20 };
+                c.line(
+                    [0., y],
+                    [w, y],
+                    Stroke::new(1., theme::TEXT.with_alpha(alpha)),
+                );
             }
-            1.8
-        } else {
-            1.2
-        };
+        }
+    }
+    fn traces(&self, c: &mut Canvas<'_>) {
+        let [w, h] = c.size();
+        let pixels = w * c.scale_factor();
+        let width = if self.paths.grid.is_some() { 1.8 } else { 1.2 };
         let window = self.paths.window;
+        let mut run = Vec::new();
+        let mut points = Vec::new();
         for (index, series) in self.paths.series.iter().enumerate() {
             let dashed = index < self.paths.dashed;
-            let axis = match series.side {
-                Side::Left => self.left,
-                Side::Right => self.right,
+            let axis = if series.side == Side::Left {
+                self.left
+            } else {
+                self.right
             };
-            let draw_run = |run: &mut Vec<Point>, lines: &mut Vec<LineDraw>| {
-                let mut prev = None;
+            let stroke = Stroke::new(width, series.ink).preserve_points();
+            let mut draw_run = |run: &mut Vec<Point>, c: &mut Canvas<'_>| {
+                points.clear();
                 let mut phase = 0.;
-                reduce(run, b.width * cx.raster_scale, |p| {
-                    let end = [b.x + p.x * b.width, b.y + p.y * b.height];
+                let mut prev = None;
+                reduce(run, pixels, |p| {
+                    let end = [p.x * w, p.y * h];
                     let mut start = prev.unwrap_or(end);
                     if series.step {
                         let corner = [end[0], start[1]];
-                        lines.push(LineDraw::new(start, corner, series.ink).width(width));
+                        if dashed {
+                            c.line(start, corner, stroke.flat());
+                        } else {
+                            points.push(corner);
+                        }
                         start = corner;
                     }
                     if dashed {
-                        dash(start, end, &mut phase, |from, to| {
-                            lines.push(LineDraw::new(from, to, series.ink).width(width));
-                        });
+                        dash(start, end, &mut phase, |a, b| c.line(a, b, stroke.flat()));
                     } else {
-                        lines.push(
-                            LineDraw::new(start, end, series.ink)
-                                .width(width)
-                                .cap(LineCap::Round),
-                        );
+                        points.push(end);
                     }
                     prev = Some(end);
                 });
+                if !dashed {
+                    if run.len() == 1 {
+                        c.fill_circle(points[0], width / 2., series.ink);
+                    } else if !points.is_empty() {
+                        c.polyline(&points, stroke);
+                    }
+                }
                 run.clear();
             };
             let events = visible(&series.data, window);
-            for (index, event) in events.iter().enumerate() {
-                if events.break_before(index) {
-                    draw_run(&mut state.run, lines);
+            for (i, event) in events.iter().enumerate() {
+                if events.break_before(i) {
+                    draw_run(&mut run, c);
                 }
                 let x = window.x(event.time());
                 if let Some(v) = event.sample().and_then(|s| s.value.number(axis.base)) {
-                    state.run.push(Point {
+                    run.push(Point {
                         x,
                         y: ((axis.high - v) / (axis.high - axis.low)) as f32,
                     });
                 } else {
-                    draw_run(&mut state.run, lines);
-                    if matches!(event, Event::WarmingUp { .. }) {
-                        continue;
+                    draw_run(&mut run, c);
+                    if !matches!(event, Event::WarmingUp { .. }) {
+                        c.line(
+                            [x * w, 0.],
+                            [x * w, h],
+                            Stroke::new(2., self.paths.warning).flat(),
+                        );
                     }
-                    let x = b.x + x * b.width;
-                    lines.push(
-                        LineDraw::new([x, b.y], [x, b.y + b.height], self.paths.warning).width(2.),
-                    );
                 }
             }
-            draw_run(&mut state.run, lines);
+            draw_run(&mut run, c);
         }
-        Ok(())
     }
-
-    fn paint(
+    fn overlay(
         &self,
-        state: &Geometry,
-        element: &ElementInfo<'_>,
-        paint: &mut PaintSession<'_, '_>,
-    ) -> Result<(), UiError> {
-        let b = element.content_bounds;
+        c: &mut Canvas<'_>,
+        guides: Option<&Guides>,
+        crossings: Option<&Crossings>,
+        cursor: Option<f64>,
+    ) {
+        let [w, h] = c.size();
         let window = self.paths.window;
-        let x_at = |t| b.x + window.x(t) * b.width;
+        let x_at = |t| window.x(t) * w;
         let contains = |t| window.contains(t);
-        if let Some(g) = &self.guides {
-            let [a, d] = g.at.map(|t| x_at(t.clamp(window.start, window.at(1.))));
-            let mut fill = element.color;
-            fill[3] = if fill[0] > 0.5 { 0.035 } else { 0.085 };
-            if a != d {
-                paint.draw_shape(ShapeDraw::rect(
-                    Rect::new(a.min(d), b.y, (a - d).abs(), b.height),
-                    fill,
-                ))?;
-            }
-        }
-        paint.draw_lines(&state.lines)?;
-        if let Some(m) = &self.crossings {
+        if let Some(m) = crossings {
             let f = (self.left.high - m.level) / (self.left.high - self.left.low);
             if (0.0..=1.0).contains(&f) {
-                let y = b.y + f as f32 * b.height;
-                let mut wash = m.color;
-                wash[3] = 0.55;
-                paint.draw_line(LineDraw::new([b.x, y], [b.x + b.width, y], wash))?;
+                let y = f as f32 * h;
+                let wash = m.color.with_alpha(0.55);
+                c.line([0., y], [w, y], Stroke::new(1., wash));
                 for &offset in m.offsets.iter() {
-                    let x = b.x + (offset / window.span as f64) as f32 * b.width;
-                    paint.draw_shape(ShapeDraw::ellipse(
-                        Rect::new(x - 3., y - 3., 6., 6.),
-                        m.color,
-                    ))?;
+                    let x = (offset / window.span as f64) as f32 * w;
+                    c.fill_circle([x, y], 3., m.color);
                 }
             }
         }
-        let mut dot = |index: usize, us: u64, r: f32| -> Result<(), UiError> {
+        let mut dot = |index: usize, us: u64, r: f32| {
             let s = &self.paths.series[index];
             let axis = if s.side == Side::Left {
                 self.left
@@ -458,38 +501,34 @@ impl CustomElement for Plot {
                 && contains(e.time())
                 && let Some(v) = e.sample().and_then(|s| s.value.number(axis.base))
             {
-                let y = b.y + ((axis.high - v) / (axis.high - axis.low)) as f32 * b.height;
-                paint.draw_shape(ShapeDraw::ellipse(
-                    Rect::new(x_at(e.time()) - r, y - r, 2. * r, 2. * r),
-                    s.ink,
-                ))?;
+                let y = ((axis.high - v) / (axis.high - axis.low)) as f32 * h;
+                c.fill_circle([x_at(e.time()), y], r, s.ink);
             }
-            Ok(())
         };
         for i in 0..self.paths.series.len() {
-            if let Some(g) = &self.guides {
+            if let Some(g) = guides {
                 for us in g.at {
                     if contains(us) {
-                        dot(i, us, 3.5)?;
+                        dot(i, us, 3.5);
                     }
                 }
                 for &(which, us) in &g.points {
                     if which == i && contains(us) {
-                        dot(i, us, 5.)?;
+                        dot(i, us, 5.);
                     }
                 }
-            } else if let Some(f) = self.cursor {
-                dot(i, window.at(f), 3.)?;
+            } else if let Some(f) = cursor {
+                dot(i, window.at(f), 3.);
             } else if self.paths.grid.is_some()
                 && let Some(sample) = visible(&self.paths.series[i].data, window)
                     .iter()
                     .next_back()
                     .and_then(Event::finite)
             {
-                dot(i, sample.time_us, 3.)?;
+                dot(i, sample.time_us, 3.);
             }
         }
-        if let Some(g) = &self.guides {
+        if let Some(g) = guides {
             for i in [1 - g.active, g.active] {
                 let us = g.at[i];
                 if !contains(us) {
@@ -498,39 +537,32 @@ impl CustomElement for Plot {
                 let x = x_at(us);
                 let color = g.colors[i];
                 let width = if i == g.active { 2. } else { 1. };
-                paint
-                    .draw_line(LineDraw::new([x, b.y], [x, b.y + b.height], color).width(width))?;
-                paint.draw_shape(ShapeDraw::rounded_rect(
-                    Rect::new(x - 6., b.y, 12., 7.),
-                    2.,
-                    color,
-                ))?;
+                c.line([x, 0.], [x, h], Stroke::new(width, color));
+                c.fill_rect([x - 6., 0., 12., 7.], 2., color);
             }
             for &(_, us) in &g.points {
                 if !contains(us) {
                     continue;
                 }
                 let x = x_at(us);
-                paint.draw_line(LineDraw::new([x, b.y], [x, b.y + b.height], element.color))?;
+                c.line([x, 0.], [x, h], Stroke::new(1., theme::TEXT));
             }
             for &(f, color) in &g.levels {
                 if !(0.0..=1.0).contains(&f) {
                     continue;
                 }
-                let y = b.y + f * b.height;
-                paint.draw_line(LineDraw::new([b.x, y], [b.x + b.width, y], color))?;
+                let y = f * h;
+                c.line([0., y], [w, y], Stroke::new(1., color));
             }
         }
-        if let Some(fraction) = self.cursor {
-            let b = element.content_bounds;
-            let x = b.x + fraction as f32 * b.width;
-            paint.draw_lines(&[LineDraw::new([x, b.y], [x, b.y + b.height], element.color)])?;
+        if let Some(fraction) = cursor {
+            let x = fraction as f32 * w;
+            c.line([x, 0.], [x, h], Stroke::new(1., theme::TEXT));
         }
-        Ok(())
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SpectrumPlot {
     pub power: Arc<[f64]>,
     pub peak: usize,
@@ -541,27 +573,10 @@ pub struct SpectrumPlot {
     pub marker: Color,
 }
 
-impl CustomElement for SpectrumPlot {
-    type State = ();
-
-    fn measure_eq(&self, _: &Self) -> bool {
-        true
-    }
-
-    fn paint(
-        &self,
-        _: &(),
-        element: &ElementInfo<'_>,
-        paint: &mut PaintSession<'_, '_>,
-    ) -> Result<(), UiError> {
-        let b = element.content_bounds;
-        let mut lines = Vec::new();
-        for i in 0..=4 {
-            let x = b.x + b.width * i as f32 / 4.;
-            let y = b.y + b.height * i as f32 / 4.;
-            lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.grid));
-            lines.push(LineDraw::new([b.x, y], [b.x + b.width, y], self.grid));
-        }
+impl SpectrumPlot {
+    pub fn draw(&self, c: &mut Canvas<'_>) {
+        let [w, h] = c.size();
+        grid(c, self.grid);
         let top = self.power[self.peak];
         let points: Vec<_> = self.power[..=self.last]
             .iter()
@@ -571,26 +586,15 @@ impl CustomElement for SpectrumPlot {
                 y: ((p / top).log10() / -8.).clamp(0., 1.) as f32,
             })
             .collect();
-        let position = |p: Point| [b.x + p.x * b.width, b.y + p.y * b.height];
-        let mut prev = None;
-        reduce(&points, b.width, |p| {
-            let end = position(p);
-            if let Some(start) = prev {
-                lines.push(LineDraw::new(start, end, self.ink).width(1.6));
-            }
-            prev = Some(end);
-        });
+        let position = |p: Point| [p.x * w, p.y * h];
+        let mut path = Vec::new();
+        reduce(&points, w, |p| path.push(position(p)));
+        c.polyline(&path, Stroke::new(1.6, self.ink).preserve_points());
         let [x, y] = position(points[self.cursor]);
-        lines.push(LineDraw::new([x, b.y], [x, b.y + b.height], self.marker));
-        paint.draw_lines(&lines)?;
-        paint.draw_shape(ShapeDraw::ellipse(
-            Rect::new(x - 4., y - 4., 8., 8.),
-            self.marker,
-        ))?;
-        Ok(())
+        c.line([x, 0.], [x, h], Stroke::new(1., self.marker));
+        c.fill_circle([x, y], 4., self.marker);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,7 +656,7 @@ mod tests {
                     })
                     .collect(),
             )),
-            ink: [1.; 4],
+            ink: Color::hex(0xffffff),
             side,
             step: false,
         };
@@ -674,8 +678,8 @@ mod tests {
                 series(Side::Right, vec![Value::F32(100.), Value::F32(f32::NAN)]),
             ],
             Window::new(1, 1, 0),
-            [0.; 4],
-            [0.; 4],
+            Color::NONE,
+            Color::NONE,
             None,
         );
         // Only mark the final visible event. Never fall back past a NaN.

@@ -1,10 +1,6 @@
 //! Window chrome is neutral. Status and plot colors carry the signal.
-use crate::plot::Color;
 use rxui::{
-    BoxShadow, ButtonVariant, Element, FontFamily, FontWeight, Icon, IntoElement, Overlay,
-    TextAlign, TextOverflow, Theme, ThemeColor as C, ThemeSet, ThemeShadows, button, column, label,
-    rgb8, row,
-    taffy::prelude::{AlignItems, JustifyContent},
+    Align, Color, Element, FontFamily, Icon, Shadow, Text, Theme, Themes, kinds::*, theme as C,
 };
 use std::sync::LazyLock;
 
@@ -21,255 +17,235 @@ pub static PIN: LazyLock<Icon> =
 pub static CLOCK: LazyLock<Icon> =
     LazyLock::new(|| glyph("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2"));
 
-/// WCAG contrast ratio of two opaque linear colors, from 1 to 21.
-pub fn contrast(a: Color, b: Color) -> f32 {
-    let luminance = |[r, g, b, _]: Color| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+/// WCAG contrast of straight sRGB colors returned by Theme::color.
+pub fn contrast(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let linear = |x: f32| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance =
+        |[r, g, b, _]: [f32; 4]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
-
-/// A filled circle that marks a row.
-pub fn dot(color: impl Into<rxui::StyleColor>) -> Element {
-    row()
-        .size(8., 8.)
-        .radius(4.)
-        .background(color)
-        .flex_shrink(0.)
-}
-
 /// A count followed by a noun with a regular plural.
 pub fn count(n: u64, noun: &str) -> String {
     let suffix = if n == 1 { "" } else { "s" };
     format!("{n} {noun}{suffix}")
 }
 
-pub fn line() -> Element {
-    row().align_items(AlignItems::CENTER).gap(8.)
+pub const MONO: FontFamily = FontFamily::MONOSPACE;
+pub fn themes() -> Themes {
+    Themes::new(paper(), graphite())
 }
-pub fn grow(e: Element) -> Element {
-    e.min_width(0.).min_height(0.).flex_basis(0.).flex_grow(1.)
+pub fn dialog(theme: &Theme) -> Color {
+    Color::rgb(0, 0, 0).with_alpha(if theme.is_dark() { 0.75 } else { 0.5 })
 }
-pub fn spacer() -> Element {
-    grow(row())
+pub fn line<'a, 'u, V: 'static>(ui: &'a mut rxui::Ui<'u, V>) -> Element<'a, rxui::Ui<'u, V>, Line> {
+    ui.row().align(Align::Center).gap(8.)
 }
-pub fn small(text: impl Into<String>) -> Element {
-    label(text).font_size(12.).color(C::TextMuted)
+pub fn panel<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+) -> Element<'a, rxui::Ui<'u, V>, Line> {
+    ui.column().fill().clip()
 }
-pub fn heading(text: impl Into<String>) -> Element {
-    label(text).font_size(14.).font_weight(FontWeight::SEMIBOLD)
+pub fn dot<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    color: Color,
+) -> Element<'a, rxui::Ui<'u, V>, Block> {
+    ui.block().width(8.).height(8.).radius(4.).background(color)
 }
-/// Prefer platform fonts for readings and formula inputs. A generic medium
-/// monospace request can pick a different developer font on every machine.
-pub static MONO: LazyLock<FontFamily> = LazyLock::new(|| match std::env::consts::OS {
-    "macos" => "Menlo".into(),
-    "windows" => "Consolas".into(),
-    "linux" => "DejaVu Sans Mono".into(),
-    _ => FontFamily::Monospace,
-});
-pub fn mono(text: impl Into<String>) -> Element {
-    label(text).font_family(MONO.clone()).font_size(12.)
+pub fn rule<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+) -> Element<'a, rxui::Ui<'u, V>, Block> {
+    ui.block().width(1.).height(16.).background(C::DIVIDER)
 }
-pub fn panel() -> Element {
-    column()
-        .fill_width()
-        .fill_height()
-        .min_height(0.)
-        .min_width(0.)
-        .clip()
+pub fn small<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Label> {
+    ui.label(text).font_size(12.).color(C::TEXT_MUTED)
 }
-/// A single-line action. RXUI centers the measured caption in the available
-/// height. Leave that height to the font, even in a shorter toolbar.
-pub fn compact_button(text: impl Into<String>) -> Element {
-    button(text.into())
+pub fn heading<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Label> {
+    ui.label(text).font_size(14.).font_weight(600)
+}
+pub fn mono<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Label> {
+    ui.label(text).font_family(MONO).font_size(12.)
+}
+pub fn compact_button<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Button> {
+    ui.button(text)
         .height(26.)
         .padding_y(0.)
         .font_size(12.)
-        .text_align(TextAlign::Center)
-        .text_overflow(TextOverflow::Ellipsis)
+        .text_align(Align::Center)
 }
-
-pub fn quiet(text: impl Into<String>) -> Element {
-    compact_button(text).variant(ButtonVariant::Quiet)
+pub fn quiet<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Button> {
+    compact_button(ui, text).quiet()
 }
-
-/// Keep names aligned to the start of a column even when the column grows.
-pub fn name_button(text: impl Into<String>) -> Element {
-    quiet(text)
+pub fn name_button<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+) -> Element<'a, rxui::Ui<'u, V>, Button> {
+    quiet(ui, text)
         .height(24.)
         .padding_x(2.)
-        .text_align(TextAlign::Left)
+        .text_align(Align::Start)
 }
-
-/// A and B have narrow, equal hit targets. Reserve the full width for the glyph.
-pub fn cursor_button(label: &str, color: Color, active: bool) -> Element {
-    compact_button(label)
-        .key(format!("handle-{label}"))
-        .variant(if active {
-            ButtonVariant::Default
-        } else {
-            ButtonVariant::Quiet
-        })
-        .accessibility_checked(active)
-        .color(color)
-        .size(30., 24.)
-        .padding_x(0.)
-        .flex_shrink(0.)
-}
-
-/// A clickable row with custom content. RXUI lays its children out in a
-/// column, so center the whole block vertically and let it use the full width.
-pub fn row_button(height: f32, content: Element) -> Element {
-    button(content)
-        .variant(ButtonVariant::Quiet)
-        .height(height)
-        .padding_y(0.)
-        .justify_content(JustifyContent::CENTER)
-}
-
-/// The trace visibility button in chart legends and watch rows.
-pub fn swatch(width: f32, color: Color) -> Element {
-    row_button(24., row().size(16., 3.).radius(1.5).background(color))
-        .width(width)
-        .padding_x(0.)
-        .align_items(AlignItems::CENTER)
-        .flex_shrink(0.)
-}
-/// The fill marks the selection. Its caption stays lighter than a heading.
-pub fn toggle(text: impl Into<String>, selected: bool) -> Element {
-    let button = quiet(text)
+pub fn toggle<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    text: impl Into<Text>,
+    selected: bool,
+) -> Element<'a, rxui::Ui<'u, V>, Button> {
+    let b = quiet(ui, text)
         .height(25.)
         .padding_x(9.)
         .accessibility_checked(selected);
     if selected {
-        button
-            .background(C::RowSelected)
-            .color(C::Text)
-            .font_weight(FontWeight::MEDIUM)
+        b.background(C::ROW_SELECTED)
+            .color(C::TEXT)
+            .font_weight(500)
     } else {
-        button
+        b
     }
 }
-
-pub fn rule() -> Element {
-    row().width(1.).height(16.).background(C::Divider)
+pub fn cursor_button<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    label: &str,
+    color: Color,
+    active: bool,
+) -> Element<'a, rxui::Ui<'u, V>, Button> {
+    let b = compact_button(ui, label)
+        .key(format!("handle-{label}"))
+        .accessibility_checked(active)
+        .color(color)
+        .width(30.)
+        .height(24.)
+        .padding_x(0.);
+    if active { b } else { b.quiet() }
 }
-
-/// A dialog over a dimmed window. RXUI blends its scrim in linear light,
-/// which leaves dark content almost as bright as before.
-pub fn dialog(overlay: Overlay, theme: &Theme) -> Element {
-    let dark = theme.color(C::Background)[1] < 0.3;
-    overlay
-        .into_element()
-        .background([0., 0., 0., if dark { 0.75 } else { 0.5 }])
+pub fn row_button<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    height: f32,
+) -> Element<'a, rxui::Ui<'u, V>, Line> {
+    ui.column()
+        .pressable()
+        .height(height)
+        .padding_x(C::CONTROL_PADDING)
+        .justify(rxui::Justify::Center)
 }
-
-/// Graphite and paper. A system high contrast preference overrides both.
-pub fn themes() -> ThemeSet {
-    ThemeSet {
-        dark: graphite(),
-        light: paper(),
-        follow_accent: false,
-        ..ThemeSet::default() // Keep the system high contrast override.
-    }
+pub fn swatch<'a, 'u, V: 'static>(
+    ui: &'a mut rxui::Ui<'u, V>,
+    width: f32,
+    color: Color,
+) -> Element<'a, rxui::Ui<'u, V>, Area> {
+    ui.canvas(move |_, c| {
+        let [w, h] = c.size();
+        c.fill_rect([(w - 16.) / 2., (h - 3.) / 2., 16., 3.], 1.5, color);
+    })
+    .pressable()
+    .width(width)
+    .height(24.)
 }
-
-/// Match raised borders to plot grids in both themes.
-/// A hard ring gives popups and dialogs a stronger edge without a brighter grid.
-/// A drop shadow does not show on black.
-fn outline(s: &mut ThemeShadows) {
-    let ring = Some(BoxShadow::new(C::InputBorder).spread(1.));
-    s.control = None;
-    s.popover = ring;
-    s.modal = ring;
-}
-
 fn gray(n: u8) -> Color {
-    rgb8(n, n, n)
+    Color::rgb(n, n, n)
 }
 
 fn graphite() -> Theme {
     Theme::dark()
-        .colors(|c| {
-            c.background = gray(2);
-            c.surface = gray(9);
-            c.raised = gray(22);
-            c.control = gray(32);
-            c.control_hover = gray(48);
-            c.control_pressed = gray(13);
-            c.control_disabled = gray(17);
-            c.text = gray(245);
-            c.text_muted = gray(169);
-            c.text_disabled = gray(128);
-            c.border = gray(72);
-            c.border_disabled = gray(42);
-            c.input = gray(5);
-            c.input_border = gray(100);
-            c.divider = gray(40);
-            c.raised_border = c.divider;
-            c.accent = gray(235);
-            c.accent_hover = gray(255);
-            c.accent_pressed = gray(209);
-            c.accent_text = gray(17);
-            c.focus = rgb8(209, 175, 255);
-            c.selection = gray(82);
-            c.selection_text = gray(255);
-            c.caret = c.text;
-            c.preedit = c.text;
-            c.row_hover = gray(38);
-            c.row_selected = gray(54);
-            c.row_selected_inactive = gray(46);
-            c.accent_subtle = gray(32);
-            c.danger = rgb8(255, 116, 122);
-            c.warning = rgb8(255, 189, 82);
-            c.success = rgb8(102, 220, 145);
-        })
-        .metrics(|m| m.radius_large = 12.)
-        .shadows(outline)
+        .with_color(C::BACKGROUND, gray(2))
+        .with_color(C::SURFACE, gray(9))
+        .with_color(C::RAISED, gray(22))
+        .with_color(C::CONTROL, gray(32))
+        .with_color(C::CONTROL_HOVER, gray(48))
+        .with_color(C::CONTROL_PRESSED, gray(13))
+        .with_color(C::CONTROL_DISABLED, gray(17))
+        .with_color(C::TEXT, gray(245))
+        .with_color(C::TEXT_MUTED, gray(169))
+        .with_color(C::TEXT_DISABLED, gray(128))
+        .with_color(C::BORDER, gray(72))
+        .with_color(C::BORDER_DISABLED, gray(42))
+        .with_color(C::INPUT, gray(5))
+        .with_color(C::INPUT_BORDER, gray(100))
+        .with_color(C::DIVIDER, gray(40))
+        .with_color(C::RAISED_BORDER, C::DIVIDER)
+        .with_color(C::ACCENT, gray(235))
+        .with_color(C::ACCENT_HOVER, gray(255))
+        .with_color(C::ACCENT_PRESSED, gray(209))
+        .with_color(C::ACCENT_TEXT, gray(17))
+        .with_color(C::FOCUS, Color::rgb(209, 175, 255))
+        .with_color(C::SELECTION, gray(82))
+        .with_color(C::SELECTION_TEXT, gray(255))
+        .with_color(C::CARET, C::TEXT)
+        .with_color(C::PREEDIT, C::TEXT)
+        .with_color(C::ROW_HOVER, gray(38))
+        .with_color(C::ROW_SELECTED, gray(54))
+        .with_color(C::ROW_SELECTED_INACTIVE, gray(46))
+        .with_color(C::ACCENT_SUBTLE, gray(32))
+        .with_color(C::DANGER, Color::rgb(255, 116, 122))
+        .with_color(C::WARNING, Color::rgb(255, 189, 82))
+        .with_color(C::SUCCESS, Color::rgb(102, 220, 145))
+        .with_size(C::RADIUS_LARGE, 12.)
+        .with_shadow(C::POPOVER_SHADOW, Shadow::new(C::INPUT_BORDER).spread(1.))
+        .with_shadow(C::MODAL_SHADOW, Shadow::new(C::INPUT_BORDER).spread(1.))
 }
 
 fn paper() -> Theme {
     Theme::light()
-        .colors(|c| {
-            c.background = gray(255);
-            c.surface = gray(245);
-            c.raised = gray(255);
-            c.control = gray(255);
-            c.control_hover = gray(228);
-            c.control_pressed = gray(217);
-            c.control_disabled = gray(234);
-            c.text = gray(22);
-            c.text_muted = gray(78);
-            c.text_disabled = gray(125);
-            c.border = gray(168);
-            c.border_disabled = gray(212);
-            c.input = gray(255);
-            c.input_border = gray(140);
-            c.divider = gray(212);
-            c.raised_border = c.divider;
-            c.accent = gray(32);
-            c.accent_hover = gray(50);
-            c.accent_pressed = gray(5);
-            c.accent_text = gray(255);
-            c.focus = rgb8(112, 50, 174);
-            c.selection = gray(56);
-            c.selection_text = gray(255);
-            c.caret = c.text;
-            c.preedit = c.text;
-            c.row_hover = gray(231);
-            c.row_selected = gray(206);
-            c.row_selected_inactive = gray(218);
-            c.accent_subtle = gray(226);
-            c.danger = rgb8(184, 23, 50);
-            c.warning = rgb8(137, 75, 0);
-            c.success = rgb8(0, 105, 55);
-        })
-        .metrics(|m| m.radius_large = 12.)
-        .shadows(outline)
+        .with_color(C::BACKGROUND, gray(255))
+        .with_color(C::SURFACE, gray(245))
+        .with_color(C::RAISED, gray(255))
+        .with_color(C::CONTROL, gray(255))
+        .with_color(C::CONTROL_HOVER, gray(228))
+        .with_color(C::CONTROL_PRESSED, gray(217))
+        .with_color(C::CONTROL_DISABLED, gray(234))
+        .with_color(C::TEXT, gray(22))
+        .with_color(C::TEXT_MUTED, gray(78))
+        .with_color(C::TEXT_DISABLED, gray(125))
+        .with_color(C::BORDER, gray(168))
+        .with_color(C::BORDER_DISABLED, gray(212))
+        .with_color(C::INPUT, gray(255))
+        .with_color(C::INPUT_BORDER, gray(140))
+        .with_color(C::DIVIDER, gray(212))
+        .with_color(C::RAISED_BORDER, C::DIVIDER)
+        .with_color(C::ACCENT, gray(32))
+        .with_color(C::ACCENT_HOVER, gray(50))
+        .with_color(C::ACCENT_PRESSED, gray(5))
+        .with_color(C::ACCENT_TEXT, gray(255))
+        .with_color(C::FOCUS, Color::rgb(112, 50, 174))
+        .with_color(C::SELECTION, gray(56))
+        .with_color(C::SELECTION_TEXT, gray(255))
+        .with_color(C::CARET, C::TEXT)
+        .with_color(C::PREEDIT, C::TEXT)
+        .with_color(C::ROW_HOVER, gray(231))
+        .with_color(C::ROW_SELECTED, gray(206))
+        .with_color(C::ROW_SELECTED_INACTIVE, gray(218))
+        .with_color(C::ACCENT_SUBTLE, gray(226))
+        .with_color(C::DANGER, Color::rgb(184, 23, 50))
+        .with_color(C::WARNING, Color::rgb(137, 75, 0))
+        .with_color(C::SUCCESS, Color::rgb(0, 105, 55))
+        .with_size(C::RADIUS_LARGE, 12.)
+        .with_shadow(C::POPOVER_SHADOW, Shadow::new(C::INPUT_BORDER).spread(1.))
+        .with_shadow(C::MODAL_SHADOW, Shadow::new(C::INPUT_BORDER).spread(1.))
 }
 
 // The order follows color::NAMES. Keep the hue of saved traces.
 pub fn ink(i: usize, theme: &Theme) -> Color {
-    let palette = if theme.color(C::Background)[1] < 0.3 {
+    let palette = if theme.color(C::BACKGROUND)[1] < 0.3 {
         [
             (123, 181, 255),
             (83, 224, 215),
@@ -287,7 +263,7 @@ pub fn ink(i: usize, theme: &Theme) -> Color {
         ]
     };
     let (r, g, b) = palette[i % palette.len()];
-    rgb8(r, g, b)
+    Color::rgb(r, g, b)
 }
 
 #[cfg(test)]

@@ -3,14 +3,9 @@
 //! dividers resize two neighbours inside a stack that can also scroll.
 use super::{
     Chart, ChartId, Edge, Edit, Layout,
-    rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, UNIT, shown_share},
+    rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, shown_share},
 };
-use rxui::{
-    Axis, Cursor, DragEndEvent, DragEvent, DragLeaveEvent, DragStartEvent, Element, FocusEvent,
-    IntoElement, KeyInput, KeyboardKey, PaintStyle, PointerButton, PointerCancelReason,
-    PointerEvents, PointerInput, SemanticRole, ThemeColor as C, ViewContext, column, row,
-};
-
+use rxui::{Cursor, DragEvent, Key, PointerButton, Role, Ui, theme as C};
 /// Pixels that an arrow key moves a divider.
 const NUDGE: f32 = 16.;
 
@@ -24,15 +19,6 @@ pub struct Moving {
 /// The payload of a title drag.
 struct Title(ChartId);
 
-impl Moving {
-    pub fn cursor(&self, charts: &[Chart]) -> Option<Element> {
-        let chart = charts.iter().find(|c| c.id == self.chart)?;
-        Some(crate::drag::cursor(
-            crate::style::heading(chart.name()).text_overflow(rxui::TextOverflow::Ellipsis),
-        ))
-    }
-}
-
 pub trait Host: Sized + 'static {
     /// The chart being moved. `None` when no charts are shown.
     fn moving(&mut self) -> Option<&mut Option<Moving>>;
@@ -43,12 +29,12 @@ pub trait Host: Sized + 'static {
 }
 
 /// A chart ready to be placed in its row.
-pub struct Piece {
-    /// The outer column with its single-line header.
-    pub element: Element,
+pub struct Piece<'a, V: 'static> {
+    pub header: Box<dyn FnOnce(&mut Ui<'_, V>) + 'a>,
+    pub body: Box<dyn FnOnce(&mut Ui<'_, V>) + 'a>,
     pub offsets: Vec<String>,
     /// Plot, time labels, optional controls and drop zones in paint order.
-    pub children: Vec<Element>,
+
     /// Extra height below the plot for pins or trial controls.
     pub below: f32,
     /// Height that does not scale, such as a time axis.
@@ -79,16 +65,16 @@ pub fn chart_width(row: &[Chart], i: usize, width: f32) -> f32 {
 /// between neighbours. The parent is a column without a gap. `space` is its
 /// inner size, once it is known.
 pub fn arrange<V: Host>(
-    cx: &ViewContext<'_, V>,
+    ui: &mut Ui<'_, V>,
     rows: &[&[Chart]],
-    pieces: Vec<Piece>,
-    space: Option<[f32; 2]>,
-) -> Vec<Element> {
-    let [width, height] = space.unwrap_or_default();
-    let stacked = space.is_some_and(|[width, _]| narrow(width));
+    pieces: Vec<Piece<'_, V>>,
+    space: [f32; 2],
+) {
+    let [width, height] = space;
+    let stacked = narrow(width);
     let mut pieces = pieces.into_iter();
     let mut slots = vec![];
-    let mut elements = vec![];
+    let mut groups = vec![];
     for charts in rows {
         let mut pieces: Vec<_> = pieces.by_ref().take(charts.len()).collect();
         // Match both edges of the plots. A counter may need an offset
@@ -97,21 +83,7 @@ pub fn arrange<V: Host>(
         let below = pieces.iter().map(|p| p.below).fold(0., f32::max);
         for p in &mut pieces {
             if !p.offsets.is_empty() || offsets {
-                let line = if p.offsets.is_empty() {
-                    row()
-                } else {
-                    crate::style::mono(p.offsets.join("    "))
-                        .color(C::TextMuted)
-                        .text_overflow(rxui::TextOverflow::Ellipsis)
-                        .selectable(true)
-                };
-                p.children.insert(0, line.height(crate::chart::LINE));
                 p.content += crate::chart::LINE + crate::chart::GAP;
-            }
-            if !stacked && p.below < below {
-                let padding = below - p.below;
-                p.children
-                    .push(row().height((padding - crate::chart::GAP).max(0.)));
             }
             p.content += if stacked { p.below } else { below };
         }
@@ -133,268 +105,272 @@ pub fn arrange<V: Host>(
             content,
             lanes,
         };
-        let weight = charts[0].weight;
-        let mut line = if stacked { column().gap(GAP) } else { row() }
-            .key(format!("chart-row-{}", charts[0].id.0))
-            .fill_width()
-            .flex_shrink(0.)
-            .flex_grow(slot.grow(weight))
-            .flex_basis(base)
-            .min_height(slot.floor(weight));
-        let pair = (width - GAP).max(0.);
-        let share = charts
-            .get(1)
-            .and_then(|c| c.beside)
-            .map_or(1., |stored| shown_share(stored, pair));
-        for (i, (chart, piece)) in charts.iter().zip(pieces).enumerate() {
-            let element = piece.element.min_width(0.).children(piece.children);
-            if stacked {
-                line = line.child(
-                    element
-                        .flex_grow(1.)
-                        .flex_basis(piece.base)
-                        .min_height(piece.content),
-                );
-                continue;
-            }
-            if i > 0 {
-                line = line.child(column_divider(cx, chart.id, pair));
-            }
-            let grow = if i == 0 { share } else { 1. - share };
-            line = line.child(element.flex_basis(0.).flex_grow(grow * f32::from(UNIT)));
-        }
         slots.push(slot);
-        elements.push(line);
+        groups.push((pieces, offsets, below));
     }
     let fit = Fit {
         available: height - GAP * slots.len().saturating_sub(1) as f32,
         slots,
     };
-    let last = elements.len().saturating_sub(1);
-    let mut out = vec![];
-    for (i, element) in elements.into_iter().enumerate() {
-        out.push(element);
-        if i < last {
-            out.push(row_divider(cx, fit.slots[i].chart, fit.clone()));
+    let weights = rows.iter().map(|r| r[0].weight).collect::<Vec<_>>();
+    let (heights, _) = fit.heights(&weights);
+    for (index, ((pieces, offsets, below), charts)) in groups.into_iter().zip(rows).enumerate() {
+        let height = heights[index];
+        let row = if stacked {
+            ui.column().gap(GAP)
+        } else {
+            ui.row()
+        };
+        let extra = (height
+            - GAP * pieces.len().saturating_sub(1) as f32
+            - pieces.iter().map(|p| p.content).sum::<f32>())
+            / pieces.len() as f32;
+        row.key(format!("chart-row-{}", charts[0].id.0))
+            .height(height)
+            .fill_width()
+            .show(|ui| {
+                for (i, p) in pieces.into_iter().enumerate() {
+                    if !stacked && i > 0 {
+                        divider(
+                            ui,
+                            false,
+                            Edit::Equalize(Some(charts[i].id)),
+                            Grip::Column(charts[i].id, width - GAP),
+                        )
+                        .key(format!("column-divider-{}", charts[i].id.0))
+                        .accessibility_label("Chart width")
+                        .width(GAP)
+                        .fill_height();
+                    }
+                    let h = if stacked { p.content + extra } else { height };
+                    ui.stack()
+                        .width(chart_width(charts, i, width))
+                        .height(h)
+                        .show(|ui| {
+                            ui.column().fill().gap(crate::chart::GAP).show(|ui| {
+                                (p.header)(ui);
+                                if offsets || !p.offsets.is_empty() {
+                                    crate::style::mono(ui, p.offsets.join("    "))
+                                        .color(C::TEXT_MUTED)
+                                        .selectable()
+                                        .height(crate::chart::LINE);
+                                }
+                                (p.body)(ui);
+                                if !stacked && p.below < below {
+                                    ui.block()
+                                        .height((below - p.below - crate::chart::GAP).max(0.));
+                                }
+                            });
+                        });
+                }
+            });
+        if index + 1 < rows.len() {
+            let id = charts[0].id;
+            divider(ui, true, Edit::Equalize(None), Grip::Row(id, fit.clone()))
+                .key(format!("row-divider-{}", id.0))
+                .accessibility_label("Row height")
+                .fill_width()
+                .height(GAP);
         }
     }
-    out
 }
 
-/// The divider below the row that starts with `above`.
-fn row_divider<V: Host>(cx: &ViewContext<'_, V>, above: ChartId, fit: Fit) -> Element {
-    divider(
-        cx,
-        Axis::Vertical,
-        Edit::Equalize(None),
-        Grip::Row(above, fit),
-    )
-    .key(format!("row-divider-{}", above.0))
-    .accessibility_label("Row height")
-    .fill_width()
-    .height(GAP)
-}
-
-/// The divider left of `right`, the second chart of a pair. `width` is what
-/// the two charts share.
-fn column_divider<V: Host>(cx: &ViewContext<'_, V>, right: ChartId, width: f32) -> Element {
-    divider(
-        cx,
-        Axis::Horizontal,
-        Edit::Equalize(Some(right)),
-        Grip::Column(right, width),
-    )
-    .key(format!("column-divider-{}", right.0))
-    .accessibility_label("Chart width")
-    .width(GAP)
-}
-
-fn divider<V: Host>(cx: &ViewContext<'_, V>, axis: Axis, even: Edit, grip: Grip) -> Element {
-    let vertical = axis == Axis::Vertical;
+fn divider<'a, 'u, V: Host>(
+    ui: &'a mut Ui<'u, V>,
+    vertical: bool,
+    even: Edit,
+    grip: Grip,
+) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Block> {
     let along = move |[x, y]: [f32; 2]| if vertical { y } else { x };
     let on_key = grip.clone();
     let on_enter = even.clone();
-    row()
-        .flex_shrink(0.)
-        .radius(2.)
+    ui.block()
         .focusable(true)
+        .radius(2.)
+        .accessibility_role(Role::Splitter)
         .cursor(if vertical {
-            Cursor::ResizeRow
+            Cursor::RowResize
         } else {
-            Cursor::ResizeColumn
+            Cursor::ColumnResize
         })
-        .hover_style(PaintStyle::new().background(C::Divider))
-        .accessibility_role(SemanticRole::Splitter)
-        .accessibility_description("Arrow keys resize. Enter makes both sides equal.")
-        .on_pointer_down(cx.listener(move |host: &mut V, e: &PointerInput, _| {
-            if e.button != Some(PointerButton::Primary) {
-                return;
+        .on_double_click(move |host, cx| {
+            host.arrange(even.clone());
+            cx.notify();
+        })
+        .on_pointer_down(move |host, e, cx| {
+            if e.button == Some(PointerButton::Primary) {
+                cx.capture_pointer();
+                host.resize(Resize::Begin(grip.clone()));
+                cx.notify();
             }
-            if e.click_count == 2 {
-                host.arrange(even.clone());
-                return;
+        })
+        .on_pointer_move(move |host, e, cx| {
+            if let Some(d) = e.drag {
+                host.resize(Resize::To(along(d)));
+                cx.notify();
             }
-            e.capture_pointer();
-            host.resize(Resize::Begin(grip.clone()));
-        }))
-        .on_pointer_move(cx.listener(move |host: &mut V, e: &PointerInput, _| {
-            if e.buttons.contains(PointerButton::Primary)
-                && let Some(delta) = e.drag_delta()
-            {
-                host.resize(Resize::To(along(delta)));
-            }
-        }))
-        .on_pointer_up(cx.listener(|host: &mut V, _: &PointerInput, _| {
-            host.resize(Resize::End);
-        }))
-        .on_pointer_cancel(cx.listener(|host: &mut V, e: &PointerInput, _| {
-            host.resize(if e.cancel_reason == Some(PointerCancelReason::Escape) {
+        })
+        .on_pointer_up(|host, e, cx| {
+            host.resize(if e.is_cancelled {
                 Resize::Cancel
             } else {
                 Resize::End
             });
-        }))
-        .on_key_down(cx.listener(move |host: &mut V, e: &KeyInput, _| {
-            let delta = match (&e.event.key, vertical) {
-                (KeyboardKey::ArrowUp, true) | (KeyboardKey::ArrowLeft, false) => -NUDGE,
-                (KeyboardKey::ArrowDown, true) | (KeyboardKey::ArrowRight, false) => NUDGE,
-                (KeyboardKey::Enter, _) => {
-                    host.arrange(on_enter.clone());
-                    e.prevent_default();
-                    return;
+            cx.notify();
+        })
+        .on_key(move |host, e, cx| {
+            match (e.key, vertical) {
+                (Key::Up, true) | (Key::Left, false) => {
+                    host.resize(Resize::Nudge(on_key.clone(), -NUDGE))
                 }
+                (Key::Down, true) | (Key::Right, false) => {
+                    host.resize(Resize::Nudge(on_key.clone(), NUDGE))
+                }
+                (Key::Enter, _) => host.arrange(on_enter.clone()),
+                (Key::Escape, _) => host.resize(Resize::Cancel),
                 _ => return,
-            };
-            host.resize(Resize::Nudge(on_key.clone(), delta));
-            e.prevent_default();
-        }))
-        // Holding an arrow key is one gesture.
-        .on_key_up(cx.listener(|host: &mut V, _: &KeyInput, _| host.resize(Resize::End)))
-        .on_focus_change(cx.listener(|host: &mut V, e: &FocusEvent, _| {
-            if !e.focused {
+            }
+            cx.prevent_default();
+            cx.notify();
+        })
+        .on_raw_key(|host, e, cx| {
+            if !e.is_pressed {
                 host.resize(Resize::End);
+                cx.notify();
             }
-        }))
+        })
+        .on_focus(|host, focused, cx| {
+            if !focused {
+                host.resize(Resize::End);
+                cx.notify();
+            }
+        })
 }
-
-/// Drag a chart by its title. A double-click maximizes or restores it.
-pub fn title<V: Host>(cx: &ViewContext<'_, V>, id: ChartId, name: Element) -> Element {
-    name.key(format!("title-{}", id.0))
+pub fn title<'a, 'u, V: Host>(
+    ui: &'a mut Ui<'u, V>,
+    id: ChartId,
+    name: String,
+) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Label> {
+    crate::style::heading(ui, name.clone())
+        .key(format!("title-{}", id.0))
         .cursor(Cursor::Grab)
-        .on_pointer_down(cx.listener(move |host: &mut V, e: &PointerInput, _| {
-            if e.button != Some(PointerButton::Primary) {
-                return;
-            }
-            if e.click_count == 2 {
-                // The second press does not also hold the chart.
-                e.prevent_default();
-                host.arrange(Edit::Maximize(id));
-            }
-        }))
-        .on_drag_start(cx.listener(move |host: &mut V, e: &DragStartEvent, _| {
-            if let Some(moving) = host.moving() {
-                *moving = Some(Moving {
+        .on_double_click(move |host, cx| {
+            host.arrange(Edit::Maximize(id));
+            cx.notify();
+        })
+        .on_drag_start(move |host, _, cx| {
+            if let Some(m) = host.moving() {
+                *m = Some(Moving {
                     chart: id,
                     over: None,
                 });
-                e.start(Title(id));
+                let name = name.clone();
+                cx.start_drag(Title(id), move |_, ui| {
+                    crate::style::heading(ui, name.clone())
+                        .key("drag-cursor")
+                        .padding(8.)
+                        .width(192.)
+                        .raised();
+                });
+                cx.notify();
             }
-        }))
-        .on_drag_end(cx.listener(|host: &mut V, _: &DragEndEvent, _| {
-            if let Some(moving) = host.moving() {
-                *moving = None;
+        })
+        .on_drag_end(|host, _, cx| {
+            if let Some(m) = host.moving() {
+                *m = None;
+                cx.notify();
             }
-        }))
+        })
 }
-
-/// Drop zones over one chart while another is held. The chart element adds
-/// them last. They exist only during the drag, so a plot keeps its input.
 pub fn zones<V: Host, P>(
-    cx: &ViewContext<'_, V>,
+    ui: &mut Ui<'_, V>,
     moving: Option<Moving>,
     layout: &Layout<P>,
     target: ChartId,
-) -> Option<Element> {
-    let moving = moving.filter(|m| m.chart != target)?;
-    let zone = |edge: Edge| {
-        row()
+) {
+    let Some(moving) = moving.filter(|m| m.chart != target) else {
+        return;
+    };
+    let sides = layout.accepts(moving.chart, target, Edge::Left);
+    let zone = |ui: &mut Ui<'_, V>, edge: Edge| {
+        ui.block()
             .key(format!("drop-{}-{edge:?}", target.0))
-            .min_width(0.)
-            .min_height(0.)
-            .flex_basis(0.)
-            .flex_grow(1.)
-            .on_drag_over(cx.listener(move |host: &mut V, _: &DragEvent<Title>, cx| {
-                match host.moving() {
-                    Some(Some(m)) if m.over != Some((target, edge)) => {
-                        m.over = Some((target, edge));
-                    }
-                    _ => cx.unchanged(),
+            .fill()
+            .on_drag_over(move |host, _: &DragEvent<Title>, cx| {
+                if let Some(Some(m)) = host.moving()
+                    && m.over != Some((target, edge))
+                {
+                    m.over = Some((target, edge));
+                    cx.notify();
                 }
-            }))
-            .on_drag_leave(cx.listener(move |host: &mut V, _: &DragLeaveEvent, cx| {
-                match host.moving() {
-                    Some(Some(m)) if m.over == Some((target, edge)) => m.over = None,
-                    _ => cx.unchanged(),
+            })
+            .on_drag_leave(move |host, cx| {
+                if let Some(Some(m)) = host.moving()
+                    && m.over == Some((target, edge))
+                {
+                    m.over = None;
+                    cx.notify();
                 }
-            }))
-            .on_drop(cx.listener(move |host: &mut V, e: &DragEvent<Title>, _| {
+            })
+            .on_drop(move |host, e: &DragEvent<Title>, cx| {
                 host.arrange(Edit::Arrange(e.payload.0, target, edge));
-            }))
+                cx.notify();
+            });
     };
-    let middle = column()
-        .flex_basis(0.)
-        .flex_grow(2.)
-        .fill_height()
-        .child(zone(Edge::Above).fill_width())
-        .child(zone(Edge::Below).fill_width());
-    let mut layer = row().absolute().inset(0.);
-    layer = if layout.accepts(moving.chart, target, Edge::Left) {
-        layer
-            .child(zone(Edge::Left).fill_height())
-            .child(middle)
-            .child(zone(Edge::Right).fill_height())
-    } else {
-        layer.child(middle)
-    };
+    ui.row().fill().show(|ui| {
+        if sides {
+            zone(ui, Edge::Left);
+        }
+        ui.column()
+            .width_fraction(if sides { 0.5 } else { 1. })
+            .fill_height()
+            .show(|ui| {
+                zone(ui, Edge::Above);
+                zone(ui, Edge::Below);
+            });
+        if sides {
+            zone(ui, Edge::Right);
+        }
+    });
     if let Some((_, edge)) = moving.over.filter(|(id, _)| *id == target) {
-        let mark = row()
+        let mark = ui
+            .block()
             .key("drop-preview")
-            .absolute()
-            .pointer_events(PointerEvents::None)
+            .pointer_events(false)
             .radius(4.)
-            .border(1., C::Focus)
-            .child(
-                row()
-                    .absolute()
-                    .inset(0.)
-                    .background(C::Focus)
-                    .opacity(0.15),
-            );
-        layer = layer.child(match edge {
-            Edge::Above => mark.top(0.).left(0.).fill_width().height_percent(0.5),
-            Edge::Below => mark.bottom(0.).left(0.).fill_width().height_percent(0.5),
-            Edge::Left => mark.top(0.).left(0.).fill_height().width_percent(0.5),
-            Edge::Right => mark.top(0.).right(0.).fill_height().width_percent(0.5),
-        });
+            .border(1.)
+            .border_color(C::FOCUS)
+            .background(C::FOCUS.with_alpha(0.15));
+        match edge {
+            Edge::Above | Edge::Below => {
+                mark.fill_width().height_fraction(0.5).align_self(
+                    rxui::Align::Start,
+                    if edge == Edge::Above {
+                        rxui::Align::Start
+                    } else {
+                        rxui::Align::End
+                    },
+                );
+            }
+            Edge::Left | Edge::Right => {
+                mark.fill_height().width_fraction(0.5).align_self(
+                    if edge == Edge::Left {
+                        rxui::Align::Start
+                    } else {
+                        rxui::Align::End
+                    },
+                    rxui::Align::Start,
+                );
+            }
+        }
     }
-    Some(layer)
 }
-
-/// The chart menu has the same layout commands in live and recorded views.
-/// The host supplies the title editor because it owns the draft.
 pub fn chart_menu<V: Host, P>(
-    cx: &ViewContext<'_, V>,
+    ui: &mut Ui<'_, V>,
     layout: &Layout<P>,
     c: &Chart,
-    rename: Element,
-) -> Element {
-    let action = |key: &'static str, text: &str, edit: Edit| {
-        crate::style::quiet(text)
-            .key(key)
-            .fill_width()
-            .text_align(rxui::TextAlign::Left)
-            .on_click(cx.listener(move |host: &mut V, _, _| host.arrange(edit.clone())))
-    };
+    rename: impl FnOnce(&mut Ui<'_, V>),
+) {
     let id = c.id;
     let rows = layout.rows();
     let row = rows
@@ -410,11 +386,20 @@ pub fn chart_menu<V: Host, P>(
     }
     .filter(|other| !paired && other.len() == 1)
     .map(|other| (other[0].id, other[0].name()));
-    column()
-        .fill_width()
-        .gap(1.)
-        .child(rename)
-        .child(action(
+    ui.column().gap(1.).show(|ui| {
+        rename(ui);
+        let mut action = |key: &str, text: &str, edit: Edit, disabled: bool| {
+            crate::style::quiet(ui, text)
+                .key(key)
+                .fill_width()
+                .text_align(rxui::Align::Start)
+                .disabled(disabled)
+                .on_click(move |host, cx| {
+                    host.arrange(edit.clone());
+                    cx.notify();
+                });
+        };
+        action(
             "maximize",
             if layout.maximized.is_some() {
                 "Restore"
@@ -422,25 +407,47 @@ pub fn chart_menu<V: Host, P>(
                 "Maximize"
             },
             Edit::Maximize(id),
-        ))
-        .child(action("duplicate", "Duplicate", Edit::Duplicate(id)))
-        .child(action("up", "Move up", Edit::Reorder(id, -1)).disabled(row == 0 && !paired))
-        .child(
-            action("down", "Move down", Edit::Reorder(id, 1))
-                .disabled(row + 1 == rows.len() && !paired),
-        )
-        .children(beside.map(|(other, name)| {
+            false,
+        );
+        action("duplicate", "Duplicate", Edit::Duplicate(id), false);
+        action("up", "Move up", Edit::Reorder(id, -1), row == 0 && !paired);
+        action(
+            "down",
+            "Move down",
+            Edit::Reorder(id, 1),
+            row + 1 == rows.len() && !paired,
+        );
+        if let Some((other, name)) = beside {
             action(
                 "beside",
                 &format!("Place beside {name}"),
                 Edit::Arrange(id, other, Edge::Right),
-            )
-        }))
-        .children(paired.then(|| action("even-widths", "Equal widths", Edit::Equalize(Some(id)))))
-        .children(
-            (rows.len() > 1).then(|| action("even-heights", "Equal heights", Edit::Equalize(None))),
-        )
-        .child(action("taller", "Taller", Edit::Resize(id, c.height + 1)).disabled(c.height == 4))
-        .child(action("shorter", "Shorter", Edit::Resize(id, c.height - 1)).disabled(c.height == 1))
-        .child(action("remove-chart", "Remove chart", Edit::Close(id)))
+                false,
+            );
+        }
+        if paired {
+            action(
+                "even-widths",
+                "Equal widths",
+                Edit::Equalize(Some(id)),
+                false,
+            );
+        }
+        if rows.len() > 1 {
+            action("even-heights", "Equal heights", Edit::Equalize(None), false);
+        }
+        action(
+            "taller",
+            "Taller",
+            Edit::Resize(id, c.height + 1),
+            c.height == 4,
+        );
+        action(
+            "shorter",
+            "Shorter",
+            Edit::Resize(id, c.height - 1),
+            c.height == 1,
+        );
+        action("remove-chart", "Remove chart", Edit::Close(id), false);
+    });
 }

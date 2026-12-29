@@ -16,7 +16,7 @@ inspect = ["dep:verlet-inspect"]
 verlet-core.workspace = true
 verlet-inspect = { workspace = true, optional = true }
 verlet-recording.workspace = true
-rxui = { workspace = true, features = ["rendering"] }
+rxui.workspace = true
 indexmap = "2"
 rustfft = "6"
 serde.workspace = true

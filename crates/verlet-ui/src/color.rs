@@ -40,7 +40,7 @@ impl TraceColor {
     pub fn ink(self, theme: &rxui::Theme) -> crate::plot::Color {
         match self.0 {
             Kind::Palette(i) => crate::style::ink(i, theme),
-            Kind::Rgb([r, g, b]) => rxui::rgb8(r, g, b),
+            Kind::Rgb([r, g, b]) => rxui::Color::rgb(r, g, b),
         }
     }
 }

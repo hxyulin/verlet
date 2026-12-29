@@ -4,12 +4,9 @@ use crate::{
     history::Scalar,
     measure::compact,
     plot::{Axis, Color, Plot, Window},
-    style::{grow, line, mono, rule, small},
+    style::{line, mono, small},
 };
-use rxui::{
-    Element, PointerInput, TextAlign, TextOverflow, ThemeColor as C, column, custom, row,
-    taffy::prelude::{AlignItems, JustifyContent},
-};
+use rxui::{Align, Justify, PointerEvent, Ui, Value, theme as C};
 
 /// Width of each value axis beside the plot.
 const MARGIN: f32 = 68.;
@@ -27,66 +24,65 @@ pub const FOOTER: f32 = 26.;
 /// Least width of a legend. It scrolls when its traces need more.
 const LEGEND: f32 = 80.;
 
-/// One line at every width, so that a resize never takes height from the
-/// plot. The name gives way first, then the `notes` such as its units, and the
-/// legend scrolls.
-pub fn header(name: Element, notes: Vec<Element>, legend: Element, actions: Element) -> Element {
-    let notes = notes
-        .into_iter()
-        .map(|note| note.min_width(0.).flex_shrink(1.));
-    line()
-        .fill_width()
-        .height(42.)
-        .flex_shrink(0.)
-        .gap(2.)
-        .child(
-            grow(line().height(36.).gap(7.).clip())
-                // Flex shrinks all parts at once. This factor leaves the notes whole,
-                // to the last fraction of a pixel, until the name is at its least.
-                .child(name.min_width(40.).flex_shrink(1e9))
-                .children(notes)
-                .child(rule().flex_shrink(0.))
-                .child(legend.min_width(LEGEND)),
-        )
-        .child(actions.flex_shrink(0.))
+/// One row for the name, notes, scrolling legend and actions.
+pub fn header<V: 'static>(
+    ui: &mut Ui<'_, V>,
+    content: impl FnOnce(&mut Ui<'_, V>),
+    actions: impl FnOnce(&mut Ui<'_, V>),
+) {
+    line(ui).height(42.).gap(2.).show(|ui| {
+        line(ui)
+            .height(36.)
+            .gap(7.)
+            .fill_width()
+            .clip()
+            .show(content);
+        line(ui).gap(4.).height(36.).show(actions);
+    });
 }
-
-/// Pins and large legends reserve a row even when the pointer leaves.
-pub fn footer(pins: Option<Element>, compact: bool, time: Option<u64>) -> Option<Element> {
-    if pins.is_none() && compact {
-        return None;
+pub fn legend<V: 'static>(ui: &mut Ui<'_, V>, items: impl FnOnce(&mut Ui<'_, V>)) {
+    crate::style::rule(ui);
+    ui.scroll()
+        .axes(rxui::ScrollAxes::Horizontal)
+        .min_width(LEGEND)
+        .fill_width()
+        .height(28.)
+        .show(|ui| {
+            line(ui).height(28.).show(items);
+        });
+}
+pub fn footer<V: 'static>(
+    ui: &mut Ui<'_, V>,
+    pins: bool,
+    compact: bool,
+    time: Option<u64>,
+    items: impl FnOnce(&mut Ui<'_, V>),
+) {
+    if !pins && compact {
+        return;
     }
-    let mut footer = line()
+    line(ui)
         .height(FOOTER)
-        .fill_width()
         .border_top(1.)
-        .border_color(C::Divider);
-    footer = match pins {
-        Some(pins) => footer
-            .child(
-                rxui::icon(crate::style::PIN.clone())
-                    .size(14., 14.)
-                    .color(C::TextMuted),
-            )
-            .child(grow(pins)),
-        None => footer.child(crate::style::spacer()),
-    };
-    if !compact && let Some(us) = time {
-        footer = footer.child(mono(format!("{us} µs")));
-    }
-    Some(footer)
-}
-
-/// The floating panel that follows the pointer, headed by its source time.
-pub fn readout(time_us: u64) -> Element {
-    column()
-        .gap(4.)
-        .padding(8.)
-        .radius(7.)
-        .background(C::Raised)
-        .border(1., C::Border)
-        .elevation(rxui::Elevation::Popover)
-        .child(small(format!("{time_us} µs")))
+        .border_color(C::DIVIDER)
+        .show(|ui| {
+            if pins {
+                ui.icon(crate::style::PIN.clone())
+                    .width(14.)
+                    .height(14.)
+                    .color(C::TEXT_MUTED);
+                ui.scroll()
+                    .axes(rxui::ScrollAxes::Horizontal)
+                    .fill_width()
+                    .fill_height()
+                    .show(items);
+            } else {
+                ui.spacer();
+            }
+            if !compact && let Some(us) = time {
+                mono(ui, format!("{us} µs"));
+            }
+        });
 }
 
 /// Draw discrete observations without inventing intermediate states.
@@ -95,111 +91,140 @@ pub fn step(descriptor: &verlet_core::Descriptor) -> bool {
     descriptor.variants.is_some() || matches!(descriptor.ty, Type::Scalar(ScalarType::Bool))
 }
 
-/// An exact reading in the color of its trace.
-pub fn value(value: Scalar, ink: Color, descriptor: &verlet_core::Descriptor) -> Element {
-    match value.variant(descriptor) {
-        Some(text) => mono(text)
-            .color(ink)
-            .max_width(140.)
-            .text_overflow(TextOverflow::Ellipsis),
-        None => mono(compact(value)).color(ink),
-    }
+pub fn value(value: Scalar, descriptor: &verlet_core::Descriptor) -> String {
+    value.variant(descriptor).unwrap_or_else(|| compact(value))
 }
-
-/// One trace's row in a [`readout`].
-pub fn reading(name: &str, ink: Color, value: Element) -> Element {
-    line()
-        .child(
-            small(name)
-                .color(ink)
-                .max_width(100.)
-                .text_overflow(TextOverflow::Ellipsis),
-        )
-        .child(value)
+#[derive(Clone, PartialEq)]
+pub struct Reading {
+    pub name: String,
+    pub ink: Color,
+    pub value: String,
 }
-
-/// Axis labels around the plot. `graph` receives the plot element to add its
-/// key, description and listeners. A chart without a right axis prints each
-/// trace's last value in that margin instead. `hover` places a [`readout`] at
-/// a fraction of the width, on the side away from the crosshair.
+#[derive(Clone, PartialEq)]
+pub struct Readout {
+    pub x: f64,
+    pub time: u64,
+    pub rows: Vec<Reading>,
+}
+/// Keep readout updates local to the overlay.
+fn readout<V: 'static>(ui: &mut Ui<'_, V>, key: usize, hover: Option<Readout>) {
+    let state = ui.keep(("readout", key), Value::default);
+    state.set(hover);
+    ui.part(move |_, ui| {
+        if let Some(reading) = state.get() {
+            let left = reading.x < 0.5;
+            ui.row()
+                .fill()
+                .pointer_events(false)
+                .align(Align::Start)
+                .justify(if left { Justify::Start } else { Justify::End })
+                .show(|ui| {
+                    if left {
+                        ui.block().width_fraction(reading.x as f32);
+                    }
+                    ui.column()
+                        .margin(12.)
+                        .gap(4.)
+                        .padding(9.)
+                        .radius(7.)
+                        .background(C::RAISED)
+                        .border(1.)
+                        .border_color(C::BORDER)
+                        .shadow(C::POPOVER_SHADOW)
+                        .show(|ui| {
+                            small(ui, format!("{} µs", reading.time));
+                            for row in reading.rows {
+                                line(ui).show(|ui| {
+                                    small(ui, row.name).color(row.ink).max_width(100.);
+                                    mono(ui, row.value).color(row.ink).max_width(140.);
+                                });
+                            }
+                        });
+                    if !left {
+                        ui.block().width_fraction((1. - reading.x) as f32);
+                    }
+                });
+        }
+    });
+}
 pub fn body<V: 'static>(
-    cx: &rxui::ViewContext<'_, V>,
+    ui: &mut Ui<'_, V>,
     chart: usize,
     plot: Plot,
     active: [bool; 2],
     endpoints: bool,
-    hover: Option<(f64, Element)>,
-    graph: impl FnOnce(Element) -> Element,
-) -> Element {
+    hover: Option<Readout>,
+    graph: impl FnOnce(rxui::Element<'_, Ui<'_, V>, rxui::kinds::Group>),
+) {
     let (left, right) = (plot.left, plot.right);
-    let values = endpoints.then(|| endpoint_labels(cx, chart, &plot));
-    let graph = graph(grow(custom(plot)).fill_height().clip().focusable(true));
-    let mut canvas = grow(row().fill_height().clip()).child(graph);
-    if let Some((x, panel)) = hover {
-        // Leave the crosshair unobstructed and pass drags/wheel events to the plot.
-        let layer = row()
-            .absolute()
-            .inset(0.)
-            .pointer_events(rxui::PointerEvents::None)
-            .align_items(AlignItems::FLEX_START);
-        // A plot too narrow for that keeps the whole panel inside.
-        let beside = |part: f64| {
-            row()
-                .width_percent(part as f32)
-                .min_width(0.)
-                .flex_shrink(1.)
-        };
-        let panel = panel.margin(12.).flex_shrink(0.);
-        canvas = canvas.child(if x < 0.5 {
-            layer.child(beside(x)).child(panel)
-        } else {
-            layer
-                .justify_content(JustifyContent::FLEX_END)
-                .child(panel)
-                .child(beside(1. - x))
+    let values = endpoints.then(|| plot.endpoints().collect::<Vec<_>>());
+    line(ui).fill().show(|ui| {
+        labels(ui, active[0], left, Align::End);
+        ui.stack().fill().clip().show(|ui| {
+            graph(plot.show(ui, chart).focusable(true));
+            readout(ui, chart, hover);
         });
-    }
-    grow(line().fill_width())
-        .child(labels(active[0], left, TextAlign::Right))
-        .child(canvas)
-        .child(values.unwrap_or_else(|| labels(active[1], right, TextAlign::Left)))
+        if let Some(values) = values {
+            ui.sized(move |_, [_, height], ui| {
+                let mut positions = Vec::new();
+                ui.stack().fill().show(|ui| {
+                    for (sample, ink) in &values {
+                        let Some(value) = sample.value.number(left.base) else {
+                            continue;
+                        };
+                        let f = ((left.high - value) / (left.high - left.low)) as f32;
+                        if let Some(y) = endpoint_position(f, height, &positions) {
+                            positions.push(y);
+                            mono(ui, margin_tick(value))
+                                .color(*ink)
+                                .text_align(Align::End)
+                                .fill_width()
+                                .height(LABEL_HEIGHT)
+                                .offset([0., y * height - LABEL_HEIGHT / 2.]);
+                        }
+                    }
+                });
+            })
+            .width(MARGIN)
+            .fill_height()
+            .pointer_events(false);
+        } else {
+            labels(ui, active[1], right, Align::Start);
+        }
+    });
 }
-
 /// Five source times under the plot, inset by the axis margins.
-pub fn ticks(window: Window) -> Element {
-    times(window, 4)
+pub fn ticks<V: 'static>(ui: &mut Ui<'_, V>, window: Window) {
+    times(ui, window, 4)
 }
 
 /// As many source times as a chart of this width has room for, at least the
 /// first and the last. The width is unknown until the first layout.
-pub fn fitted_ticks(window: Window, width: Option<f32>) -> Element {
+pub fn fitted_ticks<V: 'static>(ui: &mut Ui<'_, V>, window: Window, width: Option<f32>) {
     let plot = width.map_or(0., |w| w - 2. * (MARGIN + GUTTER));
     let label = time(window, 1.).len() as f32 * ADVANCE;
     let spaces = [4, 2]
         .into_iter()
         .find(|&n| f32::from(n) * (label + GUTTER) + label <= plot)
         .unwrap_or(1);
-    times(window, spaces)
+    times(ui, window, spaces)
 }
 
 fn time(window: Window, fraction: f64) -> String {
     format!("{:.3} s", window.at(fraction) as f64 / 1e6)
 }
 
-fn times(window: Window, spaces: u8) -> Element {
-    line()
-        .fill_width()
+fn times<V: 'static>(ui: &mut Ui<'_, V>, window: Window, spaces: u8) {
+    line(ui)
         .height(LINE)
-        .flex_shrink(0.)
-        .justify_content(JustifyContent::SPACE_BETWEEN)
-        .children(
-            (0..=spaces)
-                .map(|i| mono(time(window, f64::from(i) / f64::from(spaces))).color(C::TextMuted)),
-        )
-        .padding_left(MARGIN + GUTTER)
-        .padding_right(MARGIN + GUTTER)
+        .justify(Justify::SpaceBetween)
+        .padding_x(MARGIN + GUTTER)
+        .show(|ui| {
+            for i in 0..=spaces {
+                mono(ui, time(window, f64::from(i) / f64::from(spaces))).color(C::TEXT_MUTED);
+            }
+        });
 }
-
 pub fn span_label(us: u64) -> String {
     if us >= 1_000_000 {
         format!("{:.3} s", us as f64 / 1_000_000.)
@@ -209,8 +234,8 @@ pub fn span_label(us: u64) -> String {
 }
 
 /// The pointer's horizontal position as a fraction of the plot.
-pub fn fraction(e: &PointerInput) -> f64 {
-    f64::from((e.local_position[0] / e.bounds.width.max(1.)).clamp(0., 1.))
+pub fn fraction<V: 'static>(e: &PointerEvent, cx: &rxui::Cx<'_, V>) -> f64 {
+    f64::from((e.local[0] / cx.element_rect().unwrap_or_default()[2].max(1.)).clamp(0., 1.))
 }
 
 const LABEL_HEIGHT: f32 = 16.;
@@ -226,69 +251,22 @@ fn endpoint_position(fraction: f32, height: f32, used: &[f32]) -> Option<f32> {
     used.iter().all(|p| (p - y).abs() >= gap).then_some(y)
 }
 
-/// Only a single-axis chart has a free right margin.
-fn endpoint_labels<V: 'static>(
-    cx: &rxui::ViewContext<'_, V>,
-    chart: usize,
-    plot: &Plot,
-) -> Element {
-    let axis = plot.left;
-    // Measure this margin through its viewport. Only the labels change on resize.
-    let margin = cx
-        .use_keyed_state(chart, |_| rxui::ScrollHandle::new())
-        .read(cx)
-        .clone();
-    let height = margin.state(cx).map_or(0., |s| s.viewport[1]);
-    let mut column = column()
+pub fn labels<V: 'static>(ui: &mut Ui<'_, V>, active: bool, axis: Axis, align: Align) {
+    ui.column()
         .width(MARGIN)
         .fill_height()
-        .scroll_y()
-        .scroll_handle(margin)
-        .pointer_events(rxui::PointerEvents::None);
-    let mut positions: Vec<f32> = Vec::new();
-    for (sample, ink) in plot.endpoints() {
-        let Some(value) = sample.value.number(axis.base) else {
-            continue;
-        };
-        let fraction = ((axis.high - value) / (axis.high - axis.low)) as f32;
-        let Some(y) = endpoint_position(fraction, height, &positions) else {
-            continue;
-        };
-        positions.push(y);
-        column = column.child(
-            rxui::column()
-                .absolute()
-                .inset(0.)
-                .height_percent(y)
-                .justify_content(JustifyContent::FLEX_END)
-                .child(
-                    mono(margin_tick(value))
-                        .color(ink)
-                        .text_align(TextAlign::Right)
-                        .flex_shrink(0.)
-                        .height(LABEL_HEIGHT)
-                        .margin_y(-LABEL_HEIGHT / 2.),
-                ),
-        );
-    }
-    column
+        .justify(Justify::SpaceBetween)
+        .show(|ui| {
+            if active {
+                for v in [axis.high, (axis.high + axis.low) / 2., axis.low] {
+                    mono(ui, margin_tick(v))
+                        .color(C::TEXT_MUTED)
+                        .text_align(align)
+                        .fill_width();
+                }
+            }
+        });
 }
-
-/// High, middle and low values of one axis, or an empty margin.
-pub fn labels(active: bool, axis: Axis, align: TextAlign) -> Element {
-    let labels = column()
-        .width(MARGIN)
-        .fill_height()
-        .justify_content(JustifyContent::SPACE_BETWEEN);
-    if !active {
-        return labels;
-    }
-    labels.children(
-        [axis.high, (axis.high + axis.low) / 2., axis.low]
-            .map(|v| mono(margin_tick(v)).color(C::TextMuted).text_align(align)),
-    )
-}
-
 /// A value beside the plot. One that three decimals would push into the
 /// plot keeps two.
 fn margin_tick(n: f64) -> String {

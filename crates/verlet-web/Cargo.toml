@@ -22,7 +22,7 @@ verlet-core.workspace = true
 verlet-recording.workspace = true
 verlet-ui.workspace = true
 verlet-wire.workspace = true
-rxui = { workspace = true, features = ["rendering"] }
+rxui.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rxui = { workspace = true, features = ["web"] }

@@ -56,7 +56,7 @@ indexmap = { version = "2", features = ["serde"] }
 web-time.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-rxui = { workspace = true, features = ["native-dialogs", "desktop-services", "native-menus"] }
+rxui = { workspace = true, features = ["native"] }
 tempfile.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]

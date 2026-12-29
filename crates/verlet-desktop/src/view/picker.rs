@@ -7,7 +7,7 @@ use crate::{
     hardware::Action,
     model::Index,
 };
-use rxui::{AnchorHandle, PopoverPlacement, TextOverflow, column, popover};
+use rxui::{AnchorHandle, Context, PopoverPlacement, TextOverflow, column, popover};
 use verlet_core::{WatchOptions, tree::NodeRef};
 use verlet_ui::style::compact_button;
 
@@ -160,7 +160,7 @@ impl Tab {
             .flex_shrink(0.)
             .disabled(!enabled)
             .accessibility_label(spoken)
-            .on_click(cx.listener(move |app, _, _| app.choose_chart(which, to)))
+            .on_click(cx.listener(move |app, _, cx| app.choose_chart(which, to, cx)))
         };
         let title = if sources.len() > 1 {
             "New charts"
@@ -238,7 +238,7 @@ impl Tab {
 }
 
 impl Desk {
-    fn choose_chart(&mut self, which: Picker, to: Option<ChartId>) {
+    fn choose_chart(&mut self, which: Picker, to: Option<ChartId>, cx: &mut Context<'_, Self>) {
         self.active().picker = None;
         match which {
             Picker::Signal(index) => {
@@ -253,9 +253,7 @@ impl Desk {
                 }
             }
             Picker::Symbols => {
-                if self.apply_symbols(Action::Plot(to)) {
-                    self.show_chart_page();
-                }
+                self.apply_symbols(Action::Plot(to), cx);
             }
         }
     }

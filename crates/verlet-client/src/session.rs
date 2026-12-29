@@ -17,6 +17,10 @@ pub enum Attach {
     Swd(Swd),
     /// Memory reads that require a matching firmware publication.
     Identified(Swd, verlet_core::Identity),
+    /// Scalars that a client may write straight to RAM, from the image with
+    /// this identity if there is one. The firmware does not check these
+    /// writes. The attachment must be private. No later request adds one.
+    RamEdit(Swd, Option<verlet_core::Identity>),
     /// Exposed operations from a resolved firmware SDK catalog, and the
     /// peripherals that the same image declares. The daemon checks both again.
     Sdk(
@@ -71,7 +75,8 @@ pub struct Swd<S = MemorySignal> {
 pub struct Attached {
     /// Opens the session from any connection that may see it.
     pub id: SessionId,
-    /// Opens a private session from another connection.
+    /// Opens a private session from another connection, and lets that
+    /// connection detach the session and change its board.
     pub token: Token,
     /// Target and route.
     pub target: verlet_core::Target,

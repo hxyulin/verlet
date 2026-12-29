@@ -291,7 +291,7 @@ impl Plan {
         })
     }
 
-    pub fn run(self, endpoint: &Endpoint, progress: &Progress) -> Report {
+    pub async fn run(self, endpoint: &Endpoint, progress: &Progress) -> Report {
         let mut report = self.0;
         let authorized = || {
             !progress.cancelled()
@@ -316,8 +316,11 @@ impl Plan {
                         && s.descriptor == prior.descriptor
                         && s.set_problem().is_none()
                 })
-                .ok_or_else(|| invalid("Parameter binding changed"))
-                .and_then(|s| endpoint.refresh(s));
+                .ok_or_else(|| invalid("Parameter binding changed"));
+            let fresh = match fresh {
+                Ok(spec) => endpoint.refresh(spec).await,
+                Err(e) => Err(e),
+            };
             match fresh {
                 Ok((now, _)) if row.evidence.matches(&now) => continue,
                 Ok((now, _)) => {
@@ -342,13 +345,16 @@ impl Plan {
                 checked: Some(row.evidence.snapshot.clone()),
             };
             let replacement = (base, row.proposed.value());
-            match endpoint.apply_if(
-                &row.evidence.spec,
-                EditId::default(),
-                Vec::new(),
-                Some(replacement),
-                authorized,
-            ) {
+            match endpoint
+                .apply_if(
+                    &row.evidence.spec,
+                    EditId::default(),
+                    Vec::new(),
+                    Some(replacement),
+                    authorized,
+                )
+                .await
+            {
                 Ok(attempt) => {
                     row.outcome = attempt.outcome;
                     row.message = attempt.message;

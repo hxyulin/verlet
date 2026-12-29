@@ -702,6 +702,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         | Command::Diagnostics { .. }
         | Command::Doctor { .. }
         | Command::Sessions { .. }
+        | Command::Host { .. }
         | Command::Daemon { .. } => {
             unreachable!("handled before layout validation")
         }

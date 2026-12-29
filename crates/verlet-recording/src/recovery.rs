@@ -155,6 +155,7 @@ pub fn recover(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Resul
 #[test]
 fn recover_a_process_interruption_without_replacing_either_file() {
     use crate::{Capture, Request};
+    use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("live.mcap");
     let interrupted = dir.path().join("interrupted.mcap");
@@ -176,9 +177,18 @@ fn recover_a_process_interruption_without_replacing_either_file() {
             if stats.samples == 0 {
                 return false;
             }
-            let mut bytes = std::fs::read(&path).unwrap();
-            bytes.extend_from_slice(&[op::CHUNK, 99, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
-            std::fs::write(&interrupted, bytes).unwrap();
+            // The sample is counted before its checkpoint reaches the file.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes.extend_from_slice(&[op::CHUNK, 99, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+                std::fs::write(&interrupted, bytes).unwrap();
+                match recover(&interrupted, dir.path().join("probe.mcap")) {
+                    Ok(_) => break,
+                    Err(e) => assert!(Instant::now() < deadline, "no checkpoint: {e}"),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
             true
         })
         .unwrap();

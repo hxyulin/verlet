@@ -536,6 +536,7 @@ impl Session {
     pub fn actions(&self) -> Actions {
         match self {
             Self::Local(s) => s.capability_map().actions,
+            Self::Service(_) if self.viewer() => Vec::new(),
             Self::Service(s) => s.handle.actions(&s.status()),
         }
         .into()

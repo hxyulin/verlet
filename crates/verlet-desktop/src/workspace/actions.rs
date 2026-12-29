@@ -1,5 +1,6 @@
 use super::*;
-use rxui::{Context, FileDialog, Task};
+use crate::shell::{self, FileDialog};
+use rxui::{Context, Task};
 
 /// What the workspace window shows. Files, the app and sharing stay apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub struct Manager {
     pub message: Option<String>,
     pub saving: Option<Task>,
     pub tools: crate::view::Tools,
-    dialog: Option<rxui::DialogTask>,
+    dialog: Option<shell::DialogTask>,
     pub demo: Option<verlet_core::SessionId>,
     pub disconnect: Option<crate::SessionId>,
 }
@@ -45,7 +46,7 @@ impl Format {
         const MCAP: &[u8] = b"\x89MCAP";
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut start = Vec::new();
-        std::fs::File::open(path)
+        crate::disk::open(path)
             .and_then(|f| f.take(8).read_to_end(&mut start))
             .map_err(|e| format!("Cannot open {name}. {e}"))?;
         if start.starts_with(ELF) {
@@ -200,7 +201,7 @@ impl Desk {
             return;
         };
         let dialog = FileDialog::new().title("Locate firmware ELF");
-        match cx.pick_file(dialog, move |app, result, cx| {
+        match shell::pick_file(cx, dialog, move |app, result, cx| {
             app.dashboard.dialog = None;
             if app.opening.is_some()
                 || !app
@@ -344,7 +345,7 @@ impl Desk {
         self.error = None;
         // An extension filter would hide extensionless firmware from Rust builds.
         let dialog = FileDialog::new().title("Open a Verlet file, MCAP recording or ELF");
-        match cx.pick_file(dialog, |app, result, cx| match result {
+        match shell::pick_file(cx, dialog, |app, result, cx| match result {
             Ok(Some(path)) => app.open_path(path, cx),
             Err(e) => app.error = Some(e.to_string()),
             Ok(None) => {}
@@ -370,7 +371,7 @@ impl Desk {
         let dialog = FileDialog::new()
             .title("Locate recording")
             .filter("MCAP", ["mcap"]);
-        match cx.pick_file(dialog, move |app, result, cx| match result {
+        match shell::pick_file(cx, dialog, move |app, result, cx| match result {
             Ok(Some(path)) if same_tab(token.as_ref(), app.document_token()) => {
                 app.load_dashboard(path, true, cx)
             }
@@ -458,7 +459,7 @@ impl Desk {
             .title("Save workspace as")
             .filter("Verlet workspace", ["toml"])
             .file_name(name.to_owned());
-        match cx.save_file(dialog, move |app, result, cx| match result {
+        match shell::save_file(cx, dialog, move |app, result, cx| match result {
             Ok(Some(mut path)) => {
                 if !same_tab(Some(&token), app.document_token()) {
                     return;

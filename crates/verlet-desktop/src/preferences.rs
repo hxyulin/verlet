@@ -1,11 +1,11 @@
 //! User-local desktop state. A workspace cannot change these choices.
 use crate::{
-    Desk,
+    Desk, disk,
     updates::{Package, Source},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 use web_time::SystemTime;
@@ -108,12 +108,14 @@ impl Default for Preferences {
     }
 }
 
-fn config_path() -> Option<PathBuf> {
+pub(crate) fn config_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let base = std::env::home_dir()?.join("Library/Application Support/Verlet");
     #[cfg(windows)]
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Verlet");
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_family = "wasm")]
+    let base = PathBuf::from("/.verlet");
+    #[cfg(not(any(windows, target_os = "macos", target_family = "wasm")))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -142,7 +144,7 @@ impl Preferences {
 
     pub(crate) fn read(path: PathBuf) -> Self {
         let read = || -> io::Result<Self> {
-            let mut prefs: Self = match fs::read(&path) {
+            let mut prefs: Self = match disk::read(&path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
                 Err(e) => return Err(e),
@@ -179,11 +181,8 @@ impl Preferences {
         let Some(path) = &self.path else { return };
         let write = || -> io::Result<()> {
             let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            fs::create_dir_all(dir)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer_pretty(&mut tmp, self)?;
-            tmp.persist(path)?;
-            Ok(())
+            disk::create_dir_all(dir)?;
+            disk::stage(dir, &serde_json::to_vec_pretty(self)?)?.replace(path)
         };
         self.error = write()
             .err()
@@ -198,7 +197,8 @@ impl Preferences {
     }
 
     pub fn record(&mut self, path: &Path, kind: Kind) {
-        if !self.remember {
+        // A page cannot open a file again by its name.
+        if !self.remember || cfg!(target_family = "wasm") {
             return;
         }
         let Ok(path) = std::path::absolute(path) else {
@@ -354,12 +354,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("desktop.json");
         for data in ["{", r#"{"version":2}"#] {
-            fs::write(&path, data).unwrap();
+            std::fs::write(&path, data).unwrap();
             let mut p = Preferences::read(path.clone());
             assert!(p.error.is_some());
             p.skip();
             assert!(!p.due(42));
-            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
         }
     }
 

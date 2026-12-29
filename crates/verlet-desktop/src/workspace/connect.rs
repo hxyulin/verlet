@@ -3,25 +3,27 @@ use super::{
     Desk, Destination, Loaded, MAX_ROWS, Preview, Tab, Workspace,
     bench::{Bench, Review},
 };
-use crate::hardware::{Board, Pending, Restore, Setup};
+use crate::hardware::{Board, Pending, ProbeLayout, Restore, Setup, extend_catalog};
+use crate::job;
 use crate::{Session, SessionId};
 use rxui::Context;
 use std::{collections::HashMap, sync::Arc};
 use verlet_core::{
     MAX_RATE_HZ, Runtime,
-    probe::{MemorySignal, ProbeEntry, ProbeLayout},
+    probe::{MemorySignal, ProbeEntry},
 };
 
 pub(super) enum Connection {
     New(Pending),
-    Shared(SessionId),
+    /// A connected session, with the batch already in its catalog.
+    Shared(SessionId, Session),
 }
 
 pub(super) struct Batch {
     token: Arc<()>,
     loaded: Loaded,
     skipped: Vec<Option<String>>,
-    signals: Vec<ProbeEntry>,
+    pub(super) signals: Vec<ProbeEntry>,
     board: Arc<Board>,
 }
 
@@ -119,10 +121,21 @@ impl Batch {
         Ok(layout)
     }
 
-    fn connect(self, runtime: Arc<Runtime>, service: bool) -> Result<(Self, Pending), String> {
+    async fn connect(
+        self,
+        runtime: Arc<Runtime>,
+        service: bool,
+    ) -> Result<(Self, Pending), String> {
         let pending = self
             .board
-            .attach(runtime, self.layout()?, &self.signals, false, service)?;
+            .attach(
+                runtime,
+                self.layout()?,
+                self.signals.iter().collect(),
+                false,
+                service,
+            )
+            .await?;
         Ok((self, pending))
     }
 
@@ -205,8 +218,9 @@ impl Desk {
         let batch = bench.batch(board, MAX_ROWS.saturating_sub(self.count()))?;
         let service = setup.service;
         let runtime = self.runtime.clone();
-        self.setup.as_mut().expect("probe dialog").busy = Some(cx.spawn_blocking(
-            move || batch.connect(runtime, service),
+        self.setup.as_mut().expect("probe dialog").busy = Some(job::request(
+            cx,
+            batch.connect(runtime, service),
             |app, result, _| {
                 let Some(setup) = app.setup.as_mut() else {
                     return;
@@ -234,18 +248,42 @@ impl Desk {
         Ok(())
     }
 
-    pub fn reuse_bench(&mut self, sid: SessionId) -> Result<(), String> {
-        let board = self
+    pub fn reuse_bench(
+        &mut self,
+        sid: SessionId,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
+        let (batch, session) = self.shared_batch(sid)?;
+        let runtime = self.runtime.clone();
+        let extend = extend_catalog(runtime, session, batch.signals.clone());
+        self.opening = Some(job::request(cx, extend, move |app, result, _| {
+            app.opening = None;
+            let result = result
+                .map_err(|e| e.to_string())
+                .and_then(|s| s)
+                .and_then(|session| app.finish_batch(batch, Connection::Shared(sid, session)));
+            if let Err(error) = result {
+                match app.bench_mut() {
+                    Some(bench) => bench.error = Some(error),
+                    None => app.error = Some(error),
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    pub(super) fn shared_batch(&self, sid: SessionId) -> Result<(Batch, Session), String> {
+        let tab = self
             .tabs
             .iter()
             .find(|t| t.connected && t.work.id == sid)
-            .and_then(|t| t.work.board.as_deref())
             .ok_or("Session closed")?;
+        let board = tab.work.board.as_deref().ok_or("Session closed")?;
         let batch = self
             .bench()
             .ok_or("Workspace closed")?
             .batch(board.clone(), MAX_ROWS.saturating_sub(self.count()))?;
-        self.finish_batch(batch, Connection::Shared(sid))
+        Ok((batch, tab.work.session.clone()))
     }
 
     pub(super) fn finish_batch(
@@ -261,11 +299,13 @@ impl Desk {
             return Err("Watch limit reached".into());
         }
         let session = match &connection {
-            Connection::Shared(sid) => {
-                let sid = *sid;
-                let session = self.extend_catalog(sid, batch.signals.clone())?;
-                self.publish_board(sid, session.clone(), &batch.board);
-                session
+            Connection::Shared(sid, session) => {
+                let connected = |t: &crate::Tab| t.connected && t.work.id == *sid;
+                if !self.tabs.iter().any(connected) {
+                    return Err("Session closed".into());
+                }
+                self.publish_board(*sid, session.clone(), &batch.board);
+                session.clone()
             }
             Connection::New(pending) => pending.session().clone(),
         };

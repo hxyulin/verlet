@@ -1,6 +1,8 @@
 //! One fair consumer for the desktop. Core workers still own all acquisition.
 use crate::acquire::Job;
 use crate::{Session, session::Watch};
+#[cfg(not(target_family = "wasm"))]
+use std::thread;
 use std::{
     collections::VecDeque,
     sync::{
@@ -8,7 +10,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread,
 };
 use verlet_core::{Error, Receive, WatchEvent, probe::Health};
 use web_time::{Duration, Instant};
@@ -81,7 +82,7 @@ impl Reader {
         };
         // Bound each turn, even if a producer keeps publishing during the drain.
         for _ in 0..64 {
-            let result = self.watch.recv_timeout(Duration::ZERO);
+            let result = self.watch.poll();
             if matches!(result, Ok(Receive::TimedOut)) {
                 break;
             }
@@ -108,92 +109,157 @@ enum Task {
     Capture(Weak<Mutex<Job>>),
 }
 
+/// How long new samples may wait before the pump reads them.
+const POLL: Duration = Duration::from_millis(8);
+
+/// How often a browser build looks for new work. It has no thread to block.
+#[cfg(target_family = "wasm")]
+const IDLE: Duration = Duration::from_millis(50);
+
+/// Health, and when it was last confirmed.
+type Seen = (Health, Option<Instant>);
+
+/// Reads every watch in turn and asks for a frame when something changed.
+struct Loop<W> {
+    tasks: mpsc::Receiver<Task>,
+    wake: W,
+    pending: Arc<AtomicBool>,
+    readers: Vec<Reader>,
+    jobs: Vec<Weak<Mutex<Job>>>,
+    firmware: Vec<(Session, Option<Seen>)>,
+    check: Instant,
+    changed: bool,
+    last: Instant,
+}
+
+impl<W: Fn() -> bool> Loop<W> {
+    /// Wait for the next turn on a thread of its own. `None` once the pump
+    /// has been dropped.
+    #[cfg(not(target_family = "wasm"))]
+    fn wait(&self) -> Option<Option<Task>> {
+        if self.idle() && self.firmware.is_empty() {
+            return self.tasks.recv().ok().map(Some);
+        }
+        let wait = if self.idle() {
+            self.check.saturating_duration_since(Instant::now())
+        } else {
+            POLL
+        };
+        match self.tasks.recv_timeout(wait) {
+            Ok(task) => Some(Some(task)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.readers.is_empty() && self.jobs.is_empty() && !self.changed
+    }
+
+    /// One turn. False once the window has gone.
+    fn step(&mut self, first: Option<Task>) -> bool {
+        for task in first.into_iter().chain(self.tasks.try_iter()) {
+            match task {
+                Task::Read(reader) => self.readers.push(reader),
+                Task::Capture(job) => self.jobs.push(job),
+                Task::HealthChanged => self.changed = true,
+                Task::Firmware(session) => self.firmware.push((session, None)),
+            }
+        }
+        let changed = &mut self.changed;
+        // Read only the owner's cached status, even when the tab has no watches.
+        if !self.firmware.is_empty() && Instant::now() >= self.check {
+            self.check = Instant::now() + Duration::from_millis(100);
+            self.firmware.retain_mut(|(session, previous)| {
+                let Some(status) = session.firmware_status() else {
+                    return false;
+                };
+                let current = (status.health, status.last_confirmed);
+                *changed |= previous.replace(current) != Some(current);
+                matches!(status.health, Health::Matched | Health::Unavailable)
+            });
+        }
+        // A capture reads the histories after every reader has drained. Keep
+        // each one alive until then, so a stream that ends in this pass still
+        // hands over its last events.
+        let held: Vec<_> = self
+            .readers
+            .iter()
+            .filter(|_| !self.jobs.is_empty())
+            .filter_map(|r| r.buffer.upgrade())
+            .collect();
+        self.readers.retain_mut(|r| r.drain(changed));
+        self.jobs.retain(|job| {
+            job.upgrade().is_some_and(|job| {
+                let mut job = job.lock().expect("trigger job poisoned");
+                *changed |= job.advance();
+                !job.finished()
+            })
+        });
+        drop(held);
+        if *changed && self.last.elapsed() >= Duration::from_millis(16) {
+            if !self.pending.swap(true, Ordering::AcqRel) && !(self.wake)() {
+                return false;
+            }
+            self.changed = false;
+            self.last = Instant::now();
+        }
+        true
+    }
+}
+
 pub struct Pump {
     sender: Option<Arc<mpsc::Sender<Task>>>,
     pending: Arc<AtomicBool>,
+    #[cfg(not(target_family = "wasm"))]
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Pump {
     pub fn new(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Task>();
+        let (tx, tasks) = mpsc::channel::<Task>();
         let pending = Arc::new(AtomicBool::new(false));
-        let flag = pending.clone();
+        let mut turns = Loop {
+            tasks,
+            wake,
+            pending: pending.clone(),
+            readers: Vec::new(),
+            jobs: Vec::new(),
+            firmware: Vec::new(),
+            check: Instant::now(),
+            changed: false,
+            last: Instant::now(),
+        };
+        #[cfg(not(target_family = "wasm"))]
         let worker = thread::Builder::new()
             .name("verlet-display".into())
             .spawn(move || {
-                let mut readers = Vec::new();
-                let mut jobs = Vec::new();
-                let mut firmware = Vec::new();
-                let mut check = Instant::now();
-                let mut changed = false;
-                let mut last = Instant::now();
-                loop {
-                    let idle = readers.is_empty() && jobs.is_empty() && !changed;
-                    let first = if idle && firmware.is_empty() {
-                        let Ok(first) = rx.recv() else { break };
-                        Some(first)
-                    } else {
-                        let wait = if idle {
-                            check.saturating_duration_since(Instant::now())
-                        } else {
-                            Duration::from_millis(8)
-                        };
-                        match rx.recv_timeout(wait) {
-                            Ok(task) => Some(task),
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => None,
-                        }
-                    };
-                    for task in first.into_iter().chain(rx.try_iter()) {
-                        match task {
-                            Task::Read(reader) => readers.push(reader),
-                            Task::Capture(job) => jobs.push(job),
-                            Task::HealthChanged => changed = true,
-                            Task::Firmware(session) => firmware.push((session, None)),
-                        }
-                    }
-                    // Read only the owner's cached status, even when the tab has no watches.
-                    if !firmware.is_empty() && Instant::now() >= check {
-                        check = Instant::now() + Duration::from_millis(100);
-                        firmware.retain_mut(|(session, previous)| {
-                            let Some(status) = session.firmware_status() else {
-                                return false;
-                            };
-                            let current = (status.health, status.last_confirmed);
-                            changed |= previous.replace(current) != Some(current);
-                            matches!(status.health, Health::Matched | Health::Unavailable)
-                        });
-                    }
-                    // A capture reads the histories after every reader has
-                    // drained. Keep each one alive until then, so a stream
-                    // that ends in this pass still hands over its last events.
-                    let held: Vec<_> = readers
-                        .iter()
-                        .filter(|_| !jobs.is_empty())
-                        .filter_map(|r| r.buffer.upgrade())
-                        .collect();
-                    readers.retain_mut(|r| r.drain(&mut changed));
-                    jobs.retain(|job: &Weak<Mutex<Job>>| {
-                        job.upgrade().is_some_and(|job| {
-                            let mut job = job.lock().expect("trigger job poisoned");
-                            changed |= job.advance();
-                            !job.finished()
-                        })
-                    });
-                    drop(held);
-                    if changed && last.elapsed() >= Duration::from_millis(16) {
-                        if !flag.swap(true, Ordering::AcqRel) && !wake() {
-                            break;
-                        }
-                        changed = false;
-                        last = Instant::now();
+                while let Some(first) = turns.wait() {
+                    if !turns.step(first) {
+                        break;
                     }
                 }
             })?;
+        // A browser build takes its turns between the page's events.
+        #[cfg(target_family = "wasm")]
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                let first = match turns.tasks.try_recv() {
+                    Ok(task) => Some(task),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                };
+                if !turns.step(first) {
+                    return;
+                }
+                let idle = turns.idle();
+                rxui::sleep(if idle { IDLE } else { POLL }).await;
+            }
+        });
         Ok(Self {
             sender: Some(Arc::new(tx)),
             pending,
+            #[cfg(not(target_family = "wasm"))]
             worker: Some(worker),
         })
     }
@@ -248,6 +314,7 @@ impl Pump {
 impl Drop for Pump {
     fn drop(&mut self) {
         self.sender.take();
+        #[cfg(not(target_family = "wasm"))]
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

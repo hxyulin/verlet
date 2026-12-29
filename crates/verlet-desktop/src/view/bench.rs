@@ -352,8 +352,8 @@ impl Desk {
                 ))
                 .key(format!("reuse-{sid}"))
                 .disabled(busy || b.count() == 0)
-                .on_click(cx.listener(move |app, _, _| {
-                    if let Err(e) = app.reuse_bench(sid)
+                .on_click(cx.listener(move |app, _, cx| {
+                    if let Err(e) = app.reuse_bench(sid, cx)
                         && let Some(b) = app.bench_mut()
                     {
                         b.error = Some(e)

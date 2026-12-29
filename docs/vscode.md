@@ -42,13 +42,15 @@ from other tools. A replay can be interactive without editing the MCAP.
    changes, dialogs, source navigation and process lifetime.
    The page fetches a recording through its resource URI. Pass batched live
    data as [ArrayBuffers](https://code.visualstudio.com/api/references/vscode-api#Webview).
-3. **Native Rust process.** Run a matching Verlet build on the machine with
-   the probe. A proposed stdio entry point uses the existing Rust client
-   and [session protocol](daemon.md#as-built). It owns session handles, write
-   permits, ELF indexes and job state. It opens or joins one daemon session.
-   Keep acquisition and file writes out of the render loop. Do not expose a
-   shell or a raw daemon connection to the webview. The existing
-   [browser gateway](serve.md#browser-gateway) stays read-only.
+3. **Native helper.** [`verlet host --stdio`](daemon.md#editor-helper) runs on
+   the machine with the probe and joins every view of a window to the daemon.
+   The session client, handles and write permits live in the view's WASM. The
+   helper keeps the attachments and their tokens, so a session outlives its
+   view. It passes session messages on without filtering them, so a view can do
+   what the daemon allows a local client. Start it only in a trusted workspace,
+   and load no remote content in the webview. The [browser
+   gateway](serve.md#browser-gateway) stays read-only. The extension does not
+   start the helper yet.
 
 Use a version handshake. Bind each request to the open view and session
 generation. Send bounded batches with acknowledgments and report missed
@@ -66,7 +68,7 @@ flash or reset after losing its reply.
 | Formulas, triggers, states, trial comparison and workspaces | Shared analysis and expression code, desktop editors | Separate desktop panels from native file dialogs and workers. Translate VS Code URIs at the host boundary. `Desk` already shows the recorded write journal. |
 | Live watches, symbols, SDK catalog and STM32 peripherals | Daemon subscriptions and native ELF/DWARF discovery | Feed the full workbench from typed batches. The existing live web client plots one signal. Keep a matching ELF for lazy symbol selection. A joined session alone lacks the owner's ELF. |
 | Tuning, parameter sets and restore | Checked writes, baselines, readback and journal | Keep baseline handles in Rust. Invalidate them across session changes. Show conflicts without resending edits. |
-| Arbitrary RAM edits | Desktop direct attachment | Current service sessions expose declared parameters and read-only memory additions. Extend the service with explicit per-session RAM edit authorization or use an exclusive native direct attachment. Never open a second probe owner. |
+| Arbitrary RAM edits | The service's private `RamEdit` attachment | Ask the user before attaching with it. An open session never gains such a write. Never open a second probe owner. |
 | RTT, serial, CAN observers and task traces | Native console cursors, observer reads and trace reader | Broker a shared stream across split views. The task trace has one reader. Avoid draining RTT twice. |
 | Record, recover and compare | Daemon jobs and native MCAP reader | Keep large files native and send the visible range. The browser currently reads the entire file on the page thread. Native playback also has [decoded limits](recording.md#limits-and-failure-handling). |
 | Build, flash, verify, reset, halt and backtrace | Native build providers and [board client](../crates/verlet-daemon/src/client/board.rs) | Honor [Workspace Trust](https://code.visualstudio.com/api/extension-guides/workspace-trust), keep review tied to exact bytes and probe, invalidate stale handles on reconnect. Map frames to source locations. |

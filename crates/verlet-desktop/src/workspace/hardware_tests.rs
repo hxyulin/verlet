@@ -3,6 +3,17 @@ use super::{
     connect::Connection,
     *,
 };
+
+impl Desk {
+    /// As `reuse_bench`, for a desk without a window.
+    fn reuse_now(&mut self, sid: crate::SessionId) -> Result<(), String> {
+        let (batch, session) = self.shared_batch(sid)?;
+        let extend =
+            crate::hardware::extend_catalog(self.runtime.clone(), session, batch.signals.clone());
+        let session = verlet_client::wait(extend)?;
+        self.finish_batch(batch, Connection::Shared(sid, session))
+    }
+}
 use crate::{
     hardware::{Board, Image, Memory, Pending},
     reader::Pump,
@@ -241,7 +252,7 @@ fn restore_watch_save_replay_and_share_one_session() {
     let mut b = Bench::open(more).unwrap();
     b.accept(2);
     d.show_bench(b);
-    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
+    d.reuse_now(crate::SessionId::Local(id)).unwrap();
     until(&mut d, |w| {
         w.rows.len() == 3 && w.rows.iter().all(|r| r.live.total >= 5)
     });
@@ -300,7 +311,7 @@ fn sharing_a_probe_preserves_each_tabs_elf() {
         }
     ));
     assert!(preview.charts.is_empty());
-    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
+    d.reuse_now(crate::SessionId::Local(id)).unwrap();
     assert!(d.desktop_snapshot(offline).is_err());
     let second_id = d.selected_view_id().unwrap();
     assert_ne!(first_id, second_id);
@@ -344,7 +355,7 @@ fn partial_restore_does_not_bind_a_skipped_id_on_the_shared_session() {
     let mut b = Bench::open(l.clone()).unwrap();
     b.rows[1].skipped = true;
     d.show_bench(b);
-    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
+    d.reuse_now(crate::SessionId::Local(id)).unwrap();
     let w = &d.tabs[1].work;
     assert_eq!(w.rows.len(), 1);
     assert_eq!(w.charts.document.missing.len(), 1);
@@ -359,14 +370,14 @@ fn partial_restore_does_not_bind_a_skipped_id_on_the_shared_session() {
     let mut b = Bench::open(conflict).unwrap();
     b.accept(0);
     d.show_bench(b);
-    assert!(d.reuse_bench(crate::SessionId::Local(id)).is_err());
+    assert!(d.reuse_now(crate::SessionId::Local(id)).is_err());
     assert_eq!(d.tabs.len(), 2);
     let b = d.bench_mut().unwrap();
     b.edit(0);
     b.editing.as_mut().unwrap().capability = "other.current".into();
     b.apply_edit().unwrap();
     b.accept(0);
-    d.reuse_bench(crate::SessionId::Local(id)).unwrap();
+    d.reuse_now(crate::SessionId::Local(id)).unwrap();
     assert_eq!(d.tabs.len(), 3);
     assert_eq!(d.tabs[0].work.session.discovery().count(), 3);
     d.runtime.shutdown().unwrap();

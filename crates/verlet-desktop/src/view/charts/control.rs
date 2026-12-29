@@ -544,7 +544,7 @@ impl Desk {
         Ok(key)
     }
 
-    pub(in crate::view) fn show_chart_page(&mut self) {
+    pub(crate) fn show_chart_page(&mut self) {
         self.charts()
             .document
             .dock

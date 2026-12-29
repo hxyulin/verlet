@@ -1,6 +1,7 @@
 use super::inspect::hex_dump;
 use super::*;
 use std::path::PathBuf;
+use verlet_core::probe::board::Board;
 use web_time::{Duration, Instant};
 
 fn setup(tool: Tool) -> Setup {

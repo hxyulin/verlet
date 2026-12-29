@@ -21,13 +21,16 @@ The file can contain addresses, paths and firmware identity. Review it before
 sharing it.
 
 A recorder owns an independent watch for each request. The session shares
-compatible acquisitions with [other readers](subscriptions.md). Disk writes
-and compression run on the recording thread. A slow recorder may overrun its
-own cursor. The next event then records the missing count and reason.
-On Stop or a source failure, the writer drains observations already published
+compatible acquisitions with [other readers](subscriptions.md). One thread
+reads the watches and a second one compresses and writes the file. Up to
+64 MiB can wait between them, so a disk that stalls for a few seconds loses no
+samples. If that queue fills, the recorder overruns its own cursor. The next
+event then records the missing count and reason. While a recording runs, its
+sample count can be ahead of the file. A crash loses what still waits.
+On Stop or a source failure, the recorder drains observations already published
 to the remaining watches, up to their individual count limits. A busy source
 cannot extend the cutoff. Each reader can still report an overrun if new
-samples displace that history before it reaches disk.
+samples displace that history before the recorder reads it.
 The display's history length, frame rate and downsampling have no effect on
 the file. The [desktop](desktop.md#record-and-replay) records its active
 scalar selections. Choose the whole parent on the CLI to retain every field.

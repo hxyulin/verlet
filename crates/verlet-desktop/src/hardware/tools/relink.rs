@@ -189,8 +189,9 @@ impl Desk {
         link.phase = Phase::Opening;
         let runtime = self.runtime.clone();
         // The image in memory matched the board. A rebuilt file plays no part.
-        self.opening = Some(cx.spawn_blocking(
-            move || plan.connect(runtime)?.confirmed(),
+        self.opening = Some(crate::job::request(
+            cx,
+            async move { plan.connect(runtime).await?.confirmed() },
             move |app, result, cx| {
                 app.opening = None;
                 let result = result.map_err(|e| e.to_string()).and_then(|r| r);

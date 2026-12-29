@@ -117,7 +117,7 @@ impl Batch {
 }
 
 impl Endpoint {
-    pub(in crate::parameters) fn restore_set(
+    pub(in crate::parameters) async fn restore_set(
         &self,
         share: ShareId,
         id: EditId,
@@ -135,9 +135,10 @@ impl Endpoint {
             return Err(invalid("No verified changes to restore"));
         }
         self.preview_set(share, report.undo(), Some(&report), probe)
+            .await
     }
 
-    pub(in crate::parameters) fn preview_set(
+    pub(in crate::parameters) async fn preview_set(
         &self,
         share: ShareId,
         desired: Document,
@@ -151,6 +152,7 @@ impl Endpoint {
             .map(|e| e.id.clone())
             .collect::<Vec<_>>();
         let active = observe(&self.session, None, "Active".into(), &ids, Some(&desired))
+            .await
             .map_err(|e| invalid(&e))?;
         let purpose = if undo.is_some() {
             Purpose::Undo
@@ -281,26 +283,24 @@ impl Endpoint {
             ..self.clone()
         };
         let running = progress.clone();
-        std::thread::Builder::new()
-            .name("verlet-apply-set".into())
-            .spawn(move || {
-                let report = plan.run(&endpoint, &running);
-                let mut book = endpoint.tuning.0.lock().unwrap();
-                if let Some(batch) = book.batches.0.get_mut(&id) {
-                    batch.state = State::Finished(Arc::new(report));
-                    batch.at = Instant::now();
-                }
-                drop(book);
-                if let Some(wake) = &endpoint.wake {
-                    wake();
-                }
-            })
-            .map_err(|e| {
-                Error::new(
-                    Code::Internal,
-                    &format!("Cannot start set application. {e}"),
-                )
-            })?;
+        Worker::start("verlet-apply-set", async move {
+            let report = plan.run(&endpoint, &running).await;
+            let mut book = endpoint.tuning.0.lock().unwrap();
+            if let Some(batch) = book.batches.0.get_mut(&id) {
+                batch.state = State::Finished(Arc::new(report));
+                batch.at = Instant::now();
+            }
+            drop(book);
+            if let Some(wake) = &endpoint.wake {
+                wake();
+            }
+        })
+        .map_err(|e| {
+            Error::new(
+                Code::Internal,
+                &format!("Cannot start set application. {e}"),
+            )
+        })?;
         batch.selected = selected;
         batch.state = State::Running(progress);
         batch.status(id)

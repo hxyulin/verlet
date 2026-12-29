@@ -178,9 +178,9 @@ impl Reconnect {
         })
     }
 
-    pub(super) fn connect(self, runtime: Arc<Runtime>) -> Result<Fresh, String> {
+    pub(super) async fn connect(self, runtime: Arc<Runtime>) -> Result<Fresh, String> {
         let request = self.request()?;
-        let (mut pending, mut request) = request.connect(runtime)?;
+        let (mut pending, mut request) = request.connect(runtime).await?;
         // The daemon builds SDK attachments from SDK declarations alone.
         if request.service && matches!(request.action, Action::Firmware) {
             let (signals, identity) = memory(
@@ -191,11 +191,9 @@ impl Reconnect {
                     .map(|i| &i.entry),
             )?;
             if !signals.is_empty() {
-                pending.session = pending
-                    .session
-                    .remote()
-                    .ok_or("Service session closed")?
-                    .extend(&signals, identity)?;
+                let remote = pending.session.remote();
+                let remote = remote.ok_or("Service session closed")?;
+                pending.session = remote.extend(&signals, identity).await?;
             }
         }
         for item in request.items {
@@ -285,10 +283,11 @@ impl Desk {
         self.setup = None;
         self.retire_tabs(old, Ok(()));
         let runtime = self.runtime.clone();
-        self.opening = Some(cx.spawn_blocking(
-            move || {
+        self.opening = Some(crate::job::request(
+            cx,
+            async move {
                 if let Some(remote) = plan.session.remote() {
-                    remote.disconnect()?;
+                    remote.leave().await?;
                 } else if let SessionId::Local(id) = old
                     && !runtime
                         .detach_and_wait(id, web_time::Duration::from_secs(5))
@@ -296,7 +295,7 @@ impl Desk {
                 {
                     return Err("Timed out waiting for the probe to close.".into());
                 }
-                plan.connect(runtime)
+                plan.connect(runtime).await
             },
             move |app, result, _| {
                 app.opening = None;
@@ -333,14 +332,15 @@ impl Desk {
         self.error = None;
         self.tabs[self.current].error = None;
         let runtime = self.runtime.clone();
-        self.opening = Some(cx.spawn_blocking(
-            move || {
+        self.opening = Some(crate::job::request(
+            cx,
+            async move {
                 let read = reconnect.reread();
                 if saved && (read.is_err() || reconnect.flashed.is_some()) {
                     return Ok(None);
                 }
                 read?;
-                reconnect.connect(runtime).map(Some)
+                reconnect.connect(runtime).await.map(Some)
             },
             move |app, result, cx| {
                 app.opening = None;
@@ -688,7 +688,9 @@ pub(super) mod tests {
         use verlet_client::{Access, Attach};
         crate::tests::service::with_service(|cli, desktop| {
             let attached = cli.attach(Attach::Tuning, Access::User, true).unwrap();
-            let session = crate::session::Remote::open(desktop, attached.id, false).unwrap();
+            let session =
+                verlet_client::wait(crate::session::Remote::open(desktop, attached.id, false))
+                    .unwrap();
             let pump = crate::reader::Pump::new(|| true).unwrap();
             let mut desk = Desk::new(Arc::new(Runtime::new()), pump, None).unwrap();
             desk.accept_service(session).unwrap();

@@ -1,5 +1,6 @@
 //! Local user actions, kept out of workspace files and shared desktop commands.
 use super::{C, Desk, Ui, dialog_header, heading, line, mono, quiet, small, spacer};
+use crate::shell;
 use crate::{
     install::{self, Action, Plan, Scan},
     updates,
@@ -30,7 +31,7 @@ pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
         .padding_y(5.)
         .child(small(format!("Verlet {}", updates::CURRENT)))
         .child(spacer())
-        .child(command_button(cx).key("command-line"))
+        .children(command_button(cx).map(|b| b.key("command-line")))
         .child(
             crate::view::flush_end(quiet("Check for updates…"), crate::view::QUIET_INSET)
                 .key("check-updates")
@@ -40,11 +41,12 @@ pub(super) fn actions(cx: Ui<'_, '_>) -> Element {
         )
 }
 
-pub(super) fn command_button(cx: Ui<'_, '_>) -> Element {
-    quiet("Command line…").on_click(cx.listener(|app, _, cx| {
+pub(super) fn command_button(cx: Ui<'_, '_>) -> Option<Element> {
+    let button = quiet("Command line…").on_click(cx.listener(|app, _, cx| {
         app.show_page(crate::workspace::Page::Settings);
         app.dashboard.tools.load_cli(cx, None);
-    }))
+    }));
+    Some(button)
 }
 
 impl Tools {
@@ -441,7 +443,7 @@ pub(super) fn open_release(cx: Ui<'_, '_>, label: &str, url: String) -> Element 
             button(label.to_owned())
                 .key("open-releases")
                 .on_click(cx.listener(move |app, _, cx| {
-                    match cx.open_url(url.clone(), |app, result, _| {
+                    match shell::open_url(cx, url.clone(), |app, result, _| {
                         app.dashboard.tools.task = None;
                         app.dashboard.tools.message = result.err().map(|e| e.to_string());
                     }) {

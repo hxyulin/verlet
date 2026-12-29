@@ -4,13 +4,14 @@
 use crate::{
     Desk, Session,
     actions::{Actions, Control, Entry},
+    job::{self, Worker},
 };
 use std::{
+    future::Future,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{self, Thread},
 };
 use verlet_recording::TraceRecord;
 use verlet_ui::tasks::{Lanes, Live, Panel};
@@ -23,49 +24,48 @@ const IDLE: Duration = Duration::from_millis(20);
 /// Reduce and publish new lanes at most this often.
 const PUBLISH: Duration = Duration::from_millis(100);
 
-/// One consumer of a target's task trace. Dropping it ends the capture.
+/// One consumer of a target's task trace.
 pub trait Source: Send {
     /// One bounded batch in observation order. Empty when nothing is new.
-    fn read(&mut self) -> Result<Vec<TraceRecord>, String>;
+    fn read(&mut self) -> impl Future<Output = Result<Vec<TraceRecord>, String>> + Send;
+    /// Ends the capture.
+    fn close(self) -> impl Future<Output = ()> + Send;
 }
 
 /// The daemon's single reader slot and the session whose readiness it
 /// changes. Taking or releasing the slot updates the cached status at once,
 /// so Start does not wait for the next health poll.
 struct Lease {
-    trace: Option<verlet_client::Trace>,
+    trace: verlet_client::Trace,
     session: Session,
 }
 
 impl Lease {
-    fn open(session: Session) -> Result<Self, String> {
+    async fn open(session: Session) -> Result<Self, String> {
         let remote = session
             .remote()
             .ok_or("Task tracing needs the Verlet service")?;
-        let trace = remote.handle.trace();
+        let trace = remote.handle.trace_async().await;
         if trace.is_err() {
-            remote.refresh();
+            remote.refresh().await;
         }
         Ok(Self {
-            trace: Some(trace.map_err(|e| describe(&e))?),
+            trace: trace.map_err(|e| describe(&e))?,
             session,
         })
     }
 }
 
 impl Source for Lease {
-    fn read(&mut self) -> Result<Vec<TraceRecord>, String> {
-        let trace = self.trace.as_mut().expect("held until drop");
-        trace.read().map_err(|e| describe(&e))
+    async fn read(&mut self) -> Result<Vec<TraceRecord>, String> {
+        self.trace.read_async().await.map_err(|e| describe(&e))
     }
-}
 
-impl Drop for Lease {
-    fn drop(&mut self) {
+    async fn close(self) {
         // Release first. The status that follows then reports a free slot.
-        self.trace = None;
+        drop(self.trace);
         if let Some(remote) = self.session.remote() {
-            remote.refresh();
+            remote.refresh().await;
         }
     }
 }
@@ -109,41 +109,33 @@ pub struct Update {
 /// read that is in flight.
 pub struct Capture {
     shared: Arc<Shared>,
-    worker: Thread,
 }
 
 impl Capture {
-    /// Starts the worker. `open` runs there, so the window never waits for
+    /// Starts the worker. It awaits `open`, so the window never waits for
     /// the daemon. `wake` runs after each change to what [`take`](Self::take)
     /// returns.
-    pub fn start(
-        open: impl FnOnce() -> Result<Box<dyn Source>, String> + Send + 'static,
+    pub fn start<S: Source>(
+        open: impl Future<Output = Result<S, String>> + Send + 'static,
         limit: usize,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         });
         let state = shared.clone();
-        let worker = thread::Builder::new()
-            .name("verlet-tasks".into())
-            .spawn(move || {
-                let result = run(&state, open, limit, &wake);
-                state.state.lock().unwrap().ended = Some(result);
-                wake();
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            shared,
-            worker: worker.thread().clone(),
-        })
+        Worker::start("verlet-tasks", async move {
+            let result = run(&state, open, limit, &wake).await;
+            state.state.lock().unwrap().ended = Some(result);
+            wake();
+        })?;
+        Ok(Self { shared })
     }
 
     /// Asks the worker to end. It drops its source after the current read.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        self.worker.unpark();
     }
 
     pub fn take(&self) -> Update {
@@ -163,13 +155,24 @@ impl Drop for Capture {
     }
 }
 
-fn run(
+async fn run<S: Source>(
     shared: &Shared,
-    open: impl FnOnce() -> Result<Box<dyn Source>, String>,
+    open: impl Future<Output = Result<S, String>>,
     limit: usize,
-    wake: &impl Fn(),
+    wake: &(impl Fn() + Sync),
 ) -> Result<(), String> {
-    let mut source = open()?;
+    let mut source = open.await?;
+    let result = drain(shared, &mut source, limit, wake).await;
+    source.close().await;
+    result
+}
+
+async fn drain(
+    shared: &Shared,
+    source: &mut impl Source,
+    limit: usize,
+    wake: &(impl Fn() + Sync),
+) -> Result<(), String> {
     let mut live = Live::new(limit);
     let mut total = 0;
     let mut dirty = false;
@@ -185,7 +188,7 @@ fn run(
     };
     while !shared.stop.load(Ordering::Relaxed) {
         // A failed read can have consumed events. Keep what arrived and end.
-        let batch = match source.read() {
+        let batch = match source.read().await {
             Ok(batch) => batch,
             Err(error) => {
                 if dirty {
@@ -206,7 +209,7 @@ fn run(
             dirty = false;
         }
         if idle {
-            thread::park_timeout(IDLE);
+            job::sleep(IDLE).await;
         }
     }
     if dirty {
@@ -254,11 +257,11 @@ impl Trace {
     }
 
     /// Starts over with an empty timeline.
-    pub fn start(
+    pub fn start<S: Source>(
         &mut self,
-        open: impl FnOnce() -> Result<Box<dyn Source>, String> + Send + 'static,
+        open: impl Future<Output = Result<S, String>> + Send + 'static,
         limit: usize,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) {
         self.panel.clear();
         (self.records, self.dropped) = (0, 0);
@@ -341,15 +344,11 @@ impl Desk {
                 return;
             }
         }
-        trace.start(
-            move || Lease::open(session).map(|lease| Box::new(lease) as Box<dyn Source>),
-            LIMIT,
-            move || {
-                if let Some(wake) = &wake {
-                    wake();
-                }
-            },
-        );
+        trace.start(Lease::open(session), LIMIT, move || {
+            if let Some(wake) = &wake {
+                wake();
+            }
+        });
     }
 
     pub fn stop_tasks(&mut self) {

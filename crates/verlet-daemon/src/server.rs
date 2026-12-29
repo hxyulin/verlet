@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Notify, Semaphore, mpsc};
-use verlet_client::{MAX_HANDLES, MAX_RESOURCES, MAX_WATCHES};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use verlet_client::{MAX_HANDLES, MAX_REQUESTS, MAX_RESOURCES, MAX_WATCHES};
+use verlet_core::link::serial;
+use verlet_core::probe::ProbeSelector;
 use verlet_core::{Receive, Runtime, RuntimeError, WatchOptions};
 use verlet_inspect::endpoint;
 use verlet_wire as wire;
@@ -21,8 +23,6 @@ use crate::{Access, BUILD, Endpoint, Error, PROTOCOL, SessionId, Token, Uuid, co
 mod board;
 mod operations;
 
-/// Requests one connection may have in progress. The next one fails with `busy`.
-const MAX_ACTIVE: usize = 8;
 /// Replies waiting for the socket. A client that stops reading stops being read.
 const CONTROL_QUEUE: usize = 64;
 /// Events of one watch in one message.
@@ -34,6 +34,10 @@ const DRAIN_PAUSE: Duration = Duration::from_millis(4);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a detach waits for the worker to let go of its probe or port.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The one probe that a server with simulated probes lists.
+#[cfg(feature = "mock")]
+const FAKE_PROBE: &str = "0000:0000:simulated";
 
 /// Bounds of one daemon instance.
 #[derive(Debug, Clone)]
@@ -83,9 +87,10 @@ struct Attachment {
 }
 
 impl Attachment {
-    /// Whether this connection may detach the session or change its board.
-    fn controlled_by(&self, connection: u64) -> bool {
-        self.admin == Some(connection) || (self.access == Access::User && self.keep)
+    /// Whether a connection may detach the session or change its board.
+    /// `granted` says that it attached the session or presented its token.
+    fn controlled(&self, granted: bool) -> bool {
+        granted || (self.access == Access::User && self.keep)
     }
 }
 
@@ -168,7 +173,8 @@ impl Server {
         self.shared.register(core, access, true, None, || true)
     }
 
-    /// Serve SWD attachments from probe-rs's simulated core. No USB is opened.
+    /// Serve SWD attachments from probe-rs's simulated core, and list one
+    /// simulated probe. No USB is opened.
     #[cfg(feature = "mock")]
     pub fn use_fake_probes(&self) {
         self.use_fake_probes_with_ram(Vec::new());
@@ -394,10 +400,17 @@ impl Shared {
                 "unsupported_target",
                 "this daemon was built without mock targets",
             )),
-            pb::attach::Target::Swd(swd) => self.probe(swd, None),
+            pb::attach::Target::Swd(swd) => self.probe(swd, None, false),
             pb::attach::Target::Rtt(rtt) => self.probe(
                 rtt.swd.ok_or_else(|| Error::invalid("missing RTT probe"))?,
                 Some(rtt.address),
+                false,
+            ),
+            pb::attach::Target::RamEdit(ram) => self.probe(
+                ram.swd
+                    .ok_or_else(|| Error::invalid("missing probe of a RAM edit"))?,
+                ram.rtt,
+                true,
             ),
             pb::attach::Target::SerialConsole(serial) => {
                 let target = convert::serial(&serial)?;
@@ -414,8 +427,30 @@ impl Shared {
         }
     }
 
-    fn probe(&self, swd: pb::Swd, rtt: Option<u64>) -> Result<verlet_core::SessionId, Error> {
-        let p = convert::probe(swd, rtt)?;
+    fn probes(&self) -> pb::ProbeList {
+        #[cfg(feature = "mock")]
+        if self.fake_probes.lock().expect("fake probe image").is_some() {
+            return pb::ProbeList {
+                probes: vec![pb::Probe {
+                    selector: FAKE_PROBE.into(),
+                }],
+            };
+        }
+        let probes = ProbeSelector::list().into_iter().map(|p| pb::Probe {
+            selector: p.to_string(),
+        });
+        pb::ProbeList {
+            probes: probes.collect(),
+        }
+    }
+
+    fn probe(
+        &self,
+        swd: pb::Swd,
+        rtt: Option<u64>,
+        edit: bool,
+    ) -> Result<verlet_core::SessionId, Error> {
+        let p = convert::probe(swd, rtt, edit)?;
         #[cfg(feature = "mock")]
         if let Some(words) = self.fake_probes.lock().expect("fake probe image").clone() {
             return Ok(self.runtime.attach_mock_probe(
@@ -431,6 +466,20 @@ impl Shared {
     }
 }
 
+fn serial_ports() -> Result<pb::SerialPortList, Error> {
+    let ports = serial::list().map_err(|e| Error::new(e.code(), e.to_string()))?;
+    Ok(pb::SerialPortList {
+        ports: ports
+            .into_iter()
+            .map(|p| pb::SerialPort {
+                path: p.path,
+                product: p.product,
+                serial_number: p.serial_number,
+            })
+            .collect(),
+    })
+}
+
 fn unknown(id: SessionId) -> Error {
     Error::new("unknown_session", format!("unknown session {id}"))
 }
@@ -443,7 +492,8 @@ struct ConnState {
     next_handle: u64,
     watches: BTreeMap<u64, ActiveWatch>,
     next_watch: u64,
-    /// Private sessions this connection attached or opened with their token.
+    /// Sessions this connection attached or presented the token of. It may
+    /// see them if they are private, and control them.
     granted: BTreeSet<u64>,
 }
 
@@ -451,7 +501,7 @@ struct ConnState {
 // or normal end returns exactly one slot without locking the connection.
 struct ActiveWatch {
     watch: verlet_core::Watch,
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    _slot: OwnedSemaphorePermit,
 }
 
 struct Conn {
@@ -536,7 +586,7 @@ where
         return;
     }
 
-    let active = Arc::new(Semaphore::new(MAX_ACTIVE));
+    let active = Arc::new(Semaphore::new(MAX_REQUESTS));
     let reads = async {
         while let Ok(Some(request)) =
             frame::read::<pb::Request>(&mut reader, frame::MAX_REQUEST).await
@@ -558,13 +608,15 @@ where
                             | request::Body::Unwatch(_)
                             | request::Body::Release(_)
                     ) {
-                        run_request(id, control, move |out| conn.handle(id, body, out)).await;
+                        run_request(id, control, move |out| conn.handle(id, body, out, None)).await;
                         continue;
                     }
                     if let Ok(permit) = Arc::clone(&active).try_acquire_owned() {
                         tokio::spawn(async move {
-                            run_request(id, control, move |out| conn.handle(id, body, out)).await;
-                            drop(permit);
+                            run_request(id, control, move |out| {
+                                conn.handle(id, body, out, Some(permit));
+                            })
+                            .await;
                         });
                         continue;
                     }
@@ -712,8 +764,19 @@ impl Conn {
         }
     }
 
-    fn handle(&self, id: u64, body: request::Body, out: &mpsc::Sender<pb::Message>) {
+    /// Answers one request. `active` is its place among [`MAX_REQUESTS`]. A
+    /// client may send the next request as soon as it has the reply, so the
+    /// place is free by then. It stays taken while the reply queue is full, so
+    /// a client that stops reading cannot start more work.
+    fn handle(
+        &self,
+        id: u64,
+        body: request::Body,
+        out: &mpsc::Sender<pb::Message>,
+        active: Option<OwnedSemaphorePermit>,
+    ) {
         use request::Body as B;
+        let room = || tokio::runtime::Handle::current().block_on(out.reserve());
         let result = match body {
             B::Watch(w) => {
                 let started = self.watch(w);
@@ -730,10 +793,11 @@ impl Conn {
                 // Wait for queue capacity without the lock. Publish the reply
                 // and watch under one lock so neither Unwatch nor the drain
                 // thread can get ahead of registration.
-                let Ok(slot) = tokio::runtime::Handle::current().block_on(out.reserve()) else {
+                let Ok(slot) = room() else {
                     return;
                 };
                 let mut state = self.lock();
+                drop(active);
                 slot.send(reply(id, answer));
                 if !self.is_closed()
                     && let Some((number, watch)) = watch
@@ -744,6 +808,8 @@ impl Conn {
                 return;
             }
             B::Sessions(_) => self.sessions().map(reply::Body::Sessions),
+            B::ListProbes(_) => Ok(reply::Body::Probes(self.shared.probes())),
+            B::ListSerialPorts(_) => serial_ports().map(reply::Body::SerialPorts),
             B::Attach(a) => self.attach(a).map(reply::Body::Attached),
             B::Detach(d) => self.detach(d).map(|()| reply::Body::Done(pb::Done {})),
             B::Open(o) => self.open(o).map(reply::Body::Opened),
@@ -812,7 +878,7 @@ impl Conn {
                 let id = session
                     .id()
                     .ok_or_else(|| Error::invalid("expected a managed session"))?;
-                let entries = convert::entries(a.signals, a.identified)?;
+                let entries = convert::entries(a.signals, a.identified, false)?;
                 self.shared.runtime.add_probe_entries(id, entries)?;
                 Ok(reply::Body::Done(pb::Done {}))
             }),
@@ -908,7 +974,10 @@ impl Conn {
                 Ok(reply::Body::Done(pb::Done {}))
             }
         };
-        let _ = out.blocking_send(reply(id, result));
+        if let Ok(slot) = room() {
+            drop(active);
+            slot.send(reply(id, result));
+        }
     }
 
     fn record(&self, r: pb::StartRecording, owner: Option<u64>) -> Result<reply::Body, Error> {
@@ -996,6 +1065,10 @@ impl Conn {
         let target = attach
             .target
             .ok_or_else(|| Error::invalid("missing target"))?;
+        // A user session would hand these writes to every process of the user.
+        if access != Access::Private && matches!(target, pb::attach::Target::RamEdit(_)) {
+            return Err(Error::invalid("RAM edits require private access"));
+        }
         {
             let mut state = self.shared.lock();
             if state.stopped {
@@ -1028,13 +1101,14 @@ impl Conn {
     fn detach(&self, detach: pb::Detach) -> Result<(), Error> {
         let id = convert::session_id(detach.session)?;
         let number = self.visible(id, &detach.token)?;
+        let granted = self.lock().granted.contains(&number);
         let core = {
             let mut state = self.shared.lock();
             let attachment = state.sessions.get(&number).ok_or_else(|| unknown(id))?;
-            if !attachment.controlled_by(self.id) {
+            if !attachment.controlled(granted) {
                 return Err(Error::new(
                     "permission_denied",
-                    "only the attaching connection can detach this session",
+                    "detaching this session needs its token",
                 ));
             }
             // A flash holds the probe to its end. Reporting a detached session

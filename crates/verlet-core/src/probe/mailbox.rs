@@ -1,17 +1,9 @@
 //! One managed worker owns the probe and the only outstanding request.
 //! A transport failure never causes a second submission.
-use super::{BootCheck, Identity, Memory, Ram};
+use super::{BootCheck, Memory, Ram, SdkPort as Port};
 use crate::{CallError, CapabilityId, Error, Operation, Session, SourceError, Value};
 use verlet_firmware::swd::wire::*;
 use web_time::{Duration, Instant};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Port {
-    pub mailbox: u64,
-    pub slot: u64,
-    pub key: u32,
-    pub identity: Option<Identity>,
-}
 
 struct State {
     ack: u32,

@@ -1,4 +1,5 @@
 //! Saved values are portable. Only an explicit, tab-local review can create a write plan.
+use crate::shell;
 mod actions;
 mod apply;
 use apply::{Evidence, Progress};
@@ -38,7 +39,7 @@ pub struct Sets {
     pub results: bool,
     pub progress: Option<Arc<Progress>>,
     task: Option<rxui::Task>,
-    dialog: Option<rxui::DialogTask>,
+    dialog: Option<shell::DialogTask>,
 }
 
 impl Sets {
@@ -158,7 +159,7 @@ impl Spec {
     }
 }
 
-fn observe(
+async fn observe(
     session: &Session,
     elf_sha256: Option<String>,
     name: String,
@@ -198,7 +199,7 @@ fn observe(
                 .insert(id.clone(), format!("Read only · {reason}"));
             continue;
         }
-        match session.read_parameter(&spec.id) {
+        match session.read_parameter(&spec.id).await {
             Err(e)
                 if matches!(
                     e.code(),

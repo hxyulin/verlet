@@ -10,7 +10,14 @@ pub use crate::Identity;
 use crate::{Capability, CapabilityId, Error, MemoryRead, MemoryType, Unit};
 
 pub mod board;
+mod entry;
 pub mod inspection;
+
+pub use entry::ProbeEntry;
+#[cfg(feature = "probe-rs")]
+pub(crate) use entry::SdkPort;
+#[cfg(all(feature = "elf", feature = "probe-rs"))]
+pub(crate) use entry::memory_binding;
 
 pub use crate::ConsoleChunk as RttChunk;
 

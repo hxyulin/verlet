@@ -6,10 +6,11 @@ use crate::{
     model::Snapshot,
 };
 use indexmap::IndexMap;
+#[cfg(not(target_family = "wasm"))]
+use std::thread;
 use std::{
     collections::HashMap,
     sync::{Arc, mpsc},
-    thread,
 };
 impl Charts {
     pub fn invalidate(&mut self) {
@@ -95,14 +96,8 @@ impl Charts {
             }
         }
         let program = plan.program.clone();
-        if cache
-            .worker
-            .as_ref()
-            .unwrap()
-            .requests
-            .send((program, batch.clone()))
-            .is_err()
-        {
+        let worker = cache.worker.as_ref().unwrap();
+        if !worker.submit(program, batch.clone()) {
             cache.error = Some("Calculation worker stopped".into());
             cache.worker = None;
             return false;
@@ -313,11 +308,33 @@ impl Cache {
     }
 }
 
+/// A browser build has no second thread. It calculates each batch at once.
+#[cfg(target_family = "wasm")]
+struct Worker {
+    finished: mpsc::Sender<Results>,
+    results: mpsc::Receiver<Results>,
+}
+
+#[cfg(target_family = "wasm")]
+impl Worker {
+    fn new() -> std::io::Result<Self> {
+        let (finished, results) = mpsc::channel();
+        Ok(Self { finished, results })
+    }
+
+    fn submit(&self, program: Arc<Program>, batch: Batch) -> bool {
+        let result = batch.calculate(&program, &batch.read());
+        self.finished.send(result).is_ok()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct Worker {
     requests: mpsc::Sender<(Arc<Program>, Batch)>,
     results: mpsc::Receiver<Results>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Worker {
     fn new() -> std::io::Result<Self> {
         let (requests, rx) = mpsc::channel::<(Arc<Program>, Batch)>();
@@ -332,6 +349,10 @@ impl Worker {
                 }
             })?;
         Ok(Self { requests, results })
+    }
+
+    fn submit(&self, program: Arc<Program>, batch: Batch) -> bool {
+        self.requests.send((program, batch)).is_ok()
     }
 }
 

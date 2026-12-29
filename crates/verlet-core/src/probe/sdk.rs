@@ -1,30 +1,10 @@
 //! Resolved scalar SDK declarations can cross a process boundary without the ELF.
 use std::collections::HashSet;
 
-use super::{ProbeEntry, ProbeLayout, ProbeMemory, SdkPort, SdkSignal};
-use crate::{
-    Descriptor, Error, MAX_RATE_HZ, MemoryRead, MemoryType, Operation, Role, Signature, TargetId,
-};
+use super::{ProbeLayout, ProbeMemory, SdkSignal};
+use crate::{Descriptor, Error, MemoryType, Operation, Role, Signature, TargetId};
 
 impl SdkSignal {
-    /// Only for declarations validated by the ELF reader or sdk_layout.
-    pub(super) fn entry(self) -> ProbeEntry {
-        let port = self.mailbox.map(|mailbox| SdkPort {
-            identity: self.identity,
-            mailbox,
-            slot: self.address,
-            key: verlet_firmware::swd::wire::key(self.capability.id.as_str()),
-        });
-        let subscribe = self.capability.signature(Operation::Subscribe).is_some();
-        ProbeEntry {
-            identity: self.identity,
-            port,
-            capability: self.capability,
-            read: MemoryRead::at(self.address, self.ty),
-            max_rate_hz: subscribe.then_some(MAX_RATE_HZ),
-        }
-    }
-
     fn validate(&self) -> Result<(), Error> {
         let cap = &self.capability;
         cap.validate()?;

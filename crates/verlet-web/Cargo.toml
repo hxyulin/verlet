@@ -11,21 +11,28 @@ description = "Local, read-only Verlet MCAP playback in the browser"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The desktop's workbench in place of the replay page. Needs the task and
+# clipboard support of the RXUI release after 0.2.0.
+desk = ["dep:verlet-desktop"]
+
 [dependencies]
+verlet-client.workspace = true
 verlet-core.workspace = true
 verlet-recording.workspace = true
 verlet-ui.workspace = true
 verlet-wire.workspace = true
-prost.workspace = true
 rxui = { workspace = true, features = ["rendering"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rxui = { workspace = true, features = ["web"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+verlet-desktop = { workspace = true, optional = true }
 
 [dev-dependencies]
 pollster = "1.0"
+prost.workspace = true
 
 [lints]
 workspace = true

@@ -1,9 +1,10 @@
 //! RXUI sends file drops to the window. The open screen decides what to accept.
+use crate::shell::FileDropEvent;
 use crate::{
     Desk,
     hardware::{ConnectionPage, tools::Tool},
 };
-use rxui::{Context, FileDropEvent};
+use rxui::Context;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {

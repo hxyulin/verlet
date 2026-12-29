@@ -23,13 +23,10 @@ use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 use verlet_daemon::{PROTOCOL, SessionId, pb, relay};
 
 use super::filter::{self, Verdict};
+use crate::window::Window;
 
 /// Paired browser sockets served at once.
 pub(super) const MAX_VIEWERS: usize = 4;
-/// Binary messages one browser may leave unacknowledged.
-const MAX_UNACKED: usize = 32;
-/// Their total size. One larger message may still go out alone.
-const MAX_OUTSTANDING: usize = relay::MAX_MESSAGE;
 /// Refusals that wait for room. A page that collects more is not reading.
 const MAX_REFUSALS: usize = 8;
 /// How long the browser has to send the code after the upgrade.
@@ -97,43 +94,6 @@ pub(super) fn config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(relay::MAX_REQUEST))
         .max_frame_size(Some(relay::MAX_REQUEST))
-}
-
-/// The binary messages sent to one browser and not yet acknowledged.
-#[derive(Debug, Default)]
-struct Window {
-    sent: u64,
-    acknowledged: u64,
-    /// One entry per unacknowledged message, oldest first.
-    sizes: VecDeque<usize>,
-    bytes: usize,
-}
-
-impl Window {
-    fn has_room(&self, length: usize) -> bool {
-        self.sizes.len() < MAX_UNACKED
-            && (self.sizes.is_empty() || self.bytes + length <= MAX_OUTSTANDING)
-    }
-
-    fn record(&mut self, length: usize) {
-        self.sent += 1;
-        self.sizes.push_back(length);
-        self.bytes += length;
-    }
-
-    /// Whether the count advanced. `None` for a count that decreases or
-    /// exceeds the number sent.
-    fn acknowledge(&mut self, count: u64) -> Option<bool> {
-        if count < self.acknowledged || count > self.sent {
-            return None;
-        }
-        let advanced = count > self.acknowledged;
-        while self.acknowledged < count {
-            self.bytes -= self.sizes.pop_front().expect("one size per message");
-            self.acknowledged += 1;
-        }
-        Some(advanced)
-    }
 }
 
 /// `ack N` with a plain decimal count.
@@ -331,6 +291,7 @@ mod tests {
     use verlet_daemon::Uuid;
 
     use super::*;
+    use crate::window::{MAX_OUTSTANDING, MAX_UNACKED};
 
     const WAIT: Duration = Duration::from_secs(5);
     const QUIET: Duration = Duration::from_millis(150);
@@ -519,32 +480,6 @@ mod tests {
         wrong[31] ^= 1;
         assert!(!code.matches(&wrong));
         assert_eq!(format!("{code:?}"), "Code(..)");
-    }
-
-    #[test]
-    fn the_window_counts_messages_and_bytes() {
-        let mut window = Window::default();
-        for _ in 0..MAX_UNACKED {
-            assert!(window.has_room(1));
-            window.record(1);
-        }
-        assert!(!window.has_room(0));
-        assert_eq!(window.acknowledge(MAX_UNACKED as u64 + 1), None);
-        assert_eq!(window.acknowledge(2), Some(true));
-        assert_eq!(window.acknowledge(2), Some(false));
-        assert_eq!(window.acknowledge(1), None);
-        assert!(window.has_room(1));
-        assert_eq!(window.acknowledge(MAX_UNACKED as u64), Some(true));
-        assert_eq!((window.bytes, window.sizes.len()), (0, 0));
-
-        // A message of the largest size goes out alone.
-        assert!(window.has_room(MAX_OUTSTANDING));
-        window.record(MAX_OUTSTANDING);
-        assert!(!window.has_room(1));
-        window.acknowledge(MAX_UNACKED as u64 + 1).unwrap();
-        window.record(MAX_OUTSTANDING - 1);
-        assert!(window.has_room(1));
-        assert!(!window.has_room(2));
     }
 
     #[test]

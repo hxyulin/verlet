@@ -1,5 +1,6 @@
 //! Home is a view over the tab strip. It owns no sessions.
 use super::*;
+use crate::shell;
 use crate::{
     hardware::ConnectionPage,
     preferences::{Appearance, Kind, Policy},
@@ -218,107 +219,119 @@ impl Desk {
             .child(policy("Off", Policy::Off))
             .child(policy("Notify", Policy::Notify))
             .children(Package::current().map(|_| policy("Auto download", Policy::AutoDownload)));
-        let mut body = column()
-            .fill_width()
-            .max_height(410.)
-            .scroll_y()
-            .gap(7.)
-            .child(section("General"))
-            .child(appearance)
-            .child(setting("Language").child(small("English")))
-            .child(
-                setting("Remember files and layouts")
-                    .child(
-                        quiet("Clear list")
-                            .key("clear-recent")
-                            .disabled(p.recent.is_empty() && p.layouts.is_empty())
-                            .on_click(cx.listener(|app, _, _| {
-                                app.prefs.recent.clear();
-                                app.prefs.layouts.clear();
-                                app.prefs.save();
-                            })),
-                    )
-                    .child(
-                        toggle(if p.remember { "On" } else { "Off" }, p.remember)
-                            .width(54.)
-                            .border(1., C::InputBorder)
-                            .key("remember-files")
-                            .accessibility_label("Remember files and layouts")
-                            .on_click(
-                                cx.listener(|app, _, _| {
-                                    app.prefs.set_remember(!app.prefs.remember)
-                                }),
-                            ),
-                    ),
-            )
-            .child(section("Updates"))
-            .child(choices)
-            .child(small(match p.policy() {
-                Policy::Off => "Only check when you choose Check for updates.",
-                Policy::Notify => {
-                    "Check GitHub at launch, at most once a day. Install updates manually."
-                }
-                Policy::AutoDownload => {
-                    "Download and verify updates in the background. You choose when to install."
-                }
-            }))
-            .children(p.update().map(|version| {
-                let mut row = setting(&format!("Verlet {version} is available"));
-                match &self.download {
-                    Download::Running { progress, .. } => {
-                        cx.request_wakeup_at(
-                            cx.frame_time() + web_time::Duration::from_millis(100),
-                        );
-                        let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
-                        row = row
-                            .child(small(format!("{:.1} MiB", bytes as f64 / 1048576.)))
-                            .child(
-                                quiet("Cancel")
-                                    .key("cancel-update")
-                                    .on_click(cx.listener(|app, _, _| app.download.cancel())),
-                            );
-                    }
-                    Download::Ready(file) => {
-                        let path = file.clone();
-                        row = row.child(small("Verified").color(C::Success)).child(
-                            quiet("Show file")
-                                .key("reveal-update")
-                                .on_click(cx.listener(move |app, _, cx| {
-                                    match cx.reveal_file(path.clone(), |app, result, _| {
-                                        app.dashboard.tools.message =
-                                            result.err().map(|e| e.to_string());
-                                    }) {
-                                        Ok(task) => task.detach(),
-                                        Err(e) => app.dashboard.tools.message = Some(e.to_string()),
-                                    }
+        let mut body =
+            column()
+                .fill_width()
+                .max_height(410.)
+                .scroll_y()
+                .gap(7.)
+                .child(section("General"))
+                .child(appearance)
+                .child(setting("Language").child(small("English")))
+                .child(
+                    setting("Remember files and layouts")
+                        .child(
+                            quiet("Clear list")
+                                .key("clear-recent")
+                                .disabled(p.recent.is_empty() && p.layouts.is_empty())
+                                .on_click(cx.listener(|app, _, _| {
+                                    app.prefs.recent.clear();
+                                    app.prefs.layouts.clear();
+                                    app.prefs.save();
                                 })),
-                        );
+                        )
+                        .child(
+                            toggle(if p.remember { "On" } else { "Off" }, p.remember)
+                                .width(54.)
+                                .border(1., C::InputBorder)
+                                .key("remember-files")
+                                .accessibility_label("Remember files and layouts")
+                                .on_click(cx.listener(|app, _, _| {
+                                    app.prefs.set_remember(!app.prefs.remember)
+                                })),
+                        ),
+                );
+        // Another application updates a workbench that it hosts.
+        if cfg!(feature = "native") {
+            body = body
+                .child(section("Updates"))
+                .child(choices)
+                .child(small(match p.policy() {
+                    Policy::Off => "Only check when you choose Check for updates.",
+                    Policy::Notify => {
+                        "Check GitHub at launch, at most once a day. Install updates manually."
                     }
-                    Download::Idle | Download::Failed(_) if p.policy() == Policy::AutoDownload => {
-                        let title = if matches!(self.download, Download::Idle) {
-                            "Download"
-                        } else {
-                            "Retry"
-                        };
-                        row = row.child(quiet(title).key("retry-update").on_click(cx.listener(
-                            |app, _, cx| {
-                                app.stage_release(Source::GitHub, cx);
-                            },
-                        )));
+                    Policy::AutoDownload => {
+                        "Download and verify updates in the background. You choose when to install."
                     }
-                    _ => {}
-                }
-                row.child(super::tools::open_release(
-                    cx,
-                    "View release",
-                    format!("{}/tag/v{version}", crate::updates::RELEASES),
-                ))
-            }))
-            .children(if let Download::Failed(error) = &self.download {
-                Some(small(error).color(C::Danger).selectable(true))
-            } else {
-                None
-            })
+                }))
+                .children(p.update().map(|version| {
+                    let mut row = setting(&format!("Verlet {version} is available"));
+                    match &self.download {
+                        Download::Running { progress, .. } => {
+                            cx.request_wakeup_at(
+                                cx.frame_time() + web_time::Duration::from_millis(100),
+                            );
+                            let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
+                            row = row
+                                .child(small(format!("{:.1} MiB", bytes as f64 / 1048576.)))
+                                .child(
+                                    quiet("Cancel")
+                                        .key("cancel-update")
+                                        .on_click(cx.listener(|app, _, _| app.download.cancel())),
+                                );
+                        }
+                        Download::Ready(file) => {
+                            let path = file.clone();
+                            row = row.child(small("Verified").color(C::Success)).child(
+                                quiet("Show file")
+                                    .key("reveal-update")
+                                    .on_click(cx.listener(
+                                        move |app, _, cx| match shell::reveal_file(
+                                            cx,
+                                            path.clone(),
+                                            |app, result, _| {
+                                                app.dashboard.tools.message =
+                                                    result.err().map(|e| e.to_string());
+                                            },
+                                        ) {
+                                            Ok(task) => task.detach(),
+                                            Err(e) => {
+                                                app.dashboard.tools.message = Some(e.to_string())
+                                            }
+                                        },
+                                    )),
+                            );
+                        }
+                        Download::Idle | Download::Failed(_)
+                            if p.policy() == Policy::AutoDownload =>
+                        {
+                            let title = if matches!(self.download, Download::Idle) {
+                                "Download"
+                            } else {
+                                "Retry"
+                            };
+                            row = row.child(quiet(title).key("retry-update").on_click(
+                                cx.listener(|app, _, cx| {
+                                    app.stage_release(Source::GitHub, cx);
+                                }),
+                            ));
+                        }
+                        _ => {}
+                    }
+                    row.child(super::tools::open_release(
+                        cx,
+                        "View release",
+                        format!("{}/tag/v{version}", crate::updates::RELEASES),
+                    ))
+                }))
+                .children(if let Download::Failed(error) = &self.download {
+                    Some(small(error).color(C::Danger).selectable(true))
+                } else {
+                    None
+                });
+        }
+        body = body
             .child(section("Advanced"))
             .children(p.flash_shortcut.as_ref().map(|_| {
                 setting("Saved flash review").child(

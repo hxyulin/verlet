@@ -1,5 +1,6 @@
 use super::*;
-use rxui::{Context, FileDialog};
+use crate::shell::{self, FileDialog};
+use rxui::Context;
 use std::path::PathBuf;
 use verlet_core::tree::NodeRef;
 
@@ -137,7 +138,7 @@ impl Desk {
         }
         let dialog = FileDialog::new().filter("Verlet parameters", ["toml"]);
         let reply = move |app: &mut Desk,
-                          result: Result<Option<PathBuf>, rxui::DialogError>,
+                          result: Result<Option<PathBuf>, shell::DialogError>,
                           cx: &mut Context<'_, Self>| {
             let Some(sets) = destination.sets(app) else {
                 return;
@@ -150,14 +151,15 @@ impl Desk {
             }
         };
         let task = if action.is_save() {
-            cx.save_file(
+            shell::save_file(
+                cx,
                 dialog
                     .title("Save parameter set as")
                     .file_name("baseline.verlet-params.toml"),
                 reply,
             )
         } else {
-            cx.pick_file(dialog.title("Open parameter set"), reply)
+            shell::pick_file(cx, dialog.title("Open parameter set"), reply)
         };
         match task {
             Ok(task) => sets.dialog = Some(task),
@@ -221,8 +223,9 @@ impl Desk {
             sources.all(|sha| sha == first).then(|| first.clone())
         });
         sets.message = None;
-        sets.task = Some(cx.spawn_blocking(
-            move || observe(&session, elf, name, &ids, proposals.as_ref()),
+        sets.task = Some(job::request(
+            cx,
+            async move { observe(&session, elf, name, &ids, proposals.as_ref()).await },
             move |app, result, _| {
                 let Some(tab) = app
                     .tabs
@@ -297,8 +300,9 @@ impl Desk {
             wake,
             lifetime: lifetime.clone(),
         };
-        sets.task = Some(cx.spawn_blocking(
-            move || plan.run(&endpoint, &progress),
+        sets.task = Some(job::request(
+            cx,
+            async move { plan.run(&endpoint, &progress).await },
             move |app, result, _| {
                 app.sync_parameters();
                 if let Some(tab) = app

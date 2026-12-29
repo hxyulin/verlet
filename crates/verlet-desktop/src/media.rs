@@ -1,5 +1,7 @@
 //! Separate capture and playback lifetimes from live display readers.
 use crate::derived::{Domain, End, Run};
+use crate::job::{self, Worker};
+use crate::shell::{self, FileDialog};
 use crate::{
     Desk, Session, SessionId, Tab, Workspace,
     charts::{Charts, SignalId, Source},
@@ -8,14 +10,13 @@ use crate::{
     reader::LIMIT,
     states::Timeline,
 };
-use rxui::{Context, FileDialog, Task};
+use rxui::{Context, Task};
 use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread,
 };
 use verlet_core::{ClockSource, Selector, WatchOptions};
 use verlet_recording::{Capture, Recording, Request, Stats};
@@ -27,6 +28,11 @@ use verlet_ui::{
 };
 use web_time::{Duration, Instant};
 
+#[cfg(not(feature = "native"))]
+use crate::portable::{has_checkpoint, recover};
+#[cfg(feature = "native")]
+use verlet_recording::{has_checkpoint, recover};
+
 pub struct Job {
     pub session: SessionId,
     pub path: PathBuf,
@@ -37,7 +43,7 @@ pub struct Job {
     /// The tab that started the capture.
     token: Arc<()>,
     stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<Result<Stats, Failure>>>,
+    worker: Option<Worker<Result<Stats, Failure>>>,
 }
 
 /// One stream of a running capture.
@@ -185,16 +191,16 @@ impl Job {
             written.missing.store(stats.missing, Ordering::Relaxed);
             flag.load(Ordering::Acquire)
         };
-        let handle = thread::Builder::new()
-            .name("verlet-capture".into())
-            .spawn(move || match session {
+        let worker = Worker::start("verlet-capture", async move {
+            match session {
                 Session::Local(session) => Capture::subscribe(&session, requests)
                     .and_then(|c| c.write_with_progress(dest, None, progress))
                     .map_err(Failure::from),
                 Session::Service(remote) => {
                     let mut job = remote
                         .handle
-                        .record_connected(dest, requests)
+                        .record_connected_async(dest, requests)
+                        .await
                         .map_err(|e| e.to_string())?;
                     loop {
                         match job.state {
@@ -207,11 +213,11 @@ impl Job {
                             }
                             verlet_client::RecordingState::Running => {}
                         }
-                        thread::sleep(Duration::from_millis(100));
+                        job::sleep(Duration::from_millis(100)).await;
                         let result = if progress(job.stats) {
-                            remote.handle.stop_recording(job.id)
+                            remote.handle.stop_recording_async(job.id).await
                         } else {
-                            remote.handle.recording(job.id)
+                            remote.handle.recording_async(job.id).await
                         };
                         match result {
                             Ok(status) => job = status,
@@ -221,8 +227,8 @@ impl Job {
                         }
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            }
+        })?;
         Ok(Self {
             session: tab.work.id,
             path,
@@ -231,7 +237,7 @@ impl Job {
             progress: counts,
             token: tab.work.charts.document.token.clone(),
             stop,
-            handle: Some(handle),
+            worker: Some(worker),
         })
     }
     /// The recorded signals, in the order of the file.
@@ -278,7 +284,7 @@ impl Job {
                 !self.finished() && Instant::now() < deadline,
                 "recorder wrote {samples} of {target} samples"
             );
-            thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -289,21 +295,21 @@ impl Job {
         self.stop.load(Ordering::Acquire)
     }
     fn finished(&self) -> bool {
-        self.handle.as_ref().is_none_or(|h| h.is_finished())
+        self.worker.as_ref().is_none_or(Worker::finished)
     }
     pub fn join(&mut self) -> Result<Stats, Failure> {
-        self.handle
+        self.worker
             .take()
             .expect("one join per capture")
             .join()
-            .map_err(|_| Failure::Other("Recorder panicked".into()))?
+            .ok_or_else(|| Failure::Other("Recorder panicked".into()))?
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
         self.stop();
         // Also finish the MCAP footer when the application exits.
-        if self.handle.is_some() {
+        if self.worker.is_some() {
             let _ = self.join();
         }
     }
@@ -315,7 +321,7 @@ pub struct Media {
     pub quit_after_save: bool,
     pub interrupted: Option<(String, PathBuf)>,
     pub monitor: Option<Task>,
-    pub save_dialog: Option<rxui::DialogTask>,
+    pub save_dialog: Option<shell::DialogTask>,
     pub files: Vec<Playback>,
     pub selected: Option<usize>,
     pub saved: Option<String>,
@@ -391,7 +397,7 @@ impl Desk {
             .unwrap_or_default()
             .as_secs();
         self.media.suggest(&target, now, |name| {
-            folder.is_some_and(|folder| folder.join(name).exists())
+            folder.is_some_and(|folder| crate::disk::exists(&folder.join(name)))
         })
     }
 
@@ -423,7 +429,7 @@ impl Desk {
         }
         // Keep shared commands from changing the recording inputs while the
         // user is choosing the destination.
-        match cx.save_file(dialog, move |app, result, cx| {
+        match shell::save_file(cx, dialog, move |app, result, cx| {
             app.media.save_dialog = None;
             match result {
                 Ok(Some(path)) => app.start_capture(token, path, cx),
@@ -450,7 +456,7 @@ impl Desk {
         if path.extension().is_none() {
             path.set_extension("mcap");
         }
-        if path.exists() {
+        if crate::disk::exists(&path) {
             self.retry_recording(&token, &path, cx);
             return;
         }
@@ -482,7 +488,7 @@ impl Desk {
                                 s.samples,
                                 s.missing
                             ));
-                            if quit && let Err(e) = cx.request_quit() {
+                            if quit && let Err(e) = shell::request_quit(cx) {
                                 app.error =
                                     Some(format!("Recording saved. Quit again to exit. {e}"));
                             }
@@ -532,7 +538,7 @@ impl Desk {
         self.media.interrupted = None;
         self.opening = Some(cx.spawn_blocking(
             move || Playback::open(&path).map_err(|e| {
-                (e, verlet_recording::has_checkpoint(&path).then_some(path))
+                (e, has_checkpoint(&path).then_some(path))
             }),
             move |app, result, _| {
                 app.opening = None;
@@ -572,7 +578,7 @@ impl Desk {
             .title("Recover watch recording")
             .filter("MCAP", ["mcap"])
             .file_name(name);
-        match cx.save_file(dialog, move |app, result, cx| {
+        match shell::save_file(cx, dialog, move |app, result, cx| {
             app.media.save_dialog = None;
             let mut destination = match result {
                 Ok(Some(path)) => path,
@@ -589,7 +595,7 @@ impl Desk {
             app.media.interrupted = None;
             app.opening = Some(cx.spawn_blocking(
                 move || {
-                    verlet_recording::recover(source, &destination)
+                    recover(source, &destination)
                         .map(|_| destination)
                         .map_err(|e| e.to_string())
                 },
@@ -684,7 +690,7 @@ impl Tasks {
 fn decode(path: &Path) -> Result<(Recording, String), String> {
     use sha2::{Digest, Sha256};
     use std::io::{self, BufReader, Read};
-    struct Reader(std::fs::File, Sha256);
+    struct Reader(crate::disk::File, Sha256);
     impl Read for Reader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = self.0.read(buf)?;
@@ -692,7 +698,7 @@ fn decode(path: &Path) -> Result<(Recording, String), String> {
             Ok(n)
         }
     }
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = crate::disk::open(path).map_err(|e| e.to_string())?;
     let mut reader = Reader(file, Sha256::new());
     // A file can hold watch streams, a task trace or both.
     let recording = Recording::any_from_reader(BufReader::new(&mut reader))

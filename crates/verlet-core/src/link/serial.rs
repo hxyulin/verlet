@@ -105,6 +105,48 @@ fn line_rate(_device: &str, baud: u32) -> u32 {
     baud
 }
 
+/// The serial ports of this host, sorted by name. Opens none of them.
+///
+/// macOS has two names per port. This lists the `/dev/cu.` name, because
+/// opening the `/dev/tty.` name can wait for a carrier signal.
+///
+/// # Errors
+/// Reports a failed query of the operating system.
+pub fn list() -> Result<Vec<PortInfo>, PortError> {
+    // The driver panics without this directory, as in a minimal container.
+    if cfg!(target_os = "linux") && !std::path::Path::new("/sys/class/tty").is_dir() {
+        return Ok(vec![]);
+    }
+    let ports = serialport::available_ports()
+        .map_err(|error| PortError::Io(format!("cannot list ports: {error}")))?;
+    let ports = ports.into_iter().map(|port| {
+        let (product, serial_number) = match port.port_type {
+            serialport::SerialPortType::UsbPort(usb) => (usb.product, usb.serial_number),
+            _ => (None, None),
+        };
+        PortInfo {
+            path: port.port_name,
+            product,
+            serial_number,
+        }
+    });
+    Ok(tidy(ports))
+}
+
+fn tidy(ports: impl Iterator<Item = PortInfo>) -> Vec<PortInfo> {
+    let stated = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
+    let mut ports: Vec<_> = ports
+        .filter(|port| !port.path.starts_with("/dev/tty."))
+        .map(|port| PortInfo {
+            path: port.path,
+            product: stated(port.product),
+            serial_number: stated(port.serial_number),
+        })
+        .collect();
+    ports.sort_by(|a, b| a.path.cmp(&b.path));
+    ports
+}
+
 /// An open serial port. Dropping it closes the port and releases it.
 pub struct SerialPort {
     port: Box<dyn serialport::SerialPort>,
@@ -322,6 +364,32 @@ mod tests {
         }
         assert_eq!(validate("COM3", MIN_BAUD), Ok(()));
         assert_eq!(validate("/dev/ttyUSB0", MAX_BAUD), Ok(()));
+    }
+
+    #[test]
+    fn a_port_is_listed_once_under_the_name_that_opens_without_waiting() {
+        let info = |path: &str, product: Option<&str>, serial: Option<&str>| PortInfo {
+            path: path.into(),
+            product: product.map(Into::into),
+            serial_number: serial.map(Into::into),
+        };
+        let listed = tidy(
+            [
+                info("/dev/tty.usbmodem1", Some("Bench"), Some("A7")),
+                info("/dev/ttyUSB0", Some(" "), Some("A7")),
+                info("/dev/cu.usbmodem1", Some("Bench"), Some("A7")),
+                info("/dev/cu.debug", None, Some("")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            listed,
+            [
+                info("/dev/cu.debug", None, None),
+                info("/dev/cu.usbmodem1", Some("Bench"), Some("A7")),
+                info("/dev/ttyUSB0", None, Some("A7")),
+            ]
+        );
     }
 
     #[cfg(unix)]

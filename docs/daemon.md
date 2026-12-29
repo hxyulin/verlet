@@ -75,9 +75,11 @@ access level on each attachment.
   [desktop IPC](desktop-ipc.md#share-the-desktop).
 - Publishing a desktop session with `user` access is a new, separate and
   explicit action. It is not part of the first slices.
-- Clients still cannot write raw memory. A daemon client that attaches a
-  probe can declare memory reads, as the CLI can today. Writes go only
+- A client that attaches a probe declares its memory reads. Writes go only
   through a declared write handler.
+- A `RamEdit` attachment declares scalars that its clients write straight to
+  RAM. It must be private. No request adds such a write to an open session. An
+  older daemon refuses this target.
 
 On Unix, both ends reuse the inspection checks for directory ownership,
 mode 0700 and peer UID. Windows uses the inspection pipe's logon SID
@@ -95,7 +97,9 @@ A hostile process running as the same user is outside this trust model.
 
 **Attach creates. Open shares.** That rule from the runtime carries over.
 
-- The attaching connection is the administrator. Any holder of an open
+- The attaching connection is the administrator. The session ends with it
+  unless `keep` is set. Another connection that opens the session with its
+  token can also detach it, reset the core and flash. Any holder of an open
   handle can add read-only signals, use exposed operations and manage
   recordings for that attachment. An open handle never prolongs it.
 - `verlet attach` creates a persistent `user` session with `keep`. After
@@ -171,6 +175,13 @@ error that the daemon saw, because the core error type has no public
 constructor. Keep I/O behind one small byte-frame transport so a WebSocket
 can replace the socket.
 
+`Client::probes` and `Client::serial_ports` list what is connected to the
+daemon's host, for a client on another machine or without device access. A
+listed name is what an attachment takes. Listing opens no probe and no port, so
+a listed device can be in use. A serial port also carries the product name and
+serial number of its USB device. macOS ports appear once, as `/dev/cu.*`. The
+browser gateway rejects both requests.
+
 For serial runtime sessions, `Session::status()?.link` returns the device limits,
 reported identity and host and device counters. Reading the cached status
 sends no traffic to the board. See the [serial commands](guide.md#connect-over-serial).
@@ -194,6 +205,35 @@ For SWD sessions, `Session::probe_diagnostics` returns the owning daemon’s
 [driver and acquisition counters](probe-rs.md#probe-diagnostics). The request
 uses an open handle and observes all active sources on that session. It
 creates no watches and does not change any reader’s cursor.
+
+### Editor helper
+
+`verlet host --stdio` connects the views of an editor extension to the
+daemon. One process serves a window. It starts a daemon if none runs and
+exits when its stdin closes.
+
+Each frame on stdin and stdout is a little-endian `u32` length, a `u32` view
+number, one byte for the kind and the payload. The length counts everything
+after itself.
+
+| Kind | Name | Payload |
+| --- | --- | --- |
+| 0 | Open | Empty. Starts a view. Do not reuse its number. |
+| 1 | Message | One session message without its own length prefix, `Hello` and `Welcome` included. |
+| 2 | Acknowledge | How many messages the view has processed, as a `u64`. |
+| 3 | Close | Empty from the extension. From the helper, a JSON object with `code` and `message`. |
+
+- Each view has its own daemon connection. The helper sends a view at most 32
+  messages or 4 MiB past its last count. A view that stops reading gets gaps
+  and delays no other view.
+- The helper attaches, detaches and lists sessions on a connection of its own.
+  A session therefore outlives the view that attached it. It ends with the
+  helper unless it was attached with `keep`.
+- The helper keeps the tokens of the private sessions it attached. Every view of
+  the window can list and open them. Other processes cannot.
+- The helper adds the token when a view opens a session of its window. The view
+  can then flash and reset the board, after the user confirms.
+- A frame that breaks this format ends the helper with an error on stderr.
 
 ## Writes, parameters and the journal
 
@@ -309,12 +349,13 @@ driver stay in `verlet-daemon`.
 watches, write permits and the message conversions. It opens no socket. The
 owner of the byte stream drives its `Link`, so it also builds for
 `wasm32-unknown-unknown`. `verlet-daemon` connects it to the local endpoint
-with `connect` and re-exports its types.
+with `connect` and re-exports its types. The live page of `verlet serve` drives
+the same client over its WebSocket.
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |
 | Connections | 64 | The daemon closes the new connection. |
-| Requests in flight per connection | 8 | The request fails with `busy`. |
+| Requests in flight per connection | 8 | The client holds further calls until a reply arrives. The daemon answers a ninth request with `busy`. |
 | Open sessions per connection | 64 | `open` fails with `busy`. |
 | Watches per connection | 64 | `watch` fails with `busy`. |
 | Stream messages queued per connection | 32 | The drain thread stops taking frames. The core cursor of that reader falls behind and reports a `buffer_overrun` gap. |

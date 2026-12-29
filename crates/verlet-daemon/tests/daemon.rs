@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
+use verlet_client::MAX_REQUESTS;
 use verlet_core::probe::{AttachMode, MemorySignal, SwdSpeed};
 use verlet_core::{
     CapabilityId, GapReason, MemoryRead, MemoryType, MockSignal, MockTarget, Receive, Unit, Value,
@@ -17,8 +18,8 @@ use verlet_core::{
 };
 use verlet_daemon::pb;
 use verlet_daemon::{
-    Access, Attach, BUILD, Client, Endpoint, Limits, PROTOCOL, Server, SessionId, Stop, Swd, Token,
-    serve,
+    Access, Attach, BUILD, CheckedWrite, Client, Endpoint, Limits, PROTOCOL, Server, SessionId,
+    Stop, Swd, Token, serve,
 };
 
 #[path = "daemon/board.rs"]
@@ -285,6 +286,59 @@ async fn ask(stream: &mut DuplexStream, id: u64, body: pb::request::Body) -> pb:
 }
 
 #[test]
+fn a_reply_frees_its_request_slot_before_the_client_sees_it() {
+    let host = Host::new(Limits::default());
+    let mut stream = host.pipe(64 * 1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        greet(&mut stream, PROTOCOL).await;
+        let request = |id| pb::Request {
+            id,
+            body: Some(pb::request::Body::Sessions(pb::Sessions {})),
+        };
+        for id in 0..MAX_REQUESTS as u64 {
+            send(&mut stream, &request(id)).await;
+        }
+        // Every reply is followed at once by the request that takes its place.
+        for id in 0..5_000 {
+            let message: pb::Message = receive(&mut stream).await.unwrap();
+            let Some(pb::message::Body::Reply(reply)) = message.body else {
+                panic!("expected reply")
+            };
+            assert!(
+                matches!(reply.body, Some(pb::reply::Body::Sessions(_))),
+                "after {id} replies: {:?}",
+                reply.body
+            );
+            send(&mut stream, &request(MAX_REQUESTS as u64 + id)).await;
+        }
+    });
+}
+
+#[test]
+fn more_concurrent_calls_than_the_limit_wait_their_turn() {
+    let host = Host::new(Limits::default());
+    let (session, _) = host
+        .server
+        .attach_mock(counting(&Arc::default()), Access::User)
+        .unwrap();
+    let client = host.client();
+    thread::scope(|scope| {
+        for _ in 0..4 * MAX_REQUESTS {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    let session = client.open(session).unwrap();
+                    session.read(&id("ticks")).unwrap();
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn a_stalled_client_gets_its_own_buffer_overrun_gap() {
     let calls = Arc::new(AtomicUsize::new(0));
     let host = Host::new(Limits {
@@ -511,14 +565,13 @@ fn a_private_session_is_hidden_and_needs_its_token() {
     let listed = other.sessions().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].access, Access::Private);
-    // The token opens the session. Only its administrator closes it.
-    assert_eq!(code(other.detach(private.id)), "permission_denied");
-
     let shared = owner.attach(Attach::Demo, Access::User, false).unwrap();
     assert_eq!(other.sessions().unwrap().len(), 2);
     assert_eq!(code(other.detach(shared.id)), "permission_denied");
     owner.detach(shared.id).unwrap();
-    owner.detach(private.id).unwrap();
+    // The token carries the right to close the session too.
+    other.detach(private.id).unwrap();
+    assert_eq!(code(owner.open(private.id)), "unknown_session");
     assert_eq!(
         code(other.open_with(private.id, private.token)),
         "unknown_session"
@@ -612,6 +665,26 @@ fn swd(probe: &str, chip: &str) -> Attach {
         ],
         can: Default::default(),
     })
+}
+
+#[test]
+fn a_client_lists_devices_and_attaches_a_listed_probe() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let probes = client.probes().unwrap();
+    assert_eq!(probes.len(), 1);
+    let target = swd(&probes[0].to_string(), "STM32H723VG");
+    let attached = client.attach(target, Access::User, false).unwrap();
+    // A probe in use stays listed, and listing leaves its session alone.
+    assert_eq!(host.client().probes().unwrap(), probes);
+    assert!(client.open(attached.id).is_ok());
+
+    // This asks the operating system and opens no port.
+    assert_eq!(
+        client.serial_ports().unwrap(),
+        verlet_core::link::serial::list().unwrap()
+    );
 }
 
 #[test]
@@ -1074,6 +1147,67 @@ fn probe_catalog_additions_are_atomic_and_keep_old_cursors() {
         watch.recv_timeout(WAIT).unwrap(),
         Receive::Event(_)
     ));
+}
+
+#[test]
+fn only_a_private_attachment_can_edit_declared_ram() {
+    let host = Host::new(Limits::default());
+    host.server.use_fake_probes();
+    let client = host.client();
+    let gain = MemorySignal {
+        id: id("drive.gain"),
+        read: MemoryRead::at(0x2400_0000, MemoryType::F32),
+        unit: None,
+        max_rate_hz: Some(100),
+    };
+    let edit = |signals: Vec<MemorySignal>| {
+        let Attach::Swd(swd) = swd("1209:4853:daemon-edit", "STM32H723VG") else {
+            unreachable!()
+        };
+        Attach::RamEdit(Swd { signals, ..swd }, None)
+    };
+    for keep in [false, true] {
+        let shared = client.attach(edit(vec![gain.clone()]), Access::User, keep);
+        assert_eq!(code(shared), "invalid_request");
+    }
+    let mut flash = gain.clone();
+    flash.read = MemoryRead::at(0x0800_0000, MemoryType::F32);
+    let mut pointer = gain.clone();
+    pointer.read = pointer.read.dereference(0);
+    for bad in [vec![], vec![flash], vec![pointer]] {
+        assert!(client.attach(edit(bad), Access::Private, false).is_err());
+    }
+    assert!(client.sessions().unwrap().is_empty());
+
+    let attached = client
+        .attach(edit(vec![gain.clone()]), Access::Private, false)
+        .unwrap();
+    let session = client.open(attached.id).unwrap();
+    let before = session.read_parameter(&gain.id).unwrap();
+    assert_eq!(before.value(), &Value::F32(0.));
+    let written = session.write_parameter_if(&before, Value::F32(1.5), None);
+    let CheckedWrite::Applied { readback } = written.unwrap() else {
+        panic!("expected a write")
+    };
+    assert_eq!(readback.unwrap(), Value::F32(1.5));
+    let value = |s: &verlet_daemon::Session, id| s.read(id).unwrap().reading().value.clone();
+    assert_eq!(value(&session, &gain.id), Value::F32(1.5));
+
+    // A handle can add reads, never another edit.
+    let trusted = host.client();
+    let other = trusted.open_with(attached.id, attached.token).unwrap();
+    let extra = MemorySignal {
+        id: id("drive.limit"),
+        read: MemoryRead::at(0x2400_0008, MemoryType::F32),
+        ..gain
+    };
+    other
+        .add_probe_signals(std::slice::from_ref(&extra))
+        .unwrap();
+    let latest = trusted.open(attached.id).unwrap();
+    let write = latest.write_checked(&extra.id, &Value::F32(0.), Value::F32(2.));
+    assert_eq!(code(write), "unsupported_operation");
+    assert_eq!(value(&latest, &extra.id), Value::F32(0.));
 }
 
 #[test]

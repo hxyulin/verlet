@@ -68,7 +68,7 @@ impl Layout {
         if text.len() > 2 * 1024 * 1024 {
             return Err("Layout exceeds 2 MiB".into());
         }
-        let absolute = |p: PathBuf| std::path::absolute(p).map_err(|e| e.to_string());
+        let absolute = |p: PathBuf| crate::disk::absolute(p).map_err(|e| e.to_string());
         Ok(Self {
             path: path.map(absolute).transpose()?,
             title,
@@ -149,7 +149,7 @@ impl Desk {
     pub(super) fn remembered_probe(&self, loaded: &Loaded) -> Option<ProbeSelector> {
         let path = loaded
             .destination()
-            .and_then(|p| std::path::absolute(p).ok());
+            .and_then(|p| crate::disk::absolute(p).ok());
         let layout = self.prefs.layouts.iter().find(|l| l.path == path)?;
         layout.probe.as_ref()?.parse().ok()
     }
@@ -189,6 +189,53 @@ impl Desk {
         }
     }
 
+    /// Show the session that a viewer joined. Tabs that lost it continue, and
+    /// their histories start over. Another session opens beside them.
+    #[cfg(any(test, target_family = "wasm"))]
+    pub(crate) fn resume_viewer(&mut self, session: Session) -> Result<(), String> {
+        let lost: Vec<_> = (0..self.tabs.len())
+            .filter(|&i| !self.tabs[i].connected && Some(self.tabs[i].work.id) == session.id())
+            .collect();
+        if lost.is_empty() {
+            // A page that loads again finds the layout it saved.
+            let saved = self.prefs.layouts.first().cloned();
+            if self.tabs.is_empty()
+                && let Some(tab) = saved.and_then(|l| l.rejoin(session.clone(), self).ok())
+            {
+                self.tabs.push(tab);
+                self.current = 0;
+                self.enter_tab();
+                return Ok(());
+            }
+            return self.accept_service(session);
+        }
+        for i in lost {
+            let mut layout = Layout::capture(Active::Live(&self.tabs[i].work))?;
+            layout.session = session.id().map(|id| id.to_string());
+            self.tabs[i] = layout.rejoin(session.clone(), self)?;
+        }
+        Ok(())
+    }
+
+    /// Join the gateway's session again after its link broke.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn rejoin_served(&mut self, cx: &mut Context<'_, Self>) {
+        let sid = self.active().work.id;
+        self.opening = Some(crate::job::request(
+            cx,
+            Session::join_served(),
+            move |desk, result, _| {
+                desk.opening = None;
+                let result = result.map_err(|e| e.to_string()).and_then(|s| s);
+                if let Err(e) = result.and_then(|s| desk.resume_viewer(s))
+                    && let Some(tab) = desk.tabs.iter_mut().find(|t| t.work.id == sid)
+                {
+                    tab.error = Some(format!("Could not rejoin. {e}"));
+                }
+            },
+        ));
+    }
+
     pub(crate) fn schedule_layout_save(&mut self, cx: &mut Context<'_, Self>) {
         self.layout_timer = Some(cx.spawn(
             rxui::sleep(web_time::Duration::from_secs(10)),
@@ -212,12 +259,13 @@ impl Desk {
             return;
         };
         let layout = layout.clone();
-        self.opening = Some(cx.spawn_blocking(
-            move || {
-                if !Session::list()?.iter().any(|s| s.id == id) {
+        self.opening = Some(crate::job::request(
+            cx,
+            async move {
+                if !Session::list().await?.iter().any(|s| s.id == id) {
                     return Ok(None);
                 }
-                Session::join(id).map(Some)
+                Session::join(id).await.map(Some)
             },
             move |desk, outcome, _| {
                 desk.opening = None;

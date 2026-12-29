@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Tab, reader::Pump};
+use verlet_client::wait;
 use verlet_core::CallError;
 use verlet_core::{Capability, MockHandlers, MockTarget, Runtime, ScalarType, Unit};
 
@@ -96,12 +97,12 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
         wake: None,
     };
     let spec = desk.tabs[0].parameters.rows[0].spec.clone();
-    ep.read(&spec).unwrap();
+    wait(ep.read(&spec)).unwrap();
     desk.sync_parameters();
     desk.tabs[1].parameters.rows[0].draft[0] = "1.8".into();
     let baseline = ep.session.local().read(&spec.id).unwrap().value;
     let apply = |changes, base| {
-        ep.apply(
+        wait(ep.apply(
             &spec,
             EditId::default(),
             changes,
@@ -109,7 +110,7 @@ fn tabs_keep_private_drafts_and_rebase_only_edited_fields() {
                 value: base,
                 checked: None,
             }),
-        )
+        ))
     };
     assert!(apply(vec![change("ki", "2"), change("ki", "3")], baseline.clone()).is_err());
     assert!(apply(vec![change("unknown", "2")], baseline.clone()).is_err());
@@ -171,7 +172,7 @@ fn a_lost_acknowledgement_blocks_new_submissions_until_a_fresh_read() {
         wake: None,
     };
     let apply = || {
-        ep.apply(
+        wait(ep.apply(
             &spec,
             EditId::default(),
             vec![Change {
@@ -182,13 +183,13 @@ fn a_lost_acknowledgement_blocks_new_submissions_until_a_fresh_read() {
                 value: Value::Bool(false),
                 checked: None,
             }),
-        )
+        ))
     };
     let unknown = apply().unwrap();
     assert_eq!(unknown.outcome, Outcome::Unknown);
     assert_eq!(unknown.code.as_deref(), Some("outcome_unknown"));
     assert!(apply().is_err());
-    ep.read(&spec).unwrap();
+    wait(ep.read(&spec)).unwrap();
     drop(lifetime);
     assert_eq!(apply().unwrap().outcome, Outcome::NotSent);
 }
@@ -215,7 +216,7 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
         edit_id: Some(edit),
         active,
         ..
-    } = endpoint.read(&spec).unwrap()
+    } = wait(endpoint.read(&spec)).unwrap()
     else {
         panic!()
     };
@@ -228,17 +229,13 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
     let duplicate = submit.clone();
     let other = endpoint.clone();
     endpoint.wake = Some(Arc::new(move || {
-        let result = other
-            .remote_request(share, duplicate.clone(), None)
-            .unwrap();
+        let result = wait(other.remote_request(share, duplicate.clone(), None)).unwrap();
         assert!(
             matches!(result.parameter, ParameterResult::Status(a) if a.outcome==Outcome::Pending)
         );
         other.tuning.0.lock().unwrap().allowed = None;
     }));
-    let result = endpoint
-        .remote_request(share, submit.clone(), None)
-        .unwrap();
+    let result = wait(endpoint.remote_request(share, submit.clone(), None)).unwrap();
     assert!(
         matches!(result.parameter,ParameterResult::Status(a) if a.code.as_deref()==Some("write_cancelled"))
     );
@@ -251,8 +248,7 @@ fn pending_remote_edit_is_claimed_once_and_rechecks_access_before_dispatch() {
     book.edits.get_mut(&edit).unwrap().at -= EDIT_TTL;
     drop(book);
     assert_eq!(
-        endpoint
-            .remote_request(share, submit, None)
+        wait(endpoint.remote_request(share, submit, None))
             .unwrap_err()
             .code,
         Code::EditExpired
@@ -303,8 +299,7 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
         descriptor,
         edit_id: Some(edit_id),
         ..
-    } = endpoint
-        .remote_request(share, ParameterAction::Read { id: "gain".into() }, None)
+    } = wait(endpoint.remote_request(share, ParameterAction::Read { id: "gain".into() }, None))
         .unwrap()
         .parameter
     else {
@@ -320,9 +315,7 @@ fn shared_apply_uses_only_the_opted_in_ram_binding_and_consumes_the_edit_once() 
         }],
     };
     for _ in 0..2 {
-        let reply = endpoint
-            .remote_request(share, submit.clone(), None)
-            .unwrap();
+        let reply = wait(endpoint.remote_request(share, submit.clone(), None)).unwrap();
         assert!(
             matches!(reply.parameter, ParameterResult::Status(a) if a.outcome == Outcome::Verified)
         );

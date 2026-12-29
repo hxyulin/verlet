@@ -419,15 +419,16 @@ impl Desk {
             lifetime: lifetime.clone(),
             wake,
         };
-        tab.parameters.reading = Some(cx.spawn_blocking(
-            move || {
+        tab.parameters.reading = Some(job::request(
+            cx,
+            async move {
                 let mut failed = Vec::new();
                 for (i, spec) in specs {
                     // The tab closed. Nobody is left to show the rest to.
                     if endpoint.lifetime.upgrade().is_none() {
                         break;
                     }
-                    if let Err(e) = endpoint.read(&spec) {
+                    if let Err(e) = endpoint.read(&spec).await {
                         failed.push((i, e.to_string()));
                     }
                     if let Some(wake) = &endpoint.wake {
@@ -517,14 +518,16 @@ impl Desk {
             checked: row.checked.clone(),
         });
         row.error = None;
-        row.task = Some(cx.spawn_blocking(
-            move || {
+        row.task = Some(job::request(
+            cx,
+            async move {
                 if apply {
                     endpoint
                         .apply(&spec, EditId::default(), changes, baseline)
+                        .await
                         .map(|a| matches!(a.outcome, Outcome::Verified | Outcome::Unchanged))
                 } else {
-                    endpoint.read(&spec).map(|_| false)
+                    endpoint.read(&spec).await.map(|_| false)
                 }
             },
             move |app, result, cx| {

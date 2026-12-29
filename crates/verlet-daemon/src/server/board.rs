@@ -1,7 +1,7 @@
 //! Board tools on the probe that an attachment already holds.
 //!
 //! Every client with a handle can inspect. Only a client that could detach the
-//! session can change the core or flash, and only with the user's consent.
+//! session, by attaching it or presenting its token, can change the core or flash, and only with the user's consent.
 use super::operations::Resource;
 use super::{Conn, Error, pb, reply};
 use crate::convert::{ACTIONS, IMAGE_PART, action_name};
@@ -153,20 +153,21 @@ impl Conn {
         board: &'a LiveBoard,
         restarts: bool,
     ) -> Result<Changing<'a>, Error> {
+        let granted = self.lock().granted.clone();
         let mut state = self.shared.lock();
         if state.stopped || self.is_closed() {
             return Err(Error::lost());
         }
         let recording = state.jobs.recording(core);
-        let attachment = state
+        let (number, attachment) = state
             .sessions
-            .values_mut()
-            .find(|a| a.core == core)
+            .iter_mut()
+            .find(|(_, a)| a.core == core)
             .ok_or(verlet_core::Error::Source(SourceError::Disconnected))?;
-        if !attachment.controlled_by(self.id) {
+        if !attachment.controlled(granted.contains(number)) {
             return Err(Error::new(
                 "permission_denied",
-                "only the attaching connection can change this board",
+                "changing this board needs the session's token",
             ));
         }
         if attachment.changing {

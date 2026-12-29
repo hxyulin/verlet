@@ -433,21 +433,23 @@ mod tests {
         for size in [[960, 660], [1440, 900]] {
             let mut desk = attached(currents(), Action::Plot(None), "relink");
             waiting(&mut desk);
-            let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
-            let mut ui = rxui::TestUi::new(&graphics, size, desk).unwrap();
-            ui.painter_mut().fonts_mut().load_system_fonts();
-            ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-            ui.render().unwrap();
+            let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+            ui.window().set_theme(crate::view::themes().dark().clone());
+            ui.settle();
             crate::tests::frame(&mut ui, "relink-waiting", size);
-            assert!(ui.element("reconnect").unwrap().is_none());
-            let text = ui.element("reconnect-progress").unwrap().unwrap().bounds;
-            let stop = ui.element("stop-reconnect").unwrap().unwrap().bounds;
-            assert!(text.x + text.width <= stop.x && stop.x + stop.width <= size[0] as f32);
-            assert!(ui.click("stop-reconnect").unwrap());
-            ui.render().unwrap();
-            assert!(ui.element("reconnect-progress").unwrap().is_none());
-            let button = ui.semantics("reconnect").unwrap().unwrap();
-            assert_eq!((button.label, button.disabled), (Some("Reconnect"), false));
+            assert!(!ui.has(rxui::Find::key("reconnect")));
+            let text = ui.find(rxui::Find::key("reconnect-progress")).rect;
+            let stop = ui.find(rxui::Find::key("stop-reconnect")).rect;
+            assert!(text[0] + text[2] <= stop[0] && stop[0] + stop[2] <= size[0] as f32);
+            ui.click(rxui::Find::key("stop-reconnect"));
+            ui.settle();
+            assert!(!ui.has(rxui::Find::key("reconnect-progress")));
+            let button = ui.find(rxui::Find::key("reconnect"));
+            assert_eq!(
+                (button.name.as_str(), button.is_disabled),
+                ("Reconnect", false)
+            );
         }
     }
 

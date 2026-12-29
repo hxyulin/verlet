@@ -2,7 +2,6 @@ use super::inspect::hex_dump;
 use super::*;
 use std::path::PathBuf;
 use verlet_core::probe::board::Board;
-use web_time::{Duration, Instant};
 
 fn setup(tool: Tool) -> Setup {
     let mut s = Setup {
@@ -106,22 +105,23 @@ fn require_a_valid_request_and_check_the_whole_memory_range() {
 #[test]
 fn cancelling_a_review_discards_the_operation() {
     let mut s = setup(Tool::Reset);
-    s.tools.phase = Phase::Review(Plan {
-        flash: None,
-        summary: String::new(),
-        effect: String::new(),
-        execute: Box::new(|_| panic!("no user confirmation")),
-    });
+    s.tools.phase = Phase::Review(
+        Plan {
+            flash: None,
+            summary: String::new(),
+            effect: String::new(),
+            execute: Box::new(|_| panic!("no user confirmation")),
+        },
+        Arc::new(Review::capture(&s)),
+    );
     assert!(s.board_request().is_err());
     s.tools.phase = Phase::Edit;
-    assert!(s.take_plan(Arc::default()).is_none());
+    assert!(s.take_plan(Default::default()).is_none());
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_board_review_runs_only_the_confirmed_action() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(
         Arc::new(verlet_core::Runtime::new()),
         crate::reader::Pump::new(|| true).unwrap(),
@@ -135,72 +135,73 @@ fn native_board_review_runs_only_the_confirmed_action() {
     s.page = ConnectionPage::Swd;
     desk.setup = Some(s);
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("transport-tools").unwrap());
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("transport-tools"));
     crate::tests::frame(&mut ui, "board-tools", size);
-    assert!(ui.element("board-confirm").unwrap().is_none());
-    assert!(ui.click("board-review").unwrap());
-    fn finish(ui: &mut TestUi<Desk>) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while ui.runtime().pending_tasks() > 0 {
-            ui.runtime().poll_tasks();
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
+    assert!(!ui.has(rxui::Find::key("board-confirm")));
+    ui.click(rxui::Find::key("board-review"));
+    use crate::tests::finish;
     finish(&mut ui);
     crate::tests::frame(&mut ui, "board-review", size);
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            let s = desk.setup.as_mut().unwrap();
-            let Phase::Review(plan) = &mut s.tools.phase else {
-                panic!("review failed: {:?}", s.error)
-            };
-            assert!(plan.summary.contains("STM32H723VG") && plan.summary.contains("bench"));
-            assert!(plan.summary.contains("0x08000000") && plan.summary.contains("Erase   131072"));
-            assert!(plan.effect.contains("bootloader"));
-            // Never let a UI test touch USB, even on a bench with a probe.
-            plan.execute = Box::new(|mut progress| {
-                Box::pin(async move {
-                    progress("Working".into());
-                    Outcome {
-                        result: Ok("Verified".into()),
-                        ended: false,
-                    }
-                })
-            });
-        })
+
+    let (done, wait) = std::sync::mpsc::channel();
+    ui.update(|desk, _| {
+        let s = desk.setup.as_mut().unwrap();
+        let Phase::Review(plan, _) = &mut s.tools.phase else {
+            panic!("review failed: {:?}", s.error)
+        };
+        assert!(plan.summary.contains("STM32H723VG") && plan.summary.contains("bench"));
+        assert!(plan.summary.contains("0x08000000") && plan.summary.contains("Erase   131072"));
+        assert!(plan.effect.contains("bootloader"));
+        // Never let a UI test touch USB, even on a bench with a probe.
+        plan.execute = Box::new(move |mut progress| {
+            Box::pin(async move {
+                progress("Working".into());
+                wait.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Outcome {
+                    result: Ok("Verified".into()),
+                    ended: false,
+                }
+            })
+        });
     });
-    assert!(ui.click("board-confirm").unwrap());
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            assert_eq!(desk.board_close_response(), CloseResponse::KeepOpen);
-            desk.dismiss_picker();
-            assert!(
-                desk.setup
-                    .as_mut()
-                    .unwrap()
-                    .take_plan(Arc::default())
-                    .is_none()
-            );
-        })
+    ui.click(rxui::Find::key("board-confirm"));
+    let start = std::time::Instant::now();
+    while !ui.has("Working") {
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        ui.settle();
+    }
+    ui.update(|desk, _| {
+        assert!(matches!(
+            desk.board_close_response(),
+            CloseResponse::KeepOpen
+        ));
+        desk.dismiss_picker();
+        assert!(
+            desk.setup
+                .as_mut()
+                .unwrap()
+                .take_plan(Default::default())
+                .is_none()
+        );
     });
+    done.send(()).unwrap();
     finish(&mut ui);
+    assert!(ui.has("Verified"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     assert!(ui.read(
         |d| matches!(&d.setup.as_ref().unwrap().tools.phase,Phase::Finished(Ok(s)) if s=="Verified")
     ));
-    assert_eq!(ui.read(Desk::board_close_response), CloseResponse::Close);
-    assert!(ui.click("board-swd").unwrap());
+    assert!(matches!(
+        ui.read(Desk::board_close_response),
+        CloseResponse::Close
+    ));
+    ui.click(rxui::Find::key("board-swd"));
     assert!(ui.read(|d| {
         d.setup.as_ref().is_some_and(|s| {
             s.page == ConnectionPage::Swd
@@ -255,30 +256,22 @@ fn resolve_register_and_review_side_effects_before_opening_the_probe() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_mock_board_reviews_and_executes_without_a_probe() {
     use crate::tests::{finish, frame};
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = crate::tests::demo_desk();
     crate::tests::until(&mut desk, |w| {
         w.rows.iter().all(|r| r.live.events.len() > 100)
     });
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("open-menu").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("new-mock-board").unwrap());
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("open-menu"));
+    ui.settle();
+    ui.click(rxui::Find::key("new-mock-board"));
     finish(&mut ui);
     frame(&mut ui, "mock-tools", size);
-    assert!(ui.element("transport-swd").unwrap().is_none());
-    let root = ui.entity().clone();
+    assert!(!ui.has(rxui::Find::key("transport-swd")));
+
     for (tool, name, expected) in [
         (Tool::Backtrace, "trace", "divide"),
         (Tool::Faults, "fault", "DIVBYZERO"),
@@ -291,18 +284,17 @@ fn native_mock_board_reviews_and_executes_without_a_probe() {
         (Tool::Flash, "flash", "Flashed and verified"),
         (Tool::Verify, "verify", "Verified"),
     ] {
-        ui.runtime().update(|cx| {
-            root.update(cx, |desk, _| {
-                let s = desk.setup.as_mut().unwrap();
-                assert!(s.tools.simulated() && s.probes.is_empty() && s.selected.is_none());
-                s.tools.tool = tool;
-            })
+        ui.update(|desk, cx| {
+            cx.notify();
+            let s = desk.setup.as_mut().unwrap();
+            assert!(s.tools.simulated() && s.probes.is_empty() && s.selected.is_none());
+            s.tools.tool = tool;
         });
-        ui.render().unwrap();
-        assert!(ui.click("board-review").unwrap());
+        ui.settle();
+        ui.click(rxui::Find::key("board-review"));
         finish(&mut ui);
         frame(&mut ui, &format!("mock-{name}-review"), size);
-        assert!(ui.click("board-confirm").unwrap(), "{name}");
+        ui.click(rxui::Find::key("board-confirm"));
         finish(&mut ui);
         frame(&mut ui, &format!("mock-{name}"), size);
         ui.read(|desk| {
@@ -311,11 +303,11 @@ fn native_mock_board_reviews_and_executes_without_a_probe() {
             };
             assert!(result.as_ref().unwrap().contains(expected), "{result:?}");
         });
-        assert!(ui.element("board-swd").unwrap().is_none());
-        assert!(ui.click("board-back").unwrap());
-        ui.render().unwrap();
+        assert!(!ui.has(rxui::Find::key("board-swd")));
+        ui.click(rxui::Find::key("board-back"));
+        ui.settle();
     }
-    assert!(ui.click("board-demo").unwrap());
+    ui.click(rxui::Find::key("board-demo"));
     finish(&mut ui);
     assert!(ui.read(|d| d.setup.as_ref().unwrap().tools.tool == Tool::Backtrace));
 }
@@ -393,8 +385,6 @@ fn live_mock_reviews_stay_on_one_board_and_record_only_confirmed_captures() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     use crate::tests::{finish, frame};
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(
         Arc::new(verlet_core::Runtime::new()),
         crate::reader::Pump::new(|| true).unwrap(),
@@ -406,16 +396,10 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
     let id = work.id;
     desk.add_tab(crate::Tab::from_workspace(work));
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     for key in [
         "board-reset",
         "board-reset-halt",
@@ -423,24 +407,24 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
         "board-faults",
         "board-inspect",
     ] {
-        assert!(ui.click("board-menu").unwrap());
-        assert!(ui.click(key).unwrap());
+        ui.click(rxui::Find::key("board-menu"));
+        ui.click(rxui::Find::key(key));
         finish(&mut ui);
-        ui.render().unwrap();
-        assert!(ui.element("board-review").unwrap().is_none());
-        assert!(ui.element("board-confirm").unwrap().is_some(), "{key}");
-        assert!(ui.click("board-cancel").unwrap());
+        ui.settle();
+        assert!(!ui.has(rxui::Find::key("board-review")));
+        assert!(ui.has(rxui::Find::key("board-confirm")), "{key}");
+        ui.click(rxui::Find::key("board-cancel"));
         assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected));
     }
-    assert!(ui.click("board-menu").unwrap());
-    assert!(ui.click("board-backtrace").unwrap());
+    ui.click(rxui::Find::key("board-menu"));
+    ui.click(rxui::Find::key("board-backtrace"));
     frame(&mut ui, "live-board", size);
-    assert!(ui.element("transport-swd").unwrap().is_none());
-    assert!(ui.element("board-demo").unwrap().is_none());
-    assert!(ui.click("board-review").unwrap());
+    assert!(!ui.has(rxui::Find::key("transport-swd")));
+    assert!(!ui.has(rxui::Find::key("board-demo")));
+    ui.click(rxui::Find::key("board-review"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("board-confirm").unwrap());
+    ui.settle();
+    ui.click(rxui::Find::key("board-confirm"));
     finish(&mut ui);
     frame(&mut ui, "live-trace", size);
     ui.read(|desk| {
@@ -448,24 +432,24 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
         assert_eq!(s.live.as_ref().unwrap().id(), Some(id));
         assert!(matches!(&s.phase,Phase::Finished(Ok(text)) if text.contains("divide")));
     });
-    assert!(ui.click("board-close").unwrap());
+    ui.click(rxui::Find::key("board-close"));
     assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected && d.tabs[0].work.id == id));
 }
 
 #[test]
 #[ignore = "builds the H723 example with the installed Arm toolchain and requires a GPU"]
 fn native_build_review_and_flash_on_the_mock_board() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    fn settle(ui: &mut TestUi<Desk>) {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while ui.runtime().pending_tasks() > 0 {
-            ui.runtime().poll_tasks();
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
+    fn settle(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>) {
+        // Compiling the example can exceed TestUi's ten-second task deadline.
+        let start = std::time::Instant::now();
+        ui.settle();
+        while ui.read(|d| d.setup.as_ref().is_some_and(|s| s.busy.is_some())) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(120));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.settle();
         }
-        ui.render().unwrap();
+        ui.finish_tasks();
     }
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = crate::tests::demo_desk();
     let mut setup = Setup {
         page: ConnectionPage::Tools,
@@ -476,41 +460,33 @@ fn native_build_review_and_flash_on_the_mock_board() {
     setup.tools.tool = Tool::Flash;
     desk.setup = Some(setup);
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("open-build").unwrap());
-    let root = ui.entity().clone();
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("open-build"));
+
     let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../verlet-firmware/examples/h723")
         .canonicalize()
         .unwrap();
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, cx| desk.discover_project(project, cx)));
+    ui.update(|desk, cx| desk.discover_project(project, cx));
     settle(&mut ui);
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            let s = desk.setup.as_mut().unwrap();
-            let recipe = &mut s.build.as_mut().unwrap().recipe;
-            assert_eq!(
-                recipe.binary().map(|b| b.bin.as_str()),
-                Some("h723"),
-                "{:?}",
-                s.error
-            );
-            recipe.options.profile = "release".into();
-            recipe.options.locked = true;
-        })
+    ui.update(|desk, cx| {
+        cx.notify();
+        let s = desk.setup.as_mut().unwrap();
+        let recipe = &mut s.build.as_mut().unwrap().recipe;
+        assert_eq!(
+            recipe.binary().map(|b| b.bin.as_str()),
+            Some("h723"),
+            "{:?}",
+            s.error
+        );
+        recipe.options.profile = "release".into();
+        recipe.options.locked = true;
     });
     crate::tests::frame(&mut ui, "cargo-form", size);
-    assert!(ui.click("build-firmware").unwrap());
+    ui.click(rxui::Find::key("build-firmware"));
     settle(&mut ui);
     let hash = ui.read(|desk| {
         let s = desk.setup.as_ref().unwrap();
@@ -522,39 +498,38 @@ fn native_build_review_and_flash_on_the_mock_board() {
         s.image.as_ref().unwrap().index.artifact().fingerprint()
     });
     crate::tests::frame(&mut ui, "cargo-built", size);
-    assert!(ui.element("board-repeat").unwrap().is_none());
-    assert!(ui.click("board-review").unwrap());
+    assert!(!ui.has(rxui::Find::key("board-repeat")));
+    ui.click(rxui::Find::key("board-review"));
     settle(&mut ui);
-    assert!(ui.click("flash-remember").unwrap());
-    assert!(ui.click("board-back").unwrap());
-    ui.render().unwrap();
+    ui.click(rxui::Find::key("flash-remember"));
+    ui.click(rxui::Find::key("board-back"));
+    ui.settle();
     assert!(!ui.read(|desk| desk.offers_flash_shortcut()));
-    assert!(ui.click("board-review").unwrap());
+    ui.click(rxui::Find::key("board-review"));
     settle(&mut ui);
-    assert!(ui.click("flash-details").unwrap());
-    assert!(ui.click("flash-remember").unwrap());
-    assert!(ui.click("board-confirm").unwrap());
+    ui.click(rxui::Find::key("flash-details"));
+    ui.click(rxui::Find::key("flash-remember"));
+    ui.click(rxui::Find::key("board-confirm"));
     settle(&mut ui);
     assert!(ui.read(|desk| desk.offers_flash_shortcut()));
-    assert!(ui.click("board-back").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("board-repeat").unwrap());
+    ui.click(rxui::Find::key("board-back"));
+    ui.settle();
+    ui.click(rxui::Find::key("board-repeat"));
     settle(&mut ui);
     ui.read(|desk|{
         assert!(matches!(&desk.setup.as_ref().unwrap().tools.phase,Phase::Finished(Ok(s)) if s.contains("Flashed and verified")));
     });
-    assert!(ui.click("board-back").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("open-build").unwrap());
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            let form = desk.setup.as_mut().unwrap().build.as_mut().unwrap();
-            assert_eq!(form.recipe.options.profile, "release");
-            form.recipe.options.features = "not-a-feature".into();
-        })
+    ui.click(rxui::Find::key("board-back"));
+    ui.settle();
+    ui.click(rxui::Find::key("open-build"));
+    ui.update(|desk, cx| {
+        cx.notify();
+        let form = desk.setup.as_mut().unwrap().build.as_mut().unwrap();
+        assert_eq!(form.recipe.options.profile, "release");
+        form.recipe.options.features = "not-a-feature".into();
     });
-    ui.render().unwrap();
-    assert!(ui.click("build-firmware").unwrap());
+    ui.settle();
+    ui.click(rxui::Find::key("build-firmware"));
     settle(&mut ui);
     ui.read(|desk| {
         let s = desk.setup.as_ref().unwrap();
@@ -569,12 +544,12 @@ fn native_build_review_and_flash_on_the_mock_board() {
             hash
         );
     });
-    assert!(ui.element("board-review").unwrap().is_none());
+    assert!(!ui.has(rxui::Find::key("board-review")));
     crate::tests::frame(&mut ui, "build-failure", size);
-    assert!(ui.element("copy-build-error").unwrap().is_some());
-    assert!(ui.click("close-build").unwrap());
-    ui.render().unwrap();
-    assert!(ui.click("reload-elf").unwrap());
+    assert!(ui.has(rxui::Find::key("copy-build-error")));
+    ui.click(rxui::Find::key("close-build"));
+    ui.settle();
+    ui.click(rxui::Find::key("reload-elf"));
     settle(&mut ui);
     ui.read(|desk| {
         assert_eq!(
@@ -617,12 +592,14 @@ vars.mode={default="bench"}
 "#,
         )
         .unwrap();
-        assert!(ui.click("open-build").unwrap());
-        ui.runtime()
-            .update(|cx| root.update(cx, |desk, cx| desk.discover_project(dir.path().into(), cx)));
+        ui.click(rxui::Find::key("open-build"));
+        ui.update(|desk, cx| {
+            cx.notify();
+            desk.discover_project(dir.path().into(), cx)
+        });
         settle(&mut ui);
         crate::tests::frame(&mut ui, "custom-build", size);
-        assert!(ui.click("build-firmware").unwrap());
+        ui.click(rxui::Find::key("build-firmware"));
         settle(&mut ui);
         ui.read(|desk| {
             let s = desk.setup.as_ref().unwrap();
@@ -662,7 +639,7 @@ fn a_service_session_runs_every_tool_through_the_daemon() {
             s.tools.tool = tool;
             let plan = prepare(&s).unwrap();
             assert_eq!(plan.flash.is_some(), tool == Tool::Flash);
-            let lines = Arc::new(Mutex::new(Vec::new()));
+            let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = lines.clone();
             let update = Box::new(move |line| seen.lock().unwrap().push(line));
             let Outcome { result, ended } = wait((plan.execute)(update));
@@ -683,4 +660,174 @@ fn a_service_session_runs_every_tool_through_the_daemon() {
         let error = result.unwrap_err();
         assert!(!ended && error.contains("token"), "{ended} {error}");
     });
+}
+
+fn mock_review(tool: Tool, image: Option<Arc<Image>>) -> rxui::TestUi<Desk> {
+    let mut desk = crate::tests::demo_desk();
+    let mut s = Setup {
+        page: ConnectionPage::Tools,
+        chip: MockBoard::CHIP.into(),
+        image,
+        ..Default::default()
+    };
+    s.tools.mock = Some(MockBoard::new().unwrap());
+    s.tools.tool = tool;
+    desk.setup = Some(s);
+    let mut ui = rxui::TestUi::new(desk, [960., 660.]);
+    ui.click(rxui::Find::key("board-review"));
+    ui.finish_tasks();
+    assert!(ui.has(rxui::Find::key("board-confirm")));
+    ui
+}
+
+#[test]
+fn stale_confirmation_cannot_accept_a_second_identical_review() {
+    let mut ui = mock_review(Tool::ResetHalt, None);
+    let first = ui.read(|d| {
+        let Phase::Review(_, r) = &d.setup.as_ref().unwrap().tools.phase else {
+            unreachable!()
+        };
+        r.clone()
+    });
+    ui.click(rxui::Find::key("board-back"));
+    ui.click(rxui::Find::key("board-review"));
+    ui.finish_tasks();
+    ui.update(|d, cx| d.execute_board(&first, cx));
+    assert!(ui.has(rxui::Find::key("board-confirm")));
+    assert!(ui.read(|d| matches!(d.setup.as_ref().unwrap().tools.phase, Phase::Review(..))));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn changing_board_or_selected_image_invalidates_confirmation() {
+    for board in [true, false] {
+        let mut ui = mock_review(Tool::Flash, None);
+        ui.update(|d, cx| {
+            let s = d.setup.as_mut().unwrap();
+            if board {
+                s.chip = "different chip".into();
+            } else {
+                s.image = Some(super::super::tests::fixture());
+            }
+            cx.notify();
+        });
+        ui.click(rxui::Find::key("board-confirm"));
+        assert!(ui.read(|d|matches!(&d.setup.as_ref().unwrap().tools.phase,Phase::Finished(Err(e)) if e.contains("request changed"))));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+}
+
+#[test]
+fn rebuilt_elf_is_refused_after_review_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("firmware.elf");
+    std::fs::write(&path, MockBoard::ELF).unwrap();
+    let mut ui = mock_review(
+        Tool::Flash,
+        Some(Arc::new(Image::indexed(path.clone()).unwrap())),
+    );
+    std::fs::write(path, b"changed").unwrap();
+    ui.click(rxui::Find::key("board-confirm"));
+    ui.finish_tasks();
+    assert!(ui.read(|d|matches!(&d.setup.as_ref().unwrap().tools.phase,Phase::Finished(Err(e)) if e.contains("ELF changed"))));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn escape_and_cancel_do_not_execute_the_review() {
+    for escape in [true, false] {
+        let mut ui = mock_review(Tool::ResetHalt, None);
+        let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = executed.clone();
+        ui.update(|d, _| {
+            let Phase::Review(plan, _) = &mut d.setup.as_mut().unwrap().tools.phase else {
+                unreachable!()
+            };
+            plan.execute = Box::new(move |_| {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                Box::pin(async { unreachable!() })
+            });
+        });
+        if escape {
+            ui.key(rxui::Key::Escape);
+        } else {
+            ui.click(rxui::Find::key("board-back"));
+            ui.click(rxui::Find::key("cancel-probe"));
+        }
+        ui.finish_tasks();
+        assert!(ui.read(|d| d.setup.is_none()));
+        assert!(!executed.load(std::sync::atomic::Ordering::Acquire));
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+    }
+}
+
+#[test]
+fn a_running_board_operation_refuses_other_actions_and_dismissal() {
+    let mut ui = mock_review(Tool::Reset, None);
+    let (release, wait) = std::sync::mpsc::channel();
+    let review = ui.update(|d, _| {
+        let s = d.setup.as_mut().unwrap();
+        let Phase::Review(plan, _) = &mut s.tools.phase else {
+            unreachable!()
+        };
+        plan.execute = Box::new(move |_| {
+            Box::pin(async move {
+                wait.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Outcome {
+                    result: Ok("Only once".into()),
+                    ended: false,
+                }
+            })
+        });
+        {
+            let Phase::Review(_, r) = &s.tools.phase else {
+                unreachable!()
+            };
+            r.clone()
+        }
+    });
+    ui.click(rxui::Find::key("board-confirm"));
+    ui.key(rxui::Key::Escape);
+    ui.update(|d, cx| {
+        d.execute_board(&review, cx);
+        d.open_build();
+        d.open_mock_board(cx);
+        d.review_board(cx);
+        d.dismiss_picker();
+        assert!(d.board_operation_running());
+        let s = d.setup.as_ref().unwrap();
+        assert!(s.build.is_none() && s.busy.is_some() && s.picker.is_none());
+    });
+    release.send(()).unwrap();
+    ui.finish_tasks();
+    assert!(ui.has("Only once"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn board_loss_ends_the_running_dialog_without_another_input() {
+    let mut ui = mock_review(Tool::ResetHalt, None);
+    ui.update(|desk, _| {
+        let Phase::Review(plan, _) = &mut desk.setup.as_mut().unwrap().tools.phase else {
+            unreachable!()
+        };
+        plan.execute = Box::new(|_| {
+            Box::pin(async {
+                Outcome {
+                    result: Err("Probe disconnected".into()),
+                    ended: true,
+                }
+            })
+        });
+    });
+    ui.click(rxui::Find::key("board-confirm"));
+    ui.finish_tasks();
+    assert!(ui.has("Operation failed"));
+    assert!(ui.has("Probe disconnected"));
+    assert!(ui.read(|desk| {
+        let setup = desk.setup.as_ref().unwrap();
+        setup.busy.is_none() && setup.tools.ended
+    }));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

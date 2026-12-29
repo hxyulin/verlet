@@ -5,7 +5,7 @@ use crate::shell::CloseResponse;
 use crate::{Desk, Session};
 use rxui::Cx;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 #[cfg(all(feature = "native", any(feature = "mock", test)))]
 use verlet_core::probe::board::MockBoard;
 mod flash;
@@ -90,8 +90,8 @@ impl Default for Tools {
 
 pub enum Phase {
     Edit,
-    Review(Plan),
-    Running(Arc<Mutex<String>>),
+    Review(Plan, Arc<Review>),
+    Running(rxui::Value<String>),
     Finished(Result<String, String>),
 }
 
@@ -132,17 +132,68 @@ pub struct Plan {
     execute: Execute,
 }
 
+/// One immutable identity per request, even when two reviews have identical labels.
+pub(crate) struct Review {
+    tool: Tool,
+    chip: String,
+    probe: Option<verlet_core::probe::ProbeSelector>,
+    speed: verlet_core::probe::SwdSpeed,
+    session: Option<crate::SessionId>,
+    simulated: bool,
+    image: Option<Arc<Image>>,
+    address: String,
+    length: String,
+    register: String,
+}
+
+impl Review {
+    fn capture(s: &Setup) -> Self {
+        Self {
+            tool: s.tools.tool,
+            chip: s.chip.clone(),
+            probe: s.selected.and_then(|i| s.probes.get(i)).cloned(),
+            speed: s.speed,
+            session: s.tools.live.as_ref().and_then(Session::id),
+            simulated: s.tools.simulated(),
+            image: s.image.clone(),
+            address: s.tools.address.clone(),
+            length: s.tools.length.clone(),
+            register: s.tools.register.clone(),
+        }
+    }
+
+    fn matches(&self, s: &Setup) -> bool {
+        self.tool == s.tools.tool
+            && self.chip == s.chip
+            && self.probe.as_ref() == s.selected.and_then(|i| s.probes.get(i))
+            && self.speed == s.speed
+            && self.session == s.tools.live.as_ref().and_then(Session::id)
+            && self.simulated == s.tools.simulated()
+            && self.address == s.tools.address
+            && self.length == s.tools.length
+            && self.register == s.tools.register
+            && match (&self.image, &s.image) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 impl Setup {
-    fn take_plan(&mut self, progress: Arc<Mutex<String>>) -> Option<Plan> {
+    fn take_plan(&mut self, progress: rxui::Value<String>) -> Option<Plan> {
         if self.page != ConnectionPage::Tools
             || self.busy.is_some()
-            || !matches!(self.tools.phase, Phase::Review(_))
+            || self.picker.is_some()
+            || self.build.is_some()
         {
             return None;
         }
-        let Phase::Review(plan) =
-            std::mem::replace(&mut self.tools.phase, Phase::Running(progress))
-        else {
+        let Phase::Review(..) = &self.tools.phase else {
+            return None;
+        };
+        let running = Phase::Running(progress);
+        let Phase::Review(plan, _) = std::mem::replace(&mut self.tools.phase, running) else {
             unreachable!()
         };
         Some(plan)
@@ -154,6 +205,9 @@ impl Desk {
     // copies a demonstration image into a hardware request.
     #[cfg(all(feature = "native", any(feature = "mock", test)))]
     pub fn open_mock_board(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.setup.as_ref().is_some_and(|s| !s.editable()) {
+            return;
+        }
         let mut setup = Setup {
             page: ConnectionPage::Tools,
             chip: MockBoard::CHIP.into(),
@@ -183,7 +237,7 @@ impl Desk {
     pub fn board_operation_running(&self) -> bool {
         self.setup
             .as_ref()
-            .is_some_and(|s| matches!(s.tools.phase, Phase::Running(_)))
+            .is_some_and(|s| matches!(s.tools.phase, Phase::Running(..)))
     }
 
     pub fn board_close_response(&self) -> CloseResponse {
@@ -215,6 +269,9 @@ impl Desk {
     }
 
     fn prepare_board(&mut self, repeat: bool, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         if let Err(e) = self.validate_live_action() {
             if let Some(s) = &mut self.setup {
                 s.error = Some(e);
@@ -230,6 +287,7 @@ impl Desk {
                 return;
             }
         };
+        let review = Arc::new(Review::capture(s));
         s.error = None;
         s.busy = Some(crate::job::request(
             cx,
@@ -240,6 +298,10 @@ impl Desk {
                 s.busy = None;
                 match result.map_err(|e| e.to_string()).and_then(|r| r) {
                     Ok(mut plan) => {
+                        if !review.matches(s) || !s.tools.editing() {
+                            s.error = Some("Board request changed. Review it again.".into());
+                            return;
+                        }
                         if let Some(id) = s.tools.live.as_ref().and_then(Session::id)
                             && let Some(board) = app
                                 .tabs
@@ -259,9 +321,9 @@ impl Desk {
                             flash.changed = repeat && !flash.remember;
                             flash.remember
                         });
-                        s.tools.phase = Phase::Review(plan);
+                        s.tools.phase = Phase::Review(plan, review.clone());
                         if repeat && matched {
-                            app.execute_board(cx);
+                            app.execute_board(&review, cx);
                         }
                     }
                     Err(e) => s.error = Some(e),
@@ -270,8 +332,20 @@ impl Desk {
         ));
     }
 
-    pub fn execute_board(&mut self, cx: &mut Cx<'_, Self>) {
-        if self.board_operation_running() {
+    pub(crate) fn execute_board(&mut self, review: &Arc<Review>, cx: &mut Cx<'_, Self>) {
+        let Some(s) = &mut self.setup else { return };
+        let Phase::Review(_, current) = &s.tools.phase else {
+            return;
+        };
+        if !Arc::ptr_eq(current, review)
+            || s.busy.is_some()
+            || s.picker.is_some()
+            || s.build.is_some()
+        {
+            return;
+        }
+        if !review.matches(s) {
+            s.tools.phase = Phase::Finished(Err("Board request changed. Review it again.".into()));
             return;
         }
         if let Err(e) = self.validate_live_action() {
@@ -282,23 +356,32 @@ impl Desk {
         }
         let reconnect = Reconnect::for_action(self);
         let Some(s) = self.setup.as_mut() else { return };
-        let progress = Arc::new(Mutex::new(String::new()));
-        let Some(plan) = s.take_plan(progress.clone()) else {
+        let line = rxui::Value::new(String::new());
+        let Some(plan) = s.take_plan(line.clone()) else {
             return;
+        };
+        let image = match review.tool {
+            Tool::Flash | Tool::Verify | Tool::Backtrace => review.image.clone(),
+            _ => None,
         };
         let flash = plan.flash;
         let sid = s.tools.live.as_ref().and_then(Session::id);
         let reset_halt = s.tools.tool == Tool::ResetHalt;
         let runtime = self.runtime.clone();
-        let wake = self.inspect_wake.clone();
+        // Late reports can only update this operation’s own detached value.
+        let progress = cx.sender(move |_, message: String, _| line.set(message));
         s.busy = Some(crate::job::request(
             cx,
             async move {
+                // Recheck on the worker before opening the endpoint. The plan still
+                // executes only its own immutable bytes.
+                if let Some(image) = image
+                    && let Err(e) = image.reviewed_bytes()
+                {
+                    return (Err(e), false, None);
+                }
                 let update = move |line| {
-                    *progress.lock().unwrap() = line;
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
+                    let _ = progress.send(line);
                 };
                 let Outcome { result, ended } = (plan.execute)(Box::new(update.clone())).await;
                 let fresh = match reconnect.filter(|_| ended && result.is_ok()) {

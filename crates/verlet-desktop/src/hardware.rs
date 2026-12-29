@@ -152,6 +152,9 @@ pub enum ConnectionPage {
 }
 
 pub struct Setup {
+    /// Structural edits rerender Setup. Typing only refreshes its dependent controls.
+    pub revision: rxui::Value<u64>,
+    pub edits: rxui::Value<u64>,
     pub build: Option<build::Form>,
     pub tools: tools::Tools,
     pub rtt: bool,
@@ -200,6 +203,8 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            revision: Default::default(),
+            edits: Default::default(),
             build: None,
             rtt: false,
             rtt_reconnect: None,
@@ -254,6 +259,14 @@ pub fn parse_address(text: &str) -> Result<u64, String> {
 }
 
 impl Setup {
+    fn idle(&self) -> bool {
+        self.busy.is_none() && self.picker.is_none() && self.tools.editing()
+    }
+
+    fn editable(&self) -> bool {
+        self.idle() && self.build.is_none()
+    }
+
     /// Start with firmware choices. Raw RAM needs an explicit Address selection.
     pub fn for_connection(page: ConnectionPage) -> Self {
         Self {
@@ -879,6 +892,9 @@ async fn service_client() -> Result<verlet_client::Client, String> {
 
 impl Desk {
     pub fn list_sessions(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
         setup.busy = Some(job::request(cx, Session::list(), |app, result, _| {
@@ -894,11 +910,17 @@ impl Desk {
     }
 
     pub fn join_service(&mut self, id: verlet_client::SessionId, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         self.open_service(Session::join(id), cx);
     }
 
     /// Ask the browser for a port. It answers only right after a click.
     pub fn choose_port(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         #[cfg(target_family = "wasm")]
         {
             let asked = shell::choose_port(cx, |app, chosen, _| {
@@ -922,6 +944,9 @@ impl Desk {
     }
 
     pub fn connect_serial(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         let setup = self.setup.as_mut().unwrap();
         let target = match setup.serial_target() {
             Ok(target) => target,
@@ -992,6 +1017,9 @@ impl Desk {
     }
 
     pub fn scan_probes(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         let setup = self.setup.as_mut().unwrap();
         setup.error = None;
         setup.busy = Some(job::request(cx, probes(), |app, result, _| {
@@ -1072,6 +1100,9 @@ impl Desk {
     }
 
     pub fn choose_elf(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         let dialog = FileDialog::new().title("Open firmware ELF");
         let task = shell::pick_file(cx, dialog, |app, result, cx| {
             let Some(setup) = &mut app.setup else { return };
@@ -1093,6 +1124,9 @@ impl Desk {
         let setup = self
             .setup
             .get_or_insert_with(|| Setup::for_connection(ConnectionPage::Swd));
+        if !setup.editable() {
+            return;
+        }
         setup.error = None;
         let source = path.clone();
         setup.busy = Some(job::request(
@@ -1159,6 +1193,9 @@ impl Desk {
     }
 
     pub fn submit_probe(&mut self, action: Action, cx: &mut Cx<'_, Self>) {
+        if !self.setup.as_ref().is_some_and(Setup::editable) {
+            return;
+        }
         let result = self.start_probe(action, cx);
         if let Err(error) = result
             && let Some(s) = &mut self.setup

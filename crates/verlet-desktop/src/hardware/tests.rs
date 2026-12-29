@@ -31,7 +31,7 @@ fn setup() -> Setup {
     s
 }
 
-fn fixture() -> Arc<Image> {
+pub(super) fn fixture() -> Arc<Image> {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-core/tests/fixtures/elf/app.elf");
     Arc::new(Image::indexed(path).unwrap())
@@ -138,52 +138,50 @@ fn preflight_rejects_invalid_requests_offline() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_serial_connection_validates_before_starting_a_service() {
-    use rxui::{
-        TestUi,
-        TextInputEvent::{Insert, SelectAll},
-        drawing::GraphicsContext,
-    };
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     desk.setup = Some(Setup::default());
-    let mut ui = TestUi::new(&graphics, [840, 600], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("transport-serial").unwrap());
-    assert!(ui.element("submit-probe").unwrap().is_none());
-    assert!(ui.click("connect-serial").unwrap());
+    let mut ui = crate::tests::rendered(desk, [840, 600].map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("transport-serial"));
+    assert!(!ui.has(rxui::Find::key("submit-probe")));
+    ui.click(rxui::Find::key("connect-serial"));
     assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
-    assert!(ui.click("serial-port").unwrap());
-    ui.text_input(Insert("/dev/virtual".into())).unwrap();
+    ui.click(rxui::Find::key("serial-port"));
+    ui.write("/dev/virtual");
     assert!(ui.read(|d| matches!(
         d.setup.as_ref().unwrap().serial_target(),
         Ok(verlet_daemon::Attach::Serial { baud: 921600, .. })
     )));
-    assert!(ui.click("serial-console").unwrap());
+    ui.click(rxui::Find::key("serial-console"));
     assert!(ui.read(|d| matches!(
         d.setup.as_ref().unwrap().serial_target(),
         Ok(verlet_daemon::Attach::SerialConsole { baud: 115200, .. })
     )));
     crate::tests::frame(&mut ui, "serial-setup", [840, 600]);
-    assert!(ui.click("serial-runtime").unwrap());
+    ui.click(rxui::Find::key("serial-runtime"));
     assert!(ui.read(|d| matches!(
         d.setup.as_ref().unwrap().serial_target(),
         Ok(verlet_daemon::Attach::Serial { baud: 921600, .. })
     )));
-    assert!(ui.click("serial-baud").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("0".into())).unwrap();
-    assert!(ui.click("connect-serial").unwrap());
+    ui.click(rxui::Find::key("serial-baud"));
+    ui.key(rxui::Key::Char('a').with_command());
+    ui.write("0");
+    ui.click(rxui::Find::key("connect-serial"));
     assert!(ui.read(|d| d.setup.as_ref().unwrap().error.is_some()));
-    assert!(ui.click("transport-swd").unwrap());
-    assert!(ui.element("serial-port").unwrap().is_none());
+    ui.click(rxui::Find::key("transport-swd"));
+    assert!(!ui.has(rxui::Find::key("serial-port")));
 
     // A browser asks for the port itself and reaches nothing else.
-    let root = ui.entity().clone();
-    let change = |ui: &mut TestUi<Desk>, change: fn(&mut Desk)| {
-        ui.runtime().update(|cx| root.update(cx, |d, _| change(d)));
-        ui.render().unwrap();
+
+    let change = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>,
+                  change: fn(&mut Desk)| {
+        ui.update(|d, cx| {
+            cx.notify();
+            change(d)
+        });
+        ui.settle();
     };
     change(&mut ui, |d| {
         d.setup = Some(Setup {
@@ -192,64 +190,60 @@ fn native_serial_connection_validates_before_starting_a_service() {
         });
     });
     for absent in ["transport-swd", "serial-port", "serial-console"] {
-        assert!(ui.element(absent).unwrap().is_none(), "{absent}");
+        assert!(!ui.has(rxui::Find::key(absent)), "{absent}");
     }
-    assert!(ui.element("choose-port").unwrap().is_some());
-    assert!(ui.semantics("connect-serial").unwrap().unwrap().disabled);
+    assert!(ui.has(rxui::Find::key("choose-port")));
+    assert!(ui.find(rxui::Find::key("connect-serial")).is_disabled);
     change(&mut ui, |d| {
         d.setup.as_mut().unwrap().port = "USB 1209:4853".into();
     });
-    assert!(!ui.semantics("connect-serial").unwrap().unwrap().disabled);
-    assert!(ui.click("cancel-probe").unwrap());
+    assert!(!ui.find(rxui::Find::key("connect-serial")).is_disabled);
+    ui.click(rxui::Find::key("cancel-probe"));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_probe_preflight() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let mut s = setup();
     s.install(fixture());
     desk.setup = Some(s);
     desk.prefs.manual_rtt = true;
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.element("find-field").unwrap().is_none());
-    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("find-field")));
+    assert!(!ui.find(rxui::Find::key("submit-probe")).is_disabled);
     for key in ["chip", "open-elf", "submit-probe", "cancel-probe"] {
-        let b = ui.element(key).unwrap().unwrap().bounds;
+        let b = ui.find(rxui::Find::key(key)).rect;
         assert!(
-            b.y >= 0. && b.y + b.height <= 660. && b.width > 0.,
+            b[1] >= 0. && b[1] + b[3] <= 660. && b[2] > 0.,
             "{key}: {b:?}"
         );
     }
-    assert!(ui.element("enable-rtt").unwrap().is_none());
-    assert!(ui.click("connection-options").unwrap());
-    assert!(ui.click("enable-rtt").unwrap());
-    assert!(ui.element("rtt-address").unwrap().is_some());
-    assert!(ui.click("connection-options").unwrap());
-    assert!(ui.element("rtt-address").unwrap().is_none());
+    assert!(!ui.has(rxui::Find::key("enable-rtt")));
+    ui.click(rxui::Find::key("connection-options"));
+    ui.click(rxui::Find::key("enable-rtt"));
+    assert!(ui.has(rxui::Find::key("rtt-address")));
+    ui.click(rxui::Find::key("connection-options"));
+    assert!(!ui.has(rxui::Find::key("rtt-address")));
     assert!(!ui.read(|d| d.setup.as_ref().unwrap().rtt));
-    assert!(ui.click("connection-options").unwrap());
-    assert!(ui.click("debug-mode").unwrap());
+    ui.click(rxui::Find::key("connection-options"));
+    ui.click(rxui::Find::key("debug-mode"));
     assert_eq!(
         ui.read(|d| d.setup.as_ref().unwrap().mode),
         AttachMode::Debug
     );
-    assert!(ui.click("mem-ap").unwrap());
-    assert!(ui.element("address").unwrap().is_none());
-    assert!(ui.click("cancel-probe").unwrap());
+    ui.click(rxui::Find::key("mem-ap"));
+    assert!(!ui.has(rxui::Find::key("address")));
+    ui.click(rxui::Find::key("cancel-probe"));
     assert!(ui.read(|d| d.setup.is_none() && d.tabs.is_empty()));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_connect_loads_sdk_without_a_variable_picker() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = Desk::new(Arc::new(Runtime::new()), Pump::new(|| true).unwrap(), None).unwrap();
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
@@ -257,11 +251,12 @@ fn native_connect_loads_sdk_without_a_variable_picker() {
     s.install(Arc::new(Image::indexed(path).unwrap()));
     desk.setup = Some(s);
     let size = [960, 660];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     crate::tests::frame(&mut ui, "connect-catalog", size);
-    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+    assert!(!ui.find(rxui::Find::key("submit-probe")).is_disabled);
     for hidden in [
         "find-field",
         "manual",
@@ -269,14 +264,14 @@ fn native_connect_loads_sdk_without_a_variable_picker() {
         "edit-ram",
         "load-mirrors",
     ] {
-        assert!(ui.element(hidden).unwrap().is_none(), "{hidden}");
+        assert!(!ui.has(rxui::Find::key(hidden)), "{hidden}");
     }
     let request = ui.read(|d| d.setup.as_ref().unwrap().request(Action::Connect).unwrap());
     assert!(matches!(request.action, Action::Firmware));
     assert!(!request.items.is_empty());
-    assert!(ui.click("clear-elf").unwrap());
+    ui.click(rxui::Find::key("clear-elf"));
     assert!(ui.read(|d| d.setup.as_ref().unwrap().image.is_none()));
-    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
+    assert!(!ui.find(rxui::Find::key("submit-probe")).is_disabled);
 }
 
 #[test]
@@ -639,23 +634,21 @@ pub(super) fn currents() -> Setup {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn probe_diagnostics_toggle_keeps_the_watches_running() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut desk = attached(currents(), Action::Plot(None), "diagnostics");
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.element("probe-details").unwrap().is_none());
-    assert!(ui.click("probe-diagnostics").unwrap());
-    let bounds = ui.element("probe-details").unwrap().unwrap().bounds;
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("probe-details")));
+    ui.click(rxui::Find::key("probe-diagnostics"));
+    let bounds = ui.find(rxui::Find::key("probe-details")).rect;
     assert!(
-        bounds.height > 70. && bounds.y + bounds.height <= 660.,
+        bounds[3] > 70. && bounds[1] + bounds[3] <= 660.,
         "{bounds:?}"
     );
-    assert!(ui.click("probe-diagnostics").unwrap());
-    assert!(ui.element("probe-details").unwrap().is_none());
+    ui.click(rxui::Find::key("probe-diagnostics"));
+    assert!(!ui.has(rxui::Find::key("probe-details")));
     assert!(ui.read(|d| d.tabs[0].work.rows.iter().all(|r| r.running())));
 }
 
@@ -750,34 +743,41 @@ fn native_a_lost_probe_tab_offers_to_reconnect() {
     let size = [960, 660];
     let mut desk = attached(currents(), Action::Plot(None), "lost");
     until(&mut desk, |w| w.rows.iter().all(|r| r.live.total >= 2));
-    let graphics = pollster::block_on(rxui::drawing::GraphicsContext::headless()).unwrap();
-    let mut ui = rxui::TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.element("reconnect").unwrap().is_none());
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |d, _| d.tabs[0].connected = false));
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("reconnect")));
+
+    ui.update(|d, cx| {
+        cx.notify();
+        d.tabs[0].connected = false
+    });
+    ui.settle();
     crate::tests::frame(&mut ui, "link-lost-probe", size);
     // A click would search USB, so the restore itself has its own tests.
-    let button = ui.semantics("reconnect").unwrap().unwrap();
-    assert_eq!((button.label, button.disabled), (Some("Reconnect"), false));
-    assert!(ui.semantics("record").unwrap().is_none_or(|n| n.disabled));
+    let button = ui.find(rxui::Find::key("reconnect"));
+    assert_eq!(
+        (button.name.as_str(), button.is_disabled),
+        ("Reconnect", false)
+    );
+    assert!(
+        ui.find_all(rxui::Find::key("record"))
+            .first()
+            .is_none_or(|n| n.is_disabled)
+    );
 }
 
 // Exercise AccessKit's actual action translation, including Click on tree items.
 fn access_action(
-    ui: &mut rxui::TestUi<Desk>,
+    ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>,
     label: &str,
-    action: rxui::accesskit::Action,
-    data: Option<rxui::accesskit::ActionData>,
+    action: accesskit::Action,
+    data: Option<accesskit::ActionData>,
 ) -> bool {
-    use rxui::accesskit::{ActionRequest, TreeId};
-    ui.prepare().unwrap();
-    let mut tree = rxui::AccessKitTree::new();
-    let snapshot = tree.update(ui.ui(), "Verlet", 1.).unwrap().unwrap();
+    use accesskit::{ActionRequest, TreeId};
+    ui.settle();
+    let snapshot = ui.window().start_accessibility("Verlet");
     let mut matches = snapshot.nodes.iter().filter(|(_, n)| {
         n.supports_action(action) && n.label().is_some_and(|s| s.ends_with(label))
     });
@@ -792,30 +792,24 @@ fn access_action(
         target_node,
         data,
     };
-    ui.semantic_action(tree.action(request).unwrap()).unwrap()
+    let done = ui.window().accessibility_action(&request);
+    ui.settle();
+    done
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_symbol_sidebar_and_bulk_review() {
-    use rxui::{
-        Checked, KeyboardKey, SemanticAction, SemanticRole, TestUi, drawing::GraphicsContext,
-    };
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
+    use rxui::{Checked, Key};
     let desk = attached(currents(), super::Action::Plot(None), "sidebar");
-    let mut ui = TestUi::new(&graphics, [960, 660], desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    let chart = ui.semantics("chart-1").unwrap().unwrap();
-    assert_eq!(chart.role, SemanticRole::Image);
-    assert!(chart.description.unwrap().contains("right.current"));
-    use rxui::accesskit::{Action, ActionData};
+    let mut ui = crate::tests::rendered(desk, [960, 660].map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    let chart = ui.find(rxui::Find::key("chart-1"));
+    assert_eq!(chart.role, rxui::Role::Image);
+    assert!(chart.description.contains("right.current"));
+    use accesskit::{Action, ActionData};
     assert!(access_action(
         &mut ui,
         "Browser filter: All",
@@ -828,21 +822,43 @@ fn native_symbol_sidebar_and_bulk_review() {
         Action::Click,
         None
     ));
-    ui.prepare().unwrap();
-    let gimbal = ui
-        .ui()
-        .semantics()
-        .find(|n| n.role == SemanticRole::TreeItem && n.label == Some("GIMBAL"))
+    ui.settle();
+    let snapshot = ui.window().start_accessibility("Verlet");
+    let (_, gimbal) = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == accesskit::Role::TreeItem && n.label() == Some("GIMBAL"))
         .unwrap();
-    assert_eq!(gimbal.expanded, Some(false));
-    let root = gimbal.id;
+    assert_eq!(gimbal.is_expanded(), Some(false));
+    let send = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, target_node, action| {
+        let done = ui.window().accessibility_action(&accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node,
+            data: None,
+        });
+        ui.settle();
+        done
+    };
     assert!(access_action(&mut ui, "GIMBAL", Action::Expand, None));
-    ui.prepare().unwrap();
-    assert_eq!(ui.ui().semantic_node(root).unwrap().expanded, Some(true));
-    assert!(!ui.semantic_action(SemanticAction::Expand(root)).unwrap());
-    assert!(ui.ui().semantics().any(|n| n.role == SemanticRole::TreeItem
-        && n.label == Some("motors")
-        && n.level == Some(2)));
+    let snapshot = ui.window().start_accessibility("Verlet");
+    // The expanded virtual list has a new AccessKit subtree.
+    let (root, gimbal) = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == accesskit::Role::TreeItem && n.label() == Some("GIMBAL"))
+        .unwrap();
+    assert_eq!(gimbal.is_expanded(), Some(true));
+    let root = *root;
+    assert!(!send(&mut ui, root, Action::Expand));
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::TreeItem
+                && n.label() == Some("motors")
+                && n.level() == Some(2))
+    );
     assert!(access_action(&mut ui, "GIMBAL", Action::Collapse, None));
     assert!(access_action(
         &mut ui,
@@ -851,59 +867,53 @@ fn native_symbol_sidebar_and_bulk_review() {
         Some(ActionData::Value("motors".into()))
     ));
     assert!(access_action(&mut ui, "Fields", Action::Click, None));
-    let start = web_time::Instant::now();
-    while ui.runtime().pending_tasks() > 0 {
-        ui.runtime().poll_tasks();
-        assert!(start.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    ui.finish_tasks();
     assert_eq!(
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.page.rows.len()),
         4
     );
-    let flags = ui.semantics("field-0").unwrap().unwrap();
-    assert_eq!(flags.checked, Some(Checked::False));
-    assert!(flags.label.unwrap().ends_with("GIMBAL.motors[0].flags"));
-    let flags = flags.id;
-    assert!(!ui.semantic_action(SemanticAction::Activate(root)).unwrap());
+    let flags = ui.find(rxui::Find::key("field-0"));
+    assert_eq!(flags.checked, Some(Checked::No));
+    assert!(flags.name.ends_with("GIMBAL.motors[0].flags"));
+    assert!(!send(&mut ui, root, Action::Click));
     assert!(access_action(
         &mut ui,
         "GIMBAL.motors[0].flags",
         Action::Click,
         None
     ));
-    let tree = ui.semantics("symbol-tree").unwrap().unwrap();
-    assert_eq!(tree.active_descendant, Some(flags));
-    let tree = tree.id;
-    assert_eq!(
-        ui.ui().semantic_node(flags).unwrap().checked,
-        Some(Checked::True)
-    );
-    assert!(ui.semantic_action(SemanticAction::Focus(tree)).unwrap());
-    let press = |ui: &mut TestUi<Desk>, key| {
-        ui.key(rxui::KeyEvent {
-            key,
-            physical_key: Default::default(),
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        })
+    let snapshot = ui.window().start_accessibility("Verlet");
+    let flags = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(&flags.name))
         .unwrap()
-    };
-    press(&mut ui, KeyboardKey::ArrowDown);
-    press(&mut ui, KeyboardKey::Space);
+        .0;
+    let tree = snapshot
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == accesskit::Role::Tree && n.active_descendant() == Some(flags))
+        .unwrap()
+        .0;
+    assert_eq!(
+        snapshot
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == flags)
+            .unwrap()
+            .1
+            .toggled(),
+        Some(accesskit::Toggled::True)
+    );
+    assert!(send(&mut ui, tree, Action::Focus));
+    ui.key(Key::Down);
+    ui.key(Key::Char(' '));
     assert_eq!(
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks.len()),
         2
     );
     assert!(access_action(&mut ui, "Options…", Action::Click, None));
-    let rate = ui
-        .semantics("pick-Hz-0")
-        .unwrap()
-        .unwrap()
-        .label
-        .unwrap()
-        .to_owned();
+    let rate = ui.find(rxui::Find::key("pick-Hz-0")).name;
     assert!(rate.ends_with("GIMBAL.motors[0].flags"));
     assert!(access_action(
         &mut ui,
@@ -918,7 +928,7 @@ fn native_symbol_sidebar_and_bulk_review() {
         let s = d.tabs[0].symbols.as_ref().unwrap();
         s.query == "motors" && s.browser.page.members && s.browser.picks.is_empty()
     }));
-    assert!(ui.click("field-0").unwrap());
+    ui.click(rxui::Find::key("field-0"));
     assert_eq!(
         ui.read(|d| d.tabs[0].symbols.as_ref().unwrap().browser.picks[0]
             .rate
@@ -928,7 +938,7 @@ fn native_symbol_sidebar_and_bulk_review() {
     assert!(ui.read(|d| d.setup.is_none()
         && d.tabs[0].work.rows.len() == 3
         && d.tabs[0].work.charts.list().len() == 1));
-    assert!(ui.click("symbols-plot").unwrap());
+    ui.click(rxui::Find::key("symbols-plot"));
     crate::tests::finish(&mut ui);
     assert!(ui.read(|d| d.setup.is_none()
         && d.tabs[0].symbols.as_ref().unwrap().browser.picks.is_empty()
@@ -1016,26 +1026,14 @@ fn sdk_and_debugger_access_remain_distinct_in_a_live_tab() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
     use crate::tests::finish;
-    use rxui::{
-        TestUi,
-        TextInputEvent::{Insert, SelectAll},
-        drawing::GraphicsContext,
-    };
     let mut s = setup();
     s.install(fixture());
     select(&mut s, "GIMBAL.motors[1].current");
     s.browser.picks[0].name = "bench.gain".into();
     let desk = attached(s, Action::EditRam, "edit-ui");
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
+
+    ui.settle();
     let read = |d: &Desk| {
         d.tabs[0]
             .work
@@ -1046,19 +1044,19 @@ fn native_debug_ram_apply_and_restore_with_a_simulated_probe() {
             .value
     };
     // The new parameter is selected. Only Edit reads the RAM.
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(rxui::Find::key("param-edit"));
     finish(&mut ui);
-    ui.render().unwrap();
-    assert!(ui.click("param-0-0").unwrap());
-    ui.text_input(SelectAll).unwrap();
-    ui.text_input(Insert("1.75".into())).unwrap();
+    ui.settle();
+    ui.click(rxui::Find::key("param-0-0"));
+    ui.key(rxui::Key::Char('a').with_command());
+    ui.write("1.75");
     assert_eq!(ui.read(read), Value::F32(0.));
-    assert!(ui.click("param-apply").unwrap());
+    ui.click(rxui::Find::key("param-apply"));
     finish(&mut ui);
     assert_eq!(ui.read(read), Value::F32(1.75));
-    assert!(ui.click("param-restore").unwrap());
+    ui.click(rxui::Find::key("param-restore"));
     assert_eq!(ui.read(read), Value::F32(1.75));
-    assert!(ui.click("param-apply").unwrap());
+    ui.click(rxui::Find::key("param-apply"));
     finish(&mut ui);
     assert_eq!(ui.read(read), Value::F32(0.));
 }
@@ -1098,68 +1096,54 @@ fn sdk_parameters_use_firmware_apply_even_on_a_probe_tab() {
 }
 
 /// Selects a parameter's row, then asks for its editor.
-fn edit_parameter(ui: &mut rxui::TestUi<Desk>, index: usize) {
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            let tab = desk.active();
-            let at = NodeRef::capability(tab.parameters.rows[index].spec.id.clone());
-            tab.show(&at);
-        })
+fn edit_parameter(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>, index: usize) {
+    ui.update(|desk, cx| {
+        cx.notify();
+        let tab = desk.active();
+        let at = NodeRef::capability(tab.parameters.rows[index].spec.id.clone());
+        tab.show(&at);
     });
     crate::tests::panel(ui, crate::docking::Panel::Browser);
-    assert!(ui.click("param-edit").unwrap());
+    ui.click(rxui::Find::key("param-edit"));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_sdk_limits_constrain_drafts_before_apply() {
     use crate::tests::finish;
-    use rxui::{
-        TestUi,
-        TextInputEvent::{Insert, SelectAll},
-        drawing::GraphicsContext,
-    };
     let mut s = setup();
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verlet-firmware/tests/fixtures/swd.elf");
     s.install(Arc::new(Image::indexed(path).unwrap()));
     let desk = attached(s, Action::Connect, "sdk-limits");
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
+
+    ui.settle();
     edit_parameter(&mut ui, 0);
     finish(&mut ui);
-    ui.render().unwrap();
-    let gain = ui.semantics("param-0-0").unwrap().unwrap();
-    assert!(gain.description.unwrap().contains("0 to 2"));
-    assert!(ui.click("param-0-0").unwrap());
+    ui.settle();
+    let gain = ui.find(rxui::Find::key("param-0-0"));
+    assert!(gain.description.contains("0 to 2"));
+    ui.click(rxui::Find::key("param-0-0"));
     for (value, disabled) in [("2.0001", true), ("-1", true), ("2", false)] {
-        ui.text_input(SelectAll).unwrap();
-        ui.text_input(Insert(value.into())).unwrap();
+        ui.key(rxui::Key::Char('a').with_command());
+        ui.write(value);
         assert_eq!(
-            ui.semantics("param-apply").unwrap().unwrap().disabled,
+            ui.find(rxui::Find::key("param-apply")).is_disabled,
             disabled
         );
     }
     edit_parameter(&mut ui, 1);
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     // A zeroed simulated probe has an invalid direction. Do not coerce it.
-    assert!(ui.semantics("param-apply").unwrap().unwrap().disabled);
+    assert!(ui.find(rxui::Find::key("param-apply")).is_disabled);
     for (key, value) in [("param-1-0-0", "-1"), ("param-1-0-1", "1")] {
-        assert!(ui.click(key).unwrap());
-        let button = ui.semantics(key).unwrap().unwrap();
-        assert_eq!(button.checked, Some(rxui::Checked::True));
-        assert!(button.description.unwrap().contains("-1 or 1"));
-        assert!(!ui.semantics("param-apply").unwrap().unwrap().disabled);
+        ui.click(rxui::Find::key(key));
+        let button = ui.find(rxui::Find::key(key));
+        assert_eq!(button.checked, Some(rxui::Checked::Yes));
+        assert!(button.description.contains("-1 or 1"));
+        assert!(!ui.find(rxui::Find::key("param-apply")).is_disabled);
         ui.read(|desk| {
             let row = &desk.tabs[0].parameters.rows[1];
             assert_eq!(row.draft[0], value);
@@ -1172,7 +1156,6 @@ fn native_sdk_limits_constrain_drafts_before_apply() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_legacy_sdk_set_only_stages_a_draft() {
     use crate::{parameters::sets::Document, tests::finish};
-    use rxui::{TestUi, drawing::GraphicsContext};
 
     let mut s = setup();
     let path =
@@ -1191,26 +1174,19 @@ fn native_legacy_sdk_set_only_stages_a_draft() {
         .parameters
         .sets
         .choose(Some(Document::open(&path).unwrap()));
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1180, 780], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(desk, [1180, 780].map(|n| n as f32));
+
+    ui.settle();
     crate::tests::panel(&mut ui, crate::docking::Panel::Tuning);
     for key in ["parameter-sets", "set-review"] {
-        ui.render().unwrap();
-        assert!(ui.click(key).unwrap(), "{key}");
+        ui.settle();
+        ui.click(rxui::Find::key(key));
         finish(&mut ui);
     }
-    ui.render().unwrap();
-    assert!(ui.semantics("set-apply").unwrap().is_none());
-    assert!(ui.click("set-stage-0").unwrap());
-    ui.render().unwrap();
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("set-apply")));
+    ui.click(rxui::Find::key("set-stage-0"));
+    ui.settle();
     ui.read(|desk| {
         let row = &desk.tabs[0].parameters.rows[0];
         assert_eq!(row.active(0), "0");
@@ -1579,31 +1555,28 @@ fn serial_console_joins_a_running_capture_and_stop_only_stops_the_view() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_raw_serial_console() {
-    use rxui::{TestUi, drawing::GraphicsContext};
     use std::io::Write as _;
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     with_serial_console(|desk, _, cable| {
         let size = [1180, 780];
-        let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-        ui.painter_mut().fonts_mut().load_system_fonts();
-        ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-        ui.render().unwrap();
+        let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+        ui.window().set_theme(crate::view::themes().dark().clone());
+        ui.settle();
         // The console is the only thing here, so it starts selected.
         let serial = NodeRef::Action(ActionKey::Serial);
         assert!(ui.read(|d| d.tabs[0].browse.selected() == Some(&serial)));
-        assert!(ui.element("rtt-channel").unwrap().is_none());
+        assert!(!ui.has(rxui::Find::key("rtt-channel")));
         let bytes = b"boot complete\r\nready\r\n";
         cable.write_all(bytes).unwrap();
-        assert!(ui.click("rtt-start").unwrap());
-        let root = ui.entity().clone();
-        ui.runtime().update(|cx| {
-            root.update(cx, |desk, _| {
-                wait_console(desk, |c| c.bytes == bytes.len() as u64)
-            })
+        ui.click(rxui::Find::key("rtt-start"));
+
+        ui.update(|desk, cx| {
+            cx.notify();
+            wait_console(desk, |c| c.bytes == bytes.len() as u64)
         });
-        ui.render().unwrap();
+        ui.settle();
         crate::tests::frame(&mut ui, "serial-console", size);
-        assert!(ui.click("rtt-start").unwrap());
+        ui.click(rxui::Find::key("rtt-start"));
     });
 }
 
@@ -1770,95 +1743,93 @@ fn rtt_joined_console_and_cli_reader_share_the_same_bytes() {
 fn native_rtt_without_a_symbol_requires_explicit_advanced_options() {
     let desk = attached(currents(), Action::Plot(None), "manual-rtt-ui");
     let mut ui = crate::tests::picker::open(desk, [960, 660]);
-    assert!(ui.click("reconnect-rtt").unwrap());
-    assert!(ui.element("rtt-address").unwrap().is_none());
-    assert!(ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
-    assert!(ui.element("rtt-advanced").unwrap().is_none());
-    assert!(ui.click("cancel-rtt").unwrap());
+    ui.click(rxui::Find::key("reconnect-rtt"));
+    assert!(!ui.has(rxui::Find::key("rtt-address")));
+    assert!(ui.find(rxui::Find::key("confirm-rtt")).is_disabled);
+    assert!(!ui.has(rxui::Find::key("rtt-advanced")));
+    ui.click(rxui::Find::key("cancel-rtt"));
     crate::tests::open_more(&mut ui, "settings");
-    assert!(ui.click("manual-rtt").unwrap());
-    assert!(ui.click("cancel-workspace").unwrap());
-    assert!(ui.click("reconnect-rtt").unwrap());
-    assert!(ui.click("rtt-advanced").unwrap());
-    assert!(ui.click("rtt-address").unwrap());
-    ui.text_input(rxui::TextInputEvent::Insert("0x20000000".into()))
-        .unwrap();
-    assert!(!ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
-    assert!(ui.click("rtt-advanced").unwrap());
-    assert!(ui.element("rtt-address").unwrap().is_none());
-    assert!(ui.semantics("confirm-rtt").unwrap().unwrap().disabled);
-    assert!(ui.click("cancel-rtt").unwrap());
+    ui.click(rxui::Find::key("manual-rtt"));
+    ui.click(rxui::Find::key("cancel-workspace"));
+    ui.click(rxui::Find::key("reconnect-rtt"));
+    ui.click(rxui::Find::key("rtt-advanced"));
+    ui.click(rxui::Find::key("rtt-address"));
+    ui.write("0x20000000");
+    assert!(!ui.find(rxui::Find::key("confirm-rtt")).is_disabled);
+    ui.click(rxui::Find::key("rtt-advanced"));
+    assert!(!ui.has(rxui::Find::key("rtt-address")));
+    assert!(ui.find(rxui::Find::key("confirm-rtt")).is_disabled);
+    ui.click(rxui::Find::key("cancel-rtt"));
     assert!(ui.read(|d| d.tabs[0].connected));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_rtt_off_and_states_guide_the_first_connection() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let mut s = rtt_setup("rtt-off-ui");
     s.rtt = false;
     let desk = attached(s, Action::Connect, "rtt-off-ui");
     let size = [1040, 680];
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     crate::tests::frame(&mut ui, "rtt-off", size);
-    assert!(ui.element(crate::browse::key(&CONSOLE)).unwrap().is_none());
-    assert!(ui.element("rtt-off").unwrap().is_some());
-    assert!(ui.click("charts-symbols").unwrap());
-    assert!(ui.element("find-field").unwrap().is_some());
-    assert!(ui.click("show-capabilities").unwrap());
-    assert!(ui.click("reconnect-rtt").unwrap());
+    assert!(!ui.has(rxui::Find::key(crate::browse::key(&CONSOLE))));
+    assert!(ui.has(rxui::Find::key("rtt-off")));
+    ui.click(rxui::Find::key("charts-symbols"));
+    assert!(ui.has(rxui::Find::key("find-field")));
+    ui.click(rxui::Find::key("show-capabilities"));
+    ui.click(rxui::Find::key("reconnect-rtt"));
     crate::tests::frame(&mut ui, "rtt-reconnect", size);
     assert!(ui.read(|d| d.setup.as_ref().unwrap().console_address() == Ok(Some(0x20000000))));
-    assert!(ui.click("cancel-rtt").unwrap());
+    ui.click(rxui::Find::key("cancel-rtt"));
     assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected));
-    assert!(ui.click("page-states").unwrap());
+    ui.click(rxui::Find::key("page-states"));
     crate::tests::frame(&mut ui, "states-first", size);
-    assert!(ui.click("states-symbols").unwrap());
-    assert!(ui.element("find-field").unwrap().is_some());
-    assert!(ui.element("symbols-watch").unwrap().is_some());
-    assert!(ui.element("symbols-plot").unwrap().is_some());
+    ui.click(rxui::Find::key("states-symbols"));
+    assert!(ui.has(rxui::Find::key("find-field")));
+    assert!(ui.has(rxui::Find::key("symbols-watch")));
+    assert!(ui.has(rxui::Find::key("symbols-plot")));
     crate::tests::frame(&mut ui, "symbols-first", size);
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_rtt_console() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1180, 780];
     let mut desk = rtt_desk("rtt-render");
     let mut setup = rtt_setup("rtt-controls");
     setup.rtt = false;
     desk.setup = Some(setup);
-    let mut ui = TestUi::new(&graphics, size, desk).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("connection-options").unwrap());
-    assert!(ui.click("enable-rtt").unwrap());
+    let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("connection-options"));
+    ui.click(rxui::Find::key("enable-rtt"));
     crate::tests::frame(&mut ui, "rtt-setup", size);
-    assert!(!ui.semantics("submit-probe").unwrap().unwrap().disabled);
-    assert!(ui.click("cancel-probe").unwrap());
-    assert!(ui.click("rtt-start").unwrap());
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
+    assert!(!ui.find(rxui::Find::key("submit-probe")).is_disabled);
+    ui.click(rxui::Find::key("cancel-probe"));
+    ui.click(rxui::Find::key("rtt-start"));
+
+    ui.update(|desk, cx| {
+        cx.notify();
+        wait_console(desk, |c| c.bytes == 4)
+    });
     crate::tests::frame(&mut ui, "rtt", size);
-    assert!(ui.click("rtt-freeze").unwrap());
+    ui.click(rxui::Find::key("rtt-freeze"));
     assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().frozen));
-    assert!(ui.click("rtt-clear").unwrap());
+    ui.click(rxui::Find::key("rtt-clear"));
     assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().copy_text().is_empty()));
-    assert!(ui.click("rtt-start").unwrap());
+    ui.click(rxui::Find::key("rtt-start"));
 }
 
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_narrow_console_moves_secondary_actions_into_a_menu() {
     use crate::tests::{key, menu_items, press_item, press_tool, tool};
-    use rxui::{Checked, KeyboardKey};
+    use rxui::{Checked, Key};
     const BAR: &str = "console-tools";
     let mut ui = crate::tests::picker::open(rtt_desk("rtt-narrow"), [1440, 900]);
     // A wide dock shows every action and no menu.
@@ -1868,29 +1839,31 @@ fn native_narrow_console_moves_secondary_actions_into_a_menu() {
     assert!(tool(&mut ui, BAR, "More").is_none());
 
     let size = [560, 660];
-    ui.resize(size);
+    ui.resize(size.map(|n| n as f32));
     crate::tests::frame(&mut ui, "rtt-narrow", size);
-    let more = tool(&mut ui, BAR, "More").unwrap();
-    assert!(more.x + more.width <= 560., "{more:?}");
+    let more = tool(&mut ui, BAR, "More").unwrap().rect;
+    assert!(more[0] + more[2] <= 560., "{more:?}");
     // Start and the channel never leave the bar.
     for key in ["rtt-start", "rtt-channel"] {
-        let b = ui.element(key).unwrap().unwrap().bounds;
-        assert!(b.width > 0. && b.x + b.width <= more.x, "{key}: {b:?}");
+        let b = ui.find(rxui::Find::key(key)).rect;
+        assert!(b[2] > 0. && b[0] + b[2] <= more[0], "{key}: {b:?}");
     }
     for name in ["Freeze", "Copy", "Clear"] {
         assert!(tool(&mut ui, BAR, name).is_none(), "{name}");
     }
-    assert!(ui.click("rtt-start").unwrap());
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
+    ui.click(rxui::Find::key("rtt-start"));
+
+    ui.update(|desk, cx| {
+        cx.notify();
+        wait_console(desk, |c| c.bytes == 4)
+    });
     press_tool(&mut ui, BAR, "More");
     let items = menu_items(&mut ui);
     let last: Vec<_> = items[items.len() - 3..].to_vec();
     assert_eq!(
         last,
         [
-            ("Freeze".into(), Some(Checked::False)),
+            ("Freeze".into(), Some(Checked::No)),
             ("Copy".into(), None),
             ("Clear".into(), None)
         ]
@@ -1898,13 +1871,13 @@ fn native_narrow_console_moves_secondary_actions_into_a_menu() {
     press_item(&mut ui, "Freeze");
     assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().frozen));
     press_tool(&mut ui, BAR, "More");
-    assert!(menu_items(&mut ui).contains(&("Freeze".into(), Some(Checked::True))));
-    key(&mut ui, KeyboardKey::Escape);
+    assert!(menu_items(&mut ui).contains(&("Freeze".into(), Some(Checked::Yes))));
+    key(&mut ui, Key::Escape);
     assert!(menu_items(&mut ui).is_empty());
     press_tool(&mut ui, BAR, "More");
     press_item(&mut ui, "Clear");
     assert!(ui.read(|d| d.tabs[0].console.as_ref().unwrap().copy_text().is_empty()));
-    assert!(ui.click("rtt-start").unwrap());
+    ui.click(rxui::Find::key("rtt-start"));
 }
 
 #[test]
@@ -1918,11 +1891,11 @@ fn native_symbol_actions_stay_inside_their_pane() {
     select(setup, "motors[0].flags");
     let mut ui = crate::tests::picker::open(desk, [960, 660]);
     for size in [[960, 660], [560, 660], [420, 660]] {
-        ui.resize(size);
+        ui.resize(size.map(|n| n as f32));
         crate::tests::frame(&mut ui, "symbol-actions", size);
-        let bar = ui.element(BAR).unwrap().unwrap().bounds;
-        let plot = ui.element("symbols-plot-to").unwrap().unwrap().bounds;
-        assert!(plot.x + plot.width <= bar.x + bar.width, "{size:?}");
+        let bar = ui.find(rxui::Find::key(BAR)).rect;
+        let plot = ui.find(rxui::Find::key("symbols-plot-to")).rect;
+        assert!(plot[0] + plot[2] <= bar[0] + bar[2], "{size:?}");
         if tool(&mut ui, BAR, "Options…").is_none() {
             assert!(tool(&mut ui, BAR, "More").is_some(), "{size:?}");
         }
@@ -1938,18 +1911,16 @@ fn native_symbol_actions_stay_inside_their_pane() {
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_session_map() {
     use crate::docking::Panel;
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1180, 780];
-    let mut ui = TestUi::new(&graphics, size, rtt_desk("rtt-map-render")).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
+    let mut ui = crate::tests::rendered(rtt_desk("rtt-map-render"), size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
     let console = crate::browse::key(&CONSOLE);
     let probe = crate::browse::key(&NodeRef::Action(ActionKey::Probe));
     // What a screen reader finds inside a row: its title, then its state.
-    let texts = |ui: &mut TestUi<Desk>, key: &rxui::Key| {
-        let row = ui.semantics(key.clone()).unwrap().unwrap().id;
+    let texts = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &str| {
+        let row = rxui::Find::key(key);
         crate::tests::row_texts(ui, row)
     };
 
@@ -1970,64 +1941,66 @@ fn native_session_map() {
         // Closed Peripherals of the H723, then Session and its actions.
         assert_eq!(d.tabs[0].browse.state.rows().len(), 2 + keys.len());
     });
-    assert!(ui.element("tasks-toggle").unwrap().is_none());
+    assert!(!ui.has(rxui::Find::key("tasks-toggle")));
     crate::tests::frame(&mut ui, "session-map", size);
-    let row = ui.element(console.clone()).unwrap().unwrap().bounds;
-    let detail = ui.element("details").unwrap().unwrap().bounds;
-    assert!(row.height <= 25. && row.y + row.height <= detail.y);
-    assert!(ui.element("session-map-reason").unwrap().is_none());
+    let row = ui.find(rxui::Find::key(console.clone())).rect;
+    let detail = ui.find(rxui::Find::key("details")).rect;
+    assert!(row[3] <= 25. && row[1] + row[3] <= detail[1]);
+    assert!(!ui.has(rxui::Find::key("session-map-reason")));
     // The console already has the pane. The row offers it once it is hidden.
-    assert!(ui.element("session-map-open").unwrap().is_none());
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            desk.active()
-                .work
-                .charts
-                .document
-                .dock
-                .show(Panel::Analysis)
-        })
+    assert!(!ui.has(rxui::Find::key("session-map-open")));
+
+    ui.update(|desk, cx| {
+        cx.notify();
+        desk.active()
+            .work
+            .charts
+            .document
+            .dock
+            .show(Panel::Analysis)
     });
-    assert!(ui.click("session-map-open").unwrap());
+    ui.click(rxui::Find::key("session-map-open"));
     assert!(ui.read(|d| d.tabs[0].work.charts.document.dock.visible(Panel::Console)));
-    assert!(!ui.semantics("rtt-start").unwrap().unwrap().disabled);
-    assert!(ui.click("rtt-start").unwrap());
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| wait_console(desk, |c| c.bytes == 4)));
-    ui.render().unwrap();
+    assert!(!ui.find(rxui::Find::key("rtt-start")).is_disabled);
+    ui.click(rxui::Find::key("rtt-start"));
+    ui.update(|desk, cx| {
+        cx.notify();
+        wait_console(desk, |c| c.bytes == 4)
+    });
+    ui.settle();
     assert_eq!(texts(&mut ui, &console), ["RTT console", "reading"]);
     crate::tests::frame(&mut ui, "session-map-reading", size);
 
     // The first read saw two channels. Index 2 now explains itself.
-    assert!(ui.click("rtt-start").unwrap());
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            wait_console(desk, |c| !c.running());
-            desk.active().console.as_mut().unwrap().channel = "2".into();
-        })
+    ui.click(rxui::Find::key("rtt-start"));
+    ui.update(|desk, cx| {
+        cx.notify();
+        wait_console(desk, |c| !c.running());
+        desk.active().console.as_mut().unwrap().channel = "2".into();
     });
     crate::tests::frame(&mut ui, "session-map-blocked", size);
     let reason = "The firmware has RTT up channels 0 to 1";
-    let start = ui.semantics("rtt-start").unwrap().unwrap();
-    assert!(start.disabled);
-    assert_eq!(start.description, Some(reason));
+    let start = ui.find(rxui::Find::key("rtt-start"));
+    assert!(start.is_disabled);
+    assert_eq!(start.description, reason);
     assert_eq!(texts(&mut ui, &console), ["RTT console", "blocked"]);
-    assert!(ui.element("session-map-reason").unwrap().is_some());
-    ui.parts().1.set_theme(crate::view::themes().light).unwrap();
+    assert!(ui.has(rxui::Find::key("session-map-reason")));
+    ui.window().set_theme(crate::view::themes().light().clone());
+    ui.settle();
     crate::tests::frame(&mut ui, "session-map-light", size);
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.click("rtt-start").unwrap();
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click_at(start.center());
     assert!(ui.read(|d| !d.tabs[0].console.as_ref().unwrap().running()));
 
     // The probe row leads to the transfer counters.
-    assert!(ui.click(probe).unwrap());
-    assert!(ui.element("probe-details").unwrap().is_none());
-    assert!(ui.click("session-map-open").unwrap());
-    assert!(ui.element("probe-details").unwrap().is_some());
+    ui.click(rxui::Find::key(probe));
+    assert!(!ui.has(rxui::Find::key("probe-details")));
+    ui.click(rxui::Find::key("session-map-open"));
+    assert!(ui.has(rxui::Find::key("probe-details")));
     crate::tests::frame(&mut ui, "session-map-probe", size);
-    assert!(ui.click("probe-diagnostics").unwrap());
-    assert!(ui.element("probe-details").unwrap().is_none());
+    ui.click(rxui::Find::key("probe-diagnostics"));
+    assert!(!ui.has(rxui::Find::key("probe-details")));
 }
 
 #[test]
@@ -2273,43 +2246,42 @@ fn the_service_writes_can_recordings_and_a_later_view_continues_them() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_can_inspector() {
-    use rxui::{TestUi, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
     let size = [1180, 780];
-    let mut ui = TestUi::new(&graphics, size, can_desk()).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.parts().1.set_theme(crate::view::themes().dark).unwrap();
-    ui.render().unwrap();
-    assert!(ui.click("can-start").unwrap());
-    let root = ui.entity().clone();
-    ui.runtime()
-        .update(|cx| root.update(cx, |desk, _| sync_can(desk, true)));
+    let mut ui = crate::tests::rendered(can_desk(), size.map(|n| n as f32));
+
+    ui.window().set_theme(crate::view::themes().dark().clone());
+    ui.settle();
+    ui.click(rxui::Find::key("can-start"));
+
+    ui.update(|desk, cx| {
+        cx.notify();
+        sync_can(desk, true)
+    });
     crate::tests::frame(&mut ui, "can", size);
-    assert!(ui.click("can-group").unwrap());
+    ui.click(rxui::Find::key("can-group"));
     crate::tests::frame(&mut ui, "can-by-id", size);
-    assert!(ui.click("can-start").unwrap());
+    ui.click(rxui::Find::key("can-start"));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.mcap");
-    ui.runtime().update(|cx| {
-        root.update(cx, |desk, _| {
-            sync_can(desk, false);
-            let t = desk.active();
-            t.can.start(
-                t.work.session.clone(),
-                Some(Record::New(path.clone())),
-                None,
-            );
-            sync_can(desk, true);
-            desk.toggle_can();
-            sync_can(desk, false);
-            let mut playback = Playback::open(&path).unwrap();
-            playback.seek(playback.end);
-            desk.media.files.push(playback);
-            desk.media.selected = Some(0);
-        })
+    ui.update(|desk, cx| {
+        cx.notify();
+        sync_can(desk, false);
+        let t = desk.active();
+        t.can.start(
+            t.work.session.clone(),
+            Some(Record::New(path.clone())),
+            None,
+        );
+        sync_can(desk, true);
+        desk.toggle_can();
+        sync_can(desk, false);
+        let mut playback = Playback::open(&path).unwrap();
+        playback.seek(playback.end);
+        desk.media.files.push(playback);
+        desk.media.selected = Some(0);
     });
     crate::tests::frame(&mut ui, "can-replay", size);
-    assert!(ui.click("can-group").unwrap());
+    ui.click(rxui::Find::key("can-group"));
     assert!(ui.read(|d| d.media.files[0].can.grouped));
 }
 
@@ -2323,33 +2295,32 @@ fn native_symbols_choose_one_chart_for_every_checked_field() {
     select(setup, "motors[0].flags");
     select(setup, "motors[1].flags");
     let mut ui = crate::tests::picker::open(desk, [760, 560]);
-    let state = |ui: &mut rxui::TestUi<Desk>, key: &'static str| {
-        let node = ui.semantics(key).unwrap().unwrap();
-        (node.label.unwrap().to_owned(), node.disabled)
+    let state = |ui: &mut rxui::TestUi<Desk, rxui::render::engine::Engine>, key: &'static str| {
+        let node = ui.find(rxui::Find::key(key));
+        (node.name, node.is_disabled)
     };
     // Two unknown units need two scales, and the chart has one left.
-    assert!(ui.click("symbols-plot-to").unwrap());
+    ui.click(rxui::Find::key("symbols-plot-to"));
     let (label, disabled) = state(&mut ui, "plot-on-1");
     assert!(label.contains("Both axes in use: "), "{label}");
     assert!(disabled);
     assert_eq!(state(&mut ui, "plot-new"), ("New charts".into(), false));
     crate::tests::frame(&mut ui, "picker-symbols", [760, 560]);
-    crate::tests::key(&mut ui, rxui::KeyboardKey::Escape);
-    let root = ui.entity().clone();
-    ui.runtime().update(|cx| {
-        root.update(cx, |d, _| {
-            let setup = d.active().symbols.as_mut().unwrap();
-            for p in &mut setup.browser.picks {
-                p.unit = "V".into();
-            }
-        })
+    crate::tests::key(&mut ui, rxui::Key::Escape);
+
+    ui.update(|d, cx| {
+        cx.notify();
+        let setup = d.active().symbols.as_mut().unwrap();
+        for p in &mut setup.browser.picks {
+            p.unit = "V".into();
+        }
     });
-    ui.render().unwrap();
-    assert!(ui.element("plot-destinations").unwrap().is_none());
-    assert!(ui.click("symbols-plot-to").unwrap());
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("plot-destinations")));
+    ui.click(rxui::Find::key("symbols-plot-to"));
     let scale = state(&mut ui, "plot-on-1");
     assert_eq!(scale, ("Chart 1, Right scale".into(), false));
-    assert!(ui.click("plot-on-1").unwrap());
+    ui.click(rxui::Find::key("plot-on-1"));
     crate::tests::finish(&mut ui);
     ui.read(|d| {
         let w = &d.tabs[0].work;
@@ -2411,28 +2382,20 @@ fn native_table_edits_the_ram_of_its_own_service_session() {
 
 fn edit_table_ram(desk: Desk) {
     use crate::tests::{finish, key, panel};
-    use rxui::{KeyboardKey, TestUi, TextInputEvent::Insert, drawing::GraphicsContext};
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [1000, 660], desk).unwrap();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
+    use rxui::Key;
+    let mut ui = crate::tests::rendered(desk, [1000, 660].map(|n| n as f32));
+
     panel(&mut ui, crate::docking::Panel::Table);
-    assert!(ui.click("table-add").unwrap());
-    ui.text_input(Insert("GIMBAL.motors[1].current".into()))
-        .unwrap();
-    key(&mut ui, KeyboardKey::Enter);
+    ui.click(rxui::Find::key("table-add"));
+    ui.write("GIMBAL.motors[1].current");
+    key(&mut ui, Key::Enter);
     finish(&mut ui);
     ui.read(|d| assert_eq!(d.tabs[0].work.rows.len(), 1, "{:?}", d.tabs[0].sheet.error));
-    assert!(ui.click("table-allow").unwrap());
+    ui.click(rxui::Find::key("table-allow"));
     let i = ui.read(|d| d.tabs[0].work.rows[0].node);
-    assert!(ui.click(format!("table-value-{i}")).unwrap());
-    ui.text_input(Insert("1.75".into())).unwrap();
-    key(&mut ui, KeyboardKey::Enter);
+    ui.click(rxui::Find::key(format!("table-value-{i}")));
+    ui.write("1.75");
+    key(&mut ui, Key::Enter);
     finish(&mut ui);
     ui.read(|d| {
         let t = &d.tabs[0];
@@ -2470,4 +2433,172 @@ fn table_completes_elf_members_and_checks_sdk_choices() {
         assert!(spec.table_input(None, invalid).is_err());
         assert_eq!(spec.table_input(None, "1"), Ok(Value::F32(1.)));
     }
+}
+
+#[test]
+fn empty_native_chooser_replies_end_the_request_without_claiming_success() {
+    let mut desk = crate::tests::demo_desk();
+    desk.setup = Some(Setup::default());
+    let mut ui = rxui::TestUi::new(desk, [960., 660.]);
+    for button in ["open-elf", "choose-project", "browse-output"] {
+        if button == "choose-project" {
+            ui.click(rxui::Find::key("open-build"));
+        }
+        if button == "browse-output" {
+            ui.update(|d, cx| {
+                d.setup
+                    .as_mut()
+                    .unwrap()
+                    .build
+                    .as_mut()
+                    .unwrap()
+                    .recipe
+                    .builder = Some(verlet_core::build::Builder::Command);
+                cx.notify();
+            });
+        }
+        ui.click(rxui::Find::key(button));
+        assert!(ui.file_dialog().is_some());
+        assert!(ui.read(|d| d.setup.as_ref().unwrap().picker.is_some()));
+        ui.choose_files(Vec::<PathBuf>::new());
+        assert!(ui.has(rxui::Find::key(button)));
+        assert!(ui.read(|d| {
+            let s = d.setup.as_ref().unwrap();
+            s.picker.is_none() && s.busy.is_none() && s.image.is_none() && s.error.is_none()
+        }));
+    }
+    ui.key(rxui::Key::Escape);
+    assert!(ui.has(rxui::Find::key("open-build")));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn firmware_drop_loads_offline_and_is_refused_during_a_picker() {
+    let mut desk = crate::tests::demo_desk();
+    desk.setup = Some(Setup::default());
+    let mut ui = rxui::TestUi::new(desk, [960., 660.]);
+    let path = fixture().path.clone();
+    ui.update(|d, cx| {
+        d.file_drop(&shell::FileDropEvent::Hovered(path.clone()), cx);
+        cx.notify();
+    });
+    assert!(ui.has(rxui::Find::key("file-drop-hint")));
+    ui.click(rxui::Find::key("open-elf"));
+    ui.update(|d, cx| {
+        assert!(d.drop_target().is_none());
+        d.file_drop(&shell::FileDropEvent::Dropped(path.clone()), cx);
+        assert!(d.setup.as_ref().unwrap().busy.is_none());
+    });
+    ui.choose_files(Vec::<PathBuf>::new());
+    ui.update(|d, cx| {
+        assert!(d.drop_target() == Some(crate::files::Target::Firmware));
+        d.file_drop(&shell::FileDropEvent::Dropped(path.clone()), cx);
+        cx.notify();
+    });
+    ui.finish_tasks();
+    assert!(!ui.has(rxui::Find::key("file-drop-hint")));
+    assert!(ui.read(|d| {
+        let s = d.setup.as_ref().unwrap();
+        !s.scanned && s.image.as_ref().is_some_and(|i| i.path == path)
+    }));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn setup_selections_and_typed_chip_update_the_active_request() {
+    use rxui::{Find, Key, TestUi};
+    let mut desk = crate::tests::demo_desk();
+    let mut s = setup();
+    s.refresh(vec![
+        "1234:5678:serial".parse().unwrap(),
+        "1234:5678:other".parse().unwrap(),
+    ]);
+    desk.setup = Some(s);
+    let mut ui = TestUi::new(desk, [960., 660.]);
+    ui.click(Find::key("probe-list"));
+    ui.key(Key::Down);
+    ui.key(Key::Enter);
+    assert!(ui.read(|d| d.setup.as_ref().unwrap().selected == Some(1)));
+    ui.click(Find::key("chip"));
+    ui.key(Key::Char('a').with_command());
+    ui.key(Key::Backspace);
+    assert!(ui.find(Find::key("submit-probe")).is_disabled);
+    ui.write("STM32H723VG");
+    assert!(!ui.find(Find::key("submit-probe")).is_disabled);
+    ui.click(Find::key("connection-options"));
+    ui.click(Find::key("probe-speed"));
+    ui.key(Key::Down);
+    ui.key(Key::Enter);
+    assert!(
+        ui.read(|d| matches!(d.setup.as_ref().unwrap().speed,SwdSpeed::Khz(v) if v.get()==10000))
+    );
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn build_preview_tracks_typed_values_and_escape_never_builds() {
+    use rxui::{Find, Key, TestUi};
+    use verlet_core::build::Builder;
+    let mut desk = crate::tests::demo_desk();
+    desk.setup = Some(Setup::default());
+    desk.open_build();
+    let recipe = &mut desk.setup.as_mut().unwrap().build.as_mut().unwrap().recipe;
+    recipe.builder = Some(Builder::Command);
+    recipe.builders = vec![Builder::Command];
+    recipe.dir = std::env::temp_dir();
+    let mut ui = TestUi::new(desk, [960., 660.]);
+    assert!(ui.find(Find::key("build-firmware")).is_disabled);
+    ui.click(Find::key("build-command"));
+    ui.write("make all");
+    ui.click(Find::key("build-output"));
+    ui.write("firmware.elf");
+    assert!(!ui.find(Find::key("build-firmware")).is_disabled);
+    assert!(
+        ui.texts()
+            .iter()
+            .any(|t| t.contains("make all") && t.contains("firmware.elf"))
+    );
+    ui.key(Key::Escape);
+    assert!(ui.read(|d| d.last_build.is_none() && d.setup.as_ref().unwrap().build.is_none()));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn rtt_reconnect_only_enables_an_explicit_valid_address() {
+    use rxui::{Find, TestUi};
+    let mut desk = attached(currents(), Action::Plot(None), "rtt-confirm");
+    desk.prefs.manual_rtt = true;
+    desk.offer_rtt();
+    let mut ui = TestUi::new(desk, [960., 660.]);
+    ui.click(Find::key("rtt-advanced"));
+    ui.click(Find::key("rtt-address"));
+    ui.write("0x");
+    assert!(ui.find(Find::key("confirm-rtt")).is_disabled);
+    ui.write("20000000");
+    assert!(!ui.find(Find::key("confirm-rtt")).is_disabled);
+    ui.click(Find::key("cancel-rtt"));
+    assert!(ui.read(|d| d.setup.is_none() && d.tabs[0].connected && d.opening.is_none()));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn project_discovery_releases_the_form_without_another_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = crate::tests::demo_desk();
+    desk.setup = Some(Setup::default());
+    desk.open_build();
+    let mut ui = rxui::TestUi::new(desk, [960., 660.]);
+    assert!(!ui.has(rxui::Find::key("build-command")));
+    ui.update(|desk, cx| {
+        desk.discover_project(dir.path().to_owned(), cx);
+        let setup = desk.setup.as_ref().unwrap();
+        assert!(setup.busy.is_some() && setup.build.as_ref().unwrap().running.is_some());
+    });
+    ui.finish_tasks();
+    assert!(ui.has(rxui::Find::key("build-command")));
+    assert!(ui.read(|desk| {
+        let setup = desk.setup.as_ref().unwrap();
+        setup.busy.is_none() && setup.build.as_ref().unwrap().running.is_none()
+    }));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }

@@ -24,7 +24,6 @@ use verlet_core::{
     Runtime,
     probe::{AttachMode, SwdSpeed},
 };
-use web_time::{Duration, Instant};
 
 const EXAMPLE: &str = include_str!("../../../../docs/examples/gimbal.verlet.toml");
 const ELF: &[u8] = include_bytes!("../../../verlet-core/tests/fixtures/elf/app.elf");
@@ -506,65 +505,55 @@ fn hints_outside_the_workspace_require_locate() {
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
 fn native_controls_for_hardware_workspaces() {
-    use rxui::{TestUi, drawing::GraphicsContext};
     let dir = tempfile::tempdir().unwrap();
     let path = fixture(dir.path()).path;
     let mut bytes = ELF.to_vec();
     bytes.push(0);
     fs::write(dir.path().join("app.elf"), bytes).unwrap();
-    let graphics = pollster::block_on(GraphicsContext::headless()).unwrap();
-    let mut ui = TestUi::new(&graphics, [960, 660], desk()).unwrap();
-    ui.painter_mut().fonts_mut().load_system_fonts();
-    ui.runtime()
-        .configure_tasks(
-            Arc::new(rxui::ThreadPoolExecutor::new(1, 1).unwrap()),
-            || {},
-        )
-        .unwrap();
-    let root = ui.entity().clone();
-    let finish = |ui: &mut TestUi<Desk>| {
-        let start = Instant::now();
-        while ui.runtime().pending_tasks() > 0 {
-            ui.runtime().poll_tasks();
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
+    let mut ui = crate::tests::rendered(desk(), [960, 660].map(|n| n as f32));
+
+    use crate::tests::finish;
     let mut invalid = Loaded::open(path.clone()).unwrap();
     invalid.file.sources[0].hardware.as_mut().unwrap().chip = "unknown-chip".into();
-    ui.runtime()
-        .update(|cx| root.update(cx, |app, _| app.show_bench(Bench::loading(invalid))));
-    ui.render().unwrap();
-    assert!(ui.element("rebind-0").unwrap().is_none());
-    assert!(ui.click("close-bench").unwrap());
+    ui.update(|app, cx| {
+        cx.notify();
+        app.show_bench(Bench::loading(invalid))
+    });
+    ui.settle();
+    assert!(!ui.has(rxui::Find::key("rebind-0")));
+    ui.click(rxui::Find::key("close-bench"));
     let bad_path = dir.path().join("unknown.verlet.toml");
     fs::write(&bad_path, EXAMPLE.replace("STM32H723VG", "unknown-chip")).unwrap();
-    ui.runtime()
-        .update(|cx| root.update(cx, |app, cx| app.load_dashboard(bad_path, false, cx)));
+    ui.update(|app, cx| {
+        cx.notify();
+        app.load_dashboard(bad_path, false, cx)
+    });
     finish(&mut ui);
-    ui.render().unwrap();
+    ui.settle();
     assert!(ui.read(|d| d.bench().unwrap().error.is_some()));
-    assert!(ui.semantics("edit-0").unwrap().unwrap().disabled);
-    assert!(ui.click("close-bench").unwrap());
-    ui.runtime()
-        .update(|cx| root.update(cx, |app, cx| app.load_dashboard(path.clone(), false, cx)));
+    assert!(ui.find(rxui::Find::key("edit-0")).is_disabled);
+    ui.click(rxui::Find::key("close-bench"));
+    ui.update(|app, cx| {
+        cx.notify();
+        app.load_dashboard(path.clone(), false, cx)
+    });
     finish(&mut ui);
     assert!(ui.read(|d| d.bench().unwrap().count() == 0 && d.setup.is_none() && d.tabs.is_empty()));
-    assert!(ui.click("accept-compatible").unwrap());
+    ui.click(rxui::Find::key("accept-compatible"));
     assert_eq!(ui.read(|d| d.bench().unwrap().count()), 2);
-    assert!(ui.click("skip-0").unwrap());
+    ui.click(rxui::Find::key("skip-0"));
     assert_eq!(ui.read(|d| d.bench().unwrap().count()), 1);
-    assert!(ui.click("rebind-0").unwrap());
+    ui.click(rxui::Find::key("rebind-0"));
     finish(&mut ui);
-    assert!(ui.element("find-field").unwrap().is_some());
-    assert!(ui.click("cancel-probe").unwrap());
+    assert!(ui.has(rxui::Find::key("find-field")));
+    ui.click(rxui::Find::key("cancel-probe"));
     crate::tests::open_more(&mut ui, "workspace");
-    assert!(ui.click("save-workspace").unwrap());
+    ui.click(rxui::Find::key("save-workspace"));
     finish(&mut ui);
     assert!(!ui.read(|d| d.bench().unwrap().dirty));
     assert_eq!(Bench::open(Loaded::open(path).unwrap()).unwrap().count(), 2);
-    assert!(ui.click("cancel-workspace").unwrap());
-    assert!(ui.click("close-bench").unwrap());
+    ui.click(rxui::Find::key("cancel-workspace"));
+    ui.click(rxui::Find::key("close-bench"));
     assert!(ui.read(|d| d.bench().is_none() && d.tabs.is_empty()));
 }
 

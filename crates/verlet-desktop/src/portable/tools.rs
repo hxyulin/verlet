@@ -9,9 +9,23 @@ impl Tools {
     pub(super) fn check(&mut self, _: &mut Cx<'_, Desk>) {}
 }
 
-// RXUI03-STUB C page_tools
-impl crate::Desk {
+impl Tools {
+    pub(super) fn is_open(&self) -> bool {
+        false
+    }
+    pub(super) fn back(&mut self) {}
+}
+pub(super) fn open_release(_: &mut rxui::Ui<'_, Desk>, _: &str, _: String) {}
+pub(super) fn command_button(_: &mut rxui::Ui<'_, Desk>) {}
+impl Desk {
     pub(crate) fn page_tools(&self, ui: &mut rxui::Ui<'_, Self>) {
-        ui.label("Tools · unavailable during migration");
+        verlet_ui::style::line(ui)
+            .fill_width()
+            .border_top(1.)
+            .border_color(rxui::theme::BORDER)
+            .padding_y(5.)
+            .show(|ui| {
+                verlet_ui::style::small(ui, format!("Verlet {}", crate::updates::CURRENT));
+            });
     }
 }

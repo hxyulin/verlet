@@ -321,7 +321,7 @@ impl Desk {
         match self.dialog_kind() {
             Some(Dialog::Warning) => self.watch_warning = None,
             Some(Dialog::Review) => self.review = None,
-            Some(Dialog::Setup) => self.setup = None,
+            Some(Dialog::Setup) => self.dismiss_picker(),
             Some(Dialog::Formula) => self.formula = None,
             Some(Dialog::Analysis) => self.analysis = None,
             Some(Dialog::Experiment) => self.experiment.show = false,
@@ -345,6 +345,9 @@ impl Desk {
         let open = ui.keep(("dialog", kind), || Value::new(Some(kind)));
         let ui_theme = ui.theme();
         ui.dialog(&open, |d, kind, ui| {
+            if *kind == Dialog::Setup {
+                return d.page_hardware(ui);
+            }
             if *kind == Dialog::Warning {
                 if let Some(w) = &d.watch_warning {
                     w.dialog(ui);
@@ -355,7 +358,7 @@ impl Desk {
                 match kind {
                     Dialog::Warning => unreachable!(),
                     Dialog::Review => d.page_review(ui),
-                    Dialog::Setup => d.page_hardware(ui),
+                    Dialog::Setup => unreachable!(),
                     Dialog::Formula => d.page_formula(ui),
                     Dialog::Analysis => d.page_analysis(ui),
                     Dialog::Experiment => d.experiment_dialog(ui),

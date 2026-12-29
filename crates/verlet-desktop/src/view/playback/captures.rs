@@ -1,3 +1,4 @@
+//! Recorded fault, register and backtrace captures. Reading a report never contacts the target.
 use crate::{hardware::tools::diagnostic_report, media::Playback};
 use verlet_core::diagnostic::DiagnosticKind;
 use verlet_recording::DiagnosticRecord;
@@ -13,11 +14,114 @@ fn name(kind: &DiagnosticRecord) -> String {
         .into(),
     }
 }
+use super::{C, Desk, Ui, line, mono, row_button, seconds, small};
+
+impl Playback {
+    pub(super) fn captures_view(&self, ui: &mut Ui<'_, Desk>) {
+        let id = self.charts.document.dock.id();
+        let rows = ui.keep(("captures", id), || {
+            let rows = rxui::ListValue::<usize>::new();
+            rows.extend(0..self.recording.diagnostics().len());
+            rows
+        });
+        let desk = ui.entity().downgrade();
+        let current = rxui::derive(move || {
+            desk.upgrade()?.read(|d| {
+                let p = d.replay_file()?;
+                p.capture_at(p.playhead())
+            })
+        });
+        line(ui)
+            .fill_width()
+            .height(220.)
+            .border_top(1.)
+            .border_color(C::DIVIDER)
+            .key("replay-core")
+            .show(|ui| {
+                ui.column()
+                    .width(200.)
+                    .padding(8.)
+                    .fill_height()
+                    .show(|ui| {
+                        let current = current.clone();
+                        ui.list(&rows, 28., move |ui| {
+                            ui.part(move |d, i, ui| {
+                                if let Some(p) = d.replay_file() {
+                                    p.capture_row(ui, **i, current.get() == Some(**i));
+                                }
+                            });
+                        })
+                        .fill();
+                    });
+                ui.scroll().fill().axes(rxui::ScrollAxes::Both).show(|ui| {
+                    ui.column().padding(10.).show(|ui| {
+                        ui.part(move |d, ui| {
+                            if let Some(p) = d.replay_file() {
+                                p.capture_detail(ui, current.get());
+                            }
+                        });
+                    });
+                });
+            });
+    }
+
+    fn capture_row(&self, ui: &mut Ui<'_, Desk>, i: usize, selected: bool) {
+        let Some(entry) = self.recording.diagnostics().get(i) else {
+            return;
+        };
+        let row = row_button(ui, 26.)
+            .key(format!("core-capture-{i}"))
+            .fill_width()
+            .on_click(move |d, cx| {
+                d.playback().select_capture(i);
+                cx.notify();
+            });
+        let row = if selected {
+            row.background(C::ROW_SELECTED_INACTIVE)
+        } else {
+            row
+        };
+        row.show(|ui| {
+            line(ui).show(|ui| {
+                mono(ui, seconds(entry.elapsed_us));
+                ui.label(name(&entry.kind)).font_size(13.);
+            });
+        });
+    }
+
+    fn capture_detail(&self, ui: &mut Ui<'_, Desk>, current: Option<usize>) {
+        match current.and_then(|i| {
+            self.recording
+                .diagnostics()
+                .get(i)
+                .map(|entry| (i, &entry.kind))
+        }) {
+            Some((i, DiagnosticRecord::Capture(capture))) => {
+                ui.column().key(format!("core-report-{i}")).show(|ui| {
+                    if capture.simulated {
+                        small(ui, "Simulated board");
+                    }
+                    super::super::hardware::report_text(ui, &diagnostic_report(capture));
+                });
+            }
+            Some((_, DiagnosticRecord::Missed { .. })) => {
+                small(
+                    ui,
+                    "The recorder fell behind and did not receive these captures",
+                );
+            }
+            None => {
+                small(ui, "No capture yet at this time");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Desk, Pump, tests::demo_desk};
-    use rxui::{Find, TestUi};
+    use rxui::Find;
     use std::{num::NonZeroU64, path::Path, sync::Arc};
     use verlet_core::{
         Runtime, WatchOptions,
@@ -170,7 +274,7 @@ mod tests {
         desk.media.files.push(replay);
         desk.media.selected = Some(0);
         let size = [1180, 780];
-        let mut ui = TestUi::new(desk, size.map(|n| n as f32));
+        let mut ui = crate::tests::rendered(desk, size.map(|n| n as f32));
         ui.window().set_theme(crate::view::themes().dark().clone());
         ui.settle();
         ui.click(Find::key("core-capture-1"));
@@ -183,60 +287,5 @@ mod tests {
         assert!(!ui.has(Find::key("replay-core")));
         assert!(!ui.has(Find::key("toggle-replay-tasks")));
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
-    }
-}
-
-use super::{C, Desk, Ui, line, mono, row_button, seconds, small};
-
-impl Playback {
-    pub(super) fn captures_view(&self, ui: &mut Ui<'_, Desk>) {
-        let id = self.charts.document.dock.id();
-        let rows = ui.keep(("captures", id), || {
-            let rows = rxui::ListValue::<usize>::new();
-            rows.extend(0..self.recording.diagnostics().len());
-            rows
-        });
-        let file = self.recording.clone();
-        let selected = self.captures.selected;
-        let current = self.frame.derive(move |pos| {
-            selected.or_else(|| {
-                file.diagnostics()
-                    .partition_point(|d| d.elapsed_us <= *pos)
-                    .checked_sub(1)
-            })
-        });
-        line(ui).fill_width().height(220.).border_top(1.).border_color(C::DIVIDER).key("replay-core").show(|ui|{
- ui.column().width(200.).padding(8.).fill_height().show(|ui|{
- let current=current.clone();
- ui.list(&rows,28.,move|ui|{
- ui.part(move|d,i,ui|{
- let i=**i;
- let Some(entry)=d.replay_file().and_then(|p|p.recording.diagnostics().get(i))else{return};
- let row=row_button(ui,26.).key(format!("core-capture-{i}")).fill_width().on_click(move|d,cx|{d.playback().select_capture(i);cx.notify();});
- let row=if current.get()==Some(i){row.background(C::ROW_SELECTED_INACTIVE)}else{row};
- row.show(|ui|{
- line(ui).show(|ui|{mono(ui,seconds(entry.elapsed_us));ui.label(name(&entry.kind)).font_size(13.);});
- });
- });
- }).fill();
- });
- ui.scroll().fill().axes(rxui::ScrollAxes::Both).show(|ui|{
- ui.column().padding(10.).show(|ui|{
- ui.part(move|d,ui|{
- let Some(p)=d.replay_file()else{return};
- match current.get().map(|i|(i,&p.recording.diagnostics()[i].kind)){
- Some((i,DiagnosticRecord::Capture(capture)))=>{
- ui.column().key(format!("core-report-{i}")).show(|ui|{
- if capture.simulated{small(ui,"Simulated board");}
- super::super::hardware::report_text(ui,&diagnostic_report(capture));
- });
- }
- Some((_,DiagnosticRecord::Missed{..}))=>{small(ui,"The recorder fell behind and did not receive these captures");}
- None=>{small(ui,"No capture yet at this time");}
- }
- });
- });
- });
- });
     }
 }

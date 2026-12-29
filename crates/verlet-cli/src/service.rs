@@ -175,12 +175,16 @@ pub(super) fn detach(id: SessionId, json: bool, out: &mut impl Write) -> Result<
 }
 
 pub(super) fn capabilities(
+    command: &Command,
     session: &verlet_daemon::Session,
     check: bool,
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let entries: Vec<_> = session.discovery().collect();
+    let entries: Vec<_> = session
+        .discovery()
+        .filter(|(c, _)| command.matches_search(c))
+        .collect();
     super::capabilities(out, &session.target().id, &entries, json)?;
     if check {
         let (_, stm32) =
@@ -193,6 +197,7 @@ pub(super) fn capabilities(
 /// The catalog with the session's actions. One status request reaches the
 /// service. Nothing reaches the target and no reader starts.
 pub(super) fn map(
+    command: &Command,
     session: &verlet_daemon::Session,
     json: bool,
     out: &mut impl Write,
@@ -200,7 +205,10 @@ pub(super) fn map(
     let status = session.status()?;
     let target = session.target();
     let actions = session.actions(&status);
-    let entries: Vec<_> = session.discovery().collect();
+    let entries: Vec<_> = session
+        .discovery()
+        .filter(|(c, _)| command.matches_search(c))
+        .collect();
     if json {
         let map = output::map_json(&session.id().to_string(), target, &entries, &actions);
         writeln!(out, "{map}")?;
@@ -594,6 +602,7 @@ pub(super) fn read(
     batch: bool,
     select: &[Selector],
     json: bool,
+    array: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     // Finish all reads before writing any output.
@@ -609,7 +618,7 @@ pub(super) fn read(
         out,
         &session.target().id,
         &readings,
-        ids.len() > 1,
+        array || ids.len() > 1,
         json,
         &symbols::Origins::new(),
     )

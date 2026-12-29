@@ -154,6 +154,9 @@ enum Command {
     },
     /// Show operations and bindings from a layout, serial device or session
     Capabilities {
+        /// Match text in a capability ID or display path, ignoring case
+        #[arg(long, conflicts_with = "check")]
+        search: Option<String>,
         /// Refresh the live catalog from a session of the shared service
         #[arg(long, conflicts_with = "catalog")]
         session: Option<SessionId>,
@@ -291,6 +294,9 @@ enum Command {
     },
     /// Read one or more values in one session
     Read {
+        /// Always return a JSON array, even for one ID
+        #[arg(long, requires = "json")]
+        array: bool,
         /// Capability ID, as listed by `verlet capabilities`
         id: CapabilityId,
         /// Additional IDs in output order. Reads run sequentially unless --batch is set
@@ -426,6 +432,7 @@ fn parse_path(text: &str) -> Result<FieldPath, &'static str> {
 
 #[derive(Debug)]
 enum CliError {
+    UnknownIds(String),
     Build(String),
     ImageMismatch(String),
     Edit(&'static str, String),
@@ -488,6 +495,7 @@ impl Unusable {
 impl CliError {
     fn code(&self) -> &str {
         match self {
+            Self::UnknownIds(_) => "unknown_capability",
             Self::Edit(code, _) => code,
             Self::Build(_) => "build_failed",
             Self::ImageMismatch(_) => "image_mismatch",
@@ -522,7 +530,8 @@ impl CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edit(_, message)
+            Self::UnknownIds(message)
+            | Self::Edit(_, message)
             | Self::ImageMismatch(message)
             | Self::Build(message)
             | Self::Rtt(message)
@@ -974,20 +983,22 @@ fn run_remote(
     match command {
         Command::Capabilities {
             map: true, json, ..
-        } => service::map(session, *json, out),
+        } => service::map(command, session, *json, out),
         Command::Capabilities { check, json, .. } => {
-            service::capabilities(session, *check, *json, out)
+            service::capabilities(command, session, *check, *json, out)
         }
         Command::Read {
             id,
             additional,
+            array,
             batch,
             select,
             json,
             ..
         } => {
+            usage::validate(id, additional, session.discovery().map(|(c, _)| &c.id))?;
             let ids: Vec<_> = std::iter::once(id).chain(additional).collect();
-            service::read(session, &ids, *batch, path(select), *json, out)
+            service::read(session, &ids, *batch, path(select), *json, *array, out)
         }
         Command::Watch {
             id,
@@ -1099,6 +1110,7 @@ fn run(cli: &Cli, target: MockTarget, out: &mut impl Write) -> Result<(), CliErr
         let entries = target
             .catalog()
             .capabilities()
+            .filter(|cap| cli.command.matches_search(cap))
             .map(|cap| (cap, &[][..]))
             .collect::<Vec<_>>();
         capabilities(out, &target.descriptor().id, &entries, json)?;
@@ -1239,7 +1251,10 @@ fn run_live(
         }
         Command::Capabilities { json, check, .. } => {
             let session = open()?;
-            let entries = session.discovery().collect::<Vec<_>>();
+            let entries = session
+                .discovery()
+                .filter(|(c, _)| cli.command.matches_search(c))
+                .collect::<Vec<_>>();
             capabilities(out, &session.target().id, &entries, *json)?;
             if *check {
                 let (_, stm32) =
@@ -1250,12 +1265,14 @@ fn run_live(
         Command::Read {
             id,
             additional,
+            array,
             batch,
             json,
             select,
             session: _,
         } => {
             let session = open()?;
+            usage::validate(id, additional, session.discovery().map(|(c, _)| &c.id))?;
             // Finish all reads before writing any output.
             let ids = std::iter::once(id).chain(additional);
             let readings = if *batch {
@@ -1268,7 +1285,7 @@ fn run_live(
                 out,
                 &session.target().id,
                 &readings,
-                !additional.is_empty(),
+                *array || !additional.is_empty(),
                 *json,
                 origins,
             )?;

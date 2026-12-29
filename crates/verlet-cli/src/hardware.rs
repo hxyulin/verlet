@@ -360,6 +360,9 @@ fn sdk_capabilities(
     let chip = hw.chip.as_deref().map(ProbeMemory::new).transpose()?;
     let mut rows = Vec::new();
     for item in firmware {
+        if !cli.command.matches_search(item.declaration()) {
+            continue;
+        }
         let bindings = if catalog {
             vec![]
         } else {
@@ -648,6 +651,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
         } => {
             let entries = layout
                 .discovery()
+                .filter(|(cap, _)| cli.command.matches_search(cap))
                 .map(|(cap, bindings)| (cap, if *catalog { &[][..] } else { bindings }))
                 .collect::<Vec<_>>();
             capabilities(out, &layout.target().id, &entries, *json)?;
@@ -662,6 +666,7 @@ pub(super) fn run(cli: &Cli, out: &mut impl Write) -> Result<(), CliError> {
             select,
             ..
         } => {
+            super::usage::validate(id, additional, layout.discovery().map(|(c, _)| &c.id))?;
             for key in std::iter::once(id).chain(additional) {
                 layout.validate_request(key, path(select), None)?;
             }

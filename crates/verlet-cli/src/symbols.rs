@@ -349,6 +349,14 @@ impl ElfArgs {
             ));
         }
         let mut entries = Vec::new();
+        super::usage::validate(
+            first,
+            rest,
+            catalog
+                .iter()
+                .map(|item| &item.declaration().id)
+                .chain(origins.keys()),
+        )?;
         for id in std::iter::once(first).chain(rest) {
             if origins.contains_key(id) {
                 continue;

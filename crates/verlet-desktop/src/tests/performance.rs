@@ -383,7 +383,7 @@ impl Readback {
         slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
         gpu.wait();
         {
-            let pixels = slice.get_mapped_range();
+            let pixels = slice.get_mapped_range().unwrap();
             std::hint::black_box(&pixels[..]);
         }
         self.buffer.unmap();

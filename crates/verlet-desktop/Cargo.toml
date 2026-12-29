@@ -79,6 +79,8 @@ windows-registry = "0.101"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+rxui = { workspace = true, features = ["wgpu"] }
+accesskit = "0.25.2"
 verlet-firmware = { workspace = true, features = ["can"] }
 verlet-daemon = {workspace=true,features=["mock"]}
 tokio.workspace = true

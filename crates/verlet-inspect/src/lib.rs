@@ -26,6 +26,15 @@ pub mod snapshot;
 #[cfg(feature = "ipc")]
 pub mod endpoint {
     pub use crate::local::{Endpoint, connect_endpoint as connect};
+
+    /// Location for a service log beside the desktop registry.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoint names and inaccessible registry directories.
+    pub fn log_path(name: &str) -> std::io::Result<std::path::PathBuf> {
+        crate::local::named(name)?;
+        Ok(crate::local::directory()?.join(format!("{name}.log")))
+    }
 }
 
 #[cfg(feature = "ipc")]

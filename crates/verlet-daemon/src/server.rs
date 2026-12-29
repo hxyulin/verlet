@@ -111,6 +111,7 @@ struct Shared {
     instance: Uuid,
     limits: Limits,
     state: Mutex<State>,
+    log: Mutex<Option<crate::lifecycle::Log>>,
     #[cfg(feature = "mock")]
     fake_probes: Mutex<Option<Vec<(u64, u32)>>>,
 }
@@ -148,6 +149,7 @@ impl Server {
                 instance: Uuid::new_v4(),
                 limits,
                 state: Mutex::default(),
+                log: Mutex::default(),
                 #[cfg(feature = "mock")]
                 fake_probes: Mutex::default(),
             }),
@@ -219,19 +221,20 @@ impl Server {
     /// Returns `AddrInUse` if another daemon holds the endpoint.
     pub async fn listen(&self, endpoint: &Endpoint, stop: &Stop) -> io::Result<()> {
         let mut listener = endpoint::Endpoint::bind(endpoint.name())?;
+        *self.shared.log() = crate::lifecycle::Log::start(endpoint, self.instance());
         let idle = self.shared.limits.idle;
         let mut tick = tokio::time::interval(
             (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(1)),
         );
         let mut quiet: Option<Instant> = None;
-        loop {
+        let reason = loop {
             tokio::select! {
-                () = stop.0.notified() => break,
+                () = stop.0.notified() => break "requested",
                 _ = tick.tick() => {
                     if !self.shared.idle() {
                         quiet = None;
                     } else if quiet.get_or_insert_with(Instant::now).elapsed() >= idle {
-                        break;
+                        break "idle";
                     }
                 }
                 stream = listener.accept() => match stream {
@@ -243,6 +246,9 @@ impl Server {
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 },
             }
+        };
+        if let Some(mut log) = self.shared.log().take() {
+            let _ = log.update(reason);
         }
         // Remove the endpoint first, so a new client starts a new daemon.
         drop(listener);
@@ -284,6 +290,10 @@ pub fn serve(endpoint: &Endpoint, limits: Limits, stop: &Stop) -> io::Result<()>
 }
 
 impl Shared {
+    fn log(&self) -> std::sync::MutexGuard<'_, Option<crate::lifecycle::Log>> {
+        self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("daemon state poisoned")
     }
@@ -599,6 +609,9 @@ where
                     format!("daemon build {BUILD} does not recognize this request"),
                 ),
                 Some(body) => {
+                    if let Some(log) = conn.shared.log().as_mut() {
+                        log.received(&body);
+                    }
                     let conn = Arc::clone(&conn);
                     let control = control.clone();
                     // A dropped handle has no caller to retry a busy reply.

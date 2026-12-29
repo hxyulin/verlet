@@ -202,6 +202,7 @@ pub struct Panels {
     window: Cell<f32>,
     /// A classic scrollbar can take space without changing the window size.
     viewport: Cell<f32>,
+    divider_revision: rxui::Value<u64>,
     /// Hidden panels keep their place in the tree.
     hidden: Vec<Panel>,
 }
@@ -222,6 +223,7 @@ impl Panels {
             arranged: None,
             window: Cell::new(WIDE),
             viewport: Cell::new(WIDE),
+            divider_revision: rxui::Value::new(0),
             hidden: vec![],
         }
     }
@@ -401,6 +403,7 @@ impl Panels {
     /// The width of the group that shows a panel. A measured width would reach
     /// the view one layout too late.
     pub fn width(&self, panel: Panel) -> Option<f32> {
+        self.divider_revision.get();
         let tree = self.displayed();
         let root = &tree;
         width_in(root, panel.key(), self.viewport.get().max(minimum(root)[0]))
@@ -425,6 +428,42 @@ impl Panels {
     pub fn id(&self) -> usize {
         self.id
     }
+    /// The dock has already resized its panes. Only consumers of a computed
+    /// width (e.g. the Table) need a new snapshot for a divider movement.
+    /// Returns true when the rest of the workspace must also refresh.
+    pub fn commit(&mut self, id: usize, layout: &DockLayout) -> bool {
+        fn same_panels(a: &DockNode, b: &DockNode) -> bool {
+            match (a, b) {
+                (
+                    DockNode::Split {
+                        is_row: x,
+                        panes: a,
+                        ..
+                    },
+                    DockNode::Split {
+                        is_row: y,
+                        panes: b,
+                        ..
+                    },
+                ) => x == y && same_panels(&a[0], &b[0]) && same_panels(&a[1], &b[1]),
+                _ => a == b,
+            }
+        }
+        let same = same_panels(self.tree(), &layout.main)
+            && layout.windows.is_empty()
+            && self
+                .hidden
+                .iter()
+                .map(|p| p.key())
+                .eq(layout.closed.iter().map(String::as_str));
+        let resized = same && self.tree() != &layout.main;
+        self.apply(id, layout);
+        if resized {
+            self.divider_revision.update(|n| *n = n.wrapping_add(1));
+        }
+        !same
+    }
+
     pub fn apply(&mut self, id: usize, layout: &DockLayout) {
         if id != self.id
             || !layout.windows.is_empty()
@@ -1028,6 +1067,51 @@ mod tests {
         panels.reset();
         panels.apply(drop.0, &drop.1);
         assert_eq!(panels.snapshot(), Panels::default().snapshot());
+    }
+
+    #[test]
+    fn dragging_the_browser_divider_saves_width_without_notifying_the_desk() {
+        use rxui::{Find, Role, TestUi};
+        let mut desk = demo_desk();
+        desk.change_panels(|panels| panels.set_tuning(true));
+        let entity = rxui::Entity::new(desk);
+        let mut ui = TestUi::of(&entity, [1180., 780.]);
+        ui.settle();
+        let observed = entity.clone();
+        let current =
+            rxui::derive(move || observed.read(|d| d.tabs[0].work.charts.document.dock.layout()));
+        let before = current.get();
+        let width = |d: &crate::Desk| {
+            d.tabs[0]
+                .work
+                .charts
+                .document
+                .dock
+                .width(Panel::Browser)
+                .unwrap()
+        };
+        let measured = entity.clone();
+        let browser_width = rxui::derive(move || measured.read(width));
+        let start = browser_width.get();
+        let index = ui
+            .find_all(Role::Splitter)
+            .iter()
+            .position(|e| e.rect[2] < e.rect[3])
+            .unwrap();
+        for _ in 0..4 {
+            ui.drag(Find::role(Role::Splitter).nth(index), [12., 0.]);
+        }
+        ui.settle();
+        // This derived read depends only on Desk and would see a changed
+        // layout if even one of the divider commits notified it.
+        assert_eq!(current.get(), before);
+        assert!(browser_width.get() > start + 30.);
+        assert_eq!(browser_width.get(), entity.read(width));
+        entity.read(|d| {
+            let panels = &d.tabs[0].work.charts.document.dock;
+            assert_eq!(reopen(panels).layout(), panels.layout());
+        });
+        assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }
 
     #[test]

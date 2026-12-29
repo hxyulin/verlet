@@ -279,9 +279,12 @@ impl Desk {
                     if d.board()
                         .is_some_and(|b| b.charts().document.dock.id() == id)
                     {
-                        d.change_panels(|panels| panels.apply(id, &layout));
+                        let mut changed = false;
+                        d.change_panels(|panels| changed = panels.commit(id, &layout));
                         *last.borrow_mut() = layout;
-                        cx.notify();
+                        if changed {
+                            cx.notify();
+                        }
                     }
                 }),
         )

@@ -311,7 +311,7 @@ impl Desk {
         };
         let open = ui.keep(("dialog", kind), || Value::new(Some(kind)));
         ui.dialog(&open, |d, kind, ui| {
-            if kind == Dialog::Setup {
+            if *kind == Dialog::Setup {
                 return d.page_hardware(ui);
             }
             ui.column().raised().padding(18.).gap(10.).show(|ui| {

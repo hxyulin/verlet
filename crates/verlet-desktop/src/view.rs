@@ -18,6 +18,7 @@ mod bench;
 mod browser;
 mod parameters;
 mod picker;
+mod table;
 pub(crate) use picker::Picker;
 mod commands;
 pub(crate) use commands::keymap;
@@ -432,7 +433,12 @@ impl Desk {
     fn run_watch_action(&mut self, action: WatchAction, cx: &mut rxui::Context<'_, Self>) {
         match action {
             WatchAction::Record => self.record(cx),
-            WatchAction::Remove(i) => self.active().work.remove(i),
+            WatchAction::Remove(i) => {
+                let t = self.active();
+                t.sheet.blur(i);
+                t.sheet.results.remove(&i);
+                t.work.remove(i)
+            }
             WatchAction::Stop(i) => {
                 if let Some(row) = self.active().work.rows.iter_mut().find(|r| r.node == i) {
                     row.stop();
@@ -746,6 +752,7 @@ impl View for Desk {
                     .trace_drag
                     .watches(cx, tab.table(cx, self.media.job.as_ref()).key("watch-drop")),
                 Panel::Tuning => tab.tuning(cx),
+                Panel::Table => self.symbol_table(cx),
                 Panel::Can => tab.can_view(cx, actions),
                 Panel::Console => tab.console_view(cx, actions),
             });

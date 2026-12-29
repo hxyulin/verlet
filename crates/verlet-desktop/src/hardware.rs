@@ -27,6 +27,7 @@ pub mod build;
 #[cfg(not(feature = "native"))]
 #[path = "portable/build.rs"]
 pub mod build;
+pub(crate) mod table;
 pub mod tools;
 use crate::charts::{ChartId, SignalId, Source};
 pub struct Image {
@@ -949,8 +950,8 @@ impl Desk {
         } else {
             let work = Workspace::empty(session)?;
             self.pump.track_firmware(&work.session)?;
-            self.current = self.tabs.len();
-            self.tabs.push(Tab::from_workspace(work));
+            self.add_tab(Tab::from_workspace(work));
+            return Ok(());
         }
         self.enter_tab();
         self.dashboard.offline = None;
@@ -1078,7 +1079,7 @@ impl Desk {
         let sid = tab.work.id;
         let Some(setup) = &tab.symbols else { return };
         let started = setup.request(action).and_then(|request| {
-            self.extend_probe(sid, request, cx, move |app, view, result| {
+            self.extend_probe(sid, request, cx, move |app, view, result, _| {
                 let front = app.tabs[app.current].work.charts.document.view_id == view;
                 let plotted = result.is_ok() && matches!(action, Action::Plot(_));
                 app.extended(view, result);
@@ -1152,7 +1153,7 @@ impl Desk {
         let setup = self.setup.as_mut().unwrap();
         let request = setup.request(action)?;
         if let Some(id) = setup.session {
-            let task = self.extend_probe(id, request, cx, move |app, view, result| {
+            let task = self.extend_probe(id, request, cx, move |app, view, result, _| {
                 let done = result.is_ok();
                 app.extended(view, result);
                 if !done {
@@ -1212,11 +1213,7 @@ impl Desk {
             let at = NodeRef::capability(row.spec.id.clone());
             tab.show(&at);
         }
-        self.enter_tab();
-        self.dashboard.offline = None;
-        self.media.selected = None;
-        self.current = self.tabs.len();
-        self.tabs.push(tab);
+        self.add_tab(tab);
         pending.accept();
         Ok(())
     }
@@ -1228,7 +1225,7 @@ impl Desk {
         sid: SessionId,
         request: Request,
         cx: &mut Context<'_, Self>,
-        done: impl FnOnce(&mut Self, ViewId, Result<(), String>) + 'static,
+        done: impl FnOnce(&mut Self, ViewId, Result<(), String>, &mut Context<'_, Self>) + 'static,
     ) -> Result<Task, String> {
         self.check_extension(self.current, sid, &request)?;
         let tab = &self.tabs[self.current];
@@ -1238,7 +1235,7 @@ impl Desk {
             tab.work.session.clone(),
             request.signals(),
         );
-        Ok(job::request(cx, extend, move |app, result, _| {
+        Ok(job::request(cx, extend, move |app, result, cx| {
             let result = result.map_err(|e| e.to_string()).and_then(|s| s);
             let result = result.and_then(|session| {
                 let index = app
@@ -1248,7 +1245,7 @@ impl Desk {
                     .ok_or("Session closed")?;
                 app.place_extension(index, sid, session, &request)
             });
-            done(app, view, result);
+            done(app, view, result, cx);
         }))
     }
 

@@ -1181,7 +1181,7 @@ impl Desk {
         let board = self.board()?;
         let dock = &board.charts().document.dock;
         let mut list = action_list();
-        for panel in Panel::EACH.into_iter().filter(|p| dock.has(*p)) {
+        for panel in Panel::EACH.into_iter().filter(|p| dock.available(*p)) {
             list = list.child(
                 check(cx, panel.title(), dock.visible(panel), move |app, _| {
                     app.change_panels(|dock| dock.toggle(panel));

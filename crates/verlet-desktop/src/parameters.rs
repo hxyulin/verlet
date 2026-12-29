@@ -1,6 +1,7 @@
 //! One copy of the observed parameter state per session. Drafts belong to tabs.
 mod editor;
 pub mod sets;
+pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 use crate::job::{self, Worker};

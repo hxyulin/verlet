@@ -2650,6 +2650,7 @@ dependencies = [
  "prost",
  "rmcp",
  "serde_json",
+ "strsim",
  "tokio",
  "tokio-tungstenite",
  "verlet-can",

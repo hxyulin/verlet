@@ -1584,3 +1584,47 @@ fn native_trace_color_editor_validates_previews_and_applies() {
     assert_eq!(ui.read(color), TraceColor::palette(4));
     ui.picture(1.);
 }
+
+#[test]
+fn sample_wake_updates_values_and_coalesced_worker_wake_refreshes_plain_controls() {
+    // Observe the same Desk through independent retained parts. The first part
+    // subscribes only to notify, the other follows only the sample revision.
+    struct Observer(rxui::Entity<Desk>, rxui::Value<u64>);
+    impl rxui::View for Observer {
+        fn build(&self, ui: &mut rxui::Ui<'_, Self>) {
+            ui.part(|observer, ui| {
+                let name = observer.0.read(|d| d.tabs[d.current].connected.to_string());
+                ui.label(name);
+            });
+            ui.part(|observer, ui| {
+                ui.label(format!("Revision {}", observer.1.get()));
+            });
+        }
+    }
+    let mut desk = demo_desk();
+    until(&mut desk, |w| {
+        w.rows.iter().all(|r| !r.live.events.is_empty())
+    });
+    let readings = desk.readings.clone();
+    let wake = desk.pump.worker_wake(|| {});
+    let entity = rxui::Entity::new(desk);
+    let mut ui = TestUi::new(Observer(entity.clone(), readings), [400., 300.]);
+    ui.settle();
+    let wait = || {
+        let start = Instant::now();
+        while !entity.read(|d| d.pump.pending()) {
+            assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait();
+    entity.update(Desk::woken);
+    assert_eq!(ui.frame().parts, 1);
+    assert!(ui.has("Revision 1"));
+    wait();
+    wake();
+    entity.update(Desk::woken);
+    assert_eq!(ui.frame().parts, 2);
+    assert!(ui.has("Revision 2"));
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}

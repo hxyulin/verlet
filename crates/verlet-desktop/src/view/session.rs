@@ -888,6 +888,8 @@ impl Desk {
         let session = &work.session;
         let actions = &session.actions();
         let mut strip = Strip::default();
+        // The revision follows gap counts without refreshing every dock panel.
+        self.missed.get();
         let missing = work
             .rows
             .iter()

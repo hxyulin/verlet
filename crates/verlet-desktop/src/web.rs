@@ -46,7 +46,7 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
     })
     .map_err(|e| e.to_string())?;
     let mut desk = Desk::new(Arc::new(Runtime::new()), pump, None)?;
-    desk.inspect_wake = Some(Arc::new({
+    desk.inspect_wake = Some(desk.pump.worker_wake({
         let wake = Arc::clone(&wake);
         move || wake.notify_one()
     }));

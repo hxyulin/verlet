@@ -42,12 +42,18 @@ mod native {
     pub fn show_source(_path: &str, _line: u32) {}
 
     pub fn shares() -> bool {
-        true
+        cfg!(feature = "native")
     }
 
     /// Let the programs of this user ask for the open views.
+    #[cfg(feature = "native")]
     pub fn share(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Server> {
         Server::start(wake)
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn share(_wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Server> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Where builds are remembered. Tests must not touch the user's.

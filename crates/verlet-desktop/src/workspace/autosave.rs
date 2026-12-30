@@ -80,6 +80,18 @@ impl Layout {
         })
     }
 
+    /// Whether a later start can join its session again.
+    pub(crate) fn resumes(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// The same layout without its document, which a new page may not read.
+    #[cfg(any(test, target_family = "wasm"))]
+    pub(crate) fn untitled(mut self) -> Self {
+        (self.path, self.digest) = (None, None);
+        self
+    }
+
     fn document(&self) -> Result<Loaded, String> {
         let text = if let Some(path) = &self.path {
             let text = storage::read(path)?;
@@ -255,9 +267,17 @@ impl Desk {
             return;
         };
         let layout = layout.clone();
+        #[cfg(target_family = "wasm")]
+        let document = layout.path.clone();
         self.opening = Some(crate::job::request(
             cx,
-            Session::resume(id),
+            async move {
+                #[cfg(target_family = "wasm")]
+                if let Some(path) = document {
+                    crate::shell::fetch(path).await;
+                }
+                Session::resume(id).await
+            },
             move |desk, outcome, cx| {
                 desk.opening = None;
                 if !desk.on_home()
@@ -266,6 +286,11 @@ impl Desk {
                 {
                     return;
                 }
+                #[cfg(target_family = "wasm")]
+                let layout = match &layout.path {
+                    Some(path) if !crate::disk::exists(path) => layout.untitled(),
+                    _ => layout,
+                };
                 let result = outcome
                     .map_err(|e| e.to_string())
                     .and_then(|s| s)

@@ -170,10 +170,9 @@ impl Preferences {
 
     fn prune_layouts(&mut self) {
         self.layouts.retain(|l| {
-            self.remember
-                && l.path
-                    .as_ref()
-                    .is_none_or(|path| self.recent.iter().any(|r| r.path == *path))
+            let listed = |path: &PathBuf| self.recent.iter().any(|r| r.path == *path);
+            // A page lists no files, but it can still join the last session again.
+            self.remember && (l.resumes() || l.path.as_ref().is_none_or(listed))
         });
         self.layouts.truncate(11);
     }

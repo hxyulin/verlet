@@ -303,6 +303,22 @@ fn autosave_restores_watches_only_on_the_exact_joined_session() {
             tab.work.session.remote().unwrap().handle.id(),
             original.id()
         );
+        // A page has no list of recent files. It keeps a named layout for its
+        // session, and joins it without the document if that is out of reach.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bench.verlet.toml");
+        let loaded = crate::workspace::saved(&desk.tabs[0].work, &path);
+        desk.tabs[0].work.charts.document.loaded = Some(loaded);
+        desk.prefs.layouts.clear();
+        desk.remember_layout();
+        assert!(desk.prefs.recent.is_empty());
+        let named = desk.prefs.layouts.first().unwrap().clone();
+        assert_eq!(named.path.as_ref(), Some(&path));
+        std::fs::remove_file(&path).unwrap();
+        let session = desk.tabs[0].work.session.clone();
+        assert!(named.rejoin(session.clone(), &desk).is_err());
+        let tab = named.untitled().rejoin(session, &desk).unwrap();
+        assert_eq!(tab.work.rows.len(), 1);
         // A new owner can advertise the very same target and catalog.
         cli.detach(original.id()).unwrap();
         let other_id = cli.attach(Attach::Tuning, Access::User, true).unwrap().id;

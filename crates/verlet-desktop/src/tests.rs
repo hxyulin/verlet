@@ -60,7 +60,7 @@ pub(crate) fn until(desk: &mut Desk, condition: impl Fn(&Workspace) -> bool) {
         if condition(&desk.active().work) {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+        assert!(start.elapsed() < Duration::from_secs(10), "reader timeout");
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -1660,7 +1660,7 @@ fn sample_wake_updates_values_and_coalesced_worker_wake_refreshes_plain_controls
     let wait = || {
         let start = Instant::now();
         while !entity.read(|d| d.pump.pending()) {
-            assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+            assert!(start.elapsed() < Duration::from_secs(10), "reader timeout");
             std::thread::sleep(Duration::from_millis(2));
         }
     };

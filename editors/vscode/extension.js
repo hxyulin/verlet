@@ -77,7 +77,8 @@ class Host {
    * @param {vscode.Uri} base Its scheme and authority serve every path.
    * @param {vscode.Memento} settings
    * @param {Helper | undefined} helper
-   * @param {Set<string>} chosen Files that the user chose to save.
+   * @param {Set<string>} chosen URIs of the files that the user chose. Another
+   *   workbench may have another base, so a path would not be enough.
    */
   constructor(webview, base, settings, helper, chosen) {
     this.webview = webview;
@@ -141,6 +142,7 @@ class Host {
   async open(uri) {
     const path = this.path(uri);
     this.folders.add(folder(path));
+    this.chosen.add(this.uri(path).toString());
     return { path, bytes: await this.load(path) };
   }
 
@@ -166,10 +168,12 @@ class Host {
     const uri = await vscode.window.showSaveDialog({ title, filters, defaultUri });
     if (!uri) return null;
     const path = this.path(uri);
-    this.chosen.add(path);
-    // The dialog asked before it replaces a file, so this one may go.
-    this.known.set(path, (await this.stamp(uri)).text);
-    return path;
+    this.chosen.add(this.uri(path).toString());
+    // The dialog asked before it replaces a file, so this one may go. The page
+    // learns of it, because some of its files must be new.
+    const { text } = await this.stamp(uri);
+    this.known.set(path, text);
+    return { path, exists: text !== "none" };
   }
 
   /** @param {string} title */
@@ -192,7 +196,7 @@ class Host {
       return typeof text === "string" ? new TextEncoder().encode(text) : null;
     }
     const near = [...this.folders].some(f => path.startsWith(`${f}/`));
-    if (path.split("/").includes("..") || !(near || this.chosen.has(path))) return null;
+    if (path.split("/").includes("..") || !(near || this.chosen.has(this.uri(path).toString()))) return null;
     return this.load(path).catch(() => null);
   }
 
@@ -239,7 +243,7 @@ class Host {
     try {
       const answer = translate(await build.done, paged);
       const path = JSON.parse(answer).built?.path;
-      if (path) this.chosen.add(path);
+      if (path) this.chosen.add(this.uri(path).toString());
       return answer;
     } finally {
       build.stop();

@@ -31,7 +31,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn pick(this: &Host, title: &str, extensions: Array) -> Result<Promise, JsValue>;
 
-    /// Ask where to save. Resolves to a path, or to null.
+    /// Ask where to save. Resolves to `{ path, exists }`, or to null.
     #[wasm_bindgen(method, catch, js_name = pickSave)]
     fn pick_save(
         this: &Host,
@@ -119,6 +119,9 @@ extern "C" {
     fn path(this: &Picked) -> String;
     #[wasm_bindgen(method, getter)]
     fn bytes(this: &Picked) -> Uint8Array;
+    /// Whether the user chose a file that is already there.
+    #[wasm_bindgen(method, getter)]
+    fn exists(this: &Picked) -> bool;
 }
 
 thread_local! {
@@ -629,7 +632,16 @@ pub fn save_file<T: 'static>(
     done: impl FnOnce(&mut T, Picks, &mut Cx<'_, T>) + 'static,
 ) -> Result<DialogTask, DialogError> {
     let asked = host()?.pick_save(&dialog.title, &dialog.name, dialog.allowed());
-    let work = async move { Ok(settle(asked).await?.as_string().map(PathBuf::from)) };
+    let work = async move {
+        let answer = settle(asked).await?;
+        if answer.is_null() || answer.is_undefined() {
+            return Ok(None);
+        }
+        let picked: Picked = answer.unchecked_into();
+        let path = PathBuf::from(picked.path());
+        disk::mark(&path, picked.exists());
+        Ok(Some(path))
+    };
     Ok(deliver(cx, work, done))
 }
 

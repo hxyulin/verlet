@@ -12,13 +12,16 @@ class Uri {
   with({ path }) {
     return new Uri(path, this.authority);
   }
+  toString() {
+    return `${this.scheme}://${this.authority}${this.path}`;
+  }
   static joinPath(base, ...names) {
     return new Uri([base.path, ...names].join("/"), base.authority);
   }
 }
 
 /** A window whose dialogs answer with `picks` in turn. */
-function editor(files, picks) {
+function editor(files, picks, share = "") {
   const commands = new Map(), panels = [];
   const missing = () => Promise.reject(Error("missing"));
   const vscode = {
@@ -46,7 +49,7 @@ function editor(files, picks) {
     },
     workspace: {
       isTrusted: true,
-      workspaceFolders: [{ uri: new Uri("/c:/project") }],
+      workspaceFolders: [{ uri: new Uri("/c:/project", share) }],
       fs: {
         stat: async uri => files.has(uri.path) ? { mtime: 1, size: 1 } : missing(),
         readFile: async uri => files.get(uri.path) ?? missing(),
@@ -59,8 +62,8 @@ function editor(files, picks) {
   delete require.cache[require.resolve("../extension")];
   const { start } = require("../extension");
   Module._load = load;
-  const open = async () => {
-    await commands.get("verlet.open")();
+  const open = async uri => {
+    await commands.get(uri ? "verlet.openFile" : "verlet.open")(uri);
     const page = panels.at(-1);
     page.call = async (method, ...args) => {
       await page.receive({ type: "call", id: 1, method, args });
@@ -85,7 +88,7 @@ test("the next workbench opens a recording that the last one started", async () 
   const { start, open } = editor(files, [new Uri(run)]);
   start(context(), undefined);
   const first = await open();
-  assert.equal(await first.call("pickSave", "Record", "run.mcap", ["mcap"]), run);
+  assert.deepEqual(await first.call("pickSave", "Record", "run.mcap", ["mcap"]), { path: run, exists: false });
   files.set(run, Uint8Array.of(7));
   files.set("/c:/captures/other.mcap", Uint8Array.of(8));
   first.close();
@@ -117,6 +120,33 @@ test("a build gets the paths of Windows, and the page gets those of a URI", asyn
   const { built } = JSON.parse(await page.call("runBuild", JSON.stringify({ build: { dir: "/home/me", output: "/C:/out.elf" } })));
   assert.deepEqual(jobs[1], { build: { dir: "/home/me", output: "C:/out.elf" } });
   assert.deepEqual(await page.call("read", built.path), Uint8Array.of(9));
+});
+
+test("a chosen file on one share gives no access to its namesake on another", async () => {
+  const files = new Map([["/a/run.mcap", Uint8Array.of(7)]]);
+  const { start, open } = editor(files, [new Uri("/a/run.mcap", "one")], "one");
+  start(context(), undefined);
+  const first = await open();
+  assert.deepEqual(await first.call("pickSave", "Copy", "run.mcap", []), { path: "/a/run.mcap", exists: true });
+  first.close();
+  const next = await open(new Uri("/b/bench.toml", "two"));
+  assert.equal(await next.call("read", "/a/run.mcap"), null);
+  next.close();
+  const back = await open();
+  assert.deepEqual(await back.call("read", "/a/run.mcap"), Uint8Array.of(7));
+});
+
+test("the next workbench reads a document that the last one opened, but not its folder", async () => {
+  const files = new Map([["/w/bench.toml", Uint8Array.of(1)], ["/w/other.toml", Uint8Array.of(2)]]);
+  const { start, open } = editor(files, []);
+  start(context(), undefined);
+  const first = await open(new Uri("/w/bench.toml"));
+  await first.receive({ type: "ready" });
+  assert.deepEqual(await first.call("read", "/w/other.toml"), Uint8Array.of(2));
+  first.close();
+  const next = await open();
+  assert.deepEqual(await next.call("read", "/w/bench.toml"), Uint8Array.of(1));
+  assert.equal(await next.call("read", "/w/other.toml"), null);
 });
 
 test("a file on another machine or share is refused", async () => {

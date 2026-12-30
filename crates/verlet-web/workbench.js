@@ -162,9 +162,10 @@ const host = {
     return file && { path: `/${file.name}`, bytes: await bytes(file) };
   },
 
-  // The browser chooses the folder when the file arrives in `write`.
+  // The browser chooses the folder when the file arrives in `write`. It never
+  // replaces a file there.
   async pickSave(_title, name) {
-    return `/${name}`;
+    return { path: `/${name}`, exists: false };
   },
 
   async read(path) {

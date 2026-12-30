@@ -85,7 +85,8 @@ mod page {
         sync::{Arc, LazyLock, Mutex, MutexGuard},
     };
 
-    type Files = HashMap<PathBuf, Arc<[u8]>>;
+    /// The page may know that a file exists without its contents.
+    type Files = HashMap<PathBuf, Option<Arc<[u8]>>>;
     pub type File = Cursor<Arc<[u8]>>;
     /// A new file that stays in memory until it is complete.
     pub type Output = Cursor<Vec<u8>>;
@@ -105,7 +106,17 @@ mod page {
 
     /// Keep a file that the page has read.
     pub fn insert(path: PathBuf, bytes: Vec<u8>) {
-        files().insert(path, bytes.into());
+        files().insert(path, Some(bytes.into()));
+    }
+
+    /// Whether a file that the page has not read exists.
+    pub fn mark(path: &Path, exists: bool) {
+        let mut files = files();
+        if exists {
+            files.entry(path.to_owned()).or_default();
+        } else if files.get(path).is_some_and(Option::is_none) {
+            files.remove(path);
+        }
     }
 
     /// Forget a file that the page no longer has.
@@ -115,7 +126,7 @@ mod page {
 
     fn get(path: &Path) -> Result<Arc<[u8]>> {
         let path = canonicalize(path)?;
-        let found = files().get(&path).cloned();
+        let found = files().get(&path).cloned().flatten();
         found.ok_or_else(|| ErrorKind::NotFound.into())
     }
 
@@ -176,7 +187,7 @@ mod page {
         }
 
         pub fn create(self, path: &Path) -> Result<()> {
-            if exists(path) {
+            if files().contains_key(&canonicalize(path)?) {
                 return Err(ErrorKind::AlreadyExists.into());
             }
             self.replace(path)

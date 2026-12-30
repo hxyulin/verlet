@@ -1760,9 +1760,11 @@ mod tests {
         for width in [760., 960., 1440.] {
             ui.resize([width, 560.]);
             ui.settle();
-            assert_eq!(ui.find(Find::key("session-bar")).rect, [0., 0., width, BAR]);
+            // On Windows, the menu bar is above it.
+            let [x, top, w, h] = ui.find(Find::key("session-bar")).rect;
+            assert_eq!([x, w, h], [0., width, BAR]);
             assert!(!ui.has(Find::key("session-row")));
-            assert_eq!(ui.find((Role::Tab, "Analysis")).rect[1], BAR);
+            assert_eq!(ui.find((Role::Tab, "Analysis")).rect[1], top + BAR);
         }
         assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
     }

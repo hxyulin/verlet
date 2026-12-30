@@ -395,8 +395,6 @@ impl View for Desk {
             self.lesson_view(ui);
             return;
         }
-        #[cfg(all(windows, feature = "native"))]
-        ui.add(rxui::controls::menu_bar());
         let mut root = ui
             .column()
             .fill()
@@ -425,6 +423,10 @@ impl View for Desk {
             root = root.on_command_when(cmd, move |d| d.enabled(a), move |d, cx| d.execute(a, cx));
         }
         root.show(|ui| {
+            // Without a focus, the first element of the view gets the commands. It must be the one
+            // that handles them, so the menu bar goes inside it.
+            #[cfg(all(windows, feature = "native"))]
+            ui.add(rxui::controls::menu_bar());
             ui.stack()
                 .fill()
                 .background(rxui::theme::BACKGROUND)

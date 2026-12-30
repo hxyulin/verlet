@@ -23,7 +23,7 @@ pub(super) fn watch_icon(ui: &mut Ui<'_, Desk>, r: &Row) {
     } else {
         (*style::SIGNAL, C::TEXT_MUTED)
     };
-    ui.icon(mark).color(color).width(14.).height(14.);
+    ui.icon(mark).color(color).size(14.);
 }
 impl Desk {
     pub(super) fn watch_changed(&self) {
@@ -53,7 +53,7 @@ impl Desk {
         let list = ui.keep(("watches", id, &rows), || ListValue::from(rows.clone()));
         t.work.charts.trace_drag.watches(panel(ui).background(C::SURFACE).key("watch-drop")).show(|ui| {
             if rows.is_empty() {
-                small(ui, "Drag a signal here or choose Watch in the Browser.").padding_x(10.).padding_y(8.);
+                small(ui, "Drag a signal here or choose Watch in the Browser.").wrap().padding_x(10.).padding_y(8.);
             } else {
                 line(ui).gap(6.).fill_width().height(26.).padding_left(10.).padding_right(22.).show(|ui| {
                     small(ui, "Signal");
@@ -115,10 +115,7 @@ impl Tab {
                             dot(ui, C::DANGER);
                         });
                 } else {
-                    ui.icon(*style::SIGNAL)
-                        .width(14.)
-                        .height(14.)
-                        .color(C::TEXT_MUTED);
+                    ui.icon(*style::SIGNAL).size(14.).color(C::TEXT_MUTED);
                 }
                 let inspect = style::name_button(ui, signal.label.clone())
                     .fill_width()

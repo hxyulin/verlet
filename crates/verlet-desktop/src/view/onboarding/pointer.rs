@@ -305,6 +305,7 @@ impl Pointer {
                     .opacity(0.28);
                 for [x, y] in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.], [0., 0.]] {
                     ui.icon(*style::POINTER)
+                        .size(29.)
                         .width(25.)
                         .height(29.)
                         .translate([x - 3., y - 2.])

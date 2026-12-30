@@ -227,16 +227,16 @@ impl Tools {
                 };
                 heading(ui, "CLI found beside the desktop app");
                 copy_row(ui, path.display().to_string(), "Copy path");
-                small(ui, "Open a terminal in that folder and check the version.");
+                small(ui, "Open a terminal in that folder and check the version.").wrap();
                 copy_row(ui, test.into(), "Copy test command");
-                small(ui, "To run verlet from anywhere, add that folder to PATH.");
+                small(ui, "To run verlet from anywhere, add that folder to PATH.").wrap();
                 return;
             }
             Scan::Unbundled => {
-                small(ui, "This build does not include the CLI.");
+                small(ui, "This build does not include the CLI.").wrap();
                 if !updates::host().is_empty() {
                     let zip = format!("verlet-{}-{}.zip", updates::CURRENT, updates::host());
-                    small(ui, "For a matching release, extract the CLI from this ZIP.");
+                    small(ui, "For a matching release, extract the CLI from this ZIP.").wrap();
                     copy_row(ui, zip, "Copy filename");
                 }
                 return open_release(ui, "Open downloads", updates::RELEASES.to_owned());
@@ -246,13 +246,13 @@ impl Tools {
                 small(
                     ui,
                     "Move Verlet.app to /Applications or ~/Applications and reopen it to install the command.",
-                );
+                ).wrap();
                 return;
             }
             Scan::Conflict(path) => {
                 heading(ui, "Another command already exists");
                 copy_row(ui, path.display().to_string(), "Copy path");
-                small(ui, "Move this item or change your PATH, then try again.");
+                small(ui, "Move this item or change your PATH, then try again.").wrap();
                 return;
             }
             Scan::Ready(plan) => plan,
@@ -284,9 +284,10 @@ impl Tools {
                 small(
                     ui,
                     "Verlet will also remove its unchanged entry from your user PATH.",
-                );
+                )
+                .wrap();
             }
-            small(ui, "Your desktop app and workspaces stay in place.");
+            small(ui, "Your desktop app and workspaces stay in place.").wrap();
             line(ui).fill_width().show(|ui| {
                 ui.spacer();
                 apply_button(ui, plan, Action::Remove, "Remove command");
@@ -309,7 +310,7 @@ impl Tools {
             if !plan.on_path {
                 #[cfg(unix)]
                 {
-                    small(ui, "If your terminal cannot find verlet, run this first.");
+                    small(ui, "If your terminal cannot find verlet, run this first.").wrap();
                     copy_row(ui, r#"export PATH="$HOME/.local/bin:$PATH""#.into(), "Copy");
                 }
                 #[cfg(windows)]
@@ -327,7 +328,8 @@ impl Tools {
                 } else {
                     "Check the version in your terminal."
                 },
-            );
+            )
+            .wrap();
             copy_row(ui, "verlet --version".into(), "Copy test command");
             line(ui).fill_width().show(|ui| {
                 remove(ui);
@@ -342,7 +344,8 @@ impl Tools {
             small(
                 ui,
                 "Verlet will save the existing command here and install the bundled CLI.",
-            );
+            )
+            .wrap();
             line(ui).fill_width().show(|ui| {
                 ui.spacer();
                 apply_button(ui, plan, action, "Replace command");
@@ -365,13 +368,15 @@ impl Tools {
         small(
             ui,
             "Replacing Verlet.app at the same location also updates the command.",
-        );
+        )
+        .wrap();
         let add_path = cfg!(windows) && self.add_path && !plan.on_path;
         if plan.backup().is_some() {
             small(
                 ui,
                 "This command is not managed by Verlet. You can keep it or replace it.",
-            );
+            )
+            .wrap();
             line(ui).fill_width().show(|ui| {
                 ui.spacer();
                 ui.button("Replace command…")

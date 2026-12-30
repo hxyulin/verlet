@@ -9,6 +9,10 @@ use crate::{
 };
 use rxui::{Align, Icon, Justify, Live, theme as C};
 use verlet_ui::style::{heading, line, mono, panel, quiet, small};
+/// The opacity of a control that the guide has switched off.
+pub(super) fn dim(off: bool) -> f32 {
+    if off { 0.5 } else { 1. }
+}
 fn page(ui: &mut Ui<'_, Desk>, body: impl FnOnce(&mut Ui<'_, Desk>)) {
     let [w, h] = ui.window_size();
     ui.scroll().fill().show(|ui| {
@@ -82,6 +86,7 @@ impl Desk {
             self.open_error(ui, error);
         } else if let Some(text) = self.interruption() {
             small(ui, text)
+                .wrap()
                 .key("intro-news")
                 .color(C::WARNING)
                 .accessibility_live(Live::Polite);

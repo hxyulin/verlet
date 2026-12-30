@@ -38,7 +38,7 @@ impl Setup {
             });
             self.symbol_tree(ui, Some(focus));
             if let Some(e) = &self.error {
-                small(ui, e.clone()).color(C::DANGER);
+                small(ui, e.clone()).wrap().color(C::DANGER);
             }
             let n = self.browser.picks.len();
             let id = tab.panel_id();
@@ -174,7 +174,7 @@ impl Setup {
                         } else {
                             "No matching roots. Press Enter to search fields."
                         },
-                    );
+                    ).wrap();
                     return;
                 }
                 let len = page.rows.len();
@@ -269,7 +269,7 @@ impl Setup {
                     } else {
                         "All roots · Arrays over 64 skipped"
                     },
-                );
+                ).wrap();
             }
         });
     }

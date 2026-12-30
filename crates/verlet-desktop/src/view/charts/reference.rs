@@ -9,16 +9,16 @@ const COLUMNS: [(&str, f32); 10] = [
     ("", 58.),
     ("Trial", 32.),
     ("Gains", 102.),
-    ("Rise", 48.),
-    ("Overshoot", 58.),
+    ("Rise", 46.),
+    ("Overshoot", 64.),
     ("Peak", 110.),
-    ("Settling", 52.),
-    ("Steady error", 70.),
-    ("RMS error", 60.),
+    ("Settling", 50.),
+    ("Steady error", 78.),
+    ("RMS error", 64.),
     ("IAE", 44.),
 ];
 const GAINS: usize = 2;
-const GAP: f32 = 4.;
+const GAP: f32 = 3.;
 
 impl Desk {
     fn pin_trial(&mut self) {
@@ -159,6 +159,7 @@ impl<'a> Board<'a> {
                                     });
                             } else {
                                 quiet(ui, "Pin trial")
+                                    .padding_x(4.)
                                     .key("pin-trial")
                                     .accessibility_label(
                                         "Pin the latest complete trial as the reference",

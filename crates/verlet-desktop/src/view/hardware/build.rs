@@ -42,7 +42,6 @@ impl Setup {
         let busy = form.running.is_some();
         ui.scroll()
             .raised()
-            .shadow(rxui::Shadow::new(C::INPUT_BORDER).spread(1.))
             .radius(12.)
             .padding(22.)
             .gap(10.)
@@ -86,6 +85,7 @@ impl Setup {
                             r.dir.display().to_string()
                         },
                     )
+                    .wrap()
                     .selectable()
                     .fill_width();
                     quiet(ui, "Choose folder…")
@@ -255,6 +255,7 @@ impl Setup {
                         ui,
                         format!("Build targets {chip}. Selected chip stays {}.", self.chip),
                     )
+                    .wrap()
                     .color(C::DANGER);
                 } else {
                     preview.push_str(&format!("\nChip  {chip}"));
@@ -275,7 +276,7 @@ impl Setup {
             && recipe.builder.is_some()
             && let Err(e) = &plan
         {
-            small(ui, e.clone());
+            small(ui, e.clone()).wrap();
         }
         if let Some(error) = &self.error {
             ui.scroll().fill_width().max_height(150.).show(|ui| {
@@ -361,7 +362,8 @@ fn cargo_options(ui: &mut FormUi<'_>, r: &Recipe) {
         small(
             ui,
             format!("Requires features: {}", bin.required_features.join(", ")),
-        );
+        )
+        .wrap();
     }
     row(ui, "Profile", |ui| {
         input(ui, "cargo-profile", "dev", &opts.profile, |s, v| {

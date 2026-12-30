@@ -1,6 +1,7 @@
 //! One Browser over the catalog and the session actions, with the selected
 //! row's details below the tree. Moving through rows uses cached metadata.
 //! A command or dropping a signal on a chart can start work on the target.
+use super::onboarding::dim;
 use crate::{
     actions::{Actions, Entry, Tone},
     browse::{Filter, Flat, GROUP_GAP, HEADING, Heading, Item, ROW, reference},
@@ -14,6 +15,7 @@ use verlet_core::{
     WatchOptions,
     tree::{Content, NodeRef, OperationView},
 };
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{MONO, compact_button, count};
 
 /// The search field, the details and Symbols start and end here.
@@ -58,7 +60,7 @@ const UNIT: [f32; 2] = [34., 41.];
 /// The swatch, icon or chevron before a name.
 const GUTTER: f32 = 18.;
 const GAP: f32 = 6.;
-const END: f32 = 9.;
+const END: f32 = 14.;
 
 /// The right side of a row. A value lines up with the values around it.
 #[derive(Default)]
@@ -367,6 +369,7 @@ impl Tab {
             .gap(4.)
             .padding_x(EDGE)
             .inert(!self.work.allows(Control::Other))
+            .opacity(dim(!self.work.allows(Control::Other)))
             .show(|ui| {
                 ui.text_input(&text)
                     .key("search")
@@ -436,16 +439,22 @@ impl Tab {
                     if let Some(t) = d.live_panel(id) {
                         ui.column().raised().padding(4.).width(210.).show(|ui| {
                             for f in Filter::EACH {
-                                toggle(ui, f.title(), t.browse.filter() == f)
-                                    .accessibility_role(Role::MenuItem)
-                                    .key(format!("filter-{}", f.title().to_lowercase()))
-                                    .fill_width()
-                                    .text_align(Align::Start)
-                                    .on_click(move |d, cx| {
-                                        d.menu = None;
-                                        d.active().choose_filter(f, cx);
-                                        cx.notify();
-                                    });
+                                let on = t.browse.filter() == f;
+                                let row = toggle(ui, f.title(), on);
+                                if on {
+                                    row.trailing_icon(Icon::CHECK)
+                                } else {
+                                    row
+                                }
+                                .accessibility_role(Role::MenuItem)
+                                .key(format!("filter-{}", f.title().to_lowercase()))
+                                .fill_width()
+                                .text_align(Align::Start)
+                                .on_click(move |d, cx| {
+                                    d.menu = None;
+                                    d.active().choose_filter(f, cx);
+                                    cx.notify();
+                                });
                             }
                             if t.work.board.is_some() {
                                 ui.divider();
@@ -558,6 +567,8 @@ impl Tab {
                 })
                 .fill()
                 .scroll_handle(tree)
+                // The selected row shows the focus.
+                .focus_border_color(rxui::Color::NONE)
                 .reference(&self.tree_focus)
                 .on_focus(move |d, focused, _| {
                     if focused && d.live_panel(id).is_some() {
@@ -733,7 +744,9 @@ impl Tab {
                 _ => None,
             };
             let control = lesson.control(signal);
-            slot = slot.inert(!lesson.allows(control));
+            slot = slot
+                .inert(!lesson.allows(control))
+                .opacity(dim(!lesson.allows(control)));
             if control == Control::Command {
                 slot = slot.reference(&lesson.anchors.command);
             }
@@ -788,8 +801,7 @@ impl Tab {
                 } else {
                     Icon::CHEVRON_RIGHT
                 })
-                .width(13.)
-                .height(13.)
+                .size(13.)
                 .color(C::TEXT_MUTED);
             });
     }
@@ -1098,10 +1110,7 @@ impl Tab {
                     .background(color);
             }
             _ if marked && can_plot => {
-                ui.icon(*super::style::CHART)
-                    .width(14.)
-                    .height(14.)
-                    .color(C::TEXT_MUTED);
+                ui.icon(*super::style::CHART).size(14.).color(C::TEXT_MUTED);
             }
             (Some(r), _) => super::watches::watch_icon(ui, r),
             _ => {}
@@ -1224,7 +1233,7 @@ impl Tab {
             return;
         };
         fn muted(ui: &mut Ui<'_, Desk>, text: String) {
-            mono(ui, text).color(C::TEXT_MUTED).selectable();
+            mono(ui, text).wrap().color(C::TEXT_MUTED).selectable();
         }
         match at {
             Resource::Root | Resource::Chip => {
@@ -1254,7 +1263,8 @@ impl Tab {
                     small(
                         ui,
                         format!("Unchecked. There is no description of {}.", p.chip()),
-                    );
+                    )
+                    .wrap();
                 }
             }
             Resource::Section(name, _) => {
@@ -1292,6 +1302,7 @@ impl Tab {
                 if let Some(problem) = p.problem(*i) {
                     heading(ui, problem.resource.clone());
                     small(ui, problem.message.clone())
+                        .wrap()
                         .color(C::WARNING)
                         .selectable();
                 }
@@ -1312,7 +1323,7 @@ impl Tab {
                             r.bits
                         ),
                     );
-                    small(ui, "Layout only. Verlet does not read registers.");
+                    small(ui, "Layout only. Verlet does not read registers.").wrap();
                     for field in d.fields(device, &r).unwrap_or_default() {
                         let bits = field
                             .ranges
@@ -1719,6 +1730,7 @@ impl Tab {
                                     t.routes(ui, subject, &operations, primary);
                                 }
                                 mono(ui, reference.clone())
+                                    .wrap()
                                     .key("reference")
                                     .font_size(11.)
                                     .color(C::TEXT_MUTED)
@@ -1734,17 +1746,21 @@ impl Tab {
             });
         });
         if let Some(result) = &self.reading {
-            mono(ui, result.clone()).selectable();
+            mono(ui, result.clone()).wrap().selectable();
         }
         for (reason, color) in problems {
             small(ui, reason).color(color).selectable().wrap();
         }
         for op in &operations {
             if let Signature::Invoke { input, output } = op.signature {
-                mono(ui, format!("Input   {}", shape(input))).selectable();
-                mono(ui, format!("Result  {}", shape(output))).selectable();
+                mono(ui, format!("Input   {}", shape(input)))
+                    .wrap()
+                    .selectable();
+                mono(ui, format!("Result  {}", shape(output)))
+                    .wrap()
+                    .selectable();
                 if let Some(reason) = blocked(Operation::Invoke, op.route()) {
-                    small(ui, reason).color(C::WARNING).selectable();
+                    small(ui, reason).wrap().color(C::WARNING).selectable();
                 } else {
                     small(ui, "Available");
                 }
@@ -1755,7 +1771,7 @@ impl Tab {
                 && op.selected.is_some_and(|d| matches!(d.ty, Type::Scalar(_)))
                 && let Some(reason) = blocked(op.signature.operation(), op.route())
             {
-                small(ui, reason).color(C::WARNING).selectable();
+                small(ui, reason).wrap().color(C::WARNING).selectable();
             }
         }
     }
@@ -1774,7 +1790,7 @@ impl Tab {
                 .filter(|d| Some(*d) != primary)
                 .map_or_else(String::new, |d| format!(" · {}", kind(d)));
             if op.bindings.is_empty() {
-                small(ui, format!("{name}{schema} · unbound"));
+                small(ui, format!("{name}{schema} · unbound")).wrap();
             }
             for binding in &op.bindings {
                 let rate = binding.subscription.map_or_else(String::new, |s| {
@@ -1784,9 +1800,14 @@ impl Tab {
                     Availability::Available => String::new(),
                     status => format!(" · {status}"),
                 };
-                small(ui, format!("{name}{schema} · {}{rate}{status}", binding.id)).selectable();
+                small(ui, format!("{name}{schema} · {}{rate}{status}", binding.id))
+                    .wrap()
+                    .selectable();
                 if let Some(reason) = binding.status.reason() {
-                    small(ui, reason.to_owned()).color(C::WARNING).selectable();
+                    small(ui, reason.to_owned())
+                        .wrap()
+                        .color(C::WARNING)
+                        .selectable();
                 }
             }
         }
@@ -1803,7 +1824,7 @@ impl Tab {
                 .map_or_else(|| address.clone(), |source| format!("{address} · {source}"));
             mono(ui, label).selectable();
             if let Some(details) = &origin.details {
-                small(ui, details.full.clone()).selectable();
+                small(ui, details.full.clone()).wrap().selectable();
             }
         }
     }
@@ -1883,8 +1904,7 @@ impl Tab {
                     .leading_icon(*super::style::CHART)
                     .key("plot")
                     .padding_x(8.)
-                    .primary()
-                    .disabled(disabled)
+                    .primary_unless(disabled)
                     .on_click(move |d, cx| {
                         d.watch(index, true);
                         d.watch_changed();
@@ -1975,7 +1995,8 @@ impl Tab {
                 } else {
                     format!("{} · {taken}", r.binding)
                 },
-            );
+            )
+            .wrap();
         }
     }
 }

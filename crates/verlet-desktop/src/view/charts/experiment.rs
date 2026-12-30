@@ -148,6 +148,7 @@ impl Experiment {
         e.header(ui);
         if let Some(message) = &e.message {
             small(ui, message.clone())
+                .wrap()
                 .key("experiment-message")
                 .selectable();
         }
@@ -159,7 +160,7 @@ impl Experiment {
         }
         if e.files.is_empty() && e.slots.iter().all(Option::is_none) {
             if e.busy() {
-                small(ui, "Reading the recording…");
+                small(ui, "Reading the recording…").wrap();
             } else {
                 ui.button("Open recording…")
                     .key("add-recording")
@@ -424,7 +425,7 @@ impl Experiment {
     fn steps(&self, ui: &mut Ui<'_, Desk>) {
         let scan = match (self.scan(), &self.problem) {
             (_, Some(reason)) | (Some(Err(reason)), None) => {
-                small(ui, reason.clone()).color(C::DANGER);
+                small(ui, reason.clone()).wrap().color(C::DANGER);
                 return;
             }
             (None, None) => {
@@ -442,6 +443,7 @@ impl Experiment {
                     "The command never crosses this level in this direction."
                 },
             )
+            .wrap()
             .color(C::WARNING);
             return;
         }
@@ -623,6 +625,7 @@ impl Experiment {
             Place::File(i) => &self.files[*i],
             Place::Missing { saved, reason } => {
                 small(ui, format!("{}: {reason}", saved.recording))
+                    .wrap()
                     .color(C::WARNING)
                     .fill_width();
                 quiet(ui, "Locate…")
@@ -648,7 +651,7 @@ impl Experiment {
                 return;
             }
             Some(Err(reason)) => {
-                small(ui, reason.clone()).color(C::DANGER);
+                small(ui, reason.clone()).wrap().color(C::DANGER);
                 return;
             }
             Some(Ok(run)) => run,
@@ -719,7 +722,9 @@ impl Experiment {
                         }
                     });
                     for mismatch in &c.mismatches {
-                        small(ui, format!("{mismatch}. No change is shown.")).color(C::WARNING);
+                        small(ui, format!("{mismatch}. No change is shown."))
+                            .wrap()
+                            .color(C::WARNING);
                     }
                     if c.truncated {
                         small(
@@ -729,6 +734,7 @@ impl Experiment {
                                 ms(c.window_us as f64)
                             ),
                         )
+                        .wrap()
                         .color(C::WARNING);
                     }
                 }
@@ -736,7 +742,8 @@ impl Experiment {
                     small(
                         ui,
                         format!("{reason} ({})", metrics.join(", ").to_lowercase()),
-                    );
+                    )
+                    .wrap();
                 }
             });
     }
@@ -755,10 +762,10 @@ impl Experiment {
                         heading(ui, name).font_size(12.);
                         if let Some(run) = self.run(slot) {
                             for text in facts_of(run, measured.as_ref(), comparison) {
-                                small(ui, text).selectable();
+                                small(ui, text).wrap().selectable();
                             }
                             for write in &run.writes {
-                                small(ui, write.clone()).color(C::WARNING);
+                                small(ui, write.clone()).wrap().color(C::WARNING);
                             }
                         }
                         field(
@@ -786,7 +793,8 @@ impl Experiment {
                 } else {
                     format!("Provided sets differ: {}", changes.join("    "))
                 },
-            );
+            )
+            .wrap();
         }
     }
 }
@@ -803,10 +811,13 @@ fn provided(held: &Slot, slot: usize, ui: &mut Ui<'_, Desk>) {
     line(ui).fill_width().show(|ui| {
         match &set.document {
             Ok(_) => {
-                small(ui, format!("Provided set  {}", set.hint)).fill_width();
+                small(ui, format!("Provided set  {}", set.hint))
+                    .wrap()
+                    .fill_width();
             }
             Err(reason) => {
                 small(ui, format!("Provided set  {}: {reason}", set.hint))
+                    .wrap()
                     .color(C::WARNING)
                     .fill_width();
             }

@@ -76,10 +76,7 @@ pub fn footer<V: 'static>(
         .border_color(C::DIVIDER)
         .show(|ui| {
             if pins {
-                ui.icon(*crate::style::PIN)
-                    .width(14.)
-                    .height(14.)
-                    .color(C::TEXT_MUTED);
+                ui.icon(*crate::style::PIN).size(14.).color(C::TEXT_MUTED);
                 ui.scroll()
                     .axes(rxui::ScrollAxes::Horizontal)
                     .fill_width()
@@ -350,6 +347,7 @@ fn time(window: Window, fraction: f64) -> String {
 
 fn times<V: 'static>(ui: &mut Ui<'_, V>, window: Window, spaces: u8) {
     line(ui)
+        .fill_width()
         .height(LINE)
         .justify(Justify::SpaceBetween)
         .padding_x(MARGIN + GUTTER)

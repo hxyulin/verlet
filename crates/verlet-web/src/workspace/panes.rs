@@ -206,10 +206,7 @@ impl Browser {
                 let Some(board) = &s.board else { return };
                 let Ok(track) = node.key.parse::<usize>() else {
                     line(ui).key(node.key.clone()).gap(5.).show(|ui| {
-                        ui.icon(Icon::FOLDER)
-                            .width(14.)
-                            .height(14.)
-                            .color(C::TEXT_MUTED);
+                        ui.icon(Icon::FOLDER).size(14.).color(C::TEXT_MUTED);
                         ui.label(node.label.clone())
                             .font_size(13.)
                             .ellipsis(rxui::Ellipsis::End)
@@ -419,6 +416,7 @@ pub(super) fn watches(ui: &mut Ui<'_, Workspace>, s: &Session, board: &Board) {
                 ui.column().fill_width().show(|ui| {
                     if signals.is_empty() {
                         small(ui, "Plot a signal from the browser to watch its value.")
+                            .wrap()
                             .key("no-watches")
                             .padding(10.);
                     }

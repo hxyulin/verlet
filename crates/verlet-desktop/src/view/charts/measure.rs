@@ -267,8 +267,7 @@ impl<'a> Board<'a> {
                 }
                 if stats.partial {
                     ui.icon(rxui::Icon::TRIANGLE_ALERT)
-                        .width(14.)
-                        .height(14.)
+                        .size(14.)
                         .color(C::WARNING);
                     small(ui, "Partial").color(C::WARNING);
                 }
@@ -528,7 +527,7 @@ impl<'a> Board<'a> {
                         }
                     }
                 });
-                small(ui, "Select a metric to pin it below its chart.");
+                small(ui, "Select a metric to pin it below its chart.").wrap();
                 let point = stats.ends[s.active];
                 let level = s.reference();
                 line(ui).show(|ui| {

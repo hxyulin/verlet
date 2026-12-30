@@ -221,7 +221,10 @@ impl Desk {
             }
         });
         if let Some(error) = &rig.error {
-            small(ui, error.clone()).padding_x(12.).color(C::DANGER);
+            small(ui, error.clone())
+                .wrap()
+                .padding_x(12.)
+                .color(C::DANGER);
         }
         ui.row().fill().show(|ui| {
             let model = pose.clone();

@@ -117,10 +117,7 @@ impl Menu<'_> {
                                 .font_weight(600);
                             small(ui, detail);
                         });
-                        ui.icon(Icon::PENCIL)
-                            .width(14.)
-                            .height(14.)
-                            .color(C::TEXT_MUTED);
+                        ui.icon(Icon::PENCIL).size(14.).color(C::TEXT_MUTED);
                     });
                 });
             ui.divider();

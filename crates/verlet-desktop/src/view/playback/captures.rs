@@ -108,10 +108,11 @@ impl Playback {
                 small(
                     ui,
                     "The recorder fell behind and did not receive these captures",
-                );
+                )
+                .wrap();
             }
             None => {
-                small(ui, "No capture yet at this time");
+                small(ui, "No capture yet at this time").wrap();
             }
         }
     }

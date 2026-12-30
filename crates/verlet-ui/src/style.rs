@@ -91,6 +91,20 @@ pub fn compact_button<'a, 'u, V: 'static>(
         .font_size(12.)
         .text_align(Align::Center)
 }
+/// RXUI writes a disabled primary button in the focus color when the accent is light.
+pub trait PrimaryUnless {
+    /// The most important action, or a plain disabled button.
+    fn primary_unless(self, disabled: bool) -> Self;
+}
+impl<V: 'static> PrimaryUnless for Element<'_, rxui::Ui<'_, V>, Button> {
+    fn primary_unless(self, disabled: bool) -> Self {
+        if disabled {
+            self.disabled(true)
+        } else {
+            self.primary()
+        }
+    }
+}
 pub fn quiet<'a, 'u, V: 'static>(
     ui: &'a mut rxui::Ui<'u, V>,
     text: impl Into<Text>,

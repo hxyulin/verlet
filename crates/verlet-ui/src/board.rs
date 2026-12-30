@@ -411,10 +411,7 @@ fn unit(t: &Trace) -> String {
 
 fn clock_tag<V: 'static>(ui: &mut Ui<'_, V>, clock: ClockSource) {
     line(ui).gap(4.).show(|ui| {
-        ui.icon(*style::CLOCK)
-            .width(13.)
-            .height(13.)
-            .color(C::TEXT_MUTED);
+        ui.icon(*style::CLOCK).size(13.).color(C::TEXT_MUTED);
         small(ui, format!("{clock} clock"));
     });
 }
@@ -472,6 +469,7 @@ impl Board {
                 });
             if let Some(error) = &self.error {
                 small(ui, error.clone())
+                    .wrap()
                     .key("chart-error")
                     .padding_x(16.)
                     .color(C::DANGER);
@@ -495,7 +493,7 @@ impl Board {
                         .justify(rxui::Justify::Center)
                         .show(|ui| {
                             heading(ui, "No charts");
-                            small(ui, "Drag a signal here or choose + Chart.");
+                            small(ui, "Drag a signal here or choose + Chart.").wrap();
                         });
                 });
             } else {

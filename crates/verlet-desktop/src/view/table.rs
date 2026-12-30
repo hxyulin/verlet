@@ -87,7 +87,7 @@ impl Desk {
                         }
                     });
                 if let Some(e) = &sheet.error {
-                    small(ui, e.clone()).color(C::WARNING);
+                    small(ui, e.clone()).wrap().color(C::WARNING);
                 }
                 let pane = tab
                     .work

@@ -369,12 +369,7 @@ impl Desk {
                 Dialog::Workspace => d.page_workspace(ui),
             });
         })
-        // RXUI blends in linear light. A 50% sRGB backdrop leaves 21.4% linear light.
-        .backdrop(if ui_theme.is_dark() {
-            style::dialog(&ui_theme)
-        } else {
-            rxui::Color::rgb(0, 0, 0).with_alpha(0.786)
-        })
+        .backdrop(style::dialog(&ui_theme))
         .on_key(Desk::keep_window)
         .on_close_request(|d, cx| {
             cx.prevent_default();
@@ -533,7 +528,7 @@ impl WatchWarning {
             .show(|ui| {
                 verlet_ui::style::heading(ui, title);
                 ui.scroll().fill_width().max_height(180.).show(|ui| {
-                    verlet_ui::style::small(ui, self.affected.join(", "));
+                    verlet_ui::style::small(ui, self.affected.join(", ")).wrap();
                 });
                 verlet_ui::style::line(ui).fill_width().show(|ui| {
                     ui.spacer();

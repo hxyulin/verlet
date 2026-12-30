@@ -9,6 +9,7 @@ use rxui::Ellipsis;
 use std::sync::LazyLock;
 use verlet_core::WatchEvent;
 use verlet_core::{Sample, Value};
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::{Side, Snapshot, history::History};
 
 /// One decimal, or none for a whole number.
@@ -99,9 +100,8 @@ impl Desk {
                         ui.button("Start guide")
                             .leading_icon(Icon::PLAY)
                             .key("start-guide")
-                            .primary()
                             .margin_y(6.)
-                            .disabled(self.opening.is_some())
+                            .primary_unless(self.opening.is_some())
                             .on_click(|d, cx| {
                                 d.start_guide(cx);
                                 cx.notify();
@@ -222,6 +222,7 @@ impl Desk {
                     .gap(2.)
                     .focusable(true)
                     .tab_stop(false)
+                    .focus_border_color(rxui::Color::NONE)
                     .reference(&guide.text)
                     .accessibility_role(rxui::Role::Status)
                     .accessibility_label(format!(
@@ -281,6 +282,7 @@ impl Desk {
                     speed(peak.value)
                 ),
             )
+            .wrap()
             .key("guide-result")
             .font_size(13.)
             .accessibility_live(Live::Polite);

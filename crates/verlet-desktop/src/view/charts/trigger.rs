@@ -100,7 +100,7 @@ impl Board<'_> {
                         let value = ui.keep(&key, || Value::new(draft.fields[i].clone()));
                         ui.text_input(&value)
                             .key(key)
-                            .width(64.)
+                            .width(56.)
                             .accessibility_label(name)
                             .placeholder(if i == 1 { "0" } else { "" })
                             .on_propose(move |app, text, _| {
@@ -200,6 +200,7 @@ impl Board<'_> {
             });
         if let Some(error) = scope.draft.as_ref().and_then(|d| d.error.as_ref()) {
             small(ui, error.clone())
+                .wrap()
                 .key("trigger-error")
                 .padding_x(12.)
                 .color(C::DANGER);

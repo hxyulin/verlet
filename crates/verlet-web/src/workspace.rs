@@ -10,7 +10,7 @@ use crate::Replay;
 pub use dock::{Panel, Panels};
 use panes::Browser;
 use std::rc::Rc;
-use verlet_ui::style::count;
+use verlet_ui::style::{PrimaryUnless as _, count};
 use verlet_ui::{
     board::{Board, Host},
     tasks,
@@ -648,6 +648,7 @@ impl Workspace {
                 .key("waiting")
                 .show(|ui| {
                     ui.label(text)
+                        .wrap()
                         .font_size(13.)
                         .color(color)
                         .text_align(Align::Center)
@@ -684,6 +685,7 @@ impl Workspace {
                                         "The file stays in this browser.",
                                     ] {
                                         ui.label(text)
+                                            .wrap()
                                             .font_size(13.)
                                             .color(C::TEXT_MUTED)
                                             .text_align(Align::Center);
@@ -691,10 +693,9 @@ impl Workspace {
                                 });
                                 compact_button(ui, "Open MCAP")
                                     .key("open-start")
-                                    .primary()
                                     .width(108.)
                                     .margin_y(6.)
-                                    .disabled(busy)
+                                    .primary_unless(busy)
                                     .on_click(|w, _| (w.ask)(Request::Pick));
                                 ui.wrap()
                                     .gap(6.)
@@ -721,6 +722,7 @@ impl Workspace {
                                     });
                                 if let Some(error) = &self.error {
                                     ui.label(error.clone())
+                                        .wrap()
                                         .key("error")
                                         .font_size(13.)
                                         .color(C::DANGER)
@@ -840,9 +842,8 @@ impl Workspace {
                 }
                 compact_button(ui, if playing { "Pause" } else { "Play" })
                     .key("play")
-                    .primary()
                     .width(66.)
-                    .disabled(duration == 0)
+                    .primary_unless(duration == 0)
                     .on_click(|w, cx| {
                         w.toggle_play();
                         cx.notify();

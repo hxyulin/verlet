@@ -185,9 +185,15 @@ impl Tab {
                 .trailing_icon(Icon::CHEVRON_DOWN)
                 .fill_width()
         } else {
-            ui.icon_button(Icon::CHEVRON_DOWN, label.clone())
+            let arrow = ui
+                .icon_button(Icon::CHEVRON_DOWN, label.clone())
                 .width(24.)
-                .height(26.)
+                .height(26.);
+            if matches!(which, Picker::Signal(_)) {
+                arrow.primary()
+            } else {
+                arrow
+            }
         };
         button
             .key(key)
@@ -244,7 +250,7 @@ impl Tab {
                 let named = match sources {
                     Ok(s) => s,
                     Err(e) => {
-                        small(ui, e).color(C::DANGER).padding(6.);
+                        small(ui, e).wrap().color(C::DANGER).padding(6.);
                         return;
                     }
                 };
@@ -258,6 +264,7 @@ impl Tab {
                 ui.scroll()
                     .fill_width()
                     .focusable(true)
+                    .focus_border_color(rxui::Color::NONE)
                     .reference(&focus)
                     .scroll_handle(&scroll)
                     .max_height(268.)
@@ -340,7 +347,7 @@ impl Tab {
                         }
                     });
                 if let Some(e) = limit {
-                    small(ui, e).color(C::WARNING).padding(6.);
+                    small(ui, e).wrap().color(C::WARNING).padding(6.);
                 }
             });
     }

@@ -8,6 +8,7 @@ use crate::{
     workspace::{Active, Page},
 };
 use rxui::{Align, Color, Icon, Live, Role, theme as C};
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{compact_button, count, dot, heading, line, mono, quiet, small, toggle};
 #[derive(Hash, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Menu {
@@ -231,7 +232,6 @@ impl Desk {
                 .raised()
                 .padding(6.)
                 .radius(12.)
-                .shadow(rxui::Shadow::new(C::INPUT_BORDER).spread(1.))
                 .key("menu")
                 .width(width)
                 .accessibility_role(Role::Menu)
@@ -488,11 +488,11 @@ impl<'a> Strip<'a> {
         self.facts.push((width + 16., optional, Box::new(draw)));
     }
     fn text(&mut self, text: String, tooltip: String, color: Color, optional: bool) {
-        let width = width_of(&text).min(if optional { 200. } else { f32::MAX });
-        self.fact(width, optional, move |ui| {
+        let most = if optional { 200. } else { f32::MAX };
+        self.fact(width_of(&text).min(most), optional, move |ui| {
             small(ui, text.clone())
                 .color(color)
-                .max_width(width + 8.)
+                .max_width(most)
                 .tooltip(tooltip.clone());
         });
     }
@@ -739,8 +739,7 @@ impl Desk {
             Box::new(move |ui| {
                 let b = compact_button(ui, title)
                     .key("reconnect")
-                    .primary()
-                    .disabled(busy);
+                    .primary_unless(busy);
                 let b = if direct && debug {
                     b.tooltip("Debug attachment. It can halt the core.")
                 } else {

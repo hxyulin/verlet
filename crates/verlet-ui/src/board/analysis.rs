@@ -247,7 +247,7 @@ impl Inspection {
         ui.column().gap(8.).show(|ui| {
             line(ui).show(|ui| {
                 if !applied {
-                    small(ui, "Apply the settings to update the crossings.");
+                    small(ui, "Apply the settings to update the crossings.").wrap();
                 } else if let Some(p) = &t.periods {
                     if p.stable() {
                         heading(ui, format!("{} Hz", decimal(1e6 / p.median))).key("estimate");
@@ -261,7 +261,7 @@ impl Inspection {
                     mono(ui, format!("{count} cycles    Median {median}    Range {shortest} – {longest}"));
                 } else {
                     heading(ui, format!("{count} of 3 cycles"));
-                    small(ui, "Four rising crossings are required in one continuous segment.");
+                    small(ui, "Four rising crossings are required in one continuous segment.").wrap();
                 }
             });
             let base = if axis.base == 0 {
@@ -284,7 +284,7 @@ impl Inspection {
                 small(ui, origin);
             }
             if t.partial && applied {
-                small(ui, "Interrupted signal. Showing crossings from the segment with the most cycles.")
+                small(ui, "Interrupted signal. Showing crossings from the segment with the most cycles.").wrap()
                     .color(C::WARNING);
             }
         });

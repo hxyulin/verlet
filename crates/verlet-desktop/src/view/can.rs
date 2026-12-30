@@ -375,7 +375,7 @@ fn frames(
             });
         });
         if let Some(e) = error {
-            small(ui, e.to_owned()).color(C::DANGER).padding_x(9.);
+            small(ui, e.to_owned()).wrap().color(C::DANGER).padding_x(9.);
         }
         if let Some(s) = w.stats {
             let counts = format!(
@@ -401,7 +401,7 @@ fn frames(
         }
         let list=&cached.rows;
         if list.is_empty() {
-            small(ui, if opt.filter.is_empty() { "No frames in this view" } else { "No matching IDs" }).padding(9.);
+            small(ui, if opt.filter.is_empty() { "No frames in this view" } else { "No matching IDs" }).wrap().padding(9.);
             return;
         }
         let widths = COLUMNS.map(|(key, _, initial)| ui.keep(key, || Value::new(opt.widths.get(key).copied().unwrap_or(initial))));

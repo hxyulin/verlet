@@ -187,6 +187,7 @@ impl Desk {
             ui.divider();
             if let Some(error) = &c.error {
                 small(ui, error.clone())
+                    .wrap()
                     .color(C::DANGER)
                     .padding_x(10.)
                     .selectable();
@@ -199,6 +200,7 @@ impl Desk {
                 let status = match &control {
                     Control::Stop => small(ui, "Waiting for bytes…"),
                     Control::Blocked(reason) => small(ui, reason.clone())
+                        .wrap()
                         .key("rtt-blocked")
                         .color(C::WARNING)
                         .selectable(),
@@ -207,7 +209,9 @@ impl Desk {
                     }
                     Control::Start => match c.source {
                         Source::Rtt { address } => small(ui, format!("RTT at {address:#010x}")),
-                        Source::Serial { .. } => small(ui, "Start to read the serial console."),
+                        Source::Serial { .. } => {
+                            small(ui, "Start to read the serial console.").wrap()
+                        }
                     },
                 };
                 status.padding(10.).ellipsis(rxui::Ellipsis::End);

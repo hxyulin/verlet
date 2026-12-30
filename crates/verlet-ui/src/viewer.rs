@@ -743,7 +743,8 @@ impl Viewer {
                                         Content::Empty => "Waiting for a signal.",
                                         _ => "Choose a signal above to plot it.",
                                     },
-                                );
+                                )
+                                .wrap();
                             });
                     }
                     for (index, group) in groups.iter().enumerate() {

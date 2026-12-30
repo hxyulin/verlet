@@ -61,7 +61,7 @@ impl Desk {
                 }
             });
             if let Some(e) = b.error.as_ref().or(self.error.as_ref()) {
-                small(ui, e.clone()).color(C::DANGER).selectable();
+                small(ui, e.clone()).wrap().color(C::DANGER).selectable();
             }
             ui.row().fill().gap(10.).show(|ui| {
                 ui.scroll().fill().gap(6.).show(|ui| {
@@ -304,7 +304,8 @@ impl Bench {
                         small(
                             ui,
                             format!("Waiting on {key}   ·   {}", row.affected.join(", ")),
-                        );
+                        )
+                        .wrap();
                     }
                 });
         }

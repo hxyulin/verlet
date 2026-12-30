@@ -9,6 +9,7 @@ use rxui::{
 };
 use std::collections::BTreeMap;
 use verlet_core::Limits;
+use verlet_ui::style::PrimaryUnless as _;
 
 impl Desk {
     pub(crate) fn page_sets(&self, ui: &mut Ui<'_, Self>) {
@@ -82,7 +83,7 @@ impl Sets {
         let dialog = offline || self.modal();
         panel(ui)
             .key("sets-page")
-            .background(if dialog { C::RAISED } else { C::SURFACE })
+            .background(if dialog { Color::NONE } else { C::SURFACE })
             .padding(if dialog { 24. } else { 10. })
             .gap(if dialog { 10. } else { 6. })
             .show(|ui| {
@@ -199,7 +200,8 @@ impl Sets {
                         } else {
                             "Capture active values or open a saved set."
                         },
-                    );
+                    )
+                    .wrap();
                     return;
                 };
                 line(ui).fill_width().gap(4.).show(|ui| {
@@ -226,8 +228,7 @@ impl Sets {
                             .key("set-review")
                             .font_size(12.)
                             .fill_width()
-                            .primary()
-                            .disabled(blocked)
+                            .primary_unless(blocked)
                             .on_click(|app, cx| {
                                 app.read_set(Purpose::Apply, cx);
                                 cx.notify();
@@ -614,7 +615,9 @@ impl Sets {
             source(ui, &review.desired, "Different target", C::WARNING);
         }
         if !tab.connected || !review.current(session) {
-            small(ui, "Attachment changed. Start a new review.").color(C::DANGER);
+            small(ui, "Attachment changed. Start a new review.")
+                .wrap()
+                .color(C::DANGER);
         }
     }
     fn review_actions(&self, ui: &mut Ui<'_, Desk>, tab: &Tab, review: &Review) {
@@ -680,8 +683,7 @@ impl Sets {
             ))
             .key("set-apply")
             .font_size(12.)
-            .primary()
-            .disabled(count == 0 || hidden > 0 || self.busy())
+            .primary_unless(count == 0 || hidden > 0 || self.busy())
             .on_click(move |app, cx| {
                 if app.selected_view_id() != Some(view) {
                     return;
@@ -734,7 +736,10 @@ impl Sets {
             }
         });
         if let Some(message) = &report.stopped {
-            small(ui, message.clone()).color(C::WARNING).selectable();
+            small(ui, message.clone())
+                .wrap()
+                .color(C::WARNING)
+                .selectable();
         }
         ui.scroll().fill().gap(2.).show(|ui| {
             // Rows that need a decision lead. The rest keep their apply order.
@@ -777,7 +782,7 @@ impl Sets {
                         .ellipsis(Ellipsis::End);
                 }
                 if let Some(message) = &row.message {
-                    small(ui, message.clone()).color(color).selectable();
+                    small(ui, message.clone()).wrap().color(color).selectable();
                 }
                 ui.divider().margin_y(3.);
             }
@@ -883,7 +888,7 @@ impl Sets {
         self.filter(ui, false, focus);
         ui.scroll().fill().gap(4.).show(|ui| {
             if groups.is_empty() {
-                small(ui, "No matching writable parameters");
+                small(ui, "No matching writable parameters").wrap();
             }
             for (i, (group, ids)) in groups.into_iter().enumerate() {
                 if ids.len() > 1 {
@@ -921,7 +926,7 @@ impl Sets {
                             app.sets_mut(false).changed();
                         });
                     if let Some(reason) = self.partial.as_ref().and_then(|p| p.errors.get(id)) {
-                        small(ui, reason.clone()).color(C::WARNING);
+                        small(ui, reason.clone()).wrap().color(C::WARNING);
                     }
                 }
             }
@@ -1146,7 +1151,7 @@ fn name(ui: &mut Ui<'_, Desk>, i: usize, id: &str, status: &str, expanded: bool,
         })
         .show(|ui| {
             line(ui).fill_width().gap(4.).show(|ui| {
-                ui.icon(arrow).width(12.).height(12.).color(C::TEXT_MUTED);
+                ui.icon(arrow).size(12.).color(C::TEXT_MUTED);
                 small(ui, id)
                     .color(C::TEXT)
                     .fill_width()
@@ -1252,7 +1257,9 @@ fn values(ui: &mut Ui<'_, Desk>, label: &str, entry: &Entry, expanded: bool) {
             .map_or_else(String::new, |l| format!(" · {}", limits(l)));
         let name = f.name.as_deref().unwrap_or("Value");
         let unit = f.unit.as_deref().unwrap_or("");
-        mono(ui, format!("{name}   {} {unit}", f.value)).selectable();
+        mono(ui, format!("{name}   {} {unit}", f.value))
+            .wrap()
+            .selectable();
         small(ui, format!("{}{limits}", f.ty));
     }
 }

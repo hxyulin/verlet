@@ -9,6 +9,7 @@ use crate::parameters::{Row as Parameter, sets::Purpose};
 use rxui::{Color, Ellipsis, Icon, Key, ListValue, Role, theme as C};
 use verlet_core::tree::NodeRef;
 use verlet_inspect::{Outcome, ParameterField};
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{compact_button, count};
 use verlet_ui::style::{heading, line, mono, panel, quiet, row_button, small, toggle};
 
@@ -221,6 +222,7 @@ impl Tab {
                             "No matches"
                         },
                     )
+                    .wrap()
                     .padding(12.);
                 }
                 let rows = ui.keep(("tuning-list", id), ListValue::new);
@@ -292,6 +294,7 @@ impl Tab {
             ui.wrap()
                 .fill_width()
                 .min_height(38.)
+                .justify(rxui::Justify::SpaceBetween)
                 .gap(4.)
                 .padding_y(5.)
                 .padding_left(TEXT)
@@ -302,14 +305,15 @@ impl Tab {
                             == verlet_core::Device::Probe
                             && self.work.session.firmware_identity().is_none();
                         small(ui, count(drafts as u64, "draft")).color(C::WARNING);
-                        ui.spacer();
                         line(ui).gap(4.).show(|ui| {
                             quiet(ui, "Discard all")
+                                .padding_x(5.)
                                 .key("discard-drafts")
                                 .on_click(|app, _| {
                                     app.discard_drafts();
                                 });
                             let review = compact_button(ui, format!("Review {drafts}…"))
+                                .padding_x(8.)
                                 .key("review-drafts")
                                 .disabled(!self.connected || state.sets.busy() || legacy)
                                 .on_click(|app, cx| {
@@ -322,7 +326,6 @@ impl Tab {
                         });
                     } else {
                         small(ui, format!("{moved} changed from baseline"));
-                        ui.spacer();
                         quiet(ui, "Restore…")
                             .key("restore-baseline")
                             .accessibility_label("Review restoring the baseline")
@@ -546,7 +549,7 @@ impl Tab {
                                 });
                         });
                         if let Some(reason) = &info.read_only {
-                            small(ui, format!("Read only. {reason}"));
+                            small(ui, format!("Read only. {reason}")).wrap();
                         }
                         if editable && info.write_binding.as_deref() == Some("debug-ram") {
                             small(ui, DIRECT).color(C::WARNING);
@@ -565,6 +568,7 @@ impl Tab {
                                     "Reconnect to read this value."
                                 },
                             )
+                            .wrap()
                             .key(format!("param-draft-{index}"))
                             .accessibility_label(format!("Reading {}", info.id));
                         } else if !r.draft.is_empty() {
@@ -585,6 +589,7 @@ impl Tab {
                             let name = field.field.as_deref().unwrap_or("The value");
                             if r.changed(i) {
                                 small(ui, format!("{name} changed on the target."))
+                                    .wrap()
                                     .color(C::WARNING);
                             }
                             if r.overlapping(i) {
@@ -689,8 +694,7 @@ impl Tab {
                                 .fill_width()
                                 .padding_x(4.)
                                 .key("param-apply")
-                                .primary()
-                                .disabled(blocked || stale || !r.can_apply())
+                                .primary_unless(blocked || stale || !r.can_apply())
                                 .on_click(move |app, cx| {
                                     if app.selected_view_id() == Some(view)
                                         && app.active().parameters.opened() == Some(index)
@@ -747,7 +751,7 @@ impl Tab {
                                 C::TEXT
                             })
                             .shrink_width();
-                        small(ui, detail).font_size(11.);
+                        small(ui, detail).wrap().font_size(11.);
                     });
                 }
                 line(ui)
@@ -801,7 +805,7 @@ impl Tab {
             .gap(if trace.is_some() { 6. } else { 1. })
             .show(|ui| {
                 if let Some(trace) = trace {
-                    ui.row().gap(6.).key("param-plotted").show(|ui| {
+                    line(ui).gap(6.).key("param-plotted").show(|ui| {
                         ui.block()
                             .width(14.)
                             .height(3.)
@@ -1010,7 +1014,7 @@ impl Tab {
             }
         }
         if editable && self.connected && r.known() && r.needs_refresh(&self.work.session) {
-            small(ui, "Read again before the next write.");
+            small(ui, "Read again before the next write.").wrap();
         }
     }
 }
@@ -1065,6 +1069,7 @@ impl Desk {
         ui.scroll()
             .key("experiment")
             .accessibility_label("Compare runs")
+            .padding(18.)
             .width(900f32.min(w - 32.))
             .max_height(h - 32.)
             .show(|ui| self.page_experiment(ui));

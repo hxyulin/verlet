@@ -285,12 +285,12 @@ impl Desk {
                 small(ui, "Local client request");
                 heading(ui, title);
                 ui.scroll().fill_width().max_height(140.).show(|ui| {
-                    small(ui, review.detail.clone());
+                    small(ui, review.detail.clone()).wrap();
                 });
                 if !review.affected.is_empty() {
-                    small(ui, warning);
+                    small(ui, warning).wrap();
                     ui.scroll().fill_width().max_height(180.).show(|ui| {
-                        small(ui, review.affected.join(", "));
+                        small(ui, review.affected.join(", ")).wrap();
                     });
                 }
                 line(ui)

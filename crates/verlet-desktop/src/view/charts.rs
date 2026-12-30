@@ -1,5 +1,6 @@
 mod plots;
 
+use super::onboarding::dim;
 use rxui::{Cx, Icon, Key, PointerButton, Ui, Value, theme as C};
 use verlet_ui::{
     chart,
@@ -37,7 +38,6 @@ use crate::{
 };
 pub(crate) use formula::Editor;
 use verlet_core::{ClockSource, Descriptor};
-pub(super) use verlet_ui::chart::span_label;
 use web_time::Instant;
 #[derive(Clone, Copy)]
 pub(super) enum Board<'a> {
@@ -381,10 +381,7 @@ pub(crate) fn horizontal(
 }
 fn clock_tag<V: 'static>(ui: &mut Ui<'_, V>, clock: ClockSource) {
     line(ui).gap(4.).show(|ui| {
-        ui.icon(*style::CLOCK)
-            .width(13.)
-            .height(13.)
-            .color(C::TEXT_MUTED);
+        ui.icon(*style::CLOCK).size(13.).color(C::TEXT_MUTED);
         small(ui, format!("{clock} clock"));
     });
 }
@@ -616,6 +613,7 @@ impl<'a> Board<'a> {
                                 let shown = c.visible(t);
                                 line(ui)
                                     .inert(board.lesson().is_some())
+                                    .opacity(dim(board.lesson().is_some()))
                                     .gap(2.)
                                     .height(24.)
                                     .show(|ui| {
@@ -784,7 +782,10 @@ impl<'a> Board<'a> {
                         }
                         let add = ui
                             .row()
-                            .inert(board.lesson().is_some_and(|l| !l.allows(Control::AddTrace)));
+                            .inert(board.lesson().is_some_and(|l| !l.allows(Control::AddTrace)))
+                            .opacity(dim(board
+                                .lesson()
+                                .is_some_and(|l| !l.allows(Control::AddTrace))));
                         let add = if let Some(l) = board.lesson() {
                             add.reference(&l.anchors.add)
                         } else {
@@ -803,6 +804,7 @@ impl<'a> Board<'a> {
                         });
                         ui.icon_button(Icon::ELLIPSIS, format!("Chart actions for {}", c.name()))
                             .inert(board.lesson().is_some())
+                            .opacity(dim(board.lesson().is_some()))
                             .key(format!("menu-{}", id.0))
                             .on_click(on(move |b| b.open_menu(Menu::Chart(id))));
                         board.popup(ui, Menu::Chart(id));

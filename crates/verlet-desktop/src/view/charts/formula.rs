@@ -1,5 +1,6 @@
 use super::*;
 use rxui::{Cx, Task};
+use verlet_ui::style::PrimaryUnless as _;
 mod sampling;
 use crate::derived::Kind;
 use crate::{
@@ -415,7 +416,8 @@ impl Editor {
         .fill_width()
         .height(30.)
         .border(1.)
-        .border_color(C::DIVIDER)
+        .border_color(C::INPUT_BORDER)
+        .background(C::INPUT)
         .radius(5.)
         .cursor(rxui::Cursor::Text)
         .focusable(true)
@@ -571,9 +573,7 @@ impl Desk {
             .gap(10.)
             .show(|ui| {
                 line(ui).fill_width().show(|ui| {
-                    ui.icon(*super::super::style::FORMULA)
-                        .width(19.)
-                        .height(19.);
+                    ui.icon(*super::super::style::FORMULA).size(19.);
                     heading(ui, title).font_size(16.);
                     ui.spacer();
                     if e.editing {
@@ -717,7 +717,7 @@ impl Editor {
                 })
                 .width(86.)
                 .key("apply-formula")
-                .disabled(self.plan.is_none())
+                .primary_unless(self.plan.is_none())
                 .on_click(|app, cx| {
                     app.apply_formula(Action::Apply);
                     cx.notify();
@@ -751,7 +751,7 @@ impl Editor {
                         .show(|ui| {
                             ui.column().fill_width().gap(2.).show(|ui| {
                                 mono(ui, token).color(C::TEXT);
-                                small(ui, path.clone());
+                                small(ui, path.clone()).wrap();
                             });
                         });
                 }
@@ -863,11 +863,11 @@ impl Editor {
                         .max_height(60.)
                         .fill_width()
                         .show(|ui| {
-                            small(ui, error.clone()).color(C::DANGER);
+                            small(ui, error.clone()).wrap().color(C::DANGER);
                         });
                 }
                 if self.draft.expression.trim().is_empty() {
-                    small(ui, "Choose an input or enter an expression to preview it.");
+                    small(ui, "Choose an input or enter an expression to preview it.").wrap();
                 }
             });
     }

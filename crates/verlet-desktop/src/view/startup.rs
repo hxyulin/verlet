@@ -7,6 +7,7 @@ use crate::{
     updates::{Download, Package, Source},
 };
 use rxui::{Align, Ellipsis, Icon, theme as C};
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{heading, line, mono, quiet, row_button, small, toggle};
 
 fn section(ui: &mut Ui<'_, Desk>, title: &'static str) {
@@ -90,8 +91,7 @@ impl Desk {
                             ui.button("Open file…")
                                 .leading_icon(Icon::FOLDER_OPEN)
                                 .key("welcome-open")
-                                .primary()
-                                .disabled(busy)
+                                .primary_unless(busy)
                                 .on_click(|d, cx| {
                                     d.pick_file(cx);
                                     cx.notify();
@@ -304,7 +304,10 @@ impl Desk {
                     .into_iter()
                     .flatten()
                 {
-                    small(ui, message.clone()).color(C::DANGER).selectable();
+                    small(ui, message.clone())
+                        .wrap()
+                        .color(C::DANGER)
+                        .selectable();
                 }
             });
         });
@@ -340,7 +343,8 @@ impl Desk {
                     "Download and verify updates in the background. You choose when to install."
                 }
             },
-        );
+        )
+        .wrap();
         if let Some(version) = p.update() {
             setting(ui, format!("Verlet {version} is available"), |ui| {
                 match &self.download {
@@ -407,7 +411,10 @@ impl Desk {
             });
         }
         if let Download::Failed(error) = &self.download {
-            small(ui, error.clone()).color(C::DANGER).selectable();
+            small(ui, error.clone())
+                .wrap()
+                .color(C::DANGER)
+                .selectable();
         }
     }
 }

@@ -47,7 +47,7 @@ impl Desk {
                             .on_click(Desk::cancel_dialog);
                     });
                 if let Some(sid) = state.disconnect {
-                    small(ui, format!("Session {sid} will stop in all of these tabs."));
+                    small(ui, format!("Session {sid} will stop in all of these tabs.")).wrap();
                     for (i, t) in self
                         .tabs
                         .iter()
@@ -83,7 +83,8 @@ impl Desk {
                         } else {
                             "Opening…"
                         },
-                    );
+                    )
+                    .wrap();
                 } else if let Some(review) = &state.preview {
                     self.binding_review(ui, review);
                 } else if let Some(loaded) = &state.loaded {
@@ -171,7 +172,7 @@ impl Desk {
                 .as_ref()
                 .and_then(|l| l.destination())
         } else {
-            small(ui, "Connect a board or open a file first.");
+            small(ui, "Connect a board or open a file first.").wrap();
             return;
         };
         small(
@@ -265,7 +266,7 @@ impl Desk {
             } else {
                 C::TEXT_MUTED
             });
-            small(ui, "Turning this off stops their access at once.");
+            small(ui, "Turning this off stops their access at once.").wrap();
         }
         if let Some(id) = self.selected_view_id() {
             ui.button("Copy snapshot")
@@ -327,7 +328,7 @@ impl Desk {
                     }
                     let choices = review.alternatives(i, &filter);
                     if choices.is_empty() {
-                        small(ui, "No other field matches the type, unit and clock.");
+                        small(ui, "No other field matches the type, unit and clock.").wrap();
                     }
                     for c in choices.into_iter().take(64) {
                         quiet(ui, c.label.clone())
@@ -356,6 +357,7 @@ impl Desk {
                 ui,
                 "This recording has a different start time. Apply as a new run.",
             )
+            .wrap()
             .color(C::WARNING);
         }
         ui.scroll()

@@ -63,13 +63,14 @@ impl crate::Desk {
         if let Some(reason) = detail.refusal {
             let color = ink(&ui.theme(), Tone::Warn);
             small(ui, reason)
+                .wrap()
                 .key("session-map-reason")
                 .color(color)
                 .font_weight(500)
                 .selectable();
         }
         for text in detail.lines {
-            small(ui, text).selectable();
+            small(ui, text).wrap().selectable();
         }
     }
 }

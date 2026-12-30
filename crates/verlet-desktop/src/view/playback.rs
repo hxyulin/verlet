@@ -11,6 +11,7 @@ use rxui::{
     controls::{segmented, slider},
     theme as C,
 };
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{
     compact_button, dot, heading, ink, line, mono, panel, quiet, row_button, small, toggle,
 };
@@ -238,8 +239,7 @@ impl Playback {
                     compact_button(ui, if playing { "Pause" } else { "Play" })
                         .key("play")
                         .width(76.)
-                        .primary()
-                        .disabled(duration == 0)
+                        .primary_unless(duration == 0)
                         .on_click(|d, cx| {
                             d.playback().toggle(Instant::now());
                             cx.notify();

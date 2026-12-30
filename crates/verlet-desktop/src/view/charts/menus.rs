@@ -97,7 +97,7 @@ impl Board<'_> {
         let query = search.trim().to_lowercase();
         let to_id = to.map(|c| c.id);
         let guided = self.lesson().is_some();
-        ui.column().inert(guided).show(|ui| {
+        ui.column().inert(guided).opacity(dim(guided)).show(|ui| {
             input(
                 ui,
                 "chart-search",
@@ -129,7 +129,7 @@ impl Board<'_> {
                     .take(65)
                 {
                     if count == 64 {
-                        small(ui, "Refine the search to see more signals.");
+                        small(ui, "Refine the search to see more signals.").wrap();
                         break;
                     }
                     count += 1;
@@ -178,16 +178,21 @@ impl Board<'_> {
                                     .reference(&target_row)
                                     .fill_width()
                                     .inert(!allowed)
+                                    .opacity(dim(!allowed))
                                     .tooltip(self.detail(id))
                                     .key(format!("place-{id}"))
                                     .disabled(target.is_err())
                                     .on_click(super::edit(edit))
                                     .show(|ui| {
-                                        ui.column().fill_width().gap(2.).show(|ui| {
-                                            ui.label(self.label(id).to_owned()).font_size(13.);
-                                            small(ui, info);
+                                        line(ui).fill_width().show(|ui| {
+                                            ui.column().fill_width().gap(2.).show(|ui| {
+                                                ui.label(self.label(id).to_owned())
+                                                    .font_size(13.)
+                                                    .ellipsis(rxui::Ellipsis::End);
+                                                small(ui, info).ellipsis(rxui::Ellipsis::End);
+                                            });
+                                            small(ui, target.unwrap_or_else(|s| s));
                                         });
-                                        small(ui, target.unwrap_or_else(|s| s));
                                     });
                             }
                             if matches!(id, SignalId::Derived(_)) {
@@ -208,6 +213,7 @@ impl Board<'_> {
         quiet(ui, "Formula…")
             .leading_icon(*super::super::style::FORMULA)
             .inert(guided)
+            .opacity(dim(guided))
             .key("new-formula")
             .fill_width()
             .on_click(move |app, cx| {
@@ -217,11 +223,14 @@ impl Board<'_> {
         if to.is_some() {
             quiet(ui, "Add to a new chart instead")
                 .inert(guided)
+                .opacity(dim(guided))
                 .fill_width()
                 .on_click(on(|b| b.menu = Some(Menu::Add(None))));
         }
         if matches!(self, Self::Live(_)) && !guided {
-            small(ui, "Use Watch in the browser to add another signal.").padding(4.);
+            small(ui, "Use Watch in the browser to add another signal.")
+                .wrap()
+                .padding(4.);
         }
     }
     fn rename(&self, ui: &mut Ui<'_, Desk>, c: &Chart) {

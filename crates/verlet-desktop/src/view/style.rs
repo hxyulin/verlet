@@ -139,15 +139,17 @@ fn native_dialog_dims_the_window_and_shows_its_edge() {
         });
         crate::tests::frame(&mut ui, &format!("{name}-dialog"), size);
         let dimmed = ui.picture(1.).pixels;
-        let sum = |p: &[u8]| {
+        // Pictures hold sRGB values. The backdrop scales linear light.
+        let light = |p: &[u8]| {
             p[..size[0] as usize * 40 * 4]
+                .as_chunks::<4>()
+                .0
                 .iter()
-                .map(|&v| u64::from(v))
-                .sum::<u64>()
+                .flat_map(|p| &p[..3])
+                .map(|&v| (f64::from(v) / 255.).powf(2.2))
+                .sum::<f64>()
         };
-        // Alpha adds 255 to every pixel in both sums.
-        let alpha = u64::from(size[0]) * 40 * 255;
-        let (clear, dimmed) = (sum(&clear) - alpha, sum(&dimmed) - alpha);
-        assert!(dimmed * 100 <= clear * 55, "{name}: {dimmed} of {clear}");
+        let (clear, dimmed) = (light(&clear), light(&dimmed));
+        assert!(dimmed <= clear * 0.55, "{name}: {dimmed} of {clear}");
     }
 }

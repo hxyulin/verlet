@@ -2,6 +2,7 @@
 use super::{Desk, Ui};
 use crate::actions::Control;
 use rxui::{Icon, theme as C};
+use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{count, heading, line, small};
 
 impl Desk {
@@ -35,10 +36,9 @@ impl Desk {
                         let start = ui
                             .button("Start")
                             .height(25.)
-                            .primary()
                             .key("task-start")
                             .accessibility_label("Start the task trace")
-                            .disabled(control.blocked().is_some())
+                            .primary_unless(control.blocked().is_some())
                             .on_click(|d, cx| {
                                 d.start_tasks();
                                 cx.notify();
@@ -48,7 +48,10 @@ impl Desk {
                         }
                     }
                     let status = match (&trace.error, control.blocked()) {
-                        (Some(error), _) => small(ui, error.clone()).color(C::DANGER).selectable(),
+                        (Some(error), _) => small(ui, error.clone())
+                            .wrap()
+                            .color(C::DANGER)
+                            .selectable(),
                         (None, blocked) if running || trace.records > 0 => {
                             let state = if running { "Capturing" } else { "Stopped" };
                             let mut text =
@@ -66,13 +69,15 @@ impl Desk {
                                 None => small(ui, text),
                             }
                         }
-                        (None, Some(reason)) => {
-                            small(ui, reason.to_owned()).color(C::WARNING).selectable()
-                        }
+                        (None, Some(reason)) => small(ui, reason.to_owned())
+                            .wrap()
+                            .color(C::WARNING)
+                            .selectable(),
                         (None, None) => small(
                             ui,
                             "Start reads this session's scheduler events. Watches keep running.",
-                        ),
+                        )
+                        .wrap(),
                     };
                     status
                         .key("task-status")

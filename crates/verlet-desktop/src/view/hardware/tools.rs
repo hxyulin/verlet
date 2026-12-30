@@ -204,7 +204,7 @@ impl Desk {
                             );
                         });
                         if !mock {
-                            small(ui, "Keep the probe and board connected.");
+                            small(ui, "Keep the probe and board connected.").wrap();
                         }
                     }
                     Phase::Finished(result) => {
@@ -254,12 +254,12 @@ pub(in crate::view) fn report_text(ui: &mut FormUi<'_>, text: &str) {
     let links = shell::shows_source();
     for (i, text) in text.lines().enumerate() {
         let Some((before, path, number)) = source_line(text).filter(|_| links) else {
-            mono(ui, text.to_owned()).selectable();
+            mono(ui, text.to_owned()).wrap().selectable();
             continue;
         };
         let shown = path.to_owned();
         line(ui).show(|ui| {
-            mono(ui, before.to_owned()).selectable();
+            mono(ui, before.to_owned()).wrap().selectable();
             quiet(ui, format!("{path}:{number}"))
                 .key(format!("source-{i}"))
                 .height(17.)
@@ -318,22 +318,24 @@ fn flash_review(
         if flash.changed {
             heading(ui, "The flash plan changed. Review it before continuing.");
         }
-        small(ui, warning).color(C::WARNING);
+        small(ui, warning).wrap().color(C::WARNING);
         if flash.bytes < flash.erased {
             small(
                 ui,
                 "The board will reset. Any settings in the erased sectors will be lost.",
             )
+            .wrap()
             .color(C::TEXT);
         }
         if let Some(p) = &flash.problem {
-            small(ui, p.clone()).color(C::DANGER);
+            small(ui, p.clone()).wrap().color(C::DANGER);
         }
         if flash.ends_session {
             small(
                 ui,
                 "This ends the session for all clients and revokes write access.",
             )
+            .wrap()
             .color(C::WARNING);
         }
     });

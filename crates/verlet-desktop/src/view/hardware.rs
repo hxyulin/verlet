@@ -38,11 +38,7 @@ const SPEEDS: [u32; 6] = [0, 10000, 4000, 2000, 1000, 400];
 pub(super) fn dialog_panel<'a, 'u>(
     ui: &'a mut FormUi<'u>,
 ) -> rxui::Element<'a, FormUi<'u>, rxui::kinds::Line> {
-    ui.column()
-        .raised()
-        .shadow(rxui::Shadow::new(C::INPUT_BORDER).spread(1.))
-        .radius(12.)
-        .padding(22.)
+    ui.column().raised().radius(12.).padding(22.)
 }
 
 fn field(ui: &mut FormUi<'_>, name: &str, control: impl FnOnce(&mut FormUi<'_>)) {
@@ -278,6 +274,7 @@ impl Setup {
                     .fill_width();
             } else if self.scanned {
                 small(ui, "No probe found. Plug one in, then Refresh.")
+                    .wrap()
                     .color(C::WARNING)
                     .fill_width();
             } else {
@@ -430,7 +427,7 @@ impl Setup {
             && self.restore.is_none()
         {
             field(ui, "RTT", |ui| {
-                small(ui, reason.clone()).color(C::WARNING);
+                small(ui, reason.clone()).wrap().color(C::WARNING);
             });
         }
         if let Ok(symbol) = detected
@@ -471,7 +468,7 @@ impl Setup {
         }
         for warning in self.warnings() {
             field(ui, "", |ui| {
-                small(ui, warning).color(C::WARNING);
+                small(ui, warning).wrap().color(C::WARNING);
             });
         }
     }
@@ -507,12 +504,15 @@ impl Setup {
         });
         if let Some(image) = &self.image {
             if let Some(problem) = image.variant_problems().first() {
-                small(ui, problem.clone()).color(C::WARNING).selectable();
+                small(ui, problem.clone())
+                    .wrap()
+                    .color(C::WARNING)
+                    .selectable();
             }
             match image.firmware() {
                 Ok(caps) if !caps.is_empty() || image.has_can() => self.catalog(ui, caps),
                 Err(e) => {
-                    small(ui, e).color(C::DANGER).selectable();
+                    small(ui, e).wrap().color(C::DANGER).selectable();
                 }
                 _ => {
                     small(
@@ -523,6 +523,7 @@ impl Setup {
                             NO_SYMBOLS
                         },
                     )
+                    .wrap()
                     .key("elf-discovery");
                 }
             }
@@ -562,6 +563,7 @@ impl Setup {
             [] => {}
             [(id, reason)] => {
                 small(ui, format!("{id} unavailable · {reason}"))
+                    .wrap()
                     .color(C::DANGER)
                     .selectable();
             }
@@ -602,7 +604,7 @@ impl Setup {
                         .gap(3.)
                         .show(|ui| {
                             for (id, reason) in &unavailable {
-                                small(ui, format!("{id} · {reason}")).selectable();
+                                small(ui, format!("{id} · {reason}")).wrap().selectable();
                             }
                         });
                 }
@@ -699,10 +701,11 @@ impl Setup {
         small(
             ui,
             "Reading the console advances the RTT cursor in target RAM.",
-        );
+        )
+        .wrap();
         if self.mode == AttachMode::Debug {
             let warning = "Debug mode can halt the CPU during reconnect.";
-            small(ui, warning).color(C::WARNING);
+            small(ui, warning).wrap().color(C::WARNING);
         }
         match self.rtt_symbol() {
             Ok(Some(address)) => {
@@ -714,7 +717,7 @@ impl Setup {
             Ok(None) => {
                 let hint =
                     "No _SEGGER_RTT symbol found. Connect with the ELF for the running firmware.";
-                small(ui, hint);
+                small(ui, hint).wrap();
                 quiet(ui, "Advanced · Manual address")
                     .key("rtt-advanced")
                     .leading_icon(disclosure(self.advanced))
@@ -725,7 +728,7 @@ impl Setup {
                 }
             }
             Err(e) => {
-                small(ui, e).color(C::DANGER);
+                small(ui, e).wrap().color(C::DANGER);
             }
         }
         ui.part(|d, ui| {
@@ -735,7 +738,7 @@ impl Setup {
                 && !s.rtt_address.trim().is_empty()
                 && let Err(e) = s.console_address()
             {
-                small(ui, e).color(C::DANGER);
+                small(ui, e).wrap().color(C::DANGER);
             }
             s.error_label(ui);
             line(ui).fill_width().show(|ui| {

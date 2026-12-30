@@ -89,7 +89,10 @@ pub(crate) fn finish(ui: &mut TestUi<Desk, impl rxui::render::text::TextEngine>)
 pub(crate) fn rendered(desk: Desk, size: [f32; 2]) -> TestUi<Desk, rxui::render::engine::Engine> {
     let mut engine = rxui::render::engine::Engine::new();
     engine.load_system_fonts();
-    TestUi::with_engine(&rxui::Entity::new(desk), size, engine)
+    let mut ui = TestUi::with_engine(&rxui::Entity::new(desk), size, engine);
+    // A theme of a window brings only its colors. The sizes and shadows come from here.
+    ui.update(|_, cx| cx.set_themes(crate::view::themes()));
+    ui
 }
 #[path = "../../../tools/rxui_picture.rs"]
 pub(crate) mod picture;
@@ -1492,6 +1495,7 @@ fn native_open_and_compare_recorded_trials_offline() {
         assert!((c.change(Metric::Overshoot).unwrap() + 14.8465).abs() < 0.001);
     });
     ui.click(rxui::Find::key("experiment-details"));
+    ui.scroll(rxui::Find::key("experiment"), [0., 2000.]);
     assert!(ui.has(rxui::Find::key("experiment-evidence")));
 }
 

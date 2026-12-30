@@ -45,6 +45,7 @@ impl Desk {
                                 if page != Page::Model || cfg!(feature = "experimental-model") {
                                     toggle(ui, name, book.page == page)
                                         .inert(guided)
+                                        .opacity(dim(guided))
                                         .key(format!("page-{}", name.to_lowercase()))
                                         .on_click(move |app, cx| {
                                             app.turn_page(page);
@@ -60,8 +61,7 @@ impl Desk {
                                 if icons {
                                     let text = format!("{clock} clock");
                                     ui.icon(*style::CLOCK)
-                                        .width(13.)
-                                        .height(13.)
+                                        .size(13.)
                                         .accessibility_label(text.clone())
                                         .tooltip(text);
                                 } else {
@@ -70,10 +70,17 @@ impl Desk {
                             }
                             if let Board::Live(w) = board {
                                 let spans = [1000000, 2000000, 5000000, 10000000];
+                                let name = |us: u64| {
+                                    if us >= 1_000_000 {
+                                        format!("{} s", chart::tick(us as f64 / 1e6))
+                                    } else {
+                                        format!("{} ms", us / 1000)
+                                    }
+                                };
                                 let mut range = select(Value::new(w.span))
-                                    .options(spans.map(|span| (span, span_label(span))));
+                                    .options(spans.map(|span| (span, name(span))));
                                 if !spans.contains(&w.span) {
-                                    range = range.option(w.span, span_label(w.span));
+                                    range = range.option(w.span, name(w.span));
                                 }
                                 let range = range.on_propose(ui, |app: &mut Desk, span, cx| {
                                     let w = &mut app.active().work;
@@ -86,13 +93,17 @@ impl Desk {
                                     .width(76.)
                                     .key("time-window")
                                     .accessibility_label("Time window")
-                                    .inert(guided);
+                                    .inert(guided)
+                                    .opacity(dim(guided));
                                 let (name, icon) = if w.frozen {
                                     ("Live", Icon::PLAY)
                                 } else {
                                     ("Freeze", Icon::PAUSE)
                                 };
-                                let row = ui.row().inert(!w.allows(Control::Freeze));
+                                let row = ui
+                                    .row()
+                                    .inert(!w.allows(Control::Freeze))
+                                    .opacity(dim(!w.allows(Control::Freeze)));
                                 let row = if let Some(l) = board.lesson() {
                                     row.reference(&l.anchors.freeze)
                                 } else {
@@ -110,10 +121,27 @@ impl Desk {
                                             .set(app.guide_progress.get().wrapping_add(1));
                                         cx.notify();
                                     });
+                                    let button = if w.frozen { button.primary() } else { button };
                                     if let Some(l) = board.lesson() {
                                         button.reference(&l.freeze);
                                     }
                                 });
+                            }
+                            if let Board::Live(w) = board
+                                && book.page == Page::States
+                                && !board.state_signals().0.is_empty()
+                            {
+                                let adding = w.charts.states.adding;
+                                quiet(
+                                    ui,
+                                    if adding {
+                                        "Back to timeline"
+                                    } else {
+                                        "+ State"
+                                    },
+                                )
+                                .key("add-state")
+                                .on_click(on(|b| b.states.adding = !b.states.adding));
                             }
                             if book.page == Page::Charts {
                                 let measuring = book.selection.is_some();
@@ -127,6 +155,7 @@ impl Desk {
                                 };
                                 button
                                     .inert(guided)
+                                    .opacity(dim(guided))
                                     .key("measure")
                                     .disabled(!measuring && book.list().is_empty())
                                     .on_click(move |app, cx| {
@@ -139,6 +168,7 @@ impl Desk {
                                     });
                                 ui.icon_button(Icon::ROTATE_CCW, "Undo chart edit")
                                     .inert(guided)
+                                    .opacity(dim(guided))
                                     .key("undo-chart")
                                     .disabled(!book.can_undo())
                                     .on_click(|app, cx| {
@@ -153,7 +183,8 @@ impl Desk {
                                         quiet(ui, "+ Chart")
                                             .padding_x(5.)
                                             .key("add-chart")
-                                            .inert(guided),
+                                            .inert(guided)
+                                            .opacity(dim(guided)),
                                     )
                                     .on_click(on(|b| b.open_menu(Menu::Add(None))));
                                 board.popup(ui, Menu::Add(None));
@@ -205,6 +236,7 @@ impl Desk {
                 }
                 if let Some(error) = book.error.as_ref().or(book.calculation_error().as_ref()) {
                     small(ui, error.clone())
+                        .wrap()
                         .key("chart-error")
                         .padding_x(16.)
                         .color(C::DANGER);
@@ -214,6 +246,7 @@ impl Desk {
             .fill_width();
         } else if let Some(error) = &book.error {
             small(ui, error.clone())
+                .wrap()
                 .key("chart-error")
                 .padding_x(16.)
                 .color(C::DANGER);
@@ -293,14 +326,14 @@ impl Desk {
                                     )
                                 };
                                 heading(ui, title);
-                                small(ui, hint);
+                                small(ui, hint).wrap();
                                 quiet(ui, action).key("charts-symbols").on_click(|app, cx| {
                                     app.browse_symbols();
                                     cx.notify();
                                 });
                             } else {
                                 heading(ui, "No charts");
-                                small(ui, "Drag a signal here or choose + Chart.");
+                                small(ui, "Drag a signal here or choose + Chart.").wrap();
                             }
                         });
                 });

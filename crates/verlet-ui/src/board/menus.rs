@@ -134,7 +134,7 @@ impl Board {
                 if count == 0 {
                     small(ui, "No matching signals").padding(8.);
                 } else if matches.next().is_some() {
-                    small(ui, "Refine the search to see more signals.");
+                    small(ui, "Refine the search to see more signals.").wrap();
                 }
             });
             if to.is_some() {

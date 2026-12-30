@@ -192,23 +192,11 @@ impl Desk {
         let (signals, total) = b.state_signals();
         let states = &b.charts().states;
         states.keep(&signals);
-        if let Board::Live(w) = b {
-            if !signals.is_empty() {
-                quiet(
-                    ui,
-                    if states.adding {
-                        "Back to timeline"
-                    } else {
-                        "+ State"
-                    },
-                )
-                .key("add-state")
-                .on_click(on(|b| b.states.adding = !b.states.adding));
-            }
-            if states.adding || signals.is_empty() {
-                Board::state_picker(w, ui);
-                return;
-            }
+        if let Board::Live(w) = b
+            && (states.adding || signals.is_empty())
+        {
+            Board::state_picker(w, ui);
+            return;
         }
         let Some(&first) = signals.first() else {
             if matches!(b,Board::Replay(p,_) if !p.search.is_empty()) {
@@ -303,7 +291,8 @@ impl Desk {
                                 "{} of {total} states. Search to narrow the list.",
                                 signals.len()
                             ),
-                        );
+                        )
+                        .wrap();
                     }
                 });
             });
@@ -334,11 +323,13 @@ impl Board<'_> {
                     small(
                         ui,
                         "Each row shows when a value changed and how long it stayed there.",
-                    );
+                    )
+                    .wrap();
                     small(
                         ui,
                         "Choose a boolean or a unitless integer, such as a mode or fault code.",
-                    );
+                    )
+                    .wrap();
                     if more || states.offset > 0 || !states.query.is_empty() {
                         input(
                             ui,
@@ -360,7 +351,8 @@ impl Board<'_> {
                             } else {
                                 "No matching states."
                             },
-                        );
+                        )
+                        .wrap();
                     }
                     for (i, at) in matches.into_iter().take(PAGE).enumerate() {
                         let Some(name) = w.tree_index().path(&at) else {
@@ -509,6 +501,8 @@ impl Board<'_> {
         let cell = mono(ui, text)
             .key(format!("state-value-{raw}"))
             .width(90.)
+            .text_align(rxui::Align::End)
+            .ellipsis(rxui::Ellipsis::End)
             .color(color);
         if !detail.is_empty() {
             cell.tooltip(detail);
@@ -549,7 +543,8 @@ impl Board<'_> {
         let moving = pointer.clone();
         let leaving = pointer.clone();
         ui.canvas_layers()
-            .fill()
+            .fill_width()
+            .height(ROW)
             .focusable(true)
             .key(format!("state-ribbon-{raw}"))
             .accessibility_label(format!("{} over time", self.label(SignalId::Raw(raw))))
@@ -706,6 +701,7 @@ impl Board<'_> {
             .show(|ui| {
                 line(ui).fill_width().padding_x(12.).show(|ui| {
                     heading(ui, self.label(SignalId::Raw(raw)).to_owned()).max_width(150.);
+                    small(ui, format!("{} Hz requested", self.state_rate(raw)));
                     if let Some(c) = timeline.cadence {
                         small(ui, format!("Interval {}", duration(c.median)))
                             .key("state-interval")

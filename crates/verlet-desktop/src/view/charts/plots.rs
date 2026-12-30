@@ -546,17 +546,39 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         };
-        wait(&ui);
+        // One wake can bring samples of a single row, which draws a single chart.
+        let every_row = |ui: &mut TestUi<Desk>, step: &dyn Fn(&mut TestUi<Desk>) -> u32| {
+            let latest = |ui: &TestUi<Desk>| -> Vec<_> {
+                ui.read(|d| {
+                    let rows = d.tabs[0].work.rows.iter();
+                    rows.map(|r| r.live.latest()).collect()
+                })
+            };
+            let (before, start) = (latest(ui), Instant::now());
+            wait(ui);
+            let mut canvases = step(ui);
+            while latest(ui).iter().zip(&before).any(|(now, old)| now <= old) {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "reader timeout"
+                );
+                wait(ui);
+                canvases += step(ui);
+            }
+            canvases
+        };
         let stacks = STACK_RUNS.get();
-        let live = sample(&mut ui);
+        let live = every_row(&mut ui, &|ui| sample(ui).canvases);
         assert_eq!(STACK_RUNS.get(), stacks);
-        assert!(live.canvases >= 2);
-        wait(&ui);
-        ui.view().update(Desk::woken);
-        let worker = frames(&mut ui);
-        ui.settle();
+        assert!(live >= 2);
+        let worker = every_row(&mut ui, &|ui| {
+            ui.view().update(Desk::woken);
+            let counts = frames(ui);
+            ui.settle();
+            counts.canvases
+        });
         assert_eq!(STACK_RUNS.get(), stacks);
-        assert!(worker.canvases >= 2);
+        assert!(worker >= 2);
         ui.window().pointer_moved([x, y]);
         ui.settle();
         ui.window().pointer_moved([x + 12., y]);

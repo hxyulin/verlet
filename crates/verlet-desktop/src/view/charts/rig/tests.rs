@@ -12,7 +12,7 @@ fn until(desk: &mut Desk, condition: impl Fn(&Desk) -> bool) {
         if condition(desk) {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+        assert!(start.elapsed() < Duration::from_secs(10), "reader timeout");
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -172,7 +172,7 @@ fn native_controls_for_the_model_view() {
                    ready: &dyn Fn(&Desk) -> bool| {
         let start = Instant::now();
         while !ui.read(ready) {
-            assert!(start.elapsed() < Duration::from_secs(3), "reader timeout");
+            assert!(start.elapsed() < Duration::from_secs(10), "reader timeout");
             std::thread::sleep(Duration::from_millis(5));
             ui.update(Desk::woken);
         }

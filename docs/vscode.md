@@ -22,7 +22,7 @@ node --test editors/vscode/test/host.test.js
 sh editors/vscode/test/run.sh
 ```
 
-The second command opens a separate VS Code window and needs WebGPU. Both
+The last command opens a separate VS Code window and needs WebGPU. All
 passed on Apple silicon with VS Code 1.151.1. Windows, Linux, Remote SSH and
 vscode.dev are untested.
 

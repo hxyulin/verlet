@@ -18,6 +18,7 @@ one on `PATH`. Test the helper connection and the editor with:
 
 ```sh
 VERLET=target/debug/verlet node --test editors/vscode/test/helper.test.js
+node --test editors/vscode/test/host.test.js
 sh editors/vscode/test/run.sh
 ```
 

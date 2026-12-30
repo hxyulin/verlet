@@ -18,6 +18,17 @@ const SETTINGS = "/.verlet/";
 /** @param {string} path */
 const folder = path => path.slice(0, path.lastIndexOf("/"));
 
+// The page names files as URIs do, so a Windows drive follows a slash. Programs
+// of that machine need the drive first.
+const DRIVE = /^\/(?=[a-z]:(\/|$))/i;
+/** @param {string} path */
+const native = path => path.replace(DRIVE, "");
+/** @param {string} path */
+const paged = path => {
+  const plain = path.replace(/^\\\\\?\\/, "");
+  return /^[a-z]:[\\/]/i.test(plain) ? `/${plain.replaceAll("\\", "/")}` : path;
+};
+
 /**
  * The page may load only the assets of the extension. All else it asks for.
  * @param {vscode.Webview} webview
@@ -44,6 +55,21 @@ function html(webview, root) {
 </html>`;
 }
 
+/**
+ * Change how a build job or its answer names files.
+ * @param {string} text
+ * @param {(path: string) => string} change
+ */
+function translate(text, change) {
+  const { discover, build, project, built, ...rest } = JSON.parse(text);
+  for (const recipe of [discover, build, project?.[0]]) {
+    if (recipe) recipe.dir = change(recipe.dir);
+    if (recipe?.output) recipe.output = change(recipe.output);
+  }
+  if (built) built.path = change(built.path);
+  return JSON.stringify({ discover, build, project, built, ...rest });
+}
+
 /** What one page may do. Paths are those of `base`, the same machine as the helper's. */
 class Host {
   /**
@@ -51,17 +77,16 @@ class Host {
    * @param {vscode.Uri} base Its scheme and authority serve every path.
    * @param {vscode.Memento} settings
    * @param {Helper | undefined} helper
+   * @param {Set<string>} chosen Files that the user chose to save.
    */
-  constructor(webview, base, settings, helper) {
+  constructor(webview, base, settings, helper, chosen) {
     this.webview = webview;
     this.base = base;
     this.settings = settings;
     this.helper = helper;
     /** Folders of the opened documents. Their files name each other. */
     this.folders = new Set();
-    /** Files that the user chose to save.
-     * @type {Set<string>} */
-    this.chosen = new Set();
+    this.chosen = chosen;
     /** What each file was when the page last read or wrote it.
      * @type {Map<string, string>} */
     this.known = new Map();
@@ -75,6 +100,17 @@ class Host {
   /** @param {string} path */
   uri(path) {
     return this.base.with({ path, query: "", fragment: "" });
+  }
+
+  /**
+   * Only the path reaches the page, so the rest must be that of `base`.
+   * @param {vscode.Uri} uri
+   */
+  path(uri) {
+    if (uri.scheme !== this.base.scheme || uri.authority !== this.base.authority) {
+      throw Error("Choose a file on the machine and drive share of this workspace.");
+    }
+    return uri.path;
   }
 
   /** @param {vscode.Uri} uri */
@@ -103,8 +139,9 @@ class Host {
    * @param {vscode.Uri} uri
    */
   async open(uri) {
-    this.folders.add(folder(uri.path));
-    return { path: uri.path, bytes: await this.load(uri.path) };
+    const path = this.path(uri);
+    this.folders.add(folder(path));
+    return { path, bytes: await this.load(path) };
   }
 
   /**
@@ -128,10 +165,11 @@ class Host {
     const defaultUri = start && vscode.Uri.joinPath(start, name);
     const uri = await vscode.window.showSaveDialog({ title, filters, defaultUri });
     if (!uri) return null;
-    this.chosen.add(uri.path);
+    const path = this.path(uri);
+    this.chosen.add(path);
     // The dialog asked before it replaces a file, so this one may go.
-    this.known.set(uri.path, (await this.stamp(uri)).text);
-    return uri.path;
+    this.known.set(path, (await this.stamp(uri)).text);
+    return path;
   }
 
   /** @param {string} title */
@@ -139,7 +177,7 @@ class Host {
     const [uri] = await vscode.window.showOpenDialog({
       title, canSelectFiles: false, canSelectFolders: true, defaultUri: this.start(),
     }) ?? [];
-    return uri?.path ?? null;
+    return uri ? this.path(uri) : null;
   }
 
   start() {
@@ -195,11 +233,11 @@ class Host {
   /** @param {string} job */
   async runBuild(job) {
     if (this.stop) throw Error("Another build is running.");
-    const build = this.allowed()?.build(job);
+    const build = this.allowed()?.build(translate(job, native));
     if (!build) throw Error("Nothing here can build firmware.");
     this.stop = build.stop;
     try {
-      const answer = await build.done;
+      const answer = translate(await build.done, paged);
       const path = JSON.parse(answer).built?.path;
       if (path) this.chosen.add(path);
       return answer;
@@ -220,6 +258,7 @@ class Host {
    * @param {number} line From 1.
    */
   async showSource(path, line) {
+    path = paged(path);
     let uri = path.startsWith("/") ? this.uri(path) : undefined;
     if (!uri || (await this.stamp(uri)).text === "none") {
       const parts = path.split("/").filter(part => part && part !== ".");
@@ -322,17 +361,21 @@ function start(context, connect) {
   const opened = new vscode.EventEmitter();
   /** @type {{ panel: vscode.WebviewPanel, host: Host } | undefined} */
   let live;
+  /** A recording goes on without its workbench, and the next one may open it.
+   * @type {Set<string>} */
+  const chosen = new Set();
 
   /**
    * @param {vscode.WebviewPanel} panel
    * @param {vscode.Memento} settings
    * @param {vscode.Uri | undefined} uri
    * @param {boolean} resume
+   * @param {Set<string>} [chosen]
    */
-  function show(panel, settings, uri, resume) {
+  function show(panel, settings, uri, resume, chosen = new Set()) {
     const { webview } = panel;
     const base = uri ?? vscode.workspace.workspaceFolders?.[0]?.uri ?? root.with({ path: "/" });
-    const host = new Host(webview, base, settings, helper);
+    const host = new Host(webview, base, settings, helper, chosen);
     // Set the folders before the page. A later change reloads it.
     webview.options = {
       enableScripts: true,
@@ -373,7 +416,7 @@ function start(context, connect) {
     });
     // Its layout belongs to the project in this window. A session can only be
     // left from an earlier tab if the helper still runs.
-    live = { panel, host: show(panel, context.workspaceState, uri, helper?.running ?? false) };
+    live = { panel, host: show(panel, context.workspaceState, uri, helper?.running ?? false, chosen) };
     panel.onDidDispose(() => live = undefined);
   }
 

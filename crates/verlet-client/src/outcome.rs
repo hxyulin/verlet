@@ -113,7 +113,10 @@ impl TryFrom<pb::RecordingJob> for RecordingJob {
         use pb::recording_job::State;
         Ok(Self {
             id: job.job.parse().map_err(|_| Error::malformed())?,
+            #[cfg(not(target_family = "wasm"))]
             file: job.file,
+            #[cfg(target_family = "wasm")]
+            file: crate::client::recording::on_page(job.file),
             observer: match job.observer.as_str() {
                 "" => None,
                 id => Some(id.parse().map_err(|_| Error::malformed())?),

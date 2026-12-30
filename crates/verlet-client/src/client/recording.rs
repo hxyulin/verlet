@@ -15,9 +15,34 @@ fn recording_path(file: &Path) -> Result<String, Error> {
     // A browser has no working directory. Its paths name the service's host.
     #[cfg(not(target_family = "wasm"))]
     let file = &std::path::absolute(file).map_err(|e| Error::new("io_error", e.to_string()))?;
-    file.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| Error::invalid("recording path must be UTF-8"))
+    let file = file
+        .to_str()
+        .ok_or_else(|| Error::invalid("recording path must be UTF-8"))?;
+    #[cfg(target_family = "wasm")]
+    let file = on_host(file);
+    Ok(file.to_owned())
+}
+
+/// Whether a Windows drive starts this path, as in `C:/` or `C:\\`.
+#[cfg(any(target_family = "wasm", test))]
+fn drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+}
+
+/// A page names files as URIs do, so a Windows drive follows a slash there.
+#[cfg(any(target_family = "wasm", test))]
+fn on_host(path: &str) -> &str {
+    path.strip_prefix('/').filter(|p| drive(p)).unwrap_or(path)
+}
+
+/// The reverse of [`on_host`].
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) fn on_page(path: String) -> String {
+    if drive(&path) {
+        format!("/{}", path.replace('\\', "/"))
+    } else {
+        path
+    }
 }
 
 impl Session {
@@ -262,5 +287,33 @@ impl Session {
             return Err(Error::malformed());
         };
         list.jobs.into_iter().map(RecordingJob::try_from).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_names_windows_files_as_uris_do() {
+        for (page, host, back) in [
+            (
+                "/C:/captures/run.mcap",
+                "C:/captures/run.mcap",
+                "C:\\captures\\run.mcap",
+            ),
+            (
+                "/home/me/run.mcap",
+                "/home/me/run.mcap",
+                "/home/me/run.mcap",
+            ),
+            (
+                "/C:notes/run.mcap",
+                "/C:notes/run.mcap",
+                "/C:notes/run.mcap",
+            ),
+        ] {
+            assert_eq!(super::on_host(page), host);
+            assert_eq!(super::on_page(host.into()), page);
+            assert_eq!(super::on_page(back.into()), page);
+        }
     }
 }

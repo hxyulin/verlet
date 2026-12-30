@@ -30,7 +30,7 @@ use verlet_core::wait;
 #[cfg(feature = "board")]
 pub(crate) mod board;
 pub(crate) mod operations;
-mod recording;
+pub(crate) mod recording;
 
 /// Requests one connection may have in progress. The client holds further calls
 /// back until a reply arrives.

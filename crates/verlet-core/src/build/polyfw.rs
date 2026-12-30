@@ -103,8 +103,8 @@ impl Polyfw {
                 )
             })?
             .path;
-        // Paths of a browser build have no prefix, so none counts as absolute there.
-        let absolute = path.is_absolute() || (cfg!(target_family = "wasm") && path.has_root());
+        // A browser cannot judge the paths of another machine. The build checks again.
+        let absolute = path.is_absolute() || cfg!(target_family = "wasm");
         if !absolute || firmware.starts_with('-') || profile.starts_with('-') {
             return Err("Invalid firmware, profile or output path from plfw info".into());
         }

@@ -73,11 +73,15 @@ fn reject_rebuilt_image_before_review() {
     std::fs::copy(&source, &path).unwrap();
     let image = Image::indexed(path.clone()).unwrap();
     assert_eq!(
-        image.reviewed_bytes().unwrap(),
+        verlet_client::wait(image.reviewed_bytes()).unwrap(),
         std::fs::read(source).unwrap()
     );
     std::fs::write(&path, b"new build").unwrap();
-    assert!(image.reviewed_bytes().unwrap_err().contains("ELF changed"));
+    assert!(
+        verlet_client::wait(image.reviewed_bytes())
+            .unwrap_err()
+            .contains("ELF changed")
+    );
 }
 
 #[test]

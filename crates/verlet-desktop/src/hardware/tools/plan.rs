@@ -33,9 +33,9 @@ impl Firmware {
         }
     }
 
-    fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
+    async fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
-            Self::File(image) => image.reviewed_bytes(),
+            Self::File(image) => image.reviewed_bytes().await,
             #[cfg(all(feature = "native", any(feature = "mock", test)))]
             Self::Example => Ok(MockBoard::ELF.to_vec()),
         }
@@ -147,7 +147,9 @@ impl Setup {
 
 impl Image {
     // The path can point to a new build by the time the user requests a review.
-    pub(super) fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
+    pub(super) async fn reviewed_bytes(&self) -> Result<Vec<u8>, String> {
+        #[cfg(target_family = "wasm")]
+        crate::shell::fetch(self.path.clone()).await;
         let bytes = crate::disk::open(&self.path)
             .map_err(verlet_core::elf::Error::Io)
             .and_then(verlet_core::elf::read_image_from)
@@ -191,7 +193,7 @@ impl Request {
                 })
             }
             Operation::Firmware { image, verify } => {
-                let bytes = image.reviewed_bytes()?;
+                let bytes = image.reviewed_bytes().await?;
                 let plan = endpoint.plan(&bytes).await?;
                 write!(
                     summary,
@@ -267,7 +269,7 @@ impl Request {
             Operation::Memory { address, length } => {
                 Ok(memory_plan(endpoint, summary, address, length))
             }
-            Operation::Inspect(image) => inspection_plan(endpoint, summary, image),
+            Operation::Inspect(image) => inspection_plan(endpoint, summary, image).await,
         }
     }
 }

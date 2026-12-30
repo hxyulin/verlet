@@ -376,7 +376,7 @@ impl Desk {
                 // Recheck on the worker before opening the endpoint. The plan still
                 // executes only its own immutable bytes.
                 if let Some(image) = image
-                    && let Err(e) = image.reviewed_bytes()
+                    && let Err(e) = image.reviewed_bytes().await
                 {
                     return (Err(e), false, None);
                 }

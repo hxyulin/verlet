@@ -335,6 +335,10 @@ impl Desk {
         self.opening = Some(crate::job::request(
             cx,
             async move {
+                #[cfg(target_family = "wasm")]
+                if let Some(image) = &reconnect.board.image {
+                    crate::shell::fetch(image.path.clone()).await;
+                }
                 let read = reconnect.reread();
                 if saved && (read.is_err() || reconnect.flashed.is_some()) {
                     return Ok(None);

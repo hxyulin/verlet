@@ -84,7 +84,7 @@ pub(super) fn fault_plan(endpoint: Link, summary: String) -> Plan {
     }
 }
 
-pub(super) fn inspection_plan(
+pub(super) async fn inspection_plan(
     endpoint: Link,
     mut summary: String,
     image: Option<Firmware>,
@@ -98,7 +98,10 @@ pub(super) fn inspection_plan(
         )
         .unwrap();
         (
-            Some(DebugImage::from_bytes(&image.reviewed_bytes()?).map_err(|e| e.to_string())?),
+            Some(
+                DebugImage::from_bytes(&image.reviewed_bytes().await?)
+                    .map_err(|e| e.to_string())?,
+            ),
             inspection::DEFAULT_STACK_BYTES,
         )
     } else {

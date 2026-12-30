@@ -547,6 +547,7 @@ mod tests {
             }
         };
         // One wake can bring samples of a single row, which draws a single chart.
+        // Count a wake that brought samples of every row.
         let every_row = |ui: &mut TestUi<Desk>, step: &dyn Fn(&mut TestUi<Desk>) -> u32| {
             let latest = |ui: &TestUi<Desk>| -> Vec<_> {
                 ui.read(|d| {
@@ -554,18 +555,19 @@ mod tests {
                     rows.map(|r| r.live.latest()).collect()
                 })
             };
-            let (before, start) = (latest(ui), Instant::now());
-            wait(ui);
-            let mut canvases = step(ui);
-            while latest(ui).iter().zip(&before).any(|(now, old)| now <= old) {
+            let start = Instant::now();
+            loop {
+                let before = latest(ui);
+                wait(ui);
+                let canvases = step(ui);
+                if latest(ui).iter().zip(&before).all(|(now, old)| now > old) {
+                    return canvases;
+                }
                 assert!(
                     start.elapsed() < std::time::Duration::from_secs(10),
                     "reader timeout"
                 );
-                wait(ui);
-                canvases += step(ui);
             }
-            canvases
         };
         let stacks = STACK_RUNS.get();
         let live = every_row(&mut ui, &|ui| sample(ui).canvases);
